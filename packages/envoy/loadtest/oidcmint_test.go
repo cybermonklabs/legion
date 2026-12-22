@@ -37,7 +37,7 @@ import (
 // TestMain removes the binaries the tests built (cmdtest) and drops the template the list seed's
 // test clones its database from (storetest).
 func TestMain(m *testing.M) {
-	os.Exit(cmdtest.Run(func() int { return storetest.Run(m.Run) }))
+	os.Exit(cmdtest.Run(func() int { return storetest.Main(m) }))
 }
 
 // The copy's subjects (manifests/listener.yaml, cluster.sh mint_identity), and one the listener

@@ -56,7 +56,8 @@ func TestStepAgreesWithLean(t *testing.T) {
 	})
 }
 
-// The deep run's target: the comparison over sequences that new seeds draw.
+// The comparison over sequences that new seeds draw; FuzzWorkflowStepAgreesWithLean, the step-daemon
+// entry's fuzz target, runs it too.
 func FuzzStepAgreesWithLean(f *testing.F) {
 	f.Add(uint64(0x6532))
 	f.Fuzz(func(t *testing.T, seed uint64) {
