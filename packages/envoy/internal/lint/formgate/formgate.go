@@ -64,6 +64,8 @@ var AskOpeningWriterCensus = map[string]string{
 	"openAsk":         "internal/dispatch/api/asks.go",
 	"createAskBlock":  "internal/dispatch/docs/ask_blocks.go",
 	"writeAsks":       "cmd/dispatch-seed/write_items.go",
+	// Loads historical asks into owners inserted in the same offline transaction.
+	"writeEvalAsks": "going/eval/write.go",
 }
 
 // AskOpeningChangeCensus is every function that builds a change of an ask's answer state that can

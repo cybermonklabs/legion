@@ -1,14 +1,8 @@
 kind: Fixed
 body: >-
-    A claim's own background work no longer holds its own next phase task. Before, a worker that
-    kept a job of its own running, such as a watcher, held its own next task with no end, because
-    the task waited until its session reported nothing running. Now the task goes at the end of the
-    agent's turn, whatever working copy it adopts. A copy the agent took a phase task in stays one
-    its jobs may run in until its process ends, a refused claim write included, so a job of its
-    still running in a copy it left holds another claim's adoption of that copy. A start of the next
-    change at the issue's branch reads the work its move would leave behind again right before the
-    move, so an edit a job writes while the start fetches is refused rather than left on a commit
-    nothing reaches.
+    A start of the next change at the issue's branch reads the work its move would leave behind
+    again right before the move, so an edit a job writes while the start fetches is refused rather
+    than left on a commit nothing reaches.
 time: 2026-12-20T05:35:19Z
 custom:
     Issue: INFRA-3570
