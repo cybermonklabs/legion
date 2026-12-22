@@ -76,7 +76,7 @@ func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
 			}()
 			testwait.Eventually(t, "the run's child to write the helper's pid and its own", func() bool { return len(pidsIn(t, pids)) >= 2 })
 			// A run that waits on a helper of the pane user's past the op's bound waits for ever,
-			// which the test binary's deadline catches; how long its end took is the machine's.
+			// which testwait.Receive catches; how long its end took is the machine's.
 			err := testwait.Receive(t, "the run's answer", done)
 			// The answer names whether the end of the helper failed, and why, which a row whose
 			// processes outlive it needs in its log.
@@ -124,7 +124,7 @@ func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
 // of 3 s, the stop's read of 0.7 s (paneusertest.Bound's grace and delay) and the wait for the
 // helper to go, 0.5 s; then the end, its bound of 2 s, its read of 0.7 s, its wait of 0.5 s, its
 // SIGCONT's wait of 0.7 s and its kill's of 0.5 s; then the run's SIGCONT's 0.7 s and its kill's
-// 0.5 s. The row waits for its answer until the test binary's deadline.
+// 0.5 s. The row waits for its answer with testwait.Receive.
 //
 // It runs only through a real sudo rule, where LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and
 // LEGION_TEST_LEGION are set: as this process's own user the daemon's child is the helper itself,
@@ -175,7 +175,7 @@ func TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails(t *testing.T) {
 	}()
 	testwait.Eventually(t, "the run's child to write the helper's pid, its own and the stopper's", func() bool { return len(pidsIn(t, pids)) >= 3 })
 	// A run that waits on a helper of the pane user's, or on the daemon's own sudo, past the op's
-	// bound waits for ever, which the test binary's deadline catches.
+	// bound waits for ever, which testwait.Receive catches.
 	err = testwait.Receive(t, "the run's answer", done)
 	t.Logf("the run answered: %v", err)
 	paneusertest.NamesTheBound(t, err, paneuser.OpRun)
@@ -183,7 +183,7 @@ func TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails(t *testing.T) {
 		t.Errorf("the run answered %q, want it to say the helper could not be ended: its end failed at its bound", err)
 	}
 	// finish reaps a killed sudo whenever it ends where its exit outlasts the stop's delay, so the
-	// row waits for the processes the act started to go, until the test binary's deadline.
+	// row waits for the processes the act started to go, with testwait.Until.
 	testwait.Until(t, "the processes the act started to be continued, killed where they did not exit, and reaped (the last read lists those still there)", func() (string, bool) {
 		left := childrenOfThisProcess(t, "worker-shim")
 		return strings.Join(left, "; "), len(left) == 0
