@@ -28,10 +28,10 @@ package daemon
 //     published.
 //   - envoyRelaunchWritten: a session that answered the frame `done`, as a session does once it
 //     wrote the card, whose take never reached the daemon. The claim is suspended and resumed. The
-//     publish to the resumed session is a repeat, which stores nothing new and relays nothing; one
-//     bound for the take later it is charged as a missed turn, and the task goes again under a key
-//     of its own, `<delivery id>.<the repeat's event id>`, as a new copy whose payload names the
-//     same delivery: the resumed session takes it, and that settles the task.
+//     publish to the resumed session is a repeat: it stores and relays nothing new, and the
+//     answer names the first copy. One bound for the take later it is charged as a missed turn,
+//     and the task goes again under `<delivery id>.again.<repeat event id>`. The new copy names
+//     the same delivery: the resumed session takes it, and that settles the task.
 //   - envoyRelaunchSpawned: the session takes nothing, so each bound for the take is charged as a
 //     missed turn until the budget retires the process; between, a publish to the same session is
 //     a repeat, and the bound after it sends the task under a key of its own. No session store
@@ -91,8 +91,6 @@ const envoyRelaunchTakeBound = 15 * time.Second
 // rig writes out the subjects a session is reached on (idleRigAgentSubjectPrefix).
 const envoyRelaunchForward = "envoy.role.forward."
 
-// envoyRelaunchEventID is the shape of an Envoy event id (packages/envoy's id.New: 32 lowercase
-// hex digits), which the key of a task sent again after a repeat ends with.
 var envoyRelaunchEventID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 // The lines of a claim's machine (packages/daemon/internal/supervise) the proof reads: the
@@ -413,11 +411,11 @@ func (p *envoyRelaunchProof) unwrittenCardIsTakenFromTheRelay(first envoyRelaunc
 // writtenCardGoesAgainUnderAKeyOfItsOwn holds the resume of a session that answered the frame
 // `done`, as a session does once it wrote the card, whose take the daemon never read. The publish
 // to the resumed session is a repeat: it stores nothing new and is relayed nowhere, and the event
-// id the daemon keeps is the first copy's. The bound after it runs out with no take and is charged
-// as a missed turn, and the next publish goes under the key `<delivery id>.<the repeat's event
-// id>`, an event id no stored message carries: a new copy for the same session, naming the same
-// delivery and the relaunch's generation, which the resumed process is relayed and takes, and that
-// take settles the task. Nothing else of the task reaches the resumed process.
+// id in its answer is the first copy's. The bound after it runs out with no take and is charged
+// as a missed turn. The next publish goes under `<delivery id>.again.<repeat event id>` so it
+// stores a new copy without displacing the one already shown to the agent. The new copy names
+// the same delivery and the relaunch's generation. The resumed process is relayed just that new
+// copy, and its take settles the task.
 func (p *envoyRelaunchProof) writtenCardGoesAgainUnderAKeyOfItsOwn(first envoyRelaunchFirst, end envoyRelaunchEnd, again envoyRelaunchAgain) {
 	p.t.Helper()
 	var lines []map[string]any
@@ -445,11 +443,11 @@ func (p *envoyRelaunchProof) writtenCardGoesAgainUnderAKeyOfItsOwn(first envoyRe
 	}
 	line := lines[renewed]
 	key, eventID := envoyRelaunchField(line, "key"), envoyRelaunchField(line, "eventID")
-	suffix, ok := strings.CutPrefix(key, first.delivery+".")
-	if !ok || !envoyRelaunchEventID.MatchString(suffix) || suffix == first.eventID || envoyRelaunchField(line, "holder") != first.session ||
+	wantKey := first.delivery + ".again." + first.eventID
+	if key != wantKey || envoyRelaunchField(line, "holder") != first.session ||
 		envoyRelaunchField(line, "repeat") != "false" || eventID == "" || eventID == first.eventID {
-		p.t.Fatalf("the publish of task %s one bound after the repeat = %v; want it to session %s under %s.<the repeat's event id>, answered with a copy stored new",
-			first.delivery, line, first.session, first.delivery)
+		p.t.Fatalf("the publish of task %s one bound after the repeat = %v; want it to session %s under %s, answered with a copy stored new",
+			first.delivery, line, first.session, wantKey)
 	}
 	p.copyHeld(first, first.session, key, eventID, again.generation)
 	p.oneCopy(first)
@@ -470,10 +468,9 @@ func (p *envoyRelaunchProof) writtenCardGoesAgainUnderAKeyOfItsOwn(first envoyRe
 // which the session never takes, and holds what led to it: each bound that ran out was charged as
 // a turn the task never started (OutcomeNoTurnStarted), as many as the budget allows, and each
 // publish between went to the same session. A publish under the key the task went under last is a
-// repeat, which stores nothing new and leaves the daemon the event id it kept; the bound after a
-// repeat sends the task under `<delivery id>.<the repeat's event id>`, a copy stored new for the
-// same session, naming the same delivery. It answers the retirement and the key the task went
-// under last before it.
+// repeat: it stores nothing new and answers with the standing copy's event id. The bound after
+// that repeat sends the task under `<delivery id>.again.<repeat event id>`, a new copy for the same
+// session naming the same delivery. The proof returns the retirement and the last key it saw.
 func (p *envoyRelaunchProof) chargedToTheRetirement(first envoyRelaunchFirst) (envoyRelaunchEnd, string) {
 	p.t.Helper()
 	limit := p.rig.cfg.PromptFailureLimit
@@ -518,10 +515,10 @@ func (p *envoyRelaunchProof) chargedToTheRetirement(first envoyRelaunchFirst) (e
 				continue
 			}
 			next, stored := envoyRelaunchField(line, "key"), envoyRelaunchField(line, "eventID")
-			suffix, ok := strings.CutPrefix(next, first.delivery+".")
-			if !repeated || !ok || !envoyRelaunchEventID.MatchString(suffix) || suffix == eventID || stored == "" || stored == eventID {
-				p.t.Fatalf("a publish of task %s stored new before the retirement = %v; want one only a bound after a repeat, under %s.<the repeat's event id>, with an event id of its own",
-					first.delivery, line, first.delivery)
+			wantKey := first.delivery + ".again." + eventID
+			if !repeated || next != wantKey || stored == "" || stored == eventID {
+				p.t.Fatalf("a publish of task %s stored new before the retirement = %v; want one only a bound after a repeat, under %s, with an event id of its own",
+					first.delivery, line, wantKey)
 			}
 			p.copyHeld(first, first.session, next, stored, first.generation)
 			key, eventID, repeated = next, stored, false
@@ -639,6 +636,9 @@ func (p *envoyRelaunchProof) ran(delivery string) bool {
 // claim's role topic, its payload naming the task's delivery, the claim and generation.
 func (p *envoyRelaunchProof) copyHeld(first envoyRelaunchFirst, session, key, eventID, generation string) envoyRelaunchCopy {
 	p.t.Helper()
+	if !envoyRelaunchEventID.MatchString(eventID) {
+		p.t.Fatalf("event id %q for session %s under key %s is not an Envoy event id", eventID, session, key)
+	}
 	topic := notify.RoleTopicPrefix + string(p.token)
 	copies := envoyRelaunchUnder(p.storedOn(idleRigAgentSubjectPrefix+session, first.delivery), key)
 	if len(copies) != 1 || copies[0].envelope.EventID != eventID {
@@ -665,12 +665,10 @@ func (p *envoyRelaunchProof) oneCopy(first envoyRelaunchFirst) {
 	}
 }
 
-// storedOn is every copy of the task delivery that the listener's stream (ENVOY_NOTIFICATIONS)
-// holds on subject, a session's agent subject or a wildcard over them, under the dedupe key of a
-// role publish's forward of any key of the task — its delivery id, or a key a later publish of it
-// went under (`<delivery id>.<event id>`) — oldest first. It reads with an ordered consumer of its
-// own, which leaves nothing behind, and with a waiting pull under the test's deadline, since the
-// stream's count of what it holds is read first and every message counted is stored.
+// storedOn reads the listener's stream (ENVOY_NOTIFICATIONS) on a session's agent subject or a
+// wildcard over those subjects. It returns the original role forward and forwards under any key
+// derived from that delivery id, including `.again.<repeat event id>`, oldest first. The scan
+// also returns unexpected suffixes so a test can see an extra copy under the wrong key.
 func (p *envoyRelaunchProof) storedOn(subject, delivery string) []envoyRelaunchCopy {
 	p.t.Helper()
 	stream, err := p.rig.js.Stream(p.ctx, "ENVOY_NOTIFICATIONS")
@@ -696,6 +694,7 @@ func (p *envoyRelaunchProof) storedOn(subject, delivery string) []envoyRelaunchC
 		p.t.Fatalf("read %s: %v", subject, err)
 	}
 	forward := envoyRelaunchForward + delivery
+	derived := forward + "."
 	var copies []envoyRelaunchCopy
 	for read := uint64(0); read < held; {
 		batch, err := consumer.Fetch(int(held-read), jetstream.FetchContext(p.ctx))
@@ -709,7 +708,7 @@ func (p *envoyRelaunchProof) storedOn(subject, delivery string) []envoyRelaunchC
 			if err := json.Unmarshal(msg.Data(), &stored.envelope); err != nil {
 				p.t.Fatalf("decode a message the stream holds on %s: %v", msg.Subject(), err)
 			}
-			if stored.envelope.DedupeKey != forward && !strings.HasPrefix(stored.envelope.DedupeKey, forward+".") {
+			if key := stored.envelope.DedupeKey; key != forward && !strings.HasPrefix(key, derived) {
 				continue
 			}
 			if err := json.Unmarshal([]byte(stored.envelope.Payload), &stored.payload); err != nil {

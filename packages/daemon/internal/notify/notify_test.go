@@ -181,11 +181,8 @@ func TestHTTPPublisherAnswersTheHolderTheListenerStoredTheMessageFor(t *testing.
 	}
 }
 
-// A task's publish answers what the listener's 200 says of the message it stored: the holder, the
-// envelope's event id, which the card the holder's session writes names, and whether the stream
-// already held a copy under the dedupe key. An answer that names none of them, or whose body is not
-// the listener's JSON, is a publish taken with nothing known of what was stored: no error, and a
-// zero answer.
+// The event ID in a task's publish answer is the one the holder's card names, including when
+// the stream already held a copy under the dedupe key.
 func TestHTTPPublisherPublishStoredAnswersTheEventIDAndRepeatOfTheStoredMessage(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -194,10 +191,8 @@ func TestHTTPPublisherPublishStoredAnswersTheEventIDAndRepeatOfTheStoredMessage(
 	}{
 		{"a first publish", `{"event_id":"evt-1","topic":"notifications.role.legion-demo-tester","holder":"ses_fresh","holder_state":"live"}`,
 			Stored{Holder: "ses_fresh", EventID: "evt-1"}},
-		{"a repeat", `{"event_id":"evt-2","topic":"notifications.role.legion-demo-tester","holder":"ses_fresh","holder_state":"live","duplicate":true}`,
-			Stored{Holder: "ses_fresh", EventID: "evt-2", Duplicate: true}},
-		{"a 200 with no body", ``, Stored{}},
-		{"a 200 whose body is not the listener's JSON", `stored`, Stored{}},
+		{"a repeat", `{"event_id":"evt-1","topic":"notifications.role.legion-demo-tester","holder":"ses_fresh","holder_state":"live","duplicate":true}`,
+			Stored{Holder: "ses_fresh", EventID: "evt-1", Duplicate: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -288,6 +283,7 @@ func TestHTTPPublisherPublishKeptTellsAKeptMessageFromADeliveredOne(t *testing.T
 	}{
 		{"a live holder took it", http.StatusOK,
 			`{"event_id":"evt-1","topic":"notifications.role.legion-demo-implementer","holder":"ses_a","holder_state":"live"}`, false, false, false, false},
+		{"a 200 whose body is not the listener's JSON", http.StatusOK, `stored`, false, false, false, false},
 		{"kept for a holder that lapsed", http.StatusAccepted,
 			`{"event_id":"evt-2","topic":"notifications.role.legion-demo-implementer","holder":"ses_a","holder_state":"gone","kept":true,"kept_reason":"holder_lapsed","kept_until":1900000000000,"last_seen":1}`, true, false, false, false},
 		{"kept for a role nobody claims", http.StatusAccepted,

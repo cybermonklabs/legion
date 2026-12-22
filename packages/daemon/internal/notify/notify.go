@@ -200,17 +200,13 @@ func NewWithTransport(baseURL string, transport http.RoundTripper) *HTTPPublishe
 // listener to keep the message for the role's next live holder. It answers the session the
 // listener's 200 names as the holder it stored the message for (storedFor).
 func (p *HTTPPublisher) Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (string, error) {
-	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, false)
+	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, publishNotice)
 	return answer.stored.Holder, err
 }
 
-// Stored is what a publish's 200 says of the message the listener stored for a role's live
-// holder (listenerwire.PublishResponse): the holder, the event id of the envelope the listener
-// answered with, and whether the stream already held a copy of the message under its dedupe key
-// (Duplicate). The event id of a first publish is the stored message's own, which the holder's
-// session shows its card under. A repeat stores nothing new, and the listener answers a sender
-// that names no session of its own with the envelope it built for the repeat, whose event id no
-// stored message carries: so a caller that keeps an event id keeps a first publish's alone.
+// Stored is what PublishStored learns from the listener's 200: the holder, the event ID
+// the holder's card names, and whether the stream already held the copy under the dedupe key
+// (Duplicate). With Envoy-Reads: key-taken, the 200 of a repeat names the stored copy's event ID.
 type Stored struct {
 	Holder    string
 	EventID   string
@@ -223,10 +219,16 @@ type TaskPublisher interface {
 	PublishStored(ctx context.Context, topic, message string, payload any, dedupeKey string) (Stored, error)
 }
 
-// PublishStored is Publish answering what the listener's 200 says of the stored message
-// (storedFor), for a caller that must know which message the holder's session shows.
+// ErrUnreadAnswer means the listener answered PublishStored with a 200 whose body could not be
+// read in full or decoded. The publish may have been stored, so the caller keeps the task's
+// outcome unknown.
+var ErrUnreadAnswer = errors.New("unread task publish answer")
+
+// PublishStored sends Envoy-Reads: key-taken so the caller can match the answer to the holder's
+// card even after retrying the publish. If the 200 body cannot be read in full or decoded,
+// it returns a zero Stored and an error wrapping ErrUnreadAnswer.
 func (p *HTTPPublisher) PublishStored(ctx context.Context, topic, message string, payload any, dedupeKey string) (Stored, error) {
-	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, false)
+	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, publishStored)
 	return answer.stored, err
 }
 
@@ -256,7 +258,7 @@ func (p *HTTPPublisher) PublishStored(ctx context.Context, topic, message string
 // holder, a repeat — a caller's retry after a 202 it never read — is forwarded again, so a kept
 // publish reaches its holder at least once, and can reach it twice.
 func (p *HTTPPublisher) PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (bool, error) {
-	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, true)
+	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, publishKept)
 	return answer.kept, err
 }
 
@@ -267,14 +269,18 @@ type published struct {
 	stored Stored
 }
 
-// publish is the one body of Publish and PublishKept: it posts the envelope with keep as the
-// request's keep field, and answers what the listener's acceptance said (published). Only a publish
-// that asked to keep reads a 202 as kept; every other answer that is not a 200 is the refusal it
-// maps to (publishRefusal). Each publish sends handoff: false (listenerwire.MessageBody.Handoff),
-// so the listener never hands a notice to a stopped agent's daemon (optedOutOfHandoff,
-// packages/envoy/cmd/listener): a handed-off notice would answer 200, and an owner-step that the
-// owner's own turn never heard would then read as told (the outbox's ownerStepTold).
-func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payload any, dedupeKey string, keep bool) (published, error) {
+type publishMode uint8
+
+const (
+	publishNotice publishMode = iota
+	publishStored
+	publishKept
+)
+
+// publish opts out of handing notices to a stopped agent's daemon: a handoff would answer 200
+// and the outbox would record an owner step as told when its agent never heard it.
+// Only PublishKept accepts a 202 as kept.
+func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payload any, dedupeKey string, mode publishMode) (published, error) {
 	// The listener carries a payload as a JSON document in a string
 	// (listenerwire.MessageBody.Payload); an object there is refused as invalid JSON.
 	encoded, err := json.Marshal(payload)
@@ -282,6 +288,7 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		return published{}, fmt.Errorf("encode notice payload for %s: %w", topic, err)
 	}
 	payloadText := string(encoded)
+	keep := mode == publishKept
 	body, err := json.Marshal(listenerwire.PublishRequest{
 		MessageBody: listenerwire.MessageBody{Message: message, Payload: &payloadText, DedupeKey: dedupeKey, Handoff: new(false)},
 		Topic:       topic,
@@ -296,6 +303,9 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		return published{}, fmt.Errorf("build notice publish request for %s: %w", topic, redact.RequestError(listenerServer, route, err))
 	}
 	request.Header.Set("Content-Type", "application/json")
+	if mode == publishStored {
+		request.Header.Set(listenerwire.ReadsHeader, listenerwire.ReadsKeyTaken)
+	}
 	if p.token != "" {
 		request.Header.Set("Authorization", "Bearer "+p.token)
 	}
@@ -311,7 +321,11 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	answer, _ := fault.EnvoyStatus(op, response.StatusCode)
 	switch answer {
 	case fault.EnvoyWithBody:
-		return published{stored: storedFor(response.Body)}, nil
+		stored, err := storedFor(response.Body)
+		if err != nil && mode == publishStored {
+			return published{}, fmt.Errorf("publish task to %s: %w: %w", topic, ErrUnreadAnswer, err)
+		}
+		return published{stored: stored}, nil
 	case fault.EnvoyKept:
 		return published{kept: true}, nil
 	}
@@ -325,23 +339,22 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	return published{}, publishRefusal(op, response.StatusCode, answered, refusal)
 }
 
-// storedFor is what a publish's 200 names of the message the listener stored
-// (listenerwire.PublishResponse, the listener's roleSend.delivered): the holder it stored it for,
-// the envelope's event id and the repeat mark (Stored), read within answerBodyLimit. Each is zero
-// where the answer names none - a topic that is no role's names no holder, and a listener may
-// not say - and all are for a body that cannot be read whole or does not decode: the 200 itself
-// says the listener took the message, so only what it stored is unknown, and no caller sends a
-// message again for that.
-func storedFor(body io.Reader) Stored {
+var errAnswerTooLong = errors.New("listener answer exceeds the body limit")
+
+// storedFor decodes only a complete answer, since a cut body might have a valid JSON prefix.
+func storedFor(body io.Reader) (Stored, error) {
 	read, cut, err := redact.ReadBounded(body, answerBodyLimit)
-	if err != nil || cut {
-		return Stored{}
+	if err != nil {
+		return Stored{}, err
+	}
+	if cut {
+		return Stored{}, errAnswerTooLong
 	}
 	var answer listenerwire.PublishResponse
-	if json.Unmarshal(read, &answer) != nil {
-		return Stored{}
+	if err := json.Unmarshal(read, &answer); err != nil {
+		return Stored{}, err
 	}
-	return Stored{Holder: answer.Holder, EventID: answer.EventID, Duplicate: answer.Duplicate}
+	return Stored{Holder: answer.Holder, EventID: answer.EventID, Duplicate: answer.Duplicate}, nil
 }
 
 // publishRefusal keeps the publisher's typed errors and the original message.
