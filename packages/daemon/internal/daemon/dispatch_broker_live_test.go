@@ -2010,6 +2010,7 @@ func daemonPlan() dispatch.PlanWrite {
 // has none of; ProjectDefaultRepo reads P's default repository from Dispatch's project list, as a
 // repository role file's read does; IssueResults and IssueResultsAt read the checks of its
 // Verification document, which it has none of either, the second compared with rigCommit alone.
+// BlockerEvidence reads the issue's evidence at its last sequence, as a turn reads a blocker's.
 // ForwardMerges reads a repository with no conflict worker configured, which answers not read
 // with a reason.
 // IssueEvent reads the first event EventsAfter served and a foreign issue's event. ProjectEvent
@@ -2052,6 +2053,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	})
 	call("IssueRow", true, readIssue)
 	call("IssueChildren", true, func() error { _, err := client.IssueChildren(ctx, issueKey); return err })
+	call("BlockerEvidence", true, func() error { _, err := client.BlockerEvidence(ctx, issueKey); return err })
 	call("WebhookAppInstalled", true, func() error {
 		_, err := client.WebhookAppInstalled(ctx, "example-org/example-repo")
 		return err
