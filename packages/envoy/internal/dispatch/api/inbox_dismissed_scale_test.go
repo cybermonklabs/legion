@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // INFRA-450's a14: what the Inbox's reads cost once a person has dismissed a very great many
@@ -54,8 +55,7 @@ import (
 // every plan node produced or threw away and the shared buffers it accessed, under both plans a
 // connection runs a statement with; the rest - writes, row and advisory locks, the transaction's
 // own begin and commit - are counted in number and in the rows they changed or locked
-// (dismissedScaleWork). What each is held to, and the measurement that set it, is written at
-// dismissedScaleBounds.
+// (dismissedScaleWork). See dismissedScaleBounds for why the operations have different bounds.
 //
 // # What these numbers are, and what they are not
 //
@@ -223,6 +223,7 @@ func TestDismissedScaleHoldsTheInboxsReads(t *testing.T) {
 			work[key] = explainDismissedScale(t, shape, measured.operation, sent[key], shape == loaded)
 		}
 	}
+	checkDismissedScaleUnreadPlan(t, loaded, sent["unread count @ loaded"], true)
 
 	// The readings, each the p50 and p95 of 20 runs, for the reader: what the operations took on
 	// this box while it ran, which is a reading of the box as much as of the reads, so nothing is
@@ -303,14 +304,56 @@ func TestDismissedScaleHoldsTheInboxsReads(t *testing.T) {
 		})
 	}
 
-	// The negative control, last: the shape this change replaced, counted at the pile against the
-	// first Dismissed page's bound, which it must be outside of.
+	// The per-root Agent count must put the first Dismissed page outside its bound.
 	control, ok := dismissedScaleBoundOf("dismissed page 1")
 	if !ok {
 		t.Fatalf("no bound is named %q, so the negative control has nothing to be held against", "dismissed page 1")
 	}
 	dismissedScaleNegativeControl(t, loaded, work[control.operation+" @ loaded"].custom,
 		work[control.baselineOperation+" @ "+control.baselineShape].custom, control)
+
+	if _, err := loaded.database.Pool.Exec(t.Context(), `drop index user_threads_unread_covering`); err != nil {
+		t.Fatalf("remove the covering index for the unread count control: %v", err)
+	}
+	checkDismissedScaleUnreadPlan(t, loaded, sent["unread count @ loaded"], false)
+}
+
+func checkDismissedScaleUnreadPlan(t *testing.T, shape *dismissedScaleShape, sent []dismissedScaleSent, wantCovered bool) {
+	t.Helper()
+	for _, statement := range sent {
+		if statement.sql != myRepliesCountQuery {
+			continue
+		}
+		connection, err := shape.database.Pool.Acquire(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer connection.Release()
+		for _, plan := range []struct {
+			name    string
+			generic bool
+		}{{"custom", false}, {"generic", true}} {
+			name := "unread Reply count, " + plan.name
+			work, planJSON := countDismissedScale(t, connection.Conn(), name, statement.sql, statement.args, plan.generic)
+			if work.answered != float64(statement.rows) || work.buffers <= 0 {
+				t.Fatalf("%s: did not measure the route's count: %s, want %d answered rows", name, work, statement.rows)
+			}
+			found, covered := false, true
+			for _, node := range explaintest.Nodes(t, planJSON) {
+				if node.Relation == "user_threads" {
+					found = true
+					covered = covered && node.Type == "Index Only Scan" && node.Index == "user_threads_unread_covering"
+				}
+			}
+			if !found || covered != wantCovered {
+				t.Errorf("%s: reads user_threads=%t, uses only the covering index=%t, want a read with coverage=%t:\n%s",
+					name, found, covered, wantCovered, planJSON)
+			}
+			t.Logf("%s: covering index only=%t, %.0f execution buffers", name, covered, work.buffers)
+		}
+		return
+	}
+	t.Fatal("the traced unread request did not send the Reply count")
 }
 
 // dismissedScaleBoundOf is the bound of one operation, by its name.
@@ -374,50 +417,18 @@ func dismissedScaleOver(ratio, bound float64) bool {
 // bound's rows multiple also holds the statements the request sent and the rows its statements
 // that are not reads changed or locked (TestDismissedScaleHoldsTheInboxsReads).
 //
-// What correct code counts over every statement its request sent, in two runs on PostgreSQL 18
-// (CI's image, 2026-11-23), as a multiple of its baseline's rows and buffer accesses under the plan
-// made for each statement's arguments, and under the generic plan. The rows repeated exactly; the
-// buffer accesses moved by under one percent with where each seed's random ids put the rows, the
-// dismissal's by more. Every operation sent as many statements at the pile as at its baseline (7,
-// 8, 7, 7, 12 and 17), and its writes and locks changed or locked as many rows (0 for the four
-// reads, 245 for the dismissal, 2,576 for Mark all read). Besides the reads the test names, every
-// read request sends the caller's identity upsert (`insert into people … on conflict do nothing`,
-// counted as a change), `select now()` and the read of the page's session names
-// (delivery.QueueSessionTitles, on the page's batch: 126 rows and 18 accesses at the pile, 60 and
-// 20 at one page dismissed).
+// Buffer accesses are bounded as well as rows: two plans can visit the same rows, but a heap
+// lookup for each one can cost more page accesses than an index-only scan.
+// Dismissed reads have a larger buffer allowance because each of the Reply and Agent queries
+// can fetch a full page before they are merged. A page with more threads of one kind can use
+// more buffers without doing work proportional to the dismissal history.
+// Named dismissal records buffers without bounding their ratio: the small baseline can use a
+// bitmap scan or separate primary-key probes for the same set of IDs.
 //
-//   - state=inbox: 1.10x and 1.38x (1.09x and 1.34x), held to twice in both.
-//   - The Inbox count: 1.06x and 1.55x to 1.57x (1.05x and 1.90x), held to twice in both. Its
-//     time ratio was recorded and not bounded, at 1.96x to 2.57x, because its Agent half reads an
-//     index entry for each of the person's 10,060 one-off roots at the pile against 60 at the
-//     baseline: by count that pass is about 460 more buffer accesses over 935. Under the generic
-//     plan the Reply count reads user_threads_unread and each row it matches, 500 accesses at the
-//     pile against 52. The shape this change replaced, which asked each dismissed thread its own
-//     question, is the negative control (dismissedScaleNegativeControl). With its unread roots
-//     walking every dismissed root's thread as well (myAgentUnreadRoots without
-//     myAgentDismissedRoot, which answers the same rows), it counts 71.01x the buffer accesses at
-//     1.96x the rows, which is why buffer accesses are held as well as rows.
-//   - The first Dismissed page and the page 50,000 deep: 0.69x and 2.21x (0.68x and 1.98x to
-//     2.00x), held to twice in rows and dismissedScaleDismissedPages in buffer accesses, for the
-//     page's composition and not the pile. Each half reads up to a full page before the route
-//     merges the two (listMyReplies), so at the pile the page reads 200 Reply rows and 200 Agent
-//     roots to answer 200 (3,815 and 2,605 accesses), where at one page dismissed it reads the 180
-//     and the 20 there are (2,528 and 365): per row read, 19 and 13 accesses against 14 and 18.
-//     The nearest defect measured above the bound is the Agent half's lookup of each root by id
-//     left unfenced (myAgentRootIsOneOff), which walks messages_direct_roots to each root: 2.62x at
-//     the first page and 23.09x at the page 50,000 deep. A Reply count of the whole Dismissed view
-//     beside each page, the shape replies.go's listMyReplies says it does not take (110,000 rows,
-//     8 s of a 9.4 s read at a14's seed), is a statement no test names and is counted all the same.
-//     The shape this change replaced, the negative control, adds to the first page's 2.21x to make
-//     it 19.73x.
-//   - The dismissal of 120 threads: 0.33x the rows (0.33x to 1.00x under the generic plan), held
-//     to twice; its buffer accesses are recorded. At the baseline the planner reads the 120 rows
-//     of a 1,740-row table by one bitmap or by 120 probes, as the random ids fall, which was 14 to
-//     125 accesses over the runs on 2026-11-22 and 23, so no multiple of it means anything. At the
-//     pile it is 120 probes of user_threads_pkey, 407 to 450 accesses, 3.4 to 3.8 a row. A read of
-//     the pile shows in its rows, and the plan checks hold it to that index
-//     (dismissedScaleStatements).
-//   - Mark all read: 1.06x and 1.38x (1.04x and 1.45x), held to twice in both.
+// The unread-count control drops only the covering index and checks that the Reply count loses
+// its index-only plan. The whole route's buffer bound is measured separately, with the index.
+// The Dismissed-page control counts Agent threads root by root, making each page read the
+// whole dismissal history.
 func dismissedScaleBounds() []dismissedScaleHeld {
 	return []dismissedScaleHeld{
 		{"state=inbox", "state=inbox", "no dismissed", dismissedScaleWorkRatio, dismissedScaleWorkRatio},
@@ -495,7 +506,7 @@ func runDismissedScaleDismiss(ctx context.Context, t *testing.T, shape *dismisse
 	}
 	body := dismissBody(t, shape.database, dismissedScaleLogin, rows)
 	taken, response := timeDismissedScaleRequest(ctx, t, shape, http.MethodPost, "/api/v1/me/inbox/dismiss", body)
-	if dismissed := decodeDismissedScaleCount(t, response, "dismissed"); dismissed != dismissedScaleDismissRows {
+	if dismissed := decodeBody[inboxDismissResponse](t, response).Dismissed; dismissed != dismissedScaleDismissRows {
 		t.Fatalf("the dismissal answered %d threads, want the %d it named", dismissed, dismissedScaleDismissRows)
 	}
 	restore := dismissDismissedScaleRestore(t, shape, rows)
@@ -513,7 +524,7 @@ func runDismissedScaleMarkAll(ctx context.Context, t *testing.T, shape *dismisse
 	asOf := dismissedScaleAsOf(t, shape)
 	taken, response := timeDismissedScaleRequest(ctx, t, shape, http.MethodPost, "/api/v1/me/inbox/read",
 		map[string]any{"read_through": asOf, "kind": []string{"reply", "agent"}})
-	marked := decodeDismissedScaleCount(t, response, "marked")
+	marked := decodeBody[inboxReadResponse](t, response).Marked
 	if marked != dismissedScaleUnreadRows() {
 		t.Fatalf("Mark all read marked %d threads, want the %d unread the seed holds",
 			marked, dismissedScaleUnreadRows())
@@ -571,15 +582,6 @@ func decodeDismissedScaleReplies(t *testing.T, response *httptest.ResponseRecord
 	return page
 }
 
-func decodeDismissedScaleCount(t *testing.T, response *httptest.ResponseRecorder, field string) int {
-	t.Helper()
-	counted := map[string]int{}
-	if err := json.Unmarshal(response.Body.Bytes(), &counted); err != nil {
-		t.Fatalf("decode the write's answer: %v", err)
-	}
-	return counted[field]
-}
-
 // dismissedScaleAsOf is the as_of of one list read, which is what the page sends a Mark all read
 // as its read_through. It is off the clock.
 func dismissedScaleAsOf(t *testing.T, shape *dismissedScaleShape) string {
@@ -600,7 +602,7 @@ func dismissDismissedScaleRestore(t *testing.T, shape *dismissedScaleShape, rows
 	if response.Code != http.StatusOK {
 		t.Fatalf("restore on %s: status=%d body=%s", shape.name, response.Code, response.Body.String())
 	}
-	return decodeDismissedScaleCount(t, response, "dismissed")
+	return decodeBody[inboxDismissResponse](t, response).Dismissed
 }
 
 // unmarkDismissedScale puts every read mark one Mark all read moved back where it was, off the

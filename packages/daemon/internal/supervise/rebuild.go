@@ -271,6 +271,9 @@ func (m *Machine) awaitRead(ctx context.Context, ev Event) error {
 }
 
 func (m *Machine) rereadWait() error {
+	if m.evicted.Load() {
+		return ErrEvicted
+	}
 	if m.rereadOwed == "" {
 		return nil
 	}
@@ -326,7 +329,6 @@ func (m *Machine) giveBackHeld() {
 //     (keepWakePlace), still held in memory across a refused write; a spent one reads as none (IsZero).
 //   - view: readers hold the pointer, and build publishes the rebuilt claim into it.
 //   - stopping: true only inside a runtime call of this decision.
-//   - turnsEnded: a count the daemon reads across decisions (internal/daemon's supervisor.add).
 //   - seq: a timer armed before the rebuild must stay fenced out by its sequence.
 //   - lastSend: a later send still fences an older attempt after its own acknowledgement.
 //   - goroutines: sends and revocations still running report to it, and Wait waits on it.
@@ -339,10 +341,6 @@ func (m *Machine) giveBackHeld() {
 //   - turnOutcomeFailed: HandleTurnOutcome reads it, and clears it, after the rebuild.
 //   - storeFaultTold: the hour bound of a session store's notice, which a rebuild must not tell
 //     again.
-//   - adoptionBackgroundHold: a daemon start begins with no adoption notice cached. Rebuild
-//     keeps the cache so a refused claim write does not repeat a log or notice already sent.
-//   - adoptionTurnHold: keeps the delivery's first turn-hold time and its notice decision. A
-//     refused claim write must neither restart the wait nor repeat a notice.
 //   - sentThrough: the stream's registration sequence goes on rising in this daemon's run.
 //   - answer, steppedAt, openCalls: what this daemon observed of the agent; the stall backstop's
 //     fence reads steppedAt.
@@ -387,9 +385,6 @@ func (m *Machine) giveBackHeld() {
 //     hello; otherwise the registration is stopped and each is zeroed (keepRowsProcess).
 //   - podLoad: kept where the row records the process whose load it holds, since a load has a
 //     bound once started; otherwise ended (keepRowsProcess).
-//   - workedCopies: kept where the row records the process memory holds, since that process's
-//     jobs go on in each copy its agent took a phase task in, and the build adds the copy of the
-//     acknowledged task the row holds; otherwise begun again, as a daemon start begins it.
 //
 // The claim's enrollment is the row's: one memory holds and the row does not is revoked at the
 // broker, as the boot revokes one its repair detaches (internal/daemon's supervisor.restore). What
@@ -416,11 +411,6 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	}
 	if p := m.previous; p != nil && row.Locator != nil && p.Incarnation == row.Locator.Incarnation {
 		m.previous, m.stopUnconfirmed = nil, false
-	}
-	if process == nil || row.Locator == nil || row.Locator.Incarnation != process.Incarnation {
-		// The jobs of a process the row does not record end with it (stopPrevious, below), and a
-		// process memory no longer holds has ended (letGo).
-		m.workedCopies = nil
 	}
 	m.build(row, doubtEventRefusedWrite)
 	if process != nil && (row.Locator == nil || row.Locator.Incarnation != process.Incarnation) {

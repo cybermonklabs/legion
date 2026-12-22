@@ -8,13 +8,14 @@
 // directory that is no git work tree, such as a test's runfiles, it reads the plain files under it,
 // for the job count and --conditions only.
 //
-// With no flag it prints a jobs line for each event, and exits 1 when an event's jobs pass 10 or a
-// computed matrix declares no largest leg count. --conditions prints each traced condition as
-// PASS, REVIEW or FAIL, and exits 1 on a FAIL. --report exits 0 on those. --invocations prints each
-// invocation that a step or a Bazel test target makes; it reads ci-graph.sh's graph file, --graph,
-// whose default $CI_SIZE_GRAPH applies only in a tree that holds MODULE.bazel, and prints
-// PARTIAL-GRAPH and exits 1 where the graph's pattern is not //..., since a partial dump can miss a
-// test target.
+// With no flag it prints a jobs line for each event, then its reads of the job CI_EXEMPT_RIG_JOB
+// names and of continue-on-error in the jobs ci-ok needs as PASS, REVIEW or FAIL lines, and exits
+// 1 when an event's jobs pass 10, a computed matrix declares no largest leg count, or a read
+// fails. --conditions prints each traced condition as PASS, REVIEW or FAIL, and exits 1 on a FAIL.
+// --report exits 0 on those. --invocations prints each invocation that a step or a Bazel test
+// target makes; it reads ci-graph.sh's graph file, --graph, whose default $CI_SIZE_GRAPH applies
+// only in a tree that holds MODULE.bazel, and prints PARTIAL-GRAPH and exits 1 where the graph's
+// pattern is not //..., since a partial dump can miss a test target.
 //
 // A refusal exits 2: two mode flags, a submodule, an index that differs from HEAD, a graph of
 // another tree or of the wrong form, a CI_LARGEST_LEGS or CI_EXEMPT_RIG_JOB that the job count
@@ -93,14 +94,7 @@ func measure(args []string, stdout, stderr *printer) (code int) {
 	g := ciruns.NewGraph(t)
 	switch {
 	case *conds:
-		status := 0
-		for _, c := range conditions(g) {
-			stdout.printf("%s\t%s\t%s\t%s\n", c.tag, c.place, c.text, c.reason)
-			if c.tag == "FAIL" && !*report {
-				status = 1
-			}
-		}
-		return status
+		return printReads(stdout, conditions(g), *report)
 	case *invocations:
 		status, err := listInvocations(g, t, *graphFile, stdout)
 		if err != nil {
@@ -123,6 +117,19 @@ func measure(args []string, stdout, stderr *printer) (code int) {
 			stdout.printf("jobs\t%s\t%d\n", j.event, j.n)
 		}
 		if (len(j.unresolved) > 0 || j.n > jobLimit) && !*report {
+			status = 1
+		}
+	}
+	return max(status, printReads(stdout, append(rigReads(g), continueOnErrorReads(g)...), *report))
+}
+
+// printReads prints each read as a PASS, REVIEW or FAIL line, and gives 1 where one fails and
+// --report is not set.
+func printReads(stdout *printer, reads []traced, report bool) int {
+	status := 0
+	for _, r := range reads {
+		stdout.printf("%s\t%s\t%s\t%s\n", r.tag, r.place, r.text, r.reason)
+		if r.tag == "FAIL" && !report {
 			status = 1
 		}
 	}

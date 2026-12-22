@@ -57,14 +57,16 @@ theorem refutes_normal : ¬ ValidReportAdvances dropNormal := by
   rw [he, hm] at h2
   exact returnsFrom_ne rfl hR (List.append_eq_nil_iff.mp h2.symm).1
 
-/-- Clause 23 fails: the attester must wait or be done unless the settle emits; this step does neither. -/
+/-- Clause 23 fails: where no task verifies, the attester must wait or be done unless the settle emits; this step does
+neither. No task of the case verifies, so the clause's first part applies (its second holds the inputs). -/
 theorem refutes_inputs : ¬ ValidReportAdvances dropInputs := by
   intro h
   obtain ⟨_, ⟨hv, hnl, hf, himp, hin, hfailed, hd, he, _⟩⟩ := cases
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h23, _⟩ :=
     h.at returnInputsCase 200 inputsFailReport
-  obtain ⟨pre, hS, _, _, _, hwait, _, _, _, _⟩ := h23 hv rfl hnl hf himp hin hfailed
-  obtain ⟨m, hm, hk⟩ := settle_soFar (Case.index returnInputsCase inputsFailReport) pre (Or.inl hwait)
+  obtain ⟨pre, hS, _, _, _, hwait, _, _, _, _⟩ :=
+    (h23 hv rfl hnl hf himp hin hfailed).1 (by decide +kernel)
+  obtain ⟨m, hm, hk⟩ := settle_soFarWait (Case.index returnInputsCase inputsFailReport) pre (Or.inl hwait)
   have h2 := congrArg Prod.snd hS
   have ht := congrArg (fun out : State × List Effect => out.1.tasks) hS
   simp only at h2 ht

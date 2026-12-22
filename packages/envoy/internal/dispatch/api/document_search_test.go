@@ -542,6 +542,13 @@ func runSearchStatement(t *testing.T, ctx context.Context, database *store.Store
 		t.Fatalf("begin the statement's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	runSearchStatementIn(t, ctx, tx, statement, arguments, settings, read)
+}
+
+// runSearchStatementIn is runSearchStatement's work in tx, a transaction its caller holds: it runs
+// settings, then statement bound to arguments, and hands each row to read.
+func runSearchStatementIn(t *testing.T, ctx context.Context, tx pgx.Tx, statement string, arguments []any, settings []string, read func(pgx.CollectableRow) error) {
+	t.Helper()
 	for _, setting := range settings {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)

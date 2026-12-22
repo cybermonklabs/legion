@@ -60,3 +60,26 @@ func TestSettleMovesOnWhereTheRowIsCompleted(t *testing.T) {
 			next.Tasks[0].Wait, endsStepOf(effects, "x"), effects)
 	}
 }
+
+// A settle-created handoff must preserve the report identity that a directly completed step carries.
+// The settle's move on carries the report of the row its task waited on, the row's record among it
+// (settleAttestations' move on), as a report's own move does: the owe of the next step names it.
+// Task x implements, then tests; its implementer's row completed with record rec-x, and the settle
+// moves x on to its tester.
+func TestTheSettlesMoveOnCarriesTheRowsRecord(t *testing.T) {
+	rows := []workflow.Row{{Task: "x", Place: 1, Role: workflow.Implementer, Claim: "c", Commit: "h1", Record: "rec-x", Version: 1,
+		Report: `{"x":1}`, Session: "s-x", Completed: 200}}
+	s := attestingTask(rows)
+	s.Tasks[0].Line = append(s.Tasks[0].Line, workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: "t"})
+	_, effects := workflow.Step(s, workflow.NewSettle(300))
+	want := workflow.Handoff{Word: "implement", Version: 1, Role: workflow.Implementer, Session: "s-x", Head: "h1", Body: `{"x":1}`, Record: "rec-x"}
+	for _, e := range effects {
+		if e.Kind == workflow.EffectOweTask && e.Owe.Task == "x" && e.Owe.Place == 2 {
+			if e.Owe.Report != want {
+				t.Fatalf("the tester's owe carries %+v, want %+v", e.Owe.Report, want)
+			}
+			return
+		}
+	}
+	t.Fatalf("the settle owed x's tester nothing; effects = %+v", effects)
+}

@@ -5,38 +5,51 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
-// LongClaimIssues is each distinct issue key, at least atLeast bytes long, of a claim of project in
-// any state, retired claims included, in byte order (sandbox.Store.LongClaimIssues). It reads the
-// project's claims through claims_project in token order, as recordedNames does, and keeps the key
-// of each claim whose key is that long. The Sandbox runtime asks it only to map a hashed issue label
-// to its exact key where no record of the project does, so it holds no other claim's columns.
-func (s *Store) LongClaimIssues(ctx context.Context, project string, atLeast int) ([]string, error) {
-	return ReadOnly(ctx, s.pool, "read the long issue keys of the claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]string, error) {
-		rows, err := tx.Query(ctx, `select issue from claims where project = $1 and octet_length(issue) >= $2 order by token collate "C"`,
-			project, atLeast)
-		if err != nil {
-			return nil, err
-		}
-		seen := map[string]bool{}
-		var keys []string
-		var issue string
-		if _, err := pgx.ForEachRow(rows, []any{&issue}, func() error {
-			if !seen[issue] {
-				seen[issue] = true
-				keys = append(keys, issue)
+// LongClaimIssues is each distinct issue key, at least atLeast bytes long, of a shown claim of
+// project, in byte order (sandbox.Store.LongClaimIssues): a live claim, or a retired claim of a tree
+// that is open or still lingers at now, or of an open operator tree (storetext.ShownRetiredTokens,
+// whose dispatchProject names the issues' project), as recordedNames reads them. A retired claim
+// of a tree whose linger ended gives no key, so the read reads no claim of such a tree, and none of
+// every claim of the project (dispatch://INFRA-8885 R1). The Sandbox runtime asks it only to map a
+// hashed issue label to its exact key where no record of the project does; a Sandbox no shown
+// claim maps is mapped by the key its own Secret carries (sandbox's secretIssueKey). It holds no
+// other claim's columns.
+func (s *Store) LongClaimIssues(ctx context.Context, project, dispatchProject string, now time.Time, atLeast int) ([]string, error) {
+	return ReadOnly(ctx, s.pool, "read the long issue keys of the shown claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+		return storetext.LiveRead(ctx, tx, func() ([]string, error) {
+			rows, err := tx.Query(ctx, `with retired_tokens as materialized (`+storetext.ShownRetiredTokens+`)
+				select issue from (
+					select c.token, c.issue from claims c where c.project = $1 and not c.retired
+					union all
+					select c.token, c.issue from retired_tokens r
+					cross join lateral (select token, issue from claims where token = r.token offset 0) c
+				) shown where octet_length(issue) >= $4 order by token collate "C"`, project, dispatchProject, now, atLeast)
+			if err != nil {
+				return nil, err
 			}
-			return nil
-		}); err != nil {
-			return nil, err
-		}
-		slices.Sort(keys)
-		return keys, nil
+			seen := map[string]bool{}
+			var keys []string
+			var issue string
+			if _, err := pgx.ForEachRow(rows, []any{&issue}, func() error {
+				if !seen[issue] {
+					seen[issue] = true
+					keys = append(keys, issue)
+				}
+				return nil
+			}); err != nil {
+				return nil, err
+			}
+			slices.Sort(keys)
+			return keys, nil
+		})
 	})
 }
 

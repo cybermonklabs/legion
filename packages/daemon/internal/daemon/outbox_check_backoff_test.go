@@ -24,7 +24,7 @@ func failedImplementer(t *testing.T, sup *supervisor, issue record.Issue, cause 
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, Generation: 1,
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, Generation: 1,
 		State: supervise.StateFailed, Failure: "the claim failed for the test", FailureCause: cause, FailedAt: time.Now().Add(-time.Hour), Budgets: budgets,
 		Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl"}, "")
 	if err != nil {
@@ -125,7 +125,7 @@ func TestACheckRoleProviderErrorIsRetriedWithAFreshRunAtTheNextLook(t *testing.T
 }
 
 // checkLookStart is the start row the workflow queued for look of issue's production check.
-func checkLookStart(t *testing.T, r *adoptionRig, issue string, look int) record.OutboxRow {
+func checkLookStart(t *testing.T, r *builderRig, issue string, look int) record.OutboxRow {
 	t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select id, kind, issue, payload from outbox
 		where kind = 'supervise' and issue = $1 and payload->>'op' = 'start' and (payload->>'checkLook')::int = $2 order by id`, issue, look)
@@ -153,7 +153,7 @@ func checkLookStart(t *testing.T, r *adoptionRig, issue string, look int) record
 // again at the rerun.
 func TestACheckRolesOneAttemptThatFailsEndsTheLookAndItsStartRunAgainLaunchesNothing(t *testing.T) {
 	t.Parallel()
-	r := newAdoptionRig(t)
+	r := newBuilderRig(t)
 	root := checkRoot()
 	check := openCheck(root, "a1b2c3d4")
 	check.LookOpen, check.FailedLooks = false, 1

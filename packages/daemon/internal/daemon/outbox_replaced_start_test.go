@@ -82,7 +82,7 @@ func TestAStartWrittenOverAnOwedRowStillReachesTheWorker(t *testing.T) {
 	// (supervise.Claim.GivenEntry and ServedEntry), and the row that gave it recorded as the
 	// start it last ran (StartedBy) and as one whose task it has queued, so no retry of that row
 	// prompts it again.
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1, Session: "ses-implementer",
 		SessionFile: "/tmp/implementer.jsonl", LastStartRow: owedRow, DeliveredRows: []int64{owedRow},
 		GivenEntry: firstEntry, ServedEntry: firstEntry, ServingGeneration: issue.Generation,

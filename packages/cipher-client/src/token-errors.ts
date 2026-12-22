@@ -176,9 +176,9 @@ export class RegistrationPendingError extends Error {
  * A trade failure a later trade may cure, told to a caller with no live token in hand while the
  * client's retry loop trades again: at once to a caller that fails fast, and to one that waits for
  * ready once its own signal ends. A pod session not registered yet is
- * {@link RegistrationPendingError} instead. The failure is no answer within the trade's own time
- * (`TRADE_ATTEMPT_MS`), no connection, a 5xx, a 408 or a 429, a DPoP refusal, a 4xx naming no
- * OAuth error, or a trade that could not be made.
+ * {@link RegistrationPendingError} instead. The failure is a trade not answered within its own
+ * time (`TRADE_ATTEMPT_MS`), named by how far it got, no connection, a 5xx, a 408 or a 429, a DPoP
+ * refusal, a 4xx naming no OAuth error, or a trade that could not be made.
  * The loop goes on, so it is not final ({@link isFinalRefusal}). Its message is the loop's own
  * line for that failure (`Retried.said`), which names nothing a peer wrote.
  */
@@ -191,16 +191,16 @@ export class TradeRetryingError extends Error {
 
 /**
  * A call that stopped waiting, its signal ended, while the client's first trade since its last
- * token was still out, so no trade had ended yet to say what it came to: a broker that does not
- * answer, named as that rather than as the signal's bare "The operation timed out.". The trade
- * goes on, so it is not final ({@link isFinalRefusal}). Its message names the identity traded and
- * nothing a peer wrote.
+ * token was still out, so no trade had ended yet to say what it came to: named by how far that
+ * trade had got (still reading the identity, its request not yet out of this machine, or sent and
+ * not answered), rather than as the signal's bare "The operation timed out.". The trade goes on,
+ * so it is not final ({@link isFinalRefusal}). Its message is the client's own line for where the
+ * trade stood (`BrokerTokenClient`'s `#outstanding`), which names the identity traded and nothing
+ * a peer wrote.
  */
 export class TradeUnansweredError extends Error {
-  constructor(identity: string) {
-    super(
-      `the secrets broker has not yet answered the trade of ${identity}, and the trade goes on in the background`
-    );
+  constructor(said: string) {
+    super(`${said}, and the trade goes on in the background`);
     this.name = "TradeUnansweredError";
   }
 }

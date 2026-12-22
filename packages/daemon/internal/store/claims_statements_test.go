@@ -82,8 +82,6 @@ analyze plan_steps`
 
 // The counts of the claims pgplan.ClaimsFixture and planSeed hold.
 const (
-	// planTable is every claim of the table.
-	planTable = pgplan.FixtureLegion + pgplan.FixtureOther + 6
 	// planLive is the live claims of project legion.
 	planLive = pgplan.FixtureLive + 4
 	// planTreeLive is the live claims of the tree LEGION-5: its four issues' twenty, LEGION-44's
@@ -141,7 +139,9 @@ func meteredStore(t *testing.T, dsn string, tracer pgx.QueryTracer) *Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(raw.Close)
-	return &Store{pool: NewPool(raw)}
+	metered := &Store{pool: NewPool(raw)}
+	metered.pool.UseProject(testProject)
+	return metered
 }
 
 // newPlanFixture seeds a migrated clone with seeds and seals it (pgplan.Seal).
@@ -350,9 +350,10 @@ func storeInventory(t *testing.T) []string {
 // bitmap, and reads no more rows of claims than the keys it names hold, in its generic and its
 // custom plan, on the fixture of
 // 10,000 retired claims of other issues and trees. The rows of kind project and project-page run
-// on the project fixture, and the writes of claims on copies of a roomy template; the rows' lines
-// equal the inventory's. A Tx read that a standalone read runs in a read-only transaction of its
-// own (LiveClaims and LiveClaimsTx, for one) has a row of each call, both under the Tx's line,
+// on the project fixture, the writes of claims on copies of a roomy template, and the boot's replay
+// of unapplied launches on the fixture with a launch row of every claim (launchSeed); the rows'
+// lines equal the inventory's. A Tx read that a standalone read runs in a read-only transaction of
+// its own (LiveClaims and LiveClaimsTx, for one) has a row of each call, both under the Tx's line,
 // since both send its statement.
 func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	t.Parallel()
@@ -365,6 +366,9 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	})
 	t.Run("the writes", func(t *testing.T) {
 		keys = append(keys, runPlanRows(t, newWriteFixture(t, pgplan.ClaimsFixture, planSeed), writeRows())...)
+	})
+	t.Run("the launches", func(t *testing.T) {
+		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ClaimsFixture, planSeed, launchSeed), launchReplayRows())...)
 	})
 	if t.Failed() {
 		return
@@ -485,8 +489,7 @@ func fixtureRows(t *testing.T) []planRow {
 			_, _, err := f.st.GrantClaim(ctx, "legion", planIssue, planTree, "ses-32")
 			return err
 		}),
-		one("internal/store Store.HasLegacySandboxClaims 1",
-			pgplan.Bound{SeqRows: planTable, Scans: []pgplan.Scan{{Index: "claims_project", Key: []string{"project"}, Rows: pgplan.FixtureLegion + 6}}},
+		one("internal/store Store.HasLegacySandboxClaims 1", liveOf(planLive),
 			func(ctx context.Context, f *planFixture) error {
 				_, err := f.st.HasLegacySandboxClaims(ctx, "legion")
 				return err
@@ -748,24 +751,14 @@ func projectRows() []planRow {
 			_, err := f.st.ShownClaims(ctx, "legion", "LEGION", time.Now().UTC())
 			return err
 		}),
-		one("internal/store Store.EveryClaimOfProjectTx 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.EveryClaimOfProject(ctx, "legion")
-			return err
-		}),
-		one("internal/store Store.EveryClaimOfProjectTx 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
-			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := f.st.EveryClaimOfProjectTx(ctx, tx, "legion")
-				return err
-			})
-		}),
 		one("internal/store recordedNames 1", shown, func(ctx context.Context, f *planFixture) error {
 			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 				_, _, _, err := recordedNames(ctx, tx, "legion", "LEGION", time.Now().UTC())
 				return err
 			})
 		}),
-		one("internal/store Store.LongClaimIssues 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.LongClaimIssues(ctx, "legion", 63)
+		one("internal/store Store.LongClaimIssues 1", shown, func(ctx context.Context, f *planFixture) error {
+			_, err := f.st.LongClaimIssues(ctx, "legion", "LEGION", time.Now().UTC(), 63)
 			return err
 		}),
 	}

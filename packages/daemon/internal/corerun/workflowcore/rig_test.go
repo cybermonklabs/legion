@@ -24,10 +24,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -50,7 +52,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
-	os.Exit(testpg.Main("legion_workflowcore_test", m.Run))
+	os.Exit(testpg.Main("legion_workflowcore_test", func() int { return testwait.Run(m) }))
 }
 
 // issueKey is the one issue each test seeds, a root of its own tree, at generation 7 of the default
@@ -65,9 +67,9 @@ var epoch = time.Date(2027, 6, 1, 9, 0, 0, 0, time.UTC)
 type rig struct {
 	t    *testing.T
 	pool *pgxpool.Pool
-	// facts is pool through the daemon's counted hand-out (store.NewPool, as testpg.Counted gives
-	// it): a fact's lock needs a connection counted in facts, so each runner and each transaction
-	// that applies a fact takes it. Seeding and the outbox's own writes take no fact lock and read
+	// facts is pool as the daemon hands it out (testpg.ForProject): each runner and each transaction
+	// that applies a fact takes it, and so waits in its fact gate and takes the barrier of its project
+	// on a connection counted in facts. Seeding and the outbox's own writes take no barrier and read
 	// pool itself.
 	facts *store.Pool
 	clock *clocktest.Fake
@@ -84,7 +86,7 @@ func newRig(t *testing.T, at phase.Phase, hold *record.Hold) *rig {
 	pool := testpg.ClonePool(t, "legion_workflowcore_test")
 	recordtest.Seed(t, pool, record.Issue{Key: issueKey, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: issueKey, Project: "LEGION", Title: "root", Phase: at, Hold: hold, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, at)
-	return &rig{t: t, pool: pool, facts: store.NewPool(pool), clock: clocktest.New(epoch), reads: make(chan engine.PullRequestKey, 16)}
+	return &rig{t: t, pool: pool, facts: testpg.ForProject(pool).(*store.Pool), clock: clocktest.New(epoch), reads: make(chan engine.PullRequestKey, 16)}
 }
 
 // seedEntry raises entry as role's on the issue, on the run of role's step (recordtest.SeedEntry).
@@ -203,11 +205,13 @@ func (r *rig) requireTableEntry(id composed.ID, open bool) {
 	r.t.Fatalf("obligation %+v has no exact highest episode; table = %+v", id, table)
 }
 
-// load is the state a new adapter loads for e, with what the runner keeps for the issue.
+// load is the state a new adapter loads for e, with what the runner keeps for the issue, in a
+// transaction with a commit scope, as the runner's apply loads (transact): a load that holds the
+// issue writes it and logs at the commit.
 func (r *rig) load(e workflow.Event) workflow.State {
 	r.t.Helper()
 	var s workflow.State
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
+	r.transact(func(ctx context.Context, tx pgx.Tx) error {
 		kept, err := keptOf(ctx, tx)
 		if err != nil {
 			return err
@@ -216,6 +220,39 @@ func (r *rig) load(e workflow.Event) workflow.State {
 		return err
 	})
 	return s
+}
+
+// transact runs write in one transaction with a commit scope (store.Transact), as the runner's
+// apply does, failing the test on its error.
+func (r *rig) transact(write func(ctx context.Context, tx pgx.Tx) error) {
+	r.t.Helper()
+	if err := store.Transact(pg.InClass(r.t.Context(), pg.ClassFacts), r.facts, write); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// loadRefused is load for a case whose load may be refused: the issue as the record holds it once
+// what the load wrote committed, and the load's error.
+func (r *rig) loadRefused(e workflow.Event) (record.Issue, error) {
+	r.t.Helper()
+	var refused error
+	var issue *record.Issue
+	r.transact(func(ctx context.Context, tx pgx.Tx) error {
+		kept, err := keptOf(ctx, tx)
+		if err != nil {
+			return err
+		}
+		_, refused = r.adapter().Load(ctx, tx, issueKey, e, kept)
+		return nil
+	})
+	r.write(func(ctx context.Context, tx pgx.Tx) (err error) {
+		issue, err = record.NewStore().Issue(ctx, tx, issueKey)
+		return err
+	})
+	if issue == nil {
+		r.t.Fatalf("the record holds no %s", issueKey)
+	}
+	return *issue, refused
 }
 
 // keptOf is what the runner keeps of the issue: its last minted id and its kept effects.
