@@ -42,6 +42,7 @@ func settle(s State, at core.Time) (State, []Effect) {
 	st.releaseHeldRetro()
 	st.joinCarried()
 	st.returnLacking()
+	st.repairStaleFinishedAttesters()
 	return st.s, st.effects
 }
 

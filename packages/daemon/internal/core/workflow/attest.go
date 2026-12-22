@@ -879,17 +879,8 @@ func Merges(t Task) bool {
 	return slices.ContainsFunc(t.Line, func(step LineStep) bool { return step.Phase == Merging })
 }
 
-// mergeAttested is the attestation gate of the move of the task at index ti into its retro and
-// merge: each task whose attestation is complete is done first (finishAttested) and, for a task whose
-// work is not on main, the ancestry read the task's attestation waits for is asked
-// (queueAttestationRead, doc.go "To settle the attestations": the read is asked wherever the gate of
-// such a task is read, also where another task keeps it shut); then every other task must be done,
-// and the task's work on main (onMain: the task stands as merged at its gate, also where the read of
-// its own head lacks an input, so its merge moves the issue to verifying; LEGION's decision of
-// 2026-12-17 04:13Z, INFRA-3570) or its own head current, joined with its done inputs and attested.
-// No read of a task whose work is on main is asked at its gate: no read of its head can send merged
-// work back (main's mergeAttested, workflow/attestation.go:867-871 at cybermonklabs/legion#9982's
-// 22fa0ba1, read through onMain).
+// A merge waits for the tasks it reads and their evidence at current heads. An attester's
+// other inputs can keep those inputs returnable, but cannot enlarge this merge's gate.
 func (st *stepping) mergeAttested(ti int) bool {
 	st.finishAttested()
 	t := st.s.Tasks[ti]
@@ -897,7 +888,7 @@ func (st *stepping) mergeAttested(ti int) bool {
 		st.queueAttestationRead(st.s, t)
 	}
 	for _, u := range st.s.Tasks {
-		if u.ID != t.ID && !inputDone(u) {
+		if u.ID != t.ID && !inputDone(u) && reads(st.s.Tasks, t.ID, u.ID) {
 			return false
 		}
 	}
@@ -908,7 +899,7 @@ func (st *stepping) mergeAttested(ti int) bool {
 		return true
 	}
 	return passedHeadCurrent(st.s, t) && inputsDone(st.s.Tasks, t) && joinedCurrent(st.s.Tasks, t) &&
-		taskAttested(st.s, t.ID) && attesterCovered(st.s, t) && containsAttestationHeads(st.s, t)
+		gateAttestationsCovered(st.s, t) && containsAttestationHeads(st.s, t)
 }
 
 // WaitsAtMergeGate says whether t waits for attestation at its merge's gate: its line merges, its
@@ -1436,11 +1427,32 @@ func attesterCovered(s State, t Task) bool {
 			continue
 		}
 		for _, id := range attestedInputs(s, t, p) {
-			input, _ := taskOf(s.Tasks, id)
-			a, ok := evidenceOf(s.Evidence, id, t.ID, p)
-			if !ok || input.PassedHead == "" || id != t.ID && !stepsPassed(input) ||
-				a.SourceHead != input.PassedHead || a.Verdict != VerdictPass || a.ReadHead == "" {
+			if !attestationCovered(s, t, p, id) {
 				return false
+			}
+		}
+	}
+	return true
+}
+
+func attestationCovered(s State, attester Task, place int64, id string) bool {
+	input, _ := taskOf(s.Tasks, id)
+	a, ok := evidenceOf(s.Evidence, id, attester.ID, place)
+	return ok && input.PassedHead != "" && (id == attester.ID || stepsPassed(input)) &&
+		a.SourceHead == input.PassedHead && a.Verdict == VerdictPass && a.ReadHead != ""
+}
+
+func gateAttestationsCovered(s State, merger Task) bool {
+	for _, attester := range s.Tasks {
+		for i := range attester.Line {
+			place := int64(i + 1)
+			if !isStepPlace(attester, place) {
+				continue
+			}
+			for _, id := range attestedInputs(s, attester, place) {
+				if reads(s.Tasks, merger.ID, id) && !attestationCovered(s, attester, place, id) {
+					return false
+				}
 			}
 		}
 	}
