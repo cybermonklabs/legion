@@ -25,7 +25,7 @@ import (
 // (TestMicroVMRoleProbeHelper).
 
 // microVMStageReport runs the role stage of plan (TestMicroVMRoleStageHelper) as a microVM stage
-// (asMicroVMStage), with its layout on stageMountPoint and the case's beforeDeadline as the plan's
+// (asMicroVMStage), with its layout on stageMountPoint and the case's waitBound as the plan's
 // Deadline, and answers every `<who> <key>=<value>` line the stage and its roles' agents printed
 // (reported), with its whole output for a failure's message. It waits for the stage to end with no
 // bound of its own (reentry): the stage is the init of its PID namespace, so its end ends every
@@ -40,7 +40,7 @@ func microVMStageReport(t *testing.T, plan microVMPlan) (map[string]string, stri
 		t.Fatal(err)
 	}
 	plan.Mount = stageMountPoint(t)
-	plan.Deadline = time.Now().Add(beforeDeadline(t))
+	plan.Deadline = time.Now().Add(waitBound(t))
 	encoded, err := json.Marshal(plan)
 	if err != nil {
 		t.Fatal(err)
@@ -92,8 +92,9 @@ type microVMOpen struct{ Name, Path string }
 // TestMicroVMRoleProbeHelper is the probe: a process of its starter's own namespaces that opens each
 // path it is given and prints what the open answered under its label, and tries to act as the
 // process it is given, if any (actAs).
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestMicroVMRoleProbeHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(microVMProbeEnv)
 	if encoded == "" {
 		return

@@ -40,16 +40,17 @@ const (
 
 // StartArgs is what Helper.Start runs. A store (KindStore) is NATSImage with the configuration
 // NATSConfig and ClickHouseImage with the server configuration ServerConfig and the users
-// configuration UsersConfig, each image "" for the command's own. With Replicas 2 it is two such
-// ClickHouse servers, each with ReplicaConfig beside ServerConfig, and one Keeper, the
-// ClickHouseImage's clickhouse keeper on KeeperConfig, which both servers keep their replicated
-// tables, their Replicated database and their access entities in; Replicas 0 or 1 is one server,
-// which keeps them in the Keeper ServerConfig embeds. A reader (KindReader) is ReaderImage (""
-// for the command's own) with the configuration file at the host path ReaderConfig and the
-// environment Env, on the network of the store whose id is Store, or on the host's network where
-// Store is "". A Postgres (KindPostgres) is the tag PostgresImage names, "" for internal/testpg's
-// image. Log is the file the reader's output goes to; a store's and a Postgres's servers log to
-// none, and their starts name none.
+// configuration UsersConfig, each image "" for the command's own, its ClickHouse capped at
+// ClickHouseMemory bytes, 0 for the command's 1 GiB. With Replicas 2 it is two such ClickHouse
+// servers, each with ReplicaConfig beside ServerConfig, and one Keeper, the ClickHouseImage's
+// clickhouse keeper on KeeperConfig, which both servers keep their replicated tables, their
+// Replicated database and their access entities in; Replicas 0 or 1 is one server, which keeps
+// them in the Keeper ServerConfig embeds. A reader (KindReader) is ReaderImage ("" for the
+// command's own) with the configuration file at the host path ReaderConfig and the environment
+// Env, on the network of the store whose id is Store, or on the host's network where Store is "".
+// A Postgres (KindPostgres) is the tag PostgresImage names, "" for internal/testpg's image. Log is
+// the file the reader's output goes to; a store's and a Postgres's servers log to none, and their
+// starts name none.
 //
 // Helper.Act does Action to one container of the start whose id is Store: of a store, the
 // ClickHouse server Server names (StartReply.Servers' Name); of a reader, the reader, with Server
@@ -57,11 +58,12 @@ const (
 type StartArgs struct {
 	Kind string
 
-	NATSImage       string
-	NATSConfig      string
-	ClickHouseImage string
-	ServerConfig    string
-	UsersConfig     string
+	NATSImage        string
+	NATSConfig       string
+	ClickHouseImage  string
+	ServerConfig     string
+	UsersConfig      string
+	ClickHouseMemory int64
 
 	Replicas      int
 	ReplicaConfig string
