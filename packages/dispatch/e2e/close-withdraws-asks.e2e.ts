@@ -145,7 +145,7 @@ async function openIssueAndInbox(
 async function expectOpenDecision(decision: Locator): Promise<void> {
   await expect(decision.getByRole("radio", { name: "Ship Release it" })).toBeVisible();
   await expect(decision.getByRole("textbox", { name: "Ask a question back" })).toBeVisible();
-  await expect(decision.getByTestId("ask-resolution-badge")).toHaveCount(0);
+  await expect(decision.locator("[data-ask-head-status] [data-ask-state]")).toHaveCount(0);
 }
 
 /** What the issue page and the Inbox show once the close has withdrawn the asks. */
@@ -156,7 +156,7 @@ async function expectWithdrawn(
 ): Promise<void> {
   await expect(page.getByRole("button", { name: "Reopen" })).toBeVisible();
   await expect(page.getByTestId("issue-whose-turn")).toHaveCount(0);
-  await expect(decision.getByTestId("ask-resolution-badge")).toHaveText("Withdrawn");
+  await expect(decision.locator("[data-ask-head-status] [data-ask-state]")).toHaveText("Withdrawn");
   await expect(decision).toContainText(`Withdrawn when ${closer} closed the issue`);
   // The server's reason repeats the sentence, so the card does not show it.
   await expect(decision).not.toContainText("Withdrawn by the close of");
@@ -240,7 +240,7 @@ test("a person's Close withdraws the issue's asks and writes one version showing
     // at once, and it dropped the document's socket again, so its reconnect, a draw of its own, is
     // admitted writable: the row waits for the page that settles, editable, with the block
     // hosting the open, answerable card, and no reload.
-    await expect(decision.getByTestId("ask-resolution-badge")).toHaveCount(0);
+    await expect(decision.locator("[data-ask-head-status] [data-ask-state]")).toHaveCount(0);
     await expect(decision).not.toContainText("Withdrawn");
     await reconnectedSockets(page, sockets, 3);
     await expect(connectedDot(page)).toHaveText("connected");
