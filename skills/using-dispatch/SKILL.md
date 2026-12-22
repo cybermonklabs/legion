@@ -13,8 +13,9 @@ Each needed answer, approval or action from a person has an open ask.
 ## 1. Find the existing record
 
 1. **Search first.** Read relevant `dispatch search` matches, their parent issues, current status and recent events.
-   Read the related items Dispatch suggests after you write a record.
-   For an issue, use `dispatch read --issue KEY`.
+   Read the related items Dispatch suggests after a search or a write.
+   Before you reuse or rule out a related issue, open it with `dispatch read --issue KEY`.
+   A search result or a write notice is not the issue record.
    If Dispatch could not search for related items, do not run the search it suggests now.
    If Dispatch cannot complete the search, its result is unknown, not empty.
    Continue without it. Do not retry or reword it now.
