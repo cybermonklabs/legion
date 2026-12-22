@@ -130,6 +130,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -615,6 +616,36 @@ func MainGiveUpAt() (time.Time, bool) {
 		flag.Parse()
 	}
 	return lessMargin(flagDeadline())
+}
+
+// MainDeadline is the test binary's deadline as a TestMain counts it: the -timeout flag's span from
+// the process's start (MainGiveUpAt before its margin is taken off), or the end of the run's Bazel
+// deadline where that comes first, and false when there is neither. Code that runs after m.Run,
+// which turns testing's alarm off once the tests have run, has no use for that margin and may wait
+// up to it. The end of the run's deadline is LEGION_DEADLINE_END, which bazel/sh/deadline.sh sets
+// for a target given a deadline: the deadline's end in epoch seconds, rounded down, so no later
+// than the TERM it sends at that deadline, which a Go test binary ignores, and 30 s or more before
+// the KILL after it. A runner that starts the binary late, such as the services a service test
+// starts first, does not move it, where it moves the -timeout span's end. It parses the command
+// line as MainGiveUpAt does.
+func MainDeadline() (time.Time, bool) {
+	if !flag.Parsed() {
+		flag.Parse()
+	}
+	deadline, bounded := flagDeadline()
+	if seconds, err := strconv.ParseInt(os.Getenv("LEGION_DEADLINE_END"), 10, 64); err == nil {
+		if end := time.Unix(seconds, 0); !bounded || end.Before(deadline) {
+			deadline, bounded = end, true
+		}
+	}
+	return deadline, bounded
+}
+
+// DeadlineGivingUpAt is the deadline a stand-in for a test reports, through its Deadline method,
+// for GiveUpAt to answer end, and so for every wait that gives up there (each but Eventually,
+// which keeps its own limit): end plus the margin GiveUpAt takes off.
+func DeadlineGivingUpAt(end time.Time) time.Time {
+	return end.Add(margin)
 }
 
 // lessMargin is deadline less margin, and false when there is no deadline.
