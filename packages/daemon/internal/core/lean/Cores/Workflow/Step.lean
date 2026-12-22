@@ -570,11 +570,14 @@ def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (work
     return settleTaskCI resumeCIPass st ti parked
   return moveOnPrimary st ti carried ended worked
 
-/-- `ci_fix.go:444-471`: spend the implementer's repair report, not the primary step's report. -/
-def reportCIFix (st : Stepping) (ti : Nat) (t : Task) (r : Report) : Option Stepping := Id.run do
-  let some f := t.ciFix | return none
-  if !CIFix.runsAt t.ciFix f.place r.entry || r.entry != f.entry || r.claim != f.claim ||
-      (stepAt t f.place).1.role != r.role then return none
+/-- `step.go` calls `reportCIFix` before classifying the primary report; `ci_fix.go:444-448` matches its run. -/
+def repairReportOf (s : State) (t : Task) (r : Report) : Option CIFix :=
+  if s.lingers || s.outOfWorkflow || (t.state != TaskRunning && t.state != TaskPassed) then none
+  else t.ciFix.filter fun f => CIFix.runsAt t.ciFix f.place r.entry && r.entry == f.entry &&
+    r.claim == f.claim && (stepAt t f.place).1.role == r.role
+
+/-- `ci_fix.go:449-471`: spend the matched repair report, not the primary step's report. -/
+def reportCIFix (st : Stepping) (ti : Nat) (t : Task) (f : CIFix) (r : Report) : Stepping := Id.run do
   let head := ([r.commit, ciHead t, f.head].find? (· != "")).getD ""
   let report : Handoff := { (default : Handoff) with
     role := r.role
@@ -604,7 +607,7 @@ def reportCIFix (st : Stepping) (ti : Nat) (t : Task) (r : Report) : Option Step
     if let some i := st.s.runningAgents.findIdx? (fun a => a.task == t.id && a.place == f.place) then
       st := { st with s.runningAgents := st.s.runningAgents.take i ++ st.s.runningAgents.drop (i + 1) }
   st := { st with s.tasks := putTask st.s.tasks ti { t with ciFix := some next } }
-  return some (afterCIFix st ti)
+  return afterCIFix st ti
 
 /-- Go's backward search, in `returnAttested`, of the effects from `from` on for the last `owe_task`
 of `id`, which then carries `why`. -/
@@ -1240,14 +1243,17 @@ def testingDecisions (s : State) («at» : Core.Time) (e : TestingEvent) : Stepp
     st := settleAttestations st
   return st
 
-/-- Go's `testingEvent` (`testing.go`): the decisions (`testingDecisions`), then a wait's bound drops that wait from the
-pending bounds, last. -/
-def testingEvent (s : State) («at» : Core.Time) (e : TestingEvent) : State × List Effect :=
+/-- `testing.go:366-405`: repair commands take their own branch before testing decisions. -/
+def testingDispatch (s : State) («at» : Core.Time) (e : TestingEvent) : Stepping :=
   let init : Stepping := { s, effects := [], «at» }
-  let st := if e.cause == CauseMergeReturn then ciMergeReturn init e.wait
-    else if e.cause == CauseCIReview then ciReviewResult init e.wait.task
-    else if e.cause == CauseCIStepReturn then ciStepReturn init e.wait
-    else testingDecisions s «at» e
+  if e.cause == CauseMergeReturn then ciMergeReturn init e.wait
+  else if e.cause == CauseCIReview then ciReviewResult init e.wait.task
+  else if e.cause == CauseCIStepReturn then ciStepReturn init e.wait
+  else testingDecisions s «at» e
+
+/-- A testing wait bound drops the matching wait after it decides (`testing.go:407-409`). -/
+def testingEvent (s : State) («at» : Core.Time) (e : TestingEvent) : State × List Effect :=
+  let st := testingDispatch s «at» e
   let st := if e.cause == CauseWaitBound then { st with s.waitBounds := st.s.waitBounds.filter (· != e.wait) } else st
   (st.s, st.effects)
 
@@ -1281,8 +1287,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if !found then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (noStepOfPlanWords r.role s.issue)
   let t := s.tasks.getD ti default
-  if !s.lingers && !s.outOfWorkflow && (t.state == TaskRunning || t.state == TaskPassed) then
-    if let some next := reportCIFix st ti t r then return settleStep (settleCI next)
+  if let some f := repairReportOf s t r then return settleStep (settleCI (reportCIFix st ti t f r))
   if t.state == TaskPassed then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (passedWords t.id s.issue)
   let stands := standing t

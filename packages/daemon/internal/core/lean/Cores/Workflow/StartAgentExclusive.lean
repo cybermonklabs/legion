@@ -148,44 +148,15 @@ theorem agentsMatch_comm (a b : AgentIdentity) : agentsMatch a b = agentsMatch b
   · exact Or.inl ⟨h2 ▸ h1, h2.symm⟩
   · exact Or.inr ⟨h2 ▸ h1, h2.symm⟩
 
-/-- The comparator `rememberRunningAgent` puts occupants in order with. -/
-abbrev byTask : AgentOccupant → AgentOccupant → Ordering := fun a b => compare a.task b.task
+/-- The comparison `rememberRunningAgent` uses for the task/place key. -/
+abbrev byTask := compareOccupants
 
-theorem byTask_eq {a b : AgentOccupant} : byTask a b = .eq ↔ a.task = b.task := by
-  simp only [byTask, Std.compare_eq_iff_eq]
+theorem byTask_eq {a b : AgentOccupant} : byTask a b = .eq ↔ (a.task, a.place) = (b.task, b.place) :=
+  compareOccupants_eq
 
-/-- In a list in strictly ascending task order, an occupant is named by its task. -/
-theorem unique_of_pairwise {l : List AgentOccupant} (hl : l.Pairwise (fun a b => a.task < b.task))
-    {x y : AgentOccupant} (hx : x ∈ l) (hy : y ∈ l) (h : x.task = y.task) : x = y := by
-  induction l with
-  | nil => simp at hx
-  | cons c l ih =>
-    rw [List.pairwise_cons] at hl
-    rcases List.mem_cons.1 hx with rfl | hx' <;> rcases List.mem_cons.1 hy with rfl | hy'
-    · rfl
-    · exact absurd (h ▸ hl.1 y hy') (String.lt_irrefl _)
-    · exact absurd (h ▸ hl.1 x hx') (String.lt_irrefl _)
-    · exact ih hl.2 hx' hy'
-
-theorem put_pairwise_task {l : List AgentOccupant} (hl : l.Pairwise (fun a b => a.task < b.task))
-    (v : AgentOccupant) : (put l v byTask).Pairwise (fun a b => a.task < b.task) := by
-  refine put_pairwise (R := fun a b : AgentOccupant => a.task < b.task) ?_ ?_ ?_ ?_ hl v
-  · intro a b
-    exact string_compare_lt a.task b.task
-  · intro a b c hab hbc
-    exact String.lt_trans hab hbc
-  · intro a b hlt hne
-    have hlt' : compare a.task b.task ≠ .lt := hlt
-    have hne' : compare a.task b.task ≠ .eq := hne
-    have hgt : compare a.task b.task = .gt := by
-      cases h : compare a.task b.task
-      · exact absurd h hlt'
-      · exact absurd h hne'
-      · rfl
-    exact (string_compare_gt a.task b.task).1 hgt
-  · intro a b h c
-    have hab : a.task = b.task := byTask_eq.1 h
-    exact ⟨fun hc => hab ▸ hc, fun hc => hab ▸ hc⟩
+theorem put_pairwise_task {l : List AgentOccupant} (hl : l.Pairwise OccupantBefore)
+    (v : AgentOccupant) : (put l v byTask).Pairwise OccupantBefore :=
+  put_occupants_pairwise hl v
 
 /-- `put` keeps every occupant of another task. -/
 theorem mem_put_of_ne {l : List AgentOccupant} {v x : AgentOccupant} (hx : x ∈ l) (hne : x.task ≠ v.task) :
@@ -208,8 +179,8 @@ theorem mem_put_of_ne {l : List AgentOccupant} {v x : AgentOccupant} (hx : x ∈
     · subst hji
       exfalso
       apply hne
-      have := byTask_eq.1 heq
-      rwa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, Option.getD_some] at this
+      have ht := (congrArg Prod.fst (byTask_eq.1 heq))
+      rwa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, Option.getD_some] at ht
     · rw [List.mem_iff_getElem]
       exact ⟨j, by simpa using hj, by rw [List.getElem_set_ne (Ne.symm hji)]⟩
 
@@ -231,66 +202,52 @@ theorem find?_put {l : List AgentOccupant} {v : AgentOccupant} {p : AgentOccupan
     obtain ⟨hi, heq⟩ := hf rfl
     have hli : p l[i] = false := by
       apply hp
-      have := byTask_eq.1 heq
-      rwa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some] at this
+      have ht := (congrArg Prod.fst (byTask_eq.1 heq))
+      rwa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some] at ht
     rw [List.set_eq_take_append_cons_drop, if_pos hi]
     conv => rhs; rw [← List.take_append_drop i l, List.drop_eq_getElem_cons hi]
     rw [List.find?_append, List.find?_append, List.find?_cons, List.find?_cons, hv, hli]
 
-/-- The first occupant a test finds in a list in task order, where the test holds of `v` and only of occupants of
-`v`'s task, is `v`. -/
-theorem find?_unique {l : List AgentOccupant} (hl : l.Pairwise (fun a b => a.task < b.task)) {v : AgentOccupant}
-    (hv : v ∈ l) {p : AgentOccupant → Bool} (hpv : p v = true) (hp : ∀ x, p x = true → x.task = v.task) :
+/-- The first occupant a test finds is `v` when the test is true only at `v`'s task and place. -/
+theorem find?_unique {l : List AgentOccupant} (hl : l.Pairwise OccupantBefore) {v : AgentOccupant}
+    (hv : v ∈ l) {p : AgentOccupant → Bool} (hpv : p v = true)
+    (hp : ∀ x, p x = true → (x.task, x.place) = (v.task, v.place)) :
     l.find? p = some v := by
   rcases h : l.find? p with _ | y
   · exact absurd hpv (by simpa using List.find?_eq_none.1 h v hv)
   · have hy := List.mem_of_find?_eq_some h
     have hpy := List.find?_some h
-    rw [unique_of_pairwise hl hy hv (hp y hpy)]
-
-/-- The list `forgetRunningAgent` leaves: the first occupant of the task taken out. -/
-def forgotten (l : List AgentOccupant) (task : String) : List AgentOccupant :=
-  let (i, found) := taskIndex (l.map fun a => { (default : Task) with id := a.task }) task
-  if found then l.take i ++ l.drop (i + 1) else l
+    rw [occupant_unique hl hy hv (hp y hpy)]
 
 theorem forget_runningAgents (q : Stepping) (task : String) (hk : q.s.runningAgentsKnown = true) :
-    (forgetRunningAgent q task).s.runningAgents = forgotten q.s.runningAgents task := by
-  unfold forgetRunningAgent forgotten
-  simp only [hk, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-  split <;> rfl
+    (forgetRunningAgent q task).s.runningAgents = forgotten q.s.runningAgents task (taskFix q.s task) := by
+  simp [forgetRunningAgent, leftAgents, hk]
 
-/-- What `forgotten` takes out is an occupant of the task: its index names one. -/
-theorem forgotten_cases (l : List AgentOccupant) (task : String) :
-    forgotten l task = l ∨
-      ∃ i, ∃ hi : i < l.length, l[i].task = task ∧ forgotten l task = l.take i ++ l.drop (i + 1) := by
+/-- `forgotten` removes only a matching task's non-repair occupant. -/
+theorem forgotten_cases (l : List AgentOccupant) (task : String) (fix : Option CIFix) :
+    forgotten l task fix = l ∨
+      ∃ i, ∃ hi : i < l.length, l[i].task = task ∧ forgotten l task fix = l.take i ++ l.drop (i + 1) := by
   unfold forgotten
-  generalize hti : taskIndex (l.map fun a => { (default : Task) with id := a.task }) task = r
-  obtain ⟨i, found⟩ := r
-  cases found
-  · exact Or.inl rfl
-  · right
-    have h := C5Frames.taskIndex_found (show (taskIndex (l.map fun a => { (default : Task) with id := a.task })
-      task).2 = true by rw [hti])
-    rw [hti] at h
-    obtain ⟨hlt, -, hid⟩ := h
-    simp only [List.length_map] at hlt
-    refine ⟨i, hlt, ?_, rfl⟩
-    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by simpa using hlt), Option.getD_some,
-      List.getElem_map] at hid
-    exact hid
+  cases h : l.findIdx? (forgettableOccupant fix task) with
+  | none => exact Or.inl rfl
+  | some i =>
+    obtain ⟨hi, hp, -⟩ := List.findIdx?_eq_some_iff_getElem.mp h
+    simp only [forgettableOccupant, Bool.and_eq_true, beq_iff_eq] at hp
+    exact Or.inr ⟨i, hi, hp.1, List.eraseIdx_eq_take_drop_succ l i⟩
 
-theorem forgotten_sublist (l : List AgentOccupant) (task : String) : (forgotten l task).Sublist l := by
-  rcases forgotten_cases l task with h | ⟨i, hi, -, h⟩
+theorem forgotten_sublist (l : List AgentOccupant) (task : String) (fix : Option CIFix) :
+    (forgotten l task fix).Sublist l := by
+  rcases forgotten_cases l task fix with h | ⟨i, hi, -, h⟩
   · rw [h]; exact List.Sublist.refl l
   · rw [h, ← List.eraseIdx_eq_take_drop_succ]
     exact List.eraseIdx_sublist l i
 
-theorem mem_forgotten {l : List AgentOccupant} {task : String} {x : AgentOccupant} (h : x ∈ forgotten l task) :
-    x ∈ l := (forgotten_sublist l task).subset h
+theorem mem_forgotten {l : List AgentOccupant} {task : String} {fix : Option CIFix} {x : AgentOccupant}
+    (h : x ∈ forgotten l task fix) : x ∈ l := (forgotten_sublist l task fix).subset h
 
-theorem mem_forgotten_of_ne {l : List AgentOccupant} {task : String} {x : AgentOccupant} (hx : x ∈ l)
-    (hne : x.task ≠ task) : x ∈ forgotten l task := by
-  rcases forgotten_cases l task with h | ⟨i, hi, hit, h⟩
+theorem mem_forgotten_of_ne {l : List AgentOccupant} {task : String} {fix : Option CIFix} {x : AgentOccupant} (hx : x ∈ l)
+    (hne : x.task ≠ task) : x ∈ forgotten l task fix := by
+  rcases forgotten_cases l task fix with h | ⟨i, hi, hit, h⟩
   · rw [h]; exact hx
   · rw [h]
     obtain ⟨j, hj, rfl⟩ := List.mem_iff_getElem.1 hx
@@ -305,9 +262,9 @@ theorem mem_forgotten_of_ne {l : List AgentOccupant} {task : String} {x : AgentO
         subst this
         exact absurd hit hne
 
-theorem find?_forgotten {l : List AgentOccupant} {task : String} {p : AgentOccupant → Bool}
-    (hp : ∀ x, x.task = task → p x = false) : (forgotten l task).find? p = l.find? p := by
-  rcases forgotten_cases l task with h | ⟨i, hi, hit, h⟩
+theorem find?_forgotten {l : List AgentOccupant} {task : String} {fix : Option CIFix} {p : AgentOccupant → Bool}
+    (hp : ∀ x, x.task = task → p x = false) : (forgotten l task fix).find? p = l.find? p := by
+  rcases forgotten_cases l task fix with h | ⟨i, hi, hit, h⟩
   · rw [h]
   · rw [h]
     conv => rhs; rw [← List.take_append_drop i l, List.drop_eq_getElem_cons hi]
@@ -337,7 +294,7 @@ theorem held_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step
     (hT : AwaitAgentRepeat.Takes s start ti step) (hk : s.runningAgentsKnown = true) :
     let t := s.tasks.getD ti default
     (AwaitAgentRepeat.held s at_ start ti step since).s.tasks = s.tasks.set ti { t with wait := WaitAgent } ∧
-    (AwaitAgentRepeat.held s at_ start ti step since).s.runningAgents = forgotten s.runningAgents t.id ∧
+    (AwaitAgentRepeat.held s at_ start ti step since).s.runningAgents = forgotten s.runningAgents t.id (taskFix s t.id) ∧
     (AwaitAgentRepeat.held s at_ start ti step since).s.runningAgentsKnown = s.runningAgentsKnown ∧
     (AwaitAgentRepeat.held s at_ start ti step since).s.ownArchitect = s.ownArchitect ∧
     (AwaitAgentRepeat.held s at_ start ti step since).s.owed =
