@@ -264,7 +264,7 @@ func guardEndsARealRolesHolder(t *testing.T, microVM bool) {
 	}()
 	defer func() {
 		cancel()
-		<-done
+		testwait.Receive(t, "the guard's return after its context ended", done)
 	}()
 
 	var kill memoryguard.Kill
@@ -912,7 +912,7 @@ func TestTheGuestWatchKeepsANonDumpableAgentsScore(t *testing.T) {
 	}()
 	defer func() {
 		cancel()
-		<-done
+		testwait.Receive(t, "the guest watch's return after its context ended", done)
 	}()
 	// The watch's first scan is its start's, done once the watch asks for the next one.
 	next := testwait.Receive(t, "the guest watch's first scan", clock.waits)
