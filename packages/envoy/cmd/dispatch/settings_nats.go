@@ -38,7 +38,7 @@ var _ = declareSettingGroup(settingGroup{
 				" At startup, Dispatch rejects a malformed proxy address or an address that contains an nkey seed. " +
 				"The error gives the setting name, not its value."},
 		{Name: "DISPATCH_NATS_DISABLED", Required: "no",
-			Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay is off." +
+			Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay and the writer of the private-projects bucket are off." +
 				" The database and live-socket paths still serve without a NATS connection."},
 	},
 })

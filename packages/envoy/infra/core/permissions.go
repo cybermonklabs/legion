@@ -69,16 +69,24 @@ func EdgePermissions(machineID string, projects []string) (Permissions, error) {
 
 // DispatchDurables are the fixed stream consumers whose Dispatch grant includes deletion
 // (natsgrant.DispatchDurables). The merge bot's runner durable is not one of them: mergebot's
-// TestRunnerConsumerUsesDispatchGrantWithoutDelete fails when it is.
+// TestRunnerConsumerUsesDispatchGrantWithoutDelete fails when it is. Nor is the CI intake's
+// dispatch-ci, which Dispatch never deletes.
 func DispatchDurables() []string {
 	return natsgrant.DispatchDurables()
 }
 
+// DispatchReservedDurables are every fixed durable Dispatch binds, which a hub reserves for one
+// Dispatch user: DispatchDurables and the two it never deletes (natsgrant.DispatchReservedDurables).
+func DispatchReservedDurables() []string {
+	return natsgrant.DispatchReservedDurables()
+}
+
 // DispatchPermissions is the grant of Dispatch's one NATS user, which envoy-dispatch and the
-// envoy-listener beside it share (natsgrant.Dispatch). It denies GitHub's lane and keeps Dispatch's
-// lane and the CI lane open. It also holds the webhook redelivery bucket's KV calls, which
-// Dispatch's carry of the sweep's rate-limit hold and its gate, which the listener's sweep waits
-// for, use, and which stay for as long as the gate ships (natsgrant.Dispatch says why).
+// envoy-listener beside it share (natsgrant.Dispatch). It keeps Dispatch's lane, GitHub's lane and
+// the CI lane open, and denies the listener's resume lane alone. It also holds the webhook
+// redelivery bucket's KV calls, which Dispatch's carry of the sweep's rate-limit hold and its gate,
+// which the listener's sweep waits for, use, and which stay for as long as the gate ships
+// (natsgrant.Dispatch says why).
 func DispatchPermissions(machineID string) Permissions {
 	return rules(natsgrant.Dispatch(machineID))
 }

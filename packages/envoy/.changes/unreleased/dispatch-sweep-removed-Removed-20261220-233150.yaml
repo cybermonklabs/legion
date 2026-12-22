@@ -13,8 +13,8 @@ body: |-
   build before this one can record its row while it serves beside this one or after a rollback.
   The lease pool keeps the sweep's connection for the webhook redelivery gate, which holds the
   sweep's lease (see the change note on the hold's handoff), so removing the sweep lowers neither
-  `store.LeasePoolSize` (35), nor the 127 connections a serving process opens to Postgres at most
-  (`store.ConnectionsPerProcess`), nor envoy-infra's `dispatchConnectionsPerPod` (127), which
+  `store.LeasePoolSize` (38), nor the 130 connections a serving process opens to Postgres at most
+  (`store.ConnectionsPerProcess`), nor envoy-infra's `dispatchConnectionsPerPod` (130), which
   matches it. envoy-infra's `gcp:Dispatch` renders
   `ENVOY_NATS_REPLICAS` from `natsReplicas` on the listener's `envoy-listener` alone, no longer on
   the app's `envoy-dispatch`.

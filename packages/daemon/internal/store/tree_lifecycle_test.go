@@ -208,7 +208,7 @@ func TestAReservationThatCommitsFirstRefusesAWaitingStart(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-admitted; !errors.Is(err, treelifecycle.ErrCleanupReserved) || !errors.Is(err, wait.ErrWaiting) {
+	if err := testwait.Receive(t, "the start's answer once the reservation committed", admitted); !errors.Is(err, treelifecycle.ErrCleanupReserved) || !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("start after the reservation committed = %v, want the reservation's wait", err)
 	}
 	var count int
@@ -362,6 +362,8 @@ func TestACleanupWaitsWhileAnotherCleanupsConfirmationIsPending(t *testing.T) {
 	case <-released:
 	case err := <-first:
 		t.Fatalf("the first cleanup = %v before it released the tree", err)
+	case <-testwait.Context(t).Done():
+		t.Fatal("the first cleanup neither released the tree nor ended within testwait's span")
 	}
 	if err := takeExclusiveForTest(ctx, fact); err != nil {
 		t.Fatal(err)
@@ -390,7 +392,7 @@ func TestACleanupWaitsWhileAnotherCleanupsConfirmationIsPending(t *testing.T) {
 	if err := fact.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-first; err != nil || firstReleases != 1 {
+	if err := testwait.Receive(t, "the first cleanup's confirmation", first); err != nil || firstReleases != 1 {
 		t.Fatalf("the first cleanup after the fact committed = %v after %d releases; want one release and a confirmation", err, firstReleases)
 	}
 }
@@ -430,7 +432,14 @@ func holdSerializerThenLock(t *testing.T, store *Store, lock string, step func()
 	done := make(chan error, 1)
 	go func() { done <- step() }()
 	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool { return waitingOnTheSerializer(t, store) }) {
-		t.Fatalf("the cleanup step never waited for the serializer (it returned %v)", <-done)
+		// A step that waits on the serializer unseen can never answer here: the fact holds the
+		// serializer until the deferred Rollback, so the answer is read only if it is there.
+		select {
+		case err := <-done:
+			t.Fatalf("the cleanup step never waited for the serializer (it returned %v)", err)
+		default:
+			t.Fatal("the cleanup step was not seen waiting for the serializer, and it has not returned")
+		}
 	}
 	lockCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -440,7 +449,7 @@ func holdSerializerThenLock(t *testing.T, store *Store, lock string, step func()
 	if err := fact.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-done; err != nil {
+	if err := testwait.Receive(t, "the cleanup step's answer", done); err != nil {
 		t.Fatalf("cleanup step after the fact committed: %v", err)
 	}
 }

@@ -93,6 +93,42 @@ func (c *Client) GetRepositoryInstallation(ctx context.Context, owner, repo stri
 	return c.do(ctx, wire.AppOperationRequest{Operation: wire.AppOperationGetRepositoryInstallation, Owner: owner, Repo: repo})
 }
 
+// HasNext reports whether GitHub advertised another page in the Link header.
+// Numbered listings ask Cipher for the next page; they do not follow the URL.
+func HasNext(answer Answer) bool {
+	_, ok := nextLinkTarget(answer.Header)
+	return ok
+}
+
+func nextLinkTarget(headers http.Header) (string, bool) {
+	for _, value := range headers.Values("Link") {
+		for link := range strings.SplitSeq(value, ",") {
+			target, params, found := strings.Cut(strings.TrimSpace(link), ";")
+			if !found || !strings.HasPrefix(target, "<") || !strings.HasSuffix(target, ">") || !nextRelation(params) {
+				continue
+			}
+			return target[1 : len(target)-1], true
+		}
+	}
+	return "", false
+}
+
+// nextRelation is whether a link's parameters name rel="next" among its relation types.
+func nextRelation(params string) bool {
+	for param := range strings.SplitSeq(params, ";") {
+		name, value, found := strings.Cut(strings.TrimSpace(param), "=")
+		if !found || !strings.EqualFold(name, "rel") {
+			continue
+		}
+		for relation := range strings.FieldsSeq(strings.Trim(value, `"`)) {
+			if strings.EqualFold(relation, "next") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // do sends body and answers GitHub's answer, the broker's refusal as a *RefusedError, or the
 // failure of the call itself: the caller's token unread, or no answer of the broker's.
 func (c *Client) do(ctx context.Context, body wire.AppOperationRequest) (Answer, error) {
