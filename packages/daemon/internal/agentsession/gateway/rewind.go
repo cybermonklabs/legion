@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
@@ -55,9 +56,12 @@ func (c *conn) rewind(ctx context.Context, actor event.Actor, p legionacp.Rewind
 	case err != nil:
 		return result, logError(sid, err)
 	}
-	cp, err := c.g.waitForEvent(ctx, sid, request+1, func(ev event.Event) bool {
+	outcome, err := c.g.waitForEvent(ctx, sid, request+1, func(ev event.Event) bool {
 		if ev.Kind == event.KindSessionEnded {
-			return true
+			body, err := event.Decode[struct {
+				RefusedRewinds []int64 `json:"refused_rewinds"`
+			}](ev.Body)
+			return err == nil && slices.Contains(body.RefusedRewinds, request)
 		}
 		r := rewindRef(ev)
 		return r != nil && r.RequestSeq == request
@@ -65,15 +69,15 @@ func (c *conn) rewind(ctx context.Context, actor event.Actor, p legionacp.Rewind
 	if err != nil {
 		return result, logError(sid, err)
 	}
-	if cp.Kind == event.KindSessionEnded {
-		return result, parameterError(sid, legionacp.ErrSessionEnded, "the session ended before the rewind committed")
+	if outcome.Kind == event.KindSessionEnded {
+		return legionacp.RewindResult{Reason: "the session closed before the rewind ran"}, nil
 	}
 	confirmed, err := c.g.log.ConfirmRewound(ctx, sid, request)
 	if err != nil {
 		return result, logError(sid, err)
 	}
-	if confirmed != cp.Seq {
-		return result, fmt.Errorf("rewind request %d committed checkpoint %d but confirmation returned %d", request, cp.Seq, confirmed)
+	if confirmed != outcome.Seq {
+		return result, fmt.Errorf("rewind request %d committed checkpoint %d but confirmation returned %d", request, outcome.Seq, confirmed)
 	}
 	return legionacp.RewindResult{Rewound: true}, nil
 }

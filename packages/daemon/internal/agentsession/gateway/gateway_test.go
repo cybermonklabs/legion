@@ -1511,3 +1511,82 @@ func (l *denyParentReads) Checkpoints(ctx context.Context, sid uuid.UUID) ([]ses
 	}
 	return l.Log.Checkpoints(ctx, sid)
 }
+
+func TestRewindRefusedWhenSessionCloses(t *testing.T) {
+	r := newRig(t)
+	c := r.dialStdio()
+	airClient(c)
+	sid := c.newSession()
+	openForkSource(r, sid, 2)
+
+	// A completed request must still succeed after a different request is refused.
+	actor := event.Person(testOwner)
+	completed, _, err := r.log.AppendInput(r.ctx, sid, actor, mustEvent(t, event.KindRewindRequested, event.AuthorGateway,
+		event.RewindRequested{HeadSeq: 2, ToSeq: 2}), sessionlog.AppendOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewindCheckpoint(r, sid, completed, 2, completed)
+	in, _, err := r.log.AppendInput(r.ctx, sid, actor, mustEvent(t, event.KindInput, event.AuthorGateway,
+		event.Input{DeliveryID: "start-held-tool", Source: event.SourceACP, Wake: true, Items: []event.Item{forkText(event.RoleUser, "start")}}), sessionlog.AppendOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.startTurn(sid, 1, in)
+	const callID = "held-tool"
+	r.write(sid, mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
+		CallID: callID, Turn: 1, Name: "bash", Placement: event.PlacementExecutor,
+	}))
+	head := r.write(sid, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{
+		CallID: callID, ExecutorID: "local", PID: 7, PGID: 7,
+	}))[0]
+
+	ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
+	defer cancel()
+	type outcome struct {
+		raw json.RawMessage
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		raw, err := c.conn.CallExtension(ctx, legionacp.MethodRewind, rewindRequest(sid, "after:2", head))
+		done <- outcome{raw, err}
+	}()
+	req := r.waitEvent(sid, event.KindRewindRequested, func(ev event.Event) bool { return ev.Seq > completed })
+	if _, err := c.conn.CallExtension(ctx, legionacp.MethodClose, legionacp.CloseParams{SessionID: sid.String(), Reason: "close while tool held"}); err != nil {
+		t.Fatal(err)
+	}
+	r.write(sid, mustEvent(t, event.KindCancelApplied, event.AuthorDriver, event.CancelApplied{Turn: 1, Code: event.CodeCancelled}))
+	r.write(sid, mustEvent(t, event.KindToolResult, event.AuthorExecutor, event.ToolResult{
+		CallID: callID, Status: event.StatusCancelled, Result: event.TextResult("stopped", false),
+	}))
+	r.endTurn(sid, 1, event.CodeCancelled, in)
+	ended := r.write(sid, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, struct {
+		event.SessionEnded
+		RefusedRewinds []int64 `json:"refused_rewinds"`
+	}{SessionEnded: event.SessionEnded{Code: event.CodeClosed}, RefusedRewinds: []int64{req.Seq}}))[0]
+
+	assertRefused := func(raw json.RawMessage, err error) {
+		t.Helper()
+		if ctx.Err() != nil {
+			t.Fatal("rewind waiter reached the test deadline without reading its session_ended refusal")
+		}
+		var got legionacp.RewindResult
+		if err != nil || json.Unmarshal(raw, &got) != nil || got.Rewound || got.Reason != "the session closed before the rewind ran" {
+			t.Fatalf("committed rewind refusal: %s, %v", raw, err)
+		}
+	}
+	got := <-done
+	assertRefused(got.raw, got.err)
+	retry := r.dialTCP()
+	airClient(retry)
+	assertRefused(retry.conn.CallExtension(ctx, legionacp.MethodRewind, rewindRequest(sid, "after:2", head)))
+	raw, err := retry.conn.CallExtension(ctx, legionacp.MethodRewind, rewindRequest(sid, "after:2", 2))
+	requireRewound(t, raw, err)
+	_, err = retry.conn.CallExtension(ctx, legionacp.MethodRewind, rewindRequest(sid, "after:2", ended))
+	requireForkRefusal(t, err, -32602, "session_ended", "")
+	after, err := r.log.Head(r.ctx, sid)
+	if err != nil || after.HeadSeq != ended {
+		t.Fatalf("closed session advanced beyond %d: %d, %v", ended, after.HeadSeq, err)
+	}
+}

@@ -385,6 +385,10 @@ type RewindParams struct {
 	Meta      map[string]any `json:"_meta,omitempty"`
 }
 
+// RewindResult reports a committed outcome, including on a retry. Rewound is true after the
+// checkpoint commits and the log confirms it. If a close refuses the request before its
+// checkpoint commits, Rewound is false and Reason is "the session closed before the rewind ran".
+// A fresh request on an ended session instead returns the session_ended error.
 type RewindResult struct {
 	Rewound bool           `json:"rewound"`
 	Reason  string         `json:"reason,omitempty"`
