@@ -17,6 +17,7 @@ import (
 // of another message, and another program's JSON, are skipped; a request line that does not read
 // is refused by its number.
 func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
+	t.Parallel()
 	fixtures, err := filepath.Glob(filepath.Join("testdata", "accesslog", "*.txt"))
 	if err != nil || len(fixtures) == 0 {
 		t.Fatalf("no access-log fixture under testdata/accesslog: %v", err)
@@ -166,6 +167,7 @@ func ok(int) int { return 200 }
 // each fail, naming the limit, and each beside the route at the bound, which passes. The
 // percentiles are by nearest rank.
 func TestTheAccessLogJudgeFailsARouteOverItsLimit(t *testing.T) {
+	t.Parallel()
 	// 1 to 100 ms: nearest rank puts p50 at 50, p95 at 95 and p99 at 99.
 	if r := reportRoute("GET /x", judgedLines(t, accessLogOf("/x", 100, func(i int) int64 { return int64(i + 1) }, ok)), -1); r.P50Ms != 50 || r.P95Ms != 95 || r.P99Ms != 99 {
 		t.Fatalf("1 to 100 ms read p50 %d, p95 %d, p99 %d; want 50, 95, 99 by nearest rank", r.P50Ms, r.P95Ms, r.P99Ms)
@@ -234,6 +236,7 @@ func judgedLines(t *testing.T, log string) []accessLine {
 // the offers of every mix line that one Dispatch route serves add up on that route's row: two
 // lines of the mix (the shared token's whoami and a personal token's) are one route of the log.
 func TestTheAccessLogJudgeFailsAnUnderDrivenRoute(t *testing.T) {
+	t.Parallel()
 	mix, err := parseRouteMix("test", strings.Join([]string{
 		"16.65 pod agent GET /api/v1/whoami",
 		"16.65 cli token GET /api/v1/whoami",
