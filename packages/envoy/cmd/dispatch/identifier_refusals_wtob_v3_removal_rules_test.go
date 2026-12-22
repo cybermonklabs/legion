@@ -51,8 +51,9 @@ type wtobV3OwnRemoval struct {
 	w, b                             wtobV3OwnSide
 }
 
-// delta is one side's window: the removal's two events, each event's publishes, and its
-// issue_sessions rows, created at 100 and 110 ms into the window.
+// delta is one side's window: the removal's two events, its subscription.removed's publishes, and
+// the issue_sessions table each side's capture reads, holding the rows its window changed; the
+// events are created 100 and 110 ms into the window.
 func (o wtobV3OwnRemoval) delta(side wtobV3OwnSide) *identifierRequestEffectDelta {
 	created := [2]string{side.win.Start.Add(100 * time.Millisecond).Format(time.RFC3339Nano), side.win.Start.Add(110 * time.Millisecond).Format(time.RFC3339Nano)}
 	topic, owners, project := "notifications.dispatch.issue."+wtobV3OwnIssue+".>", fmt.Sprintf(`"issue_key":%q,"artifact_id":null`, wtobV3OwnIssue), wtobV3OwnProject
@@ -105,10 +106,7 @@ func (o wtobV3OwnRemoval) delta(side wtobV3OwnSide) *identifierRequestEffectDelt
 		}
 		notes = append(notes, wtobFxNote(int64(i+1), subject, envelope, headers))
 	}
-	tables := map[string][]r4TableRow{"events": rows}
-	if side.sessions != nil {
-		tables["issue_sessions"] = side.sessions
-	}
+	tables := map[string][]r4TableRow{"events": rows, "issue_sessions": append([]r4TableRow{}, side.sessions...)}
 	d := wtobFxDelta(side.win, tables, map[string][]map[string]any{"nats": notes}, map[string]int64{"nats_stream_head": int64(len(notes))})
 	d.Projects = map[string]string{wtobV3OwnIssue: wtobV3OwnProject}
 	return d
@@ -170,7 +168,7 @@ func wtobV3TestWB12e(t *testing.T) {
 		t.Helper()
 		o := wtobV3RecordedOwnRemoval()
 		edit(&o)
-		wtobV3ExpectNamed(t, name, "compat rule WB-12e", wtobFxEffects(compareWToB, o.build(), builders...))
+		wtobV3ExpectNamed(t, name, "WB-12e", wtobFxEffects(compareWToB, o.build(), builders...))
 	}
 	named("B's actor naming another session", func(o *wtobV3OwnRemoval) {
 		o.b.actor = `{"kind":"session","id":"ar1os-1-person-scope-other","owner":"ada@example.test"}`
