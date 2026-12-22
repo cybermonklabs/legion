@@ -366,7 +366,8 @@ A short walk does not reduce those arms' candidate count below the exact sort's 
 Meaning statements inline the one-row query-parameter CTE and use a custom plan for each execution, so costing can see the bound project and inactive filters even after the connection caches the prepared statement.
 Window arms that join an owner before the candidate limit use a primary-key lookup, so a join does not compare every window with every owner.
 This changes no candidate limit or ranking.
-Keyword statements keep the default plan-cache policy, and keep `q`, the one-row query-parameter CTE, materialized, save the one a search at a past time of comments, documents or both sends without `keywords_only`, which inlines `q` (above; `searchParameters.keywordStatement`).
+Keyword statements keep `q`, the one-row query-parameter CTE, materialized, save the one a search at a past time of comments, documents or both sends without `keywords_only`, which inlines `q` (above; `searchParameters.keywordStatement`).
+In a keyword transaction they run at the default plan-cache policy; a meaning search whose embedding fails answers with a keyword statement in its own transaction, under `force_custom_plan`.
 The related-item check's cross-project ask read uses the same fallback.
 `?kind=`, repeated once per kind wanted (`issue`, `document`, `comment`, `ask`, `message`), ranks, counts and pages those kinds alone, so `results`, `total`, `reachable`, `limit` and `offset` are the named kinds' rows, in the keyword path and in the meaning one alike;
 a request naming no kind searches every kind, as the route always has.
