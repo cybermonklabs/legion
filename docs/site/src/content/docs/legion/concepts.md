@@ -268,10 +268,14 @@ An integration task has testing or review steps and no implementation step.
 Its steps attest only the tasks it lists in `attests`, in the same form as `needs`.
 For example, a test task that needs `api` and `ui` can list only `api` in `attests`: the test still runs against the joined work of both tasks, but its result attests only `api`.
 Without `attests`, or with an empty `attests` (for example, `attests=""`), its steps attest no task: a need supplies the work and orders it, and makes no step attest that work or that work wait for a step.
-Legion ignores a reference that names no task in the plan or a task with no implementation step, since a failure returns work to an implementation step.
-A testing or review step of a task with an implementation step attests its own task once the task's last implementation step is behind it, and then each other task its `attests` lists; a step before that implementation step attests only the other listed tasks.
+A testing or review step attests its own task once the task's last implementation step is behind it, then each other implementing task listed in `attests`.
+Before that implementation step, it attests only the listed tasks.
+Legion refuses an `attests` reference that names no task in the plan, a task of another issue, or a task the listing task does not need.
+A listed task with no implementation step adds nothing to attest, since a failure returns work to an implementation step.
+Reordering an `attests` list does not count as changing the task.
+A later plan version cannot add or remove an attester of a running, held, or passed task.
 The owner's acceptance attests no task.
-A run that started before task attestations keeps its original completion rules and does not use `attests`.
+A run that started before task attestations keeps its original completion rules and does not use `attests`; Legion takes a version that adds or changes a list in such a run and tells the architect once that the list selects nothing there.
 
 The owner writes the plan as the issue's `plan.md` document, with a `plan_task` block for each task,
 such as `:::plan_task{#a steps="implementer reviewer"}`, whose text says what the task must deliver, and
@@ -921,7 +925,16 @@ and the base. The issue then ends by that architect's `done` on a child, or by a
 a root, without waiting for the base to merge. The merge that carries the change to the default
 branch or to a branch that is not another issue's closes the open pull requests of the issue's
 other tasks, with `Merged in #<n>.`, and the production check, where the project runs one, waits
-for it. A path into another issue's join branch ([another issue's
+for it. A wait on the branch of another task of the other issue is carried by the merge of that
+issue's task that merges into the default branch only where GitHub shows that task's branch
+holding the change: the daemon asks GitHub's compare of the merge commit the change stands at on
+that branch with the head of the merged pull request, whose tree the merge puts on the default
+branch whether GitHub merged or squashed it, and opens the check where the answer is ahead or
+identical. Any other answer, a failed read, or a commit the record does not hold spends the
+wait, opens no check, and tells the architect in a `pr-merged-into-base` notice that Legion cannot
+confirm the change reached the default branch. A merge into the join branch made of the pull
+request's own head leaves the wait on that head, which a later merge of it carries. A path into
+another issue's join branch made of another branch ([another issue's
 branch](/legion/legion/running-legion/#the-github-apps)), directly or through another base, opens
 no production check, records no wait and closes no other task's pull request, and the
 `pr-merged-into-base` notice tells the architect why: the change does not reach its task's branch
@@ -1408,10 +1421,11 @@ daemon refuses a backward move of a closed issue. A requirement that the retro f
 the architect of the tree's root, which puts it to you as one decision. A requirement that another
 open child of the same parent carries is pending and goes to no one. If the issue is still open but
 its pull request merged, the retro reports an unmet requirement as a defect with `report_defect`,
-which starts the issue's next change. A pull request that merged into another issue's branch is the
-exception: that issue stays in `merging` until you, or for a child its architect, end it with
-`done`, so its retro sends an unmet requirement to the architect of the tree's root, as after a
-close.
+which starts the issue's next change. A pull request that merged into another issue's branch or a
+join branch is the exception: that issue stays in `merging` until you, or for a child its
+architect, end it with `done`, or, after a merge into a join branch, whose change is on no base,
+until a later merge of the task's branch, so its retro sends an unmet requirement to the architect
+of the tree's root, as after a close.
 
 The retro ends with its report, which rates the plan as every retro does, or 24 hours after it
 starts, with no rating. A `todo` that runs the issue again also ends it. The issue's status stays

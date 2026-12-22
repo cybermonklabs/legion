@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // readyChild stands waitRig's child at at with the owner's plan of two tasks: a (implementer,
@@ -164,7 +166,8 @@ func TestNoTaskStartsWhileATaskVerifies(t *testing.T) {
 			t.Parallel()
 			rig := readyChild(t, at)
 			issue := rig.issue(waitChild)
-			if err := store.Transact(rig.engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(rig.pool),
+			if err := store.TransactScoped(rig.engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), testpg.ForProject(rig.pool),
+				"start ready tasks in the child", treelock.Exclusive(),
 				func(ctx context.Context, tx pgx.Tx) error {
 					if err := rig.engine.ready(ctx, tx, issue, coreworkflow.ReadyCompletion, "", "a", claim.RoleReviewer, "task a passed its last step"); err != nil {
 						return err
@@ -452,7 +455,8 @@ func TestATodoOnARootStoppedWhileATaskVerifiesStartsNothing(t *testing.T) {
 				t.Fatalf("UNKNOWN: the todo was refused: %+v", result.Refusal)
 			}
 			released := rig.issue(waitRoot)
-			if err := store.Transact(rig.engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(rig.pool),
+			if err := store.TransactScoped(rig.engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), testpg.ForProject(rig.pool),
+				"start ready tasks after the root's release", treelock.Exclusive(),
 				func(ctx context.Context, tx pgx.Tx) error {
 					if err := rig.engine.ready(ctx, tx, released, coreworkflow.ReadyCompletion, "", "a", claim.RoleImplementer, "task a passed its last step"); err != nil {
 						return err

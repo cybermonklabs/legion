@@ -1804,9 +1804,8 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 	}
 	issue, at := s.issue, s.at()
 	r := e.reviewRound(s.roundAt(), row, pulls)
-	// At a join (tester+reviewer), the round's end, an approval or a request for changes, is the
-	// review step's report, which moves the task once each step of the join has reported
-	// (reportJoined).
+	// A joined review records its report here. The barrier returns failed work only after
+	// all current reports stand, including when the tester reports after the reviewer.
 	joined := s.walk.joinedPlace(claim.RoleReviewer)
 	if joined > 0 && r.invalidated {
 		task, _ := s.plan.TaskOf(s.walk.Task)
@@ -1822,9 +1821,15 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 			return false, err
 		}
 		if s.plan != nil && s.plan.TaskAttestations || record.IssueMerged(pulls.own) {
-			ready, err := e.rejectedAttestation(ctx, tx, s, row, pulls.own, r.other)
+			ready, inputsReturned, err := e.rejectedAttestation(ctx, tx, s, row, pulls.own, r.other, joined)
 			if err != nil || !ready {
-				return false, err
+				return inputsReturned, err
+			}
+			if inputsReturned {
+				s, err = e.scopeAgain(ctx, tx, s)
+				if err != nil {
+					return false, err
+				}
 			}
 		}
 		if joined > 0 {

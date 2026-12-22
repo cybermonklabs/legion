@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // walksTodaysLine marks run generation of key, which has started, as a run whose row of run_retros
@@ -1107,7 +1108,7 @@ func TestTheEndOfARetroBesideTheMergeIsTheEndOfItsStep(t *testing.T) {
 		}},
 		{name: "its bound", result: ResultStopped, end: func(t *testing.T, r *retroRig) {
 			r.at(RetroAfterCloseBound + time.Hour)
-			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(r.pool), "outbox", "retro-bound:LEGION-208:1", intake.RetroBoundEnded{Issue: key, Generation: 1},
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(r.pool), "outbox", "retro-bound:LEGION-208:1", intake.RetroBoundEnded{Issue: key, Generation: 1},
 				r.engine, admissionStub{}); err != nil {
 				t.Fatalf("the retro's bound row past its bound = %v, want the retro ended", err)
 			}

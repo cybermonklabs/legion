@@ -257,6 +257,11 @@ def failedInputs (s : State) (t : Task) (place entry : Int64) : List String := I
       failed := failed ++ [id]
   return failed
 
+def retriesListedInput (s : State) (t : Task) (role : String) : Bool :=
+  let (entry, _) := entryRun s.runs t.id t.«at» role
+  !(t.attestationTargets.getD []).isEmpty && implements t && !onMain t &&
+    (failedInputs s t t.«at» entry.entry).any (fun id => id != t.id)
+
 def putAttestation (evidence : List Attestation) (a : Attestation) : List Attestation :=
   let (old, ok) := evidenceOf evidence a.task a.attester a.position
   if ok && (compare a.attempt old.attempt).then (compare a.entry old.entry) == .lt then evidence

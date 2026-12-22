@@ -18,14 +18,26 @@ import (
 // is no longer current. The runner must ask T to join again, not release or strand M.
 func TestALoadedMergeGateRejoinsItsFinishedStaleAttester(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, source string }{{"current pass", "hb"}, {"old pass", "old-hb"}, {"missing pass", ""}} {
+	for _, tc := range []struct {
+		name, source string
+		named        bool
+	}{
+		{"current pass", "hb", true},
+		{"old pass", "old-hb", true},
+		{"missing pass", "", true},
+		{"ordinary need", "old-hb", false},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t, phase.Admitted, nil)
+			testerPlan := contractTask{id: "t", needs: []string{"b"}, roles: []string{"tester"}}
+			if tc.named {
+				testerPlan.attests = []string{"b"}
+			}
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
 				if err := putContractPlan(ctx, tx, true,
 					contractTask{id: "b", roles: []string{"implementer"}},
 					contractTask{id: "m", needs: []string{"t"}, roles: []string{"implementer"}},
-					contractTask{id: "t", needs: []string{"b"}, roles: []string{"tester"}}); err != nil {
+					testerPlan); err != nil {
 					return err
 				}
 				const generation = 7
@@ -86,9 +98,9 @@ func TestALoadedMergeGateRejoinsItsFinishedStaleAttester(t *testing.T) {
 					mergers++
 				}
 			}
-			if tc.source == "hb" {
+			if tc.source == "hb" || !tc.named {
 				if m.At <= 1 || tester.State != workflow.TaskDone || joins != 0 || mergers != 1 {
-					t.Fatalf("fresh evidence did not move just m to merge: %s effects=%v", describeTasks(after), kindsOf(effects))
+					t.Fatalf("the gate did not move just m to merge when no required evidence was missing: %s effects=%v", describeTasks(after), kindsOf(effects))
 				}
 				return
 			}

@@ -1,16 +1,20 @@
 # Rolling back explicit task attestations
 
-Before rollback, have plan authors and automation omit the `attests` attribute from `plan_task` blocks in Dispatch plan documents they submit to `register_plan`.
-Keep the attribute out of submissions until every daemon again runs the release you are rolling back from.
+Pause routine plan registrations before rollback, and resume them only when every daemon again runs the release that reads `attests`.
+While draining plans, register only replacements whose testing and review steps attest the same tasks on both releases.
 Keep the current daemons running on the database while you drain the plans that block rollback.
 
-Use [the daemon's database connection](../kubernetes/reaching-the-daemons-database-by-hand.md) to list the plans that block the rollback:
+The migration saves the older release's targets for plans already in the database so that an upgrade does not change what their steps attest.
+For a task with no implementation step, a null list on the current release attests no other task.
+The current release keeps only stored entries that name tasks with an implementation step in the same plan, in list order.
+The earlier release walks `needs` through tasks with no implementation step and takes the first implementing tasks it reaches, in plan task order.
+
+Use [the daemon's database connection](../kubernetes/reaching-the-daemons-database-by-hand.md) to list plans with different targets on the two releases.
+The rows marked `blocks_rollback` are the plans a run is still using or can take on its first step.
 
 ```sql
-select distinct selected.issue, selected.generation
-from plan_tasks selected
-where selected.attests is not null
-  and (
+select distinct selected.issue, selected.generation,
+  (
     (
       exists (select 1 from issues i where i.key = selected.issue and i.generation = selected.generation)
       and exists (
@@ -30,40 +34,69 @@ where selected.attests is not null
       select 1 from issues i
       where i.key = selected.issue and i.phase in ('admitted', 'awaiting_person')
     )
+  ) as blocks_rollback
+from plan_tasks selected
+where not exists (
+    select 1 from plan_steps s
+    where s.issue = selected.issue and s.generation = selected.generation
+      and s.task = selected.task and s.type = 'implementation'
+  )
+  and array(
+    select named.task
+    from unnest(coalesce(selected.attests, '{}')) with ordinality named(task, position)
+    where exists (
+      select 1 from plan_steps s
+      where s.issue = selected.issue and s.generation = selected.generation
+        and s.task = named.task and s.type = 'implementation'
+    )
+    order by named.position
+  ) <> array(
+    with recursive reachable(task) as (
+      select unnest(selected.needs)
+      union
+      select unnest(input.needs)
+      from reachable r
+      join plan_tasks input on input.issue = selected.issue and input.generation = selected.generation
+        and input.task = r.task
+      where not exists (
+        select 1 from plan_steps s
+        where s.issue = input.issue and s.generation = input.generation
+          and s.task = input.task and s.type = 'implementation'
+      )
+    )
+    select r.task from reachable r
+    where exists (
+      select 1 from plan_steps s
+      where s.issue = selected.issue and s.generation = selected.generation
+        and s.task = r.task and s.type = 'implementation'
+    )
+    order by r.task
   )
 order by selected.issue, selected.generation;
 ```
 
-1. Let each listed plan at the issue's current generation finish, or move the issue to `backlog` to cancel its run.
+1. Let each blocking plan at the issue's current generation finish, or move the issue to `backlog` to cancel its run.
    Stopping a task is not enough because a stopped task can restart.
 
-2. For a listed generation-zero plan, have its owner register a later version without `attests`.
+2. For a blocking generation-zero plan, have its owner register a later version that attests the same tasks on both releases.
    If Dispatch shows an unrecorded issue as done or canceled, move it to `backlog` before registering the new version.
-   Give each implementation task the testing or review it needs under the default selection from `needs`.
-   A new plan at the current generation can supersede the generation-zero plan without deleting its stored list.
-   If the issue still waits for its first step and that list remains, follow step 3.
+   List the earlier release's targets in `attests`, in plan task order, or omit `attests` if that release reaches no implementation tasks.
+   A new plan at the current generation can supersede the generation-zero plan without deleting it.
+   If the issue still waits for its first step and the generation-zero plan still blocks rollback, follow step 3.
 
-3. If an issue still waits for its first step and any generation holds a list, let the first step run or move the issue to `backlog`.
-   If the first step takes a plan with a list, finish or cancel the run as in step 1.
+3. If an issue still waits for its first step and any generation blocks rollback, let the first step run or move the issue to `backlog`.
+   If the first step takes a plan that blocks rollback, finish or cancel the run as in step 1.
    For a parked child whose merge history has been answered, request new work: that starts a next change whose first step writes a newer row.
-   For a root that left before its first step and still appears in the blocking read, re-admit it and drain it as in step 1.
+   For a root that left before its first step and still blocks rollback, re-admit it and drain it as in step 1.
    For a member held at `admitted` while its tree lingers, release it into a tree that adopts it, or re-admit the root.
    For an issue in the default-steps group, the owner cannot register a plan; its first step selects the project's default steps.
 
-4. Repeat the blocking read.
-   If you cannot drain a listed plan, keep the current release.
+4. Repeat the inventory query.
+   If you cannot clear all rows marked `blocks_rollback`, keep the current release.
    Do not clear a stored selection or change a task's state in the database to pass the check.
 
-5. Once the blocking read is empty, stop every daemon on the database.
-   Run the query below and save its output before the way back drops `attests`.
-   It includes issues with a list in any generation, not just issues that blocked the rollback.
-
-   ```sql
-   select distinct issue
-   from plan_tasks
-   where attests is not null
-   order by issue;
-   ```
+5. Once no row is marked `blocks_rollback`, stop every daemon on the database.
+   Run the inventory query again and save every issue it lists, including rows that do not block rollback.
 
 6. Run the migration's way back as [The ways back a rollback runs](../kubernetes/the-ways-back-a-rollback-runs.md) describes.
    Pin the earlier daemon only after all the ways back succeed.

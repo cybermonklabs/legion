@@ -376,6 +376,8 @@ structure Handoff where
   summary : String
   body : String
   auxiliary : Option AuxiliaryHandoff := none
+  /-- The handoff record that holds the report: the reporting row's `record` (Go `Handoff.Record`). -/
+  record : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.FailedInput` (`attest.go`). -/

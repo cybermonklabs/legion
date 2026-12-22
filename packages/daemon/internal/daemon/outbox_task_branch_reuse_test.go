@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -161,10 +162,7 @@ func TestRegisterPlanStartsAReaddedTaskAfterGitHubRecovers(t *testing.T) {
 			if got := failedReads.Load(); got != wantFailedReads {
 				t.Fatalf("failed registration reads of %s = %d, want %d", branch, got, wantFailedReads)
 			}
-			if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := intake.SerializeFacts(ctx, tx); err != nil {
-					return err
-				}
+			if err := store.TransactScoped(pg.InClass(ctx, pg.ClassFacts), rig.pool, "start the first phase", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 				current, err := rig.records.Issue(ctx, tx, issue.Key)
 				if err != nil {
 					return err
