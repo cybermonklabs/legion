@@ -543,9 +543,9 @@ func proveObsoleteHoldsPlan(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixt
 			t.Fatal("v87 grandfathered plan stopped before continuing its stored entry")
 		}
 	}
-	want := readObsoleteHoldsEntry(t, r.st.Pool(), f.Issue, f.Task)
-	if !sameObsoleteHoldsEntry(f.Entry, want) {
-		t.Fatal("obsolete-holds stored plan did not keep its implementing entry")
+	now := readObsoleteHoldsEntry(t, r.st.Pool(), f.Issue, f.Task)
+	if !keptObsoleteHoldsEntry(t, r, f, now) {
+		t.Fatalf("obsolete-holds stored plan did not keep its implementing entry: stored %+v, now %+v", f.Entry, now)
 	}
 	switch f.Form {
 	case "planner-blocks":
@@ -685,6 +685,44 @@ func proveObsoleteHoldsPlan(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixt
 	if err := r.st.Pool().QueryRow(t.Context(), `select generation from issues where key = $1`, f.Issue).Scan(&generation); err != nil || generation != f.Generation {
 		t.Fatalf("v87 %s reached done at generation %d, want its stored generation %d: %v", f.Form, generation, f.Generation, err)
 	}
+}
+
+// keptObsoleteHoldsEntry says whether now, the open run of f's task, holds the entry f stored: the
+// same task, place, role, claim, entry, branch and entry text, at f's own run or at a later run of
+// that place started again at that entry. The one start again at an entry is a relaunch on another
+// role profile (workflow's splitAtProfile). A release before the profile recorded none for its
+// launches, which reads as the legacy roles, so the candidate's first launch of such a claim, on the
+// rebuilt roles, ends the stored run and opens the next one under the same claim and entry. Each run
+// from the stored one up to now must then be ended at now's claim, entry and text, and the daemon's
+// log must name that many such starts again of f's place.
+func keptObsoleteHoldsEntry(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixture, now obsoleteHoldsEntry) bool {
+	t.Helper()
+	at := now
+	at.Starts = f.Entry.Starts
+	if !sameObsoleteHoldsEntry(f.Entry, at) || now.Starts < f.Entry.Starts {
+		return false
+	}
+	again := now.Starts - f.Entry.Starts
+	if again == 0 {
+		return true
+	}
+	var ended int64
+	if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from step_starts s
+		join step_starts o on (o.issue, o.generation, o.task, o.kind, o.place, o.starts) = (s.issue, s.generation, s.task, s.kind, s.place, $5)
+		where s.issue = $1 and s.task = $2 and s.kind = $3 and s.place = $4 and s.starts >= $6 and s.starts < $5
+			and s.run = 'ended' and s.claim = o.claim and s.entry = o.entry and s.entry_task = o.entry_task`,
+		f.Issue, f.Task, f.Entry.Kind, f.Entry.Place, now.Starts, f.Entry.Starts).Scan(&ended); err != nil {
+		t.Fatalf("read the runs of %s/%s from its stored run: %v", f.Issue, f.Task, err)
+	}
+	if ended != again {
+		return false
+	}
+	split := fmt.Sprintf(`"msg":"workflow: a relaunch on another role profile ends its agent's run and starts the step again","issue":%q,"task":%q,"kind":%q,"place":%d,`,
+		f.Issue, f.Task, f.Entry.Kind, f.Entry.Place)
+	testwait.Eventually(t, "the daemon's log to name each relaunch on another role profile that started "+f.Issue+"'s stored entry again", func() bool {
+		return int64(strings.Count(r.logs.String(), split)) == again
+	})
+	return true
 }
 
 // v87PlanVersion gives markdown as the next version of f's plan document with the command line
