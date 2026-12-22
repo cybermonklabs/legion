@@ -229,17 +229,17 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	ended, worked := endingOf(s, t, stands, row, entry)
 	pr := s.PullRequest
-	switch stands {
-	case Planning, Retro:
+	switch {
+	case stands == Planning || stands == Retro:
 		st.moveOn(ti, carried, ended, worked)
-	case Implementing:
+	case implementationCompletion(t, stands, r.Verdict):
 		switch {
 		case r.GitHubUnread && pr.State == PullRequestOpen && pr.Head != r.Commit:
-			st.tellPullRequestAtAnotherHead(t, r.Commit, pr)
+			st.tellPullRequestAtAnotherHead(t, stands, row, pr)
 		case appliesImplementation(pr):
 			st.moveOn(ti, carried, ended, worked)
 		}
-	case Testing, StepPhase:
+	case stands == Testing || stands == StepPhase:
 		if stands == StepPhase {
 			st.s.Rows = putRow(st.s.Rows, reviewedHead(row, entry, r))
 		}
@@ -249,7 +249,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		case VerdictFail:
 			st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
 		}
-	case Reviewing:
+	case stands == Reviewing:
 		st.settleRound(ti, row, before, at, carried, ended, worked)
 	}
 	if stands == Retro && r.Rating != 0 {
@@ -604,6 +604,17 @@ func stepAt(t Task, place int64) (LineStep, bool) {
 		return LineStep{}, false
 	}
 	return t.Line[place-1], true
+}
+
+func implementationCompletion(t Task, stands Phase, verdict string) bool {
+	if stands == Implementing {
+		return true
+	}
+	if stands != StepPhase || verdict != VerdictPass {
+		return false
+	}
+	step, _ := stepAt(t, t.At)
+	return step.Implements
 }
 
 // stepRow is the row of the step t stands at: its role's row at t's place, or the zero row rowAt

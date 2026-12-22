@@ -275,18 +275,11 @@ func ownOnMainFailure(t Task, row Row, r Report) bool {
 	return onMain(t) && returnsTask(t, row, r)
 }
 
-// implementsOnSettledPullRequest says whether the current report r is the completion of t's
-// implementation while t's own pull request, as the state holds it, can change no more and does not
-// hold r's commit: it is closed without merging (PullRequestClosed), or merged, into any branch, at
-// another head than r.Commit. Such a completion is refused, with its reason, and the issue stays in
-// implementing (LEGION's rulings of 2026-12-18 09:36Z and 15:40Z on its progress decision of
-// 2026-12-17 23:07Z, INFRA-3570). A completion is held only while its pull request can still change:
-// with no pull request known yet, the implementer's row records it, t stays in implementing, and the
-// pull request event that brings a pull request to the commit it reports moves t on (report,
-// pullRequestEvent). A completion at a merged pull request's head applies (appliesImplementation).
+// A closed pull request cannot reach the completion's commit. A merged one applies
+// only at its final head, since it cannot change head again.
 func implementsOnSettledPullRequest(s State, t Task, r Report) bool {
 	pr := s.PullRequest
-	return standing(t) == Implementing &&
+	return implementationCompletion(t, standing(t), r.Verdict) &&
 		(pr.State == PullRequestClosed || pr.State == PullRequestMerged && pr.Head != r.Commit)
 }
 

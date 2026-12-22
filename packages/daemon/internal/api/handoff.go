@@ -597,11 +597,13 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		if proof, goesOn = s.readAttestation(w, r, position, req.Commit, role); !goesOn {
 			return
 		}
-		// A completion the route could not read GitHub for says so on its fact
-		// (intake.HandoffComplete.GitHubUnread), which the workflow core holds to the record. The
-		// implementer's completion of implementing that carries no report is one the core refuses
-		// whatever GitHub shows (HANDOFF_REPORT_REQUIRED), so it reads nothing.
-		if role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers && req.Report != "" {
+		implementation := role == claim.RoleImplementer && stands == phase.Implementing && req.Report != ""
+		if stands == phase.Step && customStep && req.Verdict == "pass" && req.Report == "" &&
+			position.run.Ref.Place().TaskPlace() == position.at {
+			step, _ := record.StepOfPlace(position.steps, position.at)
+			implementation = step.Type == plan.TypeImplementation
+		}
+		if implementation && !position.lingers {
 			if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
 				return
 			}
