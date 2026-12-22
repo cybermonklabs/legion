@@ -15,9 +15,8 @@
 // image of each release it starts (//bazel/images) and names the loaded tag in
 // LEGION_TEST_NATS_IMAGE_<release, dots as underscores>, which the helper starts instead of the
 // digest, so it runs in the sandbox. Where the helper's environment names a release's own
-// nats-server binary (LEGION_TEST_NATS_SERVER_<release>), the helper runs that binary as a process
-// instead and needs no Docker: testnats_process_test, and the build Job of
-// scripts/e2e/daemon-go-job.sh.
+// nats-server binary (TESTNATS_SERVER_<release>), the helper runs that binary as a process
+// instead and needs no Docker, as in the build Job of scripts/e2e/daemon-go-job.sh.
 
 package testnats
 

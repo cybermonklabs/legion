@@ -14,26 +14,29 @@ daemon_go_results() {
       if . == $module then "."
       elif startswith($module + "/") then "./" + .[(($module | length) + 1):]
       else . end;
-    (reduce inputs as $event ({};
-      if ($event | type) == "object" and
-         ($event.Test | type) == "string" and ($event.Package | type) == "string" and
-         (["pass", "skip", "fail"] | index($event.Action)) != null and
-         ($event.Test | if $whole then test("^Test[\\p{L}\\p{Nd}_]*$") else $wanted[.] != null end)
+    (reduce inputs as $event ({results:{}, skipped:{}};
+      if ($event | type) != "object" or ($event.Test | type) != "string" or ($event.Package | type) != "string"
+      then .
+      elif $event.Action == "skip" and ($event.Test | contains("/"))
+      then ($event.Test | split("/")[0]) as $name |
+        if $wanted[$name] != null then .skipped[$name] += 1 else . end
+      elif (["pass", "skip", "fail"] | index($event.Action)) != null and
+           ($event.Test | if $whole then test("^(Test|Fuzz|Example)[\\p{L}\\p{Nd}_]*$") else $wanted[.] != null end)
       then
         (if $event.Action == "fail" then 3 elif $event.Action == "skip" then 2 else 1 end) as $rank |
-        .[$event.Test][$event.Package] = ([.[$event.Test][$event.Package] // 0, $rank] | max)
-      else . end)) as $results |
+        .results[$event.Test][$event.Package] = ([.results[$event.Test][$event.Package] // 0, $rank] | max)
+      else . end)) as $out |
     if $whole then
-      [$results | keys[] | select($wanted[.] == null)] as $extra |
+      [$out.results | keys[] | select($wanted[.] == null)] as $extra |
       if ($extra | length > 0) then
         error("Go ran tests outside the whole-package inventory: \($extra | join(", "))")
       else . end
     else . end |
     $names[] as $name |
-    ($results[$name] // {}) as $packages |
+    ($out.results[$name] // {}) as $packages |
     ([$packages[]] | max // 0) as $rank |
     ($packages | keys | map(package_name) | sort | if length == 0 then "none" else join(",") end) as $where |
-    [$name, (["MISSING", "PASS", "SKIP", "FAIL"][$rank]), $where] | @tsv
+    [$name, (["MISSING", "PASS", "SKIP", "FAIL"][$rank]), $where, ($out.skipped[$name] // 0)] | @tsv
   ' "$log"
 }
 
@@ -214,15 +217,17 @@ daemon_go_main() {
       release=$("$scratch/bin/nats-server" --version)
       release=${release##* v}
       go -C packages/envoy build -o "$scratch/bin/natsimage" ./internal/testnats/cmd/natsimage || return 3
+      [[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "invalid nats-server release: $release" >&2; return 3; }
       export LEGION_TEST_NATS_IMAGE_HELPER="$scratch/bin/natsimage"
-      export "LEGION_TEST_NATS_SERVER_${release//./_}=$scratch/bin/nats-server"
+      export "TESTNATS_SERVER_${release//./_}=$scratch/bin/nats-server"
       echo "NATS image helper: $scratch/bin/natsimage, running nats-server $release as a process"
     fi
   fi
-  local whole actual_steps=$scratch/executed-steps.ndjson
+  local whole actual_steps=$scratch/executed-steps.ndjson actual_skips=$scratch/subtest-skips.tsv subtest_count
   [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
   go_flags=(-count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}")
   : >"$actual_steps"
+  : >"$actual_skips"
   while IFS= read -r step; do
     n=$((n + 1))
     dir=$(jq -r '.dir' <<<"$step")
@@ -239,13 +244,13 @@ daemon_go_main() {
     if [ "$whole" = true ]; then
       # Ask Go on the Job: the checked-out sources, build flags and cgo must be those of the run.
       if ! listing=$(env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
-        "${go_test[@]}" -list '^Test' "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
+        "${go_test[@]}" -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
         printf 'step %s: Go could not list %s tests\n%s\n' "$n" "${packages[0]}" "$listing" >&2
         cat "$errors" >&2
         return 3
       fi
       if ! names=$(jq -Rsec '
-        [splits("\n") | select(test("^Test[\\p{L}\\p{Nd}_]*$"))] |
+        [splits("\n") | select(test("^(Test|Fuzz|Example)[\\p{L}\\p{Nd}_]*$"))] |
         if length == 0 then error("Go listed no tests")
         elif length != (unique | length) then error("Go listed duplicate test names")
         else sort end' <<<"$listing"); then
@@ -261,7 +266,7 @@ daemon_go_main() {
         local -a skip=()
         [ -z "$pg_pattern" ] || skip=(-skip "^($pg_pattern)\$")
         daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
-          "${go_test[@]}" -json "${go_flags[@]}" -run '^Test' "${skip[@]}" "${packages[@]}" || return 3
+          "${go_test[@]}" -json "${go_flags[@]}" "${skip[@]}" "${packages[@]}" || return 3
         step_status=$status
       fi
       if [ -n "$pg_pattern" ]; then
@@ -288,17 +293,23 @@ daemon_go_main() {
     gcloud storage cp "$logged" "$destination/step-$n.log"
     gcloud storage cp "$errors" "$destination/step-$n.stderr.log"
     daemon_go_results "$logged" "$names" "$module" "$whole" > "$out/step-$n.verdict" || return 3
-    while IFS=$'\t' read -r name result where; do
+    while IFS=$'\t' read -r name result where subtest_count; do
       printf -v row '%s\t%s\t%s\t%s' "$n" "$name" "$result" "$where"
       verdict_rows+=("$row")
+      if [ "$subtest_count" -gt 0 ]; then
+        printf '%s\t%s\t%s\n' "$n" "$name" "$subtest_count" >>"$actual_skips"
+      fi
     done < "$out/step-$n.verdict"
   done < <(jq -c '.steps[]' "$config")
   [ -z "$nats_pid" ] || kill "$nats_pid" 2>/dev/null || true
   local status_json
   status_json=$(printf '%s\n' "${step_codes[@]}" | jq -s '.')
-  jq --arg job "${JOB_NAME:-}" --argjson postgresql "$postgresql" --argjson statuses "$status_json" --slurpfile steps "$actual_steps" '
+  jq --arg job "${JOB_NAME:-}" --argjson postgresql "$postgresql" --argjson statuses "$status_json" \
+    --slurpfile steps "$actual_steps" --rawfile skips "$actual_skips" '
       del(.go_module_cache_misses, .go_module_cache_miss_count) |
-      .job = $job | .steps = $steps | .step_exit_codes = $statuses | .postgresql = $postgresql
+      .job = $job | .steps = $steps | .step_exit_codes = $statuses | .postgresql = $postgresql |
+      .skipped_subtests = [$skips | splits("\n") | select(length > 0) | split("\t") |
+        {step:(.[0] | tonumber), test:.[1], count:(.[2] | tonumber)}]
     ' "$config" > "$out/run.json"
   if ! { [ -n "$cache_baseline" ] &&
     daemon_go_module_downloads "$download_cache" > "$scratch/module-downloads-after" &&

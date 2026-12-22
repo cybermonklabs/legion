@@ -12,7 +12,7 @@
 // monitoring endpoint, its configuration at /etc/nats.conf when the start gives one, capped at one
 // CPU and 512 MiB, its server's log written to the start's Log file as it comes; a start answers
 // once the server has logged that it is ready. A release whose binary
-// LEGION_TEST_NATS_SERVER_<release> names runs as a process of that binary instead (serverOf,
+// TESTNATS_SERVER_<release> names runs as a process of that binary instead (serverOf,
 // startProcess), with the same JetStream, trace, monitoring endpoint and configuration, on a
 // machine that has no Docker.
 //

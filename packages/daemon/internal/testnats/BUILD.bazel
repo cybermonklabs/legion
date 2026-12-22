@@ -89,27 +89,3 @@ go_test_part(
     services = [],
     tags = ["requires-docker"],
 )
-
-# The same row with the helper given the release's own nats-server binary, which it runs as a
-# process (natsimage's process mode, the one the build Job of scripts/e2e/daemon-go-job.sh runs the
-# daemon's grant rows in): it needs no Docker and loads no image.
-go_test_part(
-    name = "testnats_process_test",
-    of = "testnats_test",
-    args = [
-        "-test.run",
-        anchored(_CONTAINER_TESTS),
-    ],
-    data = [
-        "//bazel/tools:nats_server_2_15_4",
-        "//packages/envoy/internal/testnats/cmd/natsimage",
-    ],
-    env = {
-        "LEGION_TEST_NATS_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsimage)",
-        "LEGION_TEST_NATS_MONITOR_URL": "",
-        "LEGION_TEST_NATS_SERVER_2_15_4": "$(rlocationpath //bazel/tools:nats_server_2_15_4)",
-        "LEGION_TEST_NATS_URL": "",
-    },
-    env_inherit = [],
-    services = [],
-)

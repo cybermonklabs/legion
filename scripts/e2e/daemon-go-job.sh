@@ -48,8 +48,8 @@ scratch=$((${disk%Gi} - 2))Gi
 for pair in "${envs[@]}"; do
   [[ $pair =~ ^LEGION_[A-Z0-9_]+= ]] || refuse "invalid --env: $pair"
   case "${pair%%=*}" in
-    LEGION_TEST_PG_DSN|LEGION_E2E_PG_DSN|LEGION_GO_JOB_ARTIFACTS|LEGION_TEST_NATS_URL|LEGION_TEST_NATS_MONITOR_URL|LEGION_PREPUSH_STRACE|LEGION_TEST_NATS_IMAGE_HELPER|LEGION_TEST_NATS_SERVER_*)
-      refuse 'runner-owned names: LEGION_TEST_PG_DSN LEGION_E2E_PG_DSN LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL LEGION_PREPUSH_STRACE LEGION_TEST_NATS_IMAGE_HELPER LEGION_TEST_NATS_SERVER_*' ;;
+    LEGION_TEST_PG_DSN|LEGION_E2E_PG_DSN|LEGION_GO_JOB_ARTIFACTS|LEGION_TEST_NATS_URL|LEGION_TEST_NATS_MONITOR_URL|LEGION_PREPUSH_STRACE|LEGION_TEST_NATS_IMAGE_HELPER)
+      refuse 'runner-owned names: LEGION_TEST_PG_DSN LEGION_E2E_PG_DSN LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL LEGION_PREPUSH_STRACE LEGION_TEST_NATS_IMAGE_HELPER' ;;
   esac
 done
 root=$(cd "$here/../.." && pwd)
@@ -61,7 +61,8 @@ root=$(cd "$here/../.." && pwd)
 # and checkout with this function.
 daemon_go_tools_tar() {
   tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh report-port.sh \
-    -C "$root" .github/scripts/fetch-ci-tool.sh .github/scripts/ci-tools.sh .github/ci-tools.yaml
+    -C "$root" .github/scripts/fetch-ci-tool.sh .github/scripts/ci-tools.sh \
+    -C "${2:-$root}" .github/ci-tools.yaml
 }
 # daemon_go_pg_stat_tests: the tests that the go_test_part targets of the BUILD.bazel text on stdin
 # run on //bazel/postgres:server_pg_stat, one a line: a target that sets
@@ -70,19 +71,37 @@ daemon_go_tools_tar() {
 # no list it can read, since its tests would then run on the other server with nothing to say so.
 daemon_go_pg_stat_tests() {
   python3 -c 'import ast, re, sys
-for part in re.findall(r"go_test_part\((.*?)\n\)", sys.stdin.read(), re.S):
-    if not re.search(r"(?:\"DISPATCH_TEST_DATABASE_URL_FROM\"\s*:|\bDISPATCH_TEST_DATABASE_URL_FROM\s*=)\s*\"DISPATCH_PG_STAT_DATABASE_URL\"", part):
-        if not re.search(r"services\s*=\s*\[[^\]]*\"postgres_pg_stat\"", part):
+tree = ast.parse(sys.stdin.read())
+markers = {"DISPATCH_PG_STAT_DATABASE_URL", "postgres_pg_stat"}
+unread = {id(node) for node in ast.walk(tree)
+          if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in markers}
+for part in tree.body:
+    call = part.value if isinstance(part, ast.Expr) else None
+    if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "go_test_part"):
+        continue
+    found = unread.intersection(id(node) for node in ast.walk(call))
+    if not found:
+        continue
+    unread.difference_update(found)
+    kwargs = {kw.arg: kw.value for kw in call.keywords}
+    args = kwargs.get("args")
+    items = args.elts if isinstance(args, ast.List) else []
+    tests = []
+    for flag, value in zip(items, items[1:]):
+        if not (isinstance(flag, ast.Constant) and flag.value == "-test.run"):
             continue
-    run = re.search(r"\"-test\.run\",\s*anchored\(\[(.*?)\]\)", part, re.S)
-    try:
-        tests = ast.literal_eval("[" + run.group(1) + "]") if run else []
-    except (SyntaxError, ValueError):
-        tests = []
-    if not tests or not all(isinstance(test, str) and re.fullmatch(r"Test\w*", test) for test in tests):
-        name = re.search(r"name\s*=\s*\"([^\"]+)\"", part)
-        sys.exit("cannot read the tests of %s, which runs on the pg_stat server" % (name.group(1) if name else "a go_test_part"))
-    print("\n".join(tests))'
+        if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "anchored" and len(value.args) == 1:
+            try:
+                tests = ast.literal_eval(value.args[0])
+            except (SyntaxError, ValueError):
+                pass
+        break
+    if not isinstance(tests, list) or not tests or not all(isinstance(test, str) and re.fullmatch(r"Test\w*", test) for test in tests):
+        name = kwargs.get("name")
+        sys.exit("cannot read the tests of %s, which runs on the pg_stat server" % (name.value if isinstance(name, ast.Constant) else "a go_test_part"))
+    print("\n".join(tests))
+if unread:
+    sys.exit("pg_stat routing outside a supported go_test_part")'
 }
 ref=$(git -C "$root" rev-parse --verify "$ref^{commit}" 2>/dev/null) || refuse 'ref is not a commit'
 mkdir -p "${TMPDIR:-$HOME/.cache}"
@@ -312,8 +331,9 @@ if [ "$dry" = false ]; then
     refuse "the tree the Job tests pins no jj in .github/ci-tools.yaml"
   [[ $jj_digest =~ ^[0-9a-f]{64}$ ]] || refuse "the tree the Job tests pins no jj in .github/ci-tools.yaml"
   jj_object="gs://$bucket/out/builds/$project/jj/$jj_digest/jj"
-  # shellcheck disable=SC2016 # the words the bash it starts expands
-  jj_copy=$(daemon_go_shared "$jj_object" "$work/jj" env CI_TOOLS_MANIFEST="$work/tested/.github/ci-tools.yaml" bash -c '. "$0" && ci_tools_fetch jj "$1"' "$root/.github/scripts/ci-tools.sh") ||
+  # shellcheck disable=SC2016,SC2329 # the child shell expands these words; daemon_go_shared calls it
+  daemon_go_jj() { CI_TOOLS_MANIFEST="$work/tested/.github/ci-tools.yaml" bash -c '. "$0" && ci_tools_fetch jj "$1"' "$root/.github/scripts/ci-tools.sh" "$1"; }
+  jj_copy=$(daemon_go_shared "$jj_object" "$work/jj" daemon_go_jj) ||
     refuse "no copy of jj at $jj_object"
   read -r jj_gen jj_sha <<<"$jj_copy"
   [ "$jj_sha" = "$jj_digest" ] || refuse "$jj_object records sha256 $jj_sha, not $jj_digest, the jj binary the tested tree pins"
@@ -324,11 +344,11 @@ if [ "$dry" = false ]; then
     [ "$(uname -m)" = x86_64 ] || refuse "the build nodes are x86_64, and this $(uname -m) machine would fetch another nats-server"
     # ci-tools.sh reads the row as every reader of the manifest does, in a shell of its own so its
     # functions stay out of this one.
-    nats_digest=$(CI_TOOLS_MANIFEST="$root/.github/ci-tools.yaml" bash -c '. "$0" && ci_tools_digest nats-server' "$root/.github/scripts/ci-tools.sh") ||
+    nats_digest=$(CI_TOOLS_MANIFEST="$work/tested/.github/ci-tools.yaml" bash -c '. "$0" && ci_tools_digest nats-server' "$root/.github/scripts/ci-tools.sh") ||
       refuse '.github/ci-tools.yaml names no nats-server digest'
     [[ $nats_digest =~ ^[0-9a-f]{64}$ ]] || refuse '.github/ci-tools.yaml names no nats-server digest'
     nats_object="gs://$bucket/out/builds/$project/nats-server/$nats_digest/nats-server"
-    nats_copy=$(daemon_go_shared "$nats_object" "$work/nats-server" env CI_TOOLS_MANIFEST="$root/.github/ci-tools.yaml" "$root/.github/scripts/fetch-ci-tool.sh" nats-server) ||
+    nats_copy=$(daemon_go_shared "$nats_object" "$work/nats-server" env CI_TOOLS_MANIFEST="$work/tested/.github/ci-tools.yaml" "$root/.github/scripts/fetch-ci-tool.sh" nats-server) ||
       refuse "no copy of nats-server at $nats_object"
     read -r nats_gen nats_sha <<<"$nats_copy"
     nats_server=$(jq -cn --arg object "$nats_object" --arg generation "$nats_gen" --arg sha256 "$nats_sha" '{object:$object,generation:$generation,sha256:$sha256}')
@@ -399,7 +419,7 @@ if [ "$dry" = false ]; then
     gcloud storage cp --if-generation-match=0 "$patch" "$input/change.patch"
     patch_gen=$(gcloud storage objects describe "$input/change.patch" --format='value(generation)')
   fi
-  daemon_go_tools_tar "$work/tools.tar"
+  daemon_go_tools_tar "$work/tools.tar" "$work/tested"
   tools_sha=$(sha256sum "$work/tools.tar" | cut -d ' ' -f1)
   gcloud storage cp --if-generation-match=0 "$work/tools.tar" "$input/tools.tar"
   tools_gen=$(gcloud storage objects describe "$input/tools.tar" --format='value(generation)')
@@ -463,7 +483,7 @@ if jq -e 'any(.[]; .whole_package)' <<<"$step_json" >/dev/null; then
       then error("Job changed a requested step")
     elif any($steps[] | select(.whole_package); .tests |
         (type != "array" or length == 0 or length != (unique | length) or
-          any(.[]; type != "string" or (test("^Test[\\p{L}\\p{Nd}_]*$") | not))))
+          any(.[]; type != "string" or (test("^(Test|Fuzz|Example)[\\p{L}\\p{Nd}_]*$") | not))))
       then error("whole-package step has no valid Go test inventory")
     else $steps end' "$out/run.json") || exit 3
 fi
@@ -490,11 +510,15 @@ jq --arg job "$job" --argjson failed "$failed_pods" '.job=$job | .job_failed_pod
 mv "$work/run.json" "$out/run.json"
 gcloud storage cp "$out/run.json" "$output/run.json" || exit 3
 result=0 skipped=()
+declare -A subtest_skips=()
+while IFS=$'\t' read -r number name count; do
+  subtest_skips["$number:$name"]=$count
+done < <(jq -r '.skipped_subtests[]? | [.step, .test, .count] | @tsv' "$out/run.json")
 if jq -e 'any(.step_exit_codes[]; . != 0)' "$out/run.json" >/dev/null; then result=1; fi
 while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   [ -n "$number" ] && [ -n "$name" ] && [ -n "$packages" ] || exit 3
   case "$job_verdict" in PASS|FAIL|SKIP|MISSING) ;; *) exit 3 ;; esac
-  printf 'RESULT %s %s packages=%s\n' "$name" "${job_verdict,,}" "$packages"
+  printf 'RESULT %s %s packages=%s skipped_subtests=%s\n' "$name" "${job_verdict,,}" "$packages" "${subtest_skips[$number:$name]:-0}"
   case "$job_verdict" in
     PASS) ;;
     SKIP) [[ " ${skipped[*]} " == *" $name "* ]] || skipped+=("$name") ;;

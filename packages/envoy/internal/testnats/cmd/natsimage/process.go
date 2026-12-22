@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,23 +15,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats/cmd/natsimage/helper"
 )
 
-// serverOf is the nats-server binary of release that LEGION_TEST_NATS_SERVER_<release, dots as
-// underscores> names, "" where it is unset: an absolute path, or a path in the test's runfiles
-// under RUNFILES_DIR, else TEST_SRCDIR, as Bazel sets them. A start of such a release runs that
-// binary as a process rather than a container, for a machine with no Docker, such as the build
-// Job of scripts/e2e/daemon-go-job.sh. The release tarball .github/ci-tools.yaml pins for 2.15.4
-// holds the same nats-server bytes as the image that release's start otherwise runs.
+// serverOf reads the absolute path to the release binary from Bazel's nats_servers tool
+// or from the build Job. A missing variable keeps the container path for that release.
 func serverOf(release string) (string, error) {
-	name := "LEGION_TEST_NATS_SERVER_" + strings.ReplaceAll(release, ".", "_")
+	name := "TESTNATS_SERVER_" + strings.ReplaceAll(release, ".", "_")
 	binary := os.Getenv(name)
 	if binary == "" || filepath.IsAbs(binary) {
 		return binary, nil
 	}
-	root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
-	if root == "" {
-		return "", fmt.Errorf("%s names %s in the test's runfiles, but neither RUNFILES_DIR nor TEST_SRCDIR is set", name, binary)
-	}
-	return filepath.Join(root, filepath.FromSlash(binary)), nil
+	return "", fmt.Errorf("%s must name an absolute path to nats-server, got %q", name, binary)
 }
 
 // processReadyTimeout bounds the wait for nats-server to publish its listeners.

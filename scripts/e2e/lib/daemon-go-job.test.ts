@@ -393,7 +393,6 @@ test("the client refuses a runner-owned environment name", () => {
     ["LEGION_TEST_PG_DSN", "LEGION_TEST_PG_DSN"],
     ["LEGION_PREPUSH_STRACE", "LEGION_PREPUSH_STRACE"],
     ["LEGION_TEST_NATS_IMAGE_HELPER", "LEGION_TEST_NATS_IMAGE_HELPER"],
-    ["LEGION_TEST_NATS_SERVER_2_15_4", "LEGION_TEST_NATS_SERVER_*"],
   ]) {
     const result = run(
       "--ref",
@@ -451,7 +450,7 @@ test("verdicts require top-level events and retain each package's worst result",
   );
   expect(result.exitCode).toBe(0);
   expect(result.stdout.toString()).toBe(
-    "TestPass\tPASS\t./a\nTestFail\tFAIL\t./a\nTestSkip\tSKIP\t./a\nTestMissing\tMISSING\tnone\nTestSharedSkip\tSKIP\t./a,./b\nTestSharedFail\tFAIL\t./a,./b\nTestParent\tMISSING\tnone\n"
+    "TestPass\tPASS\t./a\t0\nTestFail\tFAIL\t./a\t0\nTestSkip\tSKIP\t./a\t0\nTestMissing\tMISSING\tnone\t0\nTestSharedSkip\tSKIP\t./a,./b\t0\nTestSharedFail\tFAIL\t./a,./b\t0\nTestParent\tMISSING\tnone\t0\n"
   );
 });
 
@@ -487,7 +486,7 @@ test("a step's verdicts come out whole when its names pass the 128 KiB argument 
   );
   expect(result.stderr.toString()).toBe("");
   expect(result.exitCode).toBe(0);
-  expect(result.stdout.toString()).toBe(names.map((name) => `${name}\tPASS\t./a\n`).join(""));
+  expect(result.stdout.toString()).toBe(names.map((name) => `${name}\tPASS\t./a\t0\n`).join(""));
 });
 
 test("Go JSON events distinguish NUL output, printed pass lines and package results", () => {
@@ -535,7 +534,7 @@ func TestShared(t *testing.T) { t.Skip("skip") }
   );
   expect(result.exitCode).toBe(0);
   expect(result.stdout.toString()).toBe(
-    "TestShared\tSKIP\t./a,./b\nTestNeverRan\tMISSING\tnone\nTestOnlyA\tPASS\t./a\n"
+    "TestShared\tSKIP\t./a,./b\t0\nTestNeverRan\tMISSING\tnone\t0\nTestOnlyA\tPASS\t./a\t0\n"
   );
 });
 
@@ -1029,6 +1028,9 @@ test("the client reads the nats-server digest as ci-tools.sh reads it, quoted an
       `\n  - # the daemon Job's server\n    name: nats-server\n${row[1]}    digest: "${digest}"\n`
     )
   );
+  fixtureGit(repo, ["add", ".github/ci-tools.yaml"]);
+  fixtureGit(repo, ["commit", "-qm", "quote the tested tree's NATS digest"]);
+  writeFileSync(manifest, text.replace(row[0], row[0].replace(digest, "e".repeat(64))));
   const bin = join(dir, "bin");
   mkdirSync(bin);
   const calls = join(dir, "calls");
@@ -1086,6 +1088,9 @@ test("the client refuses with exit 2 where the manifest has no nats-server row",
     manifest,
     text.replace("\n  - name: nats-server\n", "\n  - name: nats-server-renamed\n")
   );
+  fixtureGit(repo, ["add", ".github/ci-tools.yaml"]);
+  fixtureGit(repo, ["commit", "-qm", "omit the tested tree's NATS row"]);
+  writeFileSync(manifest, text);
   const bin = join(dir, "bin");
   mkdirSync(bin);
   const calls = join(dir, "calls");
@@ -2381,7 +2386,7 @@ test("the client reports a step whose requested test skipped as a skip, not a fa
   const skipped = step(join(dir, "SKIP"));
   expect(skipped.exitCode).toBe(4);
   expect(skipped.stdout.toString()).toContain(
-    "RESULT TestArtifact skip packages=./internal/intake\n"
+    "RESULT TestArtifact skip packages=./internal/intake skipped_subtests=0\n"
   );
   expect(skipped.stdout.toString()).toContain("VERDICT skip tests=TestArtifact\n");
   expect(skipped.stdout.toString()).not.toContain("VERDICT fail");
@@ -2755,6 +2760,33 @@ test("the client refuses a step whose server it cannot tell", () => {
   expect(result.stderr.toString()).toContain("cannot tell which server CI runs");
 });
 
+test("the client refuses pg_stat routing hidden inside an unsupported BUILD target", () => {
+  const dir = scratch();
+  const repo = checkout(dir, {
+    "packages/daemon/internal/admit/BUILD.bazel":
+      'custom_test(name = "stats", services = ["postgres_pg_stat"])\n',
+  });
+  const result = client(
+    repo,
+    [
+      "--ref",
+      "HEAD",
+      "--step",
+      "packages/daemon:./internal/admit:TestFirst",
+      "--session",
+      "abc",
+      "--session-title",
+      "fixture",
+      "--dry-run",
+      "--out",
+      join(dir, "out"),
+    ],
+    { LEGION_BUILD_JOB_SETTINGS: validSettings(dir) }
+  );
+  expect(result.exitCode).toBe(2);
+  expect(result.stderr.toString()).toContain("pg_stat routing outside a supported go_test_part");
+});
+
 test("a package named with a trailing slash or as . routes its pg_stat tests, and a pattern is refused", () => {
   const dir = scratch();
   const repo = checkout(dir, {
@@ -2880,6 +2912,14 @@ func TestFirst(t *testing.T) {
 func TestSecond(t *testing.T) {
   if os.Getenv("DISPATCH_TEST_DATABASE_URL_FROM") != "DISPATCH_PG_STAT_DATABASE_URL" { t.Fatal("wrong server") }
 }
+func FuzzInventory(f *testing.F) {
+  f.Add("seed")
+  f.Fuzz(func(t *testing.T, seed string) { t.Skip("fixture skip") })
+}
+func Example() {
+  // Output:
+}
+func BenchmarkUnselected(b *testing.B) {}
 `,
     "packages/daemon/internal/admit/external_test.go": `package admit_test
 import "testing"
@@ -2924,7 +2964,7 @@ func TestNotInThisBuild(t *testing.T) { t.Fatal("wrong build") }
     `#!/bin/bash
 set -o pipefail
 if [ "\${DROP_RESULT:-}" = yes ] && [ "$3" = test ] && [ "$4" = -json ]; then
-  ${JSON.stringify(go)} "$@" | jq -c 'select(.Test != "TestNeverInACallersStaleList")'
+  ${JSON.stringify(go)} "$@" | jq -c 'select(.Test != "FuzzInventory")'
 else
   exec ${JSON.stringify(go)} "$@"
 fi
@@ -2943,7 +2983,7 @@ fi
   });
   expect(JSON.parse(readFileSync(join(dropped, "run.json"), "utf8")).step_exit_codes).toEqual([0]);
   expect(readFileSync(join(dropped, "verdict.tsv"), "utf8")).toContain(
-    "1\tTestNeverInACallersStaleList\tMISSING\tnone\n"
+    "1\tFuzzInventory\tMISSING\tnone\n"
   );
   const remote = join(dir, "remote");
   mkdirSync(remote);
@@ -2957,8 +2997,11 @@ fi
   });
   const run = JSON.parse(readFileSync(join(remote, "run.json"), "utf8"));
   expect(run.step_exit_codes).toEqual([0]);
+  expect(run.skipped_subtests).toEqual([{ step: 1, test: "FuzzInventory", count: 1 }]);
   const verdict = readFileSync(join(remote, "verdict.tsv"), "utf8").trimEnd().split("\n").sort();
   expect(verdict).toEqual([
+    "1\tExample\tPASS\t./internal/admit",
+    "1\tFuzzInventory\tPASS\t./internal/admit",
     "1\tTestFirst\tPASS\t./internal/admit",
     "1\tTestNeverInACallersStaleList\tPASS\t./internal/admit",
     "1\tTestSecond\tPASS\t./internal/admit",
@@ -3643,7 +3686,7 @@ exec sleep 30
       `#!/bin/bash
 if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
 if [ "$3" = build ]; then printf '%s %s\\n' "$PWD" "$*" >> "$BUILDS"; : > "$5"; exit 0; fi
-printf '%s\\n' "\${LEGION_TEST_NATS_IMAGE_HELPER-unset}" "\${LEGION_TEST_NATS_SERVER_2_15_3-unset}" > "$LEGION_GO_JOB_ARTIFACTS/helper-env.txt"
+printf '%s\\n' "\${LEGION_TEST_NATS_IMAGE_HELPER-unset}" "\${TESTNATS_SERVER_2_15_3-unset}" > "$LEGION_GO_JOB_ARTIFACTS/helper-env.txt"
 echo '{"Action":"pass","Package":"example.test/daemon/internal/daemon","Test":"TestFake"}'
 `,
       { mode: 0o755 }
