@@ -511,8 +511,10 @@ var stateEnumeratedFields = []EnumeratedField{
 	// `unclassified` below that contract (shaping.go's withoutUnadmittedHeldWords);
 	// `awaiting_children` arrived at gateBasisContract, and a row of it is served as
 	// `children_first` below that contract; `close_waits` arrived at defectCallsContract, and a
-	// row of it is served as `at_work` below that contract; `design_report` arrived at
-	// workStartContract, and a row of it is served as `design_gate` below that contract
+	// row of it is served as `at_work` below that contract; `root_merge_read` arrived at
+	// blockedCycleAndMergeReadContract, and a row of it is served as `tree_closed` below that
+	// contract; and `design_report` arrived at workStartContract, and a row of it is served as
+	// `design_gate` below that contract. Those are the four words the strip stands another in for
 	// (shaping.go's heldReasonStandIn).
 	{Answer: AnswerState, KeyPath: "admission.held.*.reason", Values: heldReasons},
 	// `holdReason` of a held issue, why it is held (api.Issue.HoldReason, record.HoldReason).
@@ -671,9 +673,12 @@ var lineKinds = []EnumeratedValue{
 // `task_stopped`, a task its owner stopped, arrived at OwnerPlanContract (version.go's 219). So
 // it is written out value by value, sorted by value, as waitAnswers is. The gate-basis entry adds
 // `awaiting_children`, a parent waiting on its open children (record.HeldAwaitingChildren), in its
-// own file. The defect-calls entry adds `close_waits`, and the work-start entry adds
-// `design_report`. Those words are registered by their entries rather than by this list,
-// since older readers do not know them.
+// own file, the defect-calls entry adds `close_waits`, a merged issue whose close waits in
+// verifying (record.HeldCloseWaits), in its own file, the blocked-cycle-and-merge-read entry
+// adds `root_merge_read`, an issue of a tree whose root's request for new work waits for its merge
+// read (record.HeldRootMergeRead), in its own file, and the work-start entry adds
+// `design_report` (record.HeldDesignReport). It names each constant rather than reading
+// record.HeldReasons, because a word added to the ladder later arrives at its own contract.
 var heldReasons = []EnumeratedValue{
 	// Older daemon answers can carry this value. Keep it in the reader's domain, not in admission.
 	{Value: "accepted_ancestor", Since: heldContract},

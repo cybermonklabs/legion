@@ -1657,9 +1657,17 @@ func phaseStandIn(at phase.Phase) phase.Phase {
 // before gateBasisContract gave it its own (dispatch://INFRA-3320 R13). `close_waits` is served as
 // `at_work`: the word a merged issue whose close waits read before defectCallsContract gave the
 // wait its own word, in `merging`, the phase a reader below verifyingContract is served for it
-// (phaseStandIn), and in `verifying` from that entry on. `design_report` is served as `design_gate`:
-// older readers do not distinguish an architect's report from approval. All three stand-ins
-// arrived with the field at heldContract, so no reader that knows `admission.held` refuses them
+// (phaseStandIn), and in `verifying` from that entry on. `root_merge_read` is served as
+// `tree_closed`, held by the same root: the owed members of a re-admitted root whose request for
+// new work waits for its merge read read `tree_closed` before blockedCycleAndMergeReadContract
+// gave the wait its own while the root's linger deadline was still ahead, and `design_gate` once
+// it had passed. The strip stands one word in for each word, whatever state the row's issue is
+// in, and of those two only `tree_closed` is true in both windows: the root is closed and
+// lingers. `design_gate`, a person's approval owed, is not what holds such an issue, so a reader
+// below the entry reads `tree_closed` after the deadline too. `design_report` is served as
+// `design_gate`: older readers do not distinguish an architect's report from approval.
+// `children_first`, `at_work`, `tree_closed` and `design_gate` arrived with the field at
+// heldContract, so no reader that knows `admission.held` refuses any of them
 // (fieldArrivals.heldBack). Every other word the table holds back has no older word of its own and
 // is served as `unclassified` (withoutUnadmittedHeldWords).
 func heldReasonStandIn(reason record.HeldReason) (record.HeldReason, bool) {
@@ -1668,6 +1676,8 @@ func heldReasonStandIn(reason record.HeldReason) (record.HeldReason, bool) {
 		return record.HeldChildrenFirst, true
 	case record.HeldCloseWaits:
 		return record.HeldAtWork, true
+	case record.HeldRootMergeRead:
+		return record.HeldTreeClosed, true
 	case record.HeldDesignReport:
 		return record.HeldDesignGate, true
 	}
@@ -2197,22 +2207,24 @@ func withoutUnadmittedHoldReason(issue Issue, restore int) (Issue, bool) {
 // reader does not admit. It follows the declared table (answers.go's heldReasons) and takes any
 // word the table holds back from restore (fieldArrivals.heldBack says which words and why): today
 // the `children_before_retro` and `task_stopped` of OwnerPlanContract, the `awaiting_children` of
-// gateBasisContract, the `close_waits` of defectCallsContract and the `design_report` of
-// workStartContract, and tomorrow any word the table gives a later arrival. A reader from
-// heldContract up to such a contract reads `reason` with a `z.enum` of the words before it and
-// refuses the whole body for another.
+// gateBasisContract, the `close_waits` of defectCallsContract, the `root_merge_read` of
+// blockedCycleAndMergeReadContract and the `design_report` of workStartContract, and tomorrow any
+// word the table gives a later arrival. A reader from heldContract up to such a contract reads
+// `reason` with a `z.enum` of the words before it and refuses the whole body for another.
 //
 // The row is rewritten rather than dropped, which is where this parts company with
 // withoutUnadmittedStrandedStates: an older word does stand for it. A word an older word of the
 // field stands in for is served as that word, with its `heldBy`, which names what that word names
 // (heldReasonStandIn): `awaiting_children` as `children_first`, the wait that word named before
 // gateBasisContract gave it its own; `close_waits` as `at_work`, the word a merged issue whose
-// close waits read before defectCallsContract gave the wait its own; and `design_report` as
-// `design_gate`, the older word for a design hold. Every other such word is served as
-// `unclassified` with no `heldBy`: each issue of the two holds OwnerPlanContract added
+// close waits read before defectCallsContract gave the wait its own; `root_merge_read` as
+// `tree_closed`, held by the same root; and `design_report` as `design_gate`, the older word for
+// a design hold. Every other such word is served as `unclassified` with no `heldBy`: each issue
+// of the two holds OwnerPlanContract added
 // read `unclassified` at every daemon before that contract, and a word no row of the table
-// declares is no word any older reader is known to admit. `unclassified` and all three
-// stand-ins arrived with the field, so every reader that knows the field admits them. So the
+// declares is no word any older reader is known to admit. `unclassified`, `children_first`,
+// `at_work`, `tree_closed` and `design_gate` all arrived with the field, so every reader that
+// knows the field admits them. So the
 // row is served as that reader read it before, and every other row as it stands.
 //
 // A state whose rows name no such word is returned as it is, with no copy made. Otherwise the

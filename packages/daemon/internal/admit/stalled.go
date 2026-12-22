@@ -492,15 +492,18 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // one walk of the record package (record.Waiting) and a second derivation is the fault
 // dispatch://INFRA-2560 was filed for.
 //
-// Seven words silence. They are waits by design as the ladder names them: a tree whose
+// Eight words silence. They are waits by design as the ladder names them: a tree whose
 // root waits on a person, which only a person's act moves (root_awaiting_person); a parent that
 // held a phase start because a child of it is still open, which its children's finishing moves
 // (awaiting_children, dispatch://INFRA-3320); a tree whose design gate is closed, waiting for
 // approval (design_gate); an issue whose first worker waits for its architect's report
 // (design_report); an issue a Dispatch blocked-by link holds (dispatch_blocker); an issue the
-// children-first rule holds (children_first); and a merged issue whose close waits in verifying,
+// children-first rule holds (children_first); a merged issue whose close waits in verifying,
 // for its checks, its production check, a defect or an issue beneath it, which the daemon closes
-// once that wait ends (close_waits). R5's
+// once that wait ends (close_waits); and an issue of a tree whose root's request for new work
+// waits for the daemon's read of its earlier merge (root_merge_read): the read's answer ends that
+// wait, or, where the read ended unread or stopped, a person's act ends it, which merge-unread
+// tells the controller. R5's
 // fourth wait, "an issue that needs a slot and holds none, whatever holds its start", is no word
 // of the ladder's: it is the line's own membership, an entry holding no slot (record.LineEntry.Holds).
 // A tree-level hold can keep an issue out of the line instead. The test of that wait is the
@@ -547,6 +550,7 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // this table would otherwise be ignored quietly, which is the fault rather than a new place to
 // hide it.
 var silencedTree = map[record.HeldReason]bool{
+	record.HeldRootMergeRead:       true,
 	record.HeldTreeClosed:          false,
 	record.HeldTreeParked:          false,
 	record.HeldLabelOff:            false,
