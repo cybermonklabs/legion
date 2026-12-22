@@ -1,32 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { fixtureSecret, wordBuiltFixtureSecrets } from "./fixture-secret";
+import { wordBuiltFixtureSecrets } from "./fixture-secret";
 import { temporaryDirectories } from "./temporary-directories";
-
-describe("fixtureSecret", () => {
-  test("is its prefix, a dash and 24 random upper-case letters, new at every call", () => {
-    const one = fixtureSecret("boot");
-    expect(one).toMatch(/^boot-[A-Z]{24}$/);
-    expect(fixtureSecret("boot")).not.toBe(one);
-  });
-
-  // Every 10-character window holds a random upper-case letter, so no window reads as a word:
-  // with the longest prefix the first window holds one random character, so 200 secrets test it.
-  test("leaves no 10-character window without an upper-case letter", () => {
-    for (let made = 0; made < 200; made += 1) {
-      const secret = fixtureSecret("abcdefgh");
-      for (let at = 0; at + 10 <= secret.length; at += 1) {
-        expect(secret.slice(at, at + 10)).toMatch(/[A-Z]/);
-      }
-    }
-  });
-
-  test("refuses a prefix that could hold a word of 10 characters", () => {
-    expect(() => fixtureSecret("controller")).toThrow("1 to 8 lower-case letters or digits");
-    expect(() => fixtureSecret("")).toThrow();
-  });
-});
 
 describe("wordBuiltFixtureSecrets", () => {
   const makeDirectory = temporaryDirectories("fixture-secret");

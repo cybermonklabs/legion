@@ -671,7 +671,7 @@ var (
 	// ForwardMergeQueryInvalid is a forward read without a branch or two immutable commits.
 	ForwardMergeQueryInvalid = Condition{"forward merge query invalid"}
 	// CIVerificationQueryInvalid is a CI verification read whose query names no issue key, no
-	// GitHub repository, no positive pull-request number or no 40-character lowercase hex commit.
+	// GitHub repository, no positive pull-request number or no whole commit id (commitid.Valid).
 	CIVerificationQueryInvalid = Condition{"ci verification query invalid"}
 	// CIVerificationNotFound is a CI verification read of an issue the caller cannot see, of an
 	// issue whose effective repository is another one, or of a head the CI bucket holds no record of.
@@ -830,6 +830,9 @@ var (
 	// DesignGateChangesDayInvalid is GET /api/v2/design-gate-changes's day that is missing or no
 	// UTC date, YYYY-MM-DD.
 	DesignGateChangesDayInvalid = Condition{"design gate changes day invalid"}
+	// WorkflowChangesDayInvalid is GET /api/v2/workflow-changes's day that is missing or no UTC
+	// date, YYYY-MM-DD.
+	WorkflowChangesDayInvalid = Condition{"workflow changes day invalid"}
 )
 
 // The conditions of what the caller's credential covers.

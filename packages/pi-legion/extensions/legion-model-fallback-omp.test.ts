@@ -56,7 +56,7 @@ const PROVIDERS: readonly StandinProvider[] = [
 
 /**
  * The pane's overlay, in the shape INFRA's own operator overlay carries
- * (deploy/kubernetes/operator-route/overlay.yml, docs/kubernetes.md "Operator configuration"):
+ * (deploy/kubernetes/operator-route/overlay.yml, docs/kubernetes/operator-configuration.md "Operator configuration"):
  * the model fallback on and the chain the case runs under.
  */
 function overlay(chains: readonly string[]): readonly string[] {

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The notice a resumed worker gets when its workspace was recreated says the workspace read
+  protects an unpushed local tag or locally made side head when the release would delete the disk,
+  while a commit an origin fetch left visible may not be kept, in the daemon's own words.
+time: 2026-12-20T21:05:07Z
+custom:
+  Issue: pr11382
