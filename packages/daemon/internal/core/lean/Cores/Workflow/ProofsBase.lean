@@ -955,11 +955,16 @@ theorem report_stale {s : State} {t : Core.Time} {r : Report} (h : StaleAttempt 
   navigate [f0, beq_eq_false_iff_ne.mpr h0, h1']
   split <;> exact ⟨_, rfl⟩
 
-/-- The repair is consumed before the primary refusal and move rules. -/
+/-- A matching repair report is classified before the primary report, including its own refusal cases. -/
 theorem report_consumes_repair {s : State} {t : Core.Time} {r : Report} {f : CIFix}
     (h : ConsumedRepair s r f) :
-    report s t r = report.settleStep
-      (settleCI (reportCIFix { s, effects := [], «at» := t } (Case.index s r) (Case.task s r) f r)) := by
+    let init : Stepping := { s, effects := [], «at» := t }
+    let (code, words) := repairReportRefusal s (Case.task s r) f r
+    report s t r =
+      if code == "HANDOFF_CI_HEAD_CHANGED" then refuse init 409 code words
+      else if code != "" then refuseSpent init r code words
+      else report.settleStep
+        (settleCI (reportCIFix init (Case.index s r) (Case.task s r) f r)) := by
   obtain ⟨hS, ha, hf, hmatch⟩ := h
   have f0 := Fresh.bools hS.1
   navigate [↓ite_serves hS, f0, beq_eq_false_iff_ne.mpr ha, hf, hmatch]

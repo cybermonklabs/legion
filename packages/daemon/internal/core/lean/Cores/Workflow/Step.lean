@@ -37,33 +37,33 @@ def startIdentity (s : State) (t : Task) (step : LineStep) (claim : String) : Ag
     | some o => { a with claim := o.claimAgent }
     | none => a
 
-def agentRunning (s : State) (exceptTask : String) (exceptPlace : Int64) (identity : AgentIdentity) : Bool := Id.run do
+/-- The place `agent_wait.go:63-68` reads when the running snapshot is unknown. -/
+def runningPrimaryPlace (t : Task) : Int64 :=
+  let (step, ok) := stepAt t t.«at»
+  if ok && t.state == TaskHeldForChildren && step.phase == Merging && !t.ownersRetro then lastImplementation t
+  else t.«at»
+
+/-- `agent_wait.go:59-63`: an active repair occupies its own implementation agent. -/
+def repairRunningAs (t : Task) (identity : AgentIdentity) : Bool :=
+  t.ciFix.any fun f =>
+    CIFix.runsAt t.ciFix f.place 0 &&
+      let (step, ok) := stepAt t f.place
+      ok && agentsMatch identity (agentOfStep step f.claim)
+
+/-- `agent_wait.go:47-76`: the excluded reservation is exactly the requested task and place. -/
+def agentRunning (s : State) (exceptTask : String) (exceptPlace : Int64) (identity : AgentIdentity) : Bool :=
   if s.runningAgentsKnown then
-    for running in s.runningAgents do
-      if (running.task != exceptTask || running.place != exceptPlace) && !running.childrenHeld &&
-          agentsMatch identity { planned := running.agent, claim := running.claimAgent } then
-        return true
-    return false
-  for task in s.tasks do
-    if let some f := task.ciFix then
-      if CIFix.runsAt task.ciFix f.place 0 then
-        let (step, ok) := stepAt task f.place
-        if ok && agentsMatch identity (agentOfStep step f.claim) then return true
-    let mut place := task.«at»
-    let mut step := (stepAt task place).1
-    let mut ok := (stepAt task place).2
-    if ok && task.state == TaskHeldForChildren && step.phase == Merging && !task.ownersRetro then
-      place := lastImplementation task
-      let next := stepAt task place
-      step := next.1
-      ok := next.2
-    if !ok || (task.id == exceptTask && task.«at» == exceptPlace) || (task.state != TaskRunning && task.state != TaskHeld &&
-        task.state != TaskHeldForChildren) || task.wait != "" || task.agentHeldByChildren ||
-        step.owner || step.phase == Merging then
-      continue
-    if agentsMatch identity (agentOfStep step (claimOf s task place)) then
-      return true
-  return false
+    s.runningAgents.any fun a =>
+      (a.task != exceptTask || a.place != exceptPlace) && !a.childrenHeld &&
+        agentsMatch identity { planned := a.agent, claim := a.claimAgent }
+  else s.tasks.any fun t =>
+    repairRunningAs t identity ||
+      let place := runningPrimaryPlace t
+      let (step, ok) := stepAt t place
+      ok && (t.id != exceptTask || t.«at» != exceptPlace) &&
+        (t.state == TaskRunning || t.state == TaskHeld || t.state == TaskHeldForChildren) &&
+        t.wait == "" && !t.agentHeldByChildren && !step.owner && step.phase != Merging &&
+        agentsMatch identity (agentOfStep step (claimOf s t place))
 
 /-- Go's `rememberRunningAgent` (`agent_wait.go`): the task occupies the agent its step runs as at its place. The
 claim agent it records is the one the start runs as (`startIdentity`), so a run stored under an agent-named claim
@@ -1322,6 +1322,13 @@ def testingEvent (s : State) («at» : Core.Time) (e : TestingEvent) : State × 
   else st
   (st.s, st.effects)
 
+def branchOnlyImplementation (s : State) (t : Task) : Bool :=
+  s.leavesCI && s.attests && t.id != "" && !merges t && s.pullRequest.state == "" && t.pullState == "" &&
+    (t.branchHeadKnown || t.branchHead != "")
+
+def branchCompletionChanged (s : State) (t : Task) (r : Report) : Bool :=
+  branchOnlyImplementation s t && (t.branchHead == "" || t.branchHead != r.commit)
+
 /-- Go's `report` (`step.go`). It tests no key Applied holds and no write of the route: the runner's contracts make
 both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a) and (b)), all cited at 0d2156a2.
 
@@ -1333,13 +1340,6 @@ both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a) and (b)), all cited 
 - The write: `ReportOf` sets `Write` to `WriteWritten` or leaves it `WriteNone` (`report.go:22-24`), so the
   refusals of `key_reused` and `failed` (`step.go:87-92`) are gone with those values, and with them every read of
   `Write`: the copy's `Report` holds no such field (`Types.lean`). -/
-def branchOnlyImplementation (s : State) (t : Task) : Bool :=
-  s.leavesCI && s.attests && t.id != "" && !merges t && s.pullRequest.state == "" && t.pullState == "" &&
-    (t.branchHeadKnown || t.branchHead != "")
-
-def branchCompletionChanged (s : State) (t : Task) (r : Report) : Bool :=
-  branchOnlyImplementation s t && (t.branchHead == "" || t.branchHead != r.commit)
-
 def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
   if r.returnTo < 0 then
@@ -1361,6 +1361,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let t := s.tasks.getD ti default
   if let some f := repairReportOf s t r then
     let (code, words) := repairReportRefusal s t f r
+    if code == "HANDOFF_CI_HEAD_CHANGED" then return refuse st 409 code words
     if code != "" then return refuseSpent st r code words
     return settleStep (settleCI (reportCIFix st ti t f r))
   if t.state == TaskPassed then
@@ -1412,7 +1413,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if current && stands == Implementing && branchCompletionChanged s t r then
-    return refuseSpent st r "HANDOFF_BRANCH_HEAD_CHANGED"
+    return refuse st 409 "HANDOFF_BRANCH_HEAD_CHANGED"
       (s!"Task {t.id} no longer holds completion commit {r.commit}. Complete again at its current branch head.")
   if s.lingers then
     return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)

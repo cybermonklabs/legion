@@ -37,10 +37,9 @@ set_option linter.unusedSimpArgs false
 
 /-! ## The entry by its cause -/
 
-/-- doc.go 349-352 and 602-654: what entering `t` moved back adds to the effects of `st`, by the cause that answers
-first, as `enter_exact` (`Rows/EnterExact.lean`) states it. The causes are read on `st` before the return writes
-`t` back at its own index, which changes none of them (`enteredAs_put`). -/
-def EnteredAs (st : Stepping) (t : Task) (c : Handoff) (reason : String) (ended : Notice) (A : List Effect) : Prop :=
+/-- `enter_exact`'s effect list at a moved-back entry, parameterized by the busy read on the actual destination. -/
+def EntryEffects (st : Stepping) (t : Task) (busy : Prop) (c : Handoff) (reason : String)
+    (ended : Notice) (A : List Effect) : Prop :=
   let step := (stepAt t t.«at»).1
   (ChildrenHold st.s t ended.phase →
     ∃ aw n, A = [aw, n] ∧ aw.kind = EffectAwaitChildren ∧
@@ -48,18 +47,21 @@ def EnteredAs (st : Stepping) (t : Task) (c : Handoff) (reason : String) (ended 
         claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
         movedBack := true, report := c, reason := ended.why } ∧
       n.kind = EffectNotice ∧ n.notice.kind = NoticeAwaitingChildren ∧ n.notice.to = st.s.owner) ∧
-  (¬ ChildrenHold st.s t ended.phase → Busy st.s t →
+  (¬ ChildrenHold st.s t ended.phase → busy →
     ∃ ms aa op tail, A = ms ++ [aa, op] ++ tail ∧ (∀ x ∈ ms, MootOf st t step x) ∧ aa.kind = EffectAwaitAgent ∧
       aa.owe = { (default : Owe) with
         claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
         movedBack := true, report := c, reason } ∧
       OpenRight st.s.issue st.s.owner aa op ∧ EndedTail ended tail) ∧
-  (¬ ChildrenHold st.s t ended.phase → ¬ Busy st.s t →
+  (¬ ChildrenHold st.s t ended.phase → ¬ busy →
     ∃ ms ot op tail, A = ms ++ [ot, op] ++ tail ∧ (∀ x ∈ ms, MootOf st t step x) ∧ ot.kind = EffectOweTask ∧
       ot.owe = { (default : Owe) with
         claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
         entry := nextEntry st.s step.role, movedBack := true, report := c, reason } ∧
       OpenRight st.s.issue st.s.owner ot op ∧ EndedTail ended tail)
+
+def EnteredAs (st : Stepping) (t : Task) (c : Handoff) (reason : String) (ended : Notice) (A : List Effect) : Prop :=
+  EntryEffects st t (Busy (forgetRunningAgent st t.id).s t) c reason ended A
 
 /-! ## The statement -/
 
@@ -86,7 +88,9 @@ def ReturnExact (rw : ReturnFn) : Prop :=
       count (wrongStart (specOf st.s { T with «at» := d } c reason)) st ∧
     st.effects <+: out.effects ∧
     OpensRight st.s.issue st.s.owner added ∧
-    ∃ M E rest, added = M ++ E ++ rest ∧ LeftAs st T d M ∧ EnteredAs st { T with «at» := d } c reason ended E ∧
+    let U := { T with wait := "", «at» := d, pass := T.pass + 1 }
+    ∃ M E rest, added = M ++ E ++ rest ∧ LeftAs st T d M ∧
+      EnteredAs { (leftFrom st T d) with s.tasks := putTask (leftFrom st T d).s.tasks ti U } U c reason ended E ∧
       rest.map (fun e => { e with id := 0 }) =
         [{ (default : Effect) with
             kind := EffectEndStep, step := { worked with result := ResultFailed, returnedTo := d } }])
@@ -343,7 +347,7 @@ theorem entered_exact (st : Stepping) (u : Task) (c : Handoff) (reason : String)
   by_cases hc : ChildrenHold st.s u ended.phase
   · obtain ⟨-, -, -, -, -, -, aw, n, he, h1, h2, h3, h4, h5⟩ := hC hc
     exact ⟨[aw, n], he, fun _ => ⟨aw, n, rfl, h1, h2, h3, h4, h5⟩, fun hn => absurd hc hn, fun hn => absurd hc hn⟩
-  · by_cases hb : Busy st.s u
+  · by_cases hb : Busy (forgetRunningAgent st u.id).s u
     · obtain ⟨-, ms, aa, op, tail, -, he, hms, h1, h2, h3, h4, -⟩ := hB hc hb
       exact ⟨ms ++ [aa, op] ++ tail, by rw [he]; simp, fun hn => absurd hn hc,
         fun _ _ => ⟨ms, aa, op, tail, rfl, hms, h1, h2, h3, h4⟩, fun _ hn => absurd hb hn⟩
@@ -356,26 +360,23 @@ theorem mootOf_put (st : Stepping) (k : Nat) (u t : Task) (step : LineStep) (x :
   unfold MootOf
   rw [hid, hat]
 
-/-- Writing `u` back at its own index, with `t`'s id, line and place, changes no cause of the entry. -/
+/-- Present the destination with its equivalent step and id without changing the busy read on the task actually written. -/
 theorem enteredAs_put (st : Stepping) (k : Nat) (u t : Task) (c : Handoff) (reason : String) (ended : Notice)
     (A : List Effect) (hX : (st.s.tasks.getD k default).id = u.id) (hid : u.id = t.id)
     (hl : u.line = t.line) (hat : u.«at» = t.«at»)
     (h : EnteredAs { st with s.tasks := putTask st.s.tasks k u } u c reason ended A) :
-    EnteredAs st t c reason ended A := by
+    EntryEffects st t (BusyAfterWrite st k u) c reason ended A := by
   have hs : stepAt u u.«at» = stepAt t t.«at» := by rw [hat, stepAt_congr hl]
   have hCH : ChildrenHold { st.s with tasks := putTask st.s.tasks k u } u ended.phase ↔
       ChildrenHold st.s t ended.phase := by
     unfold ChildrenHold
     rw [hs]
     simp [putTask]
-  have hB : Busy { st.s with tasks := putTask st.s.tasks k u } u ↔ Busy st.s t := by
-    rw [EnterExact.busy_put st.s k u hX]
-    unfold Busy
-    rw [hid, hs]
-  unfold EnteredAs at h ⊢
+  unfold EnteredAs EntryEffects at h
+  unfold EntryEffects BusyAfterWrite
   simp only [mootOf_put st k u t _ _ hid hat] at h
   dsimp only at h ⊢
-  rw [hCH, hB, hs, hid, hat] at h
+  rw [hCH, hs, hid, hat] at h
   exact h
 
 /-! ## The place a return leaves -/
@@ -385,7 +386,7 @@ the stepping before: no cause reads `owed` but the withdrawals, which only name 
 theorem enteredAs_owed_sub {X Y : Stepping} {t : Task} {c : Handoff} {reason : String} {ended : Notice}
     {A : List Effect} {ow : List Owed} {L : Core.EffectID} (hS : Y.s = { X.s with owed := ow, lastEffect := L })
     (hsub : ∀ o ∈ ow, o ∈ X.s.owed) (h : EnteredAs Y t c reason ended A) : EnteredAs X t c reason ended A := by
-  unfold EnteredAs at h ⊢
+  unfold EnteredAs EntryEffects at h ⊢
   obtain ⟨hC, hB, hR⟩ := h
   rw [hS] at hC hB hR
   refine ⟨fun hc => hC hc, fun hc hb => ?_, fun hc hb => ?_⟩
@@ -484,10 +485,11 @@ theorem return_exact : ReturnExact returnWork := by
   · -- the exact list, in doc.go's order
     have hkl : ti < st1.s.tasks.length := by simp [st1, L, putTask, hti]
     obtain ⟨A, hA, hEA⟩ := entered_exact st1 T2 c reason ended ti hidx hkl hget ha hr hm
-    have hEA' := enteredAs_put L ti T2 { T with «at» := P } c reason ended A
-      (by show (st.s.tasks.getD ti default).id = _; rw [hTdef]) rfl rfl rfl hEA
-    have hEA'' := enteredAs_owed_sub (X := st) (Y := L) hLs hsub hEA'
-    refine ⟨M, A, [{ endE with id := E.s.lastEffect + 1 }], ?_, hM, hEA'', rfl⟩
+    have hEA' : EnteredAs { (leftFrom st T P) with s.tasks := putTask (leftFrom st T P).s.tasks ti T2 } T2
+        c reason ended A := by
+      rw [hL]
+      exact hEA
+    refine ⟨M, A, [{ endE with id := E.s.lastEffect + 1 }], ?_, hM, hEA', rfl⟩
     show (E.effects ++ [{ endE with id := E.s.lastEffect + 1 }]).drop st.effects.length = _
     rw [hA]
     show (st.effects ++ M ++ A ++ [_]).drop st.effects.length = _

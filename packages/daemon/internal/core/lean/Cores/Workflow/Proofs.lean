@@ -677,7 +677,8 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
   let waiting := if HoldPoint T' then { T' with retroHeldTold := [] } else T'
   let working := { B.s with tasks := B.s.tasks.set i waiting }
   let claim := claimOf working T' n
-  let busy := AgentBusy working T' step claim
+  let left := leftAgents { B.s with tasks := B.s.tasks.set i T' } T'.id
+  let busy := AgentBusy { working with runningAgents := left } T' step claim
   let row := enteredRow working T' step
   let rows := if row.2 then putRow B.s.rows row.1 else B.s.rows
   let matchesOwed := fun o : Owed => o.task == T'.id && o.place == n && o.role == step.role
@@ -692,7 +693,6 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
   let take := step.phase == Merging && takesMergeAtMove working waiting
   let mergedBase := step.phase == Merging && waiting.pullState == PullRequestMerged && waiting.pullMergedIntoIssueBase
   let closeHolds := step.phase == Merging && onMainByOwnPullRequest waiting
-  let left := leftAgents B.s T'.id
   let toldLast := afterTold ended B.s.lastEffect
   (hold.2 = true →
     let held := { T' with
@@ -1874,43 +1874,6 @@ theorem forIn_found {α : Type} (c : α → Bool) : ∀ l : List α,
     · simp only [h, Bool.false_eq_true, ↓reduceIte, pure_bind, List.any_cons, Bool.false_or]
       exact forIn_found c l
 
-theorem agentBusy_runningAgents (s : State) (t : Task) (step : LineStep) (claim : String) (l : List AgentOccupant)
-    (hl : ∀ c : AgentOccupant → Bool, (∀ a, a.task = t.id → c a = false) → l.any c = s.runningAgents.any c) :
-    agentBusy { s with runningAgents := l } t step claim = agentBusy s t step claim := by
-  unfold agentBusy agentBusyUnder agentRunning
-  simp only [forIn_found]
-  rw [hl _ (fun a ha => by simp [ha])]
-  rfl
-
-theorem forgetRunningAgent_any (q : Stepping) (task : String) (c : AgentOccupant → Bool)
-    (hc : ∀ a, a.task = task → c a = false) :
-    (forgetRunningAgent q task).s.runningAgents.any c = q.s.runningAgents.any c := by
-  unfold forgetRunningAgent leftAgents forgotten
-  split
-  · split
-    next i hi =>
-      obtain ⟨hlt, hp, -⟩ := List.findIdx?_eq_some_iff_getElem.mp hi
-      simp only [forgettableOccupant, Bool.and_eq_true, beq_iff_eq] at hp
-      rw [List.eraseIdx_eq_take_drop_succ]
-      have hl : q.s.runningAgents =
-          List.take i q.s.runningAgents ++ q.s.runningAgents[i] :: List.drop (i + 1) q.s.runningAgents := by
-        rw [← List.drop_eq_getElem_cons hlt, List.take_append_drop]
-      conv => rhs; rw [hl]
-      simp only [List.any_append, List.any_cons, hc _ hp.1, Bool.false_or]
-    next => rfl
-  · rfl
-
-/-- `enter` forgets `t`'s running agent before it asks whether `t`'s agent is busy, and the answer is the same. -/
-theorem agentBusy_forgetRunningAgent (q : Stepping) (t : Task) (tasks : List Task) (step : LineStep) (claim : String) :
-    agentBusy { (forgetRunningAgent q t.id).s with tasks } t step claim = agentBusy { q.s with tasks } t step claim := by
-  obtain ⟨ra, hr⟩ := forgetRunningAgent_eq q t.id
-  have hany : ∀ c : AgentOccupant → Bool, (∀ a, a.task = t.id → c a = false) → ra.any c = q.s.runningAgents.any c :=
-    fun c hc => by
-      have := forgetRunningAgent_any q t.id c hc
-      rw [hr] at this
-      exact this
-  rw [hr]
-  exact agentBusy_runningAgents { q.s with tasks } t step claim ra hany
 
 /-! ## Moves on a plan that does not attest -/
 
@@ -3073,11 +3036,9 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
   obtain ⟨hsa, hsm, -⟩ := enter_append X T' mb c reason ended
   have hsat := enter_attests X T' mb c reason ended
   refine ⟨hsa, hsm, hsat, ?_⟩
-  have hbusyF := agentBusy_forgetRunningAgent X T'
-  obtain ⟨ra, hra⟩ : ∃ ra, leftAgents B.s T'.id = ra := ⟨_, rfl⟩
+  obtain ⟨ra, hra⟩ : ∃ ra, leftAgents X.s T'.id = ra := ⟨_, rfl⟩
   have hF : forgetRunningAgent X T'.id = { X with s.runningAgents := ra } := by
     rw [← hra]; exact forgetRunningAgent_left X T'.id
-  rw [hF] at hbusyF
   have hEF : E = if (holdsStart { X with s.runningAgents := ra } T' mb c ended).1 = true then
         rememberHeldRetroAgent (holdsStart { X with s.runningAgents := ra } T' mb c ended).2 T'.id
       else enterRest (holdsStart { X with s.runningAgents := ra } T' mb c ended).2
@@ -3129,12 +3090,8 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
         rw [hwid] at h1
         rw [h1]
         exact hti
-      have hbY := hbusyF (B.s.tasks.set i (if HoldPoint T' then { T' with retroHeldTold := [] } else T'))
-        (stepAt T' T'.«at»).1
-        (claimOf { B.s with tasks := B.s.tasks.set i (if HoldPoint T' then { T' with retroHeldTold := [] }
-          else T') } T' T'.«at»)
       rw [hYti, getD_set_self_proof hlt] at hE
-      generalize hW : (if HoldPoint T' then { T' with retroHeldTold := [] } else T') = W at hE hYti hbY hwid ⊢
+      generalize hW : (if HoldPoint T' then { T' with retroHeldTold := [] } else T') = W at hE hYti hwid ⊢
       have hWat : W.«at» = T'.«at» := by rw [← hW]; split <;> rfl
       have hWst : ∀ p, stepAt W p = stepAt T' p := by intro p; rw [← hW]; split <;> rfl
       have hWcl : ∀ (s0 : State) p, claimOf s0 W p = claimOf s0 T' p := by
@@ -3171,7 +3128,7 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
               (claimOf ({ X with s.runningAgents := ra, s.tasks := B.s.tasks.set i W } : Stepping).s W W.«at») =
               true := by
             rw [hWat, hWst, hWcl, hWbusy]
-            exact hbY.trans ((agentBusy_iff _ _ _ _).1 hb)
+            exact (agentBusy_iff _ _ _ _).1 hb
           rw [enterRest_busy _ W mb c reason ended haccW hbW, waitAgent_eq, waitAgent_agentWaiters,
             tellEnded_spec] at hE
           simp only [hWst, hWcl, hWrow] at hE
@@ -3186,7 +3143,7 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
               (claimOf ({ X with s.runningAgents := ra, s.tasks := B.s.tasks.set i W } : Stepping).s W W.«at») =
               false := by
             rw [hWat, hWst, hWcl, hWbusy]
-            exact hbY.trans (Bool.eq_false_iff.2 fun h => hb ((agentBusy_iff _ _ _ _).2 h))
+            exact Bool.eq_false_iff.2 fun h => hb ((agentBusy_iff _ _ _ _).2 h)
           rw [enterRest_ready _ W mb c reason ended haccW hbW] at hE
           simp only [hWst, hWcl] at hE
           rw [← hwid, ← hWat]
