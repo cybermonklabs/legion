@@ -1045,7 +1045,9 @@ func runStaleLeaseReceiptTimeoutRehold(t *testing.T) {
 	})
 }
 
-// floorRunnerBackend gives this run one backend, separate from the test's lock holder and reads.
+// floorRunnerBackend gives this run one backend, separate from the test's lock holder and reads,
+// in a pool that names the runner's project, since a pool that names none takes no project
+// barrier (treelock.ErrNoHeld).
 func floorRunnerBackend(t *testing.T, runner *outbox) uint32 {
 	t.Helper()
 	config, err := pg.PoolConfig(runner.pool.Config().ConnString())
@@ -1058,6 +1060,7 @@ func floorRunnerBackend(t *testing.T, runner *outbox) uint32 {
 		t.Fatal(err)
 	}
 	pool := store.NewPool(raw)
+	pool.UseProject(runner.pool.Project())
 	t.Cleanup(pool.Close)
 	conn, err := raw.Acquire(t.Context())
 	if err != nil {

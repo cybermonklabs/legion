@@ -219,6 +219,8 @@ var notRolePublishers = map[record.OutboxKind]string{
 	record.OutboxKindCoreOutage:               "opens or closes the project's outage issue through Dispatch's outage route (coreOutage); it publishes nothing to the listener",
 	record.OutboxKindCorePoint:                "applies one point of an obligation in the workflow core's runner (corePoint); a notice the point queues is a notice or controller_notice row of its own",
 	record.OutboxKindGatewayClass:             "writes or removes the gateway-class mark and its fencing counter on one Sandbox's pod template through the runtime (gatewayClass); the follow-up it queues is a gateway_class row, and it publishes nothing to the listener",
+	record.OutboxKindAttestationRecord:        "writes a task's attestation on Dispatch (publishAttestationRecord)",
+	record.OutboxKindStackedCarryRead:         "reads GitHub for a stacked task's carry and applies the read as a fact (stackedCarryRead); it publishes no role message",
 }
 
 // answerEnd is what an answer of the listener's publish route does to a role row (runRoleAnswer

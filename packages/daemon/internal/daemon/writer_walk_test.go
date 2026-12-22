@@ -216,8 +216,9 @@ func formatNode(out *bytes.Buffer, fset *token.FileSet, node ast.Node) error {
 // scope it passes: every holder of the fact lock and every lifecycle operation, the wrappers that
 // opened a transaction of their own around a treelifecycle call, the callers whose transaction
 // a barrier take joins (Service.Pause, the pod release route, cancelRelease, the no-reader notice's
-// end and re-hold, and the finish of a refused no-reader notice), and the workflow core's runner
-// and its lock of the composition.
+// settlement, end and re-hold, and the finish of a refused no-reader notice), the outbox's
+// settlements that take kept rows and its notice ends that write a no-reader record (leasedSettle,
+// endNotice, lockSettlement), and the workflow core's runner and its lock of the composition.
 var wantLockSites = []string{
 	"internal/corerun/apply.go Runner.Apply store.TransactScoped(treelock.Exclusive())",
 	"internal/corerun/apply.go Runner.DeliverPoint store.TransactScoped(treelock.Exclusive())",
@@ -229,12 +230,16 @@ var wantLockSites = []string{
 	"internal/daemon/design_news.go workflowRuntime.queueDesignNews store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/late_count_boot.go workflowRuntime.recoverLateCounts store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/merge_forward.go outbox.endMergeForwardAsk store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/notice_exceptions.go outbox.noReaderNoticeDelivered store.TransactScoped(treelock.Exclusive())",
+	"internal/daemon/notice_exceptions.go outbox.leasedNoticeSettle store.TransactScoped(treelock.Exclusive())",
+	"internal/daemon/notice_exceptions.go outbox.noReaderNoticeGone store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/notice_exceptions.go outbox.noReaderRecordEnded store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/notice_exceptions.go outbox.reholdNotice store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/outbox.go outbox.cancelRelease store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/outbox.go outbox.endRefusedNoReader store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/outbox.go outbox.settling store.TransactScoped(treelock.Exclusive())",
+	"internal/daemon/outbox_send.go outbox.endNotice store.TransactScoped(treelock.Exclusive())",
+	"internal/daemon/outbox_send.go outbox.leasedSettle store.TransactScoped(treelock.Exclusive())",
+	"internal/daemon/outbox_send.go outbox.lockSettlement treelock.Ensure(treelock.Ensure)",
 	"internal/daemon/outbox_close_wait.go outbox.closeWaitPublish store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/parked_decision.go outbox.settleUnderFacts store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/rename_pass.go renamePass.write store.TransactScoped(treelock.Exclusive())",
