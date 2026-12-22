@@ -319,6 +319,9 @@ func (s *Postgres) ReopenPullRequestsEndedWhileLeft(ctx context.Context, tx pgx.
 		return nil, nil, fmt.Errorf("%s: %w", describe, err)
 	}
 	noteRowsWritten(ctx, rows.CommandTag())
+	if len(reopened) != 0 {
+		noteCloseWaitsInput(ctx, issue)
+	}
 	slices.Sort(reopened)
 	rows, err = tx.Query(ctx, `select number from pull_requests
 		where issue = $1 and lower(repo) = lower($2) and state = $3 and not `+pullRequestLinked+` order by number`, issue, repo, PullRequestOpen)
@@ -338,14 +341,19 @@ func (s *Postgres) ReopenPullRequestsEndedWhileLeft(ctx context.Context, tx pgx.
 // close the row holds is a late redelivery. Its caller reopens only a closed row (workflow's
 // reopenLeftRow), since GitHub never reopens a merge.
 func (s *Postgres) ReopenPullRequestEndedWhileLeft(ctx context.Context, tx pgx.Tx, repo string, number int, reopenedAt *time.Time) (bool, error) {
-	tag, err := tx.Exec(ctx, `update pull_requests set state = $3, merge_sha = '', merged_at = null, ended_while_left = false,
+	var issue string
+	err := tx.QueryRow(ctx, `update pull_requests set state = $3, merge_sha = '', merged_at = null, ended_while_left = false,
 		head_updated_at = greatest(head_updated_at, $4)
 		where lower(repo) = lower($1) and number = $2 and ended_while_left
-		and ($4::timestamptz is null or head_updated_at is null or head_updated_at <= $4)`,
-		repo, number, PullRequestOpen, reopenedAt)
+		and ($4::timestamptz is null or head_updated_at is null or head_updated_at <= $4) returning issue`,
+		repo, number, PullRequestOpen, reopenedAt).Scan(&issue)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
 		return false, fmt.Errorf("set open again pull request %s#%d, which ended while its issue worked on another repository: %w", repo, number, err)
 	}
-	noteRowsWritten(ctx, tag)
-	return tag.RowsAffected() > 0, nil
+	noteRecordWrite(ctx)
+	noteCloseWaitsInput(ctx, issue)
+	return true, nil
 }

@@ -85,6 +85,8 @@ type Store interface {
 	// (Issue.NextChangeStart) only where it records a new issue, and leaves a recorded issue's to
 	// PutNextChangeStart and FillNextChangeStartHead.
 	PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) error
+	SetObservedCloseWaits(ctx context.Context, tx pgx.Tx, issue Issue, waits bool) error
+	IssuesWithoutCloseWaits(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
 	// PutStandingNotingGatewayClass writes issue as PutStanding does, and answers the outbox key
 	// (OutboxRow.Issue) of the gateway_class row the write queued, where it is a first write of an
 	// issue that starts now (Issue.StartsNow) or a write that moves the issue's gateway class, or ""

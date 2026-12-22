@@ -51,13 +51,8 @@ import (
 // as a tree past its first phase, and the daemon set back a session's done). Every
 // other held root is refused as a tree past its first phase, naming what ran.
 //
-// It is refused for a root whose work of this generation merged (CLOSE_AFTER_MERGE,
-// mergedThisGeneration): such a root closes by the checks of its goal or by a person (D16, door
-// 8), whether it waits in verifying, a next change of it is open in any phase, or its pull request
-// merged before it reached merging. Its architect withdraws each defect it judges moot and asks a
-// person, whose done closes it. A root re-run after an earlier generation's merge keeps that
-// merge's snapshot, and nothing of its own generation has merged, so its architect closes it as
-// any other.
+// A rerun can keep the merge snapshot of an earlier generation. The snapshot alone must not
+// prevent the architect from closing a run that has not merged.
 //
 // The event of the route's own done write can reach the record before this fact. It is no
 // departure while the record holds the root in the workflow (closeRootWriteAhead, which
@@ -121,15 +116,14 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 	if !claim.IsTreeRoot(root.Key, root.Tree) {
 		return refused("ROOT_REQUIRED", fmt.Sprintf("%s is a child of %s. close_root ends a tree root.", root.Key, root.Tree)+" "+record.EndChildRule).Refusal, nil
 	}
-	merged, err := e.mergedThisGeneration(ctx, tx, root)
+	waits, err := e.CloseWaits(ctx, tx, root)
 	if err != nil {
 		return nil, err
 	}
-	if merged {
-		return refused("CLOSE_AFTER_MERGE", fmt.Sprintf("Pull request #%d of %s merged, so %s closes by the checks of its goal. "+
-			"Withdraw each defect you judge moot with its reason, then ask a person, whose done closes it. "+
-			"A check you judge wrong goes into a new version of the Verification document that a person approves.",
-			root.Merge.Number, root.Key, root.Key)).Refusal, nil
+	if waits || record.OnNextChange(root) {
+		return refused("CLOSE_AFTER_MERGE", fmt.Sprintf("%s has a close that waits for its checks or a person's decision. "+
+			"Withdraw each defect you judge moot with its reason, or ask a person to close it. "+
+			"A check you judge wrong goes into a new version of the Verification document that a person approves.", root.Key)).Refusal, nil
 	}
 	// A held root whose read of its branches decides nothing yet (intake.CloseBranchesUnread) is
 	// refused so only after every refusal the record makes alone, so the route's judgement before

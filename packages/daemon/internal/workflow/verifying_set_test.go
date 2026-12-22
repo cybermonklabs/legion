@@ -225,7 +225,7 @@ func TestTheCloseWaitsNoticeNamesTheMergeItsChecksRead(t *testing.T) {
 // before the change's run began (decision
 // dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64). It answers when GitHub made
 // that merge, before that run began. The rig's clock stands at 4:30 past retroOpened.
-func relinkedEarlierRunMerge(t *testing.T, r *retroRig) time.Time {
+func relinkedEarlierRunMerge(t *testing.T, r *retroRig, requester claim.Role) time.Time {
 	t.Helper()
 	const child = "LEGION-209"
 	r.root(t, phase.Implementing)
@@ -241,7 +241,13 @@ func relinkedEarlierRunMerge(t *testing.T, r *retroRig) time.Time {
 	mustSpend(t, "the merge of #43 after the done", r.apply("merged-43", intake.PullRequestMerged{Repo: own.Repo, Number: own.Number,
 		MergeSHA: "merge-43", HeadSHA: retroHead(43), Base: "main", MergedAt: merge}))
 	r.at(3 * time.Hour)
-	r.person(t, child, "todo")
+	if requester == record.RequesterPerson {
+		r.person(t, child, "todo")
+	} else {
+		request := r.moved(t, child, "todo", "")
+		request.DaemonActor, request.StatusMoveSeq, request.Requester = true, request.Seq, requester
+		mustSpend(t, "the controller's request for a next change", r.apply("controller-next-change", request))
+	}
 	nextChangeOf43(t, r.pool)
 	r.at(4 * time.Hour)
 	read := linkRead(child, own.Repo, own.Number, record.PullRequestMerged, "legion/"+child)
@@ -376,7 +382,7 @@ func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 		end func(t *testing.T, r *retroRig, merge time.Time)
 	}{
 		{name: "a link removed and added again", drive: func(t *testing.T, r *retroRig) time.Time {
-			merge := relinkedEarlierRunMerge(t, r)
+			merge := relinkedEarlierRunMerge(t, r, record.RequesterPerson)
 			earlierRunToldNothing(t, r.pool, "the read of the new link of #43")
 			mustSpend(t, "the open of #44", r.apply("opened-44", intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 44, Branch: "legion/" + child,
 				Base: "main", HeadSHA: retroHead(44), UpdatedAt: retroOpened.Add(4*time.Hour + 40*time.Minute)}))
@@ -727,7 +733,7 @@ func TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesTheIssueAsOnMain(t *
 			}
 			told := noticesOf(t, r.pool, "LEGION-208", "close-waits")
 			setBack := func(n record.Notice) bool {
-				return strings.Contains(n.Reason, "The daemon set your done on "+child+" back.")
+				return strings.Contains(n.Reason, "You set "+child+" to done. The daemon will try to restore its status.")
 			}
 			if !slices.ContainsFunc(told, setBack) {
 				t.Fatalf("the close-waits notices of LEGION-208 are %+v, want one that tells its architect its done on %s was set back", told, child)
@@ -741,45 +747,35 @@ func TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesTheIssueAsOnMain(t *
 	}
 }
 
-// The owning architect's done on a child's next change that a person's request started is set
-// back (D16, door 7; closesByChecks): the change's work is the merged work, which its checks or a
-// person close, and the owning architect does not end a person's request alone.
-// The child's own #43 merged after a person's done, and a person's
-// todo then started its next change rather than a new run (R1). A link of #43 removed and added
-// again is read with nothing recorded of #43, which GitHub merged before the change's run began
-// (relinkedEarlierRunMerge). The root's architect then
-// writes done on the child: the done is set back, the child stays out of done, the root's
-// architect is told so (setBackAndJudge), and the set-back opens no check of #43.
-//
-// The faults it catches: a read that records the child's merge of the run before; a door that lets
-// the owning architect's done stand on a next change (closesByChecks without record.OnNextChange),
-// under which the child leaves the workflow and ends a person's request alone; and a set-back whose
-// judgement opens the check of a merge GitHub made before the change's run began.
-func TestAnArchitectsDoneOnAChildsNextChangeAfterARelinkedEarlierRunMergeIsSetBack(t *testing.T) {
+// Relinking a merge from the previous generation does not protect a controller's next change.
+// A person's request for the same change still waits even though no new pull request exists.
+func TestAnArchitectsDoneAfterARelinkedEarlierMergeDependsOnWhoRequestedTheChange(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
-	r := newRetroRig(t)
-	r.seedOwner(t)
-	relinkedEarlierRunMerge(t, r)
+	for _, requester := range []claim.Role{claim.RoleController, record.RequesterPerson} {
+		t.Run(string(requester), func(t *testing.T) {
+			r := newRetroRig(t)
+			r.seedOwner(t)
+			relinkedEarlierRunMerge(t, r, requester)
 
-	r.at(5 * time.Hour)
-	r.owner(t, child, record.DoneStatus)
-	if issue := issueRecord(t, r.pool, child); issue.Phase == phase.Done || issue.Status == record.DoneStatus {
-		t.Fatalf("after the owning architect's done on %s it stands in %s at %s, want it out of done: the owning architect's done on a next change "+
-			"a person's request started is set back, since its checks or a person close it", child, issue.Phase, issue.Status)
-	}
-	told := noticesOf(t, r.pool, "LEGION-208", "close-waits")
-	setBack := 0
-	for _, notice := range told {
-		if strings.Contains(notice.Reason, "The daemon set your done on "+child+" back.") {
-			setBack++
-		}
-	}
-	if setBack != 1 {
-		t.Fatalf("the close-waits notices of LEGION-208 are %+v, want one that tells its architect its done on %s was set back", told, child)
-	}
-	if check := productionCheck(t, r.pool, child); check != nil {
-		t.Fatalf("after the owning architect's done on %s its check = %+v, want none: GitHub merged #43 before the run began", child, check)
+			r.at(5 * time.Hour)
+			r.owner(t, child, record.DoneStatus)
+			issue := issueRecord(t, r.pool, child)
+			told := noticesOf(t, r.pool, "LEGION-208", "close-waits")
+			setBack := slices.ContainsFunc(told, func(notice record.Notice) bool {
+				return strings.Contains(notice.Reason, "You set "+child+" to done. The daemon will try to restore its status.")
+			})
+			if requester == record.RequesterPerson {
+				if issue.Phase == phase.Done || !record.OnNextChange(*issue) || !setBack {
+					t.Fatalf("a person's next change ended after the architect's done: issue %+v, notices %+v", issue, told)
+				}
+			} else if issue.Phase != phase.Done || record.OnNextChange(*issue) || setBack {
+				t.Fatalf("the architect's done did not end the controller's next change: issue %+v, notices %+v", issue, told)
+			}
+			if check := productionCheck(t, r.pool, child); check != nil {
+				t.Fatalf("after the architect's done on %s its check = %+v, want none: GitHub merged #43 before the change began", child, check)
+			}
+		})
 	}
 }
 

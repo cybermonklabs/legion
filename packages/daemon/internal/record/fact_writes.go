@@ -13,8 +13,9 @@ type issueWritesKey struct{}
 // issueWrites is each issue one transaction's writes touched, in the order of the first write of
 // each, and whether a write matched a row of a record admission reads (RecordsWritten).
 type issueWrites struct {
-	order []string
-	seen  map[string]bool
+	order      []string
+	seen       map[string]bool
+	closeWaits []string
 	// records is whether a write matched a row of a record admission reads that IssuesWritten
 	// does not name (RecordsWritten).
 	records bool
@@ -41,6 +42,27 @@ func IssuesWritten(ctx context.Context) []string {
 		return nil
 	}
 	return slices.Clone(writes.order)
+}
+
+// CloseWaitsInputsWritten adds the issues whose close inputs changed without writing a standing
+// or another row that the core must settle.
+func CloseWaitsInputsWritten(ctx context.Context) []string {
+	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
+	if !ok {
+		return nil
+	}
+	return slices.Concat(writes.order, writes.closeWaits)
+}
+
+func noteCloseWaitsInput(ctx context.Context, key string) {
+	if writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites); ok {
+		writes.closeWaits = append(writes.closeWaits, key)
+	}
+}
+
+func TracksIssueWrites(ctx context.Context) bool {
+	_, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
+	return ok
 }
 
 // RecordsWritten says whether a write in ctx matched a row of a record of the project that

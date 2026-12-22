@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -564,6 +566,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// boot row and turns nothing on.
 		publishRecordStates(workflow, runID)
 		workflow.stateRun = runID
+		if err := store.Transact(ctx, workflow.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return workflow.engine.BackfillCloseWaits(ctx, tx, cfg.Project)
+		}); err != nil {
+			workflow.stop()
+			st.Close()
+			return fmt.Errorf("backfill the project's close decisions: %w", err)
+		}
 		publishClaimStates(st, workflow, runID)
 		log.Info("legion daemon state events on", "project", cfg.Project, "run", runID, "schemaVersion", workflow.bootSchemaVersion)
 		// From here on, a claim write that changes a role holder queues its issue's publication in

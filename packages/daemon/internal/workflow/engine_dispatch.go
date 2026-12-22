@@ -240,7 +240,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// observation is recorded with the status kept (keepStatus), which stops admission at its
 	// sequence fence, and the fact decides the close, taken or with the route writing the status
 	// back.
-	if closeRootWriteAhead(issue, fact) && !controllerStatusWrite(fact) {
+	if closeRootWriteAhead(issue, fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	// The echo of a phase status the daemon wrote before a close it has recorded since, applied
@@ -282,7 +282,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if fact.Status == record.DoneStatus {
 			switch {
 			case issue.Phase == phase.Verifying || record.OnNextChange(*issue):
-				if err := e.personClosedPast(ctx, tx, issue, fact.DispatchUser()); err != nil {
+				if err := e.personClosedPast(ctx, tx, issue, fact); err != nil {
 					return intake.Result{}, err
 				}
 			case issue.Phase == phase.Done:
@@ -372,19 +372,13 @@ func (e *Engine) retireSupersededSetBacks(ctx context.Context, tx pgx.Tx, fact i
 }
 
 func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	controller := controllerStatusWrite(fact)
-	if !record.OutOfWorkflow(fact.Status) || fact.ActorSession == "" && (!controller || fact.Status != record.DoneStatus) {
+	if fact.ActorSession == "" || !record.OutOfWorkflow(fact.Status) {
 		return false, nil
 	}
 	waits := issue.Phase == phase.Verifying || record.OnNextChange(issue)
-	if !waits && fact.Status == record.DoneStatus {
+	if fact.Status == record.DoneStatus {
 		var err error
-		if controller {
-			waits, err = e.mergedThisGeneration(ctx, tx, issue)
-		} else {
-			waits, err = e.closesByChecks(ctx, tx, issue)
-		}
-		if err != nil {
+		if waits, err = e.CloseWaits(ctx, tx, issue); err != nil {
 			return false, err
 		}
 	}

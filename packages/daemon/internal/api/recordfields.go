@@ -334,6 +334,8 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "the tasks that stand at a join holding the reviewer's step, read from the run's plan rows: no contract entry of the state names a key for them, and what the review round of such a join waits on from GitHub is served as the issue's mergeWait"},
 	{Field: "ObservedStepRole", Column: ColumnAgents, Keys: []string{"stepRole"},
 		Reason: "the role of the step an issue at step, or held from it, stands at, as its last write recorded it, which the phase alone does not name and the state events name too"},
+	{Field: "ObservedCloseWaits", Column: ColumnAgents, Keys: []string{"closeWaits"},
+		Reason: "the daemon's close decision, shared by state reads and state events"},
 	{Field: "ClaimLeft", Column: ColumnAgents, Keys: []string{"claimLeft"},
 		Reason: "why the newest claim release that judged the issue's Dispatch holder left that holder's claim, with the holder and when: a role reads there why a claim stays on its issue, which otherwise only the daemon's log says"},
 	{Field: "MergeReadWaits", Column: ColumnWithheld,

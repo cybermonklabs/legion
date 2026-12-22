@@ -180,8 +180,12 @@ func (s *Postgres) MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, 
 		query = `insert into run_retros (issue, generation, tree, started_at, retro_beside_merge, task_attestations)
 		values ($1, $2, $3, $4, $5, false)` + conflict
 	}
-	if _, err := tx.Exec(ctx, query, issue, int64(generation), tree, at, besideMerge); err != nil {
+	tag, err := tx.Exec(ctx, query, issue, int64(generation), tree, at, besideMerge)
+	if err != nil {
 		return fmt.Errorf("mark run %d of %s started: %w", generation, issue, err)
+	}
+	if tag.RowsAffected() != 0 {
+		noteCloseWaitsInput(ctx, issue)
 	}
 	return nil
 }
@@ -390,6 +394,7 @@ func (s *Postgres) CarryRunRetro(ctx context.Context, tx pgx.Tx, issue string, f
 		issue, int64(fromGen), int64(toGen), toTree); err != nil {
 		return fmt.Errorf("carry run %d of %s to run %d in %s: %w", fromGen, issue, toGen, toTree, err)
 	}
+	noteCloseWaitsInput(ctx, issue)
 	return nil
 }
 

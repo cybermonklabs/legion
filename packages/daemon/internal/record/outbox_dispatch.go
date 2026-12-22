@@ -117,6 +117,7 @@ const (
 	StateFieldWaitingOn  = stateevent.FieldWaitingOn
 	StateFieldClaim      = stateevent.FieldClaim
 	StateFieldStepRole   = stateevent.FieldStepRole
+	StateFieldCloseWaits = stateevent.FieldCloseWaits
 	StateFieldDesignGate = stateevent.FieldDesignGate
 )
 

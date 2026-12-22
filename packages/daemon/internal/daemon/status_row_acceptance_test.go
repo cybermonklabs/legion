@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A status row queued while the issue stood in accepting with Dispatch at its sign-off's retro —
@@ -137,6 +140,89 @@ func TestASetBackOverACloseTheRecordHoldsWritesNothing(t *testing.T) {
 			}
 			if !slices.Equal(client.statuses, tc.writes) || len(client.messages) != 0 {
 				t.Fatalf("Dispatch writes %q and messages %q, want %q and none", client.statuses, client.messages, tc.writes)
+			}
+		})
+	}
+}
+
+func TestAForbiddenCloseSetBackRetriesOnlyWhileItCanLand(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: "LEGION"}, nil, workflowtest.Core)
+	for _, tc := range []struct {
+		name, key, code                 string
+		waits, acceptsOnRetry, waitEnds bool
+		writes                          int
+		finished, notice                bool
+	}{
+		{name: "state arrives before retry", key: "LEGION-811", code: "STATUS_WRITE_NOT_PERMITTED", waits: true, acceptsOnRetry: true, writes: 2, finished: true},
+		{name: "refusal persists", key: "LEGION-812", code: "STATUS_WRITE_NOT_PERMITTED", waits: true, writes: 3, finished: true, notice: true},
+		{name: "close no longer waits", key: "LEGION-813", code: "STATUS_WRITE_NOT_PERMITTED", waits: true, waitEnds: true, writes: 1, finished: true, notice: true},
+		{name: "outside the close wait", key: "LEGION-814", code: "STATUS_WRITE_NOT_PERMITTED", writes: 1, finished: true, notice: true},
+		{name: "credential refusal", key: "LEGION-815", code: "FORBIDDEN", writes: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			issue := record.Issue{Key: tc.key, Tree: tc.key, Project: "LEGION", Title: tc.key, Repo: "acme/widgets",
+				GitHubRepo: "acme/widgets", DefaultBranch: "main", Generation: 1, Status: "in_progress", DispatchStatus: "done"}
+			write := func(waits bool) {
+				t.Helper()
+				issue.OwnState, issue.Phase = "", phase.Admitted
+				if waits {
+					issue.OwnState, issue.Phase = record.IssueVerifying, phase.Verifying
+				}
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					return engine.WriteIssue(ctx, tx, issue)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(tc.waits)
+			row := mustOutboxRow(t, tc.key, record.ReassertStatusWrite("in_progress", "done", 9), now)
+			enqueueOutbox(t, pool, records, row)
+			if err := pool.QueryRow(ctx, "select id from outbox where issue = $1 and kind = $2", tc.key, row.Kind).Scan(&row.ID); err != nil {
+				t.Fatal(err)
+			}
+			client := &outboxDispatch{issue: dispatch.Issue{Key: tc.key, Status: "done", LastSeq: 9},
+				statusErr: &dispatch.Error{Status: http.StatusForbidden, Code: tc.code, Message: "status write refused"}}
+			r := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(),
+				issueLocks: &issuelock.Locks{}, now: func() time.Time { return now }}
+			for run := range 3 {
+				if err := r.runRow(ctx, row); err != nil {
+					t.Fatal(err)
+				}
+				var attempts int
+				var next time.Time
+				err := pool.QueryRow(ctx, "select attempts, next_at from outbox where id = $1", row.ID).Scan(&attempts, &next)
+				if errors.Is(err, pgx.ErrNoRows) {
+					break
+				}
+				if err != nil || attempts != run+1 || !next.Equal(now.Add(retryDelay(row.Kind, run))) {
+					t.Fatalf("after try %d, attempts and next due = %d, %v (%v); want the status lane's backoff", run+1, attempts, next, err)
+				}
+				now = next
+				if tc.acceptsOnRetry {
+					client.statusErr, client.statusApplied = nil, true
+				}
+				if tc.waitEnds {
+					write(false)
+				}
+			}
+			if got := len(client.statuses); got != tc.writes {
+				t.Fatalf("Dispatch status writes = %d, want %d", got, tc.writes)
+			}
+			if finished := outboxRowsOfKind(t, pool, tc.key, record.OutboxKindDispatchStatus) == 0; finished != tc.finished {
+				t.Fatalf("status row finished = %t, want %t", finished, tc.finished)
+			}
+			var reason string
+			err := pool.QueryRow(ctx, "select payload->>'reason' from outbox where issue = $1 and kind = $2", tc.key, record.OutboxKindNotice).Scan(&reason)
+			switch {
+			case tc.notice && (err != nil || !strings.Contains(reason, "Dispatch kept "+tc.key+" closed. The daemon did not restore")):
+				t.Fatalf("architect's notice = %q, %v; want that Dispatch kept the close", reason, err)
+			case !tc.notice && !errors.Is(err, pgx.ErrNoRows):
+				t.Fatalf("architect's notice = %q, %v; want none", reason, err)
 			}
 		})
 	}

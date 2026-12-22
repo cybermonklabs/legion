@@ -181,7 +181,10 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 			}
 		}
 		if len(own) == 0 && len(runs.unrested) == 0 && !runs.closedUnread(lingered) {
-			return e.giveStarts(ctx, tx, runs, "")
+			if err := e.giveStarts(ctx, tx, runs, ""); err != nil {
+				return err
+			}
+			return e.refreshWrittenCloseWaits(ctx, tx)
 		}
 		if err := e.settleBeside(ctx, tx, runs, own, settled, lingered); err != nil {
 			return err

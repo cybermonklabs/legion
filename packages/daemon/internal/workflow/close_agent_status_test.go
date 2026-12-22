@@ -12,23 +12,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A session cannot park or close a merged child while its checks wait. A controller can park it
-// but cannot close it. A later counted pass still closes the issue.
+// A later counted pass still closes the child after a session's refused close or park.
 func TestNoAgentsStatusEndsTheCloseWaitOfAMergedChild(t *testing.T) {
 	t.Parallel()
 	const descendant = "LEGION-210"
 	for _, tc := range []struct {
-		name, status, session             string
-		controller, beforeRead, openChild bool
+		name, status, session string
+		beforeRead, openChild bool
 	}{
 		{name: "the owning architect's backlog", status: "backlog", session: "session-architect"},
 		{name: "the owning architect's icebox", status: "icebox", session: "session-architect"},
 		{name: "the owning architect's triage", status: "triage", session: "session-architect"},
 		{name: "a done by a session that holds no claim of the tree", status: record.DoneStatus, session: "session-outside"},
 		{name: "a backlog by a session that holds no claim of the tree", status: "backlog", session: "session-outside"},
-		{name: "the controller's done", status: record.DoneStatus, controller: true},
 		{name: "a session's done before the first counted read", status: record.DoneStatus, session: "session-architect", beforeRead: true},
-		{name: "the controller's done on a waiting parent accepted by Dispatch", status: record.DoneStatus, controller: true, openChild: true},
+		{name: "a session's done on a waiting parent accepted by Dispatch", status: record.DoneStatus, session: "session-outside", openChild: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -55,11 +53,6 @@ func TestNoAgentsStatusEndsTheCloseWaitOfAMergedChild(t *testing.T) {
 			written := intake.DispatchIssue{Key: waitChild, Seq: 2, Type: kind, Status: tc.status, Title: waitChild, Parent: waitRoot, Rank: "V",
 				ActorSession: tc.session}
 			writer := tc.session
-			if tc.controller {
-				// The controller's set_status, as its route applies it (intake.OwnStatusWrite).
-				written.DaemonActor, written.Requester, written.StatusMoveSeq = true, claim.RoleController, written.Seq
-				writer = "the controller"
-			}
 			rig.fact(written)
 			if got := rig.issue(waitChild); got.Phase != phase.Verifying {
 				t.Fatalf("%s stands at %s after %s's %s while its close waits for c-child, want verifying: a writer that is no person ended the wait with no judge",
@@ -76,6 +69,42 @@ func TestNoAgentsStatusEndsTheCloseWaitOfAMergedChild(t *testing.T) {
 			}
 			rig.read(waitChild, answerOf(waitChild, children, passing("c-child", waitChildMerge)))
 			closedOnChecks(t, rig, waitChild)
+		})
+	}
+}
+
+func TestTheOwningArchitectCannotCloseAChildWithAPersonsOpenRequest(t *testing.T) {
+	t.Parallel()
+	for _, requester := range []claim.Role{record.RequesterPerson, claim.RoleController} {
+		t.Run(string(requester), func(t *testing.T) {
+			rig := newWaitRig(t, "")
+			rig.seedRoot(phase.Implementing, "in_progress")
+			rig.seedChild(waitChild, phase.Implementing, "in_progress")
+			seedArchitectClaim(t, rig.pool, waitRoot)
+			child := rig.issue(waitChild)
+			child.NextChange = child.Generation
+			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+				if err := rig.engine.WriteIssue(t.Context(), tx, child); err != nil {
+					return err
+				}
+				request := record.Defect{Issue: waitChild, Generation: child.Generation, CarriedBy: child.Generation,
+					Kind: record.DefectKindRequest, Role: requester, Text: "Please revise the change.", ReportedAt: rig.now}
+				if requester == record.RequesterPerson {
+					request.Person = "the-asker"
+				}
+				_, err := record.NewStore().PutDefect(t.Context(), tx, request)
+				return err
+			})
+			rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: record.DoneStatus,
+				Title: waitChild, Parent: waitRoot, Rank: "V", ActorSession: "session-architect"})
+			got := rig.reassertions(waitChild, "in_progress")
+			want := 0
+			if requester == record.RequesterPerson {
+				want = 1
+			}
+			if got != want {
+				t.Fatalf("set-backs for a request by %s = %d, want %d", requester, got, want)
+			}
 		})
 	}
 }

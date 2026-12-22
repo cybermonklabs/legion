@@ -1895,7 +1895,8 @@ func waitedFor(issue record.Issue) []string {
 // (requestedChangeReasons). The leave that follows writes the issue as this leaves it. An open
 // production check goes on as for any closed issue (leave). A merged child whose check closed while
 // it waited has its pod suspended by the leave, since no check runs on.
-func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.Issue, person string) error {
+func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact intake.DispatchIssue) error {
+	person := fact.DispatchUser()
 	now := e.now()
 	members, err := e.treeMembers(ctx, tx, *issue)
 	if err != nil {
@@ -1912,7 +1913,11 @@ func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.
 	if err != nil {
 		return err
 	}
-	body := fmt.Sprintf("A person closed %s before the checks of its goal closed it.", issue.Key)
+	actor := "A person"
+	if fact.ActorSession != "" {
+		actor = "Session " + fact.ActorSession
+	}
+	body := fmt.Sprintf("%s closed %s before the checks of its goal closed it.", actor, issue.Key)
 	if len(items) > 0 {
 		body += " Its close waited for:" + bulleted(items)
 	}
@@ -1929,8 +1934,8 @@ func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.
 		return err
 	}
 	issue.NextChange = 0
-	e.logOnCommit(ctx, "workflow: a person closed an issue whose close waited for its checks", "issue", issue.Key, "waited", items,
-		"person", person, "ended", ended, "requests_left_open", ids)
+	e.logOnCommit(ctx, "workflow: an issue closed before its checks closed it", "issue", issue.Key, "waited", items,
+		"actor", actor, "ended", ended, "requests_left_open", ids)
 	return e.WriteIssue(ctx, tx, *issue)
 }
 
@@ -1991,25 +1996,89 @@ func requestLeftOpen(request record.Defect) string {
 		request.ID, request.Person, request.Issue)
 }
 
-// closesByChecks says whether issue, a child, closes by its checks and not by its owning
-// architect's done: its current generation merged, it is verifying, or it is working a next
-// change. A root is answered false: its own architect closes it through close_root, which asks
-// the same rule.
-func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return false, nil
-	}
-	return e.mergedThisGeneration(ctx, tx, issue)
-}
-
-// mergedThisGeneration guards an agent's done: verifying and an open next change keep the
-// close with the checks even when a change has no merge of its own. A root's close_root and
-// the status doors for an agent use the same guard.
-func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	if issue.Phase == phase.Verifying || record.OnNextChange(issue) {
+// CloseWaits is shared by the status guard and the decision the daemon publishes to Dispatch.
+func (e *Engine) CloseWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	if issue.Phase == phase.Verifying {
 		return true, nil
 	}
-	return e.ownPullRequestMergedInRun(ctx, tx, issue)
+	if merged, err := e.ownPullRequestMergedInRun(ctx, tx, issue); merged || err != nil {
+		return merged, err
+	}
+	if !record.OnNextChange(issue) {
+		return false, nil
+	}
+	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
+	if err != nil {
+		return false, err
+	}
+	if pr != nil && !e.followedMerge(issue, pr) {
+		return pr.State == record.PullRequestOpen || pr.State == record.PullRequestMerged, nil
+	}
+	request, err := e.personsOpenRequest(ctx, tx, issue)
+	return request != nil, err
+}
+
+// The pull request of the earlier merge does not answer the person's request for a new change.
+func (e *Engine) personsOpenRequest(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.Defect, error) {
+	if !runsNextChange(issue) {
+		return nil, nil
+	}
+	noPullRequest, err := e.changeOpenedNoPullRequest(ctx, tx, issue)
+	if err != nil || !noPullRequest {
+		return nil, err
+	}
+	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	for i := range open {
+		request := &open[i]
+		if request.Kind == record.DefectKindRequest && request.Role == record.RequesterPerson &&
+			request.CarriedBy == issue.NextChange {
+			return request, nil
+		}
+	}
+	return nil, nil
+}
+
+func (e *Engine) refreshWrittenCloseWaits(ctx context.Context, tx pgx.Tx) error {
+	keys := record.CloseWaitsInputsWritten(ctx)
+	slices.Sort(keys)
+	for _, key := range slices.Compact(keys) {
+		if err := e.RefreshCloseWaits(ctx, tx, key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Engine) RefreshCloseWaits(ctx context.Context, tx pgx.Tx, key string) error {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return err
+	}
+	return e.refreshCloseWaits(ctx, tx, *issue)
+}
+
+func (e *Engine) BackfillCloseWaits(ctx context.Context, tx pgx.Tx, project string) error {
+	issues, err := e.store.IssuesWithoutCloseWaits(ctx, tx, project)
+	if err != nil {
+		return err
+	}
+	for _, issue := range issues {
+		if err := e.refreshCloseWaits(ctx, tx, issue); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Engine) refreshCloseWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	waits, err := e.CloseWaits(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	return e.store.SetObservedCloseWaits(ctx, tx, issue, waits)
 }
 
 // ownPullRequestMergedInRun reads the generation, not the merge snapshot alone: an issue run
@@ -2024,7 +2093,7 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 // (record.PullRequest.MergedIntoIssueBase) is no merge of the issue.
 func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	row, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
-	if err != nil || !record.IssueMerged(row) {
+	if err != nil || !record.IssueMerged(row) || record.OnNextChange(issue) && e.followedMerge(issue, row) {
 		return false, err
 	}
 	run, err := e.store.RunRetro(ctx, tx, issue.Key, issue.Generation)
@@ -2053,20 +2122,16 @@ func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fac
 	if err != nil || issue == nil {
 		return err
 	}
-	writer, held := "", false
-	if fact.ActorSession != "" {
-		if writer, held, err = e.store.ArchitectIssueOfSession(ctx, tx, issue.Tree, fact.ActorSession); err != nil {
-			return err
-		}
+	writer, held, err := e.store.ArchitectIssueOfSession(ctx, tx, issue.Tree, fact.ActorSession)
+	if err != nil {
+		return err
 	}
-	told, set := issue.Key, fmt.Sprintf("Session %s set %s to %s, and the daemon set it back.", fact.ActorSession, issue.Key, fact.Status)
-	switch {
-	case held:
-		told, set = writer, fmt.Sprintf("The daemon set your %s on %s back.", fact.Status, issue.Key)
-	case fact.ActorSession == "":
-		set = fmt.Sprintf("The controller set %s to %s, and the daemon set it back.", issue.Key, fact.Status)
+	told := issue.Key
+	set := fmt.Sprintf("Session %s set %s to %s. The daemon will try to restore its status.", fact.ActorSession, issue.Key, fact.Status)
+	if held {
+		told, set = writer, fmt.Sprintf("You set %s to %s. The daemon will try to restore its status.", issue.Key, fact.Status)
 	}
-	setBack, closes := issue.Status, " Its pull request merged, so its checks or a person close it. Read what its close waits for in close-wait.md."
+	setBack, closes := issue.Status, " Its close waits for its checks or a person's decision. Read close-wait.md for the wait."
 	if fact.Status == record.DoneStatus && record.HeldFor(*issue, record.HoldTaskStopped) && !awaitsMerge(*issue) {
 		owns := false
 		if held {
@@ -2083,7 +2148,7 @@ func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fac
 			}
 			if moved != nil {
 				return e.notice(ctx, tx, told, record.Notice{Kind: "close-waits", Role: claim.RoleArchitect,
-					Reason: "The issue now waits in verifying." + closes})
+					Reason: "The issue now waits in verifying. Its pull request merged, so its checks or a person close it. Read close-wait.md for the wait."})
 			}
 			closes = fmt.Sprintf(" Its pull request merged, but it stays held with its task stopped: %s. Write done on it again once that has changed, or a person closes it.", stays)
 		}

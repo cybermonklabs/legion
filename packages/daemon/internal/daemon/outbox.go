@@ -879,9 +879,11 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 	var dropsFence bool
 	switch value := payload.(type) {
 	case record.StatusWrite:
-		refusal, _ := dispatch.PermanentRefusal(cause)
-		r.log.Error("outbox status write refused by Dispatch and dropped; the issue's later writes go on",
-			"row", row.ID, "issue", row.Issue, "status", refusal.Status, "code", refusal.Code, "error", kept)
+		var refusal *dispatch.Error
+		if errors.As(cause, &refusal) {
+			r.log.Error("outbox status write refused by Dispatch and dropped; the issue's later writes go on",
+				"row", row.ID, "issue", row.Issue, "status", refusal.Status, "code", refusal.Code, "error", kept)
+		}
 		rule, err := ruleFor(value.Kind)
 		if err != nil {
 			return fmt.Errorf("outbox row %d: %w", row.ID, err)
@@ -1193,6 +1195,12 @@ func (e *statusWriteFailure) Unwrap() error { return e.err }
 // record reads the one the row wrote, which only a person's move on the issue settles, and the
 // reason beside it may be posted already, which nobody should post a second time.
 func statusWriteRefused(issue string, payload record.StatusWrite, cause error, wrote statusWrites) record.Notice {
+	var closed *closeSetBackRefusal
+	if errors.As(cause, &closed) {
+		return record.Notice{Kind: "message-refused", Role: claim.RoleArchitect,
+			Reason: fmt.Sprintf("Dispatch kept %s closed. The daemon did not restore its previous status and will not retry. %s.",
+				issue, storetext.FarSideError(closed.cause.Error()))}
+	}
 	told := fmt.Sprintf("Dispatch refused a write Legion was making on %s and the daemon will not make it again. Dispatch answered: %s.", issue, storetext.FarSideError(cause.Error()))
 	if wrote.status {
 		told += fmt.Sprintf(" The status %s was set on the issue all the same.", payload.Status)
@@ -1373,6 +1381,10 @@ func standingLimit(limits map[githubrest.Budget]rateLimit, kind record.OutboxKin
 // (finishRefused, refusedNoReaderEnd).
 func permanentRefusal(row record.OutboxRow, err error) bool {
 	if messageRefused(row.Kind, err) {
+		return true
+	}
+	var closed *closeSetBackRefusal
+	if row.Kind == record.OutboxKindDispatchStatus && errors.As(err, &closed) {
 		return true
 	}
 	switch row.Kind {
@@ -1878,6 +1890,18 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	if over, err := r.overAcceptance(ctx, row, payload, issue); err != nil || over {
 		return err
 	}
+	// LastError survives a restart. Only a refused undo marked by this executor takes this
+	// check, not an acceptance's undo or a retry after a credential failure.
+	if payload.Kind == record.ReassertStatusRow && issue.Status == record.DoneStatus &&
+		strings.HasPrefix(row.LastError, dispatch.StatusWriteNotPermitted+": ") {
+		waits, err := r.closeSetBackStillWaits(ctx, row)
+		if err != nil {
+			return err
+		}
+		if !waits {
+			return &closeSetBackRefusal{cause: errors.New("the close no longer waits in the daemon")}
+		}
+	}
 	// A write's reason goes on the issue first, so it is there before the status moves the issue:
 	// a done write's before the close, and a workflow move's before the move it explains.
 	// It is posted as this row's message, so a retry after a failed write finds it and posts none.
@@ -2066,11 +2090,40 @@ func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload 
 		r.log.Info("outbox set-back finished without writing: Dispatch kept the issue as it stands, since a person later closed an ancestor", "row", row.ID, "issue", row.Issue)
 		return false, r.finishUnwrittenReading(ctx, row, payload)
 	}
+	if payload.Kind == record.ReassertStatusRow && read.Status == record.DoneStatus && dispatch.StatusWriteForbidden(err) {
+		owed, events, readErr := r.setBackOwed(ctx, row, payload)
+		if readErr != nil {
+			return false, readErr
+		}
+		if !owed {
+			return false, r.finishUnwritten(ctx, row, events)
+		}
+		waits, readErr := r.closeSetBackStillWaits(ctx, row)
+		if readErr != nil {
+			return false, readErr
+		}
+		// The state event can arrive after the first undo. Use the status writer's existing
+		// attempt bound to give publication time without holding every later board write.
+		if waits && row.Attempts+1 < statusWriteReads {
+			return false, fmt.Errorf("%s: %w", dispatch.StatusWriteNotPermitted, err)
+		}
+		return false, &closeSetBackRefusal{cause: err}
+	}
 	var refusal *dispatch.Error
 	if !errors.Is(err, errOwnWriteFenced) && (!errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED") {
 		return false, fmt.Errorf("set Dispatch issue %s to %s: %w", row.Issue, payload.Status, err)
 	}
 	return true, nil
+}
+
+type closeSetBackRefusal struct{ cause error }
+
+func (e *closeSetBackRefusal) Error() string { return "Dispatch kept the close: " + e.cause.Error() }
+func (e *closeSetBackRefusal) Unwrap() error { return e.cause }
+
+func (r *outbox) closeSetBackStillWaits(ctx context.Context, row record.OutboxRow) (bool, error) {
+	issue, err := r.recordedIssue(ctx, row.Issue)
+	return issue != nil && issue.ObservedCloseWaits, err
 }
 
 // statusRowRule is what one kind of status row (record.StatusRowKind) does: what its first

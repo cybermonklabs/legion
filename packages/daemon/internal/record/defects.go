@@ -137,6 +137,9 @@ func (s *Postgres) PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int
 		defect.Result, defect.Person, defect.ReportedAt, int64(defect.CarriedBy), defect.CarriedTask, defect.UnmergedTask).Scan(&id); err != nil {
 		return 0, fmt.Errorf("record a %s defect of %s: %w", defect.Kind, defect.Issue, err)
 	}
+	if defect.Kind == DefectKindRequest && defect.Role == RequesterPerson {
+		noteCloseWaitsInput(ctx, defect.Issue)
+	}
 	return id, nil
 }
 
@@ -294,6 +297,9 @@ func (s *Postgres) WithdrawDefect(ctx context.Context, tx pgx.Tx, issue string, 
 	if err != nil {
 		return false, fmt.Errorf("withdraw defect %d of %s: %w", id, issue, err)
 	}
+	if tag.RowsAffected() != 0 {
+		noteCloseWaitsInput(ctx, issue)
+	}
 	return tag.RowsAffected() == 1, nil
 }
 
@@ -308,6 +314,7 @@ func (s *Postgres) CarryDefects(ctx context.Context, tx pgx.Tx, issue string, ge
 		where issue = $1 and id = any($4) and `+openDefect, issue, int64(generation), task, ids); err != nil {
 		return fmt.Errorf("carry the defects %v of %s by generation %d for task %q: %w", ids, issue, generation, task, err)
 	}
+	noteCloseWaitsInput(ctx, issue)
 	return nil
 }
 
@@ -317,6 +324,7 @@ func (s *Postgres) CarryNextChangeDefects(ctx context.Context, tx pgx.Tx, issue 
 	if generation == 0 || generation > maxInt64 {
 		return nil, fmt.Errorf("carry the next change's defects of %s: generation %d does not fit a bigint", issue, generation)
 	}
+	noteCloseWaitsInput(ctx, issue)
 	return queryDefects(ctx, tx, fmt.Sprintf("carry the next change's defects of %s", issue), `with carried as (
 		update defects set carried_by = $2, carried_task = '', merged_at = null
 		where issue = $1 and ((id = any($3) and `+openDefect+`) or `+liveUnmergedHead+`)
@@ -332,6 +340,7 @@ func (s *Postgres) MergeDefects(ctx context.Context, tx pgx.Tx, issue string, ge
 		where issue = $1 and carried_by = $2 and `+openDefect, issue, int64(generation), at); err != nil {
 		return fmt.Errorf("mark the defects generation %d of %s carried merged: %w", generation, issue, err)
 	}
+	noteCloseWaitsInput(ctx, issue)
 	return nil
 }
 
@@ -347,6 +356,9 @@ func (s *Postgres) CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue, p
 	ended, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
 		return nil, nil, fmt.Errorf("mark the open defects of %s closed by a person: %w", issue, err)
+	}
+	if len(ended) != 0 {
+		noteCloseWaitsInput(ctx, issue)
 	}
 	slices.Sort(ended)
 	left, err := s.OpenDefects(ctx, tx, issue)

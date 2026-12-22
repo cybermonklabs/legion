@@ -212,6 +212,33 @@ func lockedIssueBeforeWrite(ctx context.Context, tx pgx.Tx, key string, withObse
 	return issueBeforeWrite{existed: true, high: high, observed: observed}, nil
 }
 
+// The workflow evaluates the decision after its input writes. A null column still needs the
+// first evaluation after upgrade, but is the same as false on the wire.
+func (s *Postgres) SetObservedCloseWaits(ctx context.Context, tx pgx.Tx, issue Issue, waits bool) error {
+	var due time.Time
+	var before bool
+	err := tx.QueryRow(ctx, `with prior as (
+		select observed_close_waits from issues where key = $1 and observed_close_waits is distinct from $2 for update
+	) update issues set observed_close_waits = $2 from prior where key = $1
+		returning coalesce(prior.observed_close_waits, false), now()`, issue.Key, waits).Scan(&before, &due)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("record whether the close of %s waits: %w", issue.Key, err)
+	}
+	state := s.state.Load()
+	if state == nil || before == waits {
+		return nil
+	}
+	changes := []StateFieldChange{{Field: StateFieldCloseWaits, Old: closeWaitsValue(before), New: closeWaitsValue(waits)}}
+	return s.queueStateChange(ctx, tx, state, issue.Project, issue.Key, changes, due)
+}
+
+func (s *Postgres) IssuesWithoutCloseWaits(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
+	return queryIssues(ctx, tx, "select "+string(issueColumns)+" from issues where project = $1 and observed_close_waits is null order by key", project)
+}
+
 // MarkIssueMoved records at as when the daemon last saw key move. It is the one writer of
 // moved_at: PutStanding names the column nowhere, so the write sites can hold a copy of the issue
 // read before their own fact and still record that fact's movement.
@@ -328,6 +355,9 @@ func (s *Postgres) CorrectIssueRepository(ctx context.Context, tx pgx.Tx, key, r
 		return false, fmt.Errorf("correct the repository of %s: %w", key, err)
 	}
 	noteRowsWritten(ctx, tag)
+	if tag.RowsAffected() != 0 {
+		noteCloseWaitsInput(ctx, key)
+	}
 	return tag.RowsAffected() == 1, nil
 }
 
