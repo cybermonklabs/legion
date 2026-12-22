@@ -1,4 +1,4 @@
-import Engine.ChargedProgress
+import Engine.Historical.ChargedProgress
 
 namespace Engine.Charged
 

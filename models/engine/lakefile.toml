@@ -1,9 +1,12 @@
 name = "engine-model"
 version = "0.1.0"
-defaultTargets = ["Engine"]
+defaultTargets = ["Engine", "HistoricalControls"]
 
 [leanOptions]
 warningAsError = true
 
 [[lean_lib]]
 name = "Engine"
+
+[[lean_lib]]
+name = "HistoricalControls"

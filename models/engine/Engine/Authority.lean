@@ -1,0 +1,270 @@
+import Engine.Outcomes
+
+namespace Engine.V6
+
+structure Issue where
+  row : V3.IssueRow
+  custody : IssueCustody := {}
+  closeBasis : CloseBasis := {}
+  closed : Option EscalationKey := none
+  stopped : Option StopReceipt := none
+
+def Issue.key (x : Issue) (issue : IssueId) : EscalationKey := ⟨issue, x.row.basis.epoch⟩
+
+def Issue.active (x : Issue) : Prop :=
+  x.row.status = .in_progress ∨ x.row.status = .testing ∨ x.row.status = .needs_review ∨ x.row.status = .retro
+
+structure AuthoredReport where
+  key : EscalationKey
+  attempt : SessionId
+  obligation : Nat
+  outcome : Report
+  deriving DecidableEq, Repr
+
+structure OwedRecord where
+  key : EscalationKey
+  since : Nat
+  deadline : Nat
+  deriving DecidableEq, Repr
+
+structure WaitDeclaration where
+  id : Nat
+  attempt : SessionId
+  key : EscalationKey
+  child : IssueId
+  deadline : Nat
+  deriving DecidableEq, Repr
+
+inductive AttemptPhase where
+  | pending | running | ended
+  deriving DecidableEq, Repr
+
+structure Attempt where
+  key : EscalationKey
+  role : Role
+  phase : AttemptPhase
+  deriving DecidableEq, Repr
+
+structure DeadlockWatch where
+  nextEpisode : Nat := 0
+  announced : Bool := false
+  notices : List Nat := []
+  deriving DecidableEq, Repr
+
+-- An announcement remains set while the condition holds. Only a sample that
+-- observes the condition cleared ends the episode, not a repeated send.
+def DeadlockWatch.sample (w : DeadlockWatch) (blocked : Bool) : DeadlockWatch :=
+  if blocked then
+    if w.announced then w else ⟨w.nextEpisode + 1, true, w.nextEpisode :: w.notices⟩
+  else { w with announced := false }
+
+structure Dispatch where
+  issues : Table IssueId Issue := fun _ => none
+  parents : Table IssueId IssueId := fun _ => none
+  rank : Table IssueId Nat := fun _ => none
+  recordedReports : Table Nat AuthoredReport := fun _ => none
+  obligations : Table Nat OwedRecord := fun _ => none
+  work : IssueId → V3.WorkRecord := fun _ _ => none
+
+structure Daemon where
+  slots : List IssueId := []
+  attempts : Table SessionId Attempt := fun _ => none
+  acceptedWaits : Table IssueId WaitDeclaration := fun _ => none
+  clocks : Table SessionId Nat := fun _ => none
+  deadlock : DeadlockWatch := {}
+  exhausted : List EscalationKey := []
+  runtimeOutbox : Table SessionId EscalationKey := fun _ => none
+
+structure Agents where
+  reports : Table Nat AuthoredReport := fun _ => none
+  decisions : Table Nat V3.WorkRequest := fun _ => none
+  waitRequests : Table IssueId WaitDeclaration := fun _ => none
+
+structure Controller where
+  proposedRank : Table IssueId Nat := fun _ => none
+
+structure World where
+  dispatch : Dispatch := {}
+  daemon : Daemon := {}
+  agents : Agents := {}
+  controller : Controller := {}
+
+inductive Fact where
+  | issue | parent | committedRank | reportRecord | obligation | workRecord
+  | slot | attempt | acceptedWait | clock | deadlockNotice | replacementNotice | runtimeOutbox
+  | authoredReport | workDecision | waitDeclaration | rankProposal
+  deriving DecidableEq, Repr
+
+def Fact.owner : Fact → Part
+  | .issue | .parent | .committedRank | .reportRecord | .obligation | .workRecord => .dispatch
+  | .slot | .attempt | .acceptedWait | .clock | .deadlockNotice | .replacementNotice | .runtimeOutbox => .daemon
+  | .authoredReport | .workDecision | .waitDeclaration => .agent
+  | .rankProposal => .controller
+
+def Fact.Value : Fact → Type
+  | .issue => Table IssueId Issue
+  | .parent => Table IssueId IssueId
+  | .committedRank | .rankProposal => Table IssueId Nat
+  | .reportRecord | .authoredReport => Table Nat AuthoredReport
+  | .obligation => Table Nat OwedRecord
+  | .workRecord => IssueId → V3.WorkRecord
+  | .slot => List IssueId
+  | .attempt => Table SessionId Attempt
+  | .acceptedWait | .waitDeclaration => Table IssueId WaitDeclaration
+  | .clock => Table SessionId Nat
+  | .deadlockNotice => DeadlockWatch
+  | .replacementNotice => List EscalationKey
+  | .runtimeOutbox => Table SessionId EscalationKey
+  | .workDecision => Table Nat V3.WorkRequest
+
+def World.read (s : World) : (f : Fact) → f.Value
+  | .issue => s.dispatch.issues
+  | .parent => s.dispatch.parents
+  | .committedRank => s.dispatch.rank
+  | .rankProposal => s.controller.proposedRank
+  | .reportRecord => s.dispatch.recordedReports
+  | .authoredReport => s.agents.reports
+  | .obligation => s.dispatch.obligations
+  | .workRecord => s.dispatch.work
+  | .slot => s.daemon.slots
+  | .attempt => s.daemon.attempts
+  | .acceptedWait => s.daemon.acceptedWaits
+  | .waitDeclaration => s.agents.waitRequests
+  | .clock => s.daemon.clocks
+  | .deadlockNotice => s.daemon.deadlock
+  | .replacementNotice => s.daemon.exhausted
+  | .runtimeOutbox => s.daemon.runtimeOutbox
+  | .workDecision => s.agents.decisions
+
+def World.blocked (s : World) (capacity : Nat) : Bool :=
+  !s.daemon.slots.isEmpty && decide (capacity ≤ s.daemon.slots.length) &&
+    s.daemon.slots.all fun parent =>
+      match s.dispatch.issues parent, s.daemon.acceptedWaits parent with
+      | some issue, some wait =>
+        wait.key == issue.key parent && s.dispatch.parents wait.child == some parent &&
+        !(s.daemon.slots.contains wait.child) && (s.dispatch.issues wait.child).any (·.row.status == .todo)
+      | _, _ => false
+
+inductive Event where
+  | create (issue : IssueId) | reserve (issue : IssueId) | admit (issue : IssueId)
+  | close (issue : IssueId) | stop (issue : IssueId) | release (issue : IssueId)
+  | basisRecorded (issue : IssueId)
+  | rankProposed (issue : IssueId) | rankCommitted (issue : IssueId)
+  | reportAuthored (id : Nat) | reportRecorded (id : Nat) | workDecided (id : Nat)
+  | workCommitted (id : V3.RequestKey) | waitDeclared (issue : IssueId) | waitAccepted (issue : IssueId)
+  | intent (attempt : SessionId) | sendStart (attempt : SessionId) | receiveRunning (attempt : SessionId)
+  | attemptEnded (attempt : SessionId) | replacementFailed (key : EscalationKey)
+  | sampleDeadlock (capacity : Nat) | reboot
+  deriving Repr
+
+-- Every writer of the current design takes this transition. Historical
+-- IssueStep, TimerStep and work-cycle counterexamples remain separate models.
+inductive Move : World → Part → Event → World → Prop where
+  | create (s : World) (i : IssueId) (parent : Option IssueId) (row : V3.IssueRow)
+      (new : s.dispatch.issues i = none) (todo : row.status = .todo) :
+      Move s .dispatch (.create i) { s with dispatch := { s.dispatch with
+        issues := put s.dispatch.issues i (some { row := row })
+        parents := put s.dispatch.parents i parent } }
+  | reserve (s : World) (i : IssueId) (x : Issue) (capacity : Nat)
+      (found : s.dispatch.issues i = some x) (todo : x.row.status = .todo)
+      (unheld : i ∉ s.daemon.slots) (free : s.daemon.slots.length < capacity) :
+      Move s .daemon (.reserve i) { s with daemon := { s.daemon with slots := i :: s.daemon.slots } }
+  | admit (s : World) (i : IssueId) (x : Issue) (read : V3.Basis)
+      (current : s.dispatch.issues i = some x) (slot : i ∈ s.daemon.slots)
+      (row : V3.IssueRow) (grant : V3.Grant)
+      (committed : V3.grantAdmission x.row read true = some (row, grant)) :
+      Move s .dispatch (.admit i) { s with dispatch := { s.dispatch with
+        issues := put s.dispatch.issues i (some { x with row }) } }
+  | recordBasis (s : World) (i : IssueId) (x : Issue) (basis : CloseBasis)
+      (existing : s.dispatch.issues i = some x) (current : basis.issueRevision = x.row.basis.revision) :
+      Move s .dispatch (.basisRecorded i) { s with dispatch := { s.dispatch with
+        issues := put s.dispatch.issues i (some { x with closeBasis := basis }) } }
+  | close (s : World) (i : IssueId) (x : Issue) (actor : Nat) (key : EscalationKey)
+      (current : s.dispatch.issues i = some x) (epoch : key = x.key i)
+      (custody : actor = x.custody.architect) (active : x.active)
+      (complete : x.closeBasis.holds x.row.basis.revision) :
+      Move s .dispatch (.close i) { s with dispatch := { s.dispatch with
+        issues := put s.dispatch.issues i (some { x with row := x.row.edit .done true, closed := some key }) } }
+  | stop (s : World) (i : IssueId) (x : Issue) (actor : StopActor) (key : EscalationKey)
+      (current : s.dispatch.issues i = some x) (epoch : key = x.key i)
+      (authorized : x.custody.authorizesStop actor) (active : x.active) :
+      Move s .dispatch (.stop i) { s with dispatch := { s.dispatch with
+        issues := put s.dispatch.issues i (some { x with
+          row := x.row.edit .backlog true
+          stopped := some ⟨key, actor, key.epoch + 1⟩ }) } }
+  | release (s : World) (i : IssueId) (x : Issue) (found : s.dispatch.issues i = some x)
+      (terminal : x.row.status = .done ∨ x.row.status = .backlog) :
+      Move s .daemon (.release i) { s with daemon := { s.daemon with slots := s.daemon.slots.filter (· != i) } }
+  | proposeRank (s : World) (i : IssueId) (rank : Nat) :
+      Move s .controller (.rankProposed i) { s with controller :=
+        { s.controller with proposedRank := put s.controller.proposedRank i (some rank) } }
+  | commitRank (s : World) (i : IssueId) (rank : Nat) (proposed : s.controller.proposedRank i = some rank) :
+      Move s .dispatch (.rankCommitted i) { s with dispatch := { s.dispatch with rank := put s.dispatch.rank i (some rank) } }
+  | authorReport (s : World) (id : Nat) (r : AuthoredReport)
+      (running : ∃ a, s.daemon.attempts r.attempt = some a ∧ a.key = r.key ∧ a.phase = .running)
+      (fresh : s.agents.reports id = none) :
+      Move s .agent (.reportAuthored id) { s with agents := { s.agents with reports := put s.agents.reports id (some r) } }
+  | recordReport (s : World) (id now deadline : Nat) (r : AuthoredReport) (x : Issue)
+      (authored : s.agents.reports id = some r) (found : s.dispatch.issues r.key.issue = some x)
+      (epoch : r.key = x.key r.key.issue) (fresh : s.dispatch.recordedReports id = none)
+      (newOwed : s.dispatch.obligations r.obligation = none) :
+      Move s .dispatch (.reportRecorded id) { s with dispatch := { s.dispatch with
+        recordedReports := put s.dispatch.recordedReports id (some r)
+        obligations := put s.dispatch.obligations r.obligation (some ⟨r.key, now, deadline⟩) } }
+  | decideWork (s : World) (actor id : Nat) (owed : OwedRecord) (x : Issue) (work : V3.WorkRequest)
+      (found : s.dispatch.obligations id = some owed) (current : s.dispatch.issues owed.key.issue = some x)
+      (custody : actor = x.custody.architect) (epoch : owed.key = x.key owed.key.issue)
+      (fresh : s.agents.decisions id = none) :
+      Move s .agent (.workDecided id) { s with agents := { s.agents with decisions := put s.agents.decisions id (some work) } }
+  | commitWork (s : World) (actor id : Nat) (key : V3.RequestKey) (work : V3.WorkRequest)
+      (owed : OwedRecord) (x : Issue) (record : V3.WorkRecord)
+      (obligation : s.dispatch.obligations id = some owed)
+      (current : s.dispatch.issues owed.key.issue = some x)
+      (decision : s.agents.decisions id = some work)
+      (check : V3.writeWork x.row x.custody.architect actor key work (s.dispatch.work owed.key.issue) = some record) :
+      Move s .dispatch (.workCommitted key) { s with dispatch := { s.dispatch with
+        work := fun i => if i = owed.key.issue then record else s.dispatch.work i } }
+  | declareWait (s : World) (w : WaitDeclaration)
+      (running : ∃ a, s.daemon.attempts w.attempt = some a ∧ a.key = w.key ∧ a.phase = .running) :
+      Move s .agent (.waitDeclared w.key.issue) { s with agents := { s.agents with
+        waitRequests := put s.agents.waitRequests w.key.issue (some w) } }
+  | acceptWait (s : World) (w : WaitDeclaration) (x : Issue) (now : Nat)
+      (sent : s.agents.waitRequests w.key.issue = some w)
+      (found : s.dispatch.issues w.key.issue = some x) (current : w.key = x.key w.key.issue)
+      (fresh : s.daemon.acceptedWaits w.key.issue ≠ some w) :
+      Move s .daemon (.waitAccepted w.key.issue) { s with daemon := { s.daemon with
+        acceptedWaits := put s.daemon.acceptedWaits w.key.issue (some w)
+        clocks := put s.daemon.clocks w.attempt (some now) } }
+  | intent (s : World) (i : IssueId) (x : Issue) (id : SessionId) (role : Role)
+      (found : s.dispatch.issues i = some x) (active : x.active) (slot : i ∈ s.daemon.slots)
+      (fresh : s.daemon.attempts id = none) :
+      Move s .daemon (.intent id) { s with daemon := { s.daemon with
+        attempts := put s.daemon.attempts id (some ⟨x.key i, role, .pending⟩) } }
+  | sendStart (s : World) (id : SessionId) (a : Attempt) (x : Issue)
+      (intent : s.daemon.attempts id = some a) (pending : a.phase = .pending)
+      (found : s.dispatch.issues a.key.issue = some x) (epoch : a.key = x.key a.key.issue) :
+      Move s .daemon (.sendStart id) { s with daemon := { s.daemon with
+        runtimeOutbox := put s.daemon.runtimeOutbox id (some a.key) } }
+  | receiveRunning (s : World) (id : SessionId) (a : Attempt) (x : Issue)
+      (intent : s.daemon.attempts id = some a) (pending : a.phase = .pending)
+      (requested : s.daemon.runtimeOutbox id = some a.key)
+      (found : s.dispatch.issues a.key.issue = some x) (epoch : a.key = x.key a.key.issue) :
+      Move s .daemon (.receiveRunning id) { s with daemon := { s.daemon with
+        attempts := put s.daemon.attempts id (some { a with phase := .running }) } }
+  | endAttempt (s : World) (id : SessionId) (a : Attempt)
+      (current : s.daemon.attempts id = some a) (notEnded : a.phase ≠ .ended) :
+      Move s .daemon (.attemptEnded id) { s with daemon := { s.daemon with
+        attempts := put s.daemon.attempts id (some { a with phase := .ended }) } }
+  | replacementFailed (s : World) (key : EscalationKey) (fresh : key ∉ s.daemon.exhausted) :
+      Move s .daemon (.replacementFailed key) { s with daemon := { s.daemon with exhausted := key :: s.daemon.exhausted } }
+  | sampleDeadlock (s : World) (capacity : Nat) :
+      Move s .daemon (.sampleDeadlock capacity) { s with daemon := { s.daemon with
+        deadlock := s.daemon.deadlock.sample (s.blocked capacity) } }
+  | reboot (s : World) : Move s .daemon .reboot s
+
+theorem everyWriteUsesFactOwner {before after : World} {p : Part} {event : Event}
+    (step : Move before p event after) (fact : Fact) (other : p ≠ fact.owner) :
+    after.read fact = before.read fact := by
+  cases step <;> cases fact <;> first | rfl | exact (other rfl).elim
+
+end Engine.V6
