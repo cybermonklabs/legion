@@ -241,12 +241,14 @@ type lapseStandby struct {
 type fetchedAt struct{ hold, wall time.Time }
 
 // startLapseStandby starts a lapse standby on pool's database and natsURL's server, polling every
-// poll on its clock, and waits for its try as it starts, which must find the holder's hold live. It
-// answers the standby and the lapse that try read, on the standby's clock, where the standby armed
-// its lapse timer (lapseArmedBy).
+// poll on its clock, and waits for its try as it starts, which must find the holder's hold live.
+// That read reports one TTL left, as a read at a renewal would, while the holder's database row
+// stays live throughout fixture staging (keepHoldRowLive). It answers the standby and the lapse
+// that try read, on the standby's clock, where the standby armed its lapse timer (lapseArmedBy).
 func startLapseStandby(t *testing.T, pool *store.Pool, natsURL string, poll time.Duration) (*lapseStandby, time.Time) {
 	t.Helper()
 	s := &lapseStandby{tries: newHoldTries(), reads: new(holdReads), fetched: make(chan fetchedAt, 1)}
+	s.reads.answerNext(intakeHoldTTL)
 	s.intakeProcess = startIntakeProcessWith(t, pool, natsURL, nil, func(intake *Intake) {
 		s.tries.on(intake)
 		intake.bindEvery = poll
@@ -264,15 +266,16 @@ func startLapseStandby(t *testing.T, pool *store.Pool, natsURL string, poll time
 	return s, lapseArmedBy(t, s.tries, s.reads, "the standby's try as it started")
 }
 
-// takeOverAtLapse waits for the holder's hold's row to lapse on the database's clock, moves the
+// takeOverAtLapse requires the holder's hold row already lapsed on the database's clock, moves the
 // standby's clock to lapse, where its lapse timer is armed, and fails the row unless the try there
 // took the durable over: no poll of the standby's comes before the bound. state describes the
-// durable for a failure.
+// durable for a failure. The caller cuts renewals, passes the holder's loss deadline, and uses
+// lapseHoldRow first: moving the standby's Go clock cannot expire a Postgres row.
 func (s *lapseStandby) takeOverAtLapse(t *testing.T, ctx context.Context, pool *store.Pool, lapse time.Time, state func() string) {
 	t.Helper()
-	waitFor(t, func() bool { return readHold(t, ctx, pool).left <= 0 }, func() string {
-		return "the holder's hold did not lapse on the database's clock: " + state()
-	})
+	if left := readHold(t, ctx, pool).left; left > 0 {
+		t.Fatalf("the row is not arranged: the holder's hold still has %s left on the database's clock: %s", left, state())
+	}
 	s.tries.clock.Set(lapse)
 	if !s.tries.ended(t, "the standby's try at the lapse its read found") {
 		t.Fatalf("the standby's try at the lapse its read found left it standing by, and no poll of its comes before the bound: %s", state())
