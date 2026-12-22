@@ -60,28 +60,43 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 		Report: implementer.report("implement", 1)}))
 	assertIssuePhase(t, h, phase.Testing)
 	tester := newLiveClaim(t, h, parent, claim.RoleTester)
-	stopped := takeStart(t, h, tester.token, parent, claim.RoleTester)
+	startRow, start := queuedStart(t, h, parent, claim.RoleTester)
+	stopped := start.Entry
+	if stopped == 0 {
+		t.Fatal("the tester's start has no entry")
+	}
+	takeTask(t, h, tester.token, fmt.Sprintf("outbox:%d", startRow), start.Task, stopped, start.Generation)
 
-	// Seed a wait saved by the old daemon after it ended the tester's run.
+	// Keep the confirmed start unacknowledged, as if the daemon failed between
+	// handing it to the tester and acknowledging delivery. Settle the stored wait
+	// through the workflow so it ends the run and withdraws the owed start together.
+	owed := func() bool {
+		var live bool
+		if err := h.store.Pool().QueryRow(ctx, `select exists (select 1 from core_live_obligations
+			where core = 'workflow' and project = $1 and issue = $2 and kind = 'step' and episode = $3)`,
+			testProject, parent, start.OwedEffect).Scan(&live); err != nil {
+			t.Fatal(err)
+		}
+		return live
+	}
 	old := entryRunOf(t, h, parent, claim.RoleTester)
+	if old.Mark != record.RunOpen || !owed() {
+		t.Fatal("the old tester must have an open run and a confirmed but still-owed start")
+	}
 	records := record.NewStore()
-	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	inEngineFact(t, h, engine, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := records.Issue(ctx, tx, parent)
 		if err != nil {
 			return err
 		}
-		if _, ended, err := records.EndRun(ctx, tx, old.Ref, ""); err != nil {
-			return err
-		} else if !ended {
-			return fmt.Errorf("the tester's previous entry %d had no open run to end", stopped)
-		}
 		issue.SetChildrenWait(&record.ChildrenWait{Owner: old.Ref.Task(), Start: phase.Testing, Task: old.Entry.Given,
 			TaskPull: old.Entry.GivenPull, Reason: child + " was open", Since: time.Now().UTC(), Children: []string{child}})
 		return records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.AwaitingChildren})
-	}); err != nil {
-		t.Fatalf("seed the stored child wait: %v", err)
-	}
+	})
 	assertIssuePhase(t, h, phase.AwaitingChildren)
+	if ended := entryRunOf(t, h, parent, claim.RoleTester); ended.Mark != record.RunEnded || ended.Ref != old.Ref || owed() {
+		t.Fatal("settling the wait must end the old run and withdraw its unacknowledged start")
+	}
 
 	// The child is finished: the next pass takes the parent back.
 	inEngineFact(t, h, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -91,6 +106,9 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 		}
 		return engine.ReturnFromChildren(ctx, tx, *issue)
 	})
+	if entry := entryRunOf(t, h, parent, claim.RoleTester).Entry; entry.Entry != stopped+1 || !entry.MovedBack {
+		t.Fatalf("the returned tester entry = %d, moved back = %t; want entry %d marked moved back", entry.Entry, entry.MovedBack, stopped+1)
+	}
 
 	// Before the return's task reaches the tester, the stopped round's turn reports its completion
 	// at the head the record holds. Refused, with nothing moved and nothing recorded.
