@@ -193,7 +193,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli). A pin
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
 # digest fails the tools stage's sha256sum check in that change's own merge-group worker-image build.
-# Oh My Pi's was read at its 18.18.6-sami.20261221-184018 pin, jj's at its
+# Oh My Pi's was read at its 18.18.6-sami.20261221-233719 pin, jj's at its
 # 0.46.0-sami.20261221-085801 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
 # the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
 # each equals the sha256 of the archive downloaded from the address the tools stage reads.
@@ -205,7 +205,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # at refs/heads/sami (`gh attestation verify <archive> --repo sjawhar/jj --source-digest
 # 47b1479f30b024a5d0e04f83d211bdd25ebe0515 --source-ref refs/heads/sami
 # --signer-workflow sjawhar/jj/.github/workflows/sami-build.yml`). A bump repeats those reads.
-ARG OMP_SHA256=f6192de181d2d9c23d833c2980d0c4151a0c318e0b8cedaef8db3413c9f7c138
+ARG OMP_SHA256=1978e7862130e1062405c700f6a0c9d773132a8520246bca57c21d458247eda6
 ARG JJ_SHA256=50ad40054edc7e95d0f8048847befd703f920c0a867a8bd025b527024af59f90
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release

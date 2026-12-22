@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -860,13 +861,15 @@ func TestTheCloseRowsOfOneTreeReleaseItOnce(t *testing.T) {
 	var letGo sync.Once
 	finishFirst := func() {
 		letGo.Do(func() { close(held.letGo) })
-		<-firstDone
+		testwait.Receive(t, "the architect's close to end", firstDone)
 	}
 	t.Cleanup(finishFirst)
 	select {
 	case <-held.held:
 	case <-firstDone:
 		t.Fatalf("the architect's close ended (%v) before it released the tree", firstErr)
+	case <-testwait.Context(t).Done():
+		t.Fatal("the architect's close neither released the tree nor ended within its span")
 	}
 
 	// The tester's close reaches the cleanup while the architect's releases.

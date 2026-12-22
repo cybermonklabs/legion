@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // RunWait is the declaration on one stored run. Its row supplies the run, task, role and claim.
@@ -106,6 +107,9 @@ func (s *Postgres) RunOfClaimWait(ctx context.Context, tx pgx.Tx, issue string, 
 // WaitingRuns reads declarations with no recorded end, including runs that have since ended.
 // The reconciler decides their current standing and records each end in the fact transaction.
 func (s *Postgres) WaitingRuns(ctx context.Context, tx pgx.Tx, project string) ([]Run, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	runs, err := queryRuns(ctx, tx, `select `+string(runColumns)+` from step_starts
 		where declared_wait is not null and not (declared_wait ? 'endedAt')
 		and issue in (select key from issues where project = $1)

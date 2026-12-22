@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // Oh My Pi's agent_start can land before the answer to the prompt that caused it, so the
@@ -30,7 +31,7 @@ func TestAnAcknowledgementThatLandsInsideItsOwnTurnStillAwaitsItsResult(t *testi
 		t.Fatal(err)
 	}
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	p := h.pending()
 	if p.ConfirmedAt.IsZero() {
 		t.Fatalf("pending %+v, want the turn that started first to have confirmed it", p)

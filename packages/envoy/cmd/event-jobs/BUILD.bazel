@@ -7,6 +7,9 @@ go_library(
         "codesurvival.go",
         "codesurvival_github.go",
         "codesurvival_store.go",
+        "gitfacts.go",
+        "gitfacts_github.go",
+        "gitfacts_store.go",
         "main.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/event-jobs",
@@ -27,6 +30,7 @@ go_binary(
 # keep
 CONTAINER_PARTS = {
     "event_jobs_code_survival_containers_test": ["TestCodeSurvivalLive"],
+    "event_jobs_git_facts_containers_test": ["TestGitFactsLive"],
 }
 
 CONTAINERS = [test for tests in CONTAINER_PARTS.values() for test in tests]
@@ -41,6 +45,9 @@ go_test(
         "codesurvival_stream_test.go",
         "codesurvival_test.go",
         "codesurvival_token_test.go",
+        "gitfacts_fixture_test.go",
+        "gitfacts_live_test.go",
+        "gitfacts_test.go",
         "main_test.go",
     ],
     args = [

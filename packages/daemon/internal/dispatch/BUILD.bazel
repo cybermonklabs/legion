@@ -74,6 +74,7 @@ go_test(
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/testgolden",
         "//packages/daemon/internal/testport",
+        "//packages/daemon/internal/testwait",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
