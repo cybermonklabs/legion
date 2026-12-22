@@ -180,7 +180,17 @@ test("a hit inside a dispatch:// reference keeps its highlight on the key the re
     );
     const linked = preview().querySelector<HTMLElement>("[data-dispatch-ref]");
     expect(linked?.querySelector("mark")?.textContent).toBe("design");
-    expect(linked?.firstElementChild).toHaveAttribute("data-status-glyph", "in_progress");
+    // The author's words keep their own nodes, so the status mark is drawn in the span that
+    // opens the link (`portalHost`), before them.
+    const glyph = linked?.querySelector("svg[data-status-glyph]") ?? null;
+    const authored = Array.from(linked?.childNodes ?? []).find(
+      (node) => node instanceof Text && node.data.trim() !== ""
+    );
+    if (glyph === null || authored === undefined) throw new Error("no glyph or no words drawn");
+    expect(glyph).toHaveAttribute("data-status-glyph", "in_progress");
+    expect(
+      Boolean(glyph.compareDocumentPosition(authored) & Node.DOCUMENT_POSITION_FOLLOWING)
+    ).toBeTrue();
     expect(marks(preview())).toEqual(["design"]);
     expect(preview().textContent).not.toContain("](");
   } finally {

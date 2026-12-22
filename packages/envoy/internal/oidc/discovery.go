@@ -266,7 +266,7 @@ func NewLazyVerifier(issuer, audience string, options ...LazyOption) *LazyVerifi
 
 // LazyOption changes discovery retry timings or the bounds on calls to an issuer.
 // NewIssuerSet takes both: the retry timings for each issuer's discovery, and WithWaitArm.
-// NewKeys, DiscoveredVerifier and CheckClient take WithWaitArm too; discovery retry
+// NewKeys, NewKeysAt, DiscoveredVerifier and CheckClient take WithWaitArm too; discovery retry
 // timings change nothing for those constructors.
 type LazyOption func(*lazyOptions)
 
@@ -299,8 +299,9 @@ func WithDiscoveryRetryFirst(first time.Duration) LazyOption {
 	}
 }
 
-// WaitArm bounds one issuer call, given its context and the production bound.
-// The returned cancel function releases the call's context.
+// WaitArm bounds one call, given its context and the production bound. An arm must preserve an
+// earlier cancellation or deadline of the supplied context. The returned cancel function releases
+// the call's context.
 type WaitArm func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc)
 
 // or uses fallback when no arm was supplied.
@@ -311,13 +312,12 @@ func (arm WaitArm) or(fallback WaitArm) WaitArm {
 	return arm
 }
 
-// WithWaitArm replaces the bounds on discovery, key reads, code exchange, refresh,
-// revocation, CheckClient requests, IssuerSet.Boot's tries and LazyVerifier.WaitWithin
-// with arm.
-// Tests of issuer answers pass testwait.BoundArm so a slow local issuer is not
-// mistaken for an outage at a production timeout. Tests of those timeouts pass no
-// arm. A nil arm restores the production bounds. Options apply in their order.
-// An arm must preserve an earlier cancellation or deadline of the supplied context.
+// WithWaitArm gives arm each wait on an issuer in place of its production bound: each discovery
+// attempt, key-set read (NewKeysAt's included), code exchange, refresh and revocation, CheckClient
+// request, IssuerSet.Boot try and LazyVerifier.WaitWithin. A nil arm keeps the production bounds,
+// and options apply in their order, so a nil arm after another restores them. Production sets no
+// arm: a test of an issuer's answers passes testwait.BoundArm, so that a slow local issuer is not
+// mistaken for an outage at a production timeout, and a test of one of those bounds passes none.
 func WithWaitArm(arm WaitArm) LazyOption {
 	return func(d *lazyOptions) {
 		d.arm = arm

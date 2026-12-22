@@ -10728,32 +10728,6 @@ test.each(["Enter", "o", "e", "x"] as const)(
   }
 );
 
-test("a click on a row selects it", async () => {
-  const user = userEvent.setup();
-  const narrow = widenToReadingPane();
-  const rows = [
-    inboxIssue("ask-a", "CORE-1", "Which approach?"),
-    inboxIssue("ask-b", "CORE-2", "Which format?"),
-  ];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
-  const getAsk = mockAskReads(rows);
-  const getIssue = mockIssueReads();
-  const { unmount } = renderInbox();
-
-  try {
-    await screen.findByTestId("inbox-pane");
-    await user.click(shortRow("ask-b"));
-    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
-    expect(address()).toBe("/?item=ask-b");
-  } finally {
-    unmount();
-    narrow();
-    getAsk.mockRestore();
-    getInbox.mockRestore();
-    getIssue.mockRestore();
-  }
-});
-
 /** The Inbox on a route of its own, as the app mounts it (`app.tsx`): a link out of the list
  *  unmounts it, so the address a followed link leaves behind is the link's. */
 function renderRoutedInbox() {

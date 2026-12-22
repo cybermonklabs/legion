@@ -7,7 +7,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/events", Auth: authAny, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/issues/{key}/events"),
+		Sight: sightPath,
+		Read:  declaredRead("GET /api/v1/issues/{key}/events"),
 		Description: "Page an issue's event log. " + ownerLogText + " The answer carries an ETag over the issue's event " +
 			"sequence, the query, the caller and what decides the documents the page's texts resolve against; " +
 			"If-None-Match answers 304. An event's actor carries proven: true when the write's " +
