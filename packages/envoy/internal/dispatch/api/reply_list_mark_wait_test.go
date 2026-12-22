@@ -21,8 +21,7 @@ import (
 // transaction holds the list's watermark row past five seconds, as a mention sender of an earlier
 // build holds it to its commit, and each writer's transaction that meets it rolls back, waits for
 // the row outside any transaction (store.Pool.WaitForRefusedTry) and writes again once the row is
-// let go (storetest.Invocation.MovedWait). Not parallel: the witness's samplers judge gaps of 100 ms
-// between their reads, which the package's tests beside them could stretch.
+// let go (storetest.Invocation.MovedWait).
 
 // heldReplyList holds the watermark row of issueKey's comment list.
 func heldReplyList(issueKey string) storetest.InvocationHold {
@@ -32,6 +31,7 @@ func heldReplyList(issueKey string) storetest.InvocationHold {
 // The reconciliation of an ask whose block index is owed rewrites the part a reply names
 // (refs.IndexOwedItemBlocks): its stored excerpt is one an older build cut.
 func TestTheReconciliationOfAnOwedAskWaitsForAHeldReplyListOutsideItsTransaction(t *testing.T) {
+	// Not parallel: the witness's samplers judge gaps of 100 ms between their reads, which the package's tests beside it could stretch.
 	const application = "reply-list-reconcile"
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "MARKRECON", "A held reply list", "A spec")
@@ -68,6 +68,7 @@ func TestTheReconciliationOfAnOwedAskWaitsForAHeldReplyListOutsideItsTransaction
 // The boot's restoration of a decided ask's wording writes the question part a reply names
 // (docs.Service.RestoreDecidedWordings).
 func TestTheRestorationOfADecidedWordingWaitsForAHeldReplyListOutsideItsTransaction(t *testing.T) {
+	// Not parallel: the witness's samplers judge gaps of 100 ms between their reads, which the package's tests beside it could stretch.
 	const application = "reply-list-restore"
 	handler, database := newInteractionHandler(t, nil)
 	ctx := context.Background()
@@ -117,6 +118,7 @@ func replyListServer(t *testing.T, application string) (http.Handler, *store.Sto
 
 // An edit of an ask's question rewrites the question part a reply names (rewordAsk).
 func TestAnAskEditWaitsForAHeldReplyListOutsideItsTransaction(t *testing.T) {
+	// Not parallel: the witness's samplers judge gaps of 100 ms between their reads, which the package's tests beside it could stretch.
 	const application = "reply-list-ask-edit"
 	handler, database := replyListServer(t, application)
 	issue := createInteractionIssue(t, handler, "MARKEDIT", "A held reply list", "A spec")
@@ -139,6 +141,7 @@ func TestAnAskEditWaitsForAHeldReplyListOutsideItsTransaction(t *testing.T) {
 
 // A delete of a comment clears its body, which removes the block a reply names (deleteCommentAs).
 func TestACommentDeleteWaitsForAHeldReplyListOutsideItsTransaction(t *testing.T) {
+	// Not parallel: the witness's samplers judge gaps of 100 ms between their reads, which the package's tests beside it could stretch.
 	const application = "reply-list-delete"
 	handler, database := replyListServer(t, application)
 	issue := createInteractionIssue(t, handler, "MARKDEL", "A held reply list", "A spec")

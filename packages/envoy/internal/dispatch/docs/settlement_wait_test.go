@@ -453,10 +453,9 @@ func TestASettlementWaitingForItsOwnerWhenShutdownBeginsTriesTheRoomWithoutWaiti
 // watermark rows of the lists its asks' replies are in before its transaction begins
 // (settlementHold, replyListsOf). Here a transaction holds the list's row past five seconds, as a
 // mention sender of an earlier build holds it to its commit: the settlement waits for the row
-// outside its transaction and writes once it is let go (storetest.Invocation.MovedWait). Not
-// parallel: the witness's samplers judge gaps of 100 ms between their reads, which the package's
-// tests beside it could stretch.
+// outside its transaction and writes once it is let go (storetest.Invocation.MovedWait).
 func TestASettlementWaitsForAHeldReplyListBeforeItsTransaction(t *testing.T) {
+	// Not parallel: the witness's samplers judge gaps of 100 ms between their reads, which the package's tests beside it could stretch.
 	const application = "reply-list-settlement"
 	ctx := context.Background()
 	database := storetest.Open(t)
