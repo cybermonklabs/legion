@@ -29,11 +29,7 @@ _BUILD_DATA = _BUILD_SOURCES + [
 
 filegroup(
     name = "delivery_rank_clients",
-    srcs = _BUILD_SOURCES + [
-        "tests/delivery-rank-clients.ts",
-        "tests/transpiler-cache.ts",
-        "//:bun_install_inputs",
-    ],
+    srcs = _BUILD_SOURCES + ["//:bun_install_inputs"],
     visibility = ["//scripts:__pkg__"],
 )
 
