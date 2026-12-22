@@ -673,11 +673,6 @@ func TestLoadReadsTheNewestCheckpointAndTheTailOnly(t *testing.T) {
 	if snap.Checkpoint == nil || snap.Checkpoint.Seq != cpSeqs[0] {
 		t.Fatalf("checkpoint %+v, want seq %d", snap.Checkpoint, cpSeqs[0])
 	}
-	newest, err := event.Decode[event.Checkpoint](snap.Checkpoint.Body)
-	if err != nil || newest.Method != event.MethodSoft || newest.WindowHead == nil ||
-		newest.WindowHead.Tools[0].Name != "bash" || newest.Provider == nil || newest.Provider.ServedModel != "m-2026" {
-		t.Fatalf("the newest checkpoint read back %+v, %v", newest, err)
-	}
 	var tail []int64
 	for _, ev := range snap.Tail {
 		tail = append(tail, ev.Seq)

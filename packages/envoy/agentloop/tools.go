@@ -15,12 +15,10 @@ import (
 )
 
 // rememberToolName checks a tool before adding it to the request's set of names.
-func rememberToolName(named map[string]bool, name, verb string, missingRun bool) error {
+func rememberToolName(named map[string]bool, name, verb string) error {
 	switch {
 	case name == "":
 		return errors.New("agentloop: a tool has no name")
-	case missingRun:
-		return fmt.Errorf("agentloop: tool %s runs nothing", name)
 	case named[name]:
 		return fmt.Errorf("agentloop: tool %s is %s twice", name, verb)
 	}

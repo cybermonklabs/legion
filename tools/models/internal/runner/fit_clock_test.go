@@ -156,7 +156,25 @@ func fitRun(t *testing.T, m manifest.Model, jobs int) (time.Duration, *fitMeter)
 	s.Packages = func(_ context.Context, test manifest.GoTest) (map[string][]string, error) {
 		return map[string][]string{filepath.Join(test.Module, test.Package): nil}, nil
 	}
-	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+	s.Capture = fitClockCapture(t, meter, jobs, func(c checker.Command) checker.Output {
+		if isVerify(c) {
+			return checker.Output{Text: indOK}
+		}
+		return reply(c)
+	})
+	var props []manifest.Property
+	for _, p := range m.Properties {
+		if p.ChecksAt("deep") {
+			props = append(props, p)
+		}
+	}
+	m.Properties = props
+	return timedFitRun(t, s, selection.Model{Model: m, Stages: manifest.QuintStages}), meter
+}
+
+func fitClockCapture(t *testing.T, meter *fitMeter, jobs int, respond func(checker.Command) checker.Output) func(context.Context, checker.Command) checker.Output {
+	t.Helper()
+	return func(ctx context.Context, c checker.Command) checker.Output {
 		if c.Args[0] == "git" {
 			return checker.Capture(ctx, c)
 		}
@@ -182,27 +200,21 @@ func fitRun(t *testing.T, m manifest.Model, jobs int) (time.Duration, *fitMeter)
 			return checker.Output{Code: -1, Problem: ctx.Err().Error()}
 		case <-time.After(bound):
 		}
-		out := reply(c)
-		if isVerify(c) {
-			out = checker.Output{Text: indOK}
-		}
+		out := respond(c)
 		out.Elapsed = new(bound)
 		return out
 	}
-	var props []manifest.Property
-	for _, p := range m.Properties {
-		if p.ChecksAt("deep") {
-			props = append(props, p)
-		}
-	}
-	m.Properties = props
+}
+
+func timedFitRun(t *testing.T, s *session, model selection.Model) time.Duration {
+	t.Helper()
 	var end time.Duration
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
-		s.model(t.Context(), selection.Model{Model: m, Stages: manifest.QuintStages}, nil)
+		s.model(t.Context(), model, nil)
 		end = time.Since(start)
 	})
-	return end, meter
+	return end
 }
 
 // The fit rule's schedule (manifest.Fit) is a model of this runner. Run on a fake clock with every
@@ -259,31 +271,10 @@ func TestLeanFitMatchesRunnerOnAFakeClock(t *testing.T) {
 			cache := t.TempDir()
 			s := &session{Runner: r, work: t.TempDir(), options: Options{Depth: "deep", Jobs: jobs}, env: checker.Environment()}
 			meter := &fitMeter{}
-			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-				if c.Args[0] == "git" {
-					return checker.Capture(ctx, c)
-				}
-				bound := c.Timeout
-				if bound == 0 {
-					bound = checker.Timeout
-				}
-				meter.add(1, 0)
-				defer meter.add(-1, 0)
-				select {
-				case <-ctx.Done():
-					return checker.Output{Code: -1, Problem: ctx.Err().Error()}
-				case <-time.After(bound):
-				}
-				out := leanFitReply(t, c, cache)
-				out.Elapsed = new(bound)
-				return out
-			}
-			var end time.Duration
-			synctest.Test(t, func(t *testing.T) {
-				start := time.Now()
-				s.model(t.Context(), model, nil)
-				end = time.Since(start)
+			s.Capture = fitClockCapture(t, meter, jobs, func(c checker.Command) checker.Output {
+				return leanFitReply(t, c, cache)
 			})
+			end := timedFitRun(t, s, model)
 			wantRows := map[string]bool{
 				"build/": true, "axioms/": true, "go-tests/": true, "fuzz/": true,
 				"axioms/break-proof": true, "go-tests/break-replay": true,

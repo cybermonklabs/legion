@@ -190,8 +190,11 @@ func (req Request) validate() error {
 	}
 	named := make(map[string]bool, len(req.Tools))
 	for _, t := range req.Tools {
-		if err := rememberToolName(named, t.Name, "registered", t.Run == nil); err != nil {
+		if err := rememberToolName(named, t.Name, "registered"); err != nil {
 			return err
+		}
+		if t.Run == nil {
+			return fmt.Errorf("agentloop: tool %s runs nothing", t.Name)
 		}
 	}
 	return nil
@@ -708,9 +711,18 @@ func (r *run) prepareStep(state aisdk.PrepareStepState) (*aisdk.PrepareStepResul
 		result.ToolChoice = &provider.ToolChoice{Type: provider.ToolChoiceRequired}
 	}
 	messages := state.Messages
-	if marked := r.markNewestMessage(messages, r.req.NoCache, true); marked != nil {
-		messages = marked
-		result.Messages = marked
+	if r.marksNewest(r.req.NoCache, messages) {
+		messages = slices.Clone(messages)
+		sdk := anthropicSDK()
+		for i := afterHistory(messages, r.history); i < len(messages); i++ {
+			if sdk.IsCacheMark(messages[i].ProviderOptions["anthropic"]) {
+				options := maps.Clone(messages[i].ProviderOptions)
+				delete(options, "anthropic")
+				messages[i].ProviderOptions = options
+			}
+		}
+		markCache(messages, len(messages)-1)
+		result.Messages = messages
 	}
 	if last && r.req.LastCall != "" {
 		result.Messages = slices.Concat(messages, []provider.Message{provider.UserText(r.req.LastCall)})
@@ -718,26 +730,8 @@ func (r *run) prepareStep(state aisdk.PrepareStepState) (*aisdk.PrepareStepResul
 	return result, nil
 }
 
-// markNewestMessage puts the fourth Anthropic cache mark on the last message, or returns nil
-// if there is nothing to mark. Call owns its converted messages. Run moves the mark from the
-// previous step: it clones the messages it got from the SDK and clears marks past the history.
-func (c *caller) markNewestMessage(messages []provider.Message, noCache, move bool) []provider.Message {
-	if !anthropicKind(c.kind) || noCache || len(messages) == 0 {
-		return nil
-	}
-	if move {
-		messages = slices.Clone(messages)
-		sdk := anthropicSDK()
-		for i := afterHistory(messages, c.history); i < len(messages); i++ {
-			if sdk.IsCacheMark(messages[i].ProviderOptions["anthropic"]) {
-				options := maps.Clone(messages[i].ProviderOptions)
-				delete(options, "anthropic")
-				messages[i].ProviderOptions = options
-			}
-		}
-	}
-	markCache(messages, len(messages)-1)
-	return messages
+func (c *caller) marksNewest(noCache bool, messages []provider.Message) bool {
+	return anthropicKind(c.kind) && !noCache && len(messages) > 0
 }
 
 // afterHistory is the index, in a step's messages, of the first message after the run's own

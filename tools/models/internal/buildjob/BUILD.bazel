@@ -1,16 +1,9 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "buildjob",
     srcs = ["job.go"],
     importpath = "github.com/sjawhar/legion/tools/models/internal/buildjob",
     visibility = ["//tools/models:__subpackages__"],
-    deps = ["//tools/models/internal/manifest"],
-)
-
-go_test(
-    name = "buildjob_test",
-    srcs = ["job_test.go"],
-    embed = [":buildjob"],
     deps = ["//tools/models/internal/manifest"],
 )

@@ -1640,10 +1640,16 @@ func TestTheCostLimitHoldsAcrossACompaction(t *testing.T) {
 
 func TestATurnResumesWithItsCheckpointSpendAndFiles(t *testing.T) {
 	t.Parallel()
+	t.Run("budget", func(t *testing.T) { testTurnResumesWithCheckpoint(t, false) })
+	t.Run("cancel", func(t *testing.T) { testTurnResumesWithCheckpoint(t, true) })
+}
+
+func testTurnResumesWithCheckpoint(t *testing.T, cancelAfterResume bool) {
 	r := newRig(t, rigOptions{lease: time.Minute})
 	const prompt, file = "You code.", "before-restart.txt"
 	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [soft]\n---\n" + prompt + "\n")
 	interrupted := make(chan struct{})
+	resumed, cancelled := make(chan struct{}), make(chan struct{})
 	var replies, summaries atomic.Int32
 	r.model.script = func(ctx context.Context, req request) (agentloop.CallResult, error) {
 		if req.system != prompt {
@@ -1664,6 +1670,12 @@ func TestATurnResumesWithItsCheckpointSpendAndFiles(t *testing.T) {
 			<-ctx.Done()
 			return agentloop.CallResult{}, ctx.Err()
 		case 3:
+			if cancelAfterResume {
+				close(resumed)
+				<-ctx.Done()
+				close(cancelled)
+				return agentloop.CallResult{}, ctx.Err()
+			}
 			// A tool call keeps the turn open so its new spend can reach the cost limit.
 			res := calls(toolCall{"over-budget", "write", `{"path":"over-budget.txt","content":"ran past the limit"}`})
 			res.Step.Usage = agentloop.Usage{Input: 13, Output: 2, CostUSD: 1, Metered: true}
@@ -1702,6 +1714,30 @@ func TestATurnResumesWithItsCheckpointSpendAndFiles(t *testing.T) {
 	}
 
 	r.start("second", func(c *Config) { c.CostLimit = 2.25 })
+	if cancelAfterResume {
+		if cp.Turn == nil || cp.Turn.Model == "" {
+			t.Fatalf("checkpoint turn %+v has no model to restore", cp.Turn)
+		}
+		testwait.Receive(t, "the second driver's model request", resumed)
+		if _, _, err := r.log.AppendInput(ctx, sid, testOwner, mustEvent(t, event.KindCancelRequested, event.AuthorGateway,
+			event.CancelRequested{DeliveryID: "cancel-after-restart"}), sessionlog.AppendOpts{}); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Receive(t, "the resumed model call's context to end", cancelled)
+		end := r.await(sid, "the resumed turn to end", turnEnded(1))
+		wantUsage := event.Usage{Input: 16, Output: 10, CostUSD: 1.5, Metered: true}
+		if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCancelled || b.Model != cp.Turn.Model || b.Usage != wantUsage || end.Epoch <= snap.Head.Epoch {
+			t.Fatalf("the resumed turn ended %s with model %q and usage %+v at epoch %d; want cancelled with checkpoint model %q and usage %+v after epoch %d",
+				b.Code, b.Model, b.Usage, end.Epoch, cp.Turn.Model, wantUsage, snap.Head.Epoch)
+		}
+		if slices.ContainsFunc(r.events(sid), func(ev event.Event) bool {
+			return ev.Seq > snap.Checkpoint.Seq && ev.Kind == event.KindModelReply
+		}) {
+			t.Fatal("the resumed turn recorded a model reply after the checkpoint")
+		}
+		return
+	}
+
 	end := r.await(sid, "the resumed turn to end", turnEnded(1))
 	wantUsage := event.Usage{Input: 29, Output: 12, CostUSD: 2.5, Metered: true}
 	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCostLimit || b.Usage != wantUsage || end.Epoch <= snap.Head.Epoch {

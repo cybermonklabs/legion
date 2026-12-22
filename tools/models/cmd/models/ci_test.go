@@ -92,73 +92,89 @@ esac
 }
 
 func TestJobPrintsPackagesPlacementAndDeadline(t *testing.T) {
-	// The deadline counts the entry's transpile and the fault tree's, 10s each, with the checks.
-	catalog := strings.Replace(ciCatalog(), `"heap":"1G"`, `"heap":"1G","timeouts":{"hold":"2m","witness":"50s500ms","fault":"30s","transpile":"10s"}`, 1)
-	catalog = strings.Replace(catalog, `{"name":"mutex","kind":"hold"}`, `{"name":"mutex","kind":"hold"},{"name":"reached","kind":"witness"}`, 1)
-	catalog = strings.Replace(catalog, `"faults":[]`, `"faults":[{"name":"break-mutex","patch":"model/fault.patch","violates":"mutex"}]`, 1)
-	root := ciRepo(t, catalog)
-	const source = "module lock { invariant mutex = true; val reached = false }"
-	for name, data := range map[string]string{
-		"model/lock.qnt":    source + "\n",
-		"model/fault.patch": "--- a/model/lock.qnt\n+++ b/model/lock.qnt\n@@ -1 +1 @@\n-" + source + "\n+" + strings.Replace(source, "true", "false", 1) + "\n",
+	for _, tc := range []struct {
+		heap, memory string
+	}{
+		{"1G", "4352Mi"},
+		{"4097K", "3333Mi"}, // The fractional MiB must round up.
 	} {
-		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	git, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sha := strings.Repeat("a", 40)
-	stubGit(t, "if [ \"$*\" = 'rev-parse HEAD' ]; then echo "+sha+"; else exec \""+git+"\" \"$@\"; fi\n")
-	args := []string{"job", "lock", "--depth", "ci", "--stage", "exhaustive", "--image", buildjob.Image}
-	var stdout, stderr bytes.Buffer
-	placement := []string{"--node-selector", "pool=first", "--node-selector", "pool=build", "--runtime-class", "gvisor", "--label", "purpose=verify"}
-	if code := execute(root, append(slices.Clone(args), placement...), &stdout, &stderr); code != 0 || stderr.Len() != 0 {
-		t.Fatalf("exit %d: %s", code, &stderr)
-	}
-	type object = map[string]any
-	var job object
-	if err := json.Unmarshal(stdout.Bytes(), &job); err != nil {
-		t.Fatal(err)
-	}
-	spec := job["spec"].(object)
-	template := spec["template"].(object)
-	pod := template["spec"].(object)
-	container := pod["containers"].([]any)[0].(object)
-	if job["apiVersion"] != "batch/v1" || job["kind"] != "Job" || job["metadata"].(object)["generateName"] != "model-lock-" ||
-		spec["activeDeadlineSeconds"] != 2021.0 || pod["activeDeadlineSeconds"] != 2021.0 || pod["automountServiceAccountToken"] != false ||
-		pod["serviceAccountName"] != nil || pod["nodeSelector"].(object)["pool"] != "build" || pod["runtimeClassName"] != "gvisor" ||
-		template["metadata"].(object)["labels"].(object)["purpose"] != "verify" || container["image"] != buildjob.Image ||
-		!slices.Equal(container["args"].([]any), []any{sha, "lock", "ci"}) || container["env"].([]any)[0].(object)["value"] != "1" {
-		t.Fatal(stdout.String())
-	}
-	script := container["command"].([]any)[2].(string)
-	if strings.Contains(script, "--enforce-limit") {
-		t.Fatalf("Job must not enforce the model limit: %s", script)
-	}
-	for _, want := range []string{
-		"apt-get install -y --no-install-recommends python3 python3-yaml git curl ca-certificates patch jq\n",
-		".github/scripts/go-install-archive.sh tools/go.mod",
-		"set -a; . /scratch/go.env; set +a\n",
-		`export PATH="$(cat /scratch/go.path):$PATH" GOWORK=off`,
-		"go -C tools build -o /scratch/models ./models/cmd/models",
-		`exec /scratch/models run "$2" --depth "$3" --stage exhaustive --jobs 1`,
-	} {
-		if !strings.Contains(script, want) {
-			t.Fatalf("script lacks %q: %s", want, script)
-		}
-	}
-	for _, commit := range []string{"abc", ""} {
-		command(t, t.TempDir(), append(slices.Clone(args), "--commit", commit), 2, "", "job: --commit must be a full commit SHA\n")
-	}
-	command(t, root, append(slices.Clone(args), "--label", "=wrong"), 2, "", "job: --label: expected KEY=VALUE, got \"=wrong\"\n")
-	for _, commit := range []string{strings.Repeat("b", 40), strings.Repeat("A", 64)} {
-		stdout.Reset()
-		if code := execute(root, append(slices.Clone(args), "--commit", commit), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), commit) {
-			t.Fatalf("exit %d: %s", code, &stderr)
-		}
+		t.Run(tc.heap, func(t *testing.T) {
+			// The deadline counts the entry's transpile and the fault tree's, 10s each, with the checks.
+			catalog := strings.Replace(ciCatalog(), `"heap":"1G"`, `"heap":"`+tc.heap+`","timeouts":{"hold":"2m","witness":"50s500ms","fault":"30s","transpile":"10s"}`, 1)
+			catalog = strings.Replace(catalog, `{"name":"mutex","kind":"hold"}`, `{"name":"mutex","kind":"hold"},{"name":"reached","kind":"witness"}`, 1)
+			catalog = strings.Replace(catalog, `"faults":[]`, `"faults":[{"name":"break-mutex","patch":"model/fault.patch","violates":"mutex"}]`, 1)
+			root := ciRepo(t, catalog)
+			const source = "module lock { invariant mutex = true; val reached = false }"
+			for name, data := range map[string]string{
+				"model/lock.qnt":    source + "\n",
+				"model/fault.patch": "--- a/model/lock.qnt\n+++ b/model/lock.qnt\n@@ -1 +1 @@\n-" + source + "\n+" + strings.Replace(source, "true", "false", 1) + "\n",
+			} {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			git, err := exec.LookPath("git")
+			if err != nil {
+				t.Fatal(err)
+			}
+			sha := strings.Repeat("a", 40)
+			stubGit(t, "if [ \"$*\" = 'rev-parse HEAD' ]; then echo "+sha+"; else exec \""+git+"\" \"$@\"; fi\n")
+			args := []string{"job", "lock", "--depth", "ci", "--stage", "exhaustive", "--image", buildjob.Image}
+			var stdout, stderr bytes.Buffer
+			placement := []string{"--node-selector", "pool=first", "--node-selector", "pool=build", "--runtime-class", "gvisor", "--label", "purpose=verify"}
+			if code := execute(root, append(slices.Clone(args), placement...), &stdout, &stderr); code != 0 || stderr.Len() != 0 {
+				t.Fatalf("exit %d: %s", code, &stderr)
+			}
+			type object = map[string]any
+			var job object
+			if err := json.Unmarshal(stdout.Bytes(), &job); err != nil {
+				t.Fatal(err)
+			}
+			spec := job["spec"].(object)
+			template := spec["template"].(object)
+			pod := template["spec"].(object)
+			container := pod["containers"].([]any)[0].(object)
+			if job["apiVersion"] != "batch/v1" || job["kind"] != "Job" || job["metadata"].(object)["generateName"] != "model-lock-" ||
+				spec["activeDeadlineSeconds"] != 2021.0 || pod["activeDeadlineSeconds"] != 2021.0 || pod["automountServiceAccountToken"] != false ||
+				pod["serviceAccountName"] != nil || pod["nodeSelector"].(object)["pool"] != "build" || pod["runtimeClassName"] != "gvisor" ||
+				template["metadata"].(object)["labels"].(object)["purpose"] != "verify" || container["image"] != buildjob.Image ||
+				!slices.Equal(container["args"].([]any), []any{sha, "lock", "ci"}) || container["env"].([]any)[0].(object)["value"] != "1" {
+				t.Fatal(stdout.String())
+			}
+			resources, _ := container["resources"].(object)
+			for _, key := range []string{"requests", "limits"} {
+				resource, _ := resources[key].(object)
+				if got := resource["memory"]; got != tc.memory {
+					t.Errorf("%s memory = %v, want %s", key, got, tc.memory)
+				}
+			}
+			script := container["command"].([]any)[2].(string)
+			if strings.Contains(script, "--enforce-limit") {
+				t.Fatalf("Job must not enforce the model limit: %s", script)
+			}
+			for _, want := range []string{
+				"apt-get install -y --no-install-recommends python3 python3-yaml git curl ca-certificates patch jq\n",
+				".github/scripts/go-install-archive.sh tools/go.mod",
+				"set -a; . /scratch/go.env; set +a\n",
+				`export PATH="$(cat /scratch/go.path):$PATH" GOWORK=off`,
+				"go -C tools build -o /scratch/models ./models/cmd/models",
+				`exec /scratch/models run "$2" --depth "$3" --stage exhaustive --jobs 1`,
+			} {
+				if !strings.Contains(script, want) {
+					t.Fatalf("script lacks %q: %s", want, script)
+				}
+			}
+			for _, commit := range []string{"abc", ""} {
+				command(t, t.TempDir(), append(slices.Clone(args), "--commit", commit), 2, "", "job: --commit must be a full commit SHA\n")
+			}
+			command(t, root, append(slices.Clone(args), "--label", "=wrong"), 2, "", "job: --label: expected KEY=VALUE, got \"=wrong\"\n")
+			for _, commit := range []string{strings.Repeat("b", 40), strings.Repeat("A", 64)} {
+				stdout.Reset()
+				if code := execute(root, append(slices.Clone(args), "--commit", commit), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), commit) {
+					t.Fatalf("exit %d: %s", code, &stderr)
+				}
+			}
+		})
 	}
 }
 

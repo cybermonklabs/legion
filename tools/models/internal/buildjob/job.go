@@ -51,9 +51,9 @@ type object = map[string]any
 // their bounds, and 1,800 s of setup. The caller has validated the model and depth.
 func Manifest(model manifest.Model, worst time.Duration, o Options) map[string]any {
 	deadline := 1800 + int64((worst+time.Second-1)/time.Second)
-	// Exhaustive checks run TLC beside a persistent transpile server even with --jobs 1.
-	// Keep the existing allowance for startup and for the largest configured JVM, and
-	// raise the exhaustive Job to the fit rule's serial peak plus 1 GiB when needed.
+	// Exhaustive checks run TLC beside a persistent transpile server even with --jobs 1. The
+	// inductive check runs in a Job of either stage, as an exhaustive run checks the inductive
+	// baseline its faults' TLC searches read.
 	d := model.Depths[o.Depth]
 	cpu, heap := "1", new(big.Int)
 	if o.Stage == "exhaustive" {
@@ -65,8 +65,7 @@ func Manifest(model manifest.Model, worst time.Duration, o Options) map[string]a
 	memory := heap.Add(heap, big.NewInt(2049))
 	if o.Stage == "exhaustive" {
 		fit := manifest.FitAt(model, o.Depth, "", manifest.HostedRunner, 1)
-		fitMiB, _ := big.NewFloat(math.Ceil((fit.HeapGiB + 1) * 1024)).Int(nil)
-		if fitMiB != nil && fitMiB.Cmp(memory) > 0 {
+		if fitMiB := big.NewInt(int64(math.Ceil((fit.HeapGiB + 1) * 1024))); fitMiB.Cmp(memory) > 0 {
 			memory = fitMiB
 		}
 	}

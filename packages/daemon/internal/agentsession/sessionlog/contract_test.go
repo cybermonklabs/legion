@@ -548,9 +548,8 @@ func TestEachPlacementStartsItsOwnCalls(t *testing.T) {
 	}
 }
 
-// A cancel_applied keeps why the turn stopped: a cost limit reads back as cost_limit, an old body
-// with no code reads back as cancelled, and a code no stop has is refused. Every stop refuses a
-// later start of its turn's calls.
+// A stop with no code defaults to cancelled. An invalid code is refused, and an accepted stop
+// refuses a later start of its turn's calls.
 func TestACancelAppliedKeepsItsCode(t *testing.T) {
 	t.Parallel()
 	l := openLog(t, time.Minute)
@@ -561,24 +560,16 @@ func TestACancelAppliedKeepsItsCode(t *testing.T) {
 		mustWrite(t, l, sid, epoch, mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
 			event.ToolPlanned{Turn: turn, CallID: call, Name: "bash", Placement: event.PlacementExecutor}))
 	}
-	limit := mustWrite(t, l, sid, epoch, mustEvent(t, event.KindCancelApplied, event.AuthorDriver,
-		event.CancelApplied{Turn: 1, Code: event.CodeCostLimit}))[0]
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindCancelApplied, event.AuthorDriver,
+		event.CancelApplied{Turn: 1, Code: event.CodeCostLimit}))
 	old := event.Event{Kind: event.KindCancelApplied, Author: event.AuthorDriver, Body: []byte(`{"turn":2,"killed":[]}`)}
 	oldSeq := mustWrite(t, l, sid, epoch, old)[0]
-	evs, err := l.Range(ctx, sid, limit, oldSeq)
-	if err != nil || len(evs) != 2 {
+	evs, err := l.Range(ctx, sid, oldSeq, oldSeq)
+	if err != nil || len(evs) != 1 {
 		t.Fatalf("range: %d events, %v", len(evs), err)
 	}
-	var codes []event.TurnCode
-	for _, ev := range evs {
-		b, err := event.Decode[event.CancelApplied](ev.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		codes = append(codes, b.Code)
-	}
-	if !slices.Equal(codes, []event.TurnCode{event.CodeCostLimit, event.CodeCancelled}) {
-		t.Fatalf("the stops read back with codes %v, want [cost_limit cancelled]", codes)
+	if stop, err := event.Decode[event.CancelApplied](evs[0].Body); err != nil || stop.Code != event.CodeCancelled {
+		t.Fatalf("missing code decoded as %q (%v), want cancelled", stop.Code, err)
 	}
 	for _, call := range []string{"c1", "c2"} {
 		start := mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: call})

@@ -603,12 +603,11 @@ func (h *lockedHead) requireChunkPlan(ctx context.Context, tx pg.Tx, call string
 	if h.chunkPlan == call {
 		return nil
 	}
-	var planned bool
-	if err := tx.QueryRow(ctx, pg.Read(`select exists (select 1 from events
-		where session_id = $1 and call_id = $2 and kind = 'tool_planned')`, h.sid, call)).Scan(&planned); err != nil {
+	state, err := callState(ctx, tx, h.sid, call)
+	if err != nil {
 		return err
 	}
-	if !planned {
+	if !state.planned {
 		return fmt.Errorf("call %s: %w", call, ErrNotPlanned)
 	}
 	h.chunkPlan = call
