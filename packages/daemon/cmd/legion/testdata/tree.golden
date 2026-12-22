@@ -29,8 +29,8 @@ legion harness
 legion harness bundles
 legion harness bundles check
 legion harness client	--agent string	--connect string	--legion bool	--token-file string
-legion harness driver	--agents-dir string	--compact-at int	--config string	--cost-limit float64	--lease duration	--models-file string	--output-tokens int	--owner string	--postgres-dsn-file string	--renew duration	--skills-dir stringArray	--stop duration	--tool-env stringArray
-legion harness executor	--config string	--executor-id string	--executor-listen string	--executor-token-file string	--executor-url string	--output-dir string	--postgres-dsn-file string	--record-dir string	--tool-user string	--toolwrap string	--workdir string
+legion harness driver	--agents-dir string	--compact-at int	--config string	--cost-limit float64	--lease duration	--models-file string	--output-tokens int	--owner string	--postgres-dsn-file string	--renew duration	--skills-dir stringArray	--stop duration	--tool-env stringArray	--tool-user string
+legion harness executor	--config string	--debug bool	--executor-id string	--executor-listen string	--executor-token-file string	--executor-url string	--output-dir string	--postgres-dsn-file string	--record-dir string	--tool-user string	--toolwrap string	--workdir string
 legion harness gateway	--agent string	--caller stringArray	--config string	--executor-id string	--listen string	--operator stringArray	--postgres-dsn-file string	--stdio bool	--stdio-actor string
 legion harness hooks
 legion harness hooks run	--agent string	--bundle stringArray	--config string	--cwd string	--definition string	--event string	--input string	--source string	--tool string

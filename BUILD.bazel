@@ -650,6 +650,7 @@ filegroup(
         "//packages/daemon/internal/agentsession/mcpclient:all_files",
         "//packages/daemon/internal/agentsession/mcpclient/testserver:all_files",
         "//packages/daemon/internal/agentsession/mcpclient/testserver/mcptestserver:all_files",
+        "//packages/daemon/internal/agentsession/mcpspec:all_files",
         "//packages/daemon/internal/agentsession/modelcall:all_files",
         "//packages/daemon/internal/agentsession/reqctx:all_files",
         "//packages/daemon/internal/agentsession/sessionlog:all_files",

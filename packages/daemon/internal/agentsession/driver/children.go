@@ -41,6 +41,9 @@ func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, err
 	if len(def.Raw) == 0 {
 		return uuid.Nil, &refusal{fmt.Errorf("agent %q has no definition body to pin", c.Agent)}
 	}
+	if err := s.checkChildMCPServers(def, c.Tools, c.NamedTools); err != nil {
+		return uuid.Nil, &refusal{err}
+	}
 	var models []string
 	if indexed && len(def.Models) == 0 {
 		models = s.def.Models

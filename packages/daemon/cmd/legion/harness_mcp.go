@@ -10,13 +10,13 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/envoy/pgdsn"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 func init() {
@@ -77,11 +77,11 @@ func harnessTokens(ctx context.Context, dsnFile string) (mcpclient.TokenStore, f
 		return nil, nil, fmt.Errorf("%s: %w", sessionlog.DSNSetting, err)
 	}
 	dsn := strings.TrimSpace(string(raw))
-	pool, err := pgxpool.New(ctx, dsn)
+	pool, err := pg.Open(ctx, dsn)
 	if err != nil {
 		return nil, nil, pgdsn.ConnectError(sessionlog.DSNSetting, dsn, err)
 	}
-	return mcpclient.NewPGTokenStore(pool), pool.Close, nil
+	return mcpclient.NewTokenStore(pool), pool.Close, nil
 }
 
 func runHarnessMCPList(ctx context.Context, sources harnessBundleSources, workspace string, stdout, stderr io.Writer) int {

@@ -82,6 +82,42 @@ func TestHarnessToolUserChecksAtStart(t *testing.T) {
 	}
 }
 
+func TestDriverToolUserChecksAtStart(t *testing.T) {
+	t.Parallel()
+	cfg := writeFile(t, "driver.yaml", "harness:\n  driver:\n    tool_user: nobody\n")
+	const missing = "legion-test-no-such-driver-tool-user"
+	missingCfg := writeFile(t, "missing-driver.yaml", "harness:\n  driver:\n    tool_user: "+missing+"\n")
+	for _, tc := range []struct {
+		name, setting, want string
+		flags               []string
+	}{
+		{"config", "harness.driver.tool_user", "CAP_SETUID", []string{"--config", cfg}},
+		{"unknown user from config", "harness.driver.tool_user", missing, []string{"--config", missingCfg}},
+		{"flag", "--tool-user", "CAP_SETUID", []string{"--tool-user", "nobody"}},
+		{"flag overrides config", "--tool-user", missing, []string{"--config", cfg, "--tool-user", missing}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.want == "CAP_SETUID" && requireToolUserCapabilities() == nil {
+				t.Skip("UNKNOWN: this process can switch Unix users")
+			}
+			args := append([]string{"harness", "driver", "--postgres-dsn-file", t.TempDir() + "/never-opened"}, tc.flags...)
+			code, _, stderr := legionRun(t, args...)
+			if strings.Contains(stderr, "never-opened") {
+				t.Fatalf("driver opened the log before the tool-user check: %s", stderr)
+			}
+			if code != 1 {
+				t.Fatalf("driver exit = %d, want 1: %s", code, stderr)
+			}
+			if !strings.Contains(stderr, tc.setting) {
+				t.Fatalf("driver startup did not name %s: %s", tc.setting, stderr)
+			}
+			if !strings.Contains(stderr, tc.want) {
+				t.Fatalf("driver startup did not name %s: %s", tc.want, stderr)
+			}
+		})
+	}
+}
+
 // The commands read the DSN file from --config unless a flag names another one.
 // Control: if loading the configuration overwrites explicit flags, the second run names the
 // file's DSN path instead of the flag's.

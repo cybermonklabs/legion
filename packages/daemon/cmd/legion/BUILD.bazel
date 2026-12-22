@@ -83,6 +83,7 @@ go_library(
     # .github/scripts embeds it in the release-flagged legion its notices check cross-builds.
     visibility = [
         "//.github/scripts:__pkg__",
+        "//packages/daemon/internal/agentsession/e2e:__pkg__",
         "//packages/daemon/internal/agentsession/hooks:__pkg__",
     ],  # keep
     deps = [
@@ -128,6 +129,7 @@ go_library(
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/programbound",
@@ -162,7 +164,6 @@ go_library(
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_spf13_cobra//:cobra",
         "@com_github_spf13_pflag//:pflag",
         "@in_gopkg_yaml_v3//:yaml_v3",

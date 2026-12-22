@@ -352,14 +352,15 @@ func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_ 
 	if err != nil {
 		return acp.NewSessionResponse{}, actorError("", actor, err)
 	}
-	if len(params.McpServers) > 0 {
-		return acp.NewSessionResponse{}, invalidParams("this harness takes no MCP servers from the client yet")
-	}
 	var (
 		spec       sessionlog.SessionSpec
 		definition *legionacp.AgentDefinition
 		workspace  *legionacp.WorkspaceRef
 	)
+	spec.MCPServers, err = clientMCPServers(params.McpServers)
+	if err != nil {
+		return acp.NewSessionResponse{}, err
+	}
 	for key, v := range map[string]any{legionacp.KeyAgent: &spec.Agent, legionacp.KeyAgentDefinition: &definition, legionacp.KeyWorkspace: &workspace, legionacp.KeyTools: &spec.Tools, legionacp.KeyDeliveryID: &spec.Key} {
 		if err := metaValue(params.Meta, key, v); err != nil {
 			return acp.NewSessionResponse{}, err

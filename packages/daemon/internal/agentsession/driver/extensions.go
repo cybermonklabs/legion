@@ -21,7 +21,7 @@ type hookPoints struct {
 }
 
 type mcpPoints struct {
-	windowHead func(*session, event.WindowHead) event.WindowHead
+	windowHead func(*session, event.WindowHead, []string) event.WindowHead
 	plan       func(*session, event.Item) (event.ToolPlanned, bool)
 	run        func(*session, event.ToolPlanned) (handled bool, err error)
 }
@@ -32,7 +32,7 @@ var registeredHooks hookPoints
 var registeredMCP mcpPoints
 
 func (s *session) checkExtensionHandlers() error {
-	if len(s.extensionServers) != 0 && (s.d.mcp.windowHead == nil || s.d.mcp.plan == nil || s.d.mcp.run == nil) {
+	if len(s.extensionServers) != 0 && (s.d.mcpManager == nil || s.d.mcp.windowHead == nil || s.d.mcp.plan == nil || s.d.mcp.run == nil) {
 		return fmt.Errorf("the MCP server %q is configured, but this driver has no MCP handler", s.extensionServers[0].Name)
 	}
 	for _, h := range s.extensionHooks {
@@ -133,6 +133,9 @@ func (s *session) resolveExtensions() error {
 	s.extensionHooks = append(resolved.Hooks, s.inheritedHooks...)
 	s.extensionServers = resolved.MCPServers
 	s.bundleSkills, s.bundleAgents = resolved.Skills, resolved.Agents
+	if err := s.addClientMCPServers(); err != nil {
+		return err
+	}
 	return s.checkExtensionHandlers()
 }
 

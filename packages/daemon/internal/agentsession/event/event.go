@@ -29,6 +29,8 @@ type Event struct {
 	Epoch   int64
 	Body    json.RawMessage
 	Raw     []byte
+	// OutputPreview is filled into a tool_result under the log's sequence lock.
+	OutputPreview *OutputPreview `json:"-"`
 }
 
 // Kind names what an event records; the log's events.kind column holds it.

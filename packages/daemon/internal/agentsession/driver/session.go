@@ -50,6 +50,7 @@ type session struct {
 	workspace        *event.WorkspaceRef
 	extensionHooks   []hooks.Spec
 	extensionServers []mcpclient.ServerSpec
+	clientServers    []mcpclient.ServerSpec
 	inheritedHooks   []hooks.Spec
 	extensionErr     error
 	bundleSkills     []agentdef.Skill
@@ -86,7 +87,9 @@ type session struct {
 	retried  core.CallModel
 	stopping bool
 	// callID is the call a driver-side tool runs for, while it runs.
-	callID string
+	callID   string
+	mcpDone  chan mcpCallResult
+	mcpCalls map[core.CallID]context.CancelFunc
 }
 
 type snap struct {
@@ -181,6 +184,10 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error 
 			if err := s.catchUp(); err != nil {
 				return stop(err)
 			}
+		case r := <-s.mcpDone:
+			if err := s.finishMCP(r); err != nil {
+				return stop(err)
+			}
 		case r := <-s.modelDone:
 			if err := s.modelFinished(r); err != nil {
 				return stop(err)
@@ -219,6 +226,9 @@ func (s *session) resume() error {
 	}
 	s.head = loaded.Head
 	s.workspace = loaded.Head.Spec.Workspace
+	if err := s.loadMCPServers(); err != nil {
+		return err
+	}
 	if err := s.loadInheritedHooks(loaded); err != nil {
 		return err
 	}
@@ -401,6 +411,9 @@ func (s *session) placeable(names []string) []string {
 		return names
 	}
 	return slices.DeleteFunc(slices.Clone(names), func(name string) bool {
+		if mcp := s.mcpTool(name); mcp != nil {
+			return mcp.Placement != event.PlacementDriver
+		}
 		t, ok := s.d.tools.Lookup(name)
 		return !ok || t.Placement != event.PlacementDriver
 	})
@@ -412,15 +425,17 @@ func (s *session) placeable(names []string) []string {
 // A definition that cannot be read now leaves the head read on acquire.
 func (s *session) newWindowHead() event.WindowHead {
 	head, base := s.reqHead, s.base
+	defined := s.def.Tools
 	if def, err := s.definition(); err == nil {
 		if skills, err := agentdef.LoadSkills(s.d.cfg.SkillDirs, def.Skills, s.bundleSkills...); err == nil {
 			head = reqctx.Head{Role: def.Prompt, Rules: s.d.cfg.Rules, Skills: skills}
 			base = s.d.tools.Allowed(def.Tools, s.bound)
+			defined = def.Tools
 		}
 	}
 	result := reqctx.WindowHead(head, s.d.tools.Specs(s.placeable(base)))
 	if s.extensionErr == nil && s.d.mcp.windowHead != nil {
-		result = s.d.mcp.windowHead(s, result)
+		result = s.d.mcp.windowHead(s, result, defined)
 	}
 	return result
 }

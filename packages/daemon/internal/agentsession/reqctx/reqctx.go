@@ -161,13 +161,17 @@ func WindowHead(h Head, tools []agentloop.ToolSpec) event.WindowHead {
 	for i, t := range tools {
 		head.Tools[i] = event.ToolSpec{Name: t.Name, Description: t.Description, Schema: t.Schema}
 	}
+	SetWindowHeadDigest(&head)
+	return head
+}
+
+func SetWindowHeadDigest(head *event.WindowHead) {
 	data, _ := json.Marshal(struct {
 		SystemPrompt string           `json:"system_prompt"`
 		Tools        []event.ToolSpec `json:"tools"`
 	}{head.SystemPrompt, head.Tools})
 	sum := sha256.Sum256(data)
 	head.Digest = hex.EncodeToString(sum[:])
-	return head
 }
 
 // Build is the request a model call of the window sends to target. Its system prompt and tools are

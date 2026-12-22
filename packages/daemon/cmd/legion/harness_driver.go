@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/driver"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/gateway"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
@@ -51,8 +53,9 @@ type driverFlags struct {
 	outputTokens       int
 	costLimit          float64
 	// models is harness.models of --config, which --models-file overrides.
-	models     *agentdef.ModelTable
-	extensions bundle.Config
+	models                    *agentdef.ModelTable
+	extensions                bundle.Config
+	toolUser, toolUserSetting string
 }
 
 func (f *driverFlags) register(cmd *cobra.Command) {
@@ -171,11 +174,7 @@ func (f *executorFlags) register(cmd *cobra.Command) {
 }
 
 // open starts an executor that writes to log as id.
-func (f executorFlags) open(log *sessionlog.PG, id string, logger *slog.Logger) (*executor.Executor, error) {
-	identity, err := f.toolIdentity()
-	if err != nil {
-		return nil, err
-	}
+func (f executorFlags) open(log *sessionlog.PG, id string, identity *toolwrap.Identity, logger *slog.Logger) (*executor.Executor, error) {
 	// The executor runs only the built-in workspace tools: a compiled-in tool is driver-placed.
 	registry, err := tools.NewRegistry()
 	if err != nil {
@@ -185,19 +184,23 @@ func (f executorFlags) open(log *sessionlog.PG, id string, logger *slog.Logger) 
 		ID: id, Dir: f.recordDir, OutputDir: f.outputDir, Workdir: f.workdir, Toolwrap: f.toolwrap,
 		User:    identity,
 		Resolve: registry.Resolver(), Log: log, Start: procgroup.NoReaper,
-		Logf: func(format string, args ...any) { logger.Warn(fmt.Sprintf(format, args...)) },
+		Logf:   func(format string, args ...any) { logger.Warn(fmt.Sprintf(format, args...)) },
+		Logger: logger,
 	})
 }
 
 func (f executorFlags) toolIdentity() (*toolwrap.Identity, error) {
-	if f.toolUser == "" {
+	return resolveToolIdentity(f.toolUser, "--tool-user (harness.executor.tool_user)")
+}
+
+func resolveToolIdentity(name, setting string) (*toolwrap.Identity, error) {
+	if name == "" {
 		return nil, nil
 	}
-	const setting = "--tool-user (harness.executor.tool_user)"
 	fail := func(err error) (*toolwrap.Identity, error) {
-		return nil, fmt.Errorf("%s %q: %w", setting, f.toolUser, err)
+		return nil, fmt.Errorf("%s %q: %w", setting, name, err)
 	}
-	account, err := user.Lookup(f.toolUser)
+	account, err := user.Lookup(name)
 	if err != nil {
 		return fail(err)
 	}
@@ -357,8 +360,20 @@ func newHarnessRunCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
+func driverMCP(log *sessionlog.PG, identity *toolwrap.Identity, logger *slog.Logger) *mcpclient.Manager {
+	options := mcpclient.Options{Tokens: mcpclient.NewTokenStore(log.Pool()), Logger: logger}
+	if identity != nil {
+		options.ToolCred = &syscall.Credential{Uid: identity.UID, Gid: identity.GID, Groups: identity.Groups}
+	}
+	return mcpclient.NewManager(options)
+}
+
 func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executorFlags, stdin io.Reader, stdout io.Writer, logger *slog.Logger) error {
 	endpoint, err := hf.check()
+	if err != nil {
+		return err
+	}
+	identity, err := ef.toolIdentity()
 	if err != nil {
 		return err
 	}
@@ -389,7 +404,7 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	defer idLock.Close()
 	hf.executorID = id
 	ef.directories(cache, id)
-	ex, err := ef.open(log, hf.executorID, logger)
+	ex, err := ef.open(log, hf.executorID, identity, logger)
 	if err != nil {
 		return err
 	}
@@ -415,7 +430,9 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	if err != nil {
 		return err
 	}
-	d, err := driver.New(cfg, driver.WithLiveSink(g))
+	mcp := driverMCP(log, identity, logger)
+	defer mcp.Shutdown()
+	d, err := driver.New(cfg, driver.WithLiveSink(g), driver.WithMCP(mcp))
 	if err != nil {
 		return err
 	}
@@ -446,6 +463,8 @@ func newHarnessDriverCommand(_, stderr io.Writer) *cobra.Command {
 	var df driverFlags
 	cmd.Flags().StringVar(&dsnFile, "postgres-dsn-file", "", "the file holding the DSN of the harness's own Postgres database, reached directly, not through a transaction pooler, since the driver LISTENs")
 	df.register(cmd)
+	df.toolUserSetting = "--tool-user"
+	cmd.Flags().StringVar(&df.toolUser, "tool-user", "", "the Unix user for stdio MCP servers on the driver host (harness.driver.tool_user); empty uses the driver's user")
 	registerHarnessConfig(cmd, &df, nil)
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
@@ -459,6 +478,10 @@ func newHarnessDriverCommand(_, stderr io.Writer) *cobra.Command {
 }
 
 func runHarnessDriver(ctx context.Context, dsnFile string, df driverFlags, logger *slog.Logger) error {
+	identity, err := resolveToolIdentity(df.toolUser, df.toolUserSetting)
+	if err != nil {
+		return err
+	}
 	if dsnFile == "" {
 		return errors.New("--postgres-dsn-file names no file")
 	}
@@ -477,7 +500,9 @@ func runHarnessDriver(ctx context.Context, dsnFile string, df driverFlags, logge
 	if err != nil {
 		return err
 	}
-	d, err := driver.New(cfg)
+	mcp := driverMCP(log, identity, logger)
+	defer mcp.Shutdown()
+	d, err := driver.New(cfg, driver.WithMCP(mcp))
 	if err != nil {
 		return err
 	}
@@ -495,15 +520,21 @@ func newHarnessExecutorCommand(_, stderr io.Writer) *cobra.Command {
 	}
 	var dsnFile, id, listen, tokenFile, url string
 	var ef executorFlags
+	var debug bool
 	cmd.Flags().StringVar(&dsnFile, "postgres-dsn-file", "", "the file holding the DSN of the harness's own Postgres database")
 	cmd.Flags().StringVar(&id, "executor-id", "", "the id drivers find this executor by, which workspaces name")
 	cmd.Flags().StringVar(&listen, "executor-listen", "", "serve the executor protocol on this loopback address (127.0.0.1:<port>)")
 	cmd.Flags().StringVar(&tokenFile, "executor-token-file", "", "the file holding the bearer token a driver sends")
 	cmd.Flags().StringVar(&url, "executor-url", "", "the URL drivers reach this executor at; http://<the address it listens on> when empty")
+	cmd.Flags().BoolVar(&debug, "debug", false, "log executor commands without argument or credential values")
 	ef.register(cmd)
 	registerHarnessConfig(cmd, nil, nil)
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
-		logger := slog.New(slog.NewTextHandler(stderr, nil))
+		level := slog.LevelInfo
+		if debug {
+			level = slog.LevelDebug
+		}
+		logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: level}))
 		if err := runHarnessExecutor(ctx, dsnFile, id, listen, tokenFile, url, ef, logger); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(stderr, "legion harness executor: %v\n", err)
 			return 1
@@ -551,7 +582,11 @@ func runHarnessExecutor(ctx context.Context, dsnFile, id, listen, tokenFile, url
 		}
 		ef.directories(cache, id)
 	}
-	ex, err := ef.open(log, id, logger)
+	identity, err := ef.toolIdentity()
+	if err != nil {
+		return err
+	}
+	ex, err := ef.open(log, id, identity, logger)
 	if err != nil {
 		return err
 	}

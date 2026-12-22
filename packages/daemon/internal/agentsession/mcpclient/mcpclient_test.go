@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/hooks"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient/testserver"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -162,14 +163,7 @@ func newManager(t *testing.T, o Options) *Manager {
 		o.Logger = slog.New(slog.NewTextHandler(new(testlog.Buffer), nil))
 	}
 	m := NewManager(o)
-	t.Cleanup(func() {
-		m.mu.Lock()
-		keys := slices.Collect(maps.Keys(m.conns))
-		m.mu.Unlock()
-		for _, k := range keys {
-			_ = m.Close(k)
-		}
-	})
+	t.Cleanup(m.Shutdown)
 	return m
 }
 
@@ -794,7 +788,7 @@ func (r *oauthRig) tokens(t *testing.T, role string) TokenStore {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	return NewPGTokenStore(pool)
+	return NewTokenStore(pg.Wrap(pool))
 }
 
 // browse is a person's browser: it opens the authorization URL and follows its redirects, to the
@@ -1159,7 +1153,7 @@ func TestFailedConnectIsTriedAgain(t *testing.T) {
 	releaseOnce.Do(func() { close(release) })
 	testwait.Eventually(t, "the abandoned connect fails", func() bool {
 		m.mu.Lock()
-		c := m.conns[k]
+		c := m.conns[connKey{k, specDigest(s)}]
 		m.mu.Unlock()
 		if c == nil {
 			return true
@@ -1340,5 +1334,40 @@ func TestOAuthRefusedAfterRefreshNamesLogin(t *testing.T) {
 	}
 	if calls := linesOf(readRecord(t, r.record), testserver.KindCall, "echo"); len(calls) != 1 {
 		t.Fatalf("the tool ran %d times, want 1: the refused attempts never reach it", len(calls))
+	}
+}
+
+func TestManagerShutdownCancelsOpeningConnection(t *testing.T) {
+	t.Parallel()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+	m := newManager(t, Options{})
+	spec := httpSpec("blocked", server.URL+"/mcp")
+	spec.StartupTimeout = time.Minute
+	listed := make(chan ServerTools, 1)
+	go func() { listed <- m.List(t.Context(), ConnKey{Server: spec.Name}, spec) }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the MCP initialize request did not reach the server")
+	}
+	done := make(chan struct{})
+	go func() { m.Shutdown(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("manager shutdown waited for the opening connection's startup deadline")
+	}
+	if got := testwait.Receive(t, "the cancelled MCP connection", listed); got.Status != StatusUnavailable {
+		t.Fatalf("List on the cancelled connection returned %s", got.Status)
 	}
 }

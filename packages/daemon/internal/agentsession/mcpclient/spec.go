@@ -18,12 +18,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/hooks"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpspec"
 )
 
 // The transports a server is reached by.
 const (
-	TypeStdio = "stdio"
-	TypeHTTP  = "http"
+	TypeStdio = mcpspec.TypeStdio
+	TypeHTTP  = mcpspec.TypeHTTP
 )
 
 // The ways an http server is authorized. AuthNone sends only the spec's own headers.
@@ -46,47 +47,17 @@ const (
 	DefaultCallTimeout    = 300 * time.Second
 )
 
-// ServerSpec is one MCP server of a session's extensions. Type is TypeStdio for a server started
-// from Command, TypeHTTP for one at URL. A stdio server gets exactly Env as its environment.
-// Auth applies to an http server only.
-type ServerSpec struct {
-	Name, Type      string
-	Command         string
-	Args            []string
-	Env             map[string]string
-	URL             string
-	Headers         map[string]string
-	Auth            string
-	BearerTokenFile string
-	OAuth           *OAuthSpec
-	Placement       hooks.Placement
-	Source          hooks.Source
-	StartupTimeout  time.Duration
-	CallTimeout     time.Duration
-}
+type ServerSpec = mcpspec.ServerSpec
+type OAuthSpec = mcpspec.OAuthSpec
 
-// OAuthSpec is the pre-registered client an http server's OAuth authorization uses: the
-// authorization code flow with PKCE for Auth oauth, the client credentials grant for Auth
-// client_credentials (which needs ClientSecretFile). Scopes, when set, replace the scopes the
-// server's metadata suggests; Resource, when set, must be the resource the server's protected
-// resource metadata names, so a token is never obtained for another one. CallbackPort is the
-// loopback port `legion harness mcp login` waits on, 0 for any free port.
-type OAuthSpec struct {
-	ClientID         string
-	ClientSecretFile string
-	Scopes           []string
-	Resource         string
-	CallbackPort     int
-}
-
-func (s ServerSpec) startupTimeout() time.Duration {
+func startupTimeout(s ServerSpec) time.Duration {
 	if s.StartupTimeout > 0 {
 		return s.StartupTimeout
 	}
 	return DefaultStartupTimeout
 }
 
-func (s ServerSpec) callTimeout() time.Duration {
+func callTimeout(s ServerSpec) time.Duration {
 	if s.CallTimeout > 0 {
 		return s.CallTimeout
 	}
@@ -213,15 +184,15 @@ func parseServer(src hooks.Source, name string, raw json.RawMessage) (ServerSpec
 		}
 		*t.into = time.Duration(*t.sec * float64(time.Second))
 	}
-	refused = append(refused, s.problems()...)
+	refused = append(refused, serverProblems(s)...)
 	if len(refused) == 0 {
-		s.Placement = s.placement()
+		s.Placement = placement(s)
 	}
 	return s, refused
 }
 
-// problems is every reason the harness cannot run s as it stands.
-func (s ServerSpec) problems() []string {
+// serverProblems is every reason the harness cannot run s as it stands.
+func serverProblems(s ServerSpec) []string {
 	var p []string
 	switch s.Type {
 	case TypeStdio:
@@ -249,7 +220,7 @@ func (s ServerSpec) problems() []string {
 		if s.Placement != "" && s.Placement != hooks.PlacementDriver {
 			p = append(p, fmt.Sprintf("legionPlacement %q: an http server runs with the driver", s.Placement))
 		}
-		p = append(p, s.authProblems()...)
+		p = append(p, authProblems(s)...)
 	case "":
 		p = append(p, "neither command nor url")
 	default:
@@ -258,7 +229,7 @@ func (s ServerSpec) problems() []string {
 	return p
 }
 
-func (s ServerSpec) authProblems() []string {
+func authProblems(s ServerSpec) []string {
 	var p []string
 	for name := range s.Headers {
 		if strings.EqualFold(name, "Authorization") && s.Auth != AuthNone {
@@ -296,7 +267,7 @@ func (s ServerSpec) authProblems() []string {
 
 // placement is where s runs: an http server always with the driver, a stdio server beside the
 // executor unless it says driver.
-func (s ServerSpec) placement() hooks.Placement {
+func placement(s ServerSpec) hooks.Placement {
 	if s.Type == TypeHTTP || s.Placement == hooks.PlacementDriver {
 		return hooks.PlacementDriver
 	}

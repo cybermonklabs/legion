@@ -7,6 +7,7 @@ go_library(
         "directory.go",
         "executor.go",
         "http.go",
+        "mcp.go",
         "record.go",
         "runhook.go",
         "watch.go",
@@ -16,10 +17,12 @@ go_library(
     deps = [
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/hooks",
+        "//packages/daemon/internal/agentsession/mcpclient",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
         "//packages/daemon/internal/procgroup",
         "@com_github_google_uuid//:uuid",
+        "@com_github_modelcontextprotocol_go_sdk//mcp",
         "@org_golang_x_sys//unix",
     ],
 )
@@ -31,6 +34,7 @@ go_test(
         "executor_test.go",
         "identity_test.go",
         "main_test.go",
+        "mcp_test.go",
         "pglog_test.go",
         "runhook_test.go",
     ],
@@ -45,6 +49,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/hooks",
+        "//packages/daemon/internal/agentsession/mcpclient",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
         "//packages/daemon/internal/procgroup",

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
@@ -117,7 +118,10 @@ func (s *session) planCall(item event.Item) event.ToolPlanned {
 			return plan
 		}
 	}
-	plan, _ := s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.allowed)
+	plan, err := s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.allowed)
+	if err == nil {
+		plan.EndsTurn = plan.EndsTurn || slices.Contains(s.def.EndsTurn, item.Name)
+	}
 	return plan
 }
 
@@ -169,6 +173,10 @@ func (s *session) runTool(call core.CallID) error {
 	if plan.Placement == event.PlacementDriver {
 		return s.runDriverTool(plan)
 	}
+	return s.runExecutorCommand(plan, tools.ExecutorRun(s.id, s.lease.epoch, plan, s.toolEnv()))
+}
+
+func (s *session) runExecutorCommand(plan event.ToolPlanned, run executor.Run) error {
 	if s.workspace == nil {
 		return s.refuseTool(plan, "This session has no workspace now, so this call did not run.")
 	}
@@ -179,7 +187,7 @@ func (s *session) runTool(call core.CallID) error {
 	if err != nil {
 		return fmt.Errorf("resolve executor %q: %w", s.workspace.ExecutorID, err)
 	}
-	run := tools.ExecutorRun(s.id, s.lease.epoch, plan, s.toolEnv())
+	call := core.CallID(plan.CallID)
 	run.Workdir = s.workspace.Dir
 	runErr := ex.Run(s.ctx(), run)
 	switch {
@@ -262,7 +270,11 @@ func (s *session) runDriverTool(plan event.ToolPlanned) error {
 	if err != nil || !started {
 		return err
 	}
-	result, err := s.d.tools.RunDriver(s.ctx(), s, tools.Env{Tools: s.allowed, Depth: s.depth}, plan.CallID, plan.Name, plan.Args)
+	env := tools.Env{Tools: s.allowed, Depth: s.depth}
+	if plan.Name == tools.Task {
+		env.MCPAliases = s.mcpAliases()
+	}
+	result, err := s.d.tools.RunDriver(s.ctx(), s, env, plan.CallID, plan.Name, plan.Args)
 	var refused *refusal
 	switch {
 	case errors.As(err, &refused):
@@ -310,6 +322,10 @@ func (s *session) refuseTool(plan event.ToolPlanned, reason string, facts ...eve
 // killTool kills a workspace call's process group, through the executor that started it, else
 // the workspace's. A driver-side call has none.
 func (s *session) killTool(call core.CallID) error {
+	if cancel := s.mcpCalls[call]; cancel != nil {
+		cancel()
+		return nil
+	}
 	plan, ok := s.planned[call]
 	if !ok || plan.Placement == event.PlacementDriver {
 		return nil

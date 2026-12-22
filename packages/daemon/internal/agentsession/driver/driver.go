@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/bundle"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
@@ -168,13 +169,14 @@ func (noPublisher) PublishChildEnd(context.Context, ChildEnd) error { return nil
 
 // Driver holds the leases of the sessions that have work and drives each one.
 type Driver struct {
-	cfg       Config
-	live      LiveSink
-	publisher ChildEndPublisher
-	extra     []tools.Tool
-	tools     *tools.Registry
-	hooks     hookPoints
-	mcp       mcpPoints
+	cfg        Config
+	live       LiveSink
+	publisher  ChildEndPublisher
+	mcpManager *mcpclient.Manager
+	extra      []tools.Tool
+	tools      *tools.Registry
+	hooks      hookPoints
+	mcp        mcpPoints
 
 	mu       sync.Mutex
 	sessions map[uuid.UUID]*entry

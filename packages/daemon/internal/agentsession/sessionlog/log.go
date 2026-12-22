@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpspec"
 )
 
 // Log is the harness log. Create, AppendInput, AppendResult and Write commit their events in one
@@ -70,6 +71,8 @@ type Log interface {
 	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
 	// AgentDefinition reads the definition stored under digest; ErrNoDefinition for none.
 	AgentDefinition(ctx context.Context, digest string) (name string, body []byte, err error)
+	// MCPServers reads client-supplied servers, including headers only the driver may read.
+	MCPServers(ctx context.Context, sid uuid.UUID) ([]mcpspec.ServerSpec, error)
 	// RegisterExecutor replaces the registration of e.ID and returns a new incarnation,
 	// regardless of e.Incarnation.
 	RegisterExecutor(ctx context.Context, e Executor) (uuid.UUID, error)
@@ -116,6 +119,7 @@ type SessionSpec struct {
 	Depth       int
 	Tools       []string
 	Env         map[string]string
+	MCPServers  []mcpspec.ServerSpec
 }
 
 // Executor is an executor's record: where it serves, and the bearer token it accepts. Only the

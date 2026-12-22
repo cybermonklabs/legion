@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -114,9 +115,18 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sid, err := gw.Create(ctx, testOwner, SessionSpec{Agent: "implementer", AgentDigest: digest, Key: "session-new-1"})
+	servers := []mcpclient.ServerSpec{{Name: "client", Type: mcpclient.TypeHTTP, URL: "https://example.test/mcp", Headers: map[string]string{"X-Fixture-Key": "inert"}}}
+	sid, err := gw.Create(ctx, testOwner, SessionSpec{Agent: "implementer", AgentDigest: digest, Key: "session-new-1", MCPServers: servers})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got, err := drv.MCPServers(ctx, sid); err != nil || len(got) != 1 || got[0].Headers["X-Fixture-Key"] != "inert" {
+		t.Fatalf("driver did not read the ACP session's credential row: %v", err)
+	}
+	for role, l := range map[string]*PG{"gateway": gw, "executor": exe, "reader": rd} {
+		if _, err := l.MCPServers(ctx, sid); !isPermissionDenied(err) {
+			t.Fatalf("the %s login's read of MCP credentials: %v, want permission denied", role, err)
+		}
 	}
 	mustAppend(t, gw, sid, input(t, "d1", true, "do it"), AppendOpts{})
 	endpoint := Executor{ID: "exec-1", URL: "http://127.0.0.1:1", Token: "secret", Workdir: "/executor-workspace"}

@@ -37,6 +37,7 @@ var binaries = map[string]struct{ env, pkg string }{
 	"mockmodel":       {"LEGION_HARNESS_E2E_MOCKMODEL", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/mockmodel"},
 	"historyfixture":  {"LEGION_HARNESS_E2E_HISTORYFIXTURE", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/historyfixture"},
 	"hookfixture":     {"LEGION_HARNESS_E2E_HOOKFIXTURE", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/hookfixture"},
+	"mcptestserver":   {"LEGION_HARNESS_E2E_MCPSERVER", "github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient/testserver/mcptestserver"},
 }
 
 var builds struct {
@@ -147,6 +148,9 @@ type rig struct {
 	executorTokenFile string
 	gatewayArgs       []string
 	driverArgs        []string
+	harnessConfig     string
+	driverToolUser    string
+	debugExecutor     bool
 	callerTokens      map[string]string
 
 	mu       sync.Mutex
@@ -283,6 +287,20 @@ func (r *rig) startAll() {
 }
 
 func (r *rig) args(role string) []string {
+	args := r.roleArgs(role)
+	if r.harnessConfig != "" {
+		args = append(args, "--config", r.harnessConfig)
+	}
+	if role == "driver" && r.driverToolUser != "" {
+		args = append(args, "--tool-user", r.driverToolUser)
+	}
+	if role == "executor" && r.debugExecutor {
+		args = append(args, "--debug")
+	}
+	return args
+}
+
+func (r *rig) roleArgs(role string) []string {
 	timing := []string{"--lease", lease.String(), "--renew", renew.String(), "--stop", stop.String()}
 	model := []string{"--models-file", r.modelsFile, "--agents-dir", r.agentsDir}
 	switch role {

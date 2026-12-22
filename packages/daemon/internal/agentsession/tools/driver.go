@@ -60,18 +60,20 @@ type Session interface {
 // narrowed to the parent's, its recursion limit, one less than the parent's, and whether it
 // outlives its parent's close.
 type Child struct {
-	Key      string
-	Agent    string
-	Task     string
-	Tools    []string
-	Depth    int
-	Detached bool
+	Key        string
+	Agent      string
+	Task       string
+	Tools      []string
+	NamedTools bool
+	Depth      int
+	Detached   bool
 }
 
 // Env is the session a driver-side call runs for: the tools it holds and its recursion limit.
 type Env struct {
-	Tools []string
-	Depth int
+	Tools      []string
+	Depth      int
+	MCPAliases map[string]string
 }
 
 // History's bounds: the most events one call reads, the most text it answers, the most of one
@@ -102,11 +104,11 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 		if env.Depth <= 0 {
 			return refuse(fmt.Errorf("this session's recursion limit allows no subagent"))
 		}
-		granted, err := Narrow(env.Tools, a.Tools)
+		granted, err := narrow(env.Tools, a.Tools, env.MCPAliases)
 		if err != nil {
 			return refuse(err)
 		}
-		id, err := s.StartChild(ctx, Child{Key: callID, Agent: a.Agent, Task: a.Task, Tools: granted, Depth: env.Depth - 1, Detached: a.Detached})
+		id, err := s.StartChild(ctx, Child{Key: callID, Agent: a.Agent, Task: a.Task, Tools: granted, NamedTools: a.Tools != nil, Depth: env.Depth - 1, Detached: a.Detached})
 		if err != nil {
 			return event.CallToolResult{}, err
 		}
