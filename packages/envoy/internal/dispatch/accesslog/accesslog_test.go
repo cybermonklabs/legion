@@ -105,7 +105,6 @@ func TestACompletedRequestIsNotMarkedAborted(t *testing.T) {
 }
 
 func TestRequestStartEvidenceAcrossCutoff(t *testing.T) {
-	t.Setenv("DISPATCH_TEST_HOOKS", "1")
 	logged := &lockedBuffer{}
 	logger := slog.New(slog.NewTextHandler(logged, nil))
 	clk := clocktest.New(time.Unix(0, 0))
@@ -118,6 +117,7 @@ func TestRequestStartEvidenceAcrossCutoff(t *testing.T) {
 		clk.Advance(37*time.Millisecond + 900*time.Microsecond)
 		w.WriteHeader(http.StatusNoContent)
 	}), clk, logger)
+	handler = RecordRequestStart(handler)
 
 	opened := time.Now()
 	go func() {
@@ -181,12 +181,42 @@ func TestRequestStartEvidenceAcrossCutoff(t *testing.T) {
 }
 
 func TestRequestStartEvidenceRequiresTestHooks(t *testing.T) {
-	t.Setenv("DISPATCH_TEST_HOOKS", "")
-	logged := capture(t)
-	Handler("/probe", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
-		ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/probe", nil))
-	if got := line(t, logged); strings.Contains(got, " request_started_at=") {
-		t.Fatalf("access-log line carries test-only request start: %s", got)
+	for _, path := range []struct {
+		name   string
+		route  string
+		status int
+		serve  http.Handler
+	}{
+		{"normal", "/probe", 204, HandlerFunc("/probe", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		})},
+		{"refused", RefusedRoute, 400, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			Refused(w, r, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusBadRequest)
+			})
+		})},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			for _, gate := range []struct {
+				name    string
+				enabled bool
+			}{{"on", true}, {"off", false}} {
+				t.Run(gate.name, func(t *testing.T) {
+					logged := capture(t)
+					handler := path.serve
+					if gate.enabled {
+						handler = RecordRequestStart(handler)
+					}
+					handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/probe", nil))
+					got := line(t, logged)
+					carries(t, got, " route="+path.route+" ", fmt.Sprintf(" status=%d ", path.status))
+					t.Log(got)
+					if hasStart := strings.Contains(got, " request_started_at="); hasStart != gate.enabled {
+						t.Errorf("request_started_at present = %t, want %t", hasStart, gate.enabled)
+					}
+				})
+			}
+		})
 	}
 }
 
