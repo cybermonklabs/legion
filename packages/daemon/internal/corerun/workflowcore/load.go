@@ -202,19 +202,20 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	switch e.Kind {
 	case workflow.EventReport:
-		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), &s)
+		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), record.TaskPlace{}, &s)
 		if err == nil {
 			s.Receipts, err = receipts(ctx, tx, *issue, e.Report)
 		}
 	case workflow.EventPullRequest:
-		err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s)
+		task := e.PullRequest.Task
+		err = c.subjectOf(ctx, tx, *issue, stored, task, joinedImplementationPlace(lines, task), &s)
 	case workflow.EventSettle:
 		if task, ok := settleSubject(s); ok {
-			err = c.subjectOf(ctx, tx, *issue, stored, task, &s)
+			err = c.subjectOf(ctx, tx, *issue, stored, task, record.TaskPlace{}, &s)
 		}
 	case workflow.EventSignOff:
 		if refusal, accepted := workflow.SignOffJudgement(s, e.SignOffTask); refusal == nil {
-			err = c.subjectOf(ctx, tx, *issue, stored, accepted, &s)
+			err = c.subjectOf(ctx, tx, *issue, stored, accepted, record.TaskPlace{}, &s)
 		}
 	case workflow.EventBackward:
 		// The architect's move is fenced on the run of accepting its route read (State.OpenStep): the
@@ -457,8 +458,8 @@ func (c Core) retroHeldTold(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // before a correction moved the issue can name a pull request of the repository the issue left,
 // which is none of the issue's (workflow.Engine.LeftBehind): its close or merge, written on its row
 // alone, told nobody and moves no task, so the core reads the task as naming none.
-func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, s *workflow.State) error {
-	pr, err := c.pullRequestRow(ctx, tx, issue.Key, stored, task)
+func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, place record.TaskPlace, s *workflow.State) error {
+	pr, err := c.pullRequestRow(ctx, tx, issue.Key, stored, task, place)
 	if err != nil {
 		return err
 	}
@@ -855,10 +856,26 @@ func groupStartHead(l line, run record.Run) string {
 	return ""
 }
 
-// pullRequestRow is the pull request of task as the engine's completion reads it: the one the
-// latest run of the task's place names, where that place has a run (none where the run names
-// none), else the task's own; the issue's merge pull request for a run with no plan rows.
-func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, stored *record.StoredPlan, task string) (*record.PullRequest, error) {
+// A pull-request event may release a held implementation in a later joined step.
+// Read that member's binding, not the lead's potentially ended run.
+func joinedImplementationPlace(lines []line, task string) record.TaskPlace {
+	l, ok := lineOf(lines, task)
+	if !ok || l.task.State != record.TaskRunning || l.task.StepWait != record.StepWaitNone ||
+		l.task.Place.Kind != record.PlaceStep || l.task.Place.Position < 1 {
+		return record.TaskPlace{}
+	}
+	for i := l.task.Place.Position; i < len(l.steps) && l.steps[i].Together; i++ {
+		if l.phases[i] == phase.Implementing && !slices.Contains(l.task.JoinReported, i+1) {
+			return l.taskPlace(int64(i + 1))
+		}
+	}
+	return record.TaskPlace{}
+}
+
+// Read the named member's binding, or the task's standing place when none is specified.
+// If its latest run names no pull request, do not choose another one from the branch.
+// Before the first run, read the task's own row, or the issue's merge row if there is no plan.
+func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, stored *record.StoredPlan, task string, place record.TaskPlace) (*record.PullRequest, error) {
 	row, ok := stored.TaskOf(task)
 	switch {
 	case stored == nil:
@@ -866,7 +883,10 @@ func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, store
 	case !ok:
 		return nil, nil
 	}
-	pr, ran, err := c.store.PullRequestRowOfLatestRun(ctx, tx, row.ID, row.Place)
+	if place == (record.TaskPlace{}) {
+		place = row.Place
+	}
+	pr, ran, err := c.store.PullRequestRowOfLatestRun(ctx, tx, row.ID, place)
 	if err == nil && !ran {
 		pr, err = c.store.PullRequestRowOfTask(ctx, tx, row.ID)
 	}
