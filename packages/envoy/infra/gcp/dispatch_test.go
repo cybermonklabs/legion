@@ -3751,15 +3751,10 @@ func requireKubernetesChild(t *testing.T, r pulumitest.Registration) {
 	require.Contains(t, r.RPC.GetDependencies(), "urn:pulumi:s::p::"+dispatchType+"$gcp:container/cluster:Cluster::example-dispatch")
 }
 
-// Every Kubernetes provider the component builds applies server-side and updates ConfigMaps in
-// place. Without enableConfigMapMutable pulumi-kubernetes replaces a ConfigMap whose data changes,
-// deleting the fixed-name <hostname>-serve before it creates it again, and a front-door pod
-// scheduled in that window cannot mount its serve config. The test reads every provider
-// registration rather than one by name, in each shape the component builds, so a provider added
-// later without either setting fails here; the program the test runs declares no Kubernetes
-// provider of its own, so each one it finds is the component's. clusterOnly builds none
-// (dispatchClusterOnlyTypes).
-func TestDispatchKubernetesProvidersUpdateConfigMapsInPlace(t *testing.T) {
+// Check every component Kubernetes provider registration in each workload shape: it must use
+// server-side apply and keep fixed-name ConfigMaps and Secrets available during data updates.
+// Cluster-only mode builds no Kubernetes provider (dispatchClusterOnlyTypes).
+func TestDispatchKubernetesProvidersUpdateConfigMapsAndSecretsInPlace(t *testing.T) {
 	t.Parallel()
 	edited := func(edit func(*gcp.DispatchArgs)) *gcp.DispatchArgs {
 		args := dispatchArgs()
