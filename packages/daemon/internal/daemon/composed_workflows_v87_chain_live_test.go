@@ -57,7 +57,12 @@ func TestComposedWorkflowsCaptureEarlyInFlight(t *testing.T) {
 	if os.Getenv("LEGION_E2E_COMPOSED_CAPTURE_EARLY") != "1" {
 		t.Skip("scripts/e2e/composed-workflows.sh --capture-early names the archived writer executables")
 	}
-	captureV87Early(t)
+	captured := captureV87Early(t)
+	daemon := cloneV87Database(t, captured.daemon, "legion_v87_planned_child")
+	dispatch := cloneV87Database(t, captured.dispatch, "dispatch_v87_planned_child")
+	v87Archive(t, "UNATTESTED", "TestComposedWorkflowsCaptureV87Plan", daemon, dispatch, "planned-child", "", "planned-child-writer.log")
+	composedDump(t, "planned-child-daemon.dump", daemon)
+	composedDump(t, "planned-child-dispatch.dump", dispatch)
 }
 
 func captureV87Early(t *testing.T) earlyV87Databases {

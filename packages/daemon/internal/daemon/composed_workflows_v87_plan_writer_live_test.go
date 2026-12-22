@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -28,6 +29,12 @@ func TestComposedWorkflowsCaptureV87Plan(t *testing.T) {
 	// Not parallel: the driver owns both transfer databases and the dedicated broker.
 	form := os.Getenv("LEGION_E2E_COMPOSED_FORMS")
 	switch form {
+	case "planned-child":
+		if obsoleteHoldsLoadedRevision != "7a5969af083f634b7d189a758c6760cabd0dbead" {
+			t.Fatal("planned-child requires the pinned writer with plans and step records")
+		}
+		captureV87PlannedChild(t)
+		return
 	case "grandfathered-plan", "later-unattested":
 		if obsoleteHoldsLoadedRevision != "7a5969af083f634b7d189a758c6760cabd0dbead" {
 			t.Fatal("v87 unattested plan fixture requires the pinned pre-attestation writer")
@@ -94,6 +101,93 @@ func TestComposedWorkflowsCaptureV87Plan(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, form+"-operations.json"), append(body, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func captureV87PlannedChild(t *testing.T) {
+	t.Helper()
+	p, board, dir := openV87Writer(t)
+	r := newOwnerStepsRig(t, p, board, 1, config.Project{})
+	parent := r.key
+	owner := r.worker(claim.RoleArchitect)
+	r.openGate(phase.Planning)
+	var child createdIssue
+	r.person(http.MethodPost, "/api/v1/issues", map[string]any{
+		"parent": parent, "project": r.cfg.Project, "title": "Serialize the byte stream",
+		"spec": "Keep the wire format stable.", "labels": []string{"legion"},
+	}, http.StatusCreated, &child)
+	if child.Key == "" || child.Key == parent {
+		t.Fatal("the earlier Dispatch did not create the ordinary child")
+	}
+	r.person(http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]string{"status": "backlog"}, http.StatusOK, &child)
+	document := r.documentOf(child.Key, "plan.md", planOf("implementer", "tester"))
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{
+		"grantId": owner.grant(), "issues": []string{child.Key},
+	}, false); status != http.StatusOK {
+		t.Fatalf("the earlier owner could not release the ordinary child: %d %s", status, body)
+	}
+	r.waitPhaseOf(parent, phase.AwaitingChildren)
+	if status, body := r.registerPlanOf(child.Key, document, 1); status != http.StatusOK {
+		t.Fatalf("the earlier owner's child plan was not selected: %d %s", status, body)
+	}
+	const pull = 11804
+	branch := claim.IssueBranch(child.Key)
+	r.github.open(branch, pull)
+	r.waitPhaseOf(child.Key, phase.Implementing)
+	worker := r.workerOf(child.Key, claim.RoleImplementer)
+	worker.take()
+
+	// Hold delivery after completion so the newer daemon, not the writer, sends the next task.
+	pool := r.st.Pool()
+	if _, err := pool.Exec(t.Context(), `
+		create function hold_planned_child_delivery() returns trigger language plpgsql as $$
+		begin new.next_at=now()+interval '1 day'; return new; end $$;
+		create trigger hold_planned_child_delivery before insert on outbox for each row
+		when (new.kind='supervise' and new.payload->>'op'='start' and new.payload->>'role'='tester')
+		execute function hold_planned_child_delivery()`); err != nil {
+		t.Fatal(err)
+	}
+	r.finishOf(child.Key, worker, "implement", api.HandoffCompleteRequest{
+		Summary: "Added byte-stream serialization.", Commit: stepRecordsHead,
+	}, phase.Testing)
+	var run stepRecordRead
+	r.waitStepsOf(child.Key, "the earlier implementer's finished Dispatch run", func(read stepRecordsRead) error {
+		for _, candidate := range read.records() {
+			if candidate.Task == "a" && candidate.Step == 1 && candidate.Attempt == 1 &&
+				candidate.Role == "implementer" && candidate.ID != "" && candidate.Result == "passed" {
+				run = candidate
+				return nil
+			}
+		}
+		return fmt.Errorf("the retained implementation run is missing: %+v", read)
+	})
+	r.d.stop()
+	board.stop()
+	var pending int64
+	var generation uint64
+	if err := pool.QueryRow(t.Context(), `select o.id,i.generation from outbox o join issues i on i.key=o.issue
+		where o.issue=$1 and o.kind='supervise' and o.payload->>'op'='start' and o.payload->>'role'='tester'
+		and i.phase='testing' and i.tree=$2 and i.parent=$2`, child.Key, parent).Scan(&pending, &generation); err != nil ||
+		pending == 0 || generation == 0 {
+		t.Fatalf("the writer retained no owed tester delivery: %v", err)
+	}
+	if _, err := pool.Exec(t.Context(), `drop trigger hold_planned_child_delivery on outbox; drop function hold_planned_child_delivery()`); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(t.Context(), `select 1 from issues where key=$1 and phase='awaiting_children'`, parent).Scan(new(int)); err != nil {
+		t.Fatalf("the parent did not keep its wait after the child reported: %v", err)
+	}
+	body, err := json.MarshalIndent(map[string]any{
+		"form": "planned-child", "complete": true, "writer": obsoleteHoldsLoadedRevision,
+		"project": r.cfg.Project, "parent": parent, "child": child.Key, "generation": generation,
+		"task": "a", "artifact": document, "version": 1, "step_id": run.ID, "attempt": run.Attempt,
+		"branch": branch, "head": stepRecordsHead, "pull_request": pull, "owed_start": pending,
+	}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "planned-child-operations.json"), append(body, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

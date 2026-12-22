@@ -160,7 +160,9 @@ if [[ -z "$writer" ]]; then
   if [[ "$declared_cases" == *,child-wait-defaults,* ]]; then child_wait=1; fi
 fi
 for tool in go bun git jj jq tar awk python3; do command -v "$tool" >/dev/null || refuse_input "$tool is required"; done
-if [[ -n "$writer" ]]; then command -v pg_dump >/dev/null || refuse_input 'pg_dump is required for writer captures'; fi
+if [[ -n "$writer$capture_early" ]]; then
+  command -v pg_dump >/dev/null || refuse_input 'pg_dump is required for writer captures'
+fi
 [[ -d "$root/node_modules" ]] || refuse_input 'run bun install at the checkout root first'
 [[ -n "${LEGION_TEST_PG_DSN:-}" ]] || refuse_input 'LEGION_TEST_PG_DSN must name an isolated loopback test server'
 # These are never read, copied or handed to a child, even if the caller is a live agent pane.
@@ -488,6 +490,13 @@ if [[ -n "$holds_case" ]]; then
   if [[ -n "$capture_early" ]]; then
     jq -e '.complete == true and (.issues | length == 4) and (.claims | length >= 11)' "$evidence/v87-early-capture.json" >/dev/null ||
       fail 'no complete early writer receipt'
+    jq -e '.complete == true and .form == "planned-child" and (.step_id | length > 0) and .owed_start > 0' \
+      "$evidence/planned-child-operations.json" >/dev/null || fail 'no complete planned-child writer receipt'
+    for dump in planned-child-daemon.dump planned-child-dispatch.dump; do
+      [[ -s "$evidence/$dump" ]] || fail "the earlier writers did not capture $dump"
+    done
+    (cd "$evidence" && sha256sum planned-child-operations.json planned-child-daemon.dump planned-child-dispatch.dump) \
+      >"$evidence/planned-child.sha256"
     exit 0
   fi
   awk '{sub(/^ +/, ""); print}' "$evidence/proof.log" >"$evidence/case-results.log"
