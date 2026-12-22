@@ -1,0 +1,13 @@
+--- a/packages/daemon/internal/workflow/backlog.go
++++ b/packages/daemon/internal/workflow/backlog.go
+@@ -14,6 +14,10 @@
+ // ObserveBacklog preserves the open work. Dispatch, not the local tree that owns the issue's
+ // running sessions, determines whether the issue or any ancestor is in backlog.
+ func (e *Engine) ObserveBacklog(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
++	if fact.Status == "backlog" {
++		e.log.Info("v-controller mutation: a person's backlog leaves the workflow, as before Agents B", "issue", issue.Key)
++		return false, nil
++	}
+ 	ancestor := issue.AncestorInBacklog
+ 	if fact.AncestorInBacklog != nil {
+ 		ancestor = *fact.AncestorInBacklog

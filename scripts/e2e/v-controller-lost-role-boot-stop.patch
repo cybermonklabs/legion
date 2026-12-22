@@ -1,0 +1,66 @@
+--- a/packages/daemon/internal/workflow/resume.go
++++ b/packages/daemon/internal/workflow/resume.go
+@@ -76,6 +76,9 @@
+ 	if err := e.sweepMerged(ctx, tx); err != nil {
+ 		return intake.Result{}, err
+ 	}
++	if err := e.stopLostRolesAtBoot(ctx, tx); err != nil {
++		return intake.Result{}, err
++	}
+ 	if err := e.reportPlanRoleShadows(ctx, tx); err != nil {
+ 		return intake.Result{}, err
+ 	}
+@@ -98,6 +101,53 @@
+ 	return intake.Result{}, nil
+ }
+ 
++// stopLostRolesAtBoot is Agents A2's boot stop (stopLostRoles) put back: each running task of the
++// project whose step at its place or a later one names a role or model the deployment no longer
++// defines is held where it stands, whether or not that step is due.
++func (e *Engine) stopLostRolesAtBoot(ctx context.Context, tx pgx.Tx) error {
++	issues, err := e.store.Issues(ctx, tx)
++	if err != nil {
++		return err
++	}
++	for _, issue := range issues {
++		if issue.Project != e.cfg.Project || issue.Phase == phase.Done || record.OutOfWorkflow(issue.Status) {
++			continue
++		}
++		scopes, err := e.scopes(ctx, tx, issue)
++		if err != nil {
++			return err
++		}
++		stopped := false
++		for _, s := range scopes {
++			if stopped {
++				if s, err = e.scopeAgain(ctx, tx, s); err != nil {
++					return err
++				}
++			}
++			if !s.walk.Stored || s.walk.State != record.TaskRunning || s.walk.Place.Kind != record.PlaceStep {
++				continue
++			}
++			for n := s.walk.Place.Position; n <= len(s.walk.Steps); n++ {
++				why, _, lost := s.walk.lostWork(record.TaskPlace{Kind: record.PlaceStep, Position: n}, e.cfg.Deployment)
++				if !lost {
++					continue
++				}
++				e.log.Info("v-controller mutation: the boot stops a task whose later step names a lost role or model",
++					"issue", issue.Key, "task", s.walk.Task, "reason", why)
++				if err := e.holdTask(ctx, tx, &s, record.HoldEscalated); err != nil {
++					return err
++				}
++				if _, err := e.putScope(ctx, tx, &s); err != nil {
++					return err
++				}
++				stopped = true
++				break
++			}
++		}
++	}
++	return nil
++}
++
+ // projectResumed starts what the desired state wants once a project pause has ended: each queued
+ // owner of an open step in a running tree, as the boot does (startQueuedOwners). No record of what
+ // the pause stopped decides it.

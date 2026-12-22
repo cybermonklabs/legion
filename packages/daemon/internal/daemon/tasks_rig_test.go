@@ -103,6 +103,11 @@ type tasksRig struct {
 	// test's own (fixturegit.Isolated).
 	git fixturegit.Runner
 	pod *tasksPod
+	// podPass has the runtime answer whether it holds an issue's Sandbox (tasksPodPass), so the
+	// daemon runs its pod pass over it; tune changes the overrides each boot is given, after the
+	// rig's own (bootFor).
+	podPass bool
+	tune    func(*overrides)
 	// conflicting has tasks a and c each change the one line of x.txt main holds.
 	conflicting bool
 	// omits, where a test sets it before the boot, is a need the fake GitHub leaves out of a join
@@ -209,6 +214,23 @@ var examplePlan = tasksPlan{order: []string{"a", "b", "c", "d", "e"},
 	steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer", "c": "implementer:cd reviewer:r",
 		"d": "implementer:cd reviewer:r", "e": "tester"}}
 
+// tasksRigOptions is what a test sets of a tasks rig before its first boot (newTasksRigWith):
+// conflicting as newTasksRig takes it; dispatchEvents puts Dispatch's events on the daemon's
+// broker; podPass and tune as the rig keeps them (tasksRig); silence the daemon's worker silence
+// bound (config.Config.WorkerSilence); roles and models the deployment's roles and listed models;
+// and logs the buffer the daemon's JSON log is written to, which outlives the rig, or none for one
+// of the rig's own.
+type tasksRigOptions struct {
+	conflicting    bool
+	dispatchEvents bool
+	podPass        bool
+	tune           func(*overrides)
+	silence        time.Duration
+	roles          []config.Role
+	models         []string
+	logs           *syncBuffer
+}
+
 // newTasksRig readies the owner's rig over a repository whose main holds x.txt with one line
 // (newTasksPodRig), boots its daemon under the Kubernetes runtime's fake (boot) and registers its
 // architect, the issue's owner, whose session file it keeps on the pod's disk (keepSessionFile) and
@@ -217,9 +239,28 @@ var examplePlan = tasksPlan{order: []string{"a", "b", "c", "d", "e"},
 // (stepClaimant.turnsAtArrival). conflicting has the implementers of a and c each change that line.
 func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
 	t.Helper()
-	proof := newLiveProofOn(t, workflowNATS(t))
-	r := newTasksPodRig(t, &proof, conflicting)
-	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
+	return newTasksRigWith(t, tasksRigOptions{conflicting: conflicting})
+}
+
+// newTasksRigWith is newTasksRig under options.
+func newTasksRigWith(t *testing.T, options tasksRigOptions) *tasksRig {
+	t.Helper()
+	natsURL := workflowNATS(t)
+	proof := newLiveProofOn(t, natsURL)
+	proof.cfg.WorkerSilence = options.silence
+	proof.cfg.Roles, proof.cfg.Models = options.roles, options.models
+	r := newTasksPodRig(t, &proof, options.conflicting)
+	r.podPass, r.tune = options.podPass, options.tune
+	dispatch := scratchDispatchOptions{}
+	if options.dispatchEvents {
+		dispatch.natsURL = natsURL
+	}
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, dispatch), 1, config.Project{}, nil)
+	// The log lives on the owner's rig (stepRecordsRig.logs), so it is set once that rig is: boot
+	// makes one where none is given.
+	if options.logs != nil {
+		r.logs = options.logs
+	}
 	r.boot()
 	r.registerArchitects()
 	architect := r.worker(claim.RoleArchitect)
@@ -273,15 +314,29 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 // deployment's restart leaves them.
 func (r *tasksRig) boot() {
 	r.t.Helper()
+	r.bootFor(r.t)
+}
+
+// bootFor is boot with a boot the daemon refuses failed on fail, which may be a subtest of the
+// rig's test, so the test reads that refusal (startDaemonLoggingFor).
+func (r *tasksRig) bootFor(fail *testing.T) {
+	fail.Helper()
 	if r.logs == nil {
-		r.logs, r.readClock = &syncBuffer{}, newSwitchClock(supervise.RealClock{})
+		r.logs = &syncBuffer{}
+	}
+	if r.readClock == nil {
+		r.readClock = newSwitchClock(supervise.RealClock{})
 	}
 	if r.pod == nil {
 		r.pod = &tasksPod{Runtime: fake.NewRuntime(), rig: r, pods: map[string]string{}, copies: map[string]podCopy{}}
 	}
 	r.pod.InPod = true
 	r.rt, r.built = r.pod.Runtime, &built{}
-	o := fakeRuntime(r.pod, r.built)
+	var rt runtime.Runtime = r.pod
+	if r.podPass {
+		rt = tasksPodPass{r.pod}
+	}
+	o := fakeRuntime(rt, r.built)
 	o.clock = nil
 	o.outboxSweep = time.Second
 	o.podLoadSettle = tasksRigLoadSettle
@@ -290,8 +345,11 @@ func (r *tasksRig) boot() {
 	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
 	o.holdOutbox = r.heldOutbox.holds
+	if r.tune != nil {
+		r.tune(&o)
+	}
 	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
-	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
+	r.d = startDaemonLoggingFor(r.t, fail, r.cfg, o, logger)
 }
 
 // tasksRigLoadSettle is how long the tasks rig's pod start gate holds an issue's pod after the
@@ -396,6 +454,22 @@ type tasksPod struct {
 	refusedResumes []string
 }
 
+// tasksPodPass is tasksPod answering whether it holds an issue's Sandbox, as the Kubernetes
+// runtime does (sandbox.Runtime.IssueSandbox), which makes it a runtime of one pod per issue
+// (issuePods), so the daemon runs its pod pass over it (tasksRigOptions.podPass).
+type tasksPodPass struct{ *tasksPod }
+
+func (p tasksPodPass) IssueSandbox(issue string) (string, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	name := tasksSandboxName(issue)
+	_, present := p.pods[name]
+	return name, present
+}
+
+// tasksSandboxName is the name of issue's Sandbox in the tasks rig's pod (tasksPod.launch).
+func tasksSandboxName(issue string) string { return "sandbox-" + strings.ToLower(issue) }
+
 // tasksPodLaunch is one launch into the tasks rig's pod.
 type tasksPodLaunch struct {
 	claim  claim.Token
@@ -442,7 +516,7 @@ func (p *tasksPod) Resume(ctx context.Context, prev *runtime.Locator, spec runti
 func (p *tasksPod) launch(method string, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	name := "sandbox-" + strings.ToLower(spec.Issue)
+	name := tasksSandboxName(spec.Issue)
 	pod, ok := p.pods[name]
 	if !ok {
 		pod = fmt.Sprintf("pod-%d-%s", len(p.pods)+1, strings.ToLower(spec.Issue))
