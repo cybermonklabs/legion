@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testkernel"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // startsIgnoring is whether a shell run as wrap has it run - inside a probe attempt's script, or
@@ -28,7 +29,7 @@ import (
 func startsIgnoring(t *testing.T, wrap func(string) string, sig string) bool {
 	t.Helper()
 	probe := `trap "echo caught" ` + sig + `; kill -s ` + sig + ` $$ || exit 3; echo sent`
-	out, err := exec.Command("sh", "-c", wrap("exec sh -c '"+probe+"'")).Output()
+	out, err := exec.CommandContext(testwait.Context(t), "sh", "-c", wrap("exec sh -c '"+probe+"'")).Output()
 	if err != nil {
 		t.Fatalf("a child shell's probe of its SIG%s: %v", sig, err)
 	}
@@ -72,7 +73,7 @@ func requireStartedAtDefault(t *testing.T, sig string) {
 // line, so a status without it fails the row.
 func ignoredBy(t *testing.T, wrap func(string) string) uint64 {
 	t.Helper()
-	out, err := exec.Command("sh", "-c", wrap("exec sed -n 's/^SigIgn:[[:space:]]*//p' /proc/self/status")).Output()
+	out, err := exec.CommandContext(testwait.Context(t), "sh", "-c", wrap("exec sed -n 's/^SigIgn:[[:space:]]*//p' /proc/self/status")).Output()
 	if err != nil {
 		t.Fatalf("read a child's SigIgn: %v", err)
 	}
@@ -112,8 +113,9 @@ func terminalAttempt(t *testing.T) (*terminalJob, *exec.Cmd) {
 // /proc/<pid>/status's SigIgn, and requires the release to leave every signal as it was before the
 // attempt; only a kernel that keeps that record can show it (testkernel.RequireSignalMasks), and
 // the build cluster's gVisor keeps none.
+//
+//nolint:paralleltest // it changes the whole process's SIGTTOU disposition (terminalJob.attach, release).
 func TestATerminalAttemptLeavesLaterChildrenSIGTTOUsDefault(t *testing.T) {
-	// Not parallel: it changes the whole process's SIGTTOU disposition (terminalJob.attach, release).
 	requireStartedAtDefault(t, "TTOU")
 	job, attempt := terminalAttempt(t)
 	job.attach(attempt)
@@ -219,9 +221,16 @@ func TestATerminalAttemptRecordsACtrlCTheLaunchExitsZeroOn(t *testing.T) {
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
+		exited := make(chan struct{})
+		go func() {
+			defer close(exited)
+			_ = cmd.Wait()
+		}()
 		defer func() {
-			if cmd.ProcessState != nil {
+			select {
+			case <-exited:
 				return
+			default:
 			}
 			// On any early exit, release the child before joining the owned command.
 			if err := os.WriteFile(release, nil, 0o644); err != nil {
@@ -232,7 +241,7 @@ func TestATerminalAttemptRecordsACtrlCTheLaunchExitsZeroOn(t *testing.T) {
 					t.Errorf("kill the unreleased launch's process group: %v", err)
 				}
 			}
-			_ = cmd.Wait()
+			testwait.Receive(t, "the attempt's shell to exit after its cleanup", exited)
 		}()
 		if ctrlC {
 			time.Sleep(300 * time.Millisecond)
@@ -244,7 +253,7 @@ func TestATerminalAttemptRecordsACtrlCTheLaunchExitsZeroOn(t *testing.T) {
 		if err := os.WriteFile(release, nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		_ = cmd.Wait()
+		testwait.Receive(t, "the attempt's shell to exit after the release", exited)
 		return cmd.ProcessState
 	}
 	if state := run(true); state.ExitCode() != 130 || !job.interrupted(state) {

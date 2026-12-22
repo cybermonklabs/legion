@@ -20,7 +20,12 @@ go_library(
         "signinauthority.go",
         "signinstore.go",
         "source.go",
+        # testhooks.go's //go:build cipher_test_backoff keeps it out of every configuration but the
+        # one that tag selects, //packages/envoy/cmd/cipher:cipher_test_backoff's gotags, which
+        # rules_go applies to that binary's dependencies; Gazelle reads the tag as false.
+        "testhooks.go",  # keep
         "tokentransport.go",
+        "tokenfile.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipherclient",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -68,7 +73,6 @@ go_test(
         "machine_identities_test.go",
         "membership_held_test.go",
         "metadata_printed_test.go",
-        "parallel_rule_test.go",
         "pool_printed_test.go",
         "pool_test.go",
         "printed_test.go",
@@ -81,6 +85,8 @@ go_test(
         "signinauthority_test.go",
         "signinstore_test.go",
         "stub_test.go",
+        "testhooks_test.go",
+        "tokenfile_test.go",
         "tokentransport_test.go",
         "urlcredential_test.go",
         "wire_test.go",
@@ -90,6 +96,7 @@ go_test(
         ":google_auth_srcs",
     ],  # keep
     embed = [":cipherclient"],
+    embedsrcs = ["testhooks.go"],
     env = {
         "LEGION_GOOGLE_AUTH_SOURCES": "$(rlocationpaths :google_auth_srcs)",
     },  # keep
@@ -111,7 +118,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
-        "//packages/envoy/testparallel",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_stretchr_testify//require",
         "@com_google_cloud_go_auth//credentials",

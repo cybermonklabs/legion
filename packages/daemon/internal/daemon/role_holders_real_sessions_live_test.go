@@ -72,6 +72,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -110,8 +111,9 @@ type rhrRun struct {
 
 // TestRoleHoldersRealSessionsLive runs the steps RH_MODE names against one daemon over real panes
 // and one real Dispatch.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment (fixtureenv.Live).
 func TestRoleHoldersRealSessionsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newRHRRun(t)
 	switch r.mode {
@@ -1365,7 +1367,7 @@ func (r *rhrRun) refusedEndOwed(issue, action string) {
 			return nil
 		})
 	}()
-	<-locked
+	testwait.Receive(r.t, "the row lock of "+string(c.Token), locked)
 	r.note("another transaction now holds the row of %s (select … for update)", c.Token)
 	start := time.Now()
 	type answer struct {
@@ -1395,7 +1397,7 @@ func (r *rhrRun) refusedEndOwed(issue, action string) {
 	r.check(stored != ended, "%s: with the row held the store already holds %s, so no write of the %s was owed", issue, stored, action)
 	r.check(memory == ended, "%s: after the %s's write was owed the daemon's machine shows %s, want %s: memory that holds the row's state is a refusal, which no decision writes again", issue, action, memory, ended)
 	close(release)
-	if err := <-done; err != nil {
+	if err := testwait.Receive(r.t, "the row lock's transaction to end", done); err != nil {
 		r.t.Fatalf("the row lock's transaction: %v", err)
 	}
 	released := time.Now()

@@ -11,7 +11,6 @@ TABLE_PINS = [
 go_library(
     name = "supervise",
     srcs = [
-        "adoption_background.go",
         "answer.go",
         "budgets.go",
         "compact.go",
@@ -30,6 +29,7 @@ go_library(
         "readprocess.go",
         "rebuild.go",
         "relaunch.go",
+        "release_task.go",
         "repoint.go",
         "reviewhead.go",
         "role_entries.go",
@@ -51,6 +51,7 @@ go_library(
         "//packages/daemon/internal/backoff",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/core/jjrevset",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/notify",
@@ -60,23 +61,22 @@ go_library(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
+        "//packages/envoy/githubrate",
         "@com_github_google_uuid//:uuid",
     ],
 )
 
 go_test(
     name = "supervise_test",
+    size = "medium",  # keep
     srcs = [
         "abandonedsession_test.go",
-        "adopt_branch_test.go",
-        "adoption_copy_test.go",
-        "adoption_refusal_test.go",
-        "adoption_retry_test.go",
         "agedsession_test.go",
         "answer_test.go",
         "backgroundturn_test.go",
@@ -93,8 +93,11 @@ go_test(
         "cyberpolicy_test.go",
         "deadprocess_test.go",
         "death_cause_test.go",
+        "delivery_branch_test.go",
         "delivery_round_test.go",
+        "delivery_start_line_test.go",
         "delivery_test.go",
+        "delivery_working_copy_test.go",
         "design_news_test.go",
         "displaced_test.go",
         "endedwork_test.go",
@@ -107,13 +110,13 @@ go_test(
         "handoff_admission_test.go",
         "handshake_test.go",
         "harness_test.go",
-        "identity_test.go",
         "interrupted_test.go",
         "issue_close_test.go",
         "judged_death_test.go",
         "kept_decision_test.go",
         "kept_pod_refusal_test.go",
         "laterefusal_test.go",
+        "launch_caller_test.go",
         "launch_failure_window_test.go",
         "leakcheck_test.go",
         "lifecycle_test.go",
@@ -155,11 +158,13 @@ go_test(
         "pod_session_seam_test.go",
         "pod_session_test.go",
         "podroundwait_test.go",
+        "podstart_release_test.go",
         "podstart_stop_test.go",
         "podstart_test.go",
         "podupdate_test.go",
         "process_lifetime_test.go",
         "profile_switch_test.go",
+        "project_release_test.go",
         "promptrefused_test.go",
         "providererror_test.go",
         "readmark_test.go",
@@ -215,9 +220,7 @@ go_test(
         "stale_contract_test.go",
         "stallbackstop_test.go",
         "standing_test.go",
-        "start_at_branch_test.go",
         "start_failure_test.go",
-        "start_refused_turn_end_test.go",
         "start_work_test.go",
         "step_suspension_mark_test.go",
         "suspendturn_test.go",
@@ -272,7 +275,9 @@ go_test(
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudebridge",
+        "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/phase",
@@ -294,28 +299,45 @@ go_test(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
+        "//packages/envoy/githubrate",
         "//packages/envoy/testpool",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
     ],
 )
 
+# The two pins read the package's own source as the build compiles it, type-checked with the source
+# importer (table_test.go's sealed), whose go/build lookups run the declared go with its module
+# proxy in the tree of the files declared here (source_tree, testcheckout): the sources of this
+# package and of every package of this repository it imports (table_go_srcs), and the workspace and
+# module files (the go tool's //:go_work).
 # keep
 go_test_part(
     name = "supervise_table_pins_test",
+    size = "medium",
     of = "supervise_test",
     args = [
         "-test.run",
         anchored(TABLE_PINS),
     ],
+    data = [":table_go_srcs"],
     deadline = 900,
     # It opens no database: no Postgres of supervise_test's.
     services = [],
     # Its own tags, not supervise_test's: no x86_64, so it runs in test-arm64.
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    tags = [],
+    tools = [
+        "go",
+        "source_tree",
     ],
+)
+
+# The sources of this package and of every package of this repository it imports, which
+# supervise_table_pins_test's source importer reads (bazel/go:srcs.bzl). It compiles nothing.
+# keep
+go_srcs(
+    name = "table_go_srcs",
+    deps = [":supervise"],
 )
 
 # The sources of this package, the stream's and the bridge's, and of every package of this
