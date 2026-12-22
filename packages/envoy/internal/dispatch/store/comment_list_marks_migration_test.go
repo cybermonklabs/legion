@@ -34,8 +34,9 @@ const commentListMarksVersion = 20261213074229
 // given up an attempt (movePastThePause). A comment insert whose commit came later than 500 ms
 // after the migration began to wait makes it give up too, with no cycle, so that row does not
 // read whether it gave up.
+//
+//nolint:paralleltest // each row swaps the default logger (captureLogs, logtest.SetDefault) to read the line pgmigrate logs when the migration gives up an attempt.
 func TestMigrateCommentListMarksFinishesBesideACommentWrite(t *testing.T) {
-	// Not parallel: each row swaps the default logger (captureLogs, logtest.SetDefault) to read the line pgmigrate logs when the migration gives up an attempt.
 	for _, row := range []struct {
 		name string
 		// first is the write's statement before the migration starts, then queued is the table the
