@@ -238,9 +238,11 @@ type Options struct {
 	// value of the legion.dev/project label on every one of them, and the informers select on it.
 	// DispatchProject is the project the issues of Project are recorded under (config's project).
 	Namespace, Project, DispatchProject string
-	// RetireProjectRulesConfigMap names the ConfigMap whose legacy rules.md projection may be
-	// removed from stored Sandbox templates. Empty disables the migration.
+	// RetireProjectRulesConfigMap selects the ConfigMap for previewing removal of the
+	// legacy rules.md projection from stored Sandbox templates. Empty disables retirement.
 	RetireProjectRulesConfigMap string
+	// RetireProjectRulesApply writes the change instead of previewing it. It requires a target.
+	RetireProjectRulesApply bool
 	// Store is the durable state the runtime reads.
 	Store Store
 	// Image is the worker image, pinned by digest: New refuses one without "@sha256:".

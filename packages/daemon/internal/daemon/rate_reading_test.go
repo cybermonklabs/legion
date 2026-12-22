@@ -1345,8 +1345,8 @@ func TestRateReadingUsesAKeyHeldByEitherRoleOfASharedApp(t *testing.T) {
 		Review:    config.GitHubApp{AppID: "1", PrivateKey: "a key held by the review role"},
 	}
 	reader := newRateReader(nil, githubrate.NewCounter(), apps, "ACME", "", quietLogger())
-	if len(reader.keyed) != 1 || reader.keyed[0].role != appauth.Review || len(reader.keyless) != 0 {
-		t.Fatalf("the App's reading roles = keyed %v, keyless %v, want the review role's key once", reader.keyed, reader.keyless)
+	if len(reader.readable) != 1 || reader.readable[0].role != appauth.Review || len(reader.keyless) != 0 {
+		t.Fatalf("the App's reading roles = readable %v, keyless %v, want the review role's key once", reader.readable, reader.keyless)
 	}
 }
 
