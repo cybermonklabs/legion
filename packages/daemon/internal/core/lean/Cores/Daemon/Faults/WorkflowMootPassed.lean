@@ -32,10 +32,10 @@ theorem moot_passed_breaks_workflow_obligation_kept : ¬ WorkflowKept stepMootPa
   intro h
   have hx : find? owedID superseding.table.entries ≠ none := by decide
   obtain ⟨x, hx⟩ := Option.ne_none_iff_exists'.mp hx
-  have hends : EndedByCore superseding failed owedID := by decide
+  have hends : EndedByCore superseding failed owedID := by decide +kernel
   have hgone := ((h defaultLimits superseding failed owedTable_inv owedID x hx).1 hends).1
   have hkept : find? owedID (stepMootPassed defaultLimits superseding failed).1.table.entries ≠ none := by
-    decide
+    decide +kernel
   exact hkept hgone
 
 /--

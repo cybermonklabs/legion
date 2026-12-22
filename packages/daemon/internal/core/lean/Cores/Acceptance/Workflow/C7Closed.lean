@@ -31,7 +31,8 @@ def moves (s : State) (e : Event) : State × List Effect :=
 theorem ignores_closed : ¬ ValidReportAdvances ignores := by
   intro h
   obtain ⟨hv, hst, ha⟩ := case_facts
-  have hc := ((h.at s0 200 reviewer).2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hv hst).1 ha
+  have hc := ((h.at s0 200 reviewer).2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hv hst).1 ha (by decide +kernel)
+    (by decide +kernel)
   have hb : ignores s0 (NewReport 200 reviewer) = (s0, []) := by simp only [ignores, e0, and_self, ↓reduceIte]
   have h1 := hc.1.1
   simp only [hb] at h1
@@ -40,7 +41,8 @@ theorem ignores_closed : ¬ ValidReportAdvances ignores := by
 theorem moves_closed : ¬ ValidReportAdvances moves := by
   intro h
   obtain ⟨hv, hst, ha⟩ := case_facts
-  have hc := ((h.at s0 200 reviewer).2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hv hst).1 ha
+  have hc := ((h.at s0 200 reviewer).2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hv hst).1 ha (by decide +kernel)
+    (by decide +kernel)
   have hb : moves s0 (NewReport 200 reviewer) =
       ({ (step s0 e0).1 with tasks := (step s0 e0).1.tasks.map ({ · with «at» := 5 }) }, (step s0 e0).2) := by
     simp only [moves, e0, and_self, ↓reduceIte]

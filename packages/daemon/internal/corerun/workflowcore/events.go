@@ -2,6 +2,7 @@ package workflowcore
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"time"
 
@@ -12,13 +13,16 @@ import (
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // EventsRunner is the workflow core's runner (Runner) as the engine's handlers and settle reach
-// it: an apply in the transaction they hold open (corerun.Runner.ApplyIn).
+// it: an apply in the transaction they hold open (corerun.Runner.ApplyIn), and the state an apply
+// loads, read and never written (corerun.Runner.StateIn), which a judgement before the apply reads.
 type EventsRunner interface {
 	ApplyIn(ctx context.Context, tx pgx.Tx, subject, key string, e composed.WorkflowEvent) (corerun.Result[composed.WorkflowEffect], error)
+	StateIn(ctx context.Context, tx pgx.Tx, subject string, e composed.WorkflowEvent) (composed.WorkflowState, error)
 }
 
 // Events is the workflow core's runner as the engine reaches it (the engine's CoreEvents): each
@@ -148,6 +152,53 @@ func (e Events) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task str
 	return heldApply(result, fmt.Sprintf("settle %s before the start of task %s", issue, task))
 }
 
+// SignOff applies the owner's sign-off of task of issue, "" where the call names none, under key,
+// in the fact's transaction (workflow.NewSignOff): the core judges it as the sign_off route judged
+// it (JudgeSignOff), and answers its refusal; otherwise the acceptance's sign-off is written (Save)
+// and the task moves where the settle's sign-off pass moves it, its start carried as any move's.
+// The event spends no key (Core.Spent). Its source time is the engine's clock (Engine.Now).
+func (e Events) SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string) (*intake.Refusal, error) {
+	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewSignOff(TimeOf(e.core.flow.Now()), task)))
+	if err != nil {
+		return nil, fmt.Errorf("apply the sign-off of %s: %w", issue, err)
+	}
+	if err := heldApply(result, "apply the sign-off of "+issue); err != nil {
+		return nil, err
+	}
+	for _, effect := range result.Effects {
+		if effect.Part == composed.PartWorkflow && effect.Workflow.Kind == workflow.EffectRefuse {
+			return refusalOf(effect.Workflow.Refuse), nil
+		}
+	}
+	return nil, nil
+}
+
+// JudgeSignOff is the core's judgement of the owner's sign-off of task of issue, "" where the call
+// names none, on the state the record holds in tx, loaded as the sign_off event's apply loads it,
+// its kept effects among it (corerun.Runner.StateIn), and never written
+// (workflow.SignOffJudgement, the judgement the sign_off event applies): its refusal, or else the
+// task it accepts.
+func (e Events) JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string) (*intake.Refusal, string, error) {
+	state, err := e.runner.StateIn(ctx, tx, issue, Event(issue, workflow.NewSignOff(TimeOf(e.core.flow.Now()), task)))
+	if err != nil {
+		return nil, "", fmt.Errorf("judge the sign-off of %s: %w", issue, err)
+	}
+	if len(state.Issues) != 1 {
+		return nil, "", fmt.Errorf("judge the sign-off of %s: the load holds %d issues, want 1", issue, len(state.Issues))
+	}
+	s := state.Issues[0]
+	refusal, accepted := workflow.SignOffJudgement(s, task)
+	if refusal != nil {
+		return refusalOf(*refusal), "", nil
+	}
+	return nil, accepted, nil
+}
+
+// refusalOf is the core's refusal r as the fact answers it.
+func refusalOf(r workflow.Refusal) *intake.Refusal {
+	return &intake.Refusal{Status: int(r.Status), Code: r.Code, Message: r.Words}
+}
+
 // Delivered tells the core, in the fact's transaction, that the outbox row carrying the start its
 // effect id owed is finished (workflow.NewDelivered, under DeliveredKey as the outbox's own report
 // of a delivery is): a writer of the fact finished that row unrun, so the start is no longer live,
@@ -166,6 +217,52 @@ func (e Events) Delivered(ctx context.Context, tx pgx.Tx, issue string, id core.
 	// the owe is the core's own and nothing reads it back from the record. A held answer here is
 	// therefore a defect of the load, not the hold at work, and the outbox must not finish the row.
 	return heldApply(result, fmt.Sprintf("tell the workflow core that the start effect %d of %s owed is finished", id, issue))
+}
+
+// Request has the core judge and apply r, a request it decides on issue (a move back, a retry of a
+// step's worker, a lost worker: workflow.NewBackward, NewRetry, NewWorkerLost), in the transaction
+// of the engine's fact, and answers the core's refusal as the fact's, with its status, code and
+// words, the fact left unspent where the core says so (workflow.Refusal.Unspent: a move back's
+// fences and a claim that does not work the step). key is the request's own, which spends it: a
+// request under a key the core spent already is a repeat, which changes nothing and answers
+// Duplicate, as a lost worker's report again of one attempt of its claim is. "" names none, for a
+// request whose fact carries no id of its own: its key is its kind and issue with a nonce, so a
+// second request alike is a request again, which the core
+// judges on the state the first left. Its source time is the engine's clock (Engine.Now). A record
+// key that is no issue key holds no state the core loads, so it answers nothing. A request the core
+// refused for the hold of its issue's plan is answered corerun.ErrSubjectHeld (heldApply), never
+// as taken: the engine keeps a lost worker of a held issue for the version that ends the hold (its
+// holdLostWorker), and refuses a move back and a retry of a held issue before it asks (its
+// sinksHeldCall and restartPhase).
+func (e Events) Request(ctx context.Context, tx pgx.Tx, issue, key string, r workflow.Event) (intake.Result, error) {
+	if !claim.IsIssueKey(issue) {
+		return intake.Result{}, nil
+	}
+	if key == "" {
+		key = string(r.Kind) + ":" + issue + ":" + rand.Text()
+	}
+	r.At = TimeOf(e.core.flow.Now())
+	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, r))
+	if err != nil {
+		return intake.Result{}, fmt.Errorf("apply the %s request to %s: %w", r.Kind, issue, err)
+	}
+	if result.Repeat {
+		return intake.Result{Duplicate: true}, nil
+	}
+	if err := heldApply(result, fmt.Sprintf("apply the %s request to %s", r.Kind, issue)); err != nil {
+		return intake.Result{}, err
+	}
+	if refusal := AnswerOf(result).Refusal; refusal != nil {
+		return intake.Result{Refusal: &intake.Refusal{Status: int(refusal.Status), Code: refusal.Code, Message: refusal.Words},
+			Unspent: refusal.Unspent}, nil
+	}
+	return intake.Result{}, nil
+}
+
+// StepEntryOf is the run of a step a request names (record.StepEntry: the run of accepting the
+// architect's route read, record.Store.OpenStep) as the core reads it (workflow.StepEntry).
+func StepEntryOf(e record.StepEntry) workflow.StepEntry {
+	return workflow.StepEntry{Task: e.Place.Task, Kind: e.Place.Kind, Place: int64(e.Place.Place), Starts: e.Starts}
 }
 
 // Start hands the core the start of task's step at place of issue that the engine made and the core

@@ -35,7 +35,7 @@ theorem return_ends_wait :
     ((step waitingTest (NewReport 200 testerFails)).1.tasks.getD 0 default).wait = "" ∧
     (step waitingTest (NewReport 200 testerFails)).1.owed.map (fun o => (o.task, o.place, o.role)) =
       [("a", 1, Implementer)] := by
-  decide
+  decide +kernel
 
 /--
 info: 'Workflow.Witnesses.ReturnSettle.return_ends_wait' depends on axioms: [propext, Classical.choice, Quot.sound]
