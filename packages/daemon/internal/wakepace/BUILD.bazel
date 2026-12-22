@@ -21,4 +21,5 @@ go_test(
     deadline = 900,  # keep
     embed = [":wakepace"],
     tags = ["x86_64"],
+    deps = ["//packages/daemon/internal/testwait"],
 )

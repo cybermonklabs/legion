@@ -342,16 +342,22 @@ func (r *crossRankRig) written() string {
 	return state
 }
 
-// (o) In a private project, a writer whose credential lists no project, which the access rule
-// therefore does not let see that project, moves an issue directly after another of it; it is
-// refused naming the issue itself as before; and an issue of another private project answers as
-// a key that does not exist.
+// (o) In a private project, a writer whose credential lists that project, which writes the
+// project's issues by its list and sees no other private project, moves an issue directly after
+// another of it; it is refused naming the issue itself as before; and an issue of another private
+// project answers as a key that does not exist. A writer whose credential lists no project, which
+// the access rule therefore does not let see the project, is answered its move as a move of an
+// issue that does not exist, and it changes nothing: the sight gate holds the issue its path names
+// to what the writer sees.
 func testCrossRankOwnPrivateProject(t *testing.T) {
-	const sealed, unlisted = "SEALED", "a-token-naming-no-project"
+	const sealed, listed, unlisted = "SEALED", "a-token-naming-the-private-project", "a-token-naming-no-project"
 	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
 	answer := liveNamedToken(rig.caller.jkt)
-	answer.Projects = nil
-	rig.broker.Says(unlisted, answer)
+	answer.Projects = []string{privateTestProject}
+	rig.broker.Says(listed, answer)
+	answerNone := liveNamedToken(rig.caller.jkt)
+	answerNone.Projects = nil
+	rig.broker.Says(unlisted, answerNone)
 	createTestProject(t, rig.handler, sealed)
 	first := rig.issue(t, privateTestProject, "Own neighbour", nil)
 	moved := rig.issue(t, privateTestProject, "Own move", nil)
@@ -362,18 +368,28 @@ func testCrossRankOwnPrivateProject(t *testing.T) {
 	r := &crossRankRig{t: t, h: rig.handler, db: rig.database}
 	for _, version := range []string{"v1", "v2"} {
 		seedExec(t, r.db, "the move from the end", `update issues set rank = 'y' where key = $1`, moved)
+		untouched := r.written()
+		refused := rig.send(t, unlisted, http.MethodPatch, "/api/"+version+"/issues/"+moved, crossRankPlace(first, ""))
+		nobody := rig.send(t, unlisted, http.MethodPatch, "/api/"+version+"/issues/"+missingIssue, crossRankPlace(first, ""))
+		if code, _ := refusalOf(t, refused); refused.Code != http.StatusNotFound || code != "ISSUE_NOT_FOUND" || refused.Body.String() != nobody.Body.String() {
+			t.Fatalf("%s: a writer that does not see the project moves its issue: %d %s, and an issue nobody holds %d %s; want one 404 ISSUE_NOT_FOUND",
+				version, refused.Code, refused.Body, nobody.Code, nobody.Body)
+		}
+		if now := r.written(); now != untouched {
+			t.Fatalf("%s: the refused move changed issues or events", version)
+		}
 		before := r.snapshot()
-		if response := rig.send(t, unlisted, http.MethodPatch, "/api/"+version+"/issues/"+moved, crossRankPlace(first, "")); response.Code != http.StatusOK {
+		if response := rig.send(t, listed, http.MethodPatch, "/api/"+version+"/issues/"+moved, crossRankPlace(first, "")); response.Code != http.StatusOK {
 			t.Fatalf("%s: move after an issue of its own private project: %d %s", version, response.Code, response.Body)
 		}
 		r.between(moved, first, "", true)
 		r.keepsOthers(before, moved)
-		self := rig.send(t, unlisted, http.MethodPatch, "/api/"+version+"/issues/"+moved, crossRankPlace(moved, ""))
+		self := rig.send(t, listed, http.MethodPatch, "/api/"+version+"/issues/"+moved, crossRankPlace(moved, ""))
 		if code, text := refusalOf(t, self); self.Code != http.StatusBadRequest || code != "RANK_INPUT" || text != "rank neighbor must name another issue" {
 			t.Fatalf("%s: naming itself: %d %s", version, self.Code, self.Body)
 		}
-		unseen := rig.send(t, unlisted, http.MethodPatch, "/api/"+version+"/issues/"+moved, crossRankPlace(hidden, ""))
-		missing := rig.send(t, unlisted, http.MethodPatch, "/api/"+version+"/issues/"+moved, crossRankPlace(missingIssue, ""))
+		unseen := rig.send(t, listed, http.MethodPatch, "/api/"+version+"/issues/"+moved, crossRankPlace(hidden, ""))
+		missing := rig.send(t, listed, http.MethodPatch, "/api/"+version+"/issues/"+moved, crossRankPlace(missingIssue, ""))
 		if code, text := refusalOf(t, missing); missing.Code != http.StatusBadRequest || code != "RANK_INPUT" || text != "rank neighbor does not exist" || unseen.Body.String() != missing.Body.String() {
 			t.Fatalf("%s: another private project's issue %d %s, a missing key %d %s", version, unseen.Code, unseen.Body, missing.Code, missing.Body)
 		}

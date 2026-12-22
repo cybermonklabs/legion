@@ -837,7 +837,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person, c
 		if _, err := uuid.Parse(askID); err != nil {
 			return defineSubject{}, errorf(apicode.DefinitionInput, "ask_id is not an ask's id")
 		}
-		viewer, err := s.viewerOf(ctx, caller)
+		viewer, err := s.viewerAt(ctx, caller)
 		if err != nil {
 			return defineSubject{}, err
 		}
