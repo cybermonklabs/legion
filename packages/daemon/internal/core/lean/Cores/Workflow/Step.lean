@@ -702,10 +702,10 @@ def report.settleStep (st : Stepping) : State × List Effect :=
   let st := settleAttestations st
   (st.s, st.effects)
 
-/-- Go's `report` (`step.go`) over `select`, the run (and so the row) a report whose role works no step of its task
-(`rolePlace` 0) is read on: the copy's `report` reads the report's own run there (`ownRunOn`). It tests no key Applied
-holds and no write of the route: the runner's contracts make both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a)
-and (b)), all cited at 0d2156a2.
+/-- Go's `report` (`step.go`) over `placeZeroRun`, the run (and so the row) a report whose role works no step of its
+task (`rolePlace` 0) is read on: the copy's `report` reads the report's own run there (`ownRunOn`). It tests no key
+Applied holds and no write of the route: the runner's contracts make both unreachable (LEGION, 2026-12-18 23:12Z,
+INFRA-6532 (a) and (b)), all cited at 0d2156a2.
 
 - The key: the report's `key` is the runner's event key (`ReportOf(key, fact)`, `corerun/workflowcore/report.go:16-17`,
   called with the apply's key at `completion.go:41`). The runner answers a key an earlier apply spent with that apply's
@@ -715,7 +715,7 @@ and (b)), all cited at 0d2156a2.
 - The write: `ReportOf` sets `Write` to `WriteWritten` or leaves it `WriteNone` (`report.go:22-24`), so the
   refusals of `key_reused` and `failed` (`step.go:87-92`) are gone with those values, and with them every read of
   `Write`: the copy's `Report` holds no such field (`Types.lean`). -/
-def reportBy (select : State → Report → String → Run × Bool) (s : State) («at» : Core.Time) (r : Report) :
+def reportBy (placeZeroRun : State → Report → String → Run × Bool) (s : State) («at» : Core.Time) (r : Report) :
     State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
   if r.returnTo < 0 then
@@ -743,9 +743,9 @@ def reportBy (select : State → Report → String → Run × Bool) (s : State) 
   let (entry, ran) := entryRun s.runs t.id place r.role
   -- A run of the role can start between the route's read of `r` and this step, so where `t` gives the role no place
   -- the worker and the entry are checked against the role's newest run as the step reads the runs. The run and row `r`
-  -- completes stay `select`'s, so no other task's row is written.
+  -- completes stay `placeZeroRun`'s, so no other task's row is written.
   let (checked, _) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
-  let (entry, ran) := if place == 0 then select s r t.id else (entry, ran)
+  let (entry, ran) := if place == 0 then placeZeroRun s r t.id else (entry, ran)
   if place == 0 && ran then
     row := rowAt s.rows entry.task entry.place r.role
   let mut worker := checked.claim
