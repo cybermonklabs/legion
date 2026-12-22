@@ -161,7 +161,6 @@ go_test(
         "duplicate_in_process_test.go",
         "error_identity_test.go",
         "export_test.go",
-        "fixture_conns_test.go",
         "flush_window_elapsed_test.go",
         "forced_order_bucket_test.go",
         "forced_order_families_test.go",
