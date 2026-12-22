@@ -61,7 +61,6 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/serverwait"
@@ -1140,17 +1139,17 @@ type placeholderAnswer struct {
 }
 
 // resultsPrefix opens every placeholder of a result grant the broker mints
-// (placeholder.MintedPrefix of oauthwire.AirlockResultsWord).
-var resultsPrefix = placeholder.MintedPrefix(oauthwire.AirlockResultsWord)
+// (cipheraddr.MintedPlaceholderPrefix of oauthwire.AirlockResultsWord).
+var resultsPrefix = cipheraddr.MintedPlaceholderPrefix(oauthwire.AirlockResultsWord)
 
 // ErrPlaceholderForm is AirlockPlaceholder's refusal of an answer whose placeholder is not of the
-// form the broker mints a result grant's in: resultsPrefix, then placeholder.Length characters of
-// placeholder.Alphabet (placeholder.Whole). A command puts the placeholder into its child's
-// environment and its proxy's URL, and `agent-secrets result-grant` prints it in a GitHub job's
-// `::add-mask::` workflow command, so a line break in it would let the broker's answer write
-// workflow commands of its own into the job's log. Its text names the form by its public prefix
-// and length and quotes no part of the answer.
-var ErrPlaceholderForm = fmt.Errorf("the broker answered a placeholder that is not of the form it mints a result grant's in (%s and %d letters and digits)", resultsPrefix, placeholder.Length)
+// form the broker mints a result grant's in: resultsPrefix, then cipheraddr.PlaceholderLength
+// characters of cipheraddr.PlaceholderAlphabet (cipheraddr.WholePlaceholder). A command puts the
+// placeholder into its child's environment and its proxy's URL, and `agent-secrets result-grant`
+// prints it in a GitHub job's `::add-mask::` workflow command, so a line break in it would let the
+// broker's answer write workflow commands of its own into the job's log. Its text names the form
+// by its public prefix and length and quotes no part of the answer.
+var ErrPlaceholderForm = fmt.Errorf("the broker answered a placeholder that is not of the form it mints a result grant's in (%s and %d letters and digits)", resultsPrefix, cipheraddr.PlaceholderLength)
 
 // AirlockPlaceholder trades a GitHub workflow run's token at the broker's token endpoint for the
 // proxy placeholder of a result grant (requested_token_type
@@ -1214,7 +1213,7 @@ func (c *Client) placeholder(ctx context.Context) (*AirlockGrant, error) {
 		return nil, fmt.Errorf("the broker at %s answered an invalid proxy_password", shown)
 	case secondsErr != nil || seconds <= 0:
 		return nil, fmt.Errorf("the broker at %s answered no usable expires_in (%s)", shown, c.brokerURL.Words(strconv.Quote(answer.ExpiresIn.String())))
-	case !placeholder.Whole(answer.AccessToken, resultsPrefix):
+	case !cipheraddr.WholePlaceholder(answer.AccessToken, resultsPrefix):
 		return nil, ErrPlaceholderForm
 	}
 	c.logf(ctx, "traded a workflow run's identity for a proxy placeholder", "grant", answer.GrantID)
