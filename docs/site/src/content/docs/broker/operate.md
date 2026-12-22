@@ -965,10 +965,12 @@ person, service and projects the pod's own token names, writes no registration o
 never gains `issue-create`. A pod whose registration names a key, as each role of a Legion issue
 pod has, or that holds two registrations that name none, trades for no child. Any write of a
 registration of a child's name, of any pod and by a broker of any build, makes the binding an
-ordinary one of its registrar's and frees the child's claim on the name (a trigger on
-`oauth_pod_sessions`), so that registration alone decides which pods write under it, the
-registered pod claims the name whatever account it runs as, and the child's pod is refused it,
-also once that registration lapses and is swept. The broker logs a child's first trade at INFO,
+ordinary one of its registrar's and frees the claim on the name if the child's pod still holds it
+(a trigger on `oauth_pod_sessions`; a claim another principal holds is kept), so that
+registration alone decides which pods write under it, the registered pod claims the name whatever
+account it runs as, and the child's pod is refused it, also once that registration lapses and is
+swept. A child's trade in flight holds the binding until it commits, so the registration waits
+for it and frees the claim it wrote. The broker logs a child's first trade at INFO,
 `broker: bound a session pod's child session name under its session's registration`, naming the
 principal, the pod, the session, the parent session and the registrar.
 

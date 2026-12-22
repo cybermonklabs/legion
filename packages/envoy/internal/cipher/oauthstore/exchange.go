@@ -677,8 +677,16 @@ func (s *Store) PodSessionRegistered(ctx context.Context, podUID, session, jkt s
 // holds or one the pod's own principal holds, and never one by an account pair or a declared
 // handover. A name the configuration fixes or reserves is refused there; the provider asks nothing
 // of this for such a name.
-func (s *Store) PodSessionChild(ctx context.Context, podUID, session string) (registrar, parent string, first bool, err error) {
-	if !childSessionShape.MatchString(session) {
+//
+// The binding is read with a share lock (childBinding), held until the exchange's transaction
+// ends, and a first trade holds the row it inserts the same way. A registration of the name
+// updates that row in its trigger, so it waits for the trade to commit and then frees the claim
+// the trade wrote; a trade that reads the row after a registration committed finds no child marks
+// and is refused. So no child trade can claim the name again after a registration freed it.
+// principal is the pod's principal; the binding records it, and the trigger frees only a claim of
+// that principal.
+func (s *Store) PodSessionChild(ctx context.Context, principal, podUID, session string) (registrar, parent string, first bool, err error) {
+	if !childSessionShape.MatchString(session) || principal == "" {
 		return "", "", false, nil
 	}
 	if _, declared := s.sessionHandovers[session]; declared {
@@ -706,7 +714,7 @@ func (s *Store) PodSessionChild(ctx context.Context, podUID, session string) (re
 		return "", "", false, nil
 	}
 	parent, registrar = parents[0][0], parents[0][1]
-	ours := [2]string{podUID, parent}
+	ours := childMarks{pod: podUID, parent: parent, principal: principal}
 	bound, child, err := s.childBinding(ctx, session)
 	switch {
 	case err != nil:
@@ -724,16 +732,16 @@ func (s *Store) PodSessionChild(ctx context.Context, podUID, session string) (re
 	if used {
 		return "", "", false, nil
 	}
-	inserted, err := s.db(ctx).Exec(ctx, `insert into pod_session_registrars (session_name, registrar, child_pod_uid, parent_session)
-		values ($1, $2, $3, $4) on conflict (session_name) do nothing`, session, registrar, podUID, parent)
+	inserted, err := s.db(ctx).Exec(ctx, `insert into pod_session_registrars (session_name, registrar, child_pod_uid, parent_session, child_principal)
+		values ($1, $2, $3, $4, $5) on conflict (session_name) do nothing`, session, registrar, podUID, parent, principal)
 	if err != nil {
 		return "", "", false, fmt.Errorf("bind the child session name: %w", err)
 	}
 	if inserted.RowsAffected() == 1 {
 		return registrar, parent, true, nil
 	}
-	// Another trade bound the name after the read above: it is that trade's now, unless it was this
-	// pod's own trade of the same child.
+	// Another write bound the name after the read above: it is that write's now, unless it was
+	// this pod's own trade of the same child.
 	if bound, child, err = s.childBinding(ctx, session); err != nil {
 		return "", "", false, err
 	}
@@ -747,16 +755,21 @@ func (s *Store) PodSessionChild(ctx context.Context, podUID, session string) (re
 // lowercase form, as Oh My Pi mints each session's id.
 var childSessionShape = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-// childBinding reads the name's binding: the registrar it is bound to, "" for none, and the pod and
-// parent session it is a child of, both "" for a binding a registration wrote.
-func (s *Store) childBinding(ctx context.Context, session string) (registrar string, child [2]string, err error) {
-	err = s.db(ctx).QueryRow(ctx, `select registrar, coalesce(child_pod_uid, ''), coalesce(parent_session, '')
-		from pod_session_registrars where session_name = $1`, session).Scan(&registrar, &child[0], &child[1])
+// childMarks is what a binding records of the child it is: the pod and the parent session it is a
+// child of, and the pod's principal, all "" for a binding a registration wrote.
+type childMarks struct{ pod, parent, principal string }
+
+// childBinding reads the name's binding with a share lock held until the transaction ctx carries
+// ends: the registrar it is bound to, "" for none, and its child marks. The lock is what a
+// registration's trigger, which updates the row, waits on (PodSessionChild).
+func (s *Store) childBinding(ctx context.Context, session string) (registrar string, child childMarks, err error) {
+	err = s.db(ctx).QueryRow(ctx, `select registrar, coalesce(child_pod_uid, ''), coalesce(parent_session, ''), coalesce(child_principal, '')
+		from pod_session_registrars where session_name = $1 for share`, session).Scan(&registrar, &child.pod, &child.parent, &child.principal)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", [2]string{}, nil
+		return "", childMarks{}, nil
 	}
 	if err != nil {
-		return "", [2]string{}, fmt.Errorf("read the session name's binding: %w", err)
+		return "", childMarks{}, fmt.Errorf("read the session name's binding: %w", err)
 	}
 	return registrar, child, nil
 }

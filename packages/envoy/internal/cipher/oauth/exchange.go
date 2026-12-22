@@ -2451,7 +2451,7 @@ func (p *Provider) podSessionChild(ctx context.Context, principal, pod, name str
 	if _, fixed := p.reservations[name]; fixed {
 		return "", "", false, nil
 	}
-	return p.store.PodSessionChild(ctx, pod, name)
+	return p.store.PodSessionChild(ctx, principal, pod, name)
 }
 
 // logPodChild logs a session pod's child session's first trade once it has committed: the one
