@@ -117,7 +117,7 @@ func readVisibleDay[T any](s *server, w http.ResponseWriter, r *http.Request, da
 		writeError(w, r, apicode.InvalidQuery, fmt.Sprintf("day must be a UTC date, YYYY-MM-DD (got %q)", dayText))
 		return nil, false
 	}
-	viewer, err := s.viewerOf(r.Context(), caller)
+	viewer, err := s.viewerAt(r.Context(), caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false

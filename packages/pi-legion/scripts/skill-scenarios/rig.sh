@@ -1837,7 +1837,7 @@ current_prebuilt() {
 
 # rig_program ENV CHECKOUT OUTPUT PACKAGE [locked] prints a supplied current-checkout program,
 # or builds the checkout's own program. A supplied path must already be executable. It builds
-# ./cmd/dispatch with -tags testhooks, the test server every launcher of one builds, and any other
+# ./cmd/dispatch with -tags testhooks, and any other
 # program untagged, as Bazel builds it. The tag comes after `-o OUTPUT`: the stand-in `go` scripts
 # of //packages/pi-legion:bun_test (rig.test.ts) take `build -o` as their first two arguments and
 # write the program to the third.
@@ -4270,8 +4270,19 @@ label_tree_apply() {
   revert) git -C "$tree" -c rerere.enabled=false revert --no-commit -- "$commit" ;;
   patch) git -C "$tree" apply "$rig_files/$(jq -r .patchFile <<<"$2")" ;;
   unpatch) git -C "$tree" apply -R "$rig_files/$(jq -r .patchFile <<<"$2")" ;;
-  drop) label_tree_text "$tree/$path" "$rig_files/$(jq -r .textFile <<<"$2")" "" ;;
-  replace) label_tree_text "$tree/$path" "$rig_files/$(jq -r .oldFile <<<"$2")" "$rig_files/$(jq -r .newFile <<<"$2")" ;;
+  drop | replace)
+    # A file the tree does not hold fails here by name: label_tree_text's reader would fail with a
+    # stack trace, whose last line, the one cmd_label_tree reports, names no file.
+    [ -f "$tree/$path" ] || {
+      echo "the label tree holds no file $path" >&2
+      return 1
+    }
+    if [ "$kind" = drop ]; then
+      label_tree_text "$tree/$path" "$rig_files/$(jq -r .textFile <<<"$2")" ""
+    else
+      label_tree_text "$tree/$path" "$rig_files/$(jq -r .oldFile <<<"$2")" "$rig_files/$(jq -r .newFile <<<"$2")"
+    fi
+    ;;
   *)
     echo "no verb $kind" >&2
     return 1

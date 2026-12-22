@@ -1922,6 +1922,9 @@ message the reading found as its `seq`, so an old-form message published after t
 stays) and reads the subjects back. It prints a `PURGED` line per subject and `PURGED` (exit 0)
 when the read-back holds no old-form subject, or `UNKNOWN` (exit 3). Its Job is created, deleted
 and read back as the gate's are, labelled `created-by: legacy-subjects-purge`.
+An old-form subject is none of Dispatch's CI intake's (`dispatch-ci`), so this purge writes no CI
+gap row; a purge that may remove CI copies is `envoy-dispatch ci-purge`, which records the gap
+first (`packages/envoy/infra/docs/nats-hub.md`).
 `legacy-subjects-purge.test.sh` proves each verdict against a fake `nats` that keeps the stream's
 messages, so each case reads what the stream holds after the driver ran; CI runs it beside the
 gate's test.
@@ -2260,8 +2263,7 @@ explicit `gen:go` and `build`, `bun run build:web`, the commit's own
 `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build -tags testhooks ./cmd/dispatch`
 with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. The install, the codegen and
 the web app take the steps of that commit's own image build. The server does not: the image builds
-it untagged, as production runs it, and a two-build test starts the testhooks build, as every
-launcher of a server for a test does.
+it untagged, as production runs it, and a two-build test starts the testhooks build.
 The install runs no lifecycle hook; the later commands generate and build their own inputs.
 `bun run build:web` is stamped with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
 

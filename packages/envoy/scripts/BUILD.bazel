@@ -621,10 +621,14 @@ filegroup(
     name = "files_fixtures_github_recorded_any",
     srcs = glob(["fixtures/github/recorded/*"]),
     visibility = [
+        "//packages/dispatch:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/githubbody:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/dispatch/cievents:__pkg__",
         "//packages/envoy/internal/intake/intaketest:__pkg__",
         "//packages/envoy/internal/webhook:__pkg__",
+        "//packages/envoy/loadtest/cmd/ci-webhook-replay:__pkg__",
         "//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__",
     ],
 )
@@ -689,6 +693,7 @@ exports_files(
 # server. Each starts its own PostgreSQL service. The compiler and module proxy are build inputs,
 # not test runfiles.
 _FORCED_ORDER_INTAKE = ["./internal/intake"]
+
 _FORCED_ORDER_INTAKE_SOURCES = [
     ":forced_order_intake_go_srcs",
     "//:go_work",
@@ -704,6 +709,7 @@ _FORCED_ORDER_LINKED = [
     "./cmd/listener",
     "./internal/dispatch/legion",
 ]
+
 _FORCED_ORDER_LINKED_SOURCES = [
     ":forced_order_linked_go_srcs",
     "//:go_work",
