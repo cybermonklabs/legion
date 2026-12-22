@@ -184,8 +184,9 @@ func TestARestartOfAPhaseNotHeldLogsNoRelease(t *testing.T) {
 // retry of a stopped task is (planHoldRefusal): 409 TASK_STOPPED naming the task, nothing started
 // and the issue where it stood. Each row stops task b, `implementer reviewer`, at its review, and
 // restarts the reviewer. In the row of two tasks, task a runs at its implementer's step, so the
-// issue stands in implementing; in the twin b is the plan's one task, and the issue is held from
-// reviewing for it.
+// issue stands in implementing, and task z, needing a and b and not started, is the plan's one task
+// that no task needs, as intake requires (record.HoldPlanSinks); in the twin b is the plan's one
+// task, and the issue is held from reviewing for it.
 //
 // The fault it catches is the stopped task's role read at the phase its copy stands in, held,
 // where no role works, so the restart is read on the task that stands where the issue stands (its
@@ -205,7 +206,8 @@ func TestTheOperatorsRestartOfAStoppedTasksRoleIsReadOnThatTask(t *testing.T) {
 	}{
 		{"task a runs at its implementer's step", []planTask{
 			{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
-			b}, phase.Implementing, nil},
+			b, {id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting}},
+			phase.Implementing, nil},
 		{"the twin: b is the plan's one task", []planTask{b}, phase.Held, &record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

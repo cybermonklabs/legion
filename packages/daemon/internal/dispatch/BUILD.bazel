@@ -129,16 +129,3 @@ go_control_test(
     library = ":dispatch",
     patch = "//scripts:e2e/controls/composed-workflows/drop-client-issue.patch",
 )
-
-# The go_files (bazel/go/defs.bzl) of every package under this directory, for the tests that read
-# its non-test Go files from disk: bazel/tree-aggregates.sh writes the list, and its --check holds
-# it to the packages under this directory.
-# keep
-filegroup(
-    name = "go_files_tree",
-    srcs = [
-        ":go_files",
-        "//packages/daemon/internal/dispatch/dispatchtest:go_files",
-    ],
-    visibility = ["//visibility:public"],
-)

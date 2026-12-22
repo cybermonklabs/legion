@@ -18,9 +18,9 @@ import { sqlLiteral } from "./seed";
 // holds, under a lock that lets the server's index builds run on; it deletes the rows a scenario
 // wrote from the store's own two tables (`storeDeletes`); it writes back the rows of `rewrites`;
 // and it leaves each table of `kept`, for the reason written beside the table's name. A table in
-// none of the five, a partition of a table the reset empties aside, is one whose rows a scenario
-// would leave to the next, whether or not it holds any now: e2e/reset.e2e.ts reads the schema the
-// server migrated and fails naming each such table (`tablesTheResetMisses`).
+// none of the five, a partition of a table the reset empties or keeps aside, is one whose rows a
+// scenario would leave to the next, whether or not it holds any now: e2e/reset.e2e.ts reads the
+// schema the server migrated and fails naming each such table (`tablesTheResetMisses`).
 const tables = [
   "agent_tokens",
   // The read-only personal tokens (migration 20261120023712), a table of their own beside
@@ -461,7 +461,7 @@ const kept: Readonly<Record<string, string>> = {
   server_build_announcements:
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:
-    "written by the boot triggers of dashboard_builds and server_processes, both kept (migration 20261115200014_owner_lock_legacy_gate)",
+    "kept for one release by migration 20261221082654_owner_lock_gate_retired for in-flight last-release owner_lock calls; after retirement, the server's owner-lock statements and protocol-0 refusal functions do not use this marker",
   duty_holds:
     "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
   duty_passes:
@@ -888,25 +888,28 @@ export async function resetDatabase(): Promise<void> {
  * entries the schema holds, as the reset walks it), not a partitioned table it empties under ROW
  * EXCLUSIVE (`rowLocked`), not a store table it deletes a scenario's rows from (`storeDeletes`),
  * not written back (`rewrites`), not kept with its reason (`kept`), and not a partition of a table
- * the reset empties, the closure's or rowLocked's: a DELETE of a partitioned table empties each of
- * its partitions, which the server attaches under names it makes at run time
- * (meaning_vectors_p_<project>), so no list can name them. Whether a table holds rows now does not
+ * the reset empties, the closure's or rowLocked's, or keeps: a DELETE of a partitioned table
+ * empties each of its partitions, and a kept table's reason holds for each of its partitions, which
+ * the server attaches under names it makes at run time (meaning_vectors_p_<project>,
+ * text_trees_v<version>), so no list can name them. Whether a table holds rows now does not
  * matter: an empty table is one the next scenario can write. Direct store and write-back targets
  * stay mandatory even on an older server, since the reset touches them without a migration guard.
  * e2e/reset.e2e.ts holds the reset to an empty answer.
  */
 export async function tablesTheResetMisses(): Promise<string[]> {
   const emptiedParents = recordedTables(rowLocked);
+  const keptTables = recordedTables(Object.keys(kept));
   const missed = await sql(
     `${truncated()}
         SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
             AND c.oid NOT IN (SELECT rel::oid FROM truncated)
             AND c.oid <> ALL ((ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[]
-              || ${emptiedParents} || ${recordedTables(Object.keys(kept))})::oid[])
+              || ${emptiedParents} || ${keptTables})::oid[])
             AND NOT EXISTS (SELECT 1 FROM pg_partition_ancestors(c.oid::regclass) ancestor
               WHERE ancestor.relid <> c.oid::regclass
-                AND (ancestor.relid IN (SELECT rel FROM truncated) OR ancestor.relid = ANY (${emptiedParents})))
+                AND (ancestor.relid IN (SELECT rel FROM truncated) OR ancestor.relid = ANY (${emptiedParents})
+                  OR ancestor.relid = ANY (${keptTables})))
           ORDER BY c.relname`
   );
   return missed === "" ? [] : missed.split("\n");

@@ -42,13 +42,16 @@ type writePathCount struct {
 // sections 1 and 3). Each write is a route the sight gate judges, so each one sends the gate's
 // resolve of its caller's viewer (isViewerResolve) before its handler runs. The count requires
 // that statement exactly once and leaves it out, as the read counts do (withoutViewerResolve): it
-// is the gate's cost of a request, the same for every route, and none of the write's own. Three
+// is the gate's cost of a request, the same for every route, and none of the write's own. Nine
 // writes read their caller's viewer themselves before the gate did, and now take the gate's read
 // instead (viewerAt), so each sends the same statements as before and its row is one round trip
-// and one statement below its count without the gate: the creates' related check after the
-// commit (relatedCheckOf, through callerViewer), and the Spec tab's read mark's document check
-// after the document's project lookup (readsDocumentProjectOf, from withinSeenDocument, through
-// requestViewer). Each task of the write path that changes a write lowers
+// and one statement below its count without the gate: the creates' related check after the commit
+// (relatedCheckOf, through callerViewer), the Spec tab's read mark's document check after the
+// document's project lookup (readsDocumentProjectOf, from withinSeenDocument, through
+// requestViewer), and the check of the issue or the ask that the comment, the ask's reply, answer
+// and decline, the inbox dismissal and the thread's read mark name (withinSeenTarget,
+// markHiddenTargets, through requestViewer), which reads nothing more for this caller, who sees
+// every row (viewerSeesEveryRow). Each task of the write path that changes a write lowers
 // its row here in its own pull request, which states the counts before and after.
 func TestWritePathStatementCounts(t *testing.T) {
 	t.Parallel()

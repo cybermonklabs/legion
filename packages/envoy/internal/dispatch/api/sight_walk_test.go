@@ -337,6 +337,19 @@ var sightBlindExempt = map[string]string{
 		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
 }
 
+// sightSnapshotResolves names each read row whose handler resolves what its caller sees a second
+// time, inside the read-only snapshot it reads its rows in, with the reason: the grants it holds
+// its rows to are that snapshot's, so no row written after a grant ended is read by it. The walk
+// holds such a row to two resolves at most, the gate's and the snapshot's, and fails on a listed
+// row it no longer sees resolve twice, so the list only shrinks.
+var sightSnapshotResolves = map[string]string{
+	"GET /api/v1/agents/{session_id}/messages": "agentConversations reads the conversations and the grants in one snapshot (TestAgentReadsKeepTheVisibilitySnapshot)",
+	"GET /api/v2/agents/{session_id}/messages": "agentConversations reads the conversations and the grants in one snapshot (TestAgentReadsKeepTheVisibilitySnapshot)",
+	"GET /api/v1/me/replies":                   "readMyReplies reads the page, its total and the grants both use in one snapshot",
+	"GET /api/v2/me/threads":                   "readMyReplies reads the page, its total and the grants both use in one snapshot",
+	"GET /api/v2/asks":                         "listAsksV2 reads the asks and the grants it holds them to in one snapshot",
+}
+
 // seedEmptyProject builds EMPTY, a public project with one issue and one project document, their
 // text its own, and nothing else, so an answer at its values is the answer a row gives a project
 // that holds none of what the row reads. Its other rows are ids nobody holds.
@@ -440,7 +453,8 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 //     of it. A sightUntilPrivate row is not held to reading HIDDEN: the walk checks no full
 //     member's answer there for a leak, so reading HIDDEN would prove nothing of it. Each of these
 //     reads resolves what its caller sees at most once (isViewerResolve): the gate's read, which
-//     every layer and the handler take (viewerAt); a row that reads no caller resolves none.
+//     every layer and the handler take (viewerAt); a row that reads no caller resolves none, and
+//     a row sightSnapshotResolves names resolves it once more inside its read snapshot.
 //
 // The rows walked and the test hooks left out are held to the rows the server mounts.
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
@@ -460,6 +474,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	leaked := map[string]map[string]bool{}
 	walked, hooks, blind := 0, 0, 0
 	unheld := map[string]bool{}
+	resolvedTwice := map[string]bool{}
 	checkLeaks := func(route apiRoute, call sightCall, login string, response *httptest.ResponseRecorder) {
 		name := route.Method + " " + route.Pattern
 		for _, field := range leakedFields(response.Body.String(), markers, call) {
@@ -508,13 +523,15 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 				case route.Sight == sightPath:
 					// A row the caller does not see answers as the same call at a row nobody
 					// holds: one status, one set of headers, and one body once the two rows'
-					// values are one placeholder, the gate's 404 for both.
+					// values are one placeholder. That is the gate's 404 for both, or, on a row the
+					// hidden-target check holds (withinSeenTarget), the route's own answer of a
+					// missing row for both, since the gate reads no second check there.
 					missingCall := f.missingCall(route, call)
 					missing := f.serve(route, missingCall, login)
 					hidden, absent := sightNormalized(response.Body.String(), call), sightNormalized(missing.Body.String(), missingCall)
-					if response.Code != missing.Code || hidden != absent || !sightSameHeaders(response.Header(), call, missing.Header(), missingCall) ||
-						!refusedByTheGate(route, response) {
-						t.Errorf("%s at %s as %s answered %d %v %.600s, and at a row nobody holds (%s) %d %v %.600s; want the gate's 404 for both",
+					judged := f.rig.served.heldByTheHiddenTargetCheck(route) || refusedByTheGate(route, response)
+					if response.Code != missing.Code || hidden != absent || !sightSameHeaders(response.Header(), call, missing.Header(), missingCall) || !judged {
+						t.Errorf("%s at %s as %s answered %d %v %.600s, and at a row nobody holds (%s) %d %v %.600s; want one answer for both, the gate's 404 or the hidden-target check's",
 							name, call.target, login, response.Code, response.Header(), hidden, missingCall.target, missing.Code, missing.Header(), absent)
 					}
 				case !refusedByTheGate(route, response):
@@ -536,9 +553,14 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 			since := tour.statements.mark()
 			response := f.serve(route, call, sightControl)
 			awaitBackgroundWrites(t, tour.served)
-			if resolves := tour.statements.countResolves(since); resolves > 1 {
-				t.Errorf("%s (%s) at %s as %s resolved what its caller sees %d times, want at most once (viewerAt)",
-					name, route.Sight, call.target, sightControl, resolves)
+			resolves, want := tour.statements.countResolves(since), 1
+			if _, snapshot := sightSnapshotResolves[name]; snapshot {
+				want = 2
+				resolvedTwice[name] = resolvedTwice[name] || resolves == 2
+			}
+			if resolves > want {
+				t.Errorf("%s (%s) at %s as %s resolved what its caller sees %d times, want at most %d (viewerAt, sightSnapshotResolves)",
+					name, route.Sight, call.target, sightControl, resolves, want)
 			}
 			held := heldMarkers(markers, call, response.Body.String())
 			switch route.Sight {
@@ -589,6 +611,11 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 			if !leaked[name][field] {
 				t.Errorf("%s: field %q no longer names HIDDEN; take it out of sightKnownLeaks", name, field)
 			}
+		}
+	}
+	for name := range sightSnapshotResolves {
+		if !resolvedTwice[name] {
+			t.Errorf("%s no longer resolves what its caller sees a second time; take it out of sightSnapshotResolves", name)
 		}
 	}
 	if walked == 0 || walked+hooks != mounted {

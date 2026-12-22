@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -32,10 +33,33 @@ func (visibilityBootStore) ClaimByBootTokenHash(_ context.Context, hash []byte) 
 	return supervise.Claim{}, false, nil
 }
 
-type visibilitySupervisor struct{ api.Supervisor }
+// visibilitySupervisor holds a queued machine for each pod's claim, as a daemon that supervises
+// the claim does: the visibility route reads the machine's view before it answers.
+type visibilitySupervisor struct {
+	api.Supervisor
+	machines map[claim.Token]*supervise.Machine
+}
 
-func (visibilitySupervisor) Machine(claim.Token) (*supervise.Machine, bool) {
-	return &supervise.Machine{}, true
+func newVisibilitySupervisor(t *testing.T) visibilitySupervisor {
+	t.Helper()
+	deps := supervise.Deps{Clock: supervise.RealClock{}, Runtime: fake.NewRuntime(),
+		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		PluginContract: api.DaemonAPIVersion()}
+	s := visibilitySupervisor{machines: map[claim.Token]*supervise.Machine{}}
+	for _, token := range []claim.Token{"pod-one", "pod-two"} {
+		m, err := supervise.NewMachine(context.Background(), deps, supervise.Claim{Token: token, Generation: 1, State: supervise.StateQueued})
+		if err != nil {
+			t.Fatalf("build the machine of %s: %v", token, err)
+		}
+		s.machines[token] = m
+	}
+	return s
+}
+
+func (s visibilitySupervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
+	m, ok := s.machines[token]
+	return m, ok
 }
 
 func TestTwoPodsShareDaemonVisibilityAndFallBack(t *testing.T) {
@@ -51,7 +75,7 @@ func TestTwoPodsShareDaemonVisibilityAndFallBack(t *testing.T) {
 	}})
 	cache := newProjectVisibility(roleTokens{}, github, time.Now)
 	daemon := httptest.NewServer(api.NewServer("127.0.0.1", 0, api.Options{
-		Supervisor: visibilitySupervisor{}, BootTokens: api.NewBootTokens(visibilityBootStore{}), RepositoryVisibility: cache.read,
+		Supervisor: newVisibilitySupervisor(t), BootTokens: api.NewBootTokens(visibilityBootStore{}), RepositoryVisibility: cache.read,
 		Served: func(repo ghrepo.Repository) bool { return repo.String() == "acme/widgets" },
 	}).Handler)
 	defer daemon.Close()
