@@ -11,6 +11,7 @@ go_library(
         "identity.go",
         "line.go",
         "load.go",
+        "merge_inputs.go",
         "owed.go",
         "report.go",
         "save.go",
