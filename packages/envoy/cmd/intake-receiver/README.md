@@ -49,7 +49,7 @@ The route deadline starts at the first byte for HTTP/1 and at dispatch of the de
 - A full or failed store, an expired read/store bound, or exhausted body room gets 503. No room also sets `Retry-After: 1`.
 - The configured HTTP/1 limit is 48 KiB (49,152 bytes) for the request line and headers. Go returns 431 `headers_too_large` before routing when its effective limit is exceeded or it reads more than 500 header values.
   For HTTP/1, net/http reads up to 8 KiB past that bound (4,096 bytes of its own slop, and up to 4,096 bytes it reads ahead on a kept-alive connection).
-  HTTP/2 limits the decoded header list. A stored delivery's headers that copy nothing from the request take under 1 KiB, so the copied hook and event headers fit within the 65,535-byte block nats-server stores.
+  HTTP/2 limits the decoded header list. The receipt adds under 1 KiB of headers to the request fields it copies, so those fields, including a status receipt's App ID, fit within NATS's 65,535-byte header block.
   GitHub's and Slack's own request heads take under 1 KiB.
 - Go's other HTTP/1 responses before a route runs count as `malformed`: 400 for a malformed request line or header, 417 for an `Expect` other than `100-continue`, 501 for an unsupported transfer coding and 505 for an unsupported protocol version.
 - A Slack `type` too long for that header block is stored without its event header.
@@ -79,16 +79,20 @@ Bodies at or below 512 KiB are inline; larger bodies are objects acknowledged in
 2xx follows the stream's acknowledgement, including a duplicate acknowledgement.
 
 A delivery's subject and message id contain its route and a fixed-length receipt token.
-A supplied sender ID retains the lowercase hex of the first 16 bytes of sha256 of that exact ID.
+A supplied sender ID retains the lowercase hex of the first 16 bytes of SHA-256 of that exact ID, except for a verified GitHub `status` with target type `integration` and a canonical target App ID.
+That receipt stores `X-GitHub-Hook-Installation-Target-ID` unchanged and uses `stat` followed by the first 28 lowercase hexadecimal characters of SHA-256 of the length-framed delivery ID and App ID.
+A canonical App ID is a positive ASCII decimal with no leading zero and no separate digit cap. It is request metadata, not authentication data.
+With the same delivery ID, two Apps get distinct receipts, and a retry from the same App shares the receipt identity even if its body changes. The outbound publication ID is unchanged.
+Missing or invalid App IDs, other target types and other events keep the previous encoding. Receipts written without the App ID remain readable.
 Only an exact-case top-level nonempty string `event_id` supplies a Slack sender ID.
 Missing, null, non-string, empty and wrong-case values leave `SenderID` empty.
 Those Slack receipts use `body` followed by the first 28 characters of the complete raw body's lowercase-hex sha256.
-Both token domains are exactly 32 ASCII bytes and remain distinct even when a supplied ID equals a body-token string.
-Exact-byte repeats share an identity; JSON is neither trimmed nor canonicalized.
+The three token forms are exactly 32 ASCII bytes. Their prefixes keep the new forms distinct from the ordinary hexadecimal token.
+Slack's body token compares exact bytes; JSON is neither trimmed nor canonicalized.
 The unmodified sender ID is length-framed in content, never in a NATS header, subject or object name.
 Only Slack's validated body-token variant permits empty `0:` framing.
 Each large body's object also contains its full 64-character lowercase-hex digest and a fresh attempt id.
-`delivery.NewIdentity` validates the route, sender ID and digest.
+`delivery.Delivery.Identity` validates the route, sender ID, digest and, when present, the App metadata.
 Its value supplies `Subject`, `MessageID` and `ObjectName`; `ValidToken` checks the shared route-aware grammar.
 The attempt is one subject token of 1 to 22 bytes.
 The receipt's subject is at most 86 bytes, its object name at most 127, and the object's metadata subject at most 197.
