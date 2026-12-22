@@ -121,7 +121,11 @@ def daemon_proof_test(script, size, deadline, envoy = [], cli = False, legion = 
         data = ["e2e/" + script, "//:bazel_pins"] + declared + _DISPATCH_CLI + data,
         env = given,
         services = ["postgres"],
-        tools = ["bun", "bun_checkout", "jj", "source_tree"] + tools,
+        tools = ["bun", "bun_checkout", "jj", "source_tree"] + [
+            name
+            for name in ["gh", "git", "tmux"]
+            if name not in tools
+        ] + tools,
     )
 
 # The entry scripts whose proof needs the daemon, its broker and its database alone: each runs the
