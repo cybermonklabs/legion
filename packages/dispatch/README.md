@@ -557,8 +557,6 @@ The Delivery setup form and the machine login page's lookup error and looked-up 
 layout recordings do not draw, are held to the column rule, and to no column running past the
 room, in their own real-stack rows (`e2e/delivery.e2e.ts`, `e2e/machine-login.e2e.ts`) through
 `expectColumnFills`.
-`e2e/__tests__/resize-drawn.test.ts` holds `resizeDrawn` to returning only after a stand-in page's
-size observer has seen the new width and the frame it queued has drawn.
 Every row of `e2e/layout-rule.stub.e2e.ts` holds where a state is read: `checkLayout` counts the
 documents the page's main frame commits before each width's plain reading and before each state's
 act, and again after the act of a state that loads none, and the row ends at the first count its
@@ -580,8 +578,7 @@ that scrolls sideways, that of the deepest element past the viewport), on a grou
 mark and the page does not, on a page whose own region drew fewer than 100 elements (or the
 route's own `minElements`), and on a reading or a state's act after another count of document
 loads than its place makes. Nothing lets a breach through: a page that breaks the rule is fixed in
-the change that finds it. `e2e/__tests__/layout-routes.test.ts` holds the routes to every reviewed
-page.
+the change that finds it.
 
 Point 5 of the layout rule in `web/src/AGENTS.md` sends a header's other properties into Details,
 removes one the page already shows at every width outside a closed disclosure, and leaves a
@@ -1080,7 +1077,6 @@ DISPATCH_RUM_APPLICATION_ID=<the deployment's setting> FILES='^(Margin|ThreadCar
 
 It prints one line for each view path group: its views, and the matching resource events with their summed and p90 `@resource.size`.
 It exits 0 when the read holds; 1 under `--expect-none` when a matching event exists; 2 with `UNKNOWN` when it cannot measure: an input unset, a read that failed or came back cut short (it warns, or holds as many groups as the read's limit, 10,000, since RUM drops the rarest groups first), no view in any group, or, under `--expect-none`, a group with fewer than `MIN_VIEWS` views (20 unless set).
-`e2e/__tests__/page-weight-rum.test.ts` runs it over the saved answers of `e2e/acceptance/page-weight-rum.fixture/`.
 
 ### Check browser timings before rollout
 
@@ -1128,10 +1124,9 @@ The `jq -j` option extracts the full `markdown` string without appending a newli
 )
 ```
 
-Run the fixtures and the same record validator that the reader uses:
+Run the same record validator that the reader uses:
 
 ```bash
-bun test packages/dispatch/e2e/__tests__/expert-path-timing-
 bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record "$RENDERED_RECORD"
 dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
   bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record -

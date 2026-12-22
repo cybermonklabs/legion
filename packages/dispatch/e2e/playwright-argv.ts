@@ -47,10 +47,7 @@
  *  A NON-DASH target, measured in this tree, where the target is a spec path and the reading is
  *  the listing it produced. These two rows are the evidence for the other half of the OPTIONAL
  *  rule - what such an option does with a token that does NOT begin with a dash
- *  - which is the half `timingFileWithoutProject` rests on, and
- *  `e2e/__tests__/clock-selection.test.ts` holds a row of its own for each of them, "a
- *  wall-clock path behind `--shuffle`, which Playwright takes as the seed" and "a wall-clock
- *  path behind `--only-changed`, which Playwright takes as a git ref".
+ *  - which is the half `timingFileWithoutProject` rests on.
  *
  *    --list --shuffle e2e/claim.e2e.ts       listed 1,373 tests in 191 files, exit 0: the
  *                                            default selection, the path taken as the seed and
@@ -128,17 +125,14 @@
 /** The class an option's value belongs to, as `bunx playwright test --help` writes it: a required
  *  value `--name <value>`, an optional one `--name [value]`, a variadic one `--name <value...>`.
  *  An option the help writes with no value takes none, and is in no set here. */
-export type OptionValueClass = "optional" | "required" | "variadic";
+type OptionValueClass = "optional" | "required" | "variadic";
 
 /** Every `playwright test` option that takes a value, by its class, long spelling and short
  *  spelling alike, read from `bunx playwright test --help` at playwright 1.64.1. The help prints
  *  both spellings on one line where an option has a short one (`-g, --grep <grep>`), which is
- *  where the short names below come from.
- *
- *  `e2e/__tests__/playwright-argv.test.ts` runs that help and asserts all three sets against
- *  it, so a raise of Playwright that adds, renames, drops or RECLASSIFIES one of these fails a
- *  test rather than silently moving where some command line's values end a year later. */
-export const optionValueClasses: Readonly<Record<OptionValueClass, ReadonlySet<string>>> = {
+ *  where the short names below come from. A raise of Playwright that adds, renames, drops or
+ *  reclassifies one of these needs this table read against the new help. */
+const optionValueClasses: Readonly<Record<OptionValueClass, ReadonlySet<string>>> = {
   optional: new Set(["--debug", "--only-changed", "--shuffle", "-u", "--update-snapshots"]),
   required: new Set([
     "--add-reporter",

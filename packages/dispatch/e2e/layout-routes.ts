@@ -11,10 +11,9 @@
  *  `e2e/layout-rule.stub.e2e.ts` reads them all, against a recording of their HTTP answers and of
  *  the document and live sockets they draw from (`e2e/layout-sockets.ts`), in every merge group.
  *
- *  Data and locators only, as `e2e/review-routes.ts` is, so `e2e/__tests__/layout-routes.test.ts`
- *  reads it without a browser or a harness: it imports Playwright, a key builder of the app's
- *  own, and modules of data, locators and the waits built from them, none of which starts a
- *  server or reaches `./psql`. */
+ *  Data and locators only, as `e2e/review-routes.ts` is: it imports Playwright, a key builder of
+ *  the app's own, and modules of data, locators and the waits built from them, none of which
+ *  starts a server or reaches `./psql`. */
 import type { BrowserContext, Locator, Page } from "@playwright/test";
 
 import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
@@ -550,22 +549,6 @@ const reviewed: readonly LayoutRoute[] = reviewRoutes
       : {}),
     ...additions[name],
   }));
-
-/** The routes the review table excludes that this layer does not read either, each with why.
- *  Every other excluded route is read below; `e2e/__tests__/layout-routes.test.ts` holds the two
- *  lists to the table. */
-export const layoutUnread: Readonly<Record<string, string>> = {
-  "answers-redirect":
-    "It sends its reader on to Done (`/?show=done`, ROUTES, web/src/route-data.ts), which the done route reads.",
-  credentials:
-    "It draws InboxPage, the same component as / (the inbox entry of ROUTES, web/src/route-data.ts), which the inbox route reads.",
-  "replies-redirect":
-    "It sends its reader on to the Inbox's Reply rows (ROUTES, web/src/route-data.ts), InboxPage, which the inbox route reads.",
-  "unsent-edits":
-    "It lists only the edits this browser saved and could not send, which a layout browser starts with none of, so it would read the empty state alone; e2e/kept-edits.e2e.ts reads the page with rows in it.",
-  "unsent-edits-document":
-    "The same page narrowed to one document's saved edits, which a layout browser holds none of (e2e/kept-edits.e2e.ts).",
-};
 
 export const layoutRoutes: readonly LayoutRoute[] = [
   ...reviewed,

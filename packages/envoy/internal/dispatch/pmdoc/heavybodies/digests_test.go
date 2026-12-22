@@ -84,7 +84,7 @@ func readDigestTable(t *testing.T) digestTable {
 }
 
 // Every body the table says both sides spell is spelled here as its row says, to the byte and
-// to the digest. e2e/__tests__/heavy-bodies-digests.test.ts holds the TypeScript side to the
+// to the digest. e2e/heavy-bodies-digests.test.ts holds the TypeScript side to the
 // same rows, so the two spellings cannot drift apart unseen: a shape respelled here alone fails
 // this test, and one respelled there alone fails that one.
 func TestSharedBodiesAreTheBytesTheDigestTablePins(t *testing.T) {

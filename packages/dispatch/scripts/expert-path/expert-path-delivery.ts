@@ -152,7 +152,7 @@ function matchTurns(accepts: readonly Accept[], transcript?: Transcript) {
   return result;
 }
 
-export function deliveryMatches(
+function deliveryMatches(
   events: readonly JournalEvent[],
   observedThrough?: number,
   transcript?: Transcript

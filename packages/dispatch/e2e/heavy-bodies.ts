@@ -9,7 +9,7 @@
 // different body against the same numbers (sjawhar/legion#2519) - and what holds them to that is
 // the digest table `heavybodies/testdata/shared-bodies.json`: every body both sides spell, by its
 // id, with its length in bytes and the SHA-256 of those bytes, and every body one side has alone.
-// This side is held to it by `e2e/__tests__/heavy-bodies-digests.test.ts`, which walks every
+// This side is held to it by `e2e/heavy-bodies-digests.test.ts`, which walks every
 // string export of this module, and Go's by `heavybodies/digests_test.go`, so neither side can
 // gain, lose, rename or respell a body on its own. This module imports neither Playwright nor a
 // browser module, so a spec loads it for its shapes alone.

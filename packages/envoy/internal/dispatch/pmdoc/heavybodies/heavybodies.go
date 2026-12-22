@@ -13,7 +13,7 @@
 // body both sides spell - by the ID each Shape and NestedDirective below carries - with that
 // body's length in bytes and the SHA-256 of those bytes, and every body only one side has, with
 // why it is alone. Both sides read the table and neither may drift from it: digests_test.go here,
-// and packages/dispatch/e2e/__tests__/heavy-bodies-digests.test.ts there, each fail where a body
+// and packages/dispatch/e2e/heavy-bodies-digests.test.ts there, each fail where a body
 // of their own no longer digests to its row, and where their side has gained, lost or renamed
 // one. So a shape changed on one side alone fails that side's test, instead of leaving the other
 // comparing different bytes against the same numbers (sjawhar/legion#2519). The table carries
@@ -107,7 +107,7 @@ func nestedRefusal(line int) string {
 // Six of the eleven are bytes for bytes what e2e/heavy-bodies.ts spells for the browser suite, and
 // five are Go's alone, drawn by no browser row: which is which, and what each of the six digests
 // to, is testdata/shared-bodies.json, held over the shapes here by digests_test.go and over the
-// TypeScript by e2e/__tests__/heavy-bodies-digests.test.ts.
+// TypeScript by e2e/heavy-bodies-digests.test.ts.
 func Shapes() []Shape {
 	nest49, nest100 := nestedItems(49), nestedItems(100)
 	// markers49 is the same 98 blocks written on one line.

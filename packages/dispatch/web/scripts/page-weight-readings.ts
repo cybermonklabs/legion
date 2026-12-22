@@ -13,9 +13,9 @@ import type { RouteEntry } from "../src/route-data";
 import { mapSources, readManifest, repoPath, routeClosures, routePageChunks } from "./route-chunks";
 
 /** The module the bytes no source map names are counted under: the bundler's helpers and glue. */
-export const UNMAPPED = "[no source: bundler helpers and glue]";
+const UNMAPPED = "[no source: bundler helpers and glue]";
 /** The module a chunk with no source map is counted under, whole. */
-export const NO_MAP = "[no source map]";
+const NO_MAP = "[no source map]";
 
 // ---------------------------------------------------------------------------------------------
 // Source maps: the bytes of a chunk by the module each byte comes from.
@@ -29,7 +29,7 @@ for (const [i, ch] of [
 
 /** Each generated line's segments of a source map's `mappings`, as [column, source index], the
  *  index -1 for a segment that names no source. */
-export function decodeLines(mappings: string): Array<Array<[number, number]>> {
+function decodeLines(mappings: string): Array<Array<[number, number]>> {
   const lines: Array<Array<[number, number]>> = [];
   let segments: Array<[number, number]> = [];
   let column = 0;

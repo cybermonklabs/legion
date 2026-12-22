@@ -7,7 +7,7 @@
 // `heavy-bodies.ts` does - the seventh, `nestedThenTextLines`, no Go shape spells. What holds
 // the two spellings to each other is the digest table
 // `pmdoc/heavybodies/testdata/shared-bodies.json`, read over this side by
-// `e2e/__tests__/heavy-bodies-digests.test.ts` and over Go's by `heavybodies/digests_test.go`.
+// `e2e/heavy-bodies-digests.test.ts` and over Go's by `heavybodies/digests_test.go`.
 // The one surface where a body grows under a paint - the live view, where a streaming turn
 // arrives whole with every frame - is `heavy-streamed-turn.e2e.ts`, which reads a drawn body
 // through the same `heavy-bodies-page.ts` as the rows here (sjawhar/legion#2519). What a row

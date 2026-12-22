@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import * as heavyBodiesModule from "../heavy-bodies";
+import * as heavyBodiesModule from "./heavy-bodies";
 
 // The heavy bodies are spelled twice: here, for the browser suite to draw
 // (`e2e/heavy-bodies.ts`), and in Go, for the document writes the API gates
@@ -42,7 +42,7 @@ interface DigestTable {
 
 const TABLE_PATH = fileURLToPath(
   new URL(
-    "../../../envoy/internal/dispatch/pmdoc/heavybodies/testdata/shared-bodies.json",
+    "../../envoy/internal/dispatch/pmdoc/heavybodies/testdata/shared-bodies.json",
     import.meta.url
   )
 );

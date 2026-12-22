@@ -115,7 +115,13 @@
         "web/src/__tests__/hold-lazy-loads.ts",
         "web/src/__tests__/hold-read-answers.ts",
         // web/scripts/census/census.ts imports each group file it finds in web/scripts/census/groups.
-        "web/scripts/census/groups/*.ts"
+        "web/scripts/census/groups/*.ts",
+        // README.md gives its command.
+        "scripts/expert-path/expert-path-timing.ts",
+        // scripts/build-checks.sh.
+        "web/scripts/today-chunks.ts",
+        // web/scripts/page-weight.ts builds with it.
+        "web/scripts/page-weight.vite.config.ts"
       ]
     },
     "packages/dispatch/e2e": {
@@ -150,8 +156,35 @@
         "tools/module-timing-preload.cjs",
         // README.md gives its command.
         "tools/module-timing-records.ts",
-        // __tests__/row-map.test.ts runs it as a process.
-        "tools/row-map.ts"
+        // stub/README.md gives its command.
+        "tools/row-map.ts",
+        // acceptance/page-reads-rum.sh.
+        "acceptance/page-reads-verdict.ts",
+        // import-closure.bzl runs it in each spec group's closure action.
+        "browser-imports.ts",
+        // packages/envoy/internal/dispatch/legion/legionbench/r8.sh.
+        "delivery-live-probe.ts",
+        // acceptance/lib-processes.sh starts it for the acceptance drivers.
+        "fake-envoy.ts",
+        // run-server.sh.
+        "pg-notify-relay.ts",
+        // .github/scripts/dispatch-browser-merge-reports.sh.
+        "tools/check-slow-rows.ts",
+        // .github/scripts/dispatch-browser-shard-suite.sh and .github/scripts/ci-ok-browser-rows.sh.
+        "tools/dispatch-browser-target-rows.ts",
+        // scripts/e2e/dispatch-task-form-rows.sh.
+        "tools/excerpt-log-lines.ts",
+        // .github/workflows/dispatch-browser-nightly.yaml.
+        "tools/shard-weights.ts",
+        // README.md gives their commands.
+        "tools/lane-cost.ts",
+        "tools/selection-replay.ts",
+        "witness/report.ts",
+        // Their own headers give their commands; tools/row-diff.ts imports row-moves.ts by path.
+        "tools/measure-summary.ts",
+        "tools/planted-fault.ts",
+        "tools/row-diff.ts",
+        "row-moves.ts"
       ],
       "playwright": {
         // packages/dispatch/package.json's e2e scripts run
