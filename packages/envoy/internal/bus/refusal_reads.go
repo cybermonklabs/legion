@@ -117,6 +117,9 @@ func (r refusalReads) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.Strea
 // with the variable unset where it owns the notification stream (ConnectOwningStream) or keeps the
 // bucket (WithKeptBuckets), or where the open r serves creates it (createsMissing).
 func (r refusalReads) missing(stream string, err error) error {
+	if stream == "KV_envoy_merge_state" {
+		return err
+	}
 	if r.owner == nil || !r.owner.operatorMade || !BucketMissing(err) || errors.Is(err, ErrStreamNotMade) || errors.Is(err, ErrBucketMissing) {
 		return err
 	}
