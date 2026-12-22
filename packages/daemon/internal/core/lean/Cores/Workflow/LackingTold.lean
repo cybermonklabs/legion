@@ -32,21 +32,20 @@ set_option linter.unusedSimpArgs false
 /-! ## The stall at the merge's gate -/
 
 /-- The settle's last pass tells task `t` of `s` stalled at its merge's gate instead of rejoining it (`returnLacking`,
-`tellGateStalled`): `t` runs, and the snapshot its last join carried is the one its gate reads now
-(`gateSnapshotSame`), so a new join would bring in nothing new. The pass tells it only where no task of `s` verifies;
+`tellGateStalled`): `t` runs, its pass has not moved, and the snapshot its last join carried is the one its gate reads
+now (`gateSnapshotSame`), so a new join would bring in nothing new. The pass tells it only where no task of `s` verifies;
 while one does, it holds `t` as it holds every task it would rejoin (`rejoinAttester`). -/
 def stallsAtGate (s : State) (t : Task) : Bool :=
-  t.state == TaskRunning && gateSnapshotSame s t
+  t.state == TaskRunning && !passMoved s t && gateSnapshotSame s t
 
 /-- A passed task never stalls at the gate. -/
 theorem stallsAtGate_passed {s : State} {t : Task} (h : t.state = TaskPassed) : stallsAtGate s t = false := by
   have hr : (t.state == TaskRunning) = false := by rw [h]; decide
-  unfold stallsAtGate
-  rw [hr, Bool.false_and]
+  simp only [stallsAtGate, hr, Bool.false_and]
 
-/-- A running task stalls at the gate exactly where its last join's snapshot is the one its gate reads now. -/
+/-- A running task stalls exactly where its pass has not moved and the captured snapshot is unchanged. -/
 theorem stallsAtGate_running {s : State} {t : Task} (h : t.state = TaskRunning) :
-    stallsAtGate s t = gateSnapshotSame s t := by
+    stallsAtGate s t = (!passMoved s t && gateSnapshotSame s t) := by
   have hr : (t.state == TaskRunning) = true := by simp [h]
   unfold stallsAtGate
   rw [hr, Bool.true_and]
@@ -250,8 +249,12 @@ theorem toldKept_returnMoved (x : Stepping) (id : String) (why : FailedInput)
   obtain ⟨k1, k2, k3⟩ := returnMoved_told x id why hlt
   exact ⟨fun m hm => by rw [k1]; exact hm, k2, k3⟩
 
+theorem toldKept_readForward (x : Stepping) (t : Task) (head : String) :
+    ToldKept x (readForward x t head) :=
+  readForward_of (P := ToldKept x) (ToldKept.refl x) (fun _ _ => ⟨fun _ h => h, rfl, rfl⟩) t head
+
 /-- One pass of `returnLacking`'s loop removes no told record and keeps the issue and the generation, whichever of its
-branches it takes: the return, the hold while a task verifies, the stall's tell, the rejoin, or none. -/
+branches it takes: the return, the hold while a task verifies, the stall's tell, the rejoin, a forward read, or none. -/
 theorem toldKept_lackingStep (s0 : State) (t : Task) (x : Stepping)
     (hlt : (taskIndex x.s.tasks t.id).1 < x.s.tasks.length) : ToldKept x (lackingStep s0 t x) := by
   unfold lackingStep
@@ -261,6 +264,7 @@ theorem toldKept_lackingStep (s0 : State) (t : Task) (x : Stepping)
     | with_reducible exact toldKept_waitVerifying x _
     | with_reducible exact toldKept_tellGateStalled x t
     | with_reducible exact toldKept_rejoin x _
+    | with_reducible exact toldKept_readForward x t _
     | with_reducible exact ToldKept.refl x
 
 theorem starts_le_of_prefix {x y : Stepping} (h : ∃ l, y.effects = x.effects ++ l) (i : String) :

@@ -71,8 +71,8 @@ def CloseLeaves (x y : Task) : Prop := CloseMoved x y ∨ (holdable x = true ∧
 /-- The close's result `S` read against the state `A` its settle's last pass read. Where no task of `A` verifies, the
 last pass holds no task, so each task is `A`'s or moved as `CloseMoved` says, and none waits for a verifying
 (`unverified`). Where none verifies, the last pass rejoins a task of its rejoin case (`rejoinsUnread`) unless the task
-stalls at its merge's gate: it runs, and its last join carried the gate snapshot its gate reads now
-(`gateSnapshotSame`); such a task it leaves as it was and tells the stall. The inner premise of `attesting`'s second
+stalls at its merge's gate: it runs, its pass has not moved, and its last join carried the gate snapshot its gate reads
+now (`gateSnapshotSame`); such a task it leaves as it was and tells the stall. The inner premise of `attesting`'s second
 part is `LackingRules.stallsAtGate A x = false` where no task of `A` verifies, unfolded. -/
 structure CloseRel (A S : State) : Prop where
   length : S.tasks.length = A.tasks.length
@@ -81,7 +81,8 @@ structure CloseRel (A S : State) : Prop where
     returnsLacking A (A.tasks.getD j default) = false ∧
     (rejoinsUnread A (A.tasks.getD j default) = true →
       (aTaskVerifies A.tasks = false →
-        ((A.tasks.getD j default).state == TaskRunning && gateSnapshotSame A (A.tasks.getD j default)) = false) →
+        (((A.tasks.getD j default).state == TaskRunning && !passMoved A (A.tasks.getD j default)) &&
+          gateSnapshotSame A (A.tasks.getD j default)) = false) →
       (stepAt (A.tasks.getD j default) (firstAttesting (A.tasks.getD j default))).2 = false)
   unverified : aTaskVerifies A.tasks = false → ∀ j, CloseMoved (A.tasks.getD j default) (S.tasks.getD j default) ∧
     (S.tasks.getD j default).wait ≠ WaitVerifying
@@ -1442,17 +1443,23 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
   -- `GateStalled` on `S`
   have noStall : (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true) →
       rejoinsUnread S t = true → aTaskVerifies A.tasks = false →
-      (t.state == TaskRunning && gateSnapshotSame A t) = false := by
+      ((t.state == TaskRunning && !passMoved A t) && gateSnapshotSame A t) = false := by
     intro hst hrjS hvA
-    rcases hst with hp | ⟨hrun, hwt, hm⟩
-    · have hr : (t.state == TaskRunning) = false := by rw [hp]; decide
-      rw [hr, Bool.false_and]
-    · have hr : (t.state == TaskRunning) = true := by simp [hrun]
-      rw [hr, Bool.true_and]
-      cases hsame : gateSnapshotSame A t
-      · rfl
-      · exact (noGate ⟨hrun, hwt, hrjS, (gateSnapshotSame_congr hR.generation hRI.symm).trans hsame, noTellW,
-          hvS hvA hm⟩).elim
+    cases hmove : passMoved A t
+    · have hmoveS : passMoved S t = false := by
+        unfold passMoved at hmove ⊢
+        rw [hRS] at hmove
+        exact hmove
+      rcases hst with hp | ⟨hrun, hwt, hm⟩
+      · have hr : (t.state == TaskRunning) = false := by rw [hp]; decide
+        simp [hr]
+      · have hr : (t.state == TaskRunning) = true := by simp [hrun]
+        simp only [hr, hmove, Bool.not_false, Bool.true_and]
+        cases hsame : gateSnapshotSame A t
+        · rfl
+        · exact (noGate ⟨hrun, hwt, hrjS, (gateSnapshotSame_congr hR.generation hRI.symm).trans hsame,
+            noTellW, hvS hvA hm, hmoveS⟩).elim
+    · simp [hmove]
   -- its own attestation covers
   have noCoverS : attesterCovered S t = false → False := by
     intro hc
@@ -1594,12 +1601,17 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     cases hp : passedHeadCurrent S t
     · exfalso
       have hjh := joinedHead_of_readStands hrs
-      have h2 : (t.pullState == "" || t.pullHead == t.joinedHead) = false := by
+      have h2 : (t.pullState == "" || carriedTo t t.joinedHead) = false := by
         unfold passedHeadCurrent at hp
         rw [hrs] at hp
         simpa [hjh] using hp
       simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne, ne_eq] at h2
-      exact hX.pullMovedAfterPass ⟨t, hOA, hOn, hst, hrs, h2.1, h2.2⟩
+      have h3 : t.pullHead ≠ t.joinedHead := by
+        intro he
+        have hc := h2.2
+        unfold carriedTo at hc
+        simp [he] at hc
+      exact hX.pullMovedAfterPass ⟨t, hOA, hOn, hst, hrs, h2.1, h3⟩
     · rfl
   -- the read of its own head stands for the inputs it needs now, where it passed or waits at the merge's gate off
   -- main: else its read is due, or no read can be asked and the last pass returns it (it implements), rejoins it, or

@@ -312,6 +312,31 @@ theorem partial_read_gate_notice :
         "task t of L-7 still lacks required attestation heads after its join: inputs not contained: attestation:w:v:2=r-extra. Make the task's branch contain those heads or stop the task." := by
   exact ⟨by decide +kernel, by decide +kernel⟩
 
+def movedGateTask : Task :=
+  { partialGateTask with pullHead := "h-moved", forward := { «from» := "h", to := "h-moved", carries := false } }
+
+def gatePassRow : Row :=
+  { (default : Row) with task := "t", place := 1, role := Tester, commit := "h",
+    verdict := VerdictPass, completed := 6 }
+
+def movedGateState : State :=
+  let v := { vTask with line := [testV, testV] }
+  { partialGateState with tasks := [wTask, v, movedGateTask], rows := [gatePassRow] }
+
+def stableGateState : State :=
+  { partialGateState with rows := [gatePassRow] }
+
+/-- A moved pass rejoins even when the gate snapshot is unchanged; an unchanged pass is told. -/
+theorem gate_moved_pass_precedes_notice :
+    gateSnapshotSame movedGateState movedGateTask = true ∧ passMoved movedGateState movedGateTask = true ∧
+      (step movedGateState (NewSettle 300)).2.any (fun e => e.kind == EffectJoin && e.join.task == "t") = true ∧
+      (step movedGateState (NewSettle 300)).2.any (fun e => e.kind == EffectNotice && e.notice.task == "t") = false ∧
+      gateSnapshotSame stableGateState partialGateTask = true ∧ passMoved stableGateState partialGateTask = false ∧
+      (step stableGateState (NewSettle 300)).2.any (fun e => e.kind == EffectNotice && e.notice.task == "t") = true ∧
+      (step stableGateState (NewSettle 300)).2.any (fun e => e.kind == EffectJoin && e.join.task == "t") = false := by
+  repeat' apply And.intro
+  all_goals decide +kernel
+
 /-! ## Controls -/
 
 def passedReadState : State := readOf r1 answer

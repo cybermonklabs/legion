@@ -890,16 +890,46 @@ theorem returnInput_moved (st : Stepping) (id : String) (why : FailedInput) :
 /-- The task `returnLacking`'s pass over `t` reads in the stepping `p`: the one of `t`'s id. -/
 abbrev lackingTask (p : Stepping) (t : Task) : Task := p.s.tasks.getD (taskIndex p.s.tasks t.id).1 default
 
-/-- One pass of `returnLacking`'s loop: return the task to implementation, rejoin its attester, or hold the move
-while a task of `s0` verifies. Without a verifier, a running attester on the same gate snapshot tells the architect
-of the stall instead of joining again. -/
+/-- The read of whether only merges of main lead from `head` to the head the task's own pull request holds
+(`readForward`): nothing where the step asked it already, else one effect of its kind. -/
+theorem readForward_eq (st : Stepping) (t : Task) (head : String) :
+    readForward st t head = st ∨ ∃ f : Effect, readForward st t head = (emit st f).2 ∧ f.kind = EffectReadForward := by
+  unfold readForward
+  dsimp only
+  split
+  · exact Or.inl rfl
+  · exact Or.inr ⟨_, rfl, rfl⟩
+
+/-- A property every emit keeps, `readForward` keeps. -/
+theorem readForward_of {P : Stepping → Prop} {st : Stepping} (h : P st)
+    (he : ∀ f : Effect, f.kind = EffectReadForward → P (emit st f).2) (t : Task) (head : String) :
+    P (readForward st t head) := by
+  rcases readForward_eq st t head with e | ⟨f, e, hk⟩
+  · rw [e]; exact h
+  · rw [e]; exact he f hk
+
+/-- `readForward` writes no task. -/
+theorem readForward_tasks (st : Stepping) (t : Task) (head : String) :
+    (readForward st t head).s.tasks = st.s.tasks :=
+  readForward_of (P := fun x => x.s.tasks = st.s.tasks) rfl (fun _ _ => rfl) t head
+
+/-- `readForward` writes no row. -/
+theorem readForward_rows (st : Stepping) (t : Task) (head : String) :
+    (readForward st t head).s.rows = st.s.rows :=
+  readForward_of (P := fun x => x.s.rows = st.s.rows) rfl (fun _ _ => rfl) t head
+
+/-- One pass of `returnLacking`'s loop returns work or holds it while a task verifies. It rejoins a task
+with a nonempty line, except that an unchanged, non-moved gate snapshot is told once instead. Otherwise
+it asks any due forward read. An empty line cannot be rejoined, so it may ask that read. -/
 def lackingStep (s0 : State) (t : Task) (p : Stepping) : Stepping :=
   if (returnsLacking s0 t && lastImplementation (lackingTask p t) != 0) = true then
     if aTaskVerifies s0.tasks = true then waitVerifying p (taskIndex p.s.tasks t.id).1
     else returnMoved p t.id (lackingWhy s0 t (lackingTask p t))
-  else if rejoinsUnread s0 t = true then
-    if (!aTaskVerifies s0.tasks && t.state == TaskRunning && gateSnapshotSame s0 t) = true then tellGateStalled p t
+  else if (rejoinsUnread s0 t && !(lackingTask p t).line.isEmpty) = true then
+    if (!aTaskVerifies s0.tasks && t.state == TaskRunning && !passMoved s0 t && gateSnapshotSame s0 t) = true then
+      tellGateStalled p t
     else rejoinAttester p (taskIndex p.s.tasks t.id).1 false
+  else if (forwardWaits s0 t).2 = true then readForward p t (forwardWaits s0 t).1
   else p
 
 theorem returnLacking_eq (st : Stepping) :
@@ -915,7 +945,9 @@ theorem returnLacking_eq (st : Stepping) :
     · split
       · rfl
       · rw [← returnInput_moved]
-    · split <;> (try split) <;> rfl
+    · split
+      · split <;> rfl
+      · split <;> rfl
 
 /-- The return of the failed inputs, where some input failed and no task verifies, is their returns in turn after the
 tells of the inputs not on main (`toldFor`). While a task verifies the inputs are held instead

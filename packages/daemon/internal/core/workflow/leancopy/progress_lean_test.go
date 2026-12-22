@@ -250,7 +250,7 @@ var progressModProgressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workf
 	"Workflow.Progress.Close.Cx.closeCx_static",
 	"Workflow.Progress.Close.Cx.cx_mergeAtClosedPull",
 	"Workflow.Progress.Close.Cx.factKeepsProgress_false",
-	"Workflow.Progress.Close.Cx.pullMoved_answer_refused",
+	"Workflow.Progress.Close.Cx.pullMoved_answer_taken",
 	"Workflow.Progress.Close.Cx.cx_finishedAttesterOnMain",
 	"Workflow.Progress.Close.Cx.cx_ownAttestationStale",
 	"Workflow.Progress.Close.Cx.gate_cycle",
@@ -275,8 +275,8 @@ func TestLean_Progress_Close_Cx_factKeepsProgress_false(t *testing.T) {
 	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.factKeepsProgress_false")
 }
 
-func TestLean_Progress_Close_Cx_pullMoved_answer_refused(t *testing.T) {
-	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.pullMoved_answer_refused")
+func TestLean_Progress_Close_Cx_pullMoved_answer_taken(t *testing.T) {
+	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.pullMoved_answer_taken")
 }
 
 func TestLean_Progress_Close_Cx_cx_finishedAttesterOnMain(t *testing.T) {
@@ -1742,6 +1742,8 @@ var progressModWitnessesReachMergeMissing = leanlink.NewTheorems("../../lean", "
 	"Workflow.Witnesses.ReachMergeMissing.changed_attestation_keeps_current_work",
 	"Workflow.Witnesses.ReachMergeMissing.no_head_gate_notice",
 	"Workflow.Witnesses.ReachMergeMissing.missing_heads_gate_notice",
+	"Workflow.Witnesses.ReachMergeMissing.partial_read_gate_notice",
+	"Workflow.Witnesses.ReachMergeMissing.gate_moved_pass_precedes_notice",
 	"Workflow.Witnesses.ReachMergeMissing.gate_rejoins_with_passed_need",
 	"Workflow.Witnesses.ReachMergeMissing.gate_rejoins_without_current_run",
 	"Workflow.Witnesses.ReachMergeMissing.gate_reads_with_current_run",
@@ -1792,6 +1794,14 @@ func TestLean_Witnesses_ReachMergeMissing_no_head_gate_notice(t *testing.T) {
 
 func TestLean_Witnesses_ReachMergeMissing_missing_heads_gate_notice(t *testing.T) {
 	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.missing_heads_gate_notice")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_partial_read_gate_notice(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.partial_read_gate_notice")
+}
+
+func TestLean_Witnesses_ReachMergeMissing_gate_moved_pass_precedes_notice(t *testing.T) {
+	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.gate_moved_pass_precedes_notice")
 }
 
 func TestLean_Witnesses_ReachMergeMissing_gate_rejoins_with_passed_need(t *testing.T) {

@@ -419,7 +419,10 @@ theorem returnLacking_keeps_of
           | exact hRejoin
           | exact hb
           | split
-      · exact hb
+      · split
+        · exact readForward_of (P := ProgressEntry.Keeps P) hb
+            (fun f _ => hb.frame (by constructor <;> rfl) (ProgressEntry.grows_emit b f)) _ _
+        · exact hb
 
 /-! ## `Settle` -/
 

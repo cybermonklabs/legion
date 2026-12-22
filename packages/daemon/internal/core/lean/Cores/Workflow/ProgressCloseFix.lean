@@ -615,7 +615,10 @@ theorem returnLacking_grows (st : Stepping) : ProgressEntry.Grows st (returnLack
         all_goals first
           | exact grows_tellGateStalled _ _
           | exact ProgressEntry.grows_rejoinAttester _ _ _
-      · exact ProgressEntry.Grows.refl _
+      · split
+        · exact readForward_of (P := ProgressEntry.Grows b) (ProgressEntry.Grows.refl _)
+            (fun f _ => ProgressEntry.grows_emit b f) _ _
+        · exact ProgressEntry.Grows.refl _
 
 theorem step_settle_effects (s : State) («at» : Core.Time) :
     (step s (NewSettle «at»)).2 = (returnLacking (settleInput s «at»)).effects := by

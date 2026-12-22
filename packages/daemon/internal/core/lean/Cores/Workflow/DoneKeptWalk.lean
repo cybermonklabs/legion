@@ -563,6 +563,10 @@ theorem KeepsPast.queueAttestationReadAtRun {a x : Stepping} {s' : State} {t : T
     · exact h
     · exact KeepsPast.emit h
 
+theorem KeepsPast.readForward {a x : Stepping} {t : Task} {head : String} (h : KeepsPast a x) :
+    KeepsPast a (readForward x t head) :=
+  readForward_of (P := KeepsPast a) h (fun _ _ => KeepsPast.emit h) t head
+
 theorem KeepsPast.waitAttestation {a x : Stepping} {ti : Nat} (h : KeepsPast a x) :
     KeepsPast a (waitAttestation x ti) := by
   ok_unfold [Workflow.waitAttestation]
@@ -792,7 +796,9 @@ theorem KeepsPast.returnLacking {a x : Stepping} (h : KeepsPast a x) : KeepsPast
         · split
           · exact KeepsPast.tellGateStalled hp
           · exact KeepsPast.rejoinAttester hp
-        · exact hp
+        · split
+          · exact KeepsPast.readForward hp
+          · exact hp
 
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`). -/
 theorem KeepsPast.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KeepsPast a x) :

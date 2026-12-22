@@ -441,7 +441,9 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (retu
       · split
         · exact calm_keeps (tellGateStalled_calm q t) hq
         · exact calm_keeps (rejoin_calm q _) hq
-      · exact hq
+      · split
+        · exact readForward_of (P := fun x => AgentInv x.s) hq (fun f _ => StartAgentMove.keeps_emit f hq) _ _
+        · exact hq
 
 /-- A whole `Settle` keeps the invariant if every move on keeps it, starting with release of verification waits
 and ending with the return pass. -/

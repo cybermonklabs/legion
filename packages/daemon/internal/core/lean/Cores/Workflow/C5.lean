@@ -149,7 +149,8 @@ def MergeTakeCause (s : State) (effs : List Effect) (o : Owed) : Prop :=
     ∃ t ∈ s.tasks, t.id = o.task ∧ (stepAt t o.place).1.phase = Merging ∧ (stepAt t o.place).1.role = o.role
 
 def EventPull (s : State) (e : Event) : PullRequest :=
-  if e.kind == EventPullRequest && e.pullRequest.own then e.pullRequest.pullRequest else s.pullRequest
+  if e.kind == EventPullRequest && s.ownsPullRequest e.pullRequest.pullRequest then e.pullRequest.pullRequest
+  else s.pullRequest
 
 /-- The move of `o`'s task into its merge at `o`'s place, whose step is of `o`'s role, finds the task's own pull
 request merged into another issue's branch (the input task's `pullState` and `pullMergedIntoIssueBase`, which no step
@@ -1552,6 +1553,11 @@ theorem Ok.queueAttestationReadAtRun {st : Stepping} {s' : State} {t : Task} (h 
     · exact h
     · exact ok_emit' h rfl
 
+theorem Ok.readForward {st : Stepping} {t : Task} {head : String} (h : Ok s e A st) :
+    Ok s e A (readForward st t head) := by
+  ok_unfold [Workflow.readForward]
+  repeat' ok_step
+
 theorem Ok.keepAttestations {st : Stepping} {ti : Nat} {r : Report} {kept : List Attestation} (h : Ok s e A st) :
     Ok s e A (keepAttestations st ti r kept) := by
   ok_unfold [Workflow.keepAttestations]
@@ -2694,7 +2700,9 @@ theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventS
       · split
         · exact Ok.tellGateStalled hp
         · exact Ok.rejoinAttester hp (Or.inr he) hat hal
-      · exact hp
+      · split
+        · exact Ok.readForward hp
+        · exact hp
 
 theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A st)
     (hin : InputsReturn s e st)
@@ -2822,6 +2830,7 @@ def SettleOK (s : State) (e : Event) (st : Stepping) : Prop :=
     (st.s.attests = true → st.s.lingers = false → ∀ T ∈ st.s.tasks, T.state = TaskRunning →
       T.wait = WaitAttestation → C5Frames.EnteredByEvent s e T.id (T.«at» + 1))
 
+set_option backward.split false in
 set_option maxHeartbeats 1000000 in
 theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
     (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) :
@@ -2995,7 +3004,8 @@ theorem ok_init (t : Core.Time) (he : e.kind = EventReport) : Ok s e s.applied {
   ⟨rfl, rfl, rfl, good_nil, fun _ ho => Or.inl ho, C5Frames.lines_refl s,
     by simp [EventPull, he, EventReport, EventPullRequest], waiters_init s [], rfl, ⟨rfl, rfl⟩⟩
 
-theorem ok_initPull (t : Core.Time) (he : e.kind = EventPullRequest) (ho : e.pullRequest.own = true) :
+theorem ok_initPull (t : Core.Time) (he : e.kind = EventPullRequest)
+    (ho : s.ownsPullRequest e.pullRequest.pullRequest = true) :
     Ok s e s.applied { s := { s with pullRequest := e.pullRequest.pullRequest }, effects := [], «at» := t } :=
   ⟨rfl, rfl, rfl, good_nil, fun _ ho => Or.inl ho, C5Frames.lines_refl s,
     by simp [EventPull, he, ho], waiters_init s [], rfl, ⟨rfl, rfl⟩⟩
@@ -3174,7 +3184,7 @@ theorem report_good (he : e.kind = EventReport) : Good s e (report s e.«at» e.
     exact hok.good
 
 /-- A pull request event moves the task it reaches to the place after its own. -/
-theorem movesOn_pull (he : e.kind = EventPullRequest) (hown : e.pullRequest.own = true)
+theorem movesOn_pull (he : e.kind = EventPullRequest) (hown : s.ownsPullRequest e.pullRequest.pullRequest = true)
     (hf : (taskIndex s.tasks e.pullRequest.task).2 = true) (st : Stepping) (ht : st.s.tasks = s.tasks) :
     MovesOn s e st (taskIndex s.tasks e.pullRequest.task).1 := by
   intro _
@@ -3216,7 +3226,7 @@ theorem settled_states {pr : PullRequest} {c : String}
   · exact Or.inl h
 
 /-- A merged or closed pull request's event enters the task it reaches at its own place again. -/
-theorem endsHold_pull (he : e.kind = EventPullRequest) (hown : e.pullRequest.own = true)
+theorem endsHold_pull (he : e.kind = EventPullRequest) (hown : s.ownsPullRequest e.pullRequest.pullRequest = true)
     (hf : (taskIndex s.tasks e.pullRequest.task).2 = true)
     (hm : e.pullRequest.pullRequest.state = PullRequestMerged ∨ e.pullRequest.pullRequest.state = PullRequestClosed)
     (st : Stepping) (ht : st.s.tasks = s.tasks) :

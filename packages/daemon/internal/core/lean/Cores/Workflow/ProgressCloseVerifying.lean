@@ -195,7 +195,8 @@ theorem lastPass_unverified (s : State) («at» : Core.Time) (hs : Inv s) (hid :
     · cases hru : rejoinsUnread A5.s (A5.s.tasks.getD j default)
       · rw [hK hrl (fun h => absurd (h.symm.trans hru) (by decide))]
         exact ⟨Or.inl rfl, hX⟩
-      · cases hst : ((A5.s.tasks.getD j default).state == TaskRunning &&
+      · cases hst : (((A5.s.tasks.getD j default).state == TaskRunning &&
+            !passMoved A5.s (A5.s.tasks.getD j default)) &&
             gateSnapshotSame A5.s (A5.s.tasks.getD j default))
         · obtain ⟨h1, h2⟩ := hJ hru hv hst
           cases hok : (stepAt (A5.s.tasks.getD j default) (firstAttesting (A5.s.tasks.getD j default))).2

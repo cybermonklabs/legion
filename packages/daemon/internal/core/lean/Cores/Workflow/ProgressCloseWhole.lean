@@ -545,12 +545,11 @@ theorem agentAvailable_midKeeps (X : State) (at_ : Core.Time) (g : Int64) (hN : 
     · rw [hw] at hw'; exact waitAgent_ne_attestation hw'
 
 /-- **The close's result stands to the state its settle's last pass read** as `CloseRel` says, and keeps the rows of
-each of its attesting tasks. While a task verifies, the last pass only writes tasks, holding each task it would return
-or rejoin for that verifying; otherwise it writes rows only for a return or a rejoin into a step, and leaves a task of
-its rejoin case that stalls at its merge's gate as it was, telling the stall. The engine's acts and the
-release of agents preserve the attesters' rows from the last pass's result (`MidKeeps`), and a task an act leaves
-waiting for its join runs on the close's result (`Carried`), so a capture of its gate's inputs is a move the close
-makes (`MidMoved.close`); every step keeps the generation. -/
+each of its attesting tasks. While a task verifies, the last pass holds each task it would return or rejoin and may
+emit forward-read effects; otherwise it writes rows only for a return or a rejoin into a step, and leaves a task that
+stalls at its merge's gate as it was while telling the stall. The engine's acts and release of agents preserve the
+attesters' rows (`MidKeeps`); a carried gate capture moves its waiting task (`MidMoved.close`), and every step keeps
+the generation. -/
 theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv s)
     (hS : Inv (closeFact step s «at» mid post)) (hM : CloseOK step «at» mid post s) :
     CloseRel (settleInput s «at»).s (closeFact step s «at» mid post) ∧
@@ -565,7 +564,8 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
       returnsLacking (settleInput s «at»).s ((settleInput s «at»).s.tasks.getD j default) = false →
       (rejoinsUnread (settleInput s «at»).s ((settleInput s «at»).s.tasks.getD j default) = true →
         aTaskVerifies (settleInput s «at»).s.tasks = false →
-        (((settleInput s «at»).s.tasks.getD j default).state == TaskRunning &&
+        ((((settleInput s «at»).s.tasks.getD j default).state == TaskRunning &&
+          !passMoved (settleInput s «at»).s ((settleInput s «at»).s.tasks.getD j default)) &&
           gateSnapshotSame (settleInput s «at»).s ((settleInput s «at»).s.tasks.getD j default)) = false →
         (stepAt ((settleInput s «at»).s.tasks.getD j default)
           (firstAttesting ((settleInput s «at»).s.tasks.getD j default))).2 = false) → ∀ p r,
@@ -605,7 +605,7 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
         returnsLacking A5.s (A5.s.tasks.getD j default) = false ∧
         (rejoinsUnread A5.s (A5.s.tasks.getD j default) = true →
           (aTaskVerifies A5.s.tasks = false →
-            ((A5.s.tasks.getD j default).state == TaskRunning &&
+            (((A5.s.tasks.getD j default).state == TaskRunning && !passMoved A5.s (A5.s.tasks.getD j default)) &&
               gateSnapshotSame A5.s (A5.s.tasks.getD j default)) = false) →
           (stepAt (A5.s.tasks.getD j default) (firstAttesting (A5.s.tasks.getD j default))).2 = false)) := by
     intro j
@@ -616,7 +616,8 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
         · cases hru : rejoinsUnread A5.s (A5.s.tasks.getD j default)
           · rw [hK hrl (fun h => absurd (h.symm.trans hru) (by decide))]
             exact ⟨Or.inl rfl, fun _ _ => ⟨rfl, fun h => absurd h (by decide)⟩⟩
-          · cases hst : ((A5.s.tasks.getD j default).state == TaskRunning &&
+          · cases hst : (((A5.s.tasks.getD j default).state == TaskRunning &&
+                !passMoved A5.s (A5.s.tasks.getD j default)) &&
                 gateSnapshotSame A5.s (A5.s.tasks.getD j default))
             · -- rejoined: no task verifies, so the rejoin is no hold
               have hJ' := hJ hru hv hst
@@ -714,8 +715,8 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
       obtain ⟨hret, hrej⟩ := (hlp j).2 haA6 (hlp0 hv j).2
       rw [(hLeaves j).view.1]
       exact hrows6 j hj5 hret (fun hu hv' hG => hrej hu (fun _ => hG)) p r
-    · obtain ⟨L, hL, -, -⟩ := SettleAttest.returnLacking_verifying A5 hc5.1 hv
-      rw [← hResult, hL]
+    · obtain ⟨-, -, hrows, -, -, -⟩ := SettleAttest.returnLacking_verifying A5 hc5.1 hv
+      rw [← hResult, hrows]
 
 /-- A task the carried joins wrote is moved from the settle's stepping's (`CloseMoved`): of the same view, running,
 waiting for its join. -/
