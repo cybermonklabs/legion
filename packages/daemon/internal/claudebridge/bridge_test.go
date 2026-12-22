@@ -1157,6 +1157,7 @@ func TestAResumedSessionIsNotSeeded(t *testing.T) {
 
 func TestATurnIsOneUserMessageWhenTheHandoffSucceeds(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
+	r.logged("initialize control response: success")
 	if r.state("g1") {
 		t.Fatal("isStreaming before any turn")
 	}
@@ -1168,8 +1169,8 @@ func TestATurnIsOneUserMessageWhenTheHandoffSucceeds(t *testing.T) {
 	}
 }
 
-// The bridge answers get_state from the turn it runs: streaming from a turn's start to its end.
-// The gate holds the turn's own result back, so the turn is still running when the state is asked.
+// The result gate keeps the turn open so this checks streaming during a turn apart from the
+// startup hold (TestGetStateSaysStreamingUntilInitializeAnswers).
 func TestGetStateSaysStreamingDuringATurn(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.task("t1", backgroundDuringPrompt)

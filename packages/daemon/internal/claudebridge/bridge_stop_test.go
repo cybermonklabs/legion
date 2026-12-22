@@ -204,6 +204,7 @@ func TestAStopLineInEachBridgeState(t *testing.T) {
 			if command {
 				r.sawInput(`"request_id":"command-open"`)
 			}
+			r.logged("initialize control response: success")
 			r.idleWatch()
 			r.requestStop("stop", "old").stopAnswer("stop", "nothing")
 			if r.state("idle") {
@@ -903,6 +904,19 @@ func TestAStopWhenClaudeCodeHasExitedIsAnError(t *testing.T) {
 	r.expectInterrupts(1)
 }
 
+func TestGetStateSaysStreamingUntilInitializeAnswers(t *testing.T) {
+	r := startRig(t, []string{"FAKE_CLAUDE_INITIALIZE=hold"}, &stopClock{}, "--resume", sessionID)
+	r.sawInput(`"subtype":"initialize"`)
+	if !r.state("during-init") {
+		t.Error("get_state isStreaming = false while initialize holds input, want true")
+	}
+	r.release("initialize")
+	r.logged("initialize control response: success")
+	if r.state("after-init") {
+		t.Error("get_state isStreaming = true after initialize released input, want false")
+	}
+}
+
 func TestAResumedSessionHoldsItsFirstLineUntilClaudeCodeAnswersInitialize(t *testing.T) {
 	for _, mode := range []string{"hold", "error", "timeout", "fresh"} {
 		t.Run(mode, func(t *testing.T) {
@@ -932,7 +946,8 @@ func TestAResumedSessionHoldsItsFirstLineUntilClaudeCodeAnswersInitialize(t *tes
 			inbox.person("queued", "dispatch-queued", "say after hold")
 			r.logged("Envoy delivery queued waits")
 			r.requestStop("during-hold", "none").stopAnswer("during-hold", "nothing")
-			if r.state("startup") || strings.Contains(r.recorded(), "held held-task") || strings.Contains(r.recorded(), "say after hold") {
+			r.idleWatch()
+			if strings.Contains(r.recorded(), "held held-task") || strings.Contains(r.recorded(), "say after hold") {
 				t.Fatal("a turn ran during startup")
 			}
 			switch mode {
@@ -940,8 +955,9 @@ func TestAResumedSessionHoldsItsFirstLineUntilClaudeCodeAnswersInitialize(t *tes
 				r.release("seed")
 			case "timeout":
 				clock.raise(30*time.Second - time.Nanosecond)
-				if r.state("before-timeout") {
-					t.Fatal("initialize hold ended early")
+				r.idleWatch()
+				if !r.state("before-timeout") {
+					t.Fatal("get_state stopped reporting the initialize hold before its timeout")
 				}
 				clock.raise(30 * time.Second)
 				r.logged("no response to initialize within 30s")

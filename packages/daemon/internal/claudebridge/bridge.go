@@ -519,7 +519,8 @@ func (b *bridge) fromDaemon(line []byte) {
 	case shimwire.NegotiateProtocol:
 		b.respond(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 	case shimwire.GetState:
-		data, _ := json.Marshal(map[string]bool{"isStreaming": b.turn != ""})
+		// A delivery held for startup must not count as a missed take.
+		data, _ := json.Marshal(map[string]bool{"isStreaming": b.turn != "" || b.holdingStartup()})
 		b.respond(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
 	default:
 		var request struct {
