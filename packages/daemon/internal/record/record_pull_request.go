@@ -146,6 +146,9 @@ type PullRequest struct {
 	// DismissedReviewIDs survives reordering and replay of GitHub deliveries. A dismissal alone
 	// cannot advance ReviewSeen because it does not establish that the submission could decide.
 	DismissedReviewIDs []int64
+	// ReviewApplied is the latest review applied to this target, including one from a pull request
+	// sharing its head. It outlives the decision so a late submission cannot revive an older verdict.
+	ReviewApplied ReviewOrder
 	// ReviewDecision is the newest deciding review of the review round for this pull request, at
 	// its head, in the shape of the reviewer's decision (PhaseRow.Decision), nil while none decided:
 	// a round over several open pull requests judges each of them by its own. The store keeps it as

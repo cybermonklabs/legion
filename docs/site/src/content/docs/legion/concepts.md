@@ -673,8 +673,10 @@ Legion uses GitHub's own review mechanisms rather than labels:
   The daemon hears about reviews and dismissals from GitHub's webhooks. It orders reviews by
   submission time, then by review ID. If GitHub dismisses the newest review that would decide
   the round, the round has no decision. An older review does not take its place, even if the
-  dismissal arrives before the submission. A later review can decide the round again. A
-  review submitted while no round is open (the work is being implemented or tested) decides no
+  dismissal arrives before the submission. A later review can decide the round again. While
+  the step waits for attestation, a dismissal leaves the decision in place so the reviewer can
+  still hand off the request that sent the inputs back.
+  A review submitted while no round is open (the work is being implemented or tested) decides no
   later round if its webhook arrives before that round opens. One it first hears of later can
   still decide it, as a webhook delivered late can. A review the review App submitted is the reviewer's
   only where the daemon's record names it, and it decides the round only when the head that record

@@ -1199,9 +1199,6 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 		_, err := e.settleReview(ctx, tx, s, reviewer, pulls, before, by, reviewerAnswered)
 		return intake.Result{}, err
 	}
-	if err := e.seeReview(ctx, tx, pr, fact); err != nil {
-		return intake.Result{}, err
-	}
 	// The decision belongs to the review round, not to the pull request's head: the round must
 	// still know, when the reviewer completes, what the review decided, on which head, and what
 	// it said for the next round's implementer. The round is open while the task stands in
@@ -1218,23 +1215,22 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	// verifies, so a review of its pull request decides nothing, and the next change, after the
 	// verifying ends, opens the round again (LEGION's rule and ruling (a)).
 	if !s.reviewRoundStands() || s.walk.Wait == record.StepWaitVerifying {
-		return intake.Result{}, nil
+		return intake.Result{}, e.seeReview(ctx, tx, pr, fact)
 	}
 	if dismissed && s.walk.Wait == record.StepWaitAttestation {
-		return intake.Result{}, nil
+		return intake.Result{}, e.seeReview(ctx, tx, pr, fact)
 	}
 	head := e.reviewHead(fact)
 	order := fact.Order()
 	var decision *record.ReviewDecision
 	if !dismissed {
-		decision = &record.ReviewDecision{State: state, Body: fact.Body, Head: head, Person: !byApp,
-			ReviewID: order.ID, ReviewSubmittedAt: order.SubmittedAt}
+		decision = &record.ReviewDecision{State: state, Body: fact.Body, Head: head, Person: !byApp, ReviewID: order.ID}
 	}
-	ownDecided, err := e.decideEach(ctx, tx, &pulls, *pr, head, order, decision)
+	ownDecided, err := e.decideEach(ctx, tx, &pulls, pr, head, order, decision)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if ownDecided && reviewer.Decision.PrecedesReview(order) {
+	if ownDecided {
 		if decision != nil && e.byReviewer(fact, reviewerClaim) {
 			if why := reviewedCommitStays(fact, entry); why != "" {
 				e.logOnCommit(ctx, "workflow: the reviewer's own review moves no reviewed commit: "+why,
@@ -1260,33 +1256,72 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 // A head shared by round members is one review of each; an excluded draft must not decide
 // the round through another member's shared head.
 // Each pull request gets a decision of its own, so a told mark written on one later is no other's.
-func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, pr record.PullRequest, head string, order record.ReviewOrder, decision *record.ReviewDecision) (bool, error) {
-	inRound := mergesInRound(pr, e.roundsOwn(pulls.own, pr))
+func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, pr *record.PullRequest, head string, order record.ReviewOrder, decision *record.ReviewDecision) (bool, error) {
+	inRound := mergesInRound(*pr, e.roundsOwn(pulls.own, *pr))
 	shares := func(other record.PullRequest) bool {
-		return e.samePullRequest(other, pr) || inRound && head != "" && other.HeadSHA == head
+		return e.samePullRequest(other, *pr) || inRound && head != "" && other.HeadSHA == head
 	}
-	ownDecided := pulls.own != nil && shares(*pulls.own)
+	newer := func(target *record.PullRequest) bool {
+		prior := target.ReviewApplied
+		return prior.ID == 0 && prior.SubmittedAt.IsZero() || order.After(prior)
+	}
+	sourceChanged := order.ID != 0
+	if sourceChanged {
+		pr.ReviewSeen = order
+	}
+	ownDecided := pulls.own != nil && shares(*pulls.own) && newer(pulls.own)
+	if ownDecided {
+		if pulls.own != pr {
+			own, err := e.pullRequest(ctx, tx, pulls.own.Repo, pulls.own.Number)
+			if err != nil {
+				return false, err
+			}
+			if own == nil {
+				return false, fmt.Errorf("review target %s is not recorded", prName(pulls.own.Repo, pulls.own.Number))
+			}
+			own.ReviewApplied = order
+			if err := e.putPullRequest(ctx, tx, *own); err != nil {
+				return false, err
+			}
+			pulls.own = own
+		} else {
+			pr.ReviewApplied = order
+			sourceChanged = true
+		}
+	}
 	for at := range pulls.others {
-		other := pulls.others[at]
-		if !shares(other) {
+		other := &pulls.others[at]
+		if !shares(*other) || !newer(other) {
 			continue
 		}
-		whole, err := e.pullRequest(ctx, tx, other.Repo, other.Number)
-		if err != nil {
-			return false, err
+		whole := pr
+		if !e.samePullRequest(*other, *pr) {
+			var err error
+			whole, err = e.pullRequest(ctx, tx, other.Repo, other.Number)
+			if err != nil {
+				return false, err
+			}
+			if whole == nil {
+				continue
+			}
 		}
-		if whole == nil || !whole.ReviewDecision.PrecedesReview(order) {
-			continue
-		}
+		whole.ReviewApplied = order
 		whole.ReviewDecision = nil
 		if decision != nil {
 			of := *decision
 			whole.ReviewDecision = &of
 		}
-		if err := e.putPullRequest(ctx, tx, *whole); err != nil {
+		if whole == pr {
+			sourceChanged = true
+		} else if err := e.putPullRequest(ctx, tx, *whole); err != nil {
 			return false, err
 		}
-		pulls.others[at] = *whole
+		*other = *whole
+	}
+	if sourceChanged {
+		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+			return false, err
+		}
 	}
 	return ownDecided, nil
 }

@@ -1327,6 +1327,42 @@ func TestAnOlderReviewCannotReplaceANewerSharedHeadDecision(t *testing.T) {
 	}
 }
 
+func TestADismissedSharedReviewStillFencesAnOlderSubmission(t *testing.T) {
+	for _, order := range []string{"N DN O", "DN N O", "O N DN", "N O DN", "DN O N", "O DN N"} {
+		t.Run(order, func(t *testing.T) {
+			apply, older, pool := dismissalFixture(t, false, false)
+			linked := seedDismissalLink(t, pool, older.Repo)
+			newer := older
+			newer.Number, newer.ID = linked.Number, older.ID-1
+			newer.SubmittedAt = newer.SubmittedAt.Add(time.Minute)
+			dismissal := newer
+			dismissal.State = "dismissed"
+			facts := map[string]intake.PullRequestReview{"N": newer, "DN": dismissal, "O": older}
+			for _, delivery := range strings.Fields(order) {
+				apply(facts[delivery])
+			}
+			assertDecision := func(want int64) {
+				t.Helper()
+				pr := storedPullRequest(t, pool, linked.Repo, linked.Number)
+				if pr == nil {
+					t.Fatal("linked pull request not recorded")
+				}
+				for _, d := range []*record.ReviewDecision{reviewerDecision(t, pool), pr.ReviewDecision} {
+					if (want == 0 && d != nil) || (want != 0 && (d == nil || d.State != "approved" || d.ReviewID != want)) {
+						t.Errorf("decision = %+v; want approval ID %d (zero means none)", d, want)
+					}
+				}
+			}
+			assertDecision(0)
+			later := older
+			later.ID++
+			later.SubmittedAt = newer.SubmittedAt.Add(time.Minute)
+			apply(later)
+			assertDecision(later.ID)
+		})
+	}
+}
+
 func seedDismissalLink(t *testing.T, pool *pgxpool.Pool, repo string) record.PullRequest {
 	t.Helper()
 	linked := record.PullRequest{Issue: "LEGION-208", Repo: repo, Number: 43,
