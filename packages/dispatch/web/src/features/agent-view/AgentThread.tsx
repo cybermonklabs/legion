@@ -255,7 +255,9 @@ const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
   const [expanded, setExpanded] = useState(true);
   const wordsId = useId();
   return (
-    <div className="my-1" data-testid="agent-reasoning">
+    // The words' size and muted ink, set here so a held block and a formatted body, each a
+    // `.dispatch-markdown` that inherits its size, line height and ink, draw alike.
+    <div className={`my-1 text-xs ${textMutedOnCanvas}`} data-testid="agent-reasoning">
       <DisclosureToggle
         controls={wordsId}
         expanded={expanded}
@@ -265,11 +267,7 @@ const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
         onToggle={() => setExpanded((open) => !open)}
         testId="agent-reasoning-toggle"
       />
-      {expanded ? (
-        <ReasoningBody className={`text-xs ${textMutedOnCanvas}`} id={wordsId} text={text} />
-      ) : (
-        <div className={`text-xs ${textMutedOnCanvas}`} id={wordsId} />
-      )}
+      {expanded ? <ReasoningBody id={wordsId} text={text} /> : <div id={wordsId} />}
     </div>
   );
 };

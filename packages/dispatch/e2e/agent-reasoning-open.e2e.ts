@@ -326,7 +326,7 @@ for (const subject of [PI, CLAUDE, CODEX]) {
 }
 
 // SLOW(>=2s): a live view of forty turns, opened once and read in place.
-test("a held part and a formatted part each hold their words in the element their toggle controls, at one font size and line height", async ({
+test("a held part and a formatted part each hold their words in the element their toggle controls, at one size, line height and ink", async ({
   page,
 }) => {
   const id = "01a0e0c1-0000-7000-8000-0000000a0e04";
@@ -368,7 +368,7 @@ test("a held part and a formatted part each hold their words in the element thei
   const type = (words: Locator) =>
     words.evaluate((element) => {
       const style = getComputedStyle(element);
-      return { fontSize: style.fontSize, lineHeight: style.lineHeight };
+      return { color: style.color, fontSize: style.fontSize, lineHeight: style.lineHeight };
     });
   expect(await type(held)).toEqual(await type(formatted));
 });

@@ -154,13 +154,11 @@ function holdsTheReader(element: Element): boolean {
  * (`keepsPlace`).
  */
 export function ReasoningBody({
-  className,
   id,
   text,
 }: {
-  /** The words' element: what the part's toggle controls (`aria-controls`), and the classes its
-   *  formatted body inherits. A held block keeps its own classes, which set what it shows. */
-  className?: string;
+  /** The id of the element that holds the words: what the part's toggle controls
+   *  (`aria-controls`), the held block or the formatted body's own. */
   id?: string;
   text: string;
 }): ReactNode {
@@ -264,11 +262,7 @@ export function ReasoningBody({
     // A body that shows its own text, as while the worker parses it, keeps its line breaks as
     // the held block did, so it moves from the held block's height to its text's, and once more
     // as the parse lands, both under the hold.
-    <div
-      className={`${className ?? ""} [&>[data-markdown-source]]:whitespace-pre-wrap`}
-      id={id}
-      ref={block}
-    >
+    <div className="[&>[data-markdown-source]]:whitespace-pre-wrap" id={id} ref={block}>
       <MarkdownBody
         taskComments={WHOLE_TEXT}
         elementTiming={elementTiming}
