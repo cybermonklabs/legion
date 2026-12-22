@@ -207,7 +207,7 @@ func promoteMemberOfTasks(t *testing.T, pool *pgxpool.Pool, at phase.Phase, hold
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Clock: func() time.Time { return fixedNow }}, log, workflowtest.Core)
+		Deployment: checkerDeployment(), Clock: func() time.Time { return fixedNow }}, log, workflowtest.Core)
 	admission := New(records, engine, 1, testProject, log)
 	admission.now = func() time.Time { return fixedNow }
 	runningTree(t, pool, false)

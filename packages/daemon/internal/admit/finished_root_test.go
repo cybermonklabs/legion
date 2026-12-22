@@ -1101,8 +1101,9 @@ func TestAPersonsTodoOfABackloggedMemberOfAClosedTreeAdmitsItAsATreeOfItsOwn(t *
 func seedFinishingTree(t *testing.T) (*pgxpool.Pool, *Admission, intake.Handler) {
 	t.Helper()
 	pool := migratedPool(t)
-	admission := newAdmission(t, 3, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	// Both engines define the checker, whose steps the tests of a deployment's role seed here.
+	admission := quietChecker(t, 3)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Deployment: checkerDeployment(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	seedSlotted(t, pool, finishedRoot, "A")
 	parent := finishedRoot
 	child := func(key string, at phase.Phase, status string) record.Issue {

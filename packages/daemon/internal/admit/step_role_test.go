@@ -2,6 +2,8 @@ package admit
 
 import (
 	"context"
+	"io"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -11,16 +13,40 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // checker is a role the deployment defines: no phase of Legion's is its, so a step of it runs as
 // the phase step, and the plan rows name it as the role of the issue's running step
 // (record.Issue.Running).
 const checker claim.Role = "checker"
+
+// checkerDeployment is Legion's own roles and checker, of the type testing: the deployment a test
+// of a checker's step runs its engine under. A step of a role the deployment does not define is a
+// lost role's, whose start the workflow core refuses (workflow's lostWork, handLostStart).
+func checkerDeployment() plan.Deployment {
+	roles := plan.BuiltinRoles()
+	roles[string(checker)] = plan.RoleDef{Name: string(checker), Type: plan.TypeTesting}
+	return plan.Deployment{Roles: roles}
+}
+
+// quietChecker is quiet's admission of cap whose engine runs under checkerDeployment.
+func quietChecker(t *testing.T, cap int) *Admission {
+	t.Helper()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGate("").Steps(), Deployment: checkerDeployment(), Clock: func() time.Time { return fixedNow }}, log, workflowtest.Core)
+	admission := New(record.NewStore(), engine, cap, testProject, log)
+	admission.now = func() time.Time { return fixedNow }
+	return admission
+}
 
 // A custom step needs plan rows before the phase seed can place its task and open its run.
 func runAtCheckerStep(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
@@ -190,7 +216,7 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 		}
 		seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: checker, Claim: token}, seededEntry, seededEntryTask(key), fixedNow)
 
-		tick(t, pool, quiet(t, 1), "converge-pass-1")
+		tick(t, pool, quietChecker(t, 1), "converge-pass-1")
 
 		starts := convergeStarts(t, pool, key)
 		if want := (convergeStart{role: checker, task: seededEntryTask(key), entry: seededEntry}); len(starts) != 1 ||

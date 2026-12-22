@@ -390,7 +390,7 @@ func (r *builderRig) putAdmitted(issue record.Issue) {
 // open.
 func (r *builderRig) enterFirstStep(key string) {
 	r.t.Helper()
-	if err := store.Transact(r.engine.OpenFact(r.ctx), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(r.engine.OpenFact(pg.InClass(r.ctx, pg.ClassFacts)), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := r.records.Issue(ctx, tx, key)
 		if err != nil || issue == nil {
 			return fmt.Errorf("read %s: %v (recorded %t)", key, err, issue != nil)
