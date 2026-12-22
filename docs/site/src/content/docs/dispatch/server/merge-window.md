@@ -620,7 +620,7 @@ It skips a superseded success and returns the unsent reservation, and an error f
 A refused reservation, a GitHub rate limit, or a rejected checks token also stops later writes in that call.
 The publisher drops a rejected token and mints a replacement on a later call.
 Other GitHub write failures leave the head due while later writes go on.
-The publisher reports when the shared limit frees, when GitHub's rate-limit wait or a failed-mint backoff ends, or when an unresolved attempt is next due for a read.
+The publisher reports when the shared limit frees, when GitHub's rate-limit wait or a failed-mint backoff ends, when an unresolved attempt is next due for a read, or, for any other call it leaves incomplete without an error, five seconds on.
 The token-mint backoff stays in the publisher's process, rather than in the window's stored backoff.
 
 ### The one removal of a queue's tail
