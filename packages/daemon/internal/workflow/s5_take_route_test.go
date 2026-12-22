@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -178,5 +179,90 @@ func TestTheRetroBesideATakenMergeSaysNothingOfVerifying(t *testing.T) {
 		if strings.Contains(text, wrong) {
 			t.Fatalf("the retro beside a taken merge = %q, want it not to say %q: an early take leaves the issue with its other tasks", text, wrong)
 		}
+	}
+}
+
+// A take writes the outcome the workflow core chose, and a record that says otherwise fails the
+// fact (tookAsChosen): a take before the issue's last never ends the issue, so an early take whose
+// written issue stands done fails, as one whose issue stands in verifying does. The record here is
+// a plan of a and b, both done at their merges, the issue done. The fault this catches is a check
+// that reads verifying alone for an early take, under which an early take that ended the issue
+// passes. Its control: the issue-final take on the same record fails too, since it is not in
+// verifying.
+func TestAnEarlyTakeWhoseRecordEndsTheIssueFailsTheFact(t *testing.T) {
+	t.Parallel()
+	pool, engine := migratedPool(t), noCheckEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedTasks(t, pool, root.Key, root.Generation, s5TaskA(record.TaskDone, s5AtMergePlace), *s5BesideA(record.TaskDone, s5AtMergePlace))
+	if got := storedIssue(t, pool, root.Key); got.Phase != phase.Done {
+		t.Fatalf("premise: %s stands %s with a and b done at their merges, want done", root.Key, got.Phase)
+	}
+	pr := &record.PullRequest{Repo: "sjawhar/legion", Number: 44}
+	for _, tc := range []struct {
+		final bool
+		want  string
+	}{{final: false, want: "before its last"}, {final: true, want: "the issue's last"}} {
+		var took error
+		onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+			_, took = engine.tookAsChosen(ctx, tx, s, pr, tc.final)
+			return nil
+		})
+		if took == nil || !strings.Contains(took.Error(), tc.want) {
+			t.Fatalf("a take (final %t) whose record stands %s done = %v, want it refused (%q)", tc.final, root.Key, took, tc.want)
+		}
+	}
+}
+
+// The engine's own move into merging hands the workflow core an own pull request already merged to
+// main (handMergeEntry). Where the core holds the issue for its plan's unrecorded needs
+// (corerun.ErrSubjectHeld), the core takes nothing, as it answers every other merge cause
+// (pastTheSinksHold), and the move goes on as one the core took nothing at: the hand-over fails no
+// fact. The record is the sinks hold's plan: a done, b running, every needs array empty. The fault
+// this catches is the hold's refusal returned as the move's error, which fails the whole fact.
+func TestAnEntryHandedToACoreThatHoldsThePlanTakesNothingAndFailsNothing(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine, _, root, _ := seedSinks(t, pool, sinksCase{pool: migratedPool, passed: record.TaskDone})
+	var (
+		took   bool
+		handed error
+	)
+	onTask(t, pool, engine, root.Key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		pr, err := engine.scopePullRequest(ctx, tx, s)
+		if err != nil {
+			return err
+		}
+		if pr == nil {
+			return fmt.Errorf("premise: task b of %s holds no pull request", root.Key)
+		}
+		merged := *pr
+		merged.State, merged.MergeSHA, merged.MergedAt = record.PullRequestMerged, "merge-b", stepClock
+		took, handed = engine.handMergeEntry(ctx, tx, s, &merged)
+		return nil
+	})
+	if handed != nil || took {
+		t.Fatalf("the hand-over of b's merged pull request to a core that holds %s = taken %t, %v; want nothing taken and no error", root.Key, took, handed)
+	}
+}
+
+// The owning architect's done on a held child whose task stood stopped at its merge takes that merge
+// explicitly (takeMerge, through stoppedMergeVerifies), and keeps, as every take of the workflow
+// core does (workflowcore's keepTakenMerge), the mark of the merge the task took on the generation
+// (record.TakenMergeSource, <issue>:<generation>:<task>:<repository>#<number>), in the same fact, so
+// the core reads the task's work as on main (Task.TakenMerge). The fault this catches is an
+// explicit take that keeps no mark.
+func TestTheArchitectsExplicitTakeKeepsTheTakenMergeMark(t *testing.T) {
+	t.Parallel()
+	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
+	architectsDone(rig)
+	rig.stands(waitChild, phase.Verifying, "testing")
+	var marks []string
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		var err error
+		marks, err = record.ProcessedUnder(t.Context(), tx, record.TakenMergeSource, waitChild+":")
+		return err
+	})
+	if want := []string{fmt.Sprintf("%s:%d:a:%s#%d", waitChild, waitGeneration, waitRepo, waitChildNumber)}; !slices.Equal(marks, want) {
+		t.Fatalf("the taken merge marks of %s after its architect's done = %v, want %v", waitChild, marks, want)
 	}
 }
