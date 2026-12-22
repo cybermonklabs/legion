@@ -774,8 +774,8 @@
 // A PullRequest event p at time t changes nothing where p is not Own. Otherwise PullRequest becomes
 // p's, the write its handler made, and T, the task p.Task names, is judged where it stands in
 // implementing, its steps not passed or its work not on main (a passed task
-// whose work is on main stands there, and its event moves nothing), and row, the implementer's
-// row at rolePlace(T, implementer), holds a
+// whose work is on main stands there, and its event moves nothing), and row, the row of the step
+// T stands at (that step's role's row at T's place, as the settle reads it), holds a
 // completion (a Commit or a Record): where PullRequest is closed without merging (a reopen is a new
 // pull request), or merged (into any branch) at another head than row's Commit, and the tree does not
 // linger, the event ends the hold: where T's work is on main
