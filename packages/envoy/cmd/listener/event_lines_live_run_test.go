@@ -130,6 +130,9 @@ type linesLedger struct {
 	held            []linesHeld
 	// unconfirmed is the stream sequence of the frame the session recipient never confirmed.
 	unconfirmed uint64
+	// ownPublish is the stream sequence of the message the session recipient published on the
+	// topic it follows, which its own consumer delivers to it.
+	ownPublish uint64
 	// deleted is the sequences the run deleted from the stream.
 	deleted []uint64
 	// deletedAcked is, by subject family, the messages beside the gap's own that the gap case
@@ -143,8 +146,8 @@ type linesLedger struct {
 	// durableAcked is a message on a session's agent subject, held for its consumer: a nak at its
 	// first delivery to the durable and an ack at its next.
 	durableAcked uint64
-	// secrets is every credential and secret of the run, and markers every delivery id, which no
-	// line may hold.
+	// secrets is every credential and secret of the run, markers every delivery id, and every
+	// GitHub delivery's signature, which no line may hold.
 	secrets []string
 }
 

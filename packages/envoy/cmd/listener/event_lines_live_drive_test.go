@@ -169,6 +169,9 @@ func (r *linesRun) sessionOutcomes(t *testing.T) {
 	own := nextOf(t, stand, "session team")
 	seq, _ := strconv.ParseUint(own.Msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
 	r.ledger.caused(seq, recipient)
+	r.ledger.mu.Lock()
+	r.ledger.ownPublish = seq
+	r.ledger.mu.Unlock()
 	awaitConsumerFloor(t, r.publisher, id, seq)
 	silent := r.store(t, subject, "session silent", recipient)
 	r.ledger.mu.Lock()
@@ -399,12 +402,13 @@ func (r *linesRun) github(t *testing.T, delivery, event, secret, body string, wa
 	t.Helper()
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(body))
+	signature := hex.EncodeToString(mac.Sum(nil))
 	r.ledger.mu.Lock()
-	r.ledger.secrets = append(r.ledger.secrets, delivery)
+	r.ledger.secrets = append(r.ledger.secrets, delivery, signature)
 	r.ledger.mu.Unlock()
 	r.webhook(t, "github", map[string]string{
 		"X-GitHub-Delivery": delivery, "X-GitHub-Event": event, "X-GitHub-Hook-ID": linesHook,
-		"X-Hub-Signature-256": "sha256=" + hex.EncodeToString(mac.Sum(nil)),
+		"X-Hub-Signature-256": "sha256=" + signature,
 	}, body, want, line)
 }
 

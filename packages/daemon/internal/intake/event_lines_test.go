@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 
@@ -28,10 +29,54 @@ import (
 // count. A CONSUMER.INFO of a missing consumer writes one envoy.jetstream_api_error line, found by
 // its caller, since the start's own lookups of the durables it creates answer 10014 too. Every
 // line carries the daemon's stamp, the line numbers run from 1 with no gap, and a mark after the
-// last of them names the number before it.
+// last of them names the number before it. On fresh names, where the consumer the server holds
+// has a fresh name of its own, an acknowledgement's line names the logical name, not that one.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestTheIntakeWritesOneLineForEachAnswerItSends(t *testing.T) {
+	t.Run("on fixed names", answerLinesOnFixedNames)
+	t.Run("on fresh names", answerLinesOnFreshNames)
+}
+
+// answerLinesOnFreshNames runs the intake on fresh names and acknowledges one applied Dispatch
+// fact, whose line names the Dispatch durable's logical name while the consumer that delivered it
+// is the fresh name its selection record selects.
+func answerLinesOnFreshNames(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", time.Hour)
+	pool := migratedPool(t)
+	cutover(t, pool, consumernames.CutoverDone)
+	js, stream, _ := freshJetStream(t)
+	spec := freshSpec(t, &lockedBuffer{}, js)
+	spec.HandlerLimit, _ = HandlerLimitFor(spec.AckWait)
+	spec.AckWait = testwait.Remaining(t)
+	consumers, err := OpenConsumers(testwait.Context(t), js, testpg.ForProject(pool), spec)
+	if err != nil {
+		t.Fatalf("OpenConsumers on fresh names: %v", err)
+	}
+	t.Cleanup(consumers.Close)
+	stop := runConsumers(t, consumers, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, nil }))
+
+	dispatch := dispatchConsumerName(spec.Project)
+	physical := currentName(t, pool, dispatch)
+	if physical == dispatch {
+		t.Fatalf("on fresh names %s's consumer is %s, its logical name, so the row tests nothing", dispatch, physical)
+	}
+	applied := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
+	assertAcknowledgedThrough(t, stream, physical, applied)
+	stop()
+
+	var acks []map[string]any
+	for _, entry := range lines.Entries(t) {
+		if entry["event"] == "envoy.durable_ack" && entry["stream_seq"] == float64(applied.Sequence) {
+			acks = append(acks, entry)
+		}
+	}
+	if len(acks) != 1 || acks[0]["durable"] != dispatch || acks[0]["outcome"] != "ack" || acks[0]["delivery_count"] != float64(1) {
+		t.Fatalf("the acknowledgement of stream sequence %d through %s wrote the lines %v, want one ack line at delivery 1 naming the logical name %s", applied.Sequence, physical, acks, dispatch)
+	}
+}
+
+func answerLinesOnFixedNames(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", 20*time.Millisecond)
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)

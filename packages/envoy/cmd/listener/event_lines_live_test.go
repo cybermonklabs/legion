@@ -572,8 +572,8 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 				"messages": float64(messages[k.family]), "recipients": float64(recipients[k]), "consumer": nil, "reason": nil})
 		}
 		requireRows(t, "recipients.sql", got, want)
-		control(t, "recipients.sql", "leave the sender's own consumer out", "GROUP BY s.family, r.recipient_kind, fm.messages",
-			"WHERE r.recipient <> 'ses_lines_session'\nGROUP BY s.family, r.recipient_kind, fm.messages",
+		control(t, "recipients.sql", "leave the sender's own consumer out of its own publish", "GROUP BY s.family, r.recipient_kind, fm.messages",
+			fmt.Sprintf("WHERE NOT (r.recipient = 'ses_lines_session' AND seq = %d)\nGROUP BY s.family, r.recipient_kind, fm.messages", ledger.ownPublish),
 			func(rows []map[string]any) bool { return !rowsEqual(rows, want) })
 		control(t, "recipients.sql", "read the keys at the top level of the entry", "e.jsonPayload AS payload", "to_json(e) AS payload",
 			func(rows []map[string]any) bool { return !rowsEqual(rows, want) })

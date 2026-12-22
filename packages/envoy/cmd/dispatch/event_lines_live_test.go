@@ -399,15 +399,28 @@ func (r *eventLinesRig) checkLines(t *testing.T) {
 	}
 }
 
-// check is every failure of lines against what the run caused: the stamp, each answer to a
-// durable, each route's role-send line, the moments the check names, and the 10014 lines.
+// check is every failure of lines against what the run caused, at the moments the run marked.
 func (r *eventLinesRun) check(lines []keptLine) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.checkAt(lines, r.marks)
+}
+
+// checkCopy is every failure of the lines of a copy of Dispatch, whose moments are at marks.
+func (r *eventLinesRun) checkCopy(lines []keptLine, marks map[string]int) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.checkAt(lines, marks)
+}
+
+// checkAt is every failure of lines against what the run caused: the stamp, each answer to a
+// durable, each route's role-send line, the moments the check names, at marks, the count of lines
+// kept by each, and the 10014 lines. Callers hold r.mu.
+func (r *eventLinesRun) checkAt(lines []keptLine, marks map[string]int) []string {
 	failures := r.checkStamp(lines)
 	failures = append(failures, r.checkAnswers(lines)...)
-	failures = append(failures, r.checkRoutes(lines)...)
-	failures = append(failures, r.checkNotFoundLocked(lines)...)
+	failures = append(failures, r.checkRoutes(lines, marks)...)
+	failures = append(failures, r.checkNotFoundLocked(lines, marks)...)
 	return failures
 }
 
@@ -463,27 +476,49 @@ func (r *eventLinesRun) checkAnswers(lines []keptLine) []string {
 			}
 		}
 		if len(matching) != 1 {
-			failures = append(failures, fmt.Sprintf("%s's message at %d has %d %s lines, want one: %q", fact.durable, fact.seq, len(matching), fact.outcome, matching))
+			failures = append(failures, answerLines(fact, matching))
 		}
 		if fact.outcome == "give_up" {
 			if acks := countAnswers(lines, ackFact{durable: fact.durable, seq: fact.seq, outcome: "ack"}); acks != 0 {
-				failures = append(failures, fmt.Sprintf("%s's message at %d, given up, has %d ack lines beside its give_up line", fact.durable, fact.seq, acks))
+				failures = append(failures, acksBesideGiveUp(fact, acks))
 			}
 		}
 	}
 	return failures
 }
 
+// answerLines is checkAnswers' failure for fact's answer, whose lines are matching.
+func answerLines(fact ackFact, matching []string) string {
+	return fmt.Sprintf("%s's message at %d has %d %s lines, want one: %q", fact.durable, fact.seq, len(matching), fact.outcome, matching)
+}
+
+// acksBesideGiveUp is checkAnswers' failure for fact's message, given up, with acks ack lines too.
+func acksBesideGiveUp(fact ackFact, acks int) string {
+	return fmt.Sprintf("%s's message at %d, given up, has %d ack lines beside its give_up line", fact.durable, fact.seq, acks)
+}
+
+// checkRoutes' failures where a route's first line falls on the wrong side of a moment.
+const (
+	unresponsiveLate = "the unresponsive route has no line before its holder came back"
+	blockedEarly     = "the blocked route has a line while it is still blocked"
+)
+
+// noRoleSendLine is checkRoutes' failure for a route with no role-send line.
+func noRoleSendLine(fact routeFact) string {
+	return fmt.Sprintf("the %s route (event %s, role %s) has no role-send line", fact.name, fact.eventID, fact.role)
+}
+
 // checkRoutes: each route has its pair in a role-send line of the outbox with the role, class
-// dispatch, Dispatch its caller and the event's actor; the lines fall where the check says; and
+// dispatch, Dispatch its caller and the event's actor; the lines fall where the check says, at the
+// moments marks holds; and no line names a pair of event id and role route that is no route's, so
 // the day's count of pairs is the routes'.
-func (r *eventLinesRun) checkRoutes(lines []keptLine) []string {
+func (r *eventLinesRun) checkRoutes(lines []keptLine, marks map[string]int) []string {
 	var failures []string
 	for _, name := range slices.Sorted(maps.Keys(r.routes)) {
 		fact := r.routes[name]
 		first := firstRoleSend(lines, fact)
 		if first < 0 {
-			failures = append(failures, fmt.Sprintf("the %s route (event %s, role %s) has no role-send line", name, fact.eventID, fact.role))
+			failures = append(failures, noRoleSendLine(fact))
 			continue
 		}
 		for _, line := range lines {
@@ -496,13 +531,13 @@ func (r *eventLinesRun) checkRoutes(lines []keptLine) []string {
 			}
 		}
 		before := func(mark string) (int, bool) {
-			at, ok := r.marks[mark]
+			at, ok := marks[mark]
 			return at, ok
 		}
 		switch name {
 		case "unresponsive":
 			if at, ok := before("unresponsive back"); ok && first >= at {
-				failures = append(failures, "the unresponsive route has no line before its holder came back")
+				failures = append(failures, unresponsiveLate)
 			}
 		case "dropped":
 			if at, ok := before("dropped published"); ok && first >= at {
@@ -510,7 +545,7 @@ func (r *eventLinesRun) checkRoutes(lines []keptLine) []string {
 			}
 		case "blocked":
 			if at, ok := before("blocked"); ok && first < at {
-				failures = append(failures, "the blocked route has a line while it is still blocked")
+				failures = append(failures, blockedEarly)
 			}
 		case "row":
 			if at, ok := before("row held"); ok && first >= at {
@@ -531,31 +566,31 @@ func (r *eventLinesRun) checkRoutes(lines []keptLine) []string {
 			}
 		}
 	}
-	pairs := map[[2]any]struct{}{}
-	for _, line := range lines {
-		if f := line.fields; f["event"] == "envoy.role_send" && f["path"] == "outbox" {
-			pairs[[2]any{f["event_id"], f["role_route"]}] = struct{}{}
-		}
+	routed := map[[2]any]bool{}
+	for _, fact := range r.routes {
+		routed[[2]any{fact.eventID, "role:" + fact.role}] = true
 	}
-	if len(pairs) != len(r.routes) {
-		failures = append(failures, fmt.Sprintf("the outbox's role-send lines name %d pairs of event id and role route, want the %d routes'", len(pairs), len(r.routes)))
+	for _, line := range lines {
+		if f := line.fields; f["event"] == "envoy.role_send" && f["path"] == "outbox" && !routed[[2]any{f["event_id"], f["role_route"]}] {
+			failures = append(failures, "an outbox role-send line names a pair of event id and role route that is no route's: "+line.raw)
+		}
 	}
 	return failures
 }
 
-// checkNotFound is checkNotFoundLocked under the run's lock.
+// checkNotFound is checkNotFoundLocked under the run's lock, at the moments the run marked.
 func (r *eventLinesRun) checkNotFound(lines []keptLine) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.checkNotFoundLocked(lines)
+	return r.checkNotFoundLocked(lines, r.marks)
 }
 
-// checkNotFoundLocked: the lines kept by the moment the held durables were bound hold one 10014
-// line of CONSUMER.INFO from heldDurable.consumerInfo for each 10014 answer the wire carried to
-// their lookups, one from refusalReads.AddConsumer for each the wire carried to the read their
-// create makes before it creates the durable, and no other 10014 line.
-func (r *eventLinesRun) checkNotFoundLocked(lines []keptLine) []string {
-	at, ok := r.marks["10014"]
+// checkNotFoundLocked: the lines kept by the moment the held durables were bound, at marks, hold
+// one 10014 line of CONSUMER.INFO from heldDurable.consumerInfo for each 10014 answer the wire
+// carried to their lookups, one from refusalReads.AddConsumer for each the wire carried to the read
+// their create makes before it creates the durable, and no other 10014 line.
+func (r *eventLinesRun) checkNotFoundLocked(lines []keptLine, marks map[string]int) []string {
+	at, ok := marks["10014"]
 	if !ok {
 		return nil
 	}
@@ -646,7 +681,8 @@ func (r *eventLinesRun) checkQueries(t *testing.T, in linequery.Input, acks, sen
 }
 
 // controls shows that the check fails each copy of the code the check's controls name, as the
-// lines that copy would have written, and each copy of the query files they name.
+// lines that copy would have written, at the clause that reads what the copy changed, and each copy
+// of the query files they name.
 func (r *eventLinesRig) controls(t *testing.T) {
 	lines := r.keptLines(t)
 	r.run.mu.Lock()
@@ -674,69 +710,103 @@ func (r *eventLinesRig) controls(t *testing.T) {
 	giveUp := func(line keptLine) bool {
 		return line.fields["event"] == "envoy.durable_ack" && line.fields["outcome"] == "give_up"
 	}
-	without := func(drop func(int, keptLine) bool) []keptLine {
-		var kept []keptLine
-		for i, line := range lines {
-			if !drop(i, line) {
-				kept = append(kept, line)
-			}
-		}
-		return kept
-	}
-	withAt := func(at int, extra keptLine) []keptLine {
-		return slices.Insert(slices.Clone(lines), min(at, len(lines)), extra)
-	}
 	relabel := func(line keptLine, change map[string]any) keptLine {
 		fields := maps.Clone(line.fields)
 		maps.Copy(fields, change)
 		raw, _ := json.Marshal(fields)
 		return keptLine{raw: string(raw), fields: fields}
 	}
-	firstOf := func(name string) keptLine {
-		return lines[firstRoleSend(lines, routes[name])]
-	}
 	r.run.mu.Lock()
 	marks := maps.Clone(r.run.marks)
+	givenUp := r.run.acks[slices.IndexFunc(r.run.acks, func(fact ackFact) bool { return fact.outcome == "give_up" })]
 	r.run.mu.Unlock()
-	codeControls := []struct {
-		name  string
+	// copied is the lines a copy of Dispatch writes where the run kept lines: those drop leaves, and
+	// extra, where not nil, written right after the run's line at index after. The copy's one
+	// lifetime numbers them from 1 with no gap, each mark naming the line before it, and each moment
+	// the run marked counts the copy's lines kept by then, so the stamp check passes the copy and
+	// the check fails it only where a clause reads what the copy changed.
+	type copied struct {
 		lines []keptLine
+		marks map[string]int
+	}
+	edited := func(drop func(int, keptLine) bool, after int, extra *keptLine) copied {
+		out := copied{marks: map[string]int{}}
+		for i, line := range lines {
+			if !drop(i, line) {
+				out.lines = append(out.lines, line)
+			}
+			if extra != nil && i == after {
+				out.lines = append(out.lines, *extra)
+			}
+		}
+		for i, line := range out.lines {
+			change := map[string]any{"line": float64(i + 1)}
+			if line.fields["event"] == "envoy.mark" {
+				change["last_line"] = float64(i)
+			}
+			out.lines[i] = relabel(line, change)
+		}
+		for name, at := range marks {
+			for i, line := range lines[:min(at, len(lines))] {
+				if !drop(i, line) {
+					out.marks[name]++
+				}
+			}
+			if extra != nil && after < at {
+				out.marks[name]++
+			}
+		}
+		return out
+	}
+	without := func(drop func(int, keptLine) bool) copied { return edited(drop, -1, nil) }
+	withAfter := func(after int, extra keptLine) copied {
+		return edited(func(int, keptLine) bool { return false }, after, &extra)
+	}
+	noLine := func(names ...string) []string {
+		var failures []string
+		for _, name := range names {
+			failures = append(failures, noRoleSendLine(routes[name]))
+		}
+		return failures
+	}
+	givingUp := slices.IndexFunc(lines, giveUp)
+	codeControls := []struct {
+		name   string
+		copied copied
+		// want is every failure the check gives the copy, and no other: the clause that reads what
+		// the copy changed.
+		want []string
 	}{
-		{"no line for the give-up", without(func(_ int, line keptLine) bool { return giveUp(line) })},
-		{"an acknowledgement line beside the give_up line", func() []keptLine {
-			at := slices.IndexFunc(lines, giveUp)
-			return withAt(at+1, relabel(lines[at], map[string]any{"outcome": "ack"}))
-		}()},
+		{"no line for the give-up", without(func(_ int, line keptLine) bool { return giveUp(line) }),
+			[]string{answerLines(givenUp, nil)}},
+		{"an acknowledgement line beside the give_up line", withAfter(givingUp, relabel(lines[givingUp], map[string]any{"outcome": "ack"})),
+			[]string{acksBesideGiveUp(givenUp, 1)}},
 		{"the role-send line only for a forward to a held role", without(func(_ int, line keptLine) bool {
 			return isRoute(line, "unclaimed", "echo", "invalid", "dropped")
-		})},
-		{"the line at each re-read of a blocked forward", withAt(marks["blocked"]-1, firstOf("blocked"))},
+		}), noLine("unclaimed", "echo", "invalid", "dropped")},
+		{"the line at each re-read of a blocked forward", withAfter(marks["blocked"]-1, lines[firstRoleSend(lines, routes["blocked"])]),
+			[]string{blockedEarly}},
 		{"no line where the batch first holds a route as a row", without(func(i int, line keptLine) bool {
 			return isRoute(line, "row") && i < marks["row deleted"]
-		})},
+		}), noLine("row")},
 		{"no line where the batch drops a route for its holder's own mention", without(func(_ int, line keptLine) bool {
 			return isRoute(line, "dropped")
-		})},
+		}), noLine("dropped")},
 		{"the line on the outcome of the route's event", without(func(i int, line keptLine) bool {
 			return isRoute(line, "twin") && i < marks["twin waiting"]
-		})},
+		}), noLine("twin")},
 		{"the line only at a route's first forward or keep", without(func(i int, line keptLine) bool {
 			return isRoute(line, "echo", "invalid", "dropped") || (isRoute(line, "unresponsive") && i < marks["unresponsive back"])
-		})},
-	}
-	// A copied line repeats its line number, which the stamp check fails on its own, so a control
-	// whose copy is a line written at a moment the check places names the failure of that check.
-	placed := map[string]string{
-		"the line at each re-read of a blocked forward": "the blocked route has a line while it is still blocked",
+		}), append(noLine("echo", "invalid", "dropped"), unresponsiveLate)},
 	}
 	for _, control := range codeControls {
 		t.Run(control.name, func(t *testing.T) {
-			failures := r.run.check(control.lines)
-			if len(failures) == 0 {
-				t.Errorf("the check passes the lines of a copy that writes %s", control.name)
-			}
-			if want, ok := placed[control.name]; ok && !slices.ContainsFunc(failures, func(failure string) bool { return strings.Contains(failure, want) }) {
-				t.Errorf("the check fails the lines of a copy that writes %s without %q:\n%s", control.name, want, strings.Join(failures, "\n"))
+			failures := r.run.checkCopy(control.copied.lines, control.copied.marks)
+			unexpected := slices.DeleteFunc(slices.Clone(failures), func(failure string) bool { return slices.Contains(control.want, failure) })
+			missing := slices.DeleteFunc(slices.Clone(control.want), func(want string) bool { return slices.Contains(failures, want) })
+			if len(unexpected) > 0 || len(missing) > 0 {
+				t.Errorf("the check fails the lines of a copy that writes %s otherwise than at its clause alone:\nmissing:\n%s\nunexpected:\n%s",
+					control.name, strings.Join(missing, "\n"), strings.Join(unexpected, "\n"))
 			}
 		})
 	}
