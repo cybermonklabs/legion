@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 const v87SealWait = 20 * time.Second
@@ -280,6 +281,13 @@ func sealV87EarlyProject(t *testing.T, r *ownerStepsRig, prior v87PrePlan) map[s
 		return nil
 	}); err != nil {
 		t.Fatalf("earlier typed issue writers: %v", err)
+	}
+	// An admitted root at in_progress runs in a tree its admission opened under the workflow
+	// (seedAdmitted). Without that lifecycle, admission releases the root at its next pass.
+	if wroteAdmitted {
+		if _, err := r.st.OpenTreeLifecycle(ctx, r.project, admitted.Key, treelifecycle.AuthorityWorkflow); err != nil {
+			t.Fatalf("open the lifecycle of the admitted root %s: %v", admitted.Key, err)
+		}
 	}
 	writeV87Receipt(t, filepath.Join(os.Getenv("LEGION_E2E_COMPOSED_EVIDENCE"), "v87-human-question.json"),
 		map[string]string{"issue": waiting.Key, "ask": openAsk, "session": ownerSession})
