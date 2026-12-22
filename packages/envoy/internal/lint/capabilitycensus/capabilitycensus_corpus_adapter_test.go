@@ -14,6 +14,7 @@ func (table corpusTable) census(pins string) Census {
 		Sites:           map[string]map[string]SiteStop{},
 		Routes:          map[string]map[string]RouteStop{},
 		OneRow:          map[string]map[string]OneRowStop{},
+		SameRead:        map[string]map[string]SameReadStop{},
 		Held:            pins,
 		StatusAnswerers: table.statusAnswerers,
 		StatusReaders:   map[string]StatusReader{},
@@ -42,13 +43,19 @@ func (table corpusTable) census(pins string) Census {
 	for name, codes := range table.sites {
 		census.Sites[name] = map[string]SiteStop{}
 		for code, count := range codes {
-			census.Sites[name][code] = SiteStop{Count: count.count, Reason: count.reason}
+			census.Sites[name][code] = SiteStop{Count: count.count, Reason: count.reason, Code: count.code}
 		}
 	}
 	for name, statements := range table.oneRow {
 		census.OneRow[name] = map[string]OneRowStop{}
 		for hash, reason := range statements {
 			census.OneRow[name][hash] = OneRowStop{Reason: reason}
+		}
+	}
+	for name, statements := range table.sameRead {
+		census.SameRead[name] = map[string]SameReadStop{}
+		for hash, stop := range statements {
+			census.SameRead[name][hash] = SameReadStop{Earlier: stop.earlier, Code: stop.code, Reason: stop.reason}
 		}
 	}
 	census.Built = table.built

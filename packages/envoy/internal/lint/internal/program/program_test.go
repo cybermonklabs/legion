@@ -1,6 +1,8 @@
 package program_test
 
 import (
+	"go/ast"
+	"go/parser"
 	"go/token"
 	"maps"
 	"path/filepath"
@@ -464,4 +466,73 @@ func TestARootIsAMainPackageOrATestPass(t *testing.T) {
 	analysistest.Run(t, filepath.Join(analysistest.TestData(), "roots"), roots,
 		"github.com/sjawhar/envoy/cmd/tool",
 		"github.com/sjawhar/envoy/internal/lib")
+}
+
+// A literal is numbered once, for the summary and the capability census alike: among the
+// literals of the declared function whose body holds it, at any depth, an outer literal before
+// those inside it and one a go statement runs in its place; or, in a package-level declaration,
+// among those of its file, across the file's declarations; each function and each file counted
+// from 1. Each literal's first statement assigns the place it wants.
+func TestALiteralIsNumberedByItsPlaceInItsFunctionOrItsFile(t *testing.T) {
+	t.Parallel()
+	sources := []string{`package p
+
+var first = func() { _ = "1" }
+
+func outer() {
+	f := func() {
+		_ = "1"
+		g := func() { _ = "2" }
+		_ = g
+	}
+	go func() { _ = "3" }()
+	_ = f
+	h := func() { _ = "4" }
+	_ = h
+}
+
+var second, third = func() { _ = "2" }, func() {
+	_ = "3"
+	_ = func() { _ = "4" }
+}
+
+func other() {
+	_ = func() { _ = "1" }
+}
+`, `package p
+
+var again = func() { _ = "1" }
+`}
+	fset := token.NewFileSet()
+	var files []*ast.File
+	for index, source := range sources {
+		file, err := parser.ParseFile(fset, strconv.Itoa(index)+".go", source, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, file)
+	}
+	ordinals := program.LiteralOrdinals(files)
+	literals := 0
+	for _, file := range files {
+		ast.Inspect(file, func(visited ast.Node) bool {
+			lit, ok := visited.(*ast.FuncLit)
+			if !ok {
+				return true
+			}
+			literals++
+			marker := lit.Body.List[0].(*ast.AssignStmt).Rhs[0].(*ast.BasicLit)
+			want, err := strconv.Atoi(marker.Value[1 : len(marker.Value)-1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := ordinals[lit]; got != want {
+				t.Errorf("the literal at %s is number %d, want %d", fset.Position(lit.Pos()), got, want)
+			}
+			return true
+		})
+	}
+	if len(ordinals) != literals {
+		t.Errorf("%d literals are numbered, want each of the %d", len(ordinals), literals)
+	}
 }

@@ -84,8 +84,10 @@ type Census struct {
 	UnreadDeletes map[string]UnreadDelete
 	// Held pins what each stop holds, one line per item: "<stop>\t<item>\t<count>", where the stop
 	// is "walk <name>", "route <METHOD pattern> <name>", "writer <name>", "atcall <rule>" (a rule a
-	// judge names with ruleAtCallOf, which counts as reached), "notfound <name>" or "returns
-	// <name>". The item is "<function> <code>", the refusals of that code the function makes in or
+	// judge names with ruleAtCallOf, which counts as reached), "notfound <name>", "returns <name>",
+	// "value <name>" (an entry of ValueMethods, whose items its doc gives), "unread <kind>" (an
+	// origin pin, below) or "readfirst <route>" (a read-first line, below). The item is
+	// "<function> <code>", the refusals of that code the function makes in or
 	// beneath the stop, a status it writes (sink.go) among them; beneath a route stop, a func
 	// parameter of the stopped function runs what the route's own calls of it pass, and what every
 	// call of the program passes only where the route reaches it by a call whose arguments the walk
@@ -405,8 +407,10 @@ const (
 // counts none of them. Code, where set, pins the hash of the function's code and of the code that
 // builds each statement its QueryRows build at run time (builtCode.siteCode), for a stop whose
 // reason leans on how those statements are built, so an edit of that code fails the stop until it
-// is read again; Insert names the table such a statement inserts into, whose triggers and rules
-// the reason leans on (OneRowInsertTables), and Upsert marks one whose INSERT updates the row it
+// is read again; a stop keyed by a function literal pins the literal's own code there
+// (checker.literalCode), since a literal's name is its place, which an edit can move another
+// literal to. Insert names the table such a statement inserts into, whose triggers and rules the
+// reason leans on (OneRowInsertTables), and Upsert marks one whose INSERT updates the row it
 // conflicts on (ON CONFLICT DO UPDATE), where the table's update triggers and rules can drop the
 // row too (OneRowUpsertTables).
 type SiteStop struct {
@@ -430,11 +434,14 @@ type OneRowStop struct {
 // differ, shows that the earlier one's condition implies the later one's. A foreign-key stop's
 // earlier read reads the row that references this one, and ForeignKeys are the foreign keys that
 // keep this row while that one stands, which the key flows along from that read to this one;
-// package schemaclaims holds the migrated schema to them (ForeignKeys).
+// package schemaclaims holds the migrated schema to them (ForeignKeys). Code pins, for a stop
+// keyed by a function literal and for no other, the literal's own code (checker.literalCode), as a
+// site stop's does.
 type SameReadStop struct {
 	Earlier     map[string]string
 	ForeignKeys []ForeignKey
 	Reason      string
+	Code        string
 }
 
 // ForeignKey is a foreign key a stop rests on: Constraint, its name, from Column,
@@ -448,7 +455,7 @@ type ForeignKey struct {
 
 // RouteStop is a stop of the census at a (route, entry) or (route, rule) pair, whose Kind says what
 // its reason claims, as a walk stop's does. Facts are the facts of the code and of the schema its
-// reason leans on.
+// reason leans on. It names no function literal, whose code no pin of it holds (literalStops).
 type RouteStop struct {
 	Reason string
 	Kind   Kind

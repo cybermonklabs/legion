@@ -52,7 +52,7 @@ var planted = Census{
 		"api.server.requireDocument":                       {"NOT_FOUND": {Count: 1, Reason: "the resolution of a path's target, which judgeStep answers through the same core"}},
 		"api.server.createProject":                         {"PROJECT_EXISTS": {Count: 1, Reason: "the unique index's own branch, the answer to a race after the write read the row it guards"}},
 		"api.server.createProjectWith":                     {"PROJECT_EXISTS": {Count: 1, Reason: "the unique index's own branch, the answer to a race after the write read the row it guards"}},
-		"the function literal #1 in api.server.retryWrite": {"PARENT_CONTENDED": {Count: 1, Reason: "a bounded retry whose target moved at every attempt"}},
+		"the function literal #1 in api.server.retryWrite": {"PARENT_CONTENDED": {Count: 1, Code: "bd922a92b6656480", Reason: "a bounded retry whose target moved at every attempt"}},
 	},
 	Routes: map[string]map[string]RouteStop{
 		"PATCH /api/v2/plant/c": {
@@ -319,7 +319,7 @@ func TestAStaleStopIsReported(t *testing.T) {
 	stale.Sites["api.server.renamedAway"] = map[string]SiteStop{"ISSUE_CLOSED": {Count: 1, Reason: "gone"}}
 	stale.Sites["api.server.requireDocument"] = map[string]SiteStop{"NOT_FOUND": {Count: 2, Reason: "one of them gone"}}
 	stale.Sites["api.server.handleB"] = map[string]SiteStop{"ISSUE_CLOSED": {Reason: "a stop written with no count"}}
-	stale.Sites["the function literal #1 in api.server.retryWrite"] = map[string]SiteStop{"PARENT_CONTENDED": {Count: 2, Reason: "one of them gone"}}
+	stale.Sites["the function literal #1 in api.server.retryWrite"] = map[string]SiteStop{"PARENT_CONTENDED": {Count: 2, Code: "bd922a92b6656480", Reason: "one of them gone"}}
 	stale.Sites["the function literal #1 in api.server.handleB"] = map[string]SiteStop{"ISSUE_CLOSED": {Count: 1, Reason: "gone"}}
 	stale.Routes = maps.Clone(planted.Routes)
 	stale.Routes["POST /api/v2/plant/gone"] = map[string]RouteStop{}
@@ -351,11 +351,11 @@ func TestAStaleStopIsReported(t *testing.T) {
 
 // A census entry names a function literal by its place among the literals of the function that
 // declares it (literalName), never by its line (testdata/corpus/literal, whose site stop names
-// retryWrite's one literal): a line added above the literal leaves the census's reports of
-// retryWrite as they are, none. A literal added before it in the function takes its place, so the
-// stop names the new literal, which makes none of the refusals it counts, and the stopped
-// literal's refusals are rules again; and a stop of a place no literal of the function holds is
-// reported at the function.
+// retryWrite's one literal and pins its code): a line added above the literal leaves the census's
+// reports of retryWrite as they are, none. A literal added before it in the function takes its
+// place, so the stop names the new literal, whose code its pin does not hold and which makes none
+// of the refusals it counts, and the stopped literal's refusals are rules again; and a stop of a
+// place no literal of the function holds is reported at the function.
 func TestALiteralIsNamedByItsPlaceInItsFunction(t *testing.T) {
 	t.Parallel()
 	const (
@@ -397,6 +397,8 @@ func TestALiteralIsNamedByItsPlaceInItsFunction(t *testing.T) {
 	linttest.Expect(t, retryWrite(table, func(source string) string {
 		return strings.Replace(source, opening, opening+"\t_ = func() error { return nil }\n", 1)
 	}),
+		reported(rows, 15, "stop", "api.server.retryWrite", "its site stop of PARENT_CONTENDED names a function literal by its place and pins its code as "+
+			"1881bf619d351a10, and the literal there now hashes to 803bf6cd1ee7cd20"),
 		reported(rows, 15, "stop", "api.server.retryWrite", "the site stop of the refusals of PARENT_CONTENDED in "+stopped+" counts 2, and it makes 0"),
 		reported(rows, 16, "matrix", "api.server.retryWrite", route+": the function literal #2 in api.server.retryWrite has no state in a capabilityMatrixStates literal"),
 		reported(rows, 16, "rule", "api.server.retryWrite", route+": the function literal #2 in api.server.retryWrite ("+rows+":16) 409 PARENT_CONTENDED, "+
@@ -465,7 +467,7 @@ var counted = Census{
 	Sites: map[string]map[string]SiteStop{
 		"api.server.createProject":                         {"PROJECT_EXISTS": {Count: 1, Reason: "the unique index's own branch, the answer to a race after the write read the row it guards"}},
 		"api.server.handleB":                               {"": {Count: 1, Reason: "the errgroup's Wait answers the first error of readBoth's work, whose refusals the walk counts where that work makes them"}},
-		"the function literal #1 in api.server.retryWrite": {"PARENT_CONTENDED": {Count: 1, Reason: "a bounded retry whose target moved at every attempt"}},
+		"the function literal #1 in api.server.retryWrite": {"PARENT_CONTENDED": {Count: 1, Code: "1881bf619d351a10", Reason: "a bounded retry whose target moved at every attempt"}},
 	},
 	Routes: map[string]map[string]RouteStop{
 		"POST /api/v2/stops/b": {
