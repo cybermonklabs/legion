@@ -241,8 +241,16 @@ func (h *heldSizes) checkIssueTree(view *crdt.ApplyView, node *crdt.YXmlElement,
 	if h == nil || h.issue == "" {
 		return nil
 	}
-	group := h.refs.byBlock[heldBlock{id: id, typ: node.NodeName}]
-	return pmdoc.CheckIssueTreeCreation(node.NodeName, attribute, id, h.issue, value, group.references(view, node, id, attribute))
+	block := heldBlock{id: id, typ: node.NodeName}
+	// The commit note has not indexed a rename yet. Only the same live element
+	// can use its previous key; an inserted element must use the ID it presents.
+	if len(h.refs.byElement) != 0 && slices.Contains(pmdoc.IssueTreeAttributes(block.typ), attribute) {
+		if previous, ok := h.refs.byElement[weak.Make(node)]; ok {
+			block = previous
+		}
+	}
+	group := h.refs.byBlock[block]
+	return pmdoc.CheckIssueTreeCreation(node.NodeName, attribute, id, h.issue, value, group.references(view, node, block.id, attribute))
 }
 
 // heldSizesOf reads fragment, doc's, once for its heldSizes.

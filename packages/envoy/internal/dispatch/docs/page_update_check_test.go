@@ -453,6 +453,7 @@ func TestAPageUpdateCannotIntroduceAQualifiedNeedWhileStaged(t *testing.T) {
 		name      string
 		stage     bool
 		trusted   bool
+		renameOwn bool
 		duplicate string
 	}{
 		{name: "off", stage: true},
@@ -461,6 +462,7 @@ func TestAPageUpdateCannotIntroduceAQualifiedNeedWhileStaged(t *testing.T) {
 		{name: "renaming the duplicate permits a later paste", stage: true, duplicate: "rename"},
 		{name: "renaming the duplicate permits a paste in the same edit", stage: true, duplicate: "rename and paste"},
 		{name: "a renamed live owner cannot donate its need", stage: true, duplicate: "rename owner"},
+		{name: "renaming a held task while it rewrites its need", stage: true, renameOwn: true},
 		{name: "on"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -500,6 +502,23 @@ func TestAPageUpdateCannotIntroduceAQualifiedNeedWhileStaged(t *testing.T) {
 				t.Fatalf("the kept qualified need and a new local need got status %d, want accepted", got)
 			}
 			fragment := writer.GetXmlFragment(fragmentName)
+			if tc.renameOwn {
+				owner := elementOfType(t, fragment, "plan_task")
+				rename := docspeer.Transact(writer, func(tx *crdt.Transaction) {
+					owner.SetAttribute(tx, pmdoc.BlockIDAttr, "other")
+					owner.SetAttributeValue(tx, "needs", []any{kept})
+				})
+				if got := sendFrame(rename); got != 1 {
+					t.Fatalf("the live task renamed itself and rewrote its held need: status %d, want accepted", got)
+				}
+				if got := send(kept, local); got != 1 {
+					t.Fatalf("the renamed task could not keep its need on a later edit: status %d", got)
+				}
+				if got := send(kept, fresh); got != 0 {
+					t.Fatalf("the renamed task introduced a new qualified need: status %d, want refused", got)
+				}
+				return
+			}
 			insertTask := func(tx *crdt.Transaction, index int, needs []any) *crdt.YXmlElement {
 				task := crdt.NewYXmlElement("plan_task")
 				fragment.InsertElement(tx, index, task)
