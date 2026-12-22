@@ -5,7 +5,7 @@ Do not require the Dispatch verification check for a project until its daemon an
 An existing plan and its verdicts can still have no block identities.
 Registering a later identified plan makes unnamed verdicts ineligible rather than assigning them to a task by its slug.
 
-Use [the daemon ways-back procedure](../kubernetes/the-ways-back-a-rollback-runs.md) to print and run the way back of `20261221211005_attestation_block_identity`.
+Use [the daemon ways-back procedure](../kubernetes/the-ways-back-a-rollback-runs.md) to print and run the way back of `20261222161400_attestation_block_identity`.
 Stop every daemon sharing the database before it runs.
 Keep the check out of the required set while a daemon without block identities is serving.
 
