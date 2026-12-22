@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -223,25 +224,26 @@ func observeSearchTaskOrigins(ctx context.Context, out io.Writer, handler http.H
 					return nil, err
 				}
 			}
+			question, truncated := text.HeadUnits16(initial.Question, maxAskInputUnits)
 			ask, err := originPost[model.Ask](ctx, handler, "/api/v1/issues/"+issue.Key+"/asks", 0, map[string]any{
-				"question": initial.Question, "options": initial.Options,
+				"question": question, "options": initial.Options,
 			})
 			if err != nil {
 				return nil, err
 			}
 			id = ask.ID
-			if fixture.Name == "ask-question-crlf" {
-				// Builds before writes stopped storing new carriage returns wrote questions with
-				// these bytes. Seed that stored shape; a current write cannot create it.
+			if truncated || fixture.Name == "ask-question-crlf" {
+				// Reproduce question bytes an earlier release could store: long wording and
+				// carriage returns. Keep the captured source intact for the search comparison.
 				if _, err := database.Pool.Exec(ctx, `update asks set question = $2 where id = $1::uuid`, id, initial.Question); err != nil {
-					return nil, fmt.Errorf("seed an earlier build's CRLF ask question: %w", err)
+					return nil, fmt.Errorf("seed an earlier build's ask question: %w", err)
 				}
 				var stored string
 				if err := database.Pool.QueryRow(ctx, `select question from asks where id = $1::uuid`, id).Scan(&stored); err != nil {
 					return nil, err
 				}
-				if stored != initial.Question || strings.Count(stored, "\r") != 5 {
-					return nil, fmt.Errorf("%s: seeded question = %q, want authored bytes with five carriage returns", fixture.Name, stored)
+				if stored != initial.Question || fixture.Name == "ask-question-crlf" && strings.Count(stored, "\r") != 5 {
+					return nil, fmt.Errorf("%s: seeded question differs from the captured bytes", fixture.Name)
 				}
 			}
 			if initial.Answer != nil {
