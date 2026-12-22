@@ -10,10 +10,9 @@ load(":e2e/population.bzl", "e2e_population")
 load(":e2e-data-consumers.bzl", "check_e2e_data_consumers")
 load(":web_build.bzl", "dispatch_web_build")
 
-# The package's `test` script is four `bun run`s: the contracts build (the cached harness
-# target's `before`), the web lane (bun_test), the sign-out lane (bun_test_web_sign_out), and
-# the harness lane (bun_test_harness's two tests). Each lane's `before` holds the script to
-# those four commands, so a command the script gains fails here rather than running in no target.
+# The package's test script builds contracts and runs three test lanes. Bazel
+# builds the contracts once and passes dist to the harness lane. Check that the
+# package script and Bazel still cover the same commands.
 _TEST_SCRIPT = "bun run build:contracts && bun run test:web web/src --path-ignore-patterns web/src/app-sign-out.test.tsx && bun run test:web --timeout 410000 web/src/app-sign-out.test.tsx && bun run test:harness e2e/__tests__"
 
 _SAME_TEST_SCRIPT = same_test_script("packages/dispatch", _TEST_SCRIPT)
@@ -1078,6 +1077,7 @@ filegroup(
     srcs = [
         _RUN_IDENTITY_DATA,
         ":e2e_data",
+        "e2e/run-browser-shard.sh",
         "e2e/tools/module-timing-preload.cjs",
         "//:dispatch_browser_runtime_inputs",
         "//.github/scripts:dispatch-browser-samples.sh",
@@ -1114,12 +1114,17 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
 # their results and reports. A group's data is its import closure with what the closure's modules
 # open by path (its :e2e_<id>_closure directory), its stub specs' recordings and its stack's built
 # app and programs.
+# The browser population index reads these generated targets. The script
+# census reads only literal Bun commands written in this BUILD file.
+_browser_group_test = bun_script_test
+
 [
-    bun_script_test(
+    _browser_group_test(
         name = "e2e_full_shard_%d" % group["number"],
         timeout = "long",
         command = [
             _RUN_IDENTITY,
+            "e2e/run-browser-shard.sh",
         ] + (_FULL_BUILT if group["mode"] == "real" else []) + [
             "../../.github/scripts/dispatch-browser-shard-suite.sh",
             "--target",
