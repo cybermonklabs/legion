@@ -51,7 +51,7 @@
 # reads it too, for the outbox's progress, and writes the retraction there.
 # DISPATCH_BIN is optional and names a prebuilt envoy-dispatch: built from a main without the
 # cursor, it is this proof's negative control, and the run fails at full-read, whose answer carries
-# no cursor; unset, the script builds ./cmd/dispatch from this checkout.
+# no cursor; unset, the script builds ./cmd/dispatch with -tags testhooks from this checkout.
 #
 # Every process serves on a port the kernel picks. NATS (`-p -1`), on a loopback address natsd
 # claims for itself (never 127.0.0.1 on Linux), logs the address and port it listens on, which the
@@ -161,7 +161,7 @@ note "work directory $work"
 mkdir -p "$work/bin" "$work/web-dist" "$work/logs"
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/envoy-dispatch
-  go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch || fail "./cmd/dispatch did not build"
+  go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch || fail "./cmd/dispatch did not build"
   note "built envoy-dispatch from $root/packages/envoy"
 else
   note "envoy-dispatch is DISPATCH_BIN=$dispatch_bin"

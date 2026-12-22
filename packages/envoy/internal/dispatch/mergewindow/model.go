@@ -116,9 +116,9 @@ type DeliveryRank struct {
 
 // Approval is one reviewer's standing approval, at the commit it was given on, and when it was
 // given (At, GitHub's submission time; zero where no record holds it). ReviewID changes when the
-// reviewer approves the same commit again, making that a new input to the evaluator. It counts at
-// that commit and at every later head of its pull request, whatever commits follow it, as GitHub
-// counts it, until GitHub dismisses it.
+// reviewer approves the same commit again, making that a new input to the evaluator. GitHub's
+// review rules can count an earlier approval until GitHub dismisses it. Priority also requires
+// the review's commit to be the current head or to reach it through verified default-branch merges.
 type Approval struct {
 	Reviewer, Commit string
 	ReviewID         int64
@@ -166,6 +166,7 @@ type StackPlace struct {
 // loader's last read there found it. It is nil where that read found none, and also where the
 // check is unread (Unread holds UnreadApprovalCheck) and in review mode, where the loader reads
 // none. Each mode reads only its own evidence.
+// IssueBacklog means the linked issue is in Backlog, even if its delivery rank could not be read.
 // FailedChecks are every failed check name at ChecksHead, PassedChecks every name whose every
 // check run and commit status there passed, and RunningChecks every name with a check run or a
 // status there still running and none failed: delivery derives the three from one view of the
@@ -218,6 +219,8 @@ type PullRequest struct {
 	Stack                             *StackPlace
 	StackKnown                        bool
 	Rank                              DeliveryRank
+	ClaimIssueMissing                 bool `json:",omitempty"`
+	IssueBacklog                      bool `json:",omitempty"`
 	Unread                            []string
 	UnreadCauses                      map[string]string
 	QueueStay                         bool

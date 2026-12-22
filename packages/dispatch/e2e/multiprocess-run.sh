@@ -69,6 +69,8 @@ cleanup_dashboard() {
   if [[ -n "$stall_root" ]]; then rm -rf -- "$stall_root"; fi
 }
 trap cleanup_dashboard EXIT
+cancelled=0
+trap 'exit 143' TERM
 for shard in 1 2; do
   shard_env=()
   if [[ -n "$stall_root" ]]; then
@@ -79,17 +81,24 @@ for shard in 1 2; do
     mkdir -p "$report_dir"
     shard_env+=("TEST_UNDECLARED_OUTPUTS_DIR=$report_dir")
   fi
+  # Do not run EXIT cleanup between starting a shard and saving its PID.
+  trap 'cancelled=1' TERM
   env "${shard_env[@]}" \
     bun run e2e:multiprocess:run -- --output "$output/two-processes-$shard" --shard="$shard/2" &
   pids+=("$!")
+  trap 'exit 143' TERM
+  if ((cancelled)); then exit 143; fi
 done
 dashboard_status=0
-for pid in "${pids[@]}"; do
-  wait "$pid" || dashboard_status=1
+for i in "${!pids[@]}"; do
+  wait "${pids[i]}" || {
+    printf 'dashboard shard %s/2 failed (status %s)\n' "$((i + 1))" "$?" >&2
+    dashboard_status=1
+  }
 done
 pids=()
 cleanup_dashboard
-trap - EXIT
+trap - EXIT TERM
 if ((dashboard_status != 0)); then exit "$dashboard_status"; fi
 DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc \
   NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
