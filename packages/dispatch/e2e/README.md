@@ -1305,7 +1305,8 @@ A block b lists by its id must cover, in b's live Markdown, the letters and digi
 A table's rows and cells must be in that table's block, each cell with its opening words, and a task item must hold its box just before its first block.
 b's blocks list no list item, so a list item's own block ID is read through b's block path of its first block: the node that path puts directly above that block must be a list item with the stored item's ID, and a stored list item whose first block has no block ID is a finding.
 The blocks read and the paths give findings only, not a judged surface: the blocks' ranges index the live Markdown the judgement already reads.
-No line b logged since it started may report a schema or admission refusal, a deletion, a repair of a document's stored history or a failed document room; `witness/rollback.ts` lists the messages of each kind that the files of `packages/envoy/internal/dispatch/docs` it names log, in this tree and in legion-envoy-v42.1.0, each by the start of its `msg`.
+No line b logged since it started may report a schema or admission refusal, a deletion, a repair of a document's stored history or a failed document room; a schema refusal includes a skip by one of b's readers (the block index, the refs forms index, the reference excerpts, an approval's carry, an issue's ask states) of a document holding an element b's build cannot read or outside the Proof schema.
+`witness/rollback.ts` lists the messages of each kind that the files of `packages/envoy/internal/dispatch/docs` it names log, in this tree and in legion-envoy-v42.1.0, each by the start of its `msg`.
 b's log is `dispatch-b.log` in `DISPATCH_E2E_SERVER_LOG_DIR`, which `e2e/harness-pool.ts` sets for each stack in witness mode, and a rollback row fails where the stack names no such directory.
 Do not set `DISPATCH_E2E_REUSE_SERVERS=1`: rollback needs the harness process controller.
 

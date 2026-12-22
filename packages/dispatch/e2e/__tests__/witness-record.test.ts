@@ -495,6 +495,22 @@ test("rollback: a line of each message the previous release logs where it refuse
       ),
     ],
     [
+      "a schema or admission refusal",
+      line(
+        "WARN",
+        "dispatch: block index skipped a document holding an element this build cannot read",
+        'artifact=0198 error="newer"'
+      ),
+    ],
+    [
+      "a schema or admission refusal",
+      line(
+        "WARN",
+        "dispatch: reference excerpt reconciliation cannot read the document; its mentions keep the document's name",
+        'artifact=0198 error="outside"'
+      ),
+    ],
+    [
       "a deletion",
       line(
         "INFO",

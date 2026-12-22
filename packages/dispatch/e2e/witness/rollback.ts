@@ -56,17 +56,24 @@ export function storedVector(state: string): string {
 }
 
 /** The messages b logs where it refuses a document's socket, update or settlement for the schema
- *  or for its admission, refuses or closes a socket, a write or a room's update for a document's
- *  delete, removal or retirement, finds, rebuilds or replaces a document's stored history, or
- *  fails a document's room, each the start of the `msg` the server's text log writes for it: from
+ *  or for its admission, or where another of its readers (the block index, the refs forms index,
+ *  the reference excerpts, an approval's carry, an issue's ask states) skips, defers or leaves a
+ *  document holding an element b's build cannot read or outside the Proof schema; refuses or
+ *  closes a socket, a write or a room's update for a document's delete, removal or retirement;
+ *  finds, rebuilds or replaces a document's stored history; or fails a document's room. Each is
+ *  the start of the `msg` the server's text log writes for it: from
  *  packages/envoy/internal/dispatch/docs of this tree and of legion-envoy-v42.1.0, the release
  *  `--previous-release` builds for this tree's merge base, socket_admission.go,
  *  schema_admission.go, websocket.go, replica.go, settlement.go and page_update_check.go (schema
- *  and admission), deleted_socket.go, service.go, settlement.go, settlement_version.go and
- *  retire.go (deletion), upload_rebuild.go, decision_step_restore.go, room_catch_up.go,
- *  service.go and livewrite.go (stored history), and service.go's failRoomLocked (a failed room,
- *  which its eviction closes with every socket in it) and websocket.go's logLoadFailure (a
- *  room's failed load, which ygo answers each waiting socket with a 500). */
+ *  and admission), block_index.go, closed_version_blocks.go, refs_forms.go,
+ *  reference_excerpts.go, approval_carry.go and ask_lifecycle.go (another reader's skip; the
+ *  block index's two lines that cannot read and the reference excerpts' line that cannot read
+ *  the document also name a history that cannot load or a version that does not render),
+ *  deleted_socket.go, service.go, settlement.go, settlement_version.go and retire.go (deletion),
+ *  upload_rebuild.go, decision_step_restore.go, room_catch_up.go, service.go and livewrite.go
+ *  (stored history), and service.go's failRoomLocked (a failed room, which its eviction closes
+ *  with every socket in it) and websocket.go's logLoadFailure (a room's failed load, which ygo
+ *  answers each waiting socket with a 500). */
 const REPORTED: readonly (readonly [kind: string, messages: readonly string[]])[] = [
   [
     "a schema or admission refusal",
@@ -86,6 +93,14 @@ const REPORTED: readonly (readonly [kind: string, messages: readonly string[]])[
       "dispatch: refuse a page's document update that inserts what the Proof schema never admits",
       "dispatch: refuse a parked part of a page's document update that inserts what the Proof schema never admits",
       "dispatch: store the refusal of a parked part of a page's document update",
+      "dispatch: block index skipped a document holding an element this build cannot read",
+      "dispatch: block index cannot read the document",
+      "dispatch: block index cannot read back a document version",
+      "dispatch: refs forms index skipped a document holding an element this build cannot read",
+      "dispatch: reference excerpt reconciliation deferred a document holding an element this build cannot read",
+      "dispatch: reference excerpt reconciliation cannot read the document",
+      "dispatch: skip carrying an approval over a document version outside the Proof schema",
+      "dispatch: leave the ask blocks of a document outside Proof schema",
     ],
   ],
   [
