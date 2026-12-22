@@ -142,9 +142,9 @@ type recordingRunner struct {
 	tools map[string]string
 	// othersBound, when set, is the bound every command but the checkout (isCheckout) runs under
 	// in place of the one provisioning gave it, which Calls still records: a case about the
-	// checkout's bound gives the rest what remains of the test binary's deadline, so a loaded
-	// machine slowing one of them past timeout fails nothing, while Timeout still reports timeout
-	// as the budget provisioning hands out.
+	// checkout's bound gives the rest testwait.Remaining, so a loaded machine slowing one of them
+	// past timeout fails nothing, while Timeout still reports timeout as the budget provisioning
+	// hands out.
 	othersBound time.Duration
 
 	mu           sync.Mutex

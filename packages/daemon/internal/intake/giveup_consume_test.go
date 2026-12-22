@@ -50,9 +50,9 @@ func TestAMessageWhoseHandlerAlwaysFailsIsGivenUpAfterItsCountAndItsHour(t *test
 	// window the machine can outrun lets the machine decide a gap. consumerSpec's 200 ms is of the
 	// size of this consumer's own work outside the progress keeper: the redelivery note's
 	// transaction and the keeper's first tick before its first report, and the failure record's
-	// transaction after the keeper stops. So the window is what is left of the test binary's
-	// deadline (testwait.Remaining), and only the nak makes the message due again. The handler
-	// limit stays the one the 200 ms window derives, so no other bound of this test grows.
+	// transaction after the keeper stops. So the window is testwait.Remaining, and only the nak
+	// makes the message due again. The handler limit stays the one the 200 ms window derives, so no
+	// other bound of this test grows.
 	spec.HandlerLimit, _ = HandlerLimitFor(spec.AckWait)
 	spec.AckWait = testwait.Remaining(t)
 	var mu sync.Mutex

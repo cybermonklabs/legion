@@ -44,11 +44,10 @@ type claimsAnswer struct {
 	out, errb string
 }
 
-// answerOf runs args as the legion command and waits for it to exit, with the test binary's
-// deadline less 30 s as its one bound (testwait.Receive). A command its --wait never ends fails
-// by what, and one a loaded machine makes slow passes: that the call returns at all, refused with
-// a reason naming its --wait bound, which it prints only once that bound has run out, is what
-// shows the --wait ended it.
+// answerOf runs args as the legion command and waits for it to exit with testwait.Receive. A
+// command its --wait never ends fails by what, and one a loaded machine makes slow passes: that
+// the call returns at all, refused with a reason naming its --wait bound, which it prints only
+// once that bound has run out, is what shows the --wait ended it.
 func answerOf(t *testing.T, what string, args []string) claimsAnswer {
 	t.Helper()
 	done := make(chan claimsAnswer, 1)

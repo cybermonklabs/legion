@@ -75,10 +75,10 @@ type ownerStepsLive struct {
 // seven issues of one project: the first walks its owner's plan `implementer reviewer`, the second
 // the default steps, the third finishes the default walk and checks its rows before and after deletion,
 // the fourth is given a plan Legion refuses and then a plan whose rows are deleted before its
-// gate opens, the fifth is refused the plan `tester implementer` and then walks its owner's
-// plan `implementer reviewer tester`, the sixth finishes its implementer's step with one call
-// carrying its report and then waits on CI, and the seventh declares such a wait whose CI never
-// settles.
+// gate opens, the fifth is refused the plan `tester implementer reviewer` and then walks its
+// owner's plan `implementer reviewer tester`, the sixth finishes its implementer's step with one
+// call carrying its report and then waits on CI, and the seventh declares such a wait whose CI
+// never settles.
 //
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newOwnerStepsLive).
 func TestOwnerStepsLive(t *testing.T) {
@@ -131,7 +131,7 @@ func TestOwnerStepsLive(t *testing.T) {
 	})
 	l.check("control-tester-first", func() {
 		l.on(anyOrder)
-		l.note("register_plan of `tester implementer` on %s: 409 %s; %s holds no plan rows", anyOrder, strings.TrimSpace(l.testerFirstRefused()), anyOrder)
+		l.note("register_plan of `tester implementer reviewer` on %s: 409 %s; %s holds no plan rows", anyOrder, strings.TrimSpace(l.testerFirstRefused()), anyOrder)
 	})
 	l.check("walk-any-order", func() {
 		l.on(anyOrder)

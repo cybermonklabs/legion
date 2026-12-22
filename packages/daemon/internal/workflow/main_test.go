@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
@@ -28,6 +29,7 @@ const workflowTestParallelism = 4
 // template migratedPool clones its databases from (testpg.Main) and shuts down testnats'
 // in-process servers (testnats.Main).
 func TestMain(m *testing.M) {
+	fixtureenv.MustGuard()
 	if err := flag.Set("test.parallel", strconv.Itoa(workflowTestParallelism)); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)

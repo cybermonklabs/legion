@@ -52,7 +52,7 @@ func init() {
 // microVMPlan is what the stage builds and runs: a role layout under Mount, which it covers with a
 // memory filesystem of its own, and the generations of Case, with Row the stop path's state row
 // where Case is "state". Deadline is when a wait of the stage's or of its agents' gives up: the
-// case's beforeDeadline, which ends before the stage's own -test.timeout (reentry), so a wait spent
+// case's waitBound, which ends before the stage's own -test.timeout (reentry), so a wait spent
 // to it still leaves the stage its time to print what it read.
 type microVMPlan struct {
 	Mount    string

@@ -347,7 +347,7 @@ bun_test(
     bun_args = ["--update-timings"],
     data = _PLUGIN_DATA,
     deadline = 1800,
-    git_index = True,
+    git_index = "objects",
     output_files = ["test-timings.json"],
     script = "test:main",
     services = [
@@ -389,7 +389,7 @@ bun_test(
         _ROW_PROGRAMS_ENV,
         LEGION_E2E_DISPATCH_STACK = "1",
     ),
-    git_index = True,
+    git_index = "objects",
     output_files = ["test-timings.json"],
     overlay = API_GENERATED,
     script = "test:main",
@@ -417,7 +417,7 @@ bun_test(
     data = _GO_DATA + _RIG_BINARIES.values(),
     deadline = 1200,
     env = _RIG_ENV,
-    git_index = True,
+    git_index = "objects",
     overlay = API_GENERATED,
     script = None,
     services = [
@@ -450,7 +450,7 @@ bun_test(
         "SKILL_SCENARIOS_REPOSITORY_PARSERS": "$(rlocationpath :repository_parsers)",
         "SKILL_SCENARIOS_SERVED_PARSERS": "$(rlocationpath :served_parsers)",
     },
-    git_index = True,
+    git_index = "objects",
     overlay = API_GENERATED,
     script = None,
     tags = [
@@ -474,7 +474,7 @@ bun_test(
     data = _RIG_DATA,
     deadline = 1200,
     env = {"SKILL_SCENARIOS_JUDGE_IMAGE": IMAGE_TAGS["//bazel/images:ci_ubuntu_24_04"]},
-    git_index = True,
+    git_index = "objects",
     images = ["//bazel/images:ci_ubuntu_24_04"],
     overlay = API_GENERATED,
     script = None,
@@ -496,7 +496,7 @@ bun_test(
     before = _LANES_BEFORE,
     data = _RIG_DATA,
     deadline = 3600,
-    git_index = True,
+    git_index = "objects",
     script = "test:score",
     tags = [
         "block-network",
