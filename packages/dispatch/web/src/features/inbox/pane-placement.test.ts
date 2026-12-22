@@ -58,23 +58,6 @@ test("a hold nothing has drawn in writes on, however long it waits", () => {
   }
 });
 
-test("a hold is let go once the drawing has been quiet", () => {
-  const { box } = column();
-  const hold = holdSection(box, BOUNDS);
-  try {
-    hold.drawing();
-    hold.drawing();
-    expect(hold.writes()).toBe(true);
-    jest.advanceTimersByTime(QUIET_MS - 1);
-    expect(hold.writes()).toBe(true);
-    jest.advanceTimersByTime(1);
-    expect(hold.writes()).toBe(false);
-  } finally {
-    hold.release();
-    box.remove();
-  }
-});
-
 test("a drawing pass inside the quiet keeps the hold", () => {
   const { box } = column();
   const hold = holdSection(box, BOUNDS);

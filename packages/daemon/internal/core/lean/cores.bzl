@@ -74,7 +74,10 @@ _FUZZ_TIMEOUT = 2100
 # step-workflow (1024 seeds: 14.2 s there, 6.4 s on the pod) and 4.1 times for step-daemon (48
 # seeds and the fixed cases: 10.3 s there, 2.5 s on the pod). On that pod step-workflow took 68 s at
 # 12000 seeds, about 150 s on CI's runner, and step-daemon 51 s at 900, about 209 s there (1600
-# seeds took 72 s, about 295 s there).
+# seeds took 72 s, about 295 s there). close-wait's entry test compares 20000 generated facts from
+# 6532 (record/leancopy's genSeedBase and genSeedCount), and that whole test, its fixed cases
+# included, took 65 s on such a pod, so 10000 more seeds stay well inside the deadline even at
+# step-daemon's 4.1 times there.
 #
 # A run target's finding becomes a fixed seed by a pull request: a failing seed <n> (the run's
 # `difference at seed <n>` lines, failures.txt, or a fuzz run's kept input, which holds the seed)
@@ -84,6 +87,7 @@ _FUZZ_TIMEOUT = 2100
 # without -test.fuzz, so the fixed-seed test and the entry test run it from then on. Where the package
 # has no testdata directory yet, `bazel run //:gazelle` adds it to its go_test's data.
 _FIXED_SEEDS = {
+    "close-wait": struct(base = 26532, count = 10000, test = "^TestCloseWaitAgreesWithLean$/^generated$"),
     "step-daemon": struct(base = 6580, count = 900, test = "^TestWorkflowStepAgreesWithLean$"),
     "step-workflow": struct(base = 7556, count = 12000, test = "^TestStepAgreesWithLean$/^seeds$"),
 }
