@@ -66,20 +66,23 @@ export GOROOT="${go%/bin/go}" GOMODCACHE="$work/cache" GOFLAGS=-modcacherw GOTOO
 cd "$tree"
 # A build of this tree runs in the workspace the tree carries, and the workspace's own version
 # choice can be higher than any one module's requirements, so both downloads run in both modes:
-# the workspace's, for what a build of the tree resolves, and each module's own. The modules are
-# the ones go.work uses, which a build of the tree compiles; with no go.work, every module of the
-# tree. A module the workspace does not use is no part of that build, and it can ask a newer go
-# than the SDK this runs, which GOTOOLCHAIN=local refuses: a module built with a toolchain of its
-# own, or a fixture under testdata.
-if [ -f go.work ]; then
-  "$go" work edit -json | sed -n 's/^[[:space:]]*"DiskPath": "\(.*\)",\{0,1\}$/\1/p' > "$work/modules"
-  "$go" mod download
+# the workspace's, for what a build of the tree resolves, and each module's own. In workspace mode
+# the modules are every go.mod of the tree, each of which the caller chose by naming it, a module
+# no go.work uses among them (a release a test builds from its own go.mod). In released mode they
+# are the ones the commit's go.work uses, which a build of the commit compiles, or every module of a
+# tree with no go.work: a released tree is a whole commit, whose other modules nobody chose and
+# which can ask a newer go than the SDK this runs, which GOTOOLCHAIN=local refuses.
+if [ -f go.work ] && [ "$mode" = released ]; then
+  "$go" work edit -json | sed -n 's/^[[:space:]]*"DiskPath": "\(.*\)",\{0,1\}$/\1/p' | LC_ALL=C sort > "$work/modules"
 else
-  find . -name node_modules -prune -o -name go.mod -print | sed 's|/go\.mod$||' > "$work/modules"
+  find . -name node_modules -prune -o -name go.mod -print | LC_ALL=C sort | sed 's|/go\.mod$||' > "$work/modules"
+fi
+if [ -f go.work ]; then
+  "$go" mod download
 fi
 while IFS= read -r module; do
   (cd "$module" && GOWORK=off "$go" mod download)
-done < <(LC_ALL=C sort "$work/modules")
+done < "$work/modules"
 
 module_files_of > "$work/files-after"
 if ! diff "$work/files-before" "$work/files-after" >&2; then
