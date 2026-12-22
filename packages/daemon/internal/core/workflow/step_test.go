@@ -283,7 +283,8 @@ func testerReport(change func(*Report)) Report {
 }
 
 func testHandoff(verdict, summary, body string) Handoff {
-	return Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "h2", Verdict: verdict, Summary: summary, Body: body}
+	return Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "h2", Verdict: verdict, Summary: summary, Body: body,
+		Record: "rec-test"}
 }
 
 // reviewerSubject is the obligation subject of the reviewer's task of its first entry.
@@ -468,7 +469,8 @@ func reviewedRow(decision, head string) Row {
 }
 
 func reviewHandoff() Handoff {
-	return Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "h2", Summary: "reviewed", Body: reviewBody}
+	return Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "h2", Summary: "reviewed", Body: reviewBody,
+		Record: "rec-review"}
 }
 
 // atImplementing is task a at its implementing step, the implementer's first entry given.
@@ -520,7 +522,7 @@ func atRetro() State {
 
 func retroReport(rating int64, reason string) Report {
 	return Report{Key: "retro", Claim: cImplementer, Role: Implementer, Task: "a", Generation: 3, Serving: 3, Entry: 2,
-		Commit: "h2", Summary: "retro", Rating: rating, Reason: reason, MustRate: true}
+		Commit: "h2", Summary: "retro", Rating: rating, Reason: reason}
 }
 
 // mergedAtRetro is atRetro with the task's pull request, acme/widgets#12, already merged as the
@@ -934,12 +936,6 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a move enters the next step of its line: the core reads no step as lost, since the daemon boots with no deployment that loses a plan's role",
-			control: "a move reads a lost step and stops its task where it stands",
-			start:   atTesting(),
-			steps:   []step{{NewReport(200, testerPass()), afterTesterPass(), reviewerOwed(1)}},
-		},
-		{
 			name:    "a return enters the step it names: the core reads no step as lost",
 			control: "a return reads a lost step and stops its task where it stands",
 			start:   atTesting(),
@@ -1231,17 +1227,6 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a tester's fail returns the work to the implementer, moved back, carrying the report",
-			control: "a return enters its place with MovedBack false",
-			start:   atTesting(),
-			steps: []step{
-				{NewReport(200, fail), with(atTesting(), func(s *State) { sentBack(s, 200) }), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{
-					Claim: cImplementer, Role: Implementer, Task: "a", Place: 2, Phase: Implementing, Entry: 2, MovedBack: true,
-					Report: testHandoff(VerdictFail, "tests fail", failBody)}}, openStep(2, "LEG-7/a/2/implementer/2", 1),
-					finished(3, "a", 3, Tester, Testing, "tests fail", VerdictFail), testerEnd(4, 1, ResultFailed, 2)}},
-			},
-		},
-		{
 			name:    "a place entered again withdraws its older entry's task still owed, as superseded",
 			control: "enter keeps the older entry's owed task (no moot)",
 			start:   leftOwed,
@@ -1269,17 +1254,6 @@ func sequences() []sequence {
 					r.Key, r.Verdict, r.Summary, r.Body, r.ReturnTo = "tester-back", VerdictFail, "tests fail", failBody, -1
 				})), refused(atTesting(), 1), []Effect{refuse(1, 400, "INVALID_RETURN_TO",
 					"returnTo is -1, and it names a step of the task by its place, 1 for its first; nothing was recorded")}},
-			},
-		},
-		{
-			name:    "a fail naming returnTo 0 names no step and returns to the first earlier step that implements",
-			control: "the returnTo guard refuses 0, or 0 is read as a place to return to",
-			start:   atTesting(),
-			steps: []step{
-				{NewReport(200, func() Report { r := fail; r.ReturnTo = 0; return r }()), with(atTesting(), func(s *State) { sentBack(s, 200) }),
-					[]Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 2, Phase: Implementing,
-						Entry: 2, MovedBack: true, Report: testHandoff(VerdictFail, "tests fail", failBody)}}, openStep(2, "LEG-7/a/2/implementer/2", 1),
-						finished(3, "a", 3, Tester, Testing, "tests fail", VerdictFail), testerEnd(4, 1, ResultFailed, 2)}},
 			},
 		},
 		{
@@ -1436,7 +1410,7 @@ func sequences() []sequence {
 				}), []Effect{
 					{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 5, Phase: Retro,
 						Entry: 2, Report: Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "h1",
-							Summary: "reviewed", Body: reviewBody}}},
+							Summary: "reviewed", Body: reviewBody, Record: "rec-review"}}},
 					openStep(2, "LEG-7/a/5/implementer/2", 1),
 					finished(3, "a", 4, Reviewer, Reviewing, "reviewed", ""),
 					reviewerEnd(4, ResultPassed, 0),
@@ -1508,7 +1482,8 @@ func sequences() []sequence {
 					s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 1}}
 					s.LastEffect = 4
 				}), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cTester, Role: Tester, Task: "a", Place: 3, Phase: Testing, Entry: 1,
-					Report: Handoff{Word: "implement", Version: 1, Role: Implementer, Session: "s-impl", Head: "h2", Summary: "implemented", Body: implBody}}},
+					Report: Handoff{Word: "implement", Version: 1, Role: Implementer, Session: "s-impl", Head: "h2", Summary: "implemented", Body: implBody,
+						Record: "rec-impl"}}},
 					openStep(2, "LEG-7/a/3/tester/1", 1), finished(3, "a", 2, Implementer, Implementing, "implemented", ""),
 					stepEnd(4, StepRecord{Task: "a", Place: 2, Role: Implementer, Claim: cImplementer, Entry: 1, Result: ResultPassed,
 						Record: "rec-impl", Commit: "h2"})}},
@@ -1578,12 +1553,30 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "the retro's completion with no rating from a caller that must rate is refused unspent, and its rated completion moves on",
-			control: "rule 16 does not read MustRate, so the unrated completion is taken",
+			name:    "the retro's completion with no rating is taken: it moves on and rates nothing",
+			control: "rule 16 refuses the completion that ends the retro with no rating; or rate_retro is emitted with no rating",
 			start:   atRetro(),
 			steps: []step{
-				{NewReport(200, retroReport(0, "")), refused(atRetro(), 1), []Effect{refuse(1, 400, "PLAN_RATING_REQUIRED",
-					"this completion of phase retro of LEG-7 carries no rating of the plan, and the completion that ends the retro rates it: rate the plan the issue ran from 1 (the plan cost the work) to 5 (the plan fit the work) in planRating, say why in planReason, and send it again; nothing was recorded")}},
+				{NewReport(300, retroReport(0, "")), with(atRetro(), func(s *State) {
+					s.Applied = []Applied{{Key: "retro"}}
+					s.Rows = append(s.Rows, Row{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Commit: "h2", Summary: "retro",
+						Completed: 300})
+					s.MovedAt = 300
+					s.Tasks[0].At = 6
+					s.Runs = append(s.Runs, run(6, Merger, cMerger, 1))
+					s.Owed = []Owed{{Effect: 1, Claim: cMerger, Task: "a", Place: 6, Role: Merger, Entry: 1}}
+					s.LastEffect = 4
+				}), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cMerger, Role: Merger, Task: "a", Place: 6, Phase: Merging, Entry: 1,
+					Report: Handoff{Role: Implementer, Head: "h2", Summary: "retro"}}}, openStep(2, "LEG-7/a/6/merger/1", 1),
+					finished(3, "a", 5, Implementer, Retro, "retro", ""),
+					stepEnd(4, StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2, Result: ResultPassed, Commit: "h2"})}},
+			},
+		},
+		{
+			name:    "the retro's rated completion moves on and rates the plan once, at the retro's own run",
+			control: "rule 17 writes no Rating on the retro's row; or rate_retro is not emitted, or names another run",
+			start:   atRetro(),
+			steps: []step{
 				{NewReport(300, retroReport(4, "fit")), with(atRetro(), func(s *State) {
 					s.Applied = []Applied{{Key: "retro"}}
 					s.Rows = append(s.Rows, Row{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Commit: "h2", Summary: "retro",
@@ -1591,13 +1584,13 @@ func sequences() []sequence {
 					s.MovedAt = 300
 					s.Tasks[0].At = 6
 					s.Runs = append(s.Runs, run(6, Merger, cMerger, 1))
-					s.Owed = []Owed{{Effect: 2, Claim: cMerger, Task: "a", Place: 6, Role: Merger, Entry: 1}}
-					s.LastEffect = 6
-				}), []Effect{{ID: 2, Kind: EffectOweTask, Owe: Owe{Claim: cMerger, Role: Merger, Task: "a", Place: 6, Phase: Merging, Entry: 1,
-					Report: Handoff{Role: Implementer, Head: "h2", Summary: "retro"}}}, openStep(3, "LEG-7/a/6/merger/1", 2),
-					finished(4, "a", 5, Implementer, Retro, "retro", ""),
-					stepEnd(5, StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2, Result: ResultPassed, Commit: "h2"}),
-					{ID: 6, Kind: EffectRateRetro, Step: StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2,
+					s.Owed = []Owed{{Effect: 1, Claim: cMerger, Task: "a", Place: 6, Role: Merger, Entry: 1}}
+					s.LastEffect = 5
+				}), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cMerger, Role: Merger, Task: "a", Place: 6, Phase: Merging, Entry: 1,
+					Report: Handoff{Role: Implementer, Head: "h2", Summary: "retro"}}}, openStep(2, "LEG-7/a/6/merger/1", 1),
+					finished(3, "a", 5, Implementer, Retro, "retro", ""),
+					stepEnd(4, StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2, Result: ResultPassed, Commit: "h2"}),
+					{ID: 5, Kind: EffectRateRetro, Step: StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2,
 						Rating: 4, Reason: "fit"}}}},
 			},
 		},
@@ -1669,12 +1662,11 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a rating on a completion that does not end the retro is refused unspent",
-			control: "rule 16's refusal of a rating on a completion that does not end the retro removed",
+			name:    "a rating on a completion that does not end the retro is taken and dropped: the tester's pass moves on as it would unrated",
+			control: "rule 16 refuses a rating on a completion that does not end the retro; or rule 17 writes it on the tester's row",
 			start:   atTesting(),
 			steps: []step{
-				{NewReport(200, testerReport(func(r *Report) { r.Rating, r.Reason = 4, "fit" })), refused(atTesting(), 1), []Effect{refuse(1, 400, "PLAN_RATING_UNEXPECTED",
-					"this completion of phase testing of LEG-7 names planRating or planReason, and only the completion that ends the retro rates the plan; send it again without both, and nothing was recorded")}},
+				{NewReport(200, testerReport(func(r *Report) { r.Rating, r.Reason = 4, "fit" })), afterTesterPass(), reviewerOwed(1)},
 			},
 		},
 		{

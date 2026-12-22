@@ -1,5 +1,5 @@
-// test-times writes .github/ci/test-times.json from completed, fresh CI runs (table) and folds
-// later runs into it (supplement).
+// test-times writes .github/ci/test-times.json from completed, fresh CI runs (table), folds
+// later runs into it (supplement), and counts the tests a set of labels reaches (reach).
 // The selector uses each target's executed test time to balance its legs. A row is
 // the sum of executed attempts across shards, not a pull-request percentile;
 // when multiple runs measure a target, it is the largest sum. Cached attempts
@@ -26,6 +26,13 @@
 // in a warning; a run that executed no test is refused. Each target a run executed gets the row of
 // its largest sample across the runs; every other row keeps its earlier measurement, head, runs
 // and limits stay as they were, and supplemental_heads names each run with its head.
+//
+//	test-times reach --labels <file> --times <test-times.json>
+//
+// reach reads one Bazel label a line, as bazel query --output=label writes them, and prints
+// targets=<n> measured=<m> seconds=<s>: s sums the table's uncached_seconds over the labels it
+// holds a row for. Then one UNMEASURED <label> line for each label it holds none for. A labels
+// file with no label prints UNKNOWN and exits 2.
 package main
 
 import (
@@ -39,7 +46,8 @@ import (
 )
 
 const usage = "usage: test-times table --pack-runs <ids> --artifacts <dir> [flags]\n" +
-	"       test-times supplement --runs <ids> --artifacts <dir> [--root <checkout>] [--out <file>]\n"
+	"       test-times supplement --runs <ids> --artifacts <dir> [--root <checkout>] [--out <file>]\n" +
+	"       test-times reach --labels <file> --times <test-times.json>\n"
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
@@ -49,6 +57,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runTable(args[1:], stdout, stderr)
 	case len(args) > 0 && args[0] == "supplement":
 		return runSupplement(args[1:], stdout, stderr)
+	case len(args) > 0 && args[0] == "reach":
+		return runReach(args[1:], stdout, stderr)
 	}
 	fmt.Fprint(stderr, usage)
 	return 2

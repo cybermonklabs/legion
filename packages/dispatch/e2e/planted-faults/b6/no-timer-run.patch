@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/e2e/traffic.ts b/packages/dispatch/e2e/traffic.ts
+--- a/packages/dispatch/e2e/traffic.ts
++++ b/packages/dispatch/e2e/traffic.ts
+@@ -426,6 +426,8 @@ export async function expectNothingLater(
+     await page.evaluate((property) => Reflect.get(window, property) === true, LOAD_ON_CLOCK),
+     "the page loaded before its clock was installed, so its timers cannot be run forward: watch the load with watchLoad"
+   ).toBe(true);
++  // Planted fault (e2e/planted-faults/b6): the helper runs no page timer forward.
++  if (LOAD_QUIET_MS > 0) return;
+   await test.step(`run the page's clock ${LOAD_QUIET_MS} ms at a time until a run starts no request`, async () => {
+     const deadline = Date.now() + 30_000;
+     for (;;) {

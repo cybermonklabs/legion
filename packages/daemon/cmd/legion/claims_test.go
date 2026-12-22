@@ -91,21 +91,29 @@ func (s *memoryClaims) Machine(token legionclaim.Token) (*supervise.Machine, boo
 	return m, ok
 }
 
-func (s *memoryClaims) Create(ctx context.Context, c supervise.Claim, _ string) (*supervise.Machine, bool, error) {
+func (s *memoryClaims) MachineOf(_ context.Context, token legionclaim.Token) (*supervise.Machine, func(), bool, error) {
+	m, ok := s.Machine(token)
+	if !ok {
+		return nil, nil, false, nil
+	}
+	return m, func() {}, true, nil
+}
+
+func (s *memoryClaims) Create(ctx context.Context, c supervise.Claim, _ string) (*supervise.Machine, func(), bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if m, ok := s.machines[c.Token]; ok {
-		return m, false, nil
+		return m, func() {}, false, nil
 	}
 	if err := s.deps.Store.PutClaim(ctx, c); err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	m, err := supervise.NewMachine(s.ctx, s.deps, c)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	s.machines[c.Token] = m
-	return m, true, nil
+	return m, func() {}, true, nil
 }
 
 // supervised is every claim the machines hold, in token order: the daemon's whole list, which each
@@ -357,7 +365,7 @@ type operatorDaemon struct {
 	tokenFile       string
 }
 
-func newOperatorDaemon(t *testing.T) *operatorDaemon {
+func newOperatorDaemon(t *testing.T, options ...func(*api.Options)) *operatorDaemon {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -377,11 +385,15 @@ func newOperatorDaemon(t *testing.T) *operatorDaemon {
 	// The server reads a record of its own: the operator's spawn reads the claim of the agent on the
 	// role's step (api's workerToken) before it reaches a claim machine.
 	records := testpg.CloneStore(t, "legion_cmd_claims")
-	handler := api.NewServer("127.0.0.1", 0, api.Options{
+	opts := api.Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: claims, Trees: claims, Releaser: rt, BootTokens: tokens, Project: claimsProject, OperatorToken: claimsOperatorToken, Log: quiet,
 		Pool: records.Pool(), Record: record.NewStore(),
-	}).Handler
+	}
+	for _, option := range options {
+		option(&opts)
+	}
+	handler := api.NewServer("127.0.0.1", 0, opts).Handler
 
 	d := &operatorDaemon{t: t, runtime: rt, conns: conns, claimSupervisor: claims, tokenFile: writeFile(t, "operator-token", claimsOperatorToken+"\n")}
 	d.recordingDaemon = serveRecorded(t, handler)
@@ -1010,6 +1022,71 @@ func TestAWorkerReportedHeadIsPrintedQuoted(t *testing.T) {
 	}
 }
 
+func TestStateSummariesNameEveryClaimOfARole(t *testing.T) {
+	t.Parallel()
+	const first = "legion-legion-legion-209-implementer"
+	const second = "legion-legion-legion-209-implementer-2"
+	var issue api.Issue
+	err := json.Unmarshal([]byte(`{
+		"key":"LEGION-209",
+		"claims":{
+			"`+first+`":{"role":"implementer","claim":{"state":"working","updateRound":"pod:round","step":{"tool":"bash","callId":"one","startedAt":"2026-12-01T00:00:00Z"}}},
+			"`+second+`":{"role":"implementer","claim":{"state":"working","updateRound":"pod:round","step":{"tool":"bash","callId":"two","startedAt":"2026-12-01T00:00:00Z"}}}
+		}
+	}`), &issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issues := map[string]api.Issue{"LEGION-209": issue}
+	wantRounds := "open update rounds: 1 — LEGION-209 on pod:round: implementer " + first + ", implementer " + second
+	wantCalls := "agents in a tool call: 2 — LEGION-209 implementer " + first +
+		` "bash one since 2026-12-01T00:00:00Z"; LEGION-209 implementer ` + second +
+		` "bash two since 2026-12-01T00:00:00Z"`
+	if got := roundsSummary(issues); got != wantRounds {
+		t.Errorf("round summary = %q, want %q", got, wantRounds)
+	}
+	if got := openCallsSummary(issues); got != wantCalls {
+		t.Errorf("call summary = %q, want %q", got, wantCalls)
+	}
+	delete(issue.Claims, legionclaim.Token(first))
+	issues["LEGION-209"] = issue
+	if roundsSummary(issues) == wantRounds || openCallsSummary(issues) == wantCalls {
+		t.Error("the second-only summary matched both claims")
+	}
+}
+
+func TestStateSummariesUseLegacyClaimsOnlyWithoutTokenEntries(t *testing.T) {
+	t.Parallel()
+	var issues map[string]api.Issue
+	err := json.Unmarshal([]byte(`{
+		"LEGION-208": {
+			"claims": {},
+			"workers": {"tester":{"claim":{"state":"working","updateRound":"pod:legacy","step":{"tool":"bash","callId":"legacy","startedAt":"2026-12-01T00:00:00Z"}}}}
+		},
+		"LEGION-209": {
+			"claims": {"legion-legion-legion-209-implementer":{"role":"implementer","claim":{"state":"working","updateRound":"pod:current","step":{"tool":"bash","callId":"current","startedAt":"2026-12-01T00:00:00Z"}}}},
+			"workers": {"implementer":{"claim":{"state":"working","updateRound":"pod:current","step":{"tool":"bash","callId":"current","startedAt":"2026-12-01T00:00:00Z"}}}}
+		}
+	}`), &issues)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if issues["LEGION-208"].Claims == nil {
+		t.Fatal("the fixture must decode an empty, non-nil claim map")
+	}
+	if worker := issues["LEGION-209"].Workers[legionclaim.RoleImplementer].Claim; worker.UpdateRound == "" || worker.Step == nil {
+		t.Fatal("the fixture must decode the duplicate legacy claim's round and call")
+	}
+	wantRounds := "open update rounds: 2 — LEGION-208 on pod:legacy: tester; LEGION-209 on pod:current: implementer legion-legion-legion-209-implementer"
+	if got := roundsSummary(issues); got != wantRounds {
+		t.Errorf("round summary = %q, want %q", got, wantRounds)
+	}
+	wantCalls := `agents in a tool call: 2 — LEGION-208 tester "bash legacy since 2026-12-01T00:00:00Z"; LEGION-209 implementer legion-legion-legion-209-implementer "bash current since 2026-12-01T00:00:00Z"`
+	if got := openCallsSummary(issues); got != wantCalls {
+		t.Errorf("call summary = %q, want %q", got, wantCalls)
+	}
+}
+
 // A daemon that supervises no claim prints the pod-update line and nothing else: what the sweep
 // decided is a fact of the project rather than of any claim, and an operator served no line at all
 // could not tell a daemon that holds no issue back from a binary too old to know the limits.
@@ -1317,16 +1394,16 @@ func TestClaimsForgetSessionRequiresTheRecordedSession(t *testing.T) {
 	d.wantNothingReached()
 }
 
-// INFRA-945 R6: the one line a claim prints as says when the claim's idle pod was released, so an
-// operator reading `legion claims list` does not read it as a suspension someone must lift. A
-// claim of an agent the project's controller suspended says so too (#4065), so the operator
-// tells that suspension from its own: the controller's resume_agent lifts the controller's
-// suspension, where the operator's own is the operator's alone to lift. Every other claim prints
-// the state it is in, suspended by an operator among them. None of the four is in an update
-// round, in a tool call or refused by the leak check, so each line ends in the round, head, call
-// and leak-check cause columns' `-`, and none carries a failure record — the failed one is a
-// claim served by a
-// daemon older than that record — so each prints `-` for the cause beside its state as well
+// The one line a claim prints as says when the claim's idle pod was released, so an operator
+// reading `legion claims list` does not read it as a suspension someone must lift, and says the
+// same of a claim the project release stopped, which the daemon's next boot starts. A claim of an
+// agent the project's controller suspended says so too, so the operator tells that suspension from
+// its own: the controller's resume_agent lifts the controller's suspension, where the operator's
+// own is the operator's alone to lift. Every other claim prints the state it is in, suspended by
+// an operator among them. None of them is in an update round, in a tool call or refused by the
+// leak check, so each line ends in the round, head, call and leak-check cause columns' `-`, and
+// none carries a failure record — the failed one is a claim served by a daemon older than that
+// record — so each prints `-` for the cause beside its state as well
 // (TestTheClaimsListPrintsTheCause reads a line that carries one).
 func TestClaimLineNamesAReleasedClaimApartFromASuspendedAndAFailedOne(t *testing.T) {
 	t.Parallel()
@@ -1340,6 +1417,12 @@ func TestClaimLineNamesAReleasedClaimApartFromASuspendedAndAFailedOne(t *testing
 			claim: api.OperatorClaim{Token: "legion-legion-legion-208-implementer", Role: "implementer", Issue: "LEGION-208",
 				State: "suspended", SuspendedBy: "released", Generation: 3, PluginContract: api.DaemonAPIVersion()},
 			want: "legion-legion-legion-208-implementer implementer LEGION-208 suspended:released - 3 " + thisBinarysContract + " - - - -\n",
+		},
+		{
+			name: "stopped by the project release",
+			claim: api.OperatorClaim{Token: "legion-legion-legion-211-architect", Role: "architect", Issue: "LEGION-211",
+				State: "suspended", SuspendedBy: "project_release", Generation: 4, PluginContract: api.DaemonAPIVersion()},
+			want: "legion-legion-legion-211-architect architect LEGION-211 suspended:project_release - 4 " + thisBinarysContract + " - - - -\n",
 		},
 		{
 			name: "suspended by the operator",

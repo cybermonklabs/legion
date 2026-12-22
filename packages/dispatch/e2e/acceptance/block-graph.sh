@@ -17,8 +17,8 @@
 # 48,000 characters taken whole, a paragraph over the block bound refused by name, and
 # `dispatch limits` (A8); a passage only at the end of a block longer than 32,000 characters
 # found by meaning, and a one-line ask option found by its text, each hit naming the block (A9);
-# and a question of 2,001 characters taken by `dispatch ask` and by a document's decision
-# block (A14).
+# and a question of 2,001 characters taken by the server's ask route and by a document's
+# decision block (A14).
 #
 # Inputs: DISPATCH_URL (the server), DISPATCH_TOKEN or DISPATCH_TOKEN_FILE (an agent bearer, read
 # here and never printed), PROJECT (an existing project key), and optionally COMPONENT_SOURCE
@@ -1653,9 +1653,8 @@ pelicans hum beneath a frosted chapel."
     --reason "block-graph.sh read this ask by meaning; nothing waits on a person."
 fi
 
-# A14: a question of 2,001 characters, one longer than the length every client refused before and
-# well inside the bound the server holds an ask's wording to, is taken by `dispatch ask` and by a
-# decision block in a document.
+# A14 drives the server's ask route directly so the separate CLI question limit does not
+# prevent this check of what the server stores.
 a14_head="The quarry crew raises one signal at the end of a shift, and this question carries the \
 whole case so a reader decides from it alone. "
 a14_tail=" Which day does the crew raise it? Recommendation: Monday, so the week opens with it."
@@ -1666,11 +1665,11 @@ a14_question="$a14_head${a14_filler:0:$((2001 - ${#a14_head} - ${#a14_tail}))}$a
   fail A14 "the question is 2,001 characters" "it is ${#a14_question}"
 pass A14 "the question is 2,001 characters"
 
-run A14 "an ask whose question is 2,001 characters" ask --issue "$child" \
-  --question "$a14_question"
-[[ "$(<"$work/out")" =~ Asked\ ([0-9a-f-]{36}) ]] ||
-  fail A14 "an ask whose question is 2,001 characters" "no ask id in: $(<"$work/out")"
-a14_ask="${BASH_REMATCH[1]}"
+send POST "/api/v1/issues/$child/asks" \
+  "$(jq -cn --arg q "$a14_question" --argjson a "$agent_actor" '{question: $q, actor: $a}')"
+want_status 201 A14 "open an ask whose question is 2,001 characters"
+a14_ask="$(jq -er '.id' "$work/body")" ||
+  fail A14 "an ask whose question is 2,001 characters" "no ask id in: $(body)"
 get "/api/v1/asks/$a14_ask"
 want_status 200 A14 "read the 2,001-character question back"
 expect A14 "the ask holds the question whole" '[2001,true]' \

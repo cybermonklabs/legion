@@ -1,6 +1,7 @@
 # The deployment's git server
 
-By default every clone and fetch reaches GitHub, at `https://github.com/<owner>/<name>`, and git trusts the system's certificate authorities.
+By default Legion names `https://github.com/<owner>/<name>` for clones and fetches, and Git trusts the system's certificate authorities.
+In Kubernetes, an operator can supply Git routing and trust settings in the container's numbered Git environment without changing that stored origin.
 Two keys of `legion.yaml` move the repositories' git transport to a server of the deployment's own:
 
 ```yaml
@@ -16,7 +17,6 @@ A relative path is resolved against the directory of `legion.yaml` and made abso
 The daemon reads it at boot, and a file it cannot read or parse refuses the boot, as `legion config check` does.
 Under `runtime: kubernetes` every launch's start frame carries the bundle beside the role's system prompt, and a launch whose frame would pass that bound is refused before its pod is touched.
 Neither key moves GitHub's REST or GraphQL APIs, which the daemon, `gh` and the leak guard's visibility read still call.
-With neither key set, every URL, every provisioning command and every git environment is the one it was before the keys existed.
 
 **Where the origin reaches.**
 The daemon's own clones and fetches use it under `runtime: tmux`: the shared clone and its fetch (`workspace.Request.Origin` in `packages/daemon/internal/workspace/config.go`, a `workspace.GitOrigin` of `origin.go`), and the fetch of a reviewer's recorded commits into the issue's object store (`ensureReviewObjects`, `packages/daemon/internal/daemon/outbox.go`).

@@ -13,6 +13,7 @@ go_library(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/serverwait",
     ],
 )
 
@@ -21,6 +22,7 @@ go_test(
     srcs = [
         "brokertokens_test.go",
         "export_test.go",
+        "grant_policy_retry_test.go",
         "grant_test.go",
     ],
     embed = [":brokertokens"],

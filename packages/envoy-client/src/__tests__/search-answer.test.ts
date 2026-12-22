@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
+  dispatchToolSpecs,
+  SEARCH_BROADENED_NOTICE,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
+  SEARCH_OPERATOR_PHRASE,
   type SearchAsk,
   type SearchResponse,
   type SearchResult,
@@ -490,5 +493,56 @@ describe("searchAnswer: a count that stopped at its cap", () => {
     expect(text.split("\n")[0]).toBe('1 result for "astrolabe" (showing 1-1 of 1000, 9 ms)');
     expect(text).not.toContain("1000+");
     expect(details).not.toHaveProperty("total_capped");
+  });
+});
+
+describe("searchAnswer: a broadened answer", () => {
+  // Where no item met the phrase, the -word or the OR a query writes, Dispatch drops those
+  // conditions, reads the words as plain words, and says so (query.broadened): the text says it on
+  // its own line under the count, and the details carry the flag, so neither a person nor an agent
+  // reads the hits as meeting the operators. An answer that is not broadened carries neither.
+  test("says no item met the operators, under the count, and carries broadened in the details", () => {
+    const search: SearchResponse = {
+      ...fakeSearchResponse([hit], { took_ms: 9 }),
+      query: { operators: [SEARCH_OPERATOR_PHRASE], broadened: true },
+    };
+    const { text, details } = searchAnswer(
+      search,
+      '"astrolabe drift"',
+      undefined,
+      "http://dispatch.test"
+    );
+
+    expect(text.split("\n")).toEqual([
+      '1 result for ""astrolabe drift"" (9 ms)',
+      "No item met the phrase, -word or OR as written, so those conditions were dropped.",
+      "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
+    ]);
+    expect(details.broadened).toBe(true);
+  });
+
+  test("an answer that is not broadened has no such line and no broadened detail", () => {
+    const { text, details } = searchAnswer(
+      fakeSearchResponse([hit], { took_ms: 9 }),
+      "astrolabe",
+      undefined,
+      "http://dispatch.test"
+    );
+
+    expect(text).not.toContain("No item met");
+    expect(details).not.toHaveProperty("broadened");
+  });
+
+  // An agent reads what a search means from the tool's description, before it reads any answer: the
+  // description says that where no item meets the operators the search drops them, and quotes the
+  // line such an answer prints, so the agent knows that line when it sees it.
+  test("the dispatch_search description says so and quotes the line a broadened answer prints", () => {
+    const description =
+      dispatchToolSpecs.find((spec) => spec.name === "dispatch_search")?.description ?? "";
+
+    expect(description).toContain(
+      "Where no item meets that, the search drops those conditions and reads the query's words as plain words"
+    );
+    expect(description).toContain(SEARCH_BROADENED_NOTICE);
   });
 });

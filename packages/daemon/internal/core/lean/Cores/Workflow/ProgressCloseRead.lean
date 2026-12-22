@@ -25,6 +25,40 @@ def SameView (x y : Task) : Prop :=
 
 theorem SameView.refl (x : Task) : SameView x x := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+theorem SameView.trans {x y z : Task} (h1 : SameView x y) (h2 : SameView y z) : SameView x z := by
+  obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10⟩ := h1
+  obtain ⟨b1, b2, b3, b4, b5, b6, b7, b8, b9, b10⟩ := h2
+  exact ⟨b1.trans a1, b2.trans a2, b3.trans a3, b4.trans a4, b5.trans a5, b6.trans a6, b7.trans a7, b8.trans a8,
+    b9.trans a9, b10.trans a10⟩
+
+/-- A task and the task with another wait are of one view: the hold for a verifying (`waitVerifying`) writes the wait
+alone. -/
+theorem SameView.wait (x : Task) (w : String) : SameView x { x with wait := w } :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Two finds of an id that the readers read alike: found on both or neither, and the same task but perhaps its wait,
+which no reader of the attestation reads (the hold for a verifying writes the wait alone, `waitVerifying`). -/
+def FoundAlike (p q : Task × Bool) : Prop := q.2 = p.2 ∧ ∃ w, q.1 = { p.1 with wait := w }
+
+theorem FoundAlike.of_eq {p q : Task × Bool} (h : p = q) : FoundAlike p q := by
+  subst h
+  exact ⟨rfl, p.1.wait, rfl⟩
+
+theorem FoundAlike.steps_eq {p q : Task × Bool} (h : FoundAlike p q) : stepsPassed q.1 = stepsPassed p.1 := by
+  obtain ⟨-, w, hw⟩ := h
+  rw [hw]
+  rfl
+
+theorem FoundAlike.done_eq {p q : Task × Bool} (h : FoundAlike p q) : inputDone q.1 = inputDone p.1 := by
+  obtain ⟨-, w, hw⟩ := h
+  rw [hw]
+  rfl
+
+/-- A find whose task differs only in its wait is the other find with that wait. -/
+theorem FoundAlike.eq {p q : Task × Bool} (h : FoundAlike p q) : ∃ w, q = ({ p.1 with wait := w }, p.2) := by
+  obtain ⟨h1, w, h2⟩ := h
+  exact ⟨w, Prod.ext h2 h1⟩
+
 /-- Two lists of tasks of one view at each index. -/
 def ViewsAgree (a b : List Task) : Prop := b.length = a.length ∧ ∀ j, SameView (a.getD j default) (b.getD j default)
 
@@ -187,7 +221,7 @@ theorem containsAttestationHeads_agree {a b : State} (h : ViewsAgree a.tasks b.t
   have hok : ∀ id, (Workflow.taskOf b.tasks id).2 = (Workflow.taskOf a.tasks id).2 := fun id => (h.find id).1
   have hph : ∀ id, (Workflow.taskOf b.tasks id).1.passedHead = (Workflow.taskOf a.tasks id).1.passedHead :=
     fun id => (h.find id).2.2.2.2.1
-  unfold containsAttestationHeads
+  unfold containsAttestationHeads heldAttestationHeads
   simp only [Id.run, hI, hR, hok, hph, he]
 
 /-- `neededAttestationHeads` reads of the tasks only their views. -/
@@ -226,9 +260,9 @@ theorem forIn_congr_mem {α β : Type} (l : List α) (init : β) {f g : α → �
     | done b => rfl
     | yield b => exact ih b fun a ha => h a (List.mem_cons_of_mem _ ha)
 
-/-- `joinInputs` reads the task of each id it joins, and the implementation inputs. -/
+/-- `joinInputs` reads the task of each id it joins, but its wait, and the implementation inputs. -/
 theorem joinInputs_congr {a b : List Task} {t : Task} (h1 : implementationInputs a t = implementationInputs b t)
-    (h2 : ∀ id ∈ t.needs ++ implementationInputs b t, Workflow.taskOf a id = Workflow.taskOf b id) :
+    (h2 : ∀ id ∈ t.needs ++ implementationInputs b t, FoundAlike (Workflow.taskOf a id) (Workflow.taskOf b id)) :
     joinInputs a t = joinInputs b t := by
   unfold joinInputs
   rw [h1]
@@ -236,7 +270,12 @@ theorem joinInputs_congr {a b : List Task} {t : Task} (h1 : implementationInputs
   congr 1
   apply forIn_congr_mem
   intro id hid r
-  rw [h2 id hid]
+  obtain ⟨w, hw⟩ := (h2 id hid).eq
+  rw [hw]
+  all_goals
+    generalize Workflow.taskOf a id = p
+    obtain ⟨u, f⟩ := p
+    rfl
 
 theorem joinedCurrent_congr {a b : List Task} {t : Task} (h : joinInputs a t = joinInputs b t) :
     joinedCurrent a t = joinedCurrent b t := by
@@ -244,9 +283,10 @@ theorem joinedCurrent_congr {a b : List Task} {t : Task} (h : joinInputs a t = j
   simp only [Id.run, h]
 
 theorem inputsDone_congr {a b : List Task} {t : Task}
-    (h : ∀ id ∈ t.needs, Workflow.taskOf a id = Workflow.taskOf b id) : inputsDone a t = inputsDone b t := by
+    (h : ∀ id ∈ t.needs, FoundAlike (Workflow.taskOf a id) (Workflow.taskOf b id)) :
+    inputsDone a t = inputsDone b t := by
   unfold inputsDone
-  have key : ∀ l : List String, (∀ id ∈ l, Workflow.taskOf a id = Workflow.taskOf b id) →
+  have key : ∀ l : List String, (∀ id ∈ l, FoundAlike (Workflow.taskOf a id) (Workflow.taskOf b id)) →
       l.all (fun id => (Workflow.taskOf a id).2 && inputDone (Workflow.taskOf a id).1) =
         l.all (fun id => (Workflow.taskOf b id).2 && inputDone (Workflow.taskOf b id).1) := by
     intro l
@@ -254,7 +294,8 @@ theorem inputsDone_congr {a b : List Task} {t : Task}
     | nil => intro _; rfl
     | cons x xs ih =>
       intro hl
-      simp only [List.all_cons, hl x List.mem_cons_self, ih fun id hid => hl id (List.mem_cons_of_mem _ hid)]
+      have hx := hl x List.mem_cons_self
+      simp only [List.all_cons, hx.1, hx.done_eq, ih fun id hid => hl id (List.mem_cons_of_mem _ hid)]
   exact key _ h
 
 /-- `joinInputs` is ready where every id it joins names a task that passed at a head. -/

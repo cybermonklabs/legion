@@ -3,18 +3,20 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", Auth: authAny,
+		Sight: sightPath,
 		Description: "Write one attestation of the issue {actor, step, entry, attempt, source_head, read_head, verdict, " +
 			"report?}, one declaration that /api/v1 and /api/v2 serve and answer alike: the verdict the step at {place} " +
 			"(from 1) of task {attester} gave in the plan's generation {generation} (from 1) on the work of task {task}. " +
 			"step is the attesting run's step record id, entry and attempt that run's entry and join attempt (0 or more), " +
-			"source_head the head of {task} the step read and read_head the head it read it at (each 40 lowercase " +
-			"hexadecimal digits), verdict pass, fail or read (a reviewer's completed read, no approval), and report the " +
+			"source_head the head of {task} the step read and read_head the head it read it at (each " + commitid.Words +
+			"), verdict pass, fail or read (a reviewer's completed read, no approval), and report the " +
 			"handoff the attesting completion named (a uuid; left out, null or empty for none). The Legion daemon writes " +
 			"each attestation under its key; a write whose attempt and entry are not below the ones the attestation " +
 			"holds replaces step, entry, attempt, source_head, read_head, verdict and report whole, a write below them " +

@@ -28,7 +28,7 @@ import (
 // TestListenerFollowsTheInterestRegistryAcrossNATSRestarts refuses (LEGION-278).
 // The lost consumer is held lost (testnats.HoldConsumerLost) until the drain is over: left alone,
 // nats.go puts a new one in its place once a heartbeat check passes in silence, and the end would
-// delete that one and warn of nothing (docs/testing.md, "A test that deletes a KV watcher's
+// delete that one and warn of nothing (docs/testing/a-test-that-deletes-a-kv-watchers-consumer.md, "A test that deletes a KV watcher's
 // consumer").
 func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 	t.Parallel()

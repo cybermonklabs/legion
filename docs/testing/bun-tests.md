@@ -22,7 +22,7 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   So anything a file creates, sets or writes at module scope or in a `describe` body survives a filtered run, and a directory must be made where the hooks run.
   Write into a reserved directory from a test body, or from a hook registered below the reservation, since nothing is at the path until that `beforeAll` has run and Bun runs a scope's hooks in the order they were registered.
   A `describe` whose rows are each `.skip` runs both its `beforeAll` and its `afterAll`, so a directory reserved in its body is made and removed as usual;
-  `describe.skipIf(true)` runs neither, so that directory is never made (`packages/test-fixtures/src/temporary-directories.test.ts` holds both).
+  `describe.skipIf(true)` runs neither, so that directory is never made.
   The fixture's own module body registers no hook, and cannot:
   Bun evaluates an imported module once per process, so a hook there would take the scope of whichever test file imported the fixture first, and every other file's directories would outlive their tests.
 
@@ -44,7 +44,7 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   It refuses the filesystem root and any candidate whose path or real path holds `?` or `\`, verifies it by making and removing a probe directory, and returns its real path.
   `{ outsideRepository: true }` omits the package cache and also refuses any root whose real path is inside the repository, including a symlink into it.
   A directory a Bun process watches with `fs.watch` goes there too:
-  Bun 1.4.4's `fs.watch` reads a `\` as a separator and fails with `ENOENT` on any path holding one, whether given as `.`, an absolute path, a `Buffer` or a file URL (`packages/pi-envoy/scripts/role-takeover/claude-client.test.ts` puts its MCP peer's state directory there).
+  Bun 1.4.4's `fs.watch` reads a `\` as a separator and fails with `ENOENT` on any path holding one, whether given as `.`, an absolute path, a `Buffer` or a file URL.
   Move only those paths to this root.
   Keep the other paths, such as `HOME`, `TMPDIR` and configuration files, under the suite's ordinary base so a dirty `TMPDIR` still exercises quoting.
 
@@ -149,7 +149,7 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   A port a process names as closed for its whole life is held bound and never listening (`holdRefusedPort` in `@legion/test-fixtures/refused-port`, which the outside-path-reach tests' `closedPort` takes), and a broker that must refuse and later answer at one address is a listener the row holds from its start, which drops each connection until it relays to the broker (`heldBrokerAddress` in `packages/claude-envoy/tests/channel-nats.test.ts`).
   A row that needs a port every connection to is refused holds one the same way, bound and never listening, for as long as the row dials it (`refusingOrigin` in `@legion/test-fixtures/refused-port`, called inside the row, so a hold that fails fails that row alone):
   the port of a server the test stopped is free for any other process to take, and port 1 is refused only while nothing on the machine listens there, which a privileged process, or any process of a container whose `ip_unprivileged_port_start` is 0, can.
-  For the same reason a row that checks a port was let go reads the socket itself, never a bind of the port: by its inode, in `/proc/net/tcp` and in each holder's `/proc/<pid>/fd` (`packages/envoy/internal/sockettest` for the Go tests of `packages/envoy`), or, for a socket that is bound and never listens, which `/proc/net/tcp` does not list, by the descriptor that held it (`refused-port.test.ts`).
+  For the same reason a row that checks a port was let go reads the socket itself, never a bind of the port: by its inode, in `/proc/net/tcp` and in each holder's `/proc/<pid>/fd` (`packages/envoy/internal/sockettest` for the Go tests of `packages/envoy`), or, for a socket that is bound and never listens, which `/proc/net/tcp` does not list, by the descriptor that held it.
 
 - Give a Bun process the test starts under a HOME of its own `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`, unless the row tests that cache or the process is a `dispatch` command a Playwright run of `packages/dispatch/e2e` starts (below).
   Where neither that variable nor `XDG_CACHE_HOME` names another place, Bun keeps its transpiler cache under HOME, so a child in an empty HOME writes a file and a rename for each module it caches (Bun caches only files above a size floor) before its own code runs: 282 for claude-envoy's channel server.

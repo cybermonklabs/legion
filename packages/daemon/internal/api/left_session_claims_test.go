@@ -377,7 +377,7 @@ func controllerOn(t *testing.T, h *harness, route, issue string, role claim.Role
 func failedController(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	token := claim.ControllerToken(testProject)
-	if _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+	if _, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Role: claim.RoleController, Generation: 1, State: supervise.StateFailed,
 		Session: "ses_controller", SessionFile: "/sessions/ses_controller.jsonl", FailureCause: supervise.CauseProviderError,
 		Failure: "a provider error that cannot clear ended this claim's turn",
@@ -392,8 +392,7 @@ func failedController(t *testing.T, h *harness) claim.Token {
 // it abandoned. A route that left nothing behind would prove nothing of the release.
 func wantLeftBehind(t *testing.T, h *harness, token claim.Token, session string) {
 	t.Helper()
-	m, _ := h.supervisor.Machine(token)
-	m.Wait()
+	settled(h, token)
 	if stored := h.stored(token); stored.Session == session || stored.Abandoned.Session != session {
 		t.Fatalf("%s records session %q and abandoned %q after the route, want %s left behind; this proves nothing",
 			token, stored.Session, stored.Abandoned.Session, session)

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+    `read_state`'s summary prints a blocked row's `cycle` after its blockers (`blocked <issue> on
+    <issue>... cycle <issue>`), so the controller sees a blocked_by cycle, which no wait ends by
+    itself, without a filtered read. The legend says what the word means and which acts of a
+    person end it.
+time: 2026-12-20T05:29:04Z
+custom:
+    Issue: INFRA-6532

@@ -2,6 +2,7 @@
   "GET /api/v1/agents/{session_id}/answers": [
     "/items",
     "/items/*/ask/question",
+    "/items/*/ask/question_tree",
     "/total"
   ],
   "GET /api/v1/agents/{session_id}/artifacts/{slug}": [

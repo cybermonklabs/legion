@@ -199,11 +199,13 @@ type Store interface {
 	// claim whose process a workspace read asks (runningClaimConn) and the controller's claim, whose
 	// session guards the controller's volume.
 	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
-	// LongClaimIssues is each distinct issue key, at least atLeast bytes long, of a stored claim of
-	// project in any state, retired claims included, in byte order: the keys a hashed
-	// legion.dev/issue label of the project's issue Sandbox can stand for, which the gateway-class
-	// mark's mapping of such a label reads after the project's records (sandboxIssueKey).
-	LongClaimIssues(ctx context.Context, project string, atLeast int) ([]string, error)
+	// LongClaimIssues is each distinct issue key, at least atLeast bytes long, of a shown claim of
+	// project at now (a live claim, or a retired claim of a tree that is open, lingers, or is an
+	// open operator tree; dispatchProject names the issues' project), in byte order: the keys a
+	// hashed legion.dev/issue label of the project's issue Sandbox can stand for, which the
+	// gateway-class mark's mapping of such a label reads after the project's records
+	// (sandboxIssueKey). A Sandbox of an ended tree's claim maps by its own Secret instead.
+	LongClaimIssues(ctx context.Context, project, dispatchProject string, now time.Time, atLeast int) ([]string, error)
 	// PlanAgents is each agent of issue's plan in force by its name (the name its claim token ends
 	// in), with its own role: the role its stored claim records once that claim exists, else the
 	// role of its first step in the plan in force by task and place, so a plan edit that removes a
@@ -234,7 +236,13 @@ type Store interface {
 type Options struct {
 	// Namespace is where every Sandbox, pod, and Secret of the runtime lives; Project is the
 	// value of the legion.dev/project label on every one of them, and the informers select on it.
-	Namespace, Project string
+	// DispatchProject is the project the issues of Project are recorded under (config's project).
+	Namespace, Project, DispatchProject string
+	// RetireProjectRulesConfigMap selects the ConfigMap for previewing removal of the
+	// legacy rules.md projection from stored Sandbox templates. Empty disables retirement.
+	RetireProjectRulesConfigMap string
+	// RetireProjectRulesApply writes the change instead of previewing it. It requires a target.
+	RetireProjectRulesApply bool
 	// Store is the durable state the runtime reads.
 	Store Store
 	// Image is the worker image, pinned by digest: New refuses one without "@sha256:".
@@ -456,10 +464,8 @@ type Options struct {
 	// each change to its Sandbox or pod, and each state frame its launcher sends, triggers
 	// (probe_interval_seconds).
 	ProbeInterval time.Duration
-	// SlowCommandTimeout bounds each request a role's shim or a pod's launcher answers by running jj
-	// over the issue's working copy (slow_command_timeout_seconds): the adoption of a working copy,
-	// the start of a next change's working copy at its branch, and the read of whether the
-	// workspace holds work that origin does not hold. Each snapshots the same working copy.
+	// SlowCommandTimeout bounds a request that snapshots the working copy: a workspace read. An
+	// update round can give its read a longer budget.
 	SlowCommandTimeout time.Duration
 	Tokens             ProvisionTokens
 	// GitHubRefreshInterval is how often the runtime's gh refresher ticks once it starts
@@ -506,8 +512,8 @@ type Options struct {
 	// rewritten by each refresh that finds it stale, and its gh volume projects it read-only as
 	// ghconfig.PrepushRepositoriesFile. Empty trusts none: the key holds an empty file.
 	PrepushRepositories []string
-	// Conns is the worker stream listener: Suspend's and Release's shutdown frames, and
-	// AdoptWorkingCopy, go through it.
+	// Conns is the worker stream listener: Suspend's and Release's shutdown frames, and the
+	// workspace read through a role's shim, go through it.
 	Conns runtime.Conns
 	// RepositoryCache is how the runtime makes each repository's cache (runtime.kubernetes
 	// .repository_cache, whose defaults the daemon's configuration supplies): required for
@@ -656,6 +662,14 @@ type Options struct {
 	// daemon that runs with no GitHub App, which refuses the start of every role whose launcher
 	// names a tag and starts a launcher that names none as it is.
 	LeakCheck LeakCheckReader
+	// ProjectReleaseHolds is whether the daemon's project release holds every pod of the project
+	// now (internal/daemon's projectRelease). While it answers true the
+	// runtime makes no pod: createSandbox, the Running patch of a relaunch and of a repository
+	// cache's pod, ensureCacheSandbox, createProbe, ReplacePod and ReplaceIssuePod (replaceRoundPod)
+	// each refuse with runtime.ErrProjectReleased before they write anything (releaseHolds). It is
+	// read at each of those acts rather than once, because the mark is set while the daemon runs
+	// and cleared again only when the release's record could not be written. Nil holds nothing.
+	ProjectReleaseHolds func() bool
 	// Now stamps observations and ages pods and orphans; time.Now when nil.
 	Now func() time.Time
 	// Log receives what the runtime decides without being asked; slog.Default() when nil.
@@ -696,10 +710,19 @@ type DispatchCredential struct {
 // started with DISPATCH_TOKEN in their start command's Files, whichever daemon started them: the
 // launcher deletes those files with the generation, so a token handed to a role lives exactly as
 // long as the generation it was handed to.
+//
+// Complete is whether LiveLaunches counts the current generation of every claim: true once a
+// reconciliation has adopted every known claim that names a process, and each claim it adopted has
+// been read running, has left the watch or has been launched again. A restarted daemon learns an
+// earlier daemon's generations only from those reads, so until then LiveLaunches can be lower than
+// the generations that carry a token. It can be true for a short time while a process its claim has
+// let go still holds a token: between a relaunch's start and the earlier process's stop, or after
+// a daemon stopped in the middle of a launch. The claim's next launch stops that process.
 type DispatchTokens struct {
 	TransitionLaunches   int
 	LastTransitionLaunch time.Time
 	LiveLaunches         int
+	Complete             bool
 }
 
 // AgentSecrets is the secrets broker the runtime enrolls every pod with: the URL the

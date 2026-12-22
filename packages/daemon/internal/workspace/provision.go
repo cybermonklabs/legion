@@ -35,8 +35,8 @@ import (
 // carries checkoutMarkerFile, the provision that added it stopped somewhere from its `jj workspace
 // add` to its checkout's end, and no role has started in it: a role starts only once its provision
 // returns. So it is taken away under the store lock (resetUnfinishedWorkspace, step
-// workspace-reset), its directory renamed aside, and provisioned again from nothing, as a workspace
-// that was never there: its bookmark, creation record, marker and checkout (createWorkspace). Once
+// workspace-reset), its directory renamed aside, and provisioning starts over from the branch
+// and bookmark state it would read for a new workspace (createWorkspace). Once
 // the store lock is let go, and before the checkout writes the new tree, the directory renamed aside
 // is deleted (step workspace-delete), as Remove deletes its own, so the provisions and removals of
 // the repository's other issues do not wait for a delete whose time follows what a cut-short
@@ -599,9 +599,10 @@ func TaskCopies(issue Workspace) ([]Workspace, error) {
 // a workspace of, on the task's branch as origin has it. The branch is on GitHub from the task's
 // start, made by the daemon before any step of the task starts, so ProvisionTask needs no default
 // branch, and a branch that neither the clone nor origin has is refused by name (createWorkspace)
-// rather than started anywhere else. A pane's or a pod's shim calls it, holding no credential of
-// provisioning's: the fetch goes through the clone's own origin and its credential helper, which
-// the issue's provisioning wrote, and brings that one branch.
+// rather than started anywhere else. A role calls it in its own turn, by `legion working-copy`
+// (cmd/legion's newWorkingCopyCommand), holding no credential of provisioning's: the fetch goes
+// through the clone's own origin and its credential helper, which the issue's provisioning wrote,
+// and brings that one branch.
 //
 // It runs the steps of Provision that make a workspace of a clone that is there, and none that
 // make or configure the clone. A working copy that is there already is brought up to date as

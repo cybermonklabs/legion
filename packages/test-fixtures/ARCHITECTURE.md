@@ -2,13 +2,15 @@
 
 `@legion/test-fixtures` is a private workspace package of the helpers the Bun tests of the other TypeScript packages share.
 `bun test` runs every file of a package in one process, so what one file leaves behind is what the next file reads; these helpers are how a test waits, makes scratch state and leaves nothing behind.
-The rules they serve are in `docs/testing/`, indexed by `docs/testing.md`; this package has no `AGENTS.md`.
+The rules they serve are in `docs/testing/`; this package has no `AGENTS.md`.
 
 ## Parts
 
 - Waits: the one wait of the Bun tests, the deadline every wait ends by, the row-deadline preload that sets it, and the waits for a row on Bun's fake clock.
 
 - Scratch state: temporary directories, a test's own PostgreSQL database, environment restores, ports, sockets and the host programs a test runs.
+
+- The sleep rule of the TypeScript tests (`sleep-rule/`, a Bazel package of its own): the Biome plugin that reports a real-clock sleep in a test file, the Bun list of the test files that keep one, and the Bazel tests that run them over each package's test files, which `sleep-rule/sleep_rule.bzl` declares.
 
 Its `package.json`'s `exports` lists the modules a test of another package may import.
 
@@ -22,7 +24,7 @@ Its `package.json`'s `exports` lists the modules a test of another package may i
 - Apart from the preloads, no module here registers a test hook in its module body; a helper that needs hooks registers them where the test calls it.
   Bun evaluates an imported module once per process, so a hook in a module body would take the scope of whichever file imported it first.
 
-- This package imports only its own modules, `node:`, `bun:` and `bun`, and depends on no workspace package.
+- This package imports only its own modules, `node:`, `bun:` and `bun`, and depends on no workspace package; the checks of `sleep-rule/`, which no test imports, also load `typescript`.
   Each other TypeScript package directly under `packages/` depends on it as a devDependency, so an import of one of them here would make a dependency cycle.
 
 - No shipped code imports it: it is private, and no package lists it among its runtime dependencies.
@@ -31,6 +33,7 @@ Its `package.json`'s `exports` lists the modules a test of another package may i
 
 It is not built or released; other packages' test commands load it from the workspace.
 Its own suite is `bun run test`; "A Bun test waits for its fact, and its command sets its one guard" in `docs/testing/` says why the guard sits on the command line.
+The sleep rule runs only as Bazel tests: the test `sleep_rule` of each package that holds a TypeScript test file, and `//packages/test-fixtures/sleep-rule:policy`, which compares the list with the change base's, which `LEGION_BASE_SHA` names (`bazel/change_base.bzl`).
 
 ## Where to start
 

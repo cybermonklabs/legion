@@ -22,31 +22,28 @@ import * as contract from "./dispatch-api";
  *   named so that change knows what it owes). Where a later change deleted the reader, or a part
  *   of it, the entry keeps its id and says what went and the pull request that took it
  *   (`removed`); an entry whose whole reader went anchors, holds and owes nothing. The tests read
- *   an entry's `id` and its `anchors`, and `REPLAYS` below holds each contract parser's replays
- *   under the id of its entry. `reads`, `mode`, `held`, `later` and `removed` are the inventory's
+ *   an entry's `id` and its `anchors`, but D1-D6's anchors, and `REPLAYS` below holds each
+ *   contract parser's replays under the id of its entry. `reads`, `mode`, `held`, `later` and
+ *   `removed` are the inventory's
  *   record: no test reads them.
  * - `shape_parsers`: each exported contract schema that reaches the three shapes: the approval,
  *   the artifact that nests it, the version, or a field of the review payload or of the version.
  *   A test below holds it to this package's exports, and the deployed scans look for these names.
- * - `deployed_sources`: the deployed TypeScript trees. The tests of the package that holds a tree
- *   scan it (`deployedApprovalReaders` in `packages/envoy-client/test/approval-readers.ts`).
- * - `other_approvals`: the daemon files that decode a JSON member named approval of a shape that
- *   is no document's approval, each with what it is. The daemon's scan takes each as known.
+ * - `deployed_sources`: the deployed TypeScript trees scanned for each package by
+ *   `deployedApprovalReaders` in `packages/envoy-client/test/approval-readers.ts`.
  *
  * A source read guards the exported parser inventory: a new parser that reaches these shapes
- * fails here until the inventory names it. A deployed file that starts parsing the shapes
- * with a contract schema fails the scan its own package's tests run until an entry anchors it, and
- * so does a daemon file that starts decoding a JSON member named approval
- * (`TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory` in
- * `packages/daemon/internal/dispatch`, over the daemon trees that test names). In the envoy
- * module, the code-rule analyzer `approvalreaders` (`packages/envoy/internal/lint/approvalreaders`)
+ * fails here until the inventory names it. The deployed scan reports a file that starts parsing
+ * the shapes with a contract schema until an entry anchors it.
+ * In the envoy module, the code-rule analyzer `approvalreaders`
+ * (`packages/envoy/internal/lint/approvalreaders`)
  * refuses a declaration that starts holding `model.ArtifactReview` until the text of an entry's
  * anchor stands inside it, and a non-test file whose strings start naming `artifact_reviews` until
  * the text of an entry's anchor stands in the file. It reads its own copy of this file's envoy
  * anchors (`approvalreaders.Anchors`), which
  * `TestTheApprovalReadersAnalyzersAnchorsAreTheInventorys` (`packages/envoy/internal/dispatch/api`)
- * holds to this file. The analyzer and its tests check envoy anchors, the daemon's scan checks
- * daemon anchors, and the deployed scan (`deadAnchors`) checks anchors in its package's trees.
+ * holds to this file. The analyzer and its tests check envoy anchors. The deployed scan
+ * (`deadAnchors`) reports missing files and empty or unmatched anchor text in the trees it reads.
  * Real parser replay proves each parse mode: the captured answers under `fixtures/approval-readers`
  * are what this build's routes answered (`TestTheApprovalReaderFixturesAreThisBuildsAnswers` in
  * `packages/envoy/internal/dispatch/api`), and each replay reads the captured value it names
