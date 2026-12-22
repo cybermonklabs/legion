@@ -10,58 +10,57 @@ import (
 	"time"
 )
 
-// maxRateLimitWait caps one wait for GitHub's rate limit: GitHub resets the primary limit hourly,
-// so a longer wait than that reads a wrong header, and the client reads again after it.
-const maxRateLimitWait = time.Hour
-
 // doWaiting sends req, a GET without a body. Where GitHub answers that a rate limit holds the
-// read back, it waits as long as the answer says, at most maxRateLimitWait, and sends it again: a
-// git-facts backfill can need more reads than one hour's limit allows.
+// read back, it waits as long as the answer says, at most maxReserveWait, and sends it again: a
+// git-facts backfill can need more reads than one hour's limit allows. The wait goes through the
+// client's rateReserve, the one path every wait for the rate limit takes, so the reserve's next
+// hold does not wait for the same reset again.
 func (g githubClient) doWaiting(ctx context.Context, req *http.Request) (*http.Response, error) {
 	for {
 		resp, err := g.client.Do(req)
 		if err != nil {
 			return nil, err
 		}
-		d, limited := rateLimitWait(resp, time.Now())
+		d, limited := rateLimitWait(resp, g.reserve.now())
 		if !limited {
 			return resp, nil
 		}
 		resp.Body.Close()
 		slog.Warn("GitHub's rate limit holds a read back; waiting", "path", req.URL.Path, "wait", d)
-		if err := g.wait(ctx, d); err != nil {
+		if err := g.reserve.wait(ctx, d); err != nil {
 			return nil, fmt.Errorf("GitHub GET %s: waiting out the rate limit: %w", req.URL.Path, err)
 		}
 	}
 }
 
+// wait sleeps d through the reserve's sleeper and forgets the count the refused answer gave, as
+// hold does after its own wait: the next answer gives the new one.
+func (r *rateReserve) wait(ctx context.Context, d time.Duration) error {
+	if err := r.sleep(ctx, d); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.known = false
+	return nil
+}
+
 // rateLimitWait answers how long a 403 or 429 answer asks the client to wait before it reads
 // again: Retry-After's seconds (a secondary rate limit), else until X-RateLimit-Reset and a second
-// more where X-RateLimit-Remaining is 0; at most maxRateLimitWait. limited is false for any other
+// more where X-RateLimit-Remaining is 0; at most maxReserveWait. limited is false for any other
 // answer.
 func rateLimitWait(resp *http.Response, now time.Time) (d time.Duration, limited bool) {
 	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests {
 		return 0, false
 	}
 	if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds >= 0 {
-		return min(time.Duration(seconds)*time.Second, maxRateLimitWait), true
+		return min(time.Duration(seconds)*time.Second, maxReserveWait), true
 	}
 	reset, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64)
 	if resp.Header.Get("X-RateLimit-Remaining") != "0" || err != nil {
 		return 0, false
 	}
-	return min(max(time.Unix(reset, 0).Sub(now), 0)+time.Second, maxRateLimitWait), true
-}
-
-func sleepContext(ctx context.Context, d time.Duration) error {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return min(max(time.Unix(reset, 0).Sub(now), 0)+time.Second, maxReserveWait), true
 }
 
 // githubPull is the part of a GitHub pull request the git-facts backfill reads.

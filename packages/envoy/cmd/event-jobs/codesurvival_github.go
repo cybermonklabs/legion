@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -16,24 +19,27 @@ type githubClient struct {
 	base string
 	// token is the token each request carries; token.get answers its value now, for a git that
 	// reaches GitHub too (gitEnvironment).
-	token  githubToken
-	client *http.Client
-	// wait sleeps for d or until ctx ends, while GitHub's rate limit holds a read back (doWaiting).
-	wait func(ctx context.Context, d time.Duration) error
+	token githubToken
+	// reserve holds each read back while the rate limit has too few calls left (rateReserve), and
+	// its sleeper is the one every wait for the rate limit goes through (doWaiting too).
+	reserve *rateReserve
+	client  *http.Client
 }
 
 func newGitHubClient(base, token string, transport http.RoundTripper) githubClient {
-	return newTokenGitHubClient(base, githubToken{value: token}, transport)
+	return newTokenGitHubClient(base, githubToken{value: token}, 0, transport)
 }
 
 // newTokenGitHubClient is a client whose every request to base's origin, each attempt and each
-// redirect of it, carries token's value at the moment it is sent (tokenTransport).
-func newTokenGitHubClient(base string, token githubToken, transport http.RoundTripper) githubClient {
+// redirect of it, carries token's value at the moment it is sent (tokenTransport), and which
+// leaves reserve calls of the rate limit to GitHub's other clients, none where reserve is 0.
+func newTokenGitHubClient(base string, token githubToken, reserve int, transport http.RoundTripper) githubClient {
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
-	return githubClient{base: base, token: token, wait: sleepContext, client: &http.Client{
-		Transport: tokenTransport{base: base, token: token, next: transport},
+	held := &rateReserve{reserve: reserve, now: time.Now, sleep: sleepOrDone}
+	return githubClient{base: base, token: token, reserve: held, client: &http.Client{
+		Transport: tokenTransport{base: base, token: token, reserve: held, next: transport},
 		Timeout:   time.Minute,
 		CheckRedirect: func(next *http.Request, via []*http.Request) error {
 			if !sameOrigin(next.URL, via[0].URL) {
@@ -45,6 +51,100 @@ func newTokenGitHubClient(base string, token githubToken, transport http.RoundTr
 			return nil
 		},
 	}}
+}
+
+// defaultGitHubReserve is EVENT_JOBS_GITHUB_RESERVE where it is unset: a third of the 15,000
+// calls an hour a GitHub App installation has, which its other users share.
+const defaultGitHubReserve = 5000
+
+// githubReserveSetting answers EVENT_JOBS_GITHUB_RESERVE: how many calls of the token's hourly
+// rate limit the job leaves to the token's other users, defaultGitHubReserve where it is unset,
+// and 0 for none.
+func githubReserveSetting() (int, error) {
+	value := os.Getenv("EVENT_JOBS_GITHUB_RESERVE")
+	if value == "" {
+		return defaultGitHubReserve, nil
+	}
+	reserve, err := strconv.Atoi(value)
+	if err != nil || reserve < 0 {
+		return 0, fmt.Errorf("EVENT_JOBS_GITHUB_RESERVE is %q, not a whole number of calls, 0 or more", value)
+	}
+	return reserve, nil
+}
+
+// maxReserveWait caps one wait for the rate limit's reset: GitHub resets it hourly, so a longer
+// wait reads a wrong header, and the client reads the count again after it.
+const maxReserveWait = time.Hour
+
+// rateReserve keeps the client from spending the last reserve calls of the rate limit, which an
+// installation token's other users share: the GitHub App's installation limit is one budget for
+// every token minted from it. It takes X-RateLimit-Remaining and X-RateLimit-Reset from each
+// answer, and before each read, while the last count is under reserve, waits until the reset.
+type rateReserve struct {
+	reserve int
+	now     func() time.Time
+	sleep   func(ctx context.Context, d time.Duration) error
+
+	mu        sync.Mutex
+	known     bool
+	remaining int
+	reset     time.Time
+}
+
+// observe takes the rate limit's count and reset from an answer's header. An answer without
+// both changes nothing.
+func (r *rateReserve) observe(header http.Header) {
+	remaining, err := strconv.Atoi(header.Get("X-RateLimit-Remaining"))
+	if err != nil {
+		return
+	}
+	reset, err := strconv.ParseInt(header.Get("X-RateLimit-Reset"), 10, 64)
+	if err != nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.known, r.remaining, r.reset = true, remaining, time.Unix(reset, 0).UTC()
+}
+
+// hold waits, where the last answer left fewer than reserve calls before a reset still ahead,
+// until a second past that reset, at most maxReserveWait, and logs the wait once. The count it
+// waited on no longer holds after the wait; the next answer gives the new one.
+func (r *rateReserve) hold(ctx context.Context) error {
+	if r.reserve <= 0 {
+		return nil
+	}
+	r.mu.Lock()
+	known, remaining, reset := r.known, r.remaining, r.reset
+	r.mu.Unlock()
+	now := r.now()
+	if !known || remaining >= r.reserve || !now.Before(reset) {
+		return nil
+	}
+	wait := min(reset.Sub(now)+time.Second, maxReserveWait)
+	slog.Info("GitHub's rate limit is under the reserve left to its other users; waiting for its reset",
+		"remaining", remaining, "reserve", r.reserve, "reset", reset.Format(time.RFC3339), "wait", wait)
+	if err := r.sleep(ctx, wait); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.reset.Equal(reset) {
+		r.known = false
+	}
+	return nil
+}
+
+// sleepOrDone sleeps for d or until ctx ends.
+func sleepOrDone(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // githubToken is the GitHub token: value for the whole run where file is "", and otherwise the
@@ -66,11 +166,12 @@ func (t githubToken) get() (string, error) {
 // tokenTransport sets the token's current value as the Authorization of each request it sends
 // to base's origin, and of no other. It reads the token at each attempt, so a read that waited an
 // hour on a rate limit, longer than an installation token lives, goes again with the token the
-// file holds then.
+// file holds then. It gives each answer from base's origin to reserve.
 type tokenTransport struct {
-	base  string
-	token githubToken
-	next  http.RoundTripper
+	base    string
+	token   githubToken
+	reserve *rateReserve
+	next    http.RoundTripper
 }
 
 func (t tokenTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -82,12 +183,15 @@ func (t tokenTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	if token == "" {
-		return t.next.RoundTrip(req)
+	if token != "" {
+		req = req.Clone(req.Context())
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	req = req.Clone(req.Context())
-	req.Header.Set("Authorization", "Bearer "+token)
-	return t.next.RoundTrip(req)
+	resp, err := t.next.RoundTrip(req)
+	if err == nil {
+		t.reserve.observe(resp.Header)
+	}
+	return resp, err
 }
 
 func sameOrigin(a, b *url.URL) bool {
@@ -195,6 +299,10 @@ func (g githubClient) get(ctx context.Context, address string, into any) (string
 	}
 	if !sameOrigin(req.URL, base) {
 		return "", fmt.Errorf("GitHub GET %s: refused: the token goes to %s://%s alone", address, base.Scheme, base.Host)
+	}
+	// The wait is outside the request: the client's timeout would end it.
+	if err := g.reserve.hold(ctx); err != nil {
+		return "", fmt.Errorf("GitHub GET %s: waiting for the rate limit's reset: %w", req.URL.Path, err)
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
