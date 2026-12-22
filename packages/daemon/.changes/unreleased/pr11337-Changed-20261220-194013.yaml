@@ -14,9 +14,11 @@ body: >-
   head of that pull request holding the child's merge commit, whether the pull request was merged
   or squashed; otherwise, or where the read fails, no check opens on that merge, the child's
   architect is told in `pr-merged-into-base` that it is not shown to hold the change, and the wait
-  stands, so a later merge of that task's branch can still carry it. A child that leaves the workflow at a status other
-  than done drops its queued read, and a read that runs for a child not closed as done reads
-  nothing of GitHub. A done after the backlog asks the read again. A person's triage that keeps a
+  stands, so a later merge of that task's branch can still carry it; each later return of the
+  child to done asks that read again and tells the architect again. A child that leaves the
+  workflow at a status other than done drops its queued read, and a read that runs for a child not
+  closed as done reads nothing of GitHub. A done after the backlog asks the read again. A person's
+  triage that keeps a
   closed child closed after a request for new work carries the child's waits again, as its close
   did: a merge made under the request that carries the change to the default branch opens the
   check, and a read that still waits to run is not asked a second time. A wait that stands on the

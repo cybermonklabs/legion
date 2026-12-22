@@ -681,15 +681,15 @@ func (s *Postgres) StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, re
 	return waits, nil
 }
 
-func (s *Postgres) StackedCheckWaitsOf(ctx context.Context, tx pgx.Tx, issue string) ([]StackedCheckWait, error) {
+func (s *Postgres) StackedCheckWaitsOf(ctx context.Context, tx pgx.Tx, issue, repo string) ([]StackedCheckWait, error) {
 	rows, err := tx.Query(ctx, `select issue, branch, stacked_check_after, stacked_check_base from pull_requests
-		where issue = $1 and stacked_check_base <> '' order by branch`, issue)
+		where issue = $1 and lower(repo) = lower($2) and stacked_check_base <> '' order by branch`, issue, repo)
 	if err != nil {
-		return nil, fmt.Errorf("read the stacked check waits of %s: %w", issue, err)
+		return nil, fmt.Errorf("read the stacked check waits of %s in %s: %w", issue, repo, err)
 	}
 	waits, err := pgx.CollectRows(rows, pgx.RowToStructByPos[StackedCheckWait])
 	if err != nil {
-		return nil, fmt.Errorf("read the stacked check waits of %s: %w", issue, err)
+		return nil, fmt.Errorf("read the stacked check waits of %s in %s: %w", issue, repo, err)
 	}
 	return waits, nil
 }

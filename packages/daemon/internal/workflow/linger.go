@@ -124,8 +124,9 @@ import (
 // Closing the check does not write Dispatch status, close the issue, or suspend the pod.
 // The leave decides those as it does for an issue with no check.
 //
-// A queued read with no reader can still fail and retry. A lane that already holds the read
-// checks for its reader before calling out.
+// A queued read with no reader can still fail and retry. A lane that already holds such a read
+// checks again before it calls out whether anything still reads it (ChecksReadUsed; for the
+// stacked carry read, whether the issue is still closed as done, StackedWaitsCanOpen).
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
 	if err := e.leaveSteps(ctx, tx, issue, status, by); err != nil {
 		return err
@@ -843,8 +844,8 @@ func (e *Engine) mergedAfter(pr, other, applied *record.PullRequest) bool {
 // records a wait on its pull request, only when a checking role is configured: a wait comes only
 // of the issue's own merge, since mergesOfRun passes over any other merge into another issue's
 // branch. A wait on a branch of another task of an issue whose task that merges already merged
-// into its default branch after the wait's time is read at once (carryIfAlreadyMerged), since no
-// later merge of that branch comes. A merge with neither a carrier nor a wait records nothing, and its missing path is logged
+// into its default branch after the wait's time is read at once (carryIfAlreadyMerged), since that
+// merge's event came before the wait stood. A merge with neither a carrier nor a wait records nothing, and its missing path is logged
 // where the project checks production. A path a merge into a join branch strands
 // (stackedCheckPath.stranded) records nothing either: the merge notice of pr's own merge into a join
 // branch told the architect so (otherIssueBaseReason), and a later merge into one, of a base pr's

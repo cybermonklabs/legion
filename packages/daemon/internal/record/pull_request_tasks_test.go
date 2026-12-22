@@ -541,7 +541,7 @@ func TestAStackedCheckWaitIsWrittenOnTheOnePullRequestItsBranchNames(t *testing.
 		if len(waits) != 1 || waits[0].Issue != planIssue || waits[0].Branch != b.Branch || waits[0].Base != base || !waits[0].After.Equal(after) {
 			t.Fatalf("the waits on %s = %+v, want %s's on %s after %s alone", base, waits, planIssue, b.Branch, after)
 		}
-		of, err := records.StackedCheckWaitsOf(ctx, tx, planIssue)
+		of, err := records.StackedCheckWaitsOf(ctx, tx, planIssue, issue.Repo)
 		must(t, err)
 		if len(of) != 1 || of[0].Issue != planIssue || of[0].Branch != b.Branch || of[0].Base != base || !of[0].After.Equal(after) {
 			t.Fatalf("the waits of %s = %+v, want the one on %s for %s after %s", planIssue, of, b.Branch, base, after)
@@ -554,7 +554,7 @@ func TestAStackedCheckWaitIsWrittenOnTheOnePullRequestItsBranchNames(t *testing.
 		t.Fatalf("the waits of %s's rows after the clear = %q, want %q: no row waiting", planIssue, got, want)
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		of, err := records.StackedCheckWaitsOf(ctx, tx, planIssue)
+		of, err := records.StackedCheckWaitsOf(ctx, tx, planIssue, issue.Repo)
 		must(t, err)
 		if len(of) != 0 {
 			t.Fatalf("the waits of %s after the clear = %+v, want none", planIssue, of)

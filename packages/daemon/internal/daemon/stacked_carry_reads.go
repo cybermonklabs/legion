@@ -17,7 +17,8 @@ import (
 // stackedCarryRead runs a stacked carry read (record.StackedCarryRead): the merge of an issue's
 // task that merges into its default branch queued it for a done issue whose production check
 // waits on a branch of another task of that issue (workflow's readStackedCarry), and its fact
-// opens that check or spends the wait (intake.StackedCarryReadDone, workflow's stackedCarryRead).
+// opens that check or tells the architect the merge is not shown to hold the change
+// (intake.StackedCarryReadDone, workflow's stackedCarryRead).
 //
 // Each attempt first reads the row's issue, and finishes the row without reading GitHub where the
 // record holds no such issue or one whose stacked waits can open no check
@@ -29,8 +30,8 @@ import (
 // a status GitHub does not define, is
 // read again after the runtime's wait, or after GitHub's Retry-After when that is longer
 // (readAgainAfter), up to mergeStateLadderReads attempts in all; the last attempt applies its
-// failure in the fact (Unread), which spends the wait, so the architect is told whatever GitHub
-// does. The fact is applied under an event id that names the row, so a row run again after its
+// failure in the fact (Unread), so the architect is told whatever GitHub does. The fact is applied
+// under an event id that names the row, so a row run again after its
 // finish was lost applies it once. The wait is the runtime's, which attach gives the outbox: an
 // outbox a test builds by hand has none, and the row fails with an error that names it.
 func (r *outbox) stackedCarryRead(ctx context.Context, row record.OutboxRow, payload record.StackedCarryRead) error {
@@ -64,7 +65,7 @@ func (r *outbox) stackedCarryRead(ctx context.Context, row record.OutboxRow, pay
 				row.Issue, delay, attempt, mergeStateLadderReads, err))
 		}
 		status, unread = "", err.Error()
-		r.log.Error("outbox stacked carry read: the compare of the last attempt failed; the wait is spent",
+		r.log.Error("outbox stacked carry read: the compare of the last attempt failed; the fact carries the failure",
 			"row", row.ID, "issue", row.Issue, "merged", merged, "commit", payload.Commit, "head", payload.Head, "attempts", mergeStateLadderReads, "err", err)
 	} else {
 		r.log.Info("outbox stacked carry read: GitHub compared the waiting merge with the merge into the default branch",
