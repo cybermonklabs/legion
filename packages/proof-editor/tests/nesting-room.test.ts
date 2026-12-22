@@ -375,6 +375,64 @@ test("CSSOM changes inside a kept group and sheet refresh contextual heading fon
   );
 });
 
+/** Counts each time the plugin judges `rule`: its judgment reads a rule's `initialValue` (an
+ *  `@property` rule's), which happy-dom's style matching never reads, so an own getter on this one
+ *  rule counts that rule's judgments and nothing else. */
+function countJudgments(rule: CSSRule): { judgments: number } {
+  const count = { judgments: 0 };
+  Object.defineProperty(rule, "initialValue", {
+    configurable: true,
+    get(): undefined {
+      count.judgments += 1;
+      return undefined;
+    },
+  });
+  return count;
+}
+
+/** A style element holding `text`, appended to the head of `view`'s document, and its first rule. */
+function addSheet(view: EditorView, text: string): { element: HTMLStyleElement; rule: CSSRule } {
+  const element = view.dom.ownerDocument.createElement("style");
+  element.textContent = text;
+  view.dom.ownerDocument.head.append(element);
+  const rule = element.sheet?.cssRules[0];
+  if (rule === undefined) throw new Error(`the sheet ${text} holds no rule`);
+  return { element, rule };
+}
+
+test("a rule judged once is not judged again while other sheets change around it", async () => {
+  await withRoomsView("> # Heading\n", async (view) => {
+    const { rule } = addSheet(view, ".proof-nesting-kept p { font-size: 10px; }");
+    const count = countJudgments(rule);
+    const toggled = addSheet(view, ".proof-nesting-toggled p { font-size: 10px; }").element;
+    for (let reading = 0; reading < 4; reading += 1) {
+      // Each reading meets sheets other than the last reading's: one taken out or put back.
+      if (reading > 0) {
+        if (toggled.isConnected) toggled.remove();
+        else view.dom.ownerDocument.head.append(toggled);
+      }
+      view.setProps({});
+      await frames(view);
+    }
+    expect(count.judgments).toBe(1);
+    expect(rooms(view, "blockquote")).toEqual([300]);
+  });
+});
+
+test("sheets that leave ids relevant are judged once while they hold still", async () => {
+  await withRoomsView("> # Heading\n", async (view) => {
+    // Unsafe by its declaration, which the judgment reads after `initialValue`.
+    const { rule } = addSheet(view, ".proof-nesting-unsafe p::after { content: attr(id); }");
+    const count = countJudgments(rule);
+    for (let reading = 0; reading < 3; reading += 1) {
+      view.setProps({});
+      await frames(view);
+    }
+    expect(count.judgments).toBe(1);
+    expect(rooms(view, "blockquote")).toEqual([300]);
+  });
+});
+
 test("a decoration's class refreshes the fonts under it with no change of document or props", async () => {
   await withRoomsView("> # Heading\n", async (view) => {
     const heading = view.dom.querySelector("h1");
