@@ -52,6 +52,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -626,6 +627,12 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	database := options.store
 	if database == nil {
 		database = storetest.Open(t)
+		// The boot makes its version's display tree partition before it listens
+		// (cmd/dispatch's ensureTextTreePartitionAtBoot). Without it the first stores race to make
+		// it, and a store that finds the partition key held skips, so a test would read no tree.
+		if err := store.EnsureTextTreePartition(context.Background(), database.Pool, pmdoc.DisplayTreeVersionNow()); err != nil {
+			t.Fatalf("make the display tree partition of version %d: %v", pmdoc.DisplayTreeVersionNow(), err)
+		}
 	}
 	if options.tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
