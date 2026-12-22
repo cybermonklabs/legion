@@ -35,7 +35,7 @@ func TestMain(m *testing.M) {
 		os.Exit(RunEagerBuilt(func() int {
 			eagerBuildsBeforeRun = eagerBuilds.Load()
 			eagerDoneBeforeRun = eagerBuildsDone.Load()
-			return m.Run()
+			return testwait.Run(m)
 		}, eagerBuilt))
 	}
 	os.Exit(Main(m))

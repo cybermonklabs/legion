@@ -1,0 +1,10 @@
+package documentsearchbeside
+
+// documentSource reads a document's vector from document_search, beside artifact_versions v: d.search
+// is document_search's column, not a version's.
+var documentSource = `
+	select a.id::text, d.created_at, v.number,
+	       coalesce(d.search, ''::tsvector)::text
+	  from artifacts a
+	  join document_search d on d.artifact_id = a.id
+	  join artifact_versions v on v.artifact_id = a.id and v.number = d.number`
