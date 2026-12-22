@@ -80,6 +80,10 @@ const idleRigLinger = 72 * time.Hour
 // the longer grace costs every other stop nothing.
 const idleRigStopGrace = 60 * time.Second
 
+// Stand-in roles do not load a saved session into memory. These fixtures can
+// keep the gate and registration handshake without the memory-settling delay.
+const idleRigFastPodLoadSettle = time.Millisecond
+
 // idleRigOutboxSweep is how often the rig's daemon sweeps its outbox lanes (overrides.outboxSweep,
 // outboxLease in production). A row the rig makes due or frees behind the daemon, such as a
 // teardown or a start whose slot opened, runs at the next sweep, and at outboxLease that is up to

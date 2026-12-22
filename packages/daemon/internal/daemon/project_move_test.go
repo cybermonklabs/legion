@@ -802,7 +802,7 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRigWith(t, idleRigOptions{
 		holdAPIPort: true, Clock: supervise.RealClock{}, secondCluster: true, aimSecond: true,
-		configure: moveConfiguration, podLoadSettle: movePodLoadSettle,
+		configure: moveConfiguration, podLoadSettle: idleRigFastPodLoadSettle,
 	},
 		idleRigSeed{name: "tree", roles: []claim.Role{claim.RoleImplementer, claim.RoleArchitect}},
 		idleRigSeed{name: "worker", roles: []claim.Role{claim.RoleImplementer}},
