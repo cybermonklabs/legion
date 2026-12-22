@@ -118,17 +118,16 @@ func TestTreeLockMigrationWayBackAndRollForward(t *testing.T) {
 			t.Fatalf("way back of %s: %v", what, err)
 		}
 	}
-	checkIssueTableFence := func(when string, want bool) {
+	checkIssueTableFences := func(when string, want int) {
 		t.Helper()
-		var got bool
-		if err := st.Pool().QueryRow(ctx, `select exists (
-			select 1 from pg_trigger where tgrelid = 'core_issue_tables'::regclass
-			and tgname = 'core_issue_tables_tree_fence' and tgfoid = to_regprocedure('legion_tree_fence()')
-		)`).Scan(&got); err != nil {
-			t.Fatalf("read the issue-table fence %s: %v", when, err)
+		var got int
+		if err := st.Pool().QueryRow(ctx, `select count(*) from pg_trigger
+			where tgrelid = 'core_issue_tables'::regclass and tgfoid = to_regprocedure('legion_tree_fence()')
+			  and tgname in ('core_issue_tables_tree_fence', 'core_issue_tables_truncate_fence')`).Scan(&got); err != nil {
+			t.Fatalf("read the issue-table fences %s: %v", when, err)
 		}
 		if got != want {
-			t.Fatalf("issue-table fence present %s = %v, want %v", when, got, want)
+			t.Errorf("issue-table fences %s = %d, want %d", when, got, want)
 		}
 	}
 	// The one-argument exclusive take stays for daemons on the previous release.
@@ -144,9 +143,9 @@ func TestTreeLockMigrationWayBackAndRollForward(t *testing.T) {
 	}
 	listenerFences(0)
 	truncateUnderFence()
-	checkIssueTableFence("before the way back", true)
+	checkIssueTableFences("before the way back", 2)
 	rollBack(issueTablesFenceVersion, "the issues' obligation tables' write fence")
-	checkIssueTableFence("after its way back", false)
+	checkIssueTableFences("after their way back", 0)
 	rollBack(projectBarriersVersion, "the barriers of other projects")
 	listenerFences(2)
 	truncateUnderFence()
@@ -180,7 +179,7 @@ func TestTreeLockMigrationWayBackAndRollForward(t *testing.T) {
 	}
 	listenerFences(0)
 	truncateUnderFence()
-	checkIssueTableFence("after the roll forward", true)
+	checkIssueTableFences("after the roll forward", 2)
 }
 
 // A head resolves to the trees of all pull requests on it, regardless of repository case.

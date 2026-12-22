@@ -167,12 +167,19 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 	}
 }
 
+// truncateIssueTableSeed adds one obligation table for each issue in the truncate fixtures.
+const truncateIssueTableSeed = `;
+	insert into core_obligation_tables (core, project, state)
+		select 'workflow', project, '{}' from issues group by project;
+	insert into core_issue_tables (core, project, issue, state)
+		select 'workflow', project, key, '{}' from issues`
+
 func TestTruncatingAFencedTableNeedsTheExclusiveBarrier(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := t.Context()
 	if _, err := st.Pool().Exec(ctx, fenceSeed+`;
-		insert into issue_holds (issue, held_at) values ('A-1', now()), ('B-1', now())`); err != nil {
+		insert into issue_holds (issue, held_at) values ('A-1', now()), ('B-1', now())`+truncateIssueTableSeed); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	trees, none, exclusive := treelock.ForTrees("A"), treelock.None(), treelock.Exclusive()
@@ -186,8 +193,10 @@ func TestTruncatingAFencedTableNeedsTheExclusiveBarrier(t *testing.T) {
 		{"exclusive barrier", &exclusive, true},
 		{"nothing taken", nil, true},
 	} {
-		if verdict := fenceVerdict(writeUnder(ctx, st, tc.scope, "", `truncate issue_holds`), tc.passes); verdict != "" {
-			t.Errorf("truncate issue_holds with %s: %s", tc.name, verdict)
+		for _, stmt := range []string{`truncate issue_holds`, `truncate core_issue_tables`} {
+			if verdict := fenceVerdict(writeUnder(ctx, st, tc.scope, "", stmt), tc.passes); verdict != "" {
+				t.Errorf("%s with %s: %s", stmt, tc.name, verdict)
+			}
 		}
 	}
 }
@@ -201,22 +210,24 @@ func TestTruncatingAFencedTableRefusesUnderAProjectExclusiveBarrier(t *testing.T
 	if _, err := pool.Exec(ctx, fenceSeed+`;
 		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 			values ('OTHER-1', 'OTHER-1', 'OTHER', 'other', 'implementing', 1, 'in_progress', 'A', 1);
-		insert into issue_holds (issue, held_at) values ('A-1', now()), ('OTHER-1', now())`); err != nil {
+		insert into issue_holds (issue, held_at) values ('A-1', now()), ('OTHER-1', now())`+truncateIssueTableSeed); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	err := store.TransactScoped(ctx, pool, "truncate under one project's exclusive barrier", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		var fence string
-		if err := tx.QueryRow(ctx, `select current_setting('legion.fence', true)`).Scan(&fence); err != nil {
+	for _, stmt := range []string{`truncate issue_holds`, `truncate core_issue_tables`} {
+		err := store.TransactScoped(ctx, pool, "truncate under one project's exclusive barrier", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			var fence string
+			if err := tx.QueryRow(ctx, `select current_setting('legion.fence', true)`).Scan(&fence); err != nil {
+				return err
+			}
+			if want := "exclusive:" + testpg.Project; fence != want {
+				return fmt.Errorf("held fence %q, want %q", fence, want)
+			}
+			_, err := tx.Exec(ctx, stmt)
 			return err
+		})
+		if verdict := fenceVerdict(err, false); verdict != "" {
+			t.Errorf("%s: %s", stmt, verdict)
 		}
-		if want := "exclusive:" + testpg.Project; fence != want {
-			return fmt.Errorf("held fence %q, want %q", fence, want)
-		}
-		_, err := tx.Exec(ctx, `truncate issue_holds`)
-		return err
-	})
-	if verdict := fenceVerdict(err, false); verdict != "" {
-		t.Fatal(verdict)
 	}
 }
 
