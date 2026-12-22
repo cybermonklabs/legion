@@ -517,7 +517,6 @@ go_test(
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/pgplan",
         "//packages/daemon/internal/testpg/testdb",
-        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testrank",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
@@ -532,8 +531,6 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
-        "@org_golang_x_tools//go/packages",
-        "@org_golang_x_tools//go/types/typeutil",
     ],
 )
 
