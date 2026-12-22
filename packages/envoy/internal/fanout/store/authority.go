@@ -971,7 +971,7 @@ func (a *AuthorityWriter) write(ctx context.Context, subject string, body []byte
 		return 0, fmt.Errorf("the record on %s under the copy fence at %d: %w", subject, fence.Seq, err)
 	case errors.As(err, &refusal):
 		return 0, fmt.Errorf("the record on %s under the copy fence at %d was refused: %w", subject, fence.Seq, err)
-	case errors.Is(err, bus.ErrReconnecting), errors.Is(err, bus.ErrNoStreamResponder):
+	case storedNothing(err):
 		return 0, fmt.Errorf("the record on %s under the copy fence at %d was not stored: %w", subject, fence.Seq, err)
 	}
 	return 0, a.owner.stop(ErrUnanswered, fmt.Errorf("the record on %s under the copy fence at %d: %w", subject, fence.Seq, err))

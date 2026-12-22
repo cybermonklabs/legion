@@ -144,10 +144,12 @@ func (a *AuthorityWriter) storePass(ctx context.Context, rec listenerwire.Catchu
 // predecessor, under the owner's control fence and with no Nats-Msg-Id (fencedWrite), storing a
 // validation record first where the writer holds no tip there (validateControl). It reads what a
 // writer hold may have changed first (readNamesAfterHold), which discards the pass where either
-// store's identity is no longer the one rec names (ErrComputedUnderEarlierIdentity). A copy the
-// stream refuses for room waits, unsettled, and is stored again each retryEvery with the same
-// decided fields, while the owner keeps its term; a refusal by the control fence stops the owner
-// (ErrFenceRefused), and a write whose outcome is
+// store's identity is no longer the one rec names (ErrComputedUnderEarlierIdentity), and a send
+// that stored nothing, one nats.go refused while it reconnected the connection or one no stream
+// captured (storedNothing), discards the pass too, with the owner running. A copy the stream
+// refuses for room waits, unsettled, and is stored again each retryEvery with the same decided
+// fields, while the owner keeps its term; a refusal by the
+// control fence stops the owner (ErrFenceRefused), and a write whose outcome is
 // unknown stops it too (ErrUnanswered); any other definite refusal stores nothing and discards the
 // pass.
 func (a *AuthorityWriter) writeCopy(ctx context.Context, rec listenerwire.CatchupPassRecord) error {
@@ -174,6 +176,8 @@ func (a *AuthorityWriter) writeCopy(ctx context.Context, rec listenerwire.Catchu
 		case err == nil:
 			a.controlTip = seq
 			return nil
+		case storedNothing(err):
+			return fmt.Errorf("the copy under the control fence at %d was not stored: %w", fence.Seq, err)
 		case errors.Is(err, ErrWriteUnavailable):
 			return fmt.Errorf("the copy under the control fence at %d: %w", fence.Seq, err)
 		case refusedForRoom(err):
@@ -195,10 +199,11 @@ func (a *AuthorityWriter) writeCopy(ctx context.Context, rec listenerwire.Catchu
 // writePass stores rec on the pass subject of ENVOY_NOTIFICATIONS, naming the writer's tip there
 // (writeChained), once its copy is stored. A write the stream refuses for room waits and is stored
 // again each retryEvery with the same decided fields, and so does one that stored nothing for a
-// cause no stream decided: a send nats.go refused while it reconnected, a fence or tip read that
-// decided nothing, or a validation record whose claim it could not check yet. A restore that the
-// write reads first discards the pass after its copy (ErrRestoredAfterCopy). Any definite refusal
-// stops the owner, by the copy fence (ErrFenceRefused) or otherwise (ErrPassRefused), and so does a
+// cause no stream decided: a send nats.go refused or no stream captured (storedNothing), a fence or
+// tip read that decided nothing, or a validation record whose claim it could not check yet. A
+// restore that the write reads first discards the pass after its copy (ErrRestoredAfterCopy). Any
+// definite refusal stops the owner, by the copy fence (ErrFenceRefused) or otherwise
+// (ErrPassRefused), and so does a
 // write whose outcome is unknown (ErrUnanswered).
 func (a *AuthorityWriter) writePass(ctx context.Context, rec listenerwire.CatchupPassRecord) (uint64, error) {
 	for waited := false; ; waited = true {
@@ -215,7 +220,7 @@ func (a *AuthorityWriter) writePass(ctx context.Context, rec listenerwire.Catchu
 			return 0, err
 		case errors.Is(err, ErrComputedUnderEarlierIdentity):
 			return 0, fmt.Errorf("%w: %w", ErrRestoredAfterCopy, err)
-		case refusedForRoom(err), errors.Is(err, bus.ErrReconnecting), errors.Is(err, bus.ErrNoStreamResponder),
+		case refusedForRoom(err), storedNothing(err),
 			errors.Is(err, ErrWriteUnavailable), errors.Is(err, ErrUndecided), errors.Is(err, ErrKeyUnavailable), errors.Is(err, ErrClaimUnavailable):
 			if !waited {
 				a.owner.log.Warn("partition 0's pass is not stored in ENVOY_NOTIFICATIONS yet; the owner stores it again each retry interval, its copy leading by that pass",
@@ -795,4 +800,11 @@ func clearedWithoutPass(ctx context.Context, client *bus.Client, s leadState, fi
 	}
 	s.oldest = oldest
 	return s.classify() != leadBroken, nil
+}
+
+// storedNothing reports whether err, the error of a write of a pass, is a refusal of the send that
+// stored nothing: one nats.go refused while it reconnected the connection (bus.ErrReconnecting), or
+// one the server answered that no stream captures its subject (bus.ErrNoStreamResponder).
+func storedNothing(err error) bool {
+	return errors.Is(err, bus.ErrReconnecting) || errors.Is(err, bus.ErrNoStreamResponder)
 }

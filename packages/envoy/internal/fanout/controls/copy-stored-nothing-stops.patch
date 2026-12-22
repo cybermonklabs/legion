@@ -1,0 +1,19 @@
+Control copy-stored-nothing-stops of fanout-v-engine: a send of partition 0's pass copy that stored nothing, one
+nats.go refused while it reconnected the storage connection or one no stream captured, is taken as a write whose
+outcome is unknown, and stops the owner (store.ErrUnanswered).
+It must fail the copy-refused test, TestACopyRefusedWhileTheConnectionReconnectsDiscardsThePassWithTheOwnerRunning:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestACopyRefusedWhileTheConnectionReconnectsDiscardsThePassWithTheOwnerRunning$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -176,8 +176,8 @@
+ 		case err == nil:
+ 			a.controlTip = seq
+ 			return nil
+-		case storedNothing(err):
+-			return fmt.Errorf("the copy under the control fence at %d was not stored: %w", fence.Seq, err)
++		// Control copy-stored-nothing-stops: a copy whose send stored nothing is taken as a write
++		// whose outcome is unknown, and stops the owner.
+ 		case errors.Is(err, ErrWriteUnavailable):
+ 			return fmt.Errorf("the copy under the control fence at %d: %w", fence.Seq, err)
+ 		case refusedForRoom(err):

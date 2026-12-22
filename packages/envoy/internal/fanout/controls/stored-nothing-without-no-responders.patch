@@ -1,0 +1,17 @@
+Control stored-nothing-without-no-responders of fanout-v-engine: a send of a write of partition 0's pass that the
+server answered no stream captures is not taken as one that stored nothing, so a copy so refused stops the owner
+(store.ErrUnanswered).
+It must fail the no-stream row of the stored-nothing test, TestASendThatStoredNothingIsToldFromOneWhoseAnswerWasLost:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestASendThatStoredNothingIsToldFromOneWhoseAnswerWasLost$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -805,5 +805,7 @@
+ // stored nothing: one nats.go refused while it reconnected the connection (bus.ErrReconnecting), or
+ // one the server answered that no stream captures its subject (bus.ErrNoStreamResponder).
+ func storedNothing(err error) bool {
+-	return errors.Is(err, bus.ErrReconnecting) || errors.Is(err, bus.ErrNoStreamResponder)
++	// Control stored-nothing-without-no-responders: a send no stream captured is not taken as one
++	// that stored nothing.
++	return errors.Is(err, bus.ErrReconnecting)
+ }
