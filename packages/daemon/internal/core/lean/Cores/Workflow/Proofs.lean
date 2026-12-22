@@ -10200,13 +10200,13 @@ end Workflow
 
 `ValidReportAdvancesOn` reads where a report stands through `ProofsBase`'s `Case.*`, the copy's own functions, which the
 proofs above unfold `report` with. `ValidReportAdvancesRuleOn` is the same statement with every case read from doc.go:
-T, phase(T), rolePlace(T, role), entry, row, the step's worker, reported, current, left its phase and the late review are
-`CaseRules`' definitions (`scopeOf`, `taskNamed`, `phaseOf`, `rolePlaceOf`, `entryOf`, `rowOn`, `workerOf`,
-`reportedOf`, `IsCurrent`, `LeftItsPhase`, `LateReview`, `RunsAt`, `stepPlaceOf`, doc.go:402-494), and each case
-predicate (`ReportRule.*`) is built from them as doc.go's rules 1 to 17 name it. `ReportRule.*_iff` proves each equal to
-the copy's reading by `CaseRules`' `*_rule` theorems, so `validReportAdvancesRuleOn_iff` makes the two statements equal
-for every answer, `validReportAdvancesRule_iff` for every step function at every event of kind `Report`, and
-`valid_report_advances_rule` proves the doc.go reading of the copy's `step`.
+T, phase(T), place, entry, row, the step's worker, reported, current, left its phase and the late review are
+`CaseRules`' definitions (`scopeOf`, `taskNamed`, `phaseOf`, `reportPlaceOf`, `rolePlaceOf`, `entryOf`, `rowOn`,
+`workerOf`, `reportedOf`, `IsCurrent`, `LeftItsPhase`, `LateReview`, `RunsAt`, `stepPlaceOf`, doc.go:402-494), and
+each case predicate (`ReportRule.*`) is built from them as doc.go's rules 1 to 17 name it. `ReportRule.*_iff` proves
+each equal to the copy's reading by `CaseRules`' `*_rule` theorems, so `validReportAdvancesRuleOn_iff` makes the two
+statements equal for every answer, `validReportAdvancesRule_iff` for every step function at every event of kind
+`Report`, and `valid_report_advances_rule` proves the doc.go reading of the copy's `step`.
 
 Not read from doc.go here: the copy's lookups of an applied key (`appliedOf`) and a receipt (`newestReceipt`), the words
 of rules 13 and 14a (`returnRefusal`, `mergedForwardRefusal`) and a phase's handoff word (`handoffOf`), and the cases of
@@ -10234,21 +10234,23 @@ def Found : Prop := (taskNamed s.tasks (scopeId s r)).isSome = true
 no task the value is the first task, as the copy's lookup leaves it, and no case reads it there. -/
 def task : Task := (taskNamed s.tasks (scopeId s r)).getD (s.tasks.getD 0 default)
 
-/-- phase(T) (doc.go:411-413). -/
+/-- phase(T) (doc.go:451-453). -/
 def stands : Phase := phaseOf (task s r)
 
-/-- rolePlace(T, r.Role) (doc.go:416-417). -/
-def place : Int64 := rolePlaceOf (task s r) r.role
+/-- place (doc.go:462-469): r.Place, the step the route resolved for r, where r names T and it is a step place of T of
+r.Role; else the place of r's run at its entry where that run is of T at another place of r.Role; else
+rolePlace(T, r.Role) (`CaseRules.reportPlaceOf`). -/
+def place : Int64 := reportPlaceOf s (task s r) r
 
-/-- entry (doc.go:418-422): the run of r.Role at rolePlace(T, r.Role) with the highest Entry, or where that place is 0,
-r.Role's run of its highest entry on the issue; the zero run where none is. -/
-def entry : Run := (entryOf s (task s r) r.role).getD default
+/-- entry (doc.go:470-473): the run of r.Role at place with the highest Entry, or where place is 0, r.Role's run of its
+highest entry on the issue; the zero run where none is. -/
+def entry : Run := (entryOf s (task s r) (place s r) r.role).getD default
 
-/-- row (doc.go:418-422). -/
-def row : Row := rowOn s (task s r) r.role
+/-- row (doc.go:470-473). -/
+def row : Row := rowOn s (task s r) (place s r) r.role
 
-/-- The step's worker (doc.go rule 7, 446-450). -/
-def worker : String := workerOf s (task s r) r.role
+/-- The step's worker (doc.go rule 7). -/
+def worker : String := workerOf s (task s r) (place s r) r.role
 
 /-- reported (doc.go rule 9, 460-463). -/
 def reported : Phase := reportedOf s r (stands s r)
@@ -10305,18 +10307,18 @@ theorem stands_eq : stands s r = Case.stands s r := by
   rw [stands, task_eq, Case.stands, standing_rule]
 
 theorem place_eq : place s r = Case.place s r := by
-  rw [place, task_eq, Case.place, rolePlace_rule]
+  rw [place, task_eq, Case.place, reportPlace_rule]
 
 theorem entry_eq : entry s r = Case.entry s r := by
-  have h := entry_rule s (Case.task s r) r.role
-  rw [entry, task_eq]
+  have h := entry_rule s (Case.task s r) (Case.place s r) r.role
+  rw [entry, place_eq, task_eq]
   exact (congrArg Prod.fst h).symm
 
 theorem row_eq : row s r = Case.row s r := by
-  rw [row, task_eq, ← row_rule]
+  rw [row, place_eq, task_eq, ← row_rule]
 
 theorem worker_eq : worker s r = Case.worker s r := by
-  rw [worker, task_eq, ← worker_rule]
+  rw [worker, place_eq, task_eq, ← worker_rule]
   rfl
 
 theorem reported_eq : reported s r = Case.reported s r := by
@@ -10368,8 +10370,8 @@ def OfTask : Prop := Serves s r ∧ r.role ≠ Architect ∧ Found s r ∧ (task
 def AnotherAuthor : Prop :=
   OfTask s r ∧ (task s r).id ≠ "" ∧ worker s r ≠ "" ∧ r.claim ≠ "" ∧ r.claim ≠ worker s r
 
-/-- Rule 7a (LEGION 2026-12-19 04:37:14Z, #10082 design row 3): Owed holds a start of T at rolePlace(T, r.Role) and
-r.Role whose Entry is above entry's, a start whose run the record does not hold: entry's run is superseded. -/
+/-- Rule 7a (LEGION 2026-12-19 04:37:14Z, #10082 design row 3): Owed holds a start of T at place (the place r is judged
+at) and r.Role whose Entry is above entry's, a start whose run the record does not hold: entry's run is superseded. -/
 def Supersedes : Prop :=
   ∃ o ∈ s.owed, o.task = (task s r).id ∧ o.place = place s r ∧ o.role = r.role ∧ o.entry > (entry s r).entry
 
@@ -10527,7 +10529,7 @@ def Valid : Prop := Taken s r ∧ Current s r
 /-- R2's positive guarantee: a report the rules take as current is placed (doc.go rule 9a), of an active place of its
 task and of the task's own current run there, since `Judged` excludes `OtherPlace`. -/
 theorem valid_placed {s : State} {r : Report} (h : Valid s r) : Placed s r :=
-  Classical.byContradiction fun hp => h.1.1.2.2.2 ⟨h.2, hp⟩
+  Classical.byContradiction fun hp => h.1.1.2.2.2 ⟨h.2.2, hp⟩
 
 /-- Rule 17, the phases that move on (doc.go:534-541), with LEGION's ruling of 2026-12-18 15:40Z that a completion at a
 merged pull request's head applies whichever branch it merged into, and the review round approved (doc.go:744-746). -/

@@ -179,18 +179,19 @@ test("below 1280 px the Inbox reads the row it opens in place of the list, and t
  */
 async function markSquare(page: Page, askId: string) {
   return page
-    .locator(`[data-inbox-row="${askId}"] input[type="checkbox"]`)
-    .evaluate((box: HTMLInputElement) => {
+    .locator(`[data-inbox-row="${askId}"]`)
+    .getByRole("checkbox")
+    .evaluate((box) => {
       // `elementFromPoint` answers only inside the window, and on a phone the row can start
       // below it.
       box.scrollIntoView({ block: "center" });
-      const label = box.closest("label");
+      const target = box.closest("label") ?? box;
       const rect = box.getBoundingClientRect();
       const x = Math.round(rect.left + rect.width / 2);
       const y = Math.round(rect.top + rect.height / 2);
       const takes = (atX: number, atY: number) => {
         const hit = document.elementFromPoint(atX, atY);
-        return hit !== null && label?.contains(hit) === true;
+        return hit !== null && target.contains(hit);
       };
       if (!takes(x, y)) return { covered: false, height: 0, width: 0 };
       const reach = (dx: number, dy: number) => {

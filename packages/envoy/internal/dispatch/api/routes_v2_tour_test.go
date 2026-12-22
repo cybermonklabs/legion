@@ -28,7 +28,9 @@ package api
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"mime"
@@ -48,7 +50,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // tourStep is one call of one /api/v2 route the tour makes: the route, what the call needs made
@@ -293,6 +297,7 @@ func TestV2RouteTour(t *testing.T) {
 				var ownersBefore map[string]bool
 				if write {
 					awaitBackgroundWrites(t, tour.served)
+					awaitRelayAndOutboxIdle(t, tour.database)
 					before, proofsBefore, ownersBefore = databaseFingerprint(t, tour.database), dpopProofRows(t, tour.database), sessionOwnerRows(t, tour.database)
 				}
 				response := tour.serve(sending)
@@ -303,6 +308,7 @@ func TestV2RouteTour(t *testing.T) {
 				}
 				if write {
 					awaitBackgroundWrites(t, tour.served)
+					awaitRelayAndOutboxIdle(t, tour.database)
 					for _, problem := range refusedWriteProblems(before, databaseFingerprint(t, tour.database),
 						proofsBefore, dpopProofRows(t, tour.database), ownersBefore, sessionOwnerRows(t, tour.database), proof, carried,
 						tour.expectedTie(request.As.Token)) {
@@ -424,7 +430,7 @@ func TestV2RouteTour(t *testing.T) {
 				if first.Code != step.Status {
 					t.Fatalf("the first send answered %d %s, want %d", first.Code, first.Body.String(), step.Status)
 				}
-				events := tour.eventCount(t, "", "")
+				events := tour.eventsBesideReceipts(t)
 				again := tour.send(t, route, request, key)
 				sameAnswer := again.Body.String() == first.Body.String()
 				if route.Replay != nil || route.Reread != nil {
@@ -444,7 +450,7 @@ func TestV2RouteTour(t *testing.T) {
 					t.Fatalf("the repeat answered %d %s (replayed %v), want the first answer %d %s, replayed",
 						again.Code, again.Body.String(), replayed(again), first.Code, first.Body.String())
 				}
-				if after := tour.eventCount(t, "", ""); after != events {
+				if after := tour.eventsBesideReceipts(t); after != events {
 					t.Fatalf("the repeat appended %d events, want none", after-events)
 				}
 			})
@@ -928,4 +934,32 @@ func (contract *tourContract) schemaAt(t *testing.T, path ...string) *jsonschema
 	}
 	contract.compiled[location] = schema
 	return schema
+}
+
+// awaitRelayAndOutboxIdle waits until the relay beside the tour's server has settled every
+// delivery intent of database and the outbox beside it has published every event it can publish
+// now. Each settle writes its attempt, its intent, the receipt the attempt owes and that receipt's
+// graph rows on the relay's own goroutine, and the outbox's record of each event it publishes
+// writes the event's owed keys and the graph rows of what it reached, in one statement
+// (dispatch://INFRA-7343). A fingerprint taken while either is still to come would read it as the
+// write of the step between two fingerprints. The tour's listener delivers every send, so each
+// intent settles; an event the outbox backed off past now, or one still pending its write, is no
+// event it can publish now. Where no relay runs beside the server, the wait starts one
+// (relayBesideOnce).
+func awaitRelayAndOutboxIdle(t *testing.T, database *store.Store) {
+	t.Helper()
+	relayBesideOnce(t, database)
+	testwait.Until(t, "every delivery intent of the tour settled and every event the outbox can publish now published (the pending intents, the unpublished events)", func() (string, bool) {
+		var intents, events int
+		if err := database.Pool.QueryRow(context.Background(), `
+			select (select count(*) from delivery_intents where state = 'pending'),
+			       (select count(*) from events
+			        where published_at is null
+			          and (payload ->> 'pending') is distinct from 'true'
+			          and (next_attempt_at is null or next_attempt_at <= now()))
+		`).Scan(&intents, &events); err != nil {
+			t.Fatalf("count the pending delivery intents and the unpublished events: %v", err)
+		}
+		return fmt.Sprintf("%d intents, %d events", intents, events), intents == 0 && events == 0
+	})
 }
