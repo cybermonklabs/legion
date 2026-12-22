@@ -534,9 +534,6 @@ func TestOldRootClosesWhileAReparentedWorkerKeepsRunning(t *testing.T) {
 	endLinger(t, pool, oldRoot, await)
 	r.on(oldRoot)
 	r.waitLingerEnded(r.d.state().Issues[oldRoot].Generation)
-	// The old tree retires its own architect even though it cannot release the environment
-	// while the transferred worker still uses it.
-	oldOwner.waitState(supervise.StateRetired)
 	r.key = source
 	assertOpenInOldEnvironment()
 	awaitListener()

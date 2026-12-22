@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -130,5 +131,36 @@ func TestFormerArchitectCatchUpFinishesWithoutPublishing(t *testing.T) {
 				t.Fatalf("sent %+v, want the catch-up to the unchanged architect %s", sent, architect)
 			}
 		})
+	}
+}
+
+func TestClosingRootRetiresWhileItsEnvironmentStillHoldsTransferredWork(t *testing.T) {
+	t.Parallel()
+	root, moved := retroRunningTree(), retroClosedChild()
+	until := time.Now().Add(-time.Minute)
+	root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &until
+	moved.Phase, moved.Status = phase.Testing, "testing"
+	destination := retroRunningTree()
+	destination.Key, destination.Tree = "LEGION-210", "LEGION-210"
+	r := newRetroOutboxRig(t, []record.Issue{root, moved, destination})
+	putTakeoverTestManager(t, r.pool, r.records, moved.Key, record.Manager{
+		Tree: destination.Key, ManagedAway: true, Operation: uuid.NewString(),
+	})
+	machine, token := r.claimOf(root, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByDaemon)
+	close := mustOutboxRow(t, root.Key, record.SuperviseRequest{
+		Op: "tree_close", Tree: root.Key, Role: claim.RoleArchitect, Generation: root.Generation, Linger: root.Generation,
+	}, time.Now())
+	close.ID = 74
+	if err := r.runner.execute(r.ctx, close); !errors.Is(err, store.ErrTakenOverEnvironment) {
+		t.Fatalf("root close = %v, want cleanup to wait for the moved issue's environment", err)
+	}
+	stored, found, err := r.st.ReadClaim(r.ctx, token)
+	if err != nil || !found || stored.State != supervise.StateRetired || machine.Claim().State != supervise.StateRetired {
+		t.Fatalf("the old root's claim was not retired while cleanup waits: %+v (found %t, err %v)", stored, found, err)
+	}
+	var reserved bool
+	if err := r.pool.QueryRow(r.ctx, `select cleanup_started from tree_lifecycles where project = 'legion' and tree = $1`, root.Key).
+		Scan(&reserved); err != nil || reserved {
+		t.Fatalf("the transferred work's environment was reserved for cleanup: %t, %v", reserved, err)
 	}
 }

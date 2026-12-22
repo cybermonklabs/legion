@@ -127,25 +127,27 @@ func TestManagingRootBacklogAndReturnStopAndResumeTheUnjoinedWorker(t *testing.T
 		root := m.d.state().Issues[m.managing]
 		return root.Generation > generation && root.LingerUntil == nil
 	})
+	// A role can wait for another role in the pod to register. Meet every relaunched pane
+	// as it appears rather than waiting for the tester's launch before attaching.
+	for token := range m.claims {
+		m.ended[token] = true
+	}
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the tester to relaunch when its managing root returns", func() bool {
-		return lastLaunch(t, m.rt, m.worker.token).BootToken != m.worker.bootToken
+		m.attach()
+		return m.claims[m.worker.token] != m.worker
 	})
 	launch := lastLaunch(t, m.rt, m.worker.token)
 	if resumedSession(launch) != m.worker.session || (launch.Tree != m.issue && launch.Tree != m.managing) {
 		t.Fatalf("the return launched the tester in %s on session %q, want the retained session %s in the old or joined environment",
 			launch.Tree, resumedSession(launch), m.worker.session)
 	}
-	m.paneAgain(m.worker)
-	for token := range m.claims {
-		if token != m.worker.token {
-			m.ended[token] = true
-		}
-	}
+	resumed := m.claims[m.worker.token]
 	worker, step := m.stepWhere("the resumed test at the same plan position", func(s taskStep) bool {
 		return s.task == m.step.task && s.place == m.step.place && s.phase == m.step.phase
 	})
-	if worker != m.worker || step.branch != m.step.branch {
-		t.Fatalf("resumed %s on %s, want the old worker %s on %s", worker.session, step.branch, m.worker.session, m.step.branch)
+	if worker != resumed || worker.token != m.worker.token || worker.session != m.worker.session || step.branch != m.step.branch {
+		t.Fatalf("resumed %s/%s on %s, want the old worker %s/%s on %s",
+			worker.token, worker.session, step.branch, m.worker.token, m.worker.session, m.step.branch)
 	}
 	after := m.openTesterRun().Ref
 	if after.Generation() != before.Generation() || after.Place() != before.Place() || after.Starts() <= before.Starts() {
