@@ -546,15 +546,31 @@ func namesOf(store string) []string {
 	return []string{store}
 }
 
-// bindName is a bind's durable in a run of the identity id: the register writes the machine's id
-// as <ENVOY_MACHINE_ID>.
+// freshSuffix is how the register writes the suffix a fresh-mode durable takes at its making
+// (consumernames.FreshName): after the name's prefix and "~", and unknown until then.
+const freshSuffix = "~<fresh>"
+
+// bindName is a bind's durable in a run of the identity id, as "<stream>/<name>": the register
+// writes the machine's id as <ENVOY_MACHINE_ID>, and a fresh-mode durable's suffix as freshSuffix,
+// which the name keeps for bindMatches.
 func bindName(t *testing.T, bind storesites.Bind, id identity) string {
 	t.Helper()
 	name := strings.ReplaceAll(bind.Name, "<ENVOY_MACHINE_ID>", id.machineID)
-	if strings.ContainsAny(name, "<>") {
+	if strings.ContainsAny(strings.TrimSuffix(name, freshSuffix), "<>") {
 		t.Fatalf("the rig fills no placeholder of the bind %s of %s", bind.Name, bind.Process)
 	}
 	return bind.Stream + "/" + name
+}
+
+// bindMatches is whether the durable bound, as "<stream>/<name>", is the bind bindName gave: the
+// same name, or for a fresh-mode bind its prefix, "~" and one suffix.
+func bindMatches(bind, bound string) bool {
+	prefix, fresh := strings.CutSuffix(bind, freshSuffix)
+	if !fresh {
+		return bound == bind
+	}
+	suffix, ok := strings.CutPrefix(bound, prefix+"~")
+	return ok && suffix != "" && !strings.ContainsAny(suffix, "~/")
 }
 
 // judgeOwnHub fails t on each condition of an own-hub run (sw-audit-runs Step 1) that res and w do
@@ -604,12 +620,12 @@ func judgeOwnHub(t *testing.T, list storesites.List, release storesites.Release,
 	}
 	for i, s := range w.starts {
 		for _, bind := range binds {
-			if !slices.Contains(s.bound, bind) {
+			if !slices.ContainsFunc(s.bound, func(bound string) bool { return bindMatches(bind, bound) }) {
 				t.Errorf("%s bound no subscriber to %s at start %d (bound: %v)", at, bind, i+1, s.bound)
 			}
 		}
 		for _, bound := range s.bound {
-			if !slices.Contains(binds, bound) {
+			if !slices.ContainsFunc(binds, func(bind string) bool { return bindMatches(bind, bound) }) {
 				t.Errorf("%s bound %s at start %d, a durable the register records no bind of", at, bound, i+1)
 			}
 		}
