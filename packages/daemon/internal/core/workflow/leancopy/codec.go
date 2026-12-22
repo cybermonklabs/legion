@@ -94,15 +94,7 @@ func DecodeStep(b []byte) (workflow.State, []workflow.Effect, error) {
 	return s, effects, nil
 }
 
-// The kinds of the copy's read export (ReadAnswer, Link.readAnswerBytes): the engine's write of an answer, and the
-// loader's read of a digest-only read whose found inputs' digest is the read's, or is not.
-const (
-	ReadAnswerWrite       uint32 = 0
-	ReadDigestOnlyMatch   uint32 = 1
-	ReadDigestOnlyNoMatch uint32 = 2
-)
-
-// EncodeReadAnswer writes what the copy's write of a read's answer reads (ReadAnswerWrite):
+// EncodeReadAnswer writes what the copy's write of a read's answer reads (ReadAnswer, Link.readAnswerBytes):
 // the state, the id of the task answered, the answer's inputs, the digest and the compared inputs' value.
 func EncodeReadAnswer(s workflow.State, task string, inputs []workflow.Input, digest, compared string) []byte {
 	var w leancodec.Writer
@@ -111,15 +103,6 @@ func EncodeReadAnswer(s workflow.State, task string, inputs []workflow.Input, di
 	leancodec.List(&w, inputs, PutInput)
 	w.String(digest)
 	w.String(compared)
-	return w.Bytes()
-}
-
-// EncodeDigestOnlyRead writes what the copy's read of a digest-only read reads (ReadDigestOnlyMatch,
-// ReadDigestOnlyNoMatch): the state and the id of the task read.
-func EncodeDigestOnlyRead(s workflow.State, task string) []byte {
-	var w leancodec.Writer
-	PutState(&w, s)
-	w.String(task)
 	return w.Bytes()
 }
 
@@ -656,6 +639,21 @@ func MarkLineStep(at int64, l workflow.LineStep) workflow.LineStep {
 		ClaimAgent: leancodec.MarkString(at+9, l.ClaimAgent)}
 }
 
+func PutPullRead(w *leancodec.Writer, p workflow.PullRead) {
+	w.String(p.Repo)
+	w.Int64(p.Number)
+	w.String(p.Head)
+}
+
+func GetPullRead(r *leancodec.Reader) workflow.PullRead {
+	return workflow.PullRead{Repo: r.String(), Number: r.Int64(), Head: r.String()}
+}
+
+func MarkPullRead(at int64, p workflow.PullRead) workflow.PullRead {
+	return workflow.PullRead{Repo: leancodec.MarkString(at+1, p.Repo), Number: leancodec.MarkInt64(at+2, p.Number),
+		Head: leancodec.MarkString(at+3, p.Head)}
+}
+
 func PutRun(w *leancodec.Writer, u workflow.Run) {
 	w.String(u.Task)
 	w.Int64(u.Place)
@@ -671,12 +669,14 @@ func PutRun(w *leancodec.Writer, u workflow.Run) {
 	w.Bool(u.BeforeWait)
 	w.Int64(int64(u.RaisedAt))
 	w.Int64(u.PullRequest)
+	leancodec.List(w, u.LinkedPulls, PutPullRead)
 }
 
 func GetRun(r *leancodec.Reader) workflow.Run {
 	return workflow.Run{Task: r.String(), Place: r.Int64(), Role: r.String(), Claim: r.String(), Entry: r.Int64(),
 		StepID: r.String(), MovedBack: r.Bool(), Given: r.Bool(), Reviewed: r.String(), Phase: workflow.Phase(r.String()),
-		ReviewType: r.Bool(), BeforeWait: r.Bool(), RaisedAt: core.Time(r.Int64()), PullRequest: r.Int64()}
+		ReviewType: r.Bool(), BeforeWait: r.Bool(), RaisedAt: core.Time(r.Int64()), PullRequest: r.Int64(),
+		LinkedPulls: leancodec.ReadList(r, GetPullRead)}
 }
 
 func MarkRun(at int64, u workflow.Run) workflow.Run {
@@ -686,7 +686,8 @@ func MarkRun(at int64, u workflow.Run) workflow.Run {
 		MovedBack: leancodec.MarkBool(at+7, u.MovedBack), Given: leancodec.MarkBool(at+8, u.Given),
 		Reviewed: leancodec.MarkString(at+9, u.Reviewed), Phase: workflow.Phase(leancodec.MarkString(at+10, string(u.Phase))),
 		ReviewType: leancodec.MarkBool(at+11, u.ReviewType), BeforeWait: leancodec.MarkBool(at+12, u.BeforeWait),
-		RaisedAt: core.Time(leancodec.MarkInt64(at+13, int64(u.RaisedAt))), PullRequest: leancodec.MarkInt64(at+14, u.PullRequest)}
+		RaisedAt: core.Time(leancodec.MarkInt64(at+13, int64(u.RaisedAt))), PullRequest: leancodec.MarkInt64(at+14, u.PullRequest),
+		LinkedPulls: leancodec.MarkList(at+15, u.LinkedPulls, MarkPullRead)}
 }
 
 func PutRow(w *leancodec.Writer, o workflow.Row) {

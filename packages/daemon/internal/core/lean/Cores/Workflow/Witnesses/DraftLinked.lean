@@ -1,45 +1,21 @@
 import Cores.Workflow.Proofs
 
 /-!
-# The table of a linked draft at the reviewer's completion (LEGION, 2026-12-17 23:05Z)
+# Linked pull requests do not decide an authorized review completion
 
-The engine leaves a linked draft out of the review round (`mergesInRound`, `workflow/review.go`), and LEGION ruled at
-2026-12-17 23:05Z (INFRA-3570) that the core keeps the engine's rule: a core test run showed the core judging a linked
-draft, so the reviewer's completion told a false review-stuck notice ("the reviewer completed its round on pull
-request o/r#9 with no review that decides it") and the task stayed at its place. Each case is read on the copy's step
-at the reviewer's completion, `Witness.reviewer` at 200.
-
-The fixture is that run: task `a` at reviewing, the reviewer's row holding a person's approval of `h2`, its own pull
-request o/r#7 open at `h2` and clean, and o/r#9 linked, open at `l1`, no review deciding it.
-
-- `no_linked_moves`, the control: with no linked pull request the approval moves `a` to its retro (place 5): the
-  retro's start owed to the implementer with its open, the phase-finished notice, and the end of the reviewer's step.
-- `draft_linked_moves`: o/r#9 a draft. It merges in no round, so the step answers as the control does, every effect and
-  every field of the state but `linked`, which keeps o/r#9 as it was.
-- `ready_linked_stuck`: o/r#9 not a draft, as today's loader gives every linked pull request (its `pullRequestOf` sets
-  no draft): it merges in the round, no review decides it, so the round is stuck undecided, `a` stays at place 4, and
-  the owner is told the run's review-stuck notice; the round, which answers nothing, then emits its round effect
-  (`openRound`, LEGION 2026-12-17 23:07Z, site ii). This is the run before the ruling; with the draft carried, the same
-  pull request is `draft_linked_moves`.
-- `merge_state_names_byMergeState`: after that completion, a read of GitHub's merge state of o/r#9 at a new head `l2`
-  leaves the round stuck undecided at `l2`, and the owner's review-stuck notice names the engine's words for the fact,
-  `byMergeState` ("GitHub's merge state for the head", `internal/workflow/review.go:1337` at 0d2156a2), not the
-  event's cause `merge_state`; `other_cause_names_it`, the control, carries another cause, which the notice names as it
-  is.
+Task `a` completes its review by approving its own pull request `o/r#7` at `h2`. An open linked pull request
+`o/r#9` with no verdict changes neither this result nor its effects, whether it is a draft or ready.
+The merge-state and other-cause controls use the task's own pull request: a report on it cannot be
+settled by a change of the linked pull request.
 -/
 
 namespace Workflow.Witnesses.DraftLinked
 
 open Workflow Workflow.Witness
 
-/-- A person's approval of `h2`, the head the reviewer completes at. -/
-def personApproved : ReviewDecision := { approved with person := true }
-
-/-- The control: task `a` at reviewing, the reviewer's row holding a person's approval of `h2`, its own pull request
-o/r#7 open at `h2` and clean, and no linked pull request. -/
+/-- Task `a` at its review, its own pull request `o/r#7` open at `h2` and clean. -/
 def noLinked : State :=
-  { reviewing personApproved with
-    pullRequest := { (reviewing personApproved).pullRequest with repo := "o/r", number := 7 } }
+  { at_ 4 with pullRequest := { (at_ 4).pullRequest with repo := "o/r", number := 7 } }
 
 /-- o/r#9, open at `l1`, no review deciding it; a draft where `draft`. -/
 def linked9 (draft : Bool) : PullRequest :=
@@ -48,8 +24,9 @@ def linked9 (draft : Bool) : PullRequest :=
 /-- The run: the control with o/r#9 linked. -/
 def withLinked (draft : Bool) : State := { noLinked with linked := [linked9 draft] }
 
-/-- The reviewer's completion at 200. -/
-def completion (s : State) : State × List Effect := step s (NewReport 200 reviewer)
+/-- The reviewer's authorized approval at 200. -/
+def completion (s : State) : State × List Effect :=
+  step s (NewReport 200 { reviewer with verdict := VerdictPass })
 
 /-- `a` moved to its retro: at place 5, the retro's start owed with its open, the phase-finished notice, the end of
 the reviewer's step, and no review-stuck notice. -/
@@ -68,29 +45,37 @@ theorem draft_linked_moves :
   decide +kernel
 
 theorem ready_linked_stuck :
-    ((completion (withLinked false)).1.tasks.getD 0 default).«at» = 4 ∧
-      (completion (withLinked false)).2.map (fun f => (f.kind, f.notice.kind)) =
-        [(EffectNotice, NoticeReviewStuck), (EffectRound, "")] ∧
-      ((completion (withLinked false)).2.getD 0 default).notice.why.startsWith
-        "the reviewer completed its round on pull request o/r#9 with no review that decides it: only an APPROVE of head l1"
-        = true := by
+    MovesToRetro (completion (withLinked false)) ∧ (completion (withLinked false)).2 = (completion noLinked).2 ∧
+      (completion (withLinked false)).1 = { (completion noLinked).1 with linked := [linked9 false] } := by
   decide +kernel
 
-/-- A pull_request event of o/r#9 at head `l2`, of cause `cause`. -/
-def linkedAt (cause : String) : Event :=
-  NewPullRequest 300 { task := "a", pullRequest := { linked9 false with head := "l2" }, tells := false, cause }
+/-- The authorized approval waits quietly until there is an answer for the task's own pull request. -/
+def waiting : State :=
+  (completion { withLinked false with pullRequest.mergeState := "" }).1
+
+/-- Moving the linked head while the task waits for its own merge state only updates the link. -/
+theorem linked_head_keeps_own_wait :
+    let linked := { linked9 false with head := "l2" }
+    let e := NewPullRequest 300 { task := "a", pullRequest := linked, tells := false, cause := CauseMergeState }
+    step waiting e = ({ waiting with linked := [linked] }, []) := by
+  decide +kernel
+
+/-- The task's own head has an answer that blocks it, with the event cause `cause`. -/
+def blockedAt (cause : String) : Event :=
+  NewPullRequest 300 { task := "a", pullRequest := { waiting.pullRequest with mergeState := "behind", checks := "ci" },
+                         tells := false, cause }
 
 /-- The kind and the summary of the first notice among `effects`. -/
 def firstNotice (effects : List Effect) : Option (String × String) :=
   (effects.find? (·.kind == EffectNotice)).map fun f => (f.notice.kind, f.notice.summary)
 
 theorem merge_state_names_byMergeState :
-    firstNotice (step (completion (withLinked false)).1 (linkedAt CauseMergeState)).2 =
+    firstNotice (step waiting (blockedAt CauseMergeState)).2 =
       some (NoticeReviewStuck, byMergeState) := by
   decide +kernel
 
 theorem other_cause_names_it :
-    firstNotice (step (completion (withLinked false)).1 (linkedAt "synchronize")).2 =
+    firstNotice (step waiting (blockedAt "synchronize")).2 =
       some (NoticeReviewStuck, "synchronize") := by
   decide +kernel
 

@@ -187,7 +187,8 @@ func TestLean_Faults_StartWhileBusy_refutes(t *testing.T) {
 
 var settleRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleRules",
 	"Workflow.settle_start_runs_end", "Workflow.settle_start_no_other_pass", "Workflow.settle_start_coverage",
-	"Workflow.settle_start_gen0_coverage", "Workflow.SettleRules.runsEnded_endOverRuns", "Workflow.SettleRules.runOver_iff")
+	"Workflow.settle_start_gen0_coverage", "Workflow.SettleRules.runsEnded_endOverRuns", "Workflow.SettleRules.runOver_iff",
+	"Workflow.SettleRules.rerun_run_kept")
 
 func TestLean_settle_start_runs_end(t *testing.T) {
 	settleRules.Check(t, "Workflow.settle_start_runs_end")
@@ -206,6 +207,33 @@ func TestLean_SettleRules_runsEnded_endOverRuns(t *testing.T) {
 }
 func TestLean_SettleRules_runOver_iff(t *testing.T) {
 	settleRules.Check(t, "Workflow.SettleRules.runOver_iff")
+}
+func TestLean_SettleRules_rerun_run_kept(t *testing.T) {
+	settleRules.Check(t, "Workflow.SettleRules.rerun_run_kept")
+}
+
+var rerunRunEnds = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RerunRunEnds",
+	"Workflow.Faults.RerunRunEnds.fires", "Workflow.Faults.RerunRunEnds.refutes",
+	"Workflow.Faults.RerunRunEnds.control", "Workflow.Faults.RerunRunEnds.control_here",
+	"Workflow.Faults.RerunRunEnds.control_settle", "Workflow.Faults.RerunRunEnds.control_left")
+
+func TestLean_Faults_RerunRunEnds_fires(t *testing.T) {
+	rerunRunEnds.Check(t, "Workflow.Faults.RerunRunEnds.fires")
+}
+func TestLean_Faults_RerunRunEnds_refutes(t *testing.T) {
+	rerunRunEnds.Check(t, "Workflow.Faults.RerunRunEnds.refutes")
+}
+func TestLean_Faults_RerunRunEnds_control(t *testing.T) {
+	rerunRunEnds.Check(t, "Workflow.Faults.RerunRunEnds.control")
+}
+func TestLean_Faults_RerunRunEnds_control_here(t *testing.T) {
+	rerunRunEnds.Check(t, "Workflow.Faults.RerunRunEnds.control_here")
+}
+func TestLean_Faults_RerunRunEnds_control_settle(t *testing.T) {
+	rerunRunEnds.Check(t, "Workflow.Faults.RerunRunEnds.control_settle")
+}
+func TestLean_Faults_RerunRunEnds_control_left(t *testing.T) {
+	rerunRunEnds.Check(t, "Workflow.Faults.RerunRunEnds.control_left")
 }
 
 var settlePasses = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettlePasses",
@@ -410,7 +438,7 @@ func TestLean_settle_moves_frame(t *testing.T) {
 var roundRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.RoundRules",
 	"Workflow.RoundRules.reviewRound_rule", "Workflow.RoundRules.pullRound_rule",
 	"Workflow.RoundRules.mergeOutcomeOf_eq", "Workflow.RoundRules.drafts_decide_nothing",
-	"Workflow.RoundRules.drafts_alone_judge_nothing", "Workflow.RoundRules.round_names_a_member")
+	"Workflow.RoundRules.drafts_alone_judge_nothing", "Workflow.RoundRules.round_names_only_own")
 
 func TestLean_RoundRules_reviewRound_rule(t *testing.T) {
 	roundRules.Check(t, "Workflow.RoundRules.reviewRound_rule")
@@ -427,8 +455,115 @@ func TestLean_RoundRules_drafts_decide_nothing(t *testing.T) {
 func TestLean_RoundRules_drafts_alone_judge_nothing(t *testing.T) {
 	roundRules.Check(t, "Workflow.RoundRules.drafts_alone_judge_nothing")
 }
-func TestLean_RoundRules_round_names_a_member(t *testing.T) {
-	roundRules.Check(t, "Workflow.RoundRules.round_names_a_member")
+func TestLean_RoundRules_round_names_only_own(t *testing.T) {
+	roundRules.Check(t, "Workflow.RoundRules.round_names_only_own")
+}
+
+var reviewCompletion = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.Round",
+	"Workflow.Witnesses.Round.github_review_inert",
+	"Workflow.Witnesses.Round.forward_restores_completed_approval",
+	"Workflow.Witnesses.Round.recovery_requires_completion",
+	"Workflow.Witnesses.Round.forward_skips_final_reviewer",
+	"Workflow.Witnesses.Round.settled_binding_requires_completion",
+	"Workflow.Witnesses.Round.on_main_rejoin_needs_revocation",
+	"Workflow.Witnesses.Round.all_failures_rejoin_refuted",
+	"Workflow.Witnesses.Round.first_verdict_stands", "Workflow.Witnesses.Round.replaces_verdicts_refuted",
+	"Workflow.Witnesses.Round.final_heads_checked", "Workflow.Witnesses.Round.checks_open_only_refuted",
+	"Workflow.Witnesses.Round.failure_returns_before_review", "Workflow.Witnesses.Round.returns_before_merge_refuted",
+	"Workflow.Witnesses.Round.unbacked_approval_cleared", "Workflow.Witnesses.Round.keeps_unbacked_approval_refuted")
+
+func TestLean_ReviewCompletion_gitHubInert(t *testing.T) {
+	reviewCompletion.Check(t, "Workflow.Witnesses.Round.github_review_inert")
+}
+
+func TestLean_ReviewCompletion_forwardRestores(t *testing.T) {
+	reviewCompletion.Check(t, "Workflow.Witnesses.Round.forward_restores_completed_approval")
+}
+
+func TestLean_ReviewCompletion_requiresCompletion(t *testing.T) {
+	reviewCompletion.Check(t, "Workflow.Witnesses.Round.recovery_requires_completion")
+}
+
+func TestLean_ReviewCompletion_skipsFinalReviewer(t *testing.T) {
+	reviewCompletion.Check(t, "Workflow.Witnesses.Round.forward_skips_final_reviewer")
+}
+
+func TestLean_ReviewCompletion_bindingNeedsCurrentCompletion(t *testing.T) {
+	reviewCompletion.Check(t, "Workflow.Witnesses.Round.settled_binding_requires_completion")
+}
+
+func TestLean_ReviewCompletion_onMainRejoinNeedsRevocation(t *testing.T) {
+	reviewCompletion.Check(t, "Workflow.Witnesses.Round.on_main_rejoin_needs_revocation")
+}
+
+func TestLean_ReviewCompletion_allFailuresRejoinRefuted(t *testing.T) {
+	reviewCompletion.Check(t, "Workflow.Witnesses.Round.all_failures_rejoin_refuted")
+}
+
+var reviewReturnControls = [...]string{
+	"saved_vote_queues_only_reviewer", "wrong_review_role_refuted", "second_review_rerun_refuted",
+	"review_rerun_off_merge_refuted", "saved_vote_refutes_no_reruns",
+	"return_queues_only_at_merge", "return_to_merge_refutes_empty", "return_wrong_role_refuted",
+	"return_second_rerun_refuted", "return_rerun_off_merge_refuted",
+	"linked_completion_uses_launch", "missing_snapshot_plant_refuted", "moved_link_plant_refuted",
+	"rerun_records_evidence_at_review", "rerun_evidence_at_merge_refuted",
+	"rerun_approval_reads_review_site", "ordinary_approval_reads_task_site",
+	"expiry_tells_without_settling", "expired_observation_plant_refuted",
+	"sibling_recovery_keeps_approval", "sibling_rebinding_refuted",
+	"verification_holds_review", "old_standing_guard_tells_stuck", "verification_guard_plant_refuted",
+	"owner_recovery_holds_at_merge", "ordinary_recovery_owes_reviewer",
+	"old_owner_recovery_queues", "owner_recovery_plant_refuted",
+	"carry_clears_only_for_unavailable", "checked_owner_recovery_changes_old_mark", "broad_recovery_clear_plant_refuted",
+	"raw_review_return_uses_rerun_place", "review_return_does_not_use_merge_place",
+	"deferred_recovery_queues_at_merge", "early_deferred_recovery_plant_refuted",
+}
+
+var reviewReturnProofs = func() *leanlink.Theorems {
+	names := make([]string, len(reviewReturnControls))
+	for i, name := range reviewReturnControls {
+		names[i] = "Workflow.Witnesses.Round." + name
+	}
+	return leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.Round", names...)
+}()
+
+func TestLean_ReviewReturnControls(t *testing.T) {
+	for _, name := range reviewReturnControls {
+		t.Run(name, func(t *testing.T) {
+			reviewReturnProofs.Check(t, "Workflow.Witnesses.Round."+name)
+		})
+	}
+}
+
+func TestLean_ReviewCompletion_firstVerdictStands(t *testing.T) {
+	reviewCompletion.Check(t, "Workflow.Witnesses.Round.first_verdict_stands")
+}
+
+func TestLean_ReviewCompletion_replacesVerdictsRefuted(t *testing.T) {
+	reviewCompletion.Check(t, "Workflow.Witnesses.Round.replaces_verdicts_refuted")
+}
+
+func TestLean_ReviewCompletion_finalHeadsChecked(t *testing.T) {
+	reviewCompletion.Check(t, "Workflow.Witnesses.Round.final_heads_checked")
+}
+
+func TestLean_ReviewCompletion_checksOpenOnlyRefuted(t *testing.T) {
+	reviewCompletion.Check(t, "Workflow.Witnesses.Round.checks_open_only_refuted")
+}
+
+func TestLean_ReviewCompletion_failureReturnsBeforeReview(t *testing.T) {
+	reviewCompletion.Check(t, "Workflow.Witnesses.Round.failure_returns_before_review")
+}
+
+func TestLean_ReviewCompletion_returnsBeforeMergeRefuted(t *testing.T) {
+	reviewCompletion.Check(t, "Workflow.Witnesses.Round.returns_before_merge_refuted")
+}
+
+func TestLean_ReviewCompletion_unbackedApprovalCleared(t *testing.T) {
+	reviewCompletion.Check(t, "Workflow.Witnesses.Round.unbacked_approval_cleared")
+}
+
+func TestLean_ReviewCompletion_keepsUnbackedApprovalRefuted(t *testing.T) {
+	reviewCompletion.Check(t, "Workflow.Witnesses.Round.keeps_unbacked_approval_refuted")
 }
 
 var attestRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.AttestRules",

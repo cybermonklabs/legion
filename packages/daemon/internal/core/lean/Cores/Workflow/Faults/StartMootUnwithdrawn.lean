@@ -67,7 +67,7 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
   · have hk : ((step waiting otherGeneration).2.getD 0 default).moot.kind = ObligationStep :=
       congrArg Core.Moot.kind hm
     exact absurd hk (by decide)
-  · rcases hwd with ⟨-, hgen, -⟩ | ⟨word, hc, -⟩
+  · rcases hwd with ⟨-, hgen, -⟩ | ⟨word, hc, -⟩ | ⟨hrs, -⟩
     · exact absurd hgen (by decide)
     · rcases hc with ⟨-, ⟨g, hg, hk, -⟩ | ⟨g, hg, hk, -⟩ | ⟨t, ht, -, hps, -⟩⟩
       · rcases hk with hk | hk
@@ -75,6 +75,7 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
         · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectAwaitAgent) g hg hk
       · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectTakeMerge) g hg hk
       · exact (by decide : ∀ t ∈ waiting.tasks, t.pullState ≠ PullRequestMerged) t ht hps
+    · exact absurd hrs.1 (by decide)
   · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectAwaitAgent) g hg hk
   · exact absurd hr (by decide)
 
