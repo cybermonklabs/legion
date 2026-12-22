@@ -225,9 +225,9 @@ func (t *cutTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResult
 // the batch has answered it is closed, since its text holds the cut and each cut would leave
 // another prepared statement on the connection (boundArgs). The close is a protocol message, which
 // a transaction a statement of the batch aborted still takes, and a failed prepare closes the
-// statements prepared before it too. Each close has readRollbackTimeout of its own; a close that
-// fails leaves its statement on the server and in pgx's statements of the connection, so the
-// connection is closed then and its pool discards it. One statement escapes that close: one whose
+// statements prepared before it too. Each close has readRollbackTimeout of its own, on a context
+// the caller's end does not end, so it is always sent; a send or receive that fails leaves a
+// connection pgconn closes itself. One statement escapes that close: one whose
 // prepare failed after Postgres had parsed it, at its description. pgx keeps the name it gave it to
 // itself and closes it only at that connection's next Prepare, so that one statement outlives the
 // batch until then. No statement of batch may carry a query mode among its arguments.
@@ -243,12 +243,7 @@ func (t *cutTx) pipeline(ctx context.Context, batch *pgx.Batch) error {
 	var prepared []string
 	defer func() {
 		for _, sql := range prepared {
-			if err := deallocateAtCut(ctx, conn, sql); err != nil {
-				closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackTimeout)
-				_ = conn.Close(closing)
-				cancel()
-				return
-			}
+			_ = deallocateAtCut(ctx, conn, sql)
 		}
 	}()
 	pipelined := &pgx.Batch{}

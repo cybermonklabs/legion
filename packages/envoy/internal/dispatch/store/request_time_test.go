@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -200,11 +199,11 @@ func TestARequestsLineCountsItsWaitForAPooledConnection(t *testing.T) {
 // A pipeline at a cut prepares each statement Bind changes before its batch (Pipeline), and the
 // prepare is that statement's time on the request's line. The test holds issues in access
 // exclusive mode, so the prepare of a read of issues waits behind it. Where the prepare answers,
-// the test lets the hold go held after the prepare's backend queued behind it, so db_ms is at
-// least held however fast the machine is, and the calls are the begin, the statement, which the
-// batch counts, and the rollback. Where a statement_timeout of timeout ends the prepare, the hold
-// outlasts it and the batch is never sent, so the prepare is its statement's call: db_ms is at
-// least timeout, and the calls are the begin, the setting, the prepare and the rollback.
+// the test lets the hold go once the prepare has waited held for it (holdUntilWaitedFor), so
+// db_ms is at least held however fast the machine is, and the calls are the begin, the statement,
+// which the batch counts, and the rollback. Where a statement_timeout of timeout ends the prepare,
+// the hold outlasts it and the batch is never sent, so the prepare is its statement's call: db_ms
+// is at least timeout, and the calls are the begin, the setting, the prepare and the rollback.
 func TestARequestsLineCountsThePrepareOfAPipelineAtACut(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	database := openTestStore(t)
@@ -229,7 +228,6 @@ func TestARequestsLineCountsThePrepareOfAPipelineAtACut(t *testing.T) {
 			if _, err := holder.Exec(context.Background(), "lock table issues in access exclusive mode"); err != nil {
 				t.Fatalf("hold issues: %v", err)
 			}
-			holderPID := holder.Conn().PgConn().PID()
 			logged := captureRequestLines(t)
 			served := make(chan struct{})
 			go func() {
@@ -258,13 +256,14 @@ func TestARequestsLineCountsThePrepareOfAPipelineAtACut(t *testing.T) {
 				})
 			}()
 			if !row.ends {
-				testwait.Until(t, "the prepare to queue behind the hold on issues", func() (bool, bool) {
-					var queued bool
-					err := database.Pool.QueryRow(context.Background(), `select exists (select 1 from pg_stat_activity
-						where datname = current_database() and `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid)))`, int32(holderPID)).Scan(&queued)
-					return queued, err == nil && queued
+				holdUntilWaitedFor(t, database, held, "with issues as %", func() bool {
+					select {
+					case <-served:
+						return true
+					default:
+						return false
+					}
 				})
-				testwait.Pause(held)
 				letGo()
 			}
 			testwait.Receive(t, "the request to be served", served)

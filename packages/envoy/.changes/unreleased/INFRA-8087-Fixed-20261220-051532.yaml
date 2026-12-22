@@ -20,7 +20,9 @@ body: |-
   the list of the document's versions, its reviews and its open approval asks, which its answer
   does not carry; at a past time it still reads the version in force then. A request's access-log
   line counts a batch whose statements could not be described once in `db_calls`, where it counted
-  it twice.
+  it twice. The Go side of a search at a past time - its deadline, and the budget its keyword
+  fallback takes from what is left of it - is read on the server's clock, which a deployed server
+  takes from the system; the fallback's own statement stays bound by Postgres's limit.
 time: 2026-12-20T05:15:32Z
 custom:
   Issue: INFRA-8087

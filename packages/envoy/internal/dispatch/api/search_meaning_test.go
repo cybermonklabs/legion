@@ -1887,15 +1887,8 @@ func TestEachStatementOfASearchTransactionAnswersItsBound(t *testing.T) {
 			return statementEnded{err: cancelOnceQueued(t, database, lock, search)}
 		}
 	}
-	// cutBoundsOf is a server of deps whose whole bound and keyword budget at a cut are whole and
-	// keyword.
-	cutBoundsOf := func(whole, keyword time.Duration) *server {
-		pinned := directServer(deps)
-		pinned.cutStatementBound, pinned.searchCutKeywordBudget = whole, keyword
-		return pinned
-	}
-	underItsShare := cutBoundsOf(pastTheRun+share, pastTheRun)
-	belowItsShare := cutBoundsOf(pastTheRun, 100*time.Millisecond)
+	underItsShare := cutBoundsOf(deps, pastTheRun+share, pastTheRun)
+	belowItsShare := cutBoundsOf(deps, pastTheRun, 100*time.Millisecond)
 	meaningSearchOn := func(served *server) func() error {
 		return func() error {
 			_, err := served.runMeaningSearch(atCut, parametersOn(atCut), readyEmbedding(queryVector()))
@@ -2058,13 +2051,11 @@ func TestEachStatementOfASearchTransactionAnswersItsBound(t *testing.T) {
 	t.Run("at a cut, the fallback's transaction", func(t *testing.T) {
 		began := time.Now()
 		records := &deadlineRecords{hold: searchDeadlineSetting(SearchStatementBound)}
-		w := newSearchAtCutWorldWith(t, testServerOptions{tracer: records}, "CUTLEFT", "Tend the herb garden", "The gardener's notes.")
+		w := newSearchAtCutWorldWith(t, testServerOptions{tracer: records, searchCutKeywordBudget: 14 * time.Second},
+			"CUTLEFT", "Tend the herb garden", "The gardener's notes.")
 		comment := w.comment(t, "The marigold bed needs water.")
 		cut := w.cut(t)
 		w.fill(t, cut)
-		budget := w.served.searchCutKeywordBudget
-		w.served.searchCutKeywordBudget = 14 * time.Second
-		testcleanup.Add(t, func() { w.served.searchCutKeywordBudget = budget })
 		if meaning, keyword := w.served.searchBounds(asof.WithCut(present, cut)); meaning != time.Second || keyword != 14*time.Second {
 			t.Fatalf("the server's shares at a cut are %s and %s, want 1s for the meaning statement and 14s for its fallback", meaning, keyword)
 		}
@@ -2184,39 +2175,6 @@ type statementEnded struct {
 // cancels itself before it sleeps, so Postgres ends this one statement with 57014 as it would end
 // the statement at its bound, and the sleep only bounds a cancel that never came.
 const statementCancellingItself = `select case when pg_cancel_backend(pg_backend_pid()) then pg_sleep(5) end`
-
-// holdLockOn opens a transaction that runs lock and holds it until the test ends, and answers that
-// transaction, which a wait for a backend queued behind it reads (backendQueuedBehind); holdLock
-// answers its release instead.
-func holdLockOn(t *testing.T, database *store.Store, lock string, args ...any) pgx.Tx {
-	t.Helper()
-	tx, err := database.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatalf("begin the holding transaction: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
-	if _, err := tx.Exec(context.Background(), lock, args...); err != nil {
-		t.Fatalf("take %q: %v", lock, err)
-	}
-	return tx
-}
-
-// cancelOnceQueued runs search while lock is held, cancels the backend that queues behind it
-// (backendQueuedBehind), so Postgres ends that one statement with 57014, and answers what search
-// answered once the lock is let go.
-func cancelOnceQueued[T any](t *testing.T, database *store.Store, lock string, search func() T) T {
-	t.Helper()
-	holder := holdLockOn(t, database, lock)
-	answered := make(chan T, 1)
-	go func() { answered <- search() }()
-	pid := backendQueuedBehind(t, database, holder, answered)
-	if _, err := database.Pool.Exec(context.Background(), "select pg_cancel_backend($1)", int64(pid)); err != nil {
-		t.Fatalf("cancel backend %d: %v", pid, err)
-	}
-	answer := testwait.Receive(t, "the search whose statement the test cancelled", answered)
-	_ = holder.Rollback(context.Background())
-	return answer
-}
 
 // deadlineRecords is a tracer that holds, once, the answer of the deadline record hold names (its
 // batch's statement, TraceBatchQuery) for a second, and keeps the bound of the last deadline record

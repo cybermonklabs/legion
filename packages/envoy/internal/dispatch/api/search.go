@@ -1702,9 +1702,11 @@ var errSearchDeadline = errors.New("dispatch search: the search at a cut ran pas
 
 // searchDeadline is ctx ended bound plus 2 × searchTransactionMargin past started, the deadline of
 // a search transaction at a cut that began at started under bound, with errSearchDeadline as its
-// cause.
-func searchDeadline(ctx context.Context, started time.Time, bound time.Duration) (context.Context, context.CancelFunc) {
-	return context.WithDeadlineCause(ctx, started.Add(bound+2*searchTransactionMargin), errSearchDeadline)
+// cause. It runs on the server's clock, as started is read from it, so a test that replaces the
+// clock decides when it ends whatever the machine's speed.
+func (s *server) searchDeadline(ctx context.Context, started time.Time, bound time.Duration) (context.Context, context.CancelFunc) {
+	clock := s.clock()
+	return clock.WithTimeoutCause(ctx, started.Add(bound+2*searchTransactionMargin).Sub(clock.Now()), errSearchDeadline)
 }
 
 // searchDeadlineSetting is the setting that records in a search transaction the end of its
@@ -3275,11 +3277,11 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 	if !atCut && s.deps.SearchHedgeAfter > 0 {
 		return s.runHedgedMeaningSearch(ctx, parameters, embedding)
 	}
-	started := time.Now()
+	started := s.clock().Now()
 	searchCtx := ctx
 	if atCut {
 		var cancel context.CancelFunc
-		searchCtx, cancel = searchDeadline(ctx, started, s.cutBound())
+		searchCtx, cancel = s.searchDeadline(ctx, started, s.cutBound())
 		defer cancel()
 	}
 	response, err := s.runMeaningSearch(searchCtx, parameters, embedding)
@@ -3293,8 +3295,9 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 	var bound time.Duration
 	var starts bool
 	if atCut {
-		bound, starts = searchFallbackBound(budget, time.Until(started.Add(s.cutBound())))
-		fallbackCtx, cancel = searchDeadline(searchCtx, time.Now(), bound)
+		now := s.clock().Now()
+		bound, starts = searchFallbackBound(budget, started.Add(s.cutBound()).Sub(now))
+		fallbackCtx, cancel = s.searchDeadline(searchCtx, now, bound)
 	} else {
 		fallbackCtx, cancel = context.WithTimeout(ctx, budget)
 		deadline, _ := fallbackCtx.Deadline()
@@ -3320,7 +3323,7 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 		return displaymodel.SearchResponse{}, err
 	}
 	response.Degraded = contracts.SearchDegradedMeaningTimeout
-	response.TookMS = time.Since(started).Milliseconds()
+	response.TookMS = s.clock().Now().Sub(started).Milliseconds()
 	return response, nil
 }
 
@@ -3582,7 +3585,7 @@ func (s *server) runKeywordAlone(ctx context.Context, parameters searchParameter
 	if _, atCut := asof.CutFrom(ctx); !atCut {
 		return s.runKeywordSearch(ctx, parameters, s.statementBound())
 	}
-	ctx, cancel := searchDeadline(ctx, time.Now(), s.cutBound())
+	ctx, cancel := s.searchDeadline(ctx, s.clock().Now(), s.cutBound())
 	defer cancel()
 	return s.runKeywordSearch(ctx, parameters, s.cutBound())
 }
@@ -3779,7 +3782,9 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		arguments = searchQueryArguments(ctx, parameters)
 		parameters.noteShape(ctx, shape)
 	} else {
-		searchTraceOf(ctx).noteVectorSet(s.deps.Embedder.Identity())
+		if !atCut {
+			searchTraceOf(ctx).noteVectorSet(s.deps.Embedder.Identity())
+		}
 		arguments = searchMeaningQueryArguments(ctx, parameters, vector, s.deps.Embedder.Identity())
 	}
 	if waited {
@@ -3802,8 +3807,17 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		return err
 	}
 	if atCut {
+		read := scan
+		if degraded == "" {
+			// pgx calls the read only once the pipeline reached the meaning statement: a setting
+			// or the prepare before it that the deadline ended leaves the search no vector set.
+			read = func(rows pgx.Rows) error {
+				searchTraceOf(ctx).noteVectorSet(s.deps.Embedder.Identity())
+				return scan(rows)
+			}
+		}
 		var inForce time.Duration
-		inForce, err = queryWithin(ctx, tx, searchShareLeft(bound), scan, statement, arguments...)
+		inForce, err = queryWithin(ctx, tx, searchShareLeft(bound), read, statement, arguments...)
 		err = s.searchEndedUnder(ctx, err, s.searchLeftOf(bound, inForce))
 	} else {
 		err = s.searchEndedUnder(ctx, queryRows(ctx, tx, scan, statement, arguments...), searchShare(bound))

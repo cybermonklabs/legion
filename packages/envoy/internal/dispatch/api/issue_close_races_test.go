@@ -582,14 +582,6 @@ func awaitRequests(t *testing.T, requests *sync.WaitGroup, start chan struct{}, 
 	testwait.Receive(t, what+" both to answer", answered)
 }
 
-// holdLock opens a transaction that runs lock and keeps it until the returned release runs, so a
-// test can stop requests at a known point and let them through together.
-func holdLock(t *testing.T, database *store.Store, lock string, args ...any) (release func()) {
-	t.Helper()
-	tx := holdLockOn(t, database, lock, args...)
-	return sync.OnceFunc(func() { _ = tx.Rollback(context.Background()) })
-}
-
 // lockWaiters counts the backends of this test's own database that wait on a lock. Scoped to
 // current_database() because one Postgres serves every test in the package.
 func lockWaiters(t *testing.T, database *store.Store) int {

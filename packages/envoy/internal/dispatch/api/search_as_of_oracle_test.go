@@ -1392,13 +1392,13 @@ func cutRoutedPageCheck(offset int) func(displaymodel.SearchResponse) string {
 // cutControlDegradedPage routes the first page of search through a server on the same corpus
 // whose meaning statement has 100 ms. holdMeaningStatements prevents it from answering before
 // that bound, however fast the machine is. The keyword fallback keeps pastTheRun of the server's
-// bound (server.searchCutKeywordBudget), so a loaded machine cannot end it before it answers: the
-// control checks the page the fallback answers, not how fast it reads. It finds the keyword hit
-// that the unchanged one_message_crosses_cap corpus supplies, the message whose text holds the
-// query's word (cutReadsCrossingFixture), so the route answers a real meaning_timeout page rather
-// than a stand-in response. The control fails unless that response is degraded meaning_timeout
-// and the routed sites' undegraded-page check (cutRoutedPageCheck) reports meaning_timeout for
-// it, and logs what that check found.
+// bound (testServerOptions.searchCutKeywordBudget), so a loaded machine cannot end it before it
+// answers: the control checks the page the fallback answers, not how fast it reads. It finds the
+// keyword hit that the unchanged one_message_crosses_cap corpus supplies, the message whose text
+// holds the query's word (cutReadsCrossingFixture), so the route answers a real meaning_timeout
+// page rather than a stand-in response. The control fails unless that response is degraded
+// meaning_timeout and the routed sites' undegraded-page check (cutRoutedPageCheck) reports
+// meaning_timeout for it, and logs what that check found.
 //
 // The store prepares a meaning statement at a cut on its own before its batch (store.Pipeline),
 // and the prepare's parse waits on the held embeddings, so the bound can end the statement there,
@@ -1407,10 +1407,10 @@ func cutRoutedPageCheck(offset int) func(displaymodel.SearchResponse) string {
 func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeEmbedder, cut asof.Cut, search cutSearch, label string) {
 	t.Helper()
 	statements := &statementCounter{}
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		store: database, tracer: statements, embedder: embedder, cutStatementBound: pastTheRun + 100*time.Millisecond,
+	handler, _, _ := newTestServer(t, testServerOptions{
+		store: database, tracer: statements, embedder: embedder,
+		cutStatementBound: pastTheRun + 100*time.Millisecond, searchCutKeywordBudget: pastTheRun,
 	})
-	served.searchCutKeywordBudget = pastTheRun
 	release := holdMeaningStatements(t, database)
 	defer release()
 	target := withAsOf(t, "/api/v1/search/results?"+search.query.Encode(), cut)

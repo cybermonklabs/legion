@@ -70,7 +70,8 @@ func searchTimingDescription() string {
 			"Search scans check every %s whether the client disconnected. When a "+
 			"meaning statement's own limit ends it, the server logs it and tries one keyword query while the request still "+
 			"waits. The fallback has up to %s, or at a cut what is left of the deadline, at most %s. "+
-			"A statement that the deadline at a cut ends returns 503 SEARCH_TIMEOUT naming the deadline, and no keyword query is tried. ",
+			"Before a fallback, a statement that the deadline at a cut ends returns 503 SEARCH_TIMEOUT naming the deadline, and no keyword query is tried; "+
+			"a fallback that the deadline ends returns the 503 of the meaning statement's limit. ",
 		wholeDurationUnits(SearchStatementBound, time.Second), secondsDescription(meaning),
 		intervalInWords(wholeDurationUnits(searchClientConnectionCheckInterval, time.Second), "second"),
 		secondsDescription(searchTimeoutFallbackBudget), secondsDescription(keyword),

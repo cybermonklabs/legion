@@ -18,8 +18,9 @@ import (
 // context its caller passed, so a statement run on a request's context adds to that request's
 // line, and one run on another context (the server's lifetime, a background worker's) adds
 // nothing, allocates nothing and reads no clock, but costs two reads of its context's values for
-// each statement, batch or copy (accesslog.TimingOf at its start, timedSpanOf at its end), and two
-// more for each acquire, which the pool now traces.
+// each statement, batch or copy (accesslog.TimingOf at its start, timedSpanOf at its end), two
+// more for each acquire, which the pool traces, and three for each prepare (timedSpanOf, to
+// leave one inside a statement's span to that span, then the two of a span of its own).
 //
 // pgx ends a statement where its caller is done with it: an Exec when it answers, a Query when its
 // rows close, so the caller's reading and scanning of the rows is inside its time, a batch when its
@@ -76,9 +77,18 @@ func (s *timedSpan) Value(key any) any {
 }
 
 func startTimed(ctx context.Context, statements int) context.Context {
+	if span := newTimedSpan(ctx, statements); span != nil {
+		return span
+	}
+	return ctx
+}
+
+// newTimedSpan is a span of statements started now under ctx, nil where ctx carries no request's
+// Timing.
+func newTimedSpan(ctx context.Context, statements int) *timedSpan {
 	timing := accesslog.TimingOf(ctx)
 	if timing == nil {
-		return ctx
+		return nil
 	}
 	return &timedSpan{Context: ctx, timing: timing, started: time.Now(), statements: statements}
 }
@@ -140,7 +150,7 @@ func (requestTimer) TracePrepareStart(ctx context.Context, _ *pgx.Conn, _ pgx.Tr
 	if timedSpanOf(ctx) != nil {
 		return ctx
 	}
-	if span, timed := startTimed(ctx, 0).(*timedSpan); timed {
+	if span := newTimedSpan(ctx, 0); span != nil {
 		span.prepare = true
 		return span
 	}

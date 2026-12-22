@@ -373,6 +373,11 @@ type testServerOptions struct {
 	// statement and keyword fallback (server.cutStatementBound); zero keeps searchStatementBound.
 	// Only a test sets it.
 	cutStatementBound time.Duration
+	// searchCutKeywordBudget overrides the part of that bound a search at a cut keeps for its keyword
+	// fallback (server.searchCutKeywordBudget); zero keeps searchKeywordBudgetAtACut. A case that
+	// pins which bound a meaning statement at a cut runs under passes both, as cutBoundsOf sets them
+	// on a direct server.
+	searchCutKeywordBudget time.Duration
 	// claimWalkStatement is the statement the claim's Legion-managed walk runs
 	// (server.claimWalkStatement); empty keeps production's legionManagedStatusSQL. A case that
 	// stands in for a walk Postgres refuses, or for one that hangs, passes its own.
@@ -732,6 +737,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	}
 	served.inboxStatementBound = options.inboxStatementBound
 	served.cutStatementBound = options.cutStatementBound
+	served.searchCutKeywordBudget = options.searchCutKeywordBudget
 	served.slotWait = options.slotWait
 	served.claimWalkStatement = options.claimWalkStatement
 	served.claimWalkBound = options.claimWalkBound

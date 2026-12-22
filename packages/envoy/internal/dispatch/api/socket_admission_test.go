@@ -12,14 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -106,48 +103,6 @@ func (c *statementCounter) count(since int, text, first string) int {
 	count := 0
 	for _, statement := range c.sent[since:] {
 		if strings.Contains(statement.sql, text) && len(statement.args) > 0 && fmt.Sprint(statement.args[0]) == first {
-			count++
-		}
-	}
-	return count
-}
-
-// statementCounter counts a statement whose prepare failed once: one pgx prepares inside a query,
-// which the query counted as it started, and one a pipeline at a cut prepares on its own
-// (store.Pipeline), which no batch then sends.
-func TestTheStatementCounterCountsAStatementWhosePrepareFailedOnce(t *testing.T) {
-	t.Parallel()
-	counter := &statementCounter{}
-	database := storetest.TracedStore(t, storetest.Open(t), counter)
-	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `select no_such_column_at_present where $1::text = ''`, "first"); !store.ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
-		t.Fatalf("the query of no column answered %v, want its prepare's 42703", err)
-	}
-	atCut := asof.WithCut(ctx, databaseCut(t, database))
-	tx, err := database.Pool.Begin(atCut)
-	if err != nil {
-		t.Fatalf("begin at the cut: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	batch := &pgx.Batch{}
-	batch.Queue(`select no_such_column_at_a_cut from comments`)
-	if err := store.Pipeline(atCut, tx, batch); !store.ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
-		t.Fatalf("the pipeline of no column answered %v, want its prepare's 42703", err)
-	}
-	counter.mu.Lock()
-	defer counter.mu.Unlock()
-	for _, text := range []string{"no_such_column_at_present", "no_such_column_at_a_cut"} {
-		if sent := countContaining(counter.sent, text); sent != 1 {
-			t.Errorf("the counter recorded the statement of %s %d times, want once: %+v", text, sent, counter.sent)
-		}
-	}
-}
-
-// countContaining is how many of sent hold text.
-func countContaining(sent []sentStatement, text string) int {
-	count := 0
-	for _, statement := range sent {
-		if strings.Contains(statement.sql, text) {
 			count++
 		}
 	}
