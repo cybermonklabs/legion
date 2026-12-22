@@ -27,6 +27,7 @@ const REASONS = {
   10: "10. The Inbox reading pane's approval request draws its ask's inline thread alone (`AskThread`), with no card (`ApprovalExchange` in `ReadingPane.tsx`): its reply composer standing under the open ask too (`repliesWhileOpen`, a literal of its own, which no card passes), from its own read of the ask's thread (6), in the reader's order (1). Its column keys it by its request's ask (`<ApprovalExchange key={ask.id}>` in `ApprovalBody`), so it is never drawn for another ask, and the ask the thread stands under (`current`) is that ask, as the read reads it once settled: its composer holds the ask's one draft (`useReplyDraft(ask.id)`), as every other composer of the ask does, and the census follows it no further up (`APPROVAL_EXCHANGE` in `__tests__/composer-census/trees.ts`), as it follows a card no further.",
   11: "11. A card showing a loading document draws no answer or thread. When the document hosts the decision, the outer card draws the document instead of either composer (`documentReading`); the decision block draws them using the same ask's draft keys. When the document cannot host the decision, the thread pane shows the thread alone.",
   12: "12. The card's `replyIds` selects replies to display for the same ask, including when the collapsed disclosure passes it to the inline thread. It does not change the composer key or its draft.",
+  13: "13. A Threads record supplies its own reply order and depth. Its existing reply composer stays at the foot for the same ask and holds the same draft.",
 } as const;
 
 /** The answer field's mount, which the ask body draws, with the ask body's own items about it;
@@ -119,12 +120,12 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[2],
   }),
   ...answers(
-    "AskCard | AskThread | conditional | (completed !== null) ? …",
+    "AskCard | AskThread | conditional | (readThread && completed !== null) ? …",
     { reason: REASONS[7] },
     cells(`${REPLY} · the card ended, then drawn again`, TYPED)
   ),
   ...answers(
-    "AskCard | AskThread | conditional | (completed === null) ? …",
+    "AskCard | AskThread | conditional | (readThread && completed === null) ? …",
     { reason: REASONS[7] },
     cells(`${REPLY} · the card ended, then drawn again`, TYPED)
   ),
@@ -146,12 +147,12 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[2],
   }),
   ...answers(
-    "AskCard | AskThreadDisclosure | conditional | (completed !== null) ? …",
+    "AskCard | AskThreadDisclosure | conditional | (readThread && completed !== null) ? …",
     { reason: REASONS[7] },
     cells(`${COLLAPSED} · the card ended, then drawn again`, TYPED)
   ),
   ...answers(
-    "AskCard | AskThreadDisclosure | conditional | (completed === null) ? …",
+    "AskCard | AskThreadDisclosure | conditional | (readThread && completed === null) ? …",
     { reason: REASONS[7] },
     cells(`${COLLAPSED} · the card ended, then drawn again`, TYPED)
   ),
@@ -224,6 +225,9 @@ export const coverage: readonly CoverageEntry[] = [
     ...answers(`AskCard | ${thread} | conditional | !(inBlock) ? …`, { reason: REASONS[3] }),
     ...answers(`AskCard | ${thread} | address prop | replyIds={replyIds}`, { reason: REASONS[12] }),
   ]),
+  ...answers("AskCard | AskThread | address prop | placedReplies={placedReplies}", {
+    reason: REASONS[13],
+  }),
 
   // Where the reading pane's approval request draws the inline thread, with no card.
   ...answers("ApprovalExchange | AskThread | address prop | ask={current}", {

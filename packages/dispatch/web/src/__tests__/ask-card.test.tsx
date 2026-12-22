@@ -1748,7 +1748,12 @@ test("a card of the request that the person did not press shows Dispatch's form 
     act(() =>
       setFormRefusal("ask:ask-1", {
         error: specFormRefusal(),
-        press: { at: Number.MAX_SAFE_INTEGER, byReader: true, surface: 0, versions: undefined },
+        press: {
+          at: Number.MAX_SAFE_INTEGER,
+          byReader: true,
+          surface: { id: 0, kind: "request" },
+          versions: undefined,
+        },
       })
     );
 

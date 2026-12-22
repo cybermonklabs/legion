@@ -4,7 +4,7 @@
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { getAsk, requestApproval, withOpenedAsk } from "./api";
 import { asTester, type Seeded, type Surface, seedProject, seedSurface } from "./ask-card";
-import { drawer, peekTrigger } from "./inbox-drawer";
+import { openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { inboxPane } from "./inbox-pane";
 import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
 import { settledState } from "./settled";
@@ -73,7 +73,8 @@ async function openCard(
     case "inbox row": {
       await page.goto("/agents");
       await peekTrigger(page).click();
-      const card = drawer(page).locator(selector);
+      const row = await openDrawerRow(page, askId);
+      const card = row.locator(selector);
       await expect(card).toBeVisible();
       return card;
     }

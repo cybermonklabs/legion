@@ -11,7 +11,8 @@ import {
 import { listOf, listTrigger, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { handTo } from "./hand-on";
-import { attachShot, drawer, seedAsk, session } from "./inbox-drawer";
+import { attachShot, drawer, openDrawerRow, seedAsk, session } from "./inbox-drawer";
+import { ISSUE_SIDEBAR_SELECTOR, openIssueDetails } from "./issue-details";
 import {
   detailRead,
   expectReadWhileHeld,
@@ -55,7 +56,7 @@ test("a half-typed message in a live conversation survives opening the drawer, a
 
     await page.keyboard.press("i");
     await expect(drawer(page)).toBeVisible();
-    const card = drawer(page).getByTestId(`ask-${askId}`);
+    const card = (await openDrawerRow(page, askId)).getByTestId(`ask-${askId}`);
     await expect(card).toBeVisible();
     await attachShot(page, testInfo, "inbox-drawer-over-agent-conversation");
 
@@ -98,7 +99,7 @@ async function issueWithQuestion(assignee: string): Promise<{ askId: string; key
 test("picker keeps the newest pick: a pick in the Inbox drawer's row after two in the issue page's own picker is the one the server stores last", async ({
   browser,
 }) => {
-  const { key } = await issueWithQuestion("alice");
+  const { askId, key } = await issueWithQuestion("alice");
   const seq = await lastEventSeq(key);
   const context = await asUser(browser, "alice");
   try {
@@ -115,7 +116,7 @@ test("picker keeps the newest pick: a pick in the Inbox drawer's row after two i
     await pickFromList(headerPicker, "P2");
     await expect(headerPicker).toHaveAccessibleName(`Priority of ${key} P2`);
     await openInboxDrawer(page);
-    const rowPicker = listTrigger(drawer(page), `Priority of ${key}`);
+    const rowPicker = listTrigger(await openDrawerRow(page, askId), `Priority of ${key}`);
     await expect(rowPicker).toHaveAccessibleName(`Priority of ${key} P2`);
     await pickFromList(rowPicker, "P0");
     await expect(rowPicker).toHaveAccessibleName(`Priority of ${key} P0`);
@@ -155,7 +156,7 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const shownOnPage = await watchShown(page, `Assignee of ${key}`, "main");
+    const shownOnPage = await watchShown(page, `Assignee of ${key}`, ISSUE_SIDEBAR_SELECTOR);
     // The drawer lists the reader's own rows: the issue's row is listed, and draws its priority
     // picker, while the issue's question waits on her - while she is its assignee. Its card names
     // whose turn it is only where the turn is not the reader's own: a question
@@ -166,8 +167,8 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
     const held = await holdIssuePatches(page, key);
     const detailReads = logReads(page, detailRead(key));
     const inboxReads = logReads(page, inboxRead);
-    const picker = pagePicker(page, `Assignee of ${key}`);
     await page.goto(`/issues/${key}`);
+    const picker = listTrigger(await openIssueDetails(page), `Assignee of ${key}`);
     await expect(picker).toHaveAccessibleName(`Assignee of ${key} bob`);
 
     // Its people are read once the reader reaches for the control.
@@ -238,10 +239,12 @@ async function seedDrawerBands(targetRows: 1 | 2): Promise<DrawerBandSeed> {
   await createProject({ key: "CORE", name: "Core" });
   const bands: DrawerBand[] = [];
   const issueKeys = new Map<string, string>();
+  // The short rows below Willow must still leave room to scroll after its expanded card goes.
+  const lowerRows = Array.from({ length: 10 }, (_, index) => `Lower ${index + 1}`);
   for (const [priority, titles] of [
     [0, ["Anchor", "Bridge", "Cedar"]],
     [1, targetRows === 1 ? ["Willow"] : ["Garnet", "Willow"]],
-    [2, ["Fjord", "Glass", "Harbor"]],
+    [2, [...lowerRows, "Fjord", "Glass", "Harbor"]],
   ] as const) {
     const rows: string[] = [];
     for (const title of titles) {
@@ -331,9 +334,15 @@ async function focusDrawerTarget(page: Page, seed: DrawerBandSeed) {
     seed.bands.reduce((count, band) => count + band.rows.length, 0)
   );
   await expect(page.getByTestId("inbox-pane")).toHaveCount(0);
-  const row = surface.locator(`li[data-inbox-row="${seed.targetId}"]`);
+  const row = await openDrawerRow(page, seed.targetId);
   await expect(row).toHaveCount(1);
   await expect(row.getByTestId(`ask-${seed.targetId}`)).toBeVisible();
+  const companionId = seed.bands[1]?.rows[1];
+  if (companionId !== undefined) {
+    await expect(
+      surface.locator(`[data-inbox-row="${companionId}"] [data-inbox-row-head]`)
+    ).toBeVisible();
+  }
   await surface.evaluate((aside, id) => {
     const target = aside.querySelector(`[data-inbox-row="${id}"]`);
     if (target === null) throw new Error("target row missing");
@@ -368,7 +377,7 @@ async function drawerProofShot(page: Page, testInfo: TestInfo, name: string) {
 for (const targetRows of [1, 2] as const) {
   const company = targetRows === 1 ? "alone in its band" : "though a second row shares its band";
 
-  // SLOW(>=2s): seven or eight seeded asks, a focused-card screenshot and a hand-on held until focus is checked.
+  // SLOW(>=2s): three seeded priority bands, a focused-card screenshot and a hand-on held until focus is checked.
   test(`the Inbox drawer lets a row the reader hands on go once the hand-on lands, ${company}`, async ({
     browser,
   }, testInfo) => {
@@ -416,7 +425,7 @@ for (const targetRows of [1, 2] as const) {
     }
   });
 
-  // SLOW(>=2s): seven or eight seeded asks, two remote ownership writes and screenshots before and during the focus hold.
+  // SLOW(>=2s): three seeded priority bands, two remote writes and screenshots before and during the focus hold.
   test(`the Inbox drawer keeps a row another session's write drops under the reader's focus until the focus leaves, ${company}`, async ({
     browser,
   }, testInfo) => {

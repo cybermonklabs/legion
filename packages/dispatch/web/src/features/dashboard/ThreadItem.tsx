@@ -354,7 +354,7 @@ function AskThreadItem({
   viewer: string | undefined;
 }): ReactNode {
   const read = useQuery(askThreadQuery(row.thread_id));
-  const { approvalAwaits, approvalState } = useApprovalCardState(read.data?.ask);
+  const { approvalAwaits, approvalState } = useApprovalCardState(read.data?.ask, issue);
   if (read.data === undefined) return null;
   const { ask } = read.data;
   const replies = unreadEntries(row, read.data.replies ?? [], viewer);
@@ -362,7 +362,7 @@ function AskThreadItem({
   return (
     <div className="space-y-2" {...authorText}>
       <AskAssignWritesProvider>
-        <AskSnoozeWritesProvider>
+        <AskSnoozeWritesProvider issueKey={issueKey}>
           <AskCard
             agentNames="cache"
             approvalAwaits={approvalAwaits}

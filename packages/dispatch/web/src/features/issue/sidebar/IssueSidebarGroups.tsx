@@ -95,6 +95,7 @@ export function IssueSidebarGroups({
   blockedBy,
   claim,
   collaboratorsAtAddress = false,
+  deferLinkDetails = false,
   documentArtifact,
   drafts,
   fieldSave,
@@ -123,6 +124,7 @@ export function IssueSidebarGroups({
   claim: SidebarClaim;
   /** Whether the sidebar owns the list at `/collaborators`, rather than the page's own tab. */
   collaboratorsAtAddress?: boolean;
+  deferLinkDetails?: boolean;
   /** The issue's primary document, whose approval the Review group draws. */
   documentArtifact: Artifact | undefined;
   drafts: IssueDrafts;
@@ -282,6 +284,7 @@ export function IssueSidebarGroups({
         issue={issue}
       />
       <CodeGroup
+        deferLinkDetails={deferLinkDetails}
         isClosed={isClosed}
         issue={issue}
         listMax={listMax}
