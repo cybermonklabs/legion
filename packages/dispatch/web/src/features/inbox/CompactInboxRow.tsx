@@ -15,9 +15,9 @@ import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { isPlainClick } from "../refs/picture-lightbox";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { relativeTimeLabel } from "../refs/relative-time";
+import { timeTitle, useRelativeTimeTick } from "../refs/Timestamp";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
-import { timeTitle, useRelativeTimeTick } from "../refs/Timestamp";
 import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { DismissControl } from "./DismissControl";
 import { DoneActLine, DoneActWords } from "./DoneControls";
@@ -40,8 +40,7 @@ import { ThreadLine, ThreadTitle } from "./ThreadTitle";
 
 const MARK_SLOT = '[data-row-part="selection"]';
 const MARK_BUTTON = 'button[role="checkbox"]';
-export const INBOX_ROW_MARK_SELECTOR =
-  `${MARK_SLOT} ${MARK_BUTTON}, input[type="checkbox"]:not([aria-hidden="true"])`;
+export const INBOX_ROW_MARK_SELECTOR = `${MARK_SLOT} ${MARK_BUTTON}, input[type="checkbox"]:not([aria-hidden="true"])`;
 
 interface RowPlacement {
   group: string;
@@ -122,11 +121,7 @@ const LINE_TWO = { "data-inbox-row-context": "" } as const;
 export function CompactInboxRow(props: CompactInboxRowProps): ReactNode {
   const { row } = props;
   const markThread =
-    row.kind === "thread"
-      ? row.thread
-      : row.kind === "answered"
-        ? row.answered.thread
-        : undefined;
+    row.kind === "thread" ? row.thread : row.kind === "answered" ? row.answered.thread : undefined;
   return markThread === undefined ? (
     <CompactInboxRowBody {...props} />
   ) : (
@@ -158,7 +153,12 @@ function CompactInboxRowBody({
   const actor =
     row.kind === "ask" ? (row.ask.last_reply?.author ?? row.ask.author) : thread?.reply.author;
   const session = thread?.kind === "agent" ? thread.session : undefined;
-  const names = useAgentText(actor, thread?.reply.deleted_at, thread?.reply.deleted_by, session?.id);
+  const names = useAgentText(
+    actor,
+    thread?.reply.deleted_at,
+    thread?.reply.deleted_by,
+    session?.id
+  );
   const writer: PersonValue =
     session !== undefined
       ? { kind: "agent", name: names.sessionShown(session.id, session.name) }
@@ -282,7 +282,9 @@ function CompactInboxRowBody({
         )}
         {subject}
       </>
-    ) : replyPreview(thread, deletedReply);
+    ) : (
+      replyPreview(thread, deletedReply)
+    );
     actions = (
       <div className="flex shrink-0 items-center gap-2" data-inbox-row-actions="">
         {route === undefined ? null : <CopyRefButton route={route} />}

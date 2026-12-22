@@ -112,7 +112,9 @@ function markedIds(within: Page | Locator): Promise<string[]> {
   return rows(within).evaluateAll((nodes) =>
     nodes
       .filter((node) =>
-        node.querySelector('input[type="checkbox"]:checked, [role="checkbox"][aria-checked="true"]')
+        node.querySelector(
+          'input[type="checkbox"]:not([aria-hidden="true"]):checked, button[role="checkbox"][aria-checked="true"]'
+        )
       )
       .map((node) => node.getAttribute("data-inbox-row") ?? "")
   );
@@ -185,7 +187,7 @@ function firstMarkInSight(page: Page): Promise<string | undefined> {
     const seen = list.getBoundingClientRect();
     return [...list.querySelectorAll<HTMLElement>("[data-inbox-row]")].find((node) => {
       const box = node
-        .querySelector('input[type="checkbox"], [role="checkbox"]')
+        .querySelector('input[type="checkbox"]:not([aria-hidden="true"]), button[role="checkbox"]')
         ?.getBoundingClientRect();
       return box !== undefined && box.top >= seen.top && box.bottom <= seen.bottom;
     })?.dataset.inboxRow;

@@ -2128,6 +2128,8 @@ test("a filter link opened in another tab does not hand focus on when the sideba
     await (await opened).close();
     await expect(trigger).toBeVisible();
     await expect(page).toHaveURL(new RegExp(`agent=${planner.session_id}`));
+    if (await panel.isVisible()) await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
 
     const unsnooze = inboxPane(page).getByRole("button", { name: /^Un-snooze / });
     await unsnooze.focus();

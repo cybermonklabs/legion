@@ -51,7 +51,10 @@ export function InboxFilterPanel({
   }
   return (
     <>
-      <div className="grid gap-1" ref={fields}>
+      <div
+        className="grid gap-1 any-pointer-coarse:gap-4 any-pointer-coarse:py-2 pointer-coarse:gap-2! pointer-coarse:py-1!"
+        ref={fields}
+      >
         {children}
       </div>
       {agent === undefined ? null : (
@@ -135,6 +138,7 @@ export function InboxFilterField({
   const container = useContext(InboxPanelContainer);
   const popupId = useId();
   const errorId = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const listFirst = useRef(false);
@@ -145,8 +149,12 @@ export function InboxFilterField({
       items={options}
       itemToStringLabel={optionLabel}
       multiple
-      onOpenChange={(next) => {
-        if (!next) listFirst.current = false;
+      onOpenChange={(next, details) => {
+        if (!next) {
+          listFirst.current = false;
+          // Give focus back while the closing list still has focus, before it becomes inert.
+          if (details.reason === "escape-key") trigger.current?.focus({ preventScroll: true });
+        }
         onOpenChange(next);
       }}
       onValueChange={onChange}
@@ -157,12 +165,13 @@ export function InboxFilterField({
         aria-controls={open ? popupId : undefined}
         aria-haspopup="dialog"
         aria-label={triggerAriaLabel}
-        className={FIELD_BUTTON}
+        className={`${FIELD_BUTTON} min-h-0!`}
         onKeyDown={(event) => {
           if (open || !opensField(event)) return;
           listFirst.current = true;
           onOpenChange(true);
         }}
+        ref={trigger}
         role="button"
         tabIndex={0}
       >
