@@ -4,29 +4,29 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // sendDeferred is an absolute local evaluation target, not another observation of the original
 // relative HTTP 429. It deliberately unwraps no publish error, so evaluating a held send cannot
 // add the same server wait again. Validity and expiry checks run before this gate on every try.
+// beforeRoleSend marks it routine (wait.Routine): the floor ends on its own, so a deferred row's
+// attempts after its first stay at Debug however long the floor lasts.
 type sendDeferred struct{ at time.Time }
 
 func (d sendDeferred) Error() string {
 	return "role publication waits until " + d.at.UTC().Format(time.RFC3339Nano)
 }
 func (sendDeferred) Is(err error) bool { return err == wait.ErrWaiting }
-func (sendDeferred) Routine() bool     { return true }
 
 func (d sendDeferred) scheduleRetry(_ time.Time, retry *record.OutboxRetry) {
 	retry.NextAt = d.at
@@ -90,7 +90,7 @@ func (r *outbox) beforeRoleSend(ctx context.Context, row record.OutboxRow) error
 		return record.ErrNoticeEnded
 	}
 	if state.RetryAfterAt != nil && state.RetryAfterAt.After(r.clockNow()) {
-		return sendDeferred{at: *state.RetryAfterAt}
+		return wait.Routine(sendDeferred{at: *state.RetryAfterAt})
 	}
 	return nil
 }
@@ -119,42 +119,39 @@ type settleLocks struct {
 	handOver bool
 }
 
+// takesKept is whether a settlement under these locks takes kept rows (lockSettlement), which it
+// does only under every fact.
+func (l settleLocks) takesKept() bool { return l.kept || l.handOver }
+
 // lockSettlement takes, in the repository's order, what a settlement of row takes before the row's
-// decisions, logical key and row (record.LockLeasedNotice): every fact (intake.SerializeFacts) for
-// a hand-over, and for any kept settlement whose row claims a kept row of a tree other than its
-// own, as every composer of a tree holds them (UnclaimedKept's callers); then, in one ascending
-// pass per table (record.LockKept), the kept rows of the row's tree and of every tree a hand-over
-// composes for (record.KeptClaimTrees, read under the facts), every one the row claims, and for a
-// hand-over every one the catch-ups of those trees' roots claim, which the hand-over's drop of
-// those catch-ups releases; then for a hand-over the catch-up lock of the row's issue, which a
-// claim of the row and that drop take (record.LockCatchUps). After the row's key, the settlement
-// waits on no kept row it does not hold already.
+// decisions, logical key and row (record.LockLeasedNotice). A settlement that takes kept rows
+// holds every fact first, as every composer of a tree does (UnclaimedKept's callers) and every
+// move of an issue between trees: the project barrier held exclusive, which its transaction's
+// runner takes before any other lock (leasedSettle, endNotice, reholdNotice), and which
+// treelock.Ensure refuses to take in a transaction the runner did not open. Then, in one ascending
+// pass per table (record.LockKept), it takes the kept rows of the row's tree and of every tree a
+// hand-over composes for (record.KeptClaimTrees), every one the row claims, and for a hand-over
+// every one the catch-ups of those trees' roots claim, which the hand-over's drop of those
+// catch-ups releases; then for a hand-over the catch-up lock of the row's issue, which a claim of
+// the row and that drop take (record.LockCatchUps). After the row's key, the settlement waits on no
+// kept row it does not hold already.
 func (r *outbox) lockSettlement(ctx context.Context, tx pgx.Tx, issue string, claims int64, lock settleLocks) error {
-	if !lock.kept && !lock.handOver {
+	if !lock.takesKept() {
 		return nil
+	}
+	if err := treelock.Ensure(ctx, tx); err != nil {
+		return fmt.Errorf("serialize the settlement with every fact: %w", err)
 	}
 	tree, err := r.treeOfIssue(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
-	claimed, err := record.KeptClaimTrees(ctx, tx, claims)
-	if err != nil {
-		return err
-	}
-	if lock.handOver || slices.ContainsFunc(claimed, func(other string) bool { return other != tree }) {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize the settlement with every fact: %w", err)
-		}
-		// Read again under the facts, which every move of an issue between trees holds.
-		if tree, err = r.treeOfIssue(ctx, tx, issue); err != nil {
-			return err
-		}
-		if claimed, err = record.KeptClaimTrees(ctx, tx, claims); err != nil {
-			return err
-		}
-	}
 	trees := []string{tree}
 	if lock.handOver {
+		claimed, err := record.KeptClaimTrees(ctx, tx, claims)
+		if err != nil {
+			return err
+		}
 		trees = append(trees, claimed...)
 	}
 	if err := record.LockKept(ctx, tx, record.KeptSet{Trees: trees, ClaimedBy: claims, CatchUps: lock.handOver}); err != nil {
@@ -172,10 +169,12 @@ func (r *outbox) lockSettlement(ctx context.Context, tx pgx.Tx, issue string, cl
 // behalf before the row's end: it takes lock's locks (lockSettlement), then holds the row under
 // the lease that ran it (record.LockLeasedNotice), then writes. A row gone, or one another run's
 // lease holds by then, answers record.ErrOutboxLeaseLost and writes nothing, so a run whose lease
-// lapsed changes no decision, claim, mark or row of the run that holds the row now. It counts in
-// facts, since its locks and its writes can take the fact serializer (lockSettlement, a hand-over).
+// lapsed changes no decision, claim, mark or row of the run that holds the row now. A settlement
+// that takes kept rows runs under the runner, with the project barrier held exclusive before every
+// other lock (store.TransactScoped); any other runs in a plain transaction, or joins the one its
+// caller holds open (leasedNoticeSettle).
 func (r *outbox) leasedSettle(ctx context.Context, row record.OutboxRow, lock settleLocks, write func(context.Context, pgx.Tx) error) error {
-	return store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	settle := func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.lockSettlement(ctx, tx, row.Issue, row.ID, lock); err != nil {
 			return err
 		}
@@ -183,7 +182,11 @@ func (r *outbox) leasedSettle(ctx context.Context, row record.OutboxRow, lock se
 			return err
 		}
 		return write(ctx, tx)
-	})
+	}
+	if lock.takesKept() {
+		return store.TransactScoped(ctx, r.pool, "settle what a notice named", treelock.Exclusive(), settle)
+	}
+	return store.Transact(ctx, r.pool, settle)
 }
 
 // finishEndedNotice preserves a surviving continuation's existing claim hand-over before
@@ -205,11 +208,13 @@ func (r *outbox) finishEndedNotice(ctx context.Context, row record.OutboxRow, ha
 // endNotice is the one transaction of a notice row's local end (finishEndedNotice, for each local
 // end a run returns, the drop of a close-wait notice whose issue left verifying among them, and the
 // end of a notice a final answer refused, finishRefused), so a finish that is lost loses the end
-// with it: follow where set, a write that takes the lifecycle serializer before every settlement
-// lock (noReaderRefusalEnd), then the settlement's locks, the terminal marker under
-// the row's lease (EndNotice), the settlement of what its catch-up named and the physical finish;
-// told runs once it commits. A lease another run holds, or a row gone, answers
-// record.ErrOutboxLeaseLost and rolls the whole transaction back.
+// with it: follow where set, a write that takes the project barrier (noReaderRefusalEnd,
+// store.EndNoReaderNoticeTx), then the settlement's locks, the terminal marker under the row's
+// lease (EndNotice), the settlement of what its catch-up named and the physical finish; told runs
+// once it commits. Where follow is set or the settlement takes kept rows, the transaction is the
+// runner's, with the project barrier held exclusive before every other lock
+// (store.TransactScoped); otherwise it is a plain one. A lease another run holds, or a row gone,
+// answers record.ErrOutboxLeaseLost and rolls the whole transaction back.
 func (r *outbox) endNotice(ctx context.Context, row record.OutboxRow, handOverKept bool, follow func(context.Context, pgx.Tx) error, told func()) error {
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
@@ -227,7 +232,7 @@ func (r *outbox) endNotice(ctx context.Context, row record.OutboxRow, handOverKe
 	kept := notice.CatchUp != nil && notice.CatchUp.Kept != nil
 	lock := settleLocks{kept: kept, handOver: kept && handOverKept}
 	_, key := notice.Published(row.ID)
-	return store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	end := func(ctx context.Context, tx pgx.Tx) error {
 		if follow != nil {
 			if err := follow(ctx, tx); err != nil {
 				return err
@@ -262,7 +267,11 @@ func (r *outbox) endNotice(ctx context.Context, row record.OutboxRow, handOverKe
 			return r.finishOwnerStep(ctx, tx, row, *step)
 		}
 		return r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
-	})
+	}
+	if follow != nil || lock.takesKept() {
+		return store.TransactScoped(ctx, r.pool, "end a notice", treelock.Exclusive(), end)
+	}
+	return store.Transact(ctx, r.pool, end)
 }
 
 // endReportedNoticeIn ends reported's logical notice inside tx (record.EndNoticeSend) and wakes
