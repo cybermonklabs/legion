@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sync"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -72,6 +74,18 @@ func TestBrokerChecksRelayedDecisionsAfterDispatchLetsThemGo(t *testing.T) {
 					}
 					unblock.Do(func() { close(release) })
 					got := testwait.Receive(t, "broker decision after release", result)
+					want := "pending"
+					if !held {
+						if action == "approve" {
+							want = "approved"
+						} else {
+							want = "denied"
+						}
+					}
+					// Read the persisted broker record even if the relay
+					// returned a refusal. A refusal and a write are not
+					// mutually exclusive unless the broker stops in time.
+					requireRelayedRecordState(t, r, code, id, want)
 					if !held {
 						if got.status != http.StatusOK {
 							t.Fatalf("unheld control for %s: %s, want 200", action, got)
@@ -87,5 +101,21 @@ func TestBrokerChecksRelayedDecisionsAfterDispatchLetsThemGo(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func requireRelayedRecordState(t *testing.T, r *credentialsRig, code, id, want string) {
+	t.Helper()
+	status, body := r.client.Req(t, http.MethodPost, "/v1/machine-logins/lookup", map[string]string{
+		"Authorization":            "Bearer " + r.client.UIToken,
+		wire.HeaderApproverBrowser: "true",
+	}, map[string]string{"code": code})
+	var record wire.RecordResponse
+	if status != http.StatusOK || json.Unmarshal(body, &record) != nil || record.RecordID != id {
+		t.Fatalf("read the broker's decision record %s: %d %s", id, status, body)
+	}
+	if record.State != want || (record.Decided != nil) != (want != "pending") {
+		t.Fatalf("broker record after relay: state=%q decided=%t; want state=%q decided=%t",
+			record.State, record.Decided != nil, want, want != "pending")
 	}
 }

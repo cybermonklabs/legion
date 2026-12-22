@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
@@ -130,6 +131,86 @@ func TestACredentialRelayRechecksEveryRequiredScope(t *testing.T) {
 				if ask.method == http.MethodPost && ask.path == relayPath {
 					t.Fatal("the narrowed personal token's decision reached the broker")
 				}
+			}
+		})
+	}
+}
+
+func TestV2CredentialDecisionRechecksTheScopesOfItsState(t *testing.T) {
+	t.Parallel()
+	for _, narrow := range []bool{false, true} {
+		t.Run(fmt.Sprintf("approve_removed=%t", narrow), func(t *testing.T) {
+			r := newCredentialsRig(t, earlierAccountRigOptions())
+			a := r.signIn(rigAda)
+			r.mintPersonalToken(a)
+			const tokens = "/api/v1/me/agent-tokens"
+			var listed []struct{ ID string }
+			if got := r.cookieGet(a, tokens); got.status != http.StatusOK ||
+				json.Unmarshal([]byte(got.body), &listed) != nil || len(listed) != 1 {
+				t.Fatalf("list the presenting token: %s", got)
+			}
+			login := r.client.DeviceLogin(t, ciphertest.NewSigningKey(t), a.email, "narrowed-v2-approver")
+			id := pendingEarlierAccountRequest(t, r, a, login.UserCode, false)
+			path := "/api/v2/credential-requests/" + id + "/state"
+			payload := fmt.Sprintf(`{"state":"approved","code":%q}`, login.UserCode)
+			send := func() *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodPut, rigOrigin+path, strings.NewReader(payload)).WithContext(testwait.Context(t))
+				req.Header.Set("Authorization", "Bearer "+a.dsp)
+				req.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				r.handler.ServeHTTP(w, req)
+				return w
+			}
+
+			entered, release := make(chan struct{}), make(chan struct{})
+			var unblock sync.Once
+			defer unblock.Do(func() { close(release) })
+			var first atomic.Bool
+			hook := func(req *http.Request) {
+				if req.URL.Path == "/v1/machine-logins/lookup" && first.CompareAndSwap(false, true) {
+					close(entered)
+					select {
+					case <-release:
+					case <-req.Context().Done():
+					}
+				}
+			}
+			r.brokerFront.lookupHook.Store(&hook)
+			result := make(chan *httptest.ResponseRecorder, 1)
+			go func() { result <- send() }()
+			testwait.Receive(t, "the decision's broker lookup after its early credential check", entered)
+			const challenge = `Bearer error="insufficient_scope", scope="approve"`
+			if narrow {
+				// Keep person, the route's unconditional scope. Only the
+				// authority rule for state=approved still requires approve.
+				if got := r.cookieSend(a, http.MethodPatch, tokens+"/"+listed[0].ID, `{"scopes":["person"]}`); got.status != http.StatusOK {
+					t.Fatalf("remove approve from the presenting token: %s", got)
+				}
+				fresh := send()
+				if got := answerOf(fresh.Code, fresh.Body.Bytes()); got.status != http.StatusForbidden ||
+					got.code != "OAUTH_SCOPE_REQUIRED" || fresh.Header().Get("WWW-Authenticate") != challenge {
+					t.Fatalf("fresh v2 decision after narrowing: %s; challenge=%q", got, fresh.Header().Get("WWW-Authenticate"))
+				}
+			}
+			unblock.Do(func() { close(release) })
+			w := testwait.Receive(t, "the paused v2 credential decision", result)
+			got := answerOf(w.Code, w.Body.Bytes())
+			relayed := false
+			for _, ask := range r.brokerFront.asks() {
+				if ask.method == http.MethodPost && ask.path == "/v1/credential-requests/"+id+"/approve" {
+					relayed = true
+				}
+			}
+			if !narrow {
+				if got.status != http.StatusOK || !relayed {
+					t.Fatalf("unchanged v2 decision did not approve: %s; relayed=%t", got, relayed)
+				}
+				return
+			}
+			if got.status != http.StatusForbidden || got.code != "OAUTH_SCOPE_REQUIRED" ||
+				w.Header().Get("WWW-Authenticate") != challenge || relayed {
+				t.Fatalf("paused v2 decision after removing approve: %s; challenge=%q; relayed=%t; want 403 OAUTH_SCOPE_REQUIRED for approve, no relay",
+					got, w.Header().Get("WWW-Authenticate"), relayed)
 			}
 		})
 	}
