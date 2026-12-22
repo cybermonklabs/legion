@@ -368,6 +368,7 @@ function collect(run: string, name: string, group: string) {
       answer: {
         code: line.exit === 0 ? null : line.exit,
         body: line.stdout ?? line.output ?? line.reply,
+        ...(line.receipt === undefined ? {} : { receipt: line.receipt }),
       },
     });
   }
