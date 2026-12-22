@@ -353,8 +353,8 @@ func TestTheStartOfAPlanRoleStepOfOneTaskOfTwoNamesItsOwnAgent(t *testing.T) {
 }
 
 // Every role the issue's plan defines runs as the phase step, so the phase alone does not say whose
-// step the issue stands at: at step 2 of `implementer checker`, a report of the linter, a role of
-// the deployment that runs no step of the task, is of no step the task stands at
+// step the issue stands at: at step 2 of `implementer checker`, a report of the linter, a role
+// outside Legion's that runs no step of the task, is of no step the task stands at
 // (the workflow core's scopeTask). Rule 9a refuses it HANDOFF_NOT_CURRENT_STEP, unspent, and it moves
 // nothing. The control is the checker's own pass, which moves the task to its retro.
 func TestAReportOfAPlanRoleThatRunsNoStepThereMovesNothing(t *testing.T) {
