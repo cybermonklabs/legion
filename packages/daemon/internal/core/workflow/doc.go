@@ -654,9 +654,9 @@
 // After the settle's ordinary returns, a blocked gate can repair stale evidence of a finished
 // non-merging input at its stored passed head. An off-main attester rejoins once. An attester
 // on main cannot move back: the core owes each stale ordinal its own extra entry, with only the
-// affected input heads needed by the waiting gates. The completion writes only that entry's
-// result. If an input moves or the plan no longer names it, the core discards the report before it
-// can change any input. A lost worker receives the same extra entry again, not a new step.
+// affected input heads needed by the waiting gates. The extra run waits if its agent is merging.
+// Only that entry gets the result. If an input moves or the plan no longer names it, the core
+// discards the report before it can change any input. A lost worker gets the same extra entry.
 // To return: where Attests, T implements nothing and its step attests inputs, the work goes back to
 // the inputs instead (below). Otherwise to place ReturnTo; else to the last implementation step
 // before an attesting step, or the first before any other step. If none precedes it, the failed
