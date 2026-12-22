@@ -63,16 +63,16 @@ type ProjectLockOptions struct {
 	// back.
 	pid  int
 	host string
-	// serverVersion reads the server's version off a session, serverVersionOf where it is nil. A
-	// test replaces it to stand for an older server.
-	serverVersion func(*pgx.Conn) string
+	// serverVersion reads the server's version off a session, pg.Conn.ServerVersion where it is
+	// nil. A test replaces it to stand for an older server.
+	serverVersion func(*pg.Conn) string
 }
 
 // ProjectLock is a daemon's hold on its project. Its session is a connection of its own, made from
 // the pool's parsed configuration and never from the raw DSN, which can carry pgxpool's own keys
 // (pool_max_conns) that only pgxpool.ParseConfig takes out. No pool connection can carry the lock:
-// a migration's connection runs DISCARD ALL, which ends a session's advisory locks
-// (releaseMigrationConn), and the daemon's stop resets the pool. The server ends the lock with its
+// a migration's session runs DISCARD ALL, which ends session advisory locks
+// (pg.Session.Release), and the daemon's stop resets the pool. The server ends the lock with its
 // session, so a daemon that ends, in any way, lets its project go.
 //
 // The session's application_name names the holder, `legion <project> boot <id> pid <pid> host
@@ -80,7 +80,7 @@ type ProjectLockOptions struct {
 // live daemon (ProjectHeldError). The host is last because the server keeps 63 bytes of the name
 // and cuts the end.
 //
-// Every statement on the session runs in a read-only TransactWith on the *pgx.Conn: a session
+// Every statement on the session runs in a read-only TransactWith on the pg.Conn: a session
 // advisory lock outlives the transaction it was taken in, and PostgreSQL takes it, frees it and
 // sets the session's name and idle bound in a read-only transaction. Its methods are safe for
 // concurrent use: mu guards the session.
@@ -96,7 +96,7 @@ type ProjectLock struct {
 	pid           int
 	host          string
 	idleBound     time.Duration
-	serverVersion func(*pgx.Conn) string
+	serverVersion func(*pg.Conn) string
 	pg            *pg.Pool
 	holdStarted   time.Time
 
@@ -104,9 +104,10 @@ type ProjectLock struct {
 	// config is the configuration every dial of the hold copies: the pool's. A test points it at
 	// another address.
 	config *pgx.ConnConfig
+	counts *pg.Counts
 	// conn is the session that holds the key. It is nil once a check lost the session and has not
 	// taken the key again, and after Release.
-	conn *pgx.Conn
+	conn *pg.Conn
 	// key is the project's key, as the server hashed it at the take.
 	key int64
 	// serverPID is the backend pid of the last session that took the key, which ServerPID, a
@@ -144,6 +145,7 @@ func (s *Store) TakeProject(ctx context.Context, project string, options Project
 		serverVersion: options.serverVersion,
 		config:        s.Pool().Config().ConnConfig.Copy(),
 		pg:            s.PG(),
+		counts:        s.pool.pg.Counts(),
 	}
 	if hold.host == "" {
 		host, err := os.Hostname()
@@ -153,7 +155,7 @@ func (s *Store) TakeProject(ctx context.Context, project string, options Project
 		hold.host = host
 	}
 	if hold.serverVersion == nil {
-		hold.serverVersion = serverVersionOf
+		hold.serverVersion = (*pg.Conn).ServerVersion
 	}
 	taken, err := hold.take(ctx)
 	if err != nil {
@@ -356,7 +358,7 @@ func (h *ProjectLock) name() string {
 // heldSession is a session a take holds the project's key on: its key, its backend pid, the
 // server's version, and whether the session carries the idle bound.
 type heldSession struct {
-	conn      *pgx.Conn
+	conn      *pg.Conn
 	key       int64
 	serverPID int32
 	version   string
@@ -422,10 +424,10 @@ func (h *ProjectLock) take(ctx context.Context) (heldSession, error) {
 // pid and backend_start in own before any take runs on it, so a check tells that session as the
 // hold's own even where the answer to a take on it is lost (readSessions). A read that fails
 // closes the session, and the dial fails with its error.
-func (h *ProjectLock) dial(ctx context.Context) (*pgx.Conn, error) {
+func (h *ProjectLock) dial(ctx context.Context) (*pg.Conn, error) {
 	config := h.config.Copy()
 	config.RuntimeParams["application_name"] = h.name()
-	conn, err := pgx.ConnectConfig(ctx, config)
+	conn, err := pg.Dial(ctx, config, pg.ClassHold, h.counts)
 	if err != nil {
 		return nil, fmt.Errorf("store: dial a session for project %s's hold: %w", h.project, err)
 	}
@@ -579,12 +581,6 @@ func parseHoldName(name string) (project string, boot int64, pid int, host strin
 	}
 	pid, _ = strconv.Atoi(pidText)
 	return project, boot, pid, host
-}
-
-// serverVersionOf is the server's version as it reported it at the session's start, its
-// server_version parameter, such as "18.7 (Debian 18.7-1.pgdg13+5)".
-func serverVersionOf(conn *pgx.Conn) string {
-	return conn.PgConn().ParameterStatus("server_version")
 }
 
 // idleBoundSupported reports whether a server of version has idle_session_timeout, which

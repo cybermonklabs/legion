@@ -43,7 +43,7 @@ func (m *Machine) countClaimTransition(err error, landed bool, transition claimT
 		return
 	}
 	if (errors.Is(err, ErrOtherDelivery) && m.unsaved) ||
-		((err == nil || SortClaimWriteFailure(err) == WriteOwed) && m.owedWrite != nil) {
+		((err == nil || writeFailureOf(err) == WriteOwed) && m.owedWrite != nil) {
 		m.pendingCounts.add(transition)
 	}
 }

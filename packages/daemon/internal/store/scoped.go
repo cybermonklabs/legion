@@ -37,12 +37,22 @@ type factGated interface {
 // class, and takes the barrier there with no gate and no retry of its own: the open transaction's
 // runner retries it.
 func TransactScoped(ctx context.Context, pool TxPool, what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error) error {
+	return transactScoped(ctx, pool, what, scope, pgx.ReadWrite, write)
+}
+
+// ReadScoped uses the same runner as TransactScoped. A standalone read opens read-only,
+// with no epoch lock or transaction ID; a nested read keeps the outer transaction's mode.
+func ReadScoped(ctx context.Context, pool TxPool, what string, scope treelock.Scope, read func(context.Context, pgx.Tx) error) error {
+	return transactScoped(ctx, pool, what, scope, pgx.ReadOnly, read)
+}
+
+func transactScoped(ctx context.Context, pool TxPool, what string, scope treelock.Scope, mode pgx.TxAccessMode, write func(context.Context, pgx.Tx) error) error {
 	if pg.CommitScoped(ctx) {
 		return pg.TransactRaw(ctx, pool, pgx.TxOptions{}, scopedWrite(what, scope, write, nil))
 	}
 	ctx = pg.InClass(ctx, pg.ClassFacts)
 	for attempt := 1; ; attempt++ {
-		err := scopedAttempt(ctx, pool, what, scope, write)
+		err := scopedAttempt(ctx, pool, what, scope, mode, write)
 		if err == nil {
 			return nil
 		}
@@ -59,7 +69,7 @@ func TransactScoped(ctx context.Context, pool TxPool, what string, scope treeloc
 }
 
 // scopedAttempt is one attempt of TransactScoped: the gate, then one transaction.
-func scopedAttempt(ctx context.Context, pool TxPool, what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error) error {
+func scopedAttempt(ctx context.Context, pool TxPool, what string, scope treelock.Scope, mode pgx.TxAccessMode, write func(context.Context, pgx.Tx) error) error {
 	release := func() {}
 	if gate, ok := pool.(factGated); ok {
 		var err error
@@ -68,7 +78,7 @@ func scopedAttempt(ctx context.Context, pool TxPool, what string, scope treelock
 		}
 	}
 	defer release()
-	return pg.TransactRaw(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, scopedWrite(what, scope, write, release))
+	return pg.TransactRaw(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: mode}, scopedWrite(what, scope, write, release))
 }
 
 // scopedWrite is the body of a transaction under the runner: the take of scope, then write. In an

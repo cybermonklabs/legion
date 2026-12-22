@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -109,7 +110,7 @@ func TestPodResumeBackgroundCarriesRegistry(t *testing.T) {
 	reg := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{})
 	seen := make(chan observedFactContext, 1)
 	pool := isolatedOutboxPool(t)
-	st, err := store.OpenTraced(context.Background(), pool.Config().ConnString(), resumeContextTracer{seen})
+	st, err := store.Open(context.Background(), pool.Config().ConnString(), pg.WithTracer(resumeContextTracer{seen}))
 	if err != nil {
 		t.Fatal(err)
 	}

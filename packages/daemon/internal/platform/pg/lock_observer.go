@@ -42,8 +42,9 @@ func scopeFor(ctx context.Context, tx pgx.Tx) *lockobserve.Scope {
 }
 
 type registryTake struct {
-	key  Key
-	each bool
+	key    Key
+	each   bool
+	shared bool
 }
 
 // finish records a take without issuing a second statement for its identity. The
@@ -61,11 +62,12 @@ func (take registryTake) finish(wait lockobserve.Wait, args []any, tag pgconn.Co
 
 type registryIdentity struct {
 	key           Key
+	shared        bool
 	first, second any
 }
 
 func (take registryTake) identity(args []any) any {
-	id := registryIdentity{key: take.key}
+	id := registryIdentity{key: take.key, shared: take.shared}
 	if len(args) > 0 {
 		id.first = args[0]
 	}

@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // Dropping any pgx tracer callback must lose an observation here.
@@ -47,7 +49,7 @@ func TestStatementTimeCountsRealDatabaseStatements(t *testing.T) {
 	ctx := context.Background()
 	var statements []string
 	tracer := NewStatementTracer(func(_ context.Context, sql string, _ time.Duration, _ error) { statements = append(statements, sql) })
-	st, err := OpenTraced(ctx, emptyDatabase(t), tracer)
+	st, err := Open(ctx, emptyDatabase(t), pg.WithTracer(tracer))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +95,7 @@ func TestStatementTimeIncludesBlockedBatchExecution(t *testing.T) {
 			total += elapsed
 		}
 	})
-	st, err := OpenTraced(ctx, emptyDatabase(t), tracer)
+	st, err := Open(ctx, emptyDatabase(t), pg.WithTracer(tracer))
 	if err != nil {
 		t.Fatal(err)
 	}

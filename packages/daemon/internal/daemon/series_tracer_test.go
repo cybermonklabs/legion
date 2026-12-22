@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -31,7 +32,7 @@ func TestJoinedTracerObservesRealQueryBatchAndCopy(t *testing.T) {
 		}
 	}
 	tracer := multitracer.New(store.NewStatementTracer(observe(&first, &firstTime)), store.NewStatementTracer(observe(&second, &secondTime)))
-	st, err := store.OpenTraced(ctx, testdb.Database(t, "joined_tracer"), tracer)
+	st, err := store.Open(ctx, testdb.Database(t, "joined_tracer"), pg.WithTracer(tracer))
 	if err != nil {
 		t.Fatal(err)
 	}

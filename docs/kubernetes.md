@@ -10,6 +10,8 @@ Each migration carries its rollback SQL in its own header; see [The ways back a 
 The daemon serves Prometheus metrics without credentials at `GET /metrics` on its API port.
 Limit access to that port using the deployment's network controls.
 The API request counter's `code` label is the HTTP status class; the duration and response size histograms use the route pattern, not the status class.
+Database connection use and waits have a `class` label, such as `facts`, `outbox`, or `api`.
+`legion_outbox_unreadable_rows` reports counts by `kind`. It groups kinds this build does not recognize under `unknown`.
 Kubernetes requests keep `200`, `201`, `204`, `409`, `500` and `error`; GitHub requests keep `200`, `201`, `304`, `403`, `429` and `error`.
 Other request codes use `other`.
 The first four GitHub installation IDs observed in one daemon run keep their own labels; later IDs use `other`, and requests without an installation use `none`.

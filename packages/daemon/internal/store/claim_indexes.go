@@ -80,7 +80,9 @@ const claimIndexRead = `select pg_describe_object('pg_class'::regclass, c.oid, 0
 //
 // It dials a connection of its own from a copy of the pool's configuration, with no tracer, since
 // pgx's ConnConfig.Copy keeps the pool's, and closes it when it returns: a build can wait for
-// hours, and a pooled connection held that long is one the claim writes and reads share. On it:
+// hours, and a pooled connection held that long is one the claim writes and reads share. It holds
+// no leader gate (pg.Gate): an index holds no project data, and a create index concurrently waits
+// for every older snapshot, so it would deadlock with an epoch take waiting on the gate. On it:
 //
 //  1. It takes pg.KeyClaimIndexBuild, session-level, with pg_try_advisory_lock. Where another session
 //     holds it, it builds nothing and answers ErrClaimIndexBuildHeld; it never waits for the key.
@@ -112,7 +114,7 @@ const claimIndexRead = `select pg_describe_object('pg_class'::regclass, c.oid, 0
 func (s *Store) BuildClaimIndexes(ctx context.Context) error {
 	config := s.pool.Config().ConnConfig.Copy()
 	config.Tracer = nil
-	conn, err := pgx.ConnectConfig(ctx, config)
+	conn, err := pg.Dial(ctx, config, pg.ClassHold, s.pool.pg.Counts())
 	if err != nil {
 		return fmt.Errorf("store: dial the claim index build's connection: %w", err)
 	}
@@ -166,7 +168,7 @@ func (s *Store) BuildClaimIndexes(ctx context.Context) error {
 
 // buildClaimIndex builds index on conn unless the catalog holds it valid, of its parts (steps 3
 // and 4 of BuildClaimIndexes).
-func buildClaimIndex(ctx context.Context, conn *pgx.Conn, index claimIndex) error {
+func buildClaimIndex(ctx context.Context, conn *pg.Conn, index claimIndex) error {
 	found, err := readClaimIndex(ctx, conn, index)
 	if err != nil {
 		return err
@@ -200,7 +202,7 @@ func buildClaimIndex(ctx context.Context, conn *pgx.Conn, index claimIndex) erro
 // concurrently sends statement, the build or the drop of an index of claimIndexes, on conn outside
 // any transaction, where PostgreSQL alone runs a create index concurrently or a drop index
 // concurrently.
-func concurrently(ctx context.Context, conn *pgx.Conn, statement string) error {
+func concurrently(ctx context.Context, conn *pg.Conn, statement string) error {
 	_, err := conn.Exec(ctx, statement)
 	return err
 }
@@ -216,7 +218,7 @@ type claimIndexState struct {
 }
 
 // readClaimIndex reads the relation of index's name on conn (claimIndexRead).
-func readClaimIndex(ctx context.Context, conn *pgx.Conn, index claimIndex) (claimIndexState, error) {
+func readClaimIndex(ctx context.Context, conn *pg.Conn, index claimIndex) (claimIndexState, error) {
 	return ReadOnly(ctx, conn, "store: read "+index.name+" in the catalog", func(ctx context.Context, tx pgx.Tx) (claimIndexState, error) {
 		var state claimIndexState
 		err := tx.QueryRow(ctx, claimIndexRead, "claims", index.name).Scan(&state.described, &state.isIndex, &state.table,

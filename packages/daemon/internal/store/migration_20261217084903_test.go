@@ -1,8 +1,11 @@
 package store
 
 import (
+	"errors"
 	"reflect"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // coreRunnerVersion is the version of 20261217084903_core_runner, the oldest migration of the
@@ -16,12 +19,13 @@ const coreRunnerVersion = 20261217084903
 // obligation or obligationGeneration key of a queued start. The ways back above
 // coreRunnerVersion-1, run newest first for LEGION on a store that stops before the stored lane,
 // delete each core_outage and core_point row and each of the three notices, take the three keys
-// off each queued start and keep every other row and key. The control is each way back without
-// its delete or its strip, under which that row or that key stays.
+// off each queued start and keep every other row and key. They leave the prior schema plus any
+// migrations with no way back through that cutoff.
 func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
-	migrateThrough(t, st, 20261219051418-1)
+	const beforeLane = 20261219051418 - 1
+	migrateThrough(t, st, beforeLane)
 	execAll(t, st, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 		('core_outage', 'LEGION-208', '{"action": "join"}', 0, now(), ''),
 		('core_point', 'LEGION-208', '{"core": "workflow", "project": "LEGION", "id": 4, "due": 1, "obligation": {"kind": "step", "subject": "s", "episode": 3}, "point": "work"}', 0, now(), ''),
@@ -43,8 +47,27 @@ func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *tes
 	}
 	before := emptyStore(t)
 	migrateThrough(t, before, coreRunnerVersion-1)
+	applyNoWayBackAbove(t, before, coreRunnerVersion-1, beforeLane)
 	if got, want := schemaShape(t, st), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
-		t.Fatalf("the way back left a schema other than the release before's: extra %q; missing %q", extra, missing)
+		t.Fatalf("the way back left a schema other than the release before's with the migrations that carry no way back: extra %q; missing %q", extra, missing)
+	}
+}
+
+// applyNoWayBackAbove applies each embedded migration in (version, cutoff] whose header says
+// it carries no way back, because a rollback past version leaves it in place.
+func applyNoWayBackAbove(t *testing.T, store *Store, version, cutoff int) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	for _, migration := range all {
+		if migration.Version <= version || migration.Version > cutoff {
+			continue
+		}
+		if _, err := migrations.WayBack(migration.Version); errors.Is(err, migrations.ErrNoWayBack) {
+			applyVersion(t, store, migration.Version)
+		}
 	}
 }

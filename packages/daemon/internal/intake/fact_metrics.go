@@ -48,8 +48,16 @@ func metricScope(subject, project string, fact Fact) metrics.IntakeScope {
 		}
 		return metrics.ScopeOther
 	}
-	if subject == legionWakeSubject || strings.HasPrefix(subject, githubSubjectPrefix) || subject == projectUpdatedSubject(project) {
+	if subject == legionWakeSubject || strings.HasPrefix(subject, githubSubjectPrefix) {
 		return metrics.ScopeOwn
+	}
+	for _, event := range projectRankEventTypes {
+		if subject == projectEventSubject(project, event) {
+			return metrics.ScopeOwn
+		}
+	}
+	if _, watched := fact.(ProjectUpdated); watched {
+		return metrics.ScopeWatched
 	}
 	return metrics.ScopeOther
 }

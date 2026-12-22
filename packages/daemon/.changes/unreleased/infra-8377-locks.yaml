@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  The daemon reports advisory-lock waits and holds, pool acquisition time, and database statement time.
+  The daemon reports lock waits and holds, including the fact gate, tree and barrier locks, and the workflow core's project row. It reports database connections and their waits by class.
 time: 2026-12-11T14:06:14Z
 custom:
     Issue: INFRA-8377
