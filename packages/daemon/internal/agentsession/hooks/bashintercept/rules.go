@@ -31,7 +31,7 @@ package bashintercept
 // Rule redirects a matching shell command to a tool already available in the session.
 type Rule struct{ Pattern, Flags, Tool, Message string }
 
-// Default is Oh My Pi's DEFAULT_BASH_INTERCEPTOR_RULES, in upstream priority order.
+// Default uses Oh My Pi's rule order and patterns, with Bash advice adapted to the harness.
 var Default = []Rule{
 	{
 		Pattern: `^\s*(?:(?:head|tail|less|more)\s+|cat\s+(?!\s|(?:[02-9]>{1,2}\|?\s*[^\s>|]\S*\s+)*(?:<<|1?>(?!&)|&>)))`,

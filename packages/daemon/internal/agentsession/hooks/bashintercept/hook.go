@@ -28,6 +28,7 @@ func init() {
 
 // Configure supplies the deployment's rules to the registered hook. Nil restores the default
 // list; an empty, non-nil list applies no rules. Neither setting enables the hook in a session.
+// If a rule cannot be compiled or its syntax is not supported, the previous list stays active.
 func Configure(rules []Rule) error {
 	if rules == nil {
 		configuredRules.Store(nil)

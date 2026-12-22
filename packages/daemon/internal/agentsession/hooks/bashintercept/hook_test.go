@@ -56,6 +56,10 @@ func TestRegisteredHook(t *testing.T) {
 			t.Errorf("unsupported flags %q: want an error naming the rule, got %v", flags, err)
 		}
 	}
+	badRules := []Rule{{Pattern: "^cat ", Tool: "read", Message: "Do not install."}, {Pattern: "(", Tool: "bash"}}
+	if err := Configure(badRules); err == nil || !strings.Contains(err.Error(), `rule 2 for "bash"`) {
+		t.Errorf("second rule's compile error does not identify it: %v", err)
+	}
 	custom := run(hooks.PreToolUse, "bash", []string{"bash", "read"})
 	if d := hooks.Parse(hooks.PreToolUse, specs[0], custom); custom.Exit != 2 || d.Verdict != hooks.VerdictDeny || d.Reason != "Blocked: Custom read rule.\n\nOriginal command: cat notes.txt" {
 		t.Errorf("configured hook exit %d, verdict %s, reason %q, want the configured refusal", custom.Exit, d.Verdict, d.Reason)
@@ -94,6 +98,15 @@ func TestUnsafeRegexDialectIsRefused(t *testing.T) {
 		{Pattern: `σ`, Flags: "i"},
 		{Pattern: `\u03c3`, Flags: "i"},
 		{Pattern: `(.)\1`, Flags: "i"},
+		{Pattern: `(`},
+		{Pattern: `cat`, Flags: "ii"},
+		{Pattern: `cat`, Flags: "q"},
+		{Pattern: `a)(b`, Flags: "y"},
+		{Pattern: `^[\d-a-z]$`},
+		{Pattern: `^(?<n>a)$`},
+		{Pattern: `^\k<n>$`},
+		{Pattern: `^(a)\1$`},
+		{Pattern: `^a{0,9999999999}$`},
 	} {
 		rule.Tool = "read"
 		if err := Configure([]Rule{rule}); err == nil || !strings.Contains(err.Error(), `rule 1 for "read"`) {

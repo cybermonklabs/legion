@@ -12,14 +12,18 @@ type regexKind uint8
 const (
 	rxLiteral regexKind = iota
 	rxEscape
+	rxDecimalEscape
+	rxNamedReference
 	rxIdentity
 	rxControl
 	rxClassSet
 	rxClassOpen
 	rxClassClose
 	rxDash
+	rxCaptureOpen
 	rxGroupOpen
 	rxNamedOpen
+	rxModifiersOpen
 	rxLookbehindOpen
 	rxGroupClose
 	rxQuantifier
@@ -55,11 +59,11 @@ func lexRegex(pattern string) ([]regexToken, error) {
 		case ch == '[':
 			kind, inClass = rxClassOpen, true
 		case ch == '(':
-			kind = rxGroupOpen
+			kind = rxCaptureOpen
 			if strings.HasPrefix(pattern, "(?") {
 				switch {
 				case strings.HasPrefix(pattern, "(?:"), strings.HasPrefix(pattern, "(?="), strings.HasPrefix(pattern, "(?!"):
-					n = 3
+					kind, n = rxGroupOpen, 3
 				case strings.HasPrefix(pattern, "(?<="), strings.HasPrefix(pattern, "(?<!"):
 					kind, n = rxLookbehindOpen, 4
 				case strings.HasPrefix(pattern, "(?<"):
@@ -69,7 +73,11 @@ func lexRegex(pattern string) ([]regexToken, error) {
 					}
 					kind, n = rxNamedOpen, end+4
 				default:
-					return nil, fmt.Errorf("unsupported group or inline regex flags")
+					n = modifierGroupLen(pattern)
+					if n == 0 {
+						return nil, fmt.Errorf("unsupported group or inline regex flags")
+					}
+					kind = rxModifiersOpen
 				}
 			}
 		case ch == ')':
@@ -99,6 +107,17 @@ func regexEscape(pattern string, inClass bool) (regexToken, int) {
 	n := size + 1
 	kind := rxEscape
 	switch ch {
+	case 'k':
+		kind = rxNamedReference
+	case '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		if !inClass {
+			kind = rxDecimalEscape
+		}
+	case '-':
+		if inClass {
+			// regexp2 skips its range-endpoint logic for the spelling \-.
+			kind = rxControl
+		}
 	case 'd', 'D', 's', 'S', 'w', 'W':
 		kind = rxClassSet
 	case 'b', 'B':
@@ -136,6 +155,17 @@ func regexEscape(pattern string, inClass bool) (regexToken, int) {
 	return regexToken{kind, pattern[:n], ch}, n
 }
 
+func modifierGroupLen(pattern string) int {
+	i := 2
+	for i < len(pattern) && strings.ContainsRune("ims-", rune(pattern[i])) {
+		i++
+	}
+	if i > 2 && i < len(pattern) && pattern[i] == ':' {
+		return i + 1
+	}
+	return 0
+}
+
 func braceQuantifierLen(s string) int {
 	i := 1
 	for i < len(s) && isDigit(s[i]) {
@@ -159,6 +189,27 @@ func braceQuantifierLen(s string) int {
 func isDigit(c byte) bool       { return c >= '0' && c <= '9' }
 func isASCIILetter(c byte) bool { return c|32 >= 'a' && c|32 <= 'z' }
 
+func hasCapturingGroup(tokens []regexToken) bool {
+	for _, tok := range tokens {
+		if tok.kind == rxCaptureOpen || tok.kind == rxNamedOpen {
+			return true
+		}
+	}
+	return false
+}
+
+func classSetRange(tokens []regexToken, i int) bool {
+	if tokens[i].kind != rxDash || i == 0 || i+1 == len(tokens) {
+		return false
+	}
+	left, right := tokens[i-1], tokens[i+1]
+	if left.kind == rxClassOpen || right.kind == rxClassClose ||
+		(i >= 2 && tokens[i-2].kind == rxClassOpen && left.kind == rxLiteral && left.char == '^') {
+		return false
+	}
+	return left.kind == rxClassSet || right.kind == rxClassSet
+}
+
 func translateRegex(rule Rule) (string, error) {
 	if strings.ContainsAny(rule.Flags, "uv") {
 		return "", fmt.Errorf("flags %q use JavaScript Unicode regex syntax that regexp2 cannot reproduce", rule.Flags)
@@ -170,10 +221,7 @@ func translateRegex(rule Rule) (string, error) {
 	fold := strings.ContainsRune(rule.Flags, 'i')
 	dotAll := strings.ContainsRune(rule.Flags, 's')
 	multiline := strings.ContainsRune(rule.Flags, 'm')
-	hasName := false
-	for _, tok := range tokens {
-		hasName = hasName || tok.kind == rxNamedOpen
-	}
+	hasCaptures := hasCapturingGroup(tokens)
 
 	const nonLineEnd = `[^\n\r\u2028\u2029]`
 	var b strings.Builder
@@ -181,7 +229,8 @@ func translateRegex(rule Rule) (string, error) {
 	var groups []regexKind
 	inClass, assertion := false, false
 	for i, tok := range tokens {
-		if fold && (tok.char >= utf8.RuneSelf || tok.kind == rxEscape && strings.ContainsRune("kxu0123456789", tok.char)) {
+		if fold && (tok.char >= utf8.RuneSelf || tok.kind == rxDecimalEscape ||
+			tok.kind == rxEscape && strings.ContainsRune("xu0123456789", tok.char)) {
 			return "", fmt.Errorf("flag i cannot reproduce the case folding of %q", tok.text)
 		}
 		if assertion && tok.kind == rxQuantifier {
@@ -193,7 +242,15 @@ func translateRegex(rule Rule) (string, error) {
 			inClass = true
 		case rxClassClose:
 			inClass = false
-		case rxGroupOpen, rxNamedOpen, rxLookbehindOpen:
+		case rxNamedOpen, rxNamedReference:
+			return "", fmt.Errorf("named groups and named references are not supported")
+		case rxModifiersOpen:
+			return "", fmt.Errorf("inline regex flags are not supported")
+		case rxDecimalEscape:
+			if hasCaptures {
+				return "", fmt.Errorf("numbered references beside capturing groups are not supported")
+			}
+		case rxCaptureOpen, rxGroupOpen, rxLookbehindOpen:
 			groups = append(groups, tok.kind)
 		case rxGroupClose:
 			if len(groups) > 0 {
@@ -201,8 +258,8 @@ func translateRegex(rule Rule) (string, error) {
 				groups = groups[:len(groups)-1]
 			}
 		case rxDash:
-			if i > 0 && tokens[i-1].kind == rxClassSet || i+1 < len(tokens) && tokens[i+1].kind == rxClassSet {
-				tok.text = `\-`
+			if classSetRange(tokens, i) {
+				return "", fmt.Errorf("character class escapes cannot be used as range endpoints")
 			}
 		case rxLiteral:
 			if inClass && tok.char == '[' {
@@ -216,11 +273,8 @@ func translateRegex(rule Rule) (string, error) {
 				tok.text = utf16Escapes(tok.char)
 			}
 		case rxEscape:
-			switch {
-			case tok.char == 'c':
+			if tok.char == 'c' {
 				tok.text = `\\c`
-			case tok.char == 'k' && !hasName:
-				tok.text = "k"
 			}
 		case rxControl:
 			tok.text = fmt.Sprintf(`\x%02X`, tok.char)

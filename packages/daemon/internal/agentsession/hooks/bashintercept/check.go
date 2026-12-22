@@ -53,11 +53,11 @@ func compileRule(rule Rule) (*regexp2.Regexp, error) {
 	var seen uint32
 	for _, flag := range rule.Flags {
 		if flag < 'a' || flag > 'z' {
-			return nil, nil
+			return nil, fmt.Errorf("unknown regex flag %q", flag)
 		}
 		bit := uint32(1) << (flag - 'a')
 		if seen&bit != 0 {
-			return nil, nil
+			return nil, fmt.Errorf("repeated regex flag %q", flag)
 		}
 		seen |= bit
 		switch flag {
@@ -66,18 +66,18 @@ func compileRule(rule Rule) (*regexp2.Regexp, error) {
 		case 'm', 's', 'y': // Applied to the pattern below, rather than with regexp2 options.
 		case 'd', 'g': // Indices and global match state do not affect a boolean test at index zero.
 		default:
-			return nil, nil
+			return nil, fmt.Errorf("unknown regex flag %q", flag)
 		}
 	}
 	re, err := regexp2.Compile(pattern, opts)
 	if err != nil {
-		return nil, nil
+		return nil, fmt.Errorf("invalid regex: %w", err)
 	}
 	if seen&(1<<('y'-'a')) != 0 {
 		// Check the unwrapped pattern first, so the wrapper cannot repair unmatched groups.
 		re, err = regexp2.Compile(`\A(?:`+pattern+`)`, opts)
 		if err != nil {
-			return nil, nil
+			return nil, fmt.Errorf("invalid sticky regex: %w", err)
 		}
 	}
 	return re, nil

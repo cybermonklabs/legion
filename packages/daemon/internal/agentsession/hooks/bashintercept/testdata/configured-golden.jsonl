@@ -89,3 +89,42 @@
 {"pattern":"^echo 😀+$","flags":"","command":"echo 😀","compiles":true,"block":true}
 {"pattern":"^k$","flags":"i","command":"K","compiles":true,"block":true}
 {"pattern":"^[\\c_]$","flags":"","command":"\u001f","compiles":true,"block":true}
+{"pattern":"^[\\--z]$","flags":"","command":"a","compiles":true,"block":true}
+{"pattern":"^[!-\\-]$","flags":"","command":"!","compiles":true,"block":true}
+{"pattern":"^[!-\\-a]$","flags":"","command":"B","compiles":true,"block":false}
+{"pattern":"^[\\d-a-z]$","flags":"","command":"m","compiles":true,"block":false}
+{"pattern":"^(?<1>cat) ","flags":"","command":"cat x","compiles":false,"block":false}
+{"pattern":"^(?<a>c)(?<b-a>at) ","flags":"","command":"cat x","compiles":false,"block":false}
+{"pattern":"^(?<٣>cat) ","flags":"","command":"cat x","compiles":false,"block":false}
+{"pattern":"^(?<n>c)(?<n>at) ","flags":"","command":"cat x","compiles":false,"block":false}
+{"pattern":"^(?<n>a)(b)\\1$","flags":"","command":"aba","compiles":true,"block":true}
+{"pattern":"^(?<n>a)(b)\\1$","flags":"","command":"abb","compiles":true,"block":false}
+{"pattern":"^(?<n>a)\\k<1>$","flags":"","command":"aa","compiles":false,"block":false}
+{"pattern":"^(?<n>a)[\\k]$","flags":"","command":"ak","compiles":false,"block":false}
+{"pattern":"^(?:(a)|b)+\\1$","flags":"","command":"ab","compiles":true,"block":true}
+{"pattern":"^(a|)*\\1$","flags":"","command":"a","compiles":true,"block":false}
+{"pattern":"^(?=(a))*\\1b$","flags":"","command":"ab","compiles":true,"block":false}
+{"pattern":"^(?<$>cat) ","flags":"","command":"cat x","compiles":true,"block":true}
+{"pattern":"^(?<\\u0061>cat) ","flags":"","command":"cat x","compiles":true,"block":true}
+{"pattern":"^a{0,9999999999}$","flags":"","command":"a","compiles":true,"block":true}
+{"pattern":"^a\\012b$","flags":"","command":"a\nb","compiles":true,"block":true}
+{"pattern":"^a\\0b$","flags":"","command":"a\u0000b","compiles":true,"block":true}
+{"pattern":"^\\08$","flags":"","command":"\u00008","compiles":true,"block":true}
+{"pattern":"^[\\1]$","flags":"","command":"\u0001","compiles":true,"block":true}
+{"pattern":"^[\\8]$","flags":"","command":"8","compiles":true,"block":true}
+{"pattern":"^\\377$","flags":"","command":"ÿ","compiles":true,"block":true}
+{"pattern":"^\\400$","flags":"","command":" 0","compiles":true,"block":false}
+{"pattern":"^a*?b$","flags":"","command":"aab","compiles":true,"block":true}
+{"pattern":"^a{2}?$","flags":"","command":"aa","compiles":true,"block":true}
+{"pattern":"^a{1,2$","flags":"","command":"a{1,2","compiles":true,"block":true}
+{"pattern":"^a{2}{3}$","flags":"","command":"aa","compiles":false,"block":false}
+{"pattern":"^a*+$","flags":"","command":"a","compiles":false,"block":false}
+{"pattern":"^(?:)$","flags":"","command":"","compiles":true,"block":true}
+{"pattern":"^()a$","flags":"","command":"a","compiles":true,"block":true}
+{"pattern":"^[^]a$","flags":"","command":"xa","compiles":true,"block":true}
+{"pattern":"^[]a$","flags":"","command":"a","compiles":true,"block":false}
+{"pattern":"^\\/$","flags":"","command":"/","compiles":true,"block":true}
+{"pattern":"^\\-$","flags":"","command":"-","compiles":true,"block":true}
+{"pattern":"^[\\^]$","flags":"","command":"^","compiles":true,"block":true}
+{"pattern":"^x|$","flags":"","command":"y","compiles":true,"block":true}
+{"pattern":"^a(?=b)","flags":"","command":"ab","compiles":true,"block":true}

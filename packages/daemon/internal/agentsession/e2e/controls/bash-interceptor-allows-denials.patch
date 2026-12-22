@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/hooks/bashintercept/hook.go
 +++ b/packages/daemon/internal/agentsession/hooks/bashintercept/hook.go
-@@ -70,3 +70,3 @@
+@@ -71,3 +71,3 @@
  	}
 -	if message != "" {
 +	if false && message != "" {
