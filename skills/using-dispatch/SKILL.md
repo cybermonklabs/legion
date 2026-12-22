@@ -23,7 +23,7 @@ Each needed answer, approval or action from a person has an open ask.
 3. **Fold duplicates into the issue with the spec.** Copy what only the duplicate holds, then close it with a link to the kept issue.
    If someone else holds the duplicate's claim or a workflow manages it, report the duplication on that issue instead of closing it.
 
-Cite the person's answer that settled the question, not someone else's account of it.
+Cite the answer on the ask that settled the question, the person's or their proxy's, not someone else's account of it.
 Ask again only when the facts that decided the answer change.
 
 - Do not delay a fix just because an issue already exists. Fix it in any repository your credentials reach.

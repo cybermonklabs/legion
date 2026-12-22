@@ -1,0 +1,5 @@
+kind: Changed
+body: The using-dispatch skill keeps its guidance on issue records, waits, delivery, and evidence in a single shorter file.
+time: 2026-12-22T00:54:37Z
+custom:
+    Issue: pr11707
