@@ -305,7 +305,7 @@ func newLinkedRig(t *testing.T, pool *store.Pool, github *linkedGitHub, tune ...
 	w := &workflowRuntime{
 		pool: pool, records: projectRecords{Store: record.NewStore(), project: "CAPTURE"},
 		tokens: roleTokens{}, apps: &workflowTokenRecorder{}, installs: &workflowTokenRecorder{},
-		dispatch:        dispatch.New(rig.dispatch.url, dispatch.BearerTransport("test", rig.dispatch.transport)),
+		dispatch:        dispatch.New(rig.dispatch.url, api.DaemonAPIVersion(), dispatch.BearerTransport("test", rig.dispatch.transport)),
 		repositories:    repos,
 		dispatchProject: "CAPTURE", bootID: "test-boot", log: log, githubAPI: github.url,
 		mergeStates: newMergeStateSet(), mergeStateRunning: map[pullRead]*mergeStateRun{}, baseWake: newWakeSet[string](),

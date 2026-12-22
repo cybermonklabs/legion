@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
 // The daemon sends each outage write to the dedicated route under the key of the effect that
@@ -30,7 +32,7 @@ func TestOutageWritesGoToTheDedicatedRouteUnderTheEffectKey(t *testing.T) {
 		_, _ = w.Write([]byte(`{"project":"LEGION","item":3,"issue":"LEGION-77","ended":false}`))
 	}))
 	t.Cleanup(server.Close)
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 	join := OutageJoin{Project: "LEGION", Item: 3, Effect: 41, Kind: "step", Subject: "LEGION-9/a/1/tester/1", Episode: 17, LastError: "no start error is recorded"}
 	for range 2 {
 		issue, err := client.OutageJoin(context.Background(), join)
