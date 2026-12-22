@@ -13,6 +13,9 @@ load(":checkout_builds.bzl", "dispatch_checkout_builds")  # keep
 # gazelle:build_tags taskprogressroll
 # gazelle:build_tags twobuild
 
+# keep
+OPENAPI_DOCUMENT = ["TestOpenAPIDocumentLive"]
+
 # The rows whose bound is on time, and the HNSW freeze rows, which need the PostgreSQL server's
 # transaction-ID counter and snapshot horizon to themselves: dispatch_alone_test runs them with
 # nothing beside them.
@@ -426,7 +429,7 @@ go_test(
     # tagged run's --test_filter still selects its tag's rows.
     args = [
         "-test.skip",
-        anchored(ALONE + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME + TEXTSEARCH_REFUSALS + MEASUREMENTS + EVENT_STORE),
+        anchored(ALONE + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME + TEXTSEARCH_REFUSALS + MEASUREMENTS + EVENT_STORE + OPENAPI_DOCUMENT),
     ],  # keep
     data = _DISPATCH_TEST_DATA,  # keep
     deadline = 3600,  # keep
@@ -610,6 +613,19 @@ go_tagged_test(
     of = "dispatch_test",
     deadline = 1200,
     tag = "multiprocess",
+)
+
+# keep
+go_test_part(
+    name = "dispatch_openapi_document_test",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(OPENAPI_DOCUMENT),
+    ],
+    deadline = 280,
+    size = "medium",
+    tools = ["source_tree_git"],
 )
 
 # ALONE, with nothing else running beside its bounds (exclusive-if-local). It takes dispatch_test's
