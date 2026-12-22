@@ -317,10 +317,10 @@ func TestAnAttestationPassDoesNotCreditPullRequestsTheCurrentRunDidNotRead(t *te
 	y := AttestationPull{Repo: "acme/widgets", Number: 42, Head: "read-y"}
 	withAttestationPublications(t, func(f *attestationPublicationFixture) {
 		f.report("fail", x)
-		f.checkQueued("first failure", "fail", x)
+		first := f.checkQueued("first failure", "fail", x)
 
 		f.report("pass", y)
-		f.checkQueued("later pass", "pass", y)
+		current := f.checkQueued("later pass", "pass", y)
 		var head string
 		var carried bool
 		err := f.tx.QueryRow(t.Context(), `select pull.head, coalesce(pull.carried, false)
@@ -336,10 +336,12 @@ func TestAnAttestationPassDoesNotCreditPullRequestsTheCurrentRunDidNotRead(t *te
 
 		replayed, err := f.records.QueueOpenAttestations(t.Context(), f.tx, f.issue.Project)
 		must(t, err)
-		if replayed != 1 {
-			t.Errorf("boot queued %d rows, want one", replayed)
+		if replayed != 2 {
+			t.Errorf("boot queued %d rows, want two", replayed)
 		}
-		f.checkQueued("boot replay of the pass", "pass", y)
+		if got := f.takeQueued(); !slices.Equal(got, append(first, current...)) {
+			t.Errorf("boot replay = %+v, want the old failure followed by the current pass", got)
+		}
 
 		f.report("fail", y)
 		f.checkQueued("failure after the pass", "fail", x, y)
@@ -366,6 +368,59 @@ func TestAnAttestationReadNamesOnlyThePullRequestsItsRunRead(t *testing.T) {
 		f.report("fail", y)
 		f.checkQueued("failure after the pass", "fail", x, y)
 	})
+}
+
+func TestAttestationReplayKeepsTheLastRecordOfEachPullRequest(t *testing.T) {
+	t.Parallel()
+	for _, replay := range []string{"carry", "bind", "boot with a sibling pending"} {
+		t.Run(replay, func(t *testing.T) {
+			t.Parallel()
+			withAttestationPublications(t, func(f *attestationPublicationFixture) {
+				ctx, key, gen := t.Context(), f.issue.Key, f.issue.Generation
+				x := AttestationPull{Repo: "acme/widgets", Number: 41, Head: "read-x"}
+				y := AttestationPull{Repo: "acme/widgets", Number: 42, Head: "read-y"}
+				f.report("pass", x)
+				first := f.checkQueued("the delivered pass for X", "pass", x)
+				f.report("read", y)
+				second := f.checkQueued("the later read of Y only", "read", y)
+				if len(first) != 1 || len(second) != 1 {
+					t.Fatalf("the two original publications were %+v and %+v, want one each", first, second)
+				}
+				want := []AttestationRecord{first[0], second[0]}
+				switch replay {
+				case "carry":
+					must(t, f.records.CarryPlan(ctx, f.tx, key, gen, gen+1, true))
+					for i := range want {
+						want[i].Generation++
+					}
+				case "bind":
+					target, attester := key+"/plan-md#a@1", key+"/plan-md#c@1"
+					tag, err := f.tx.Exec(ctx, `update plan_tasks set block_id = case task when 'a' then $3 else $4 end
+						where issue = $1 and generation = $2 and task in ('a', 'c')`, key, int64(gen), target, attester)
+					must(t, err)
+					if tag.RowsAffected() != 2 {
+						t.Fatalf("assigned %d block IDs, want two", tag.RowsAffected())
+					}
+					must(t, f.records.bindLegacyAttestationBlocks(ctx, f.tx, key, gen))
+					for i := range want {
+						want[i].TaskBlockID, want[i].AttesterBlockID = target, attester
+					}
+				case "boot with a sibling pending":
+					row, err := NewOutboxRow(key, second[0], planGivenAt)
+					must(t, err)
+					must(t, f.records.Enqueue(ctx, f.tx, row))
+					n, err := f.records.QueueOpenAttestations(ctx, f.tx, f.issue.Project)
+					must(t, err)
+					if n != 1 {
+						t.Errorf("boot queued %d writes, want only X's missing pass", n)
+					}
+				}
+				if got := f.takeQueued(); !slices.Equal(got, want) {
+					t.Errorf("%s queued %+v, want the last record for each pull under its new key: %+v", replay, got, want)
+				}
+			})
+		})
+	}
 }
 
 func TestALegacyUnscopedAttestationCanBeRevokedAfterUpgrade(t *testing.T) {
@@ -590,6 +645,72 @@ func TestRenameRepublishesADeliveredPullWhileItsSiblingWriteIsPending(t *testing
 	}
 }
 
+func TestRenameKeepsAnAttestationAfterItsOldLeaseFinishes(t *testing.T) {
+	t.Parallel()
+	const from, to = "acme/widgets", "Acme/Renamed"
+	for _, tc := range []string{"repository rename", "pull request move"} {
+		t.Run(tc, func(t *testing.T) {
+			t.Parallel()
+			ctx, st := t.Context(), migratedStore(t)
+			var f *attestationPublicationFixture
+			inTx(t, st, func(tx pgx.Tx) {
+				f = newAttestationPublicationFixture(t, tx)
+				pull := AttestationPull{Repo: from, Number: 41, Head: "read-x"}
+				must(t, f.records.PutPullRequest(ctx, tx, PullRequest{Issue: f.issue.Key, Repo: from,
+					Number: pull.Number, HeadSHA: pull.Head, State: PullRequestOpen, Branch: "fix/x"}))
+				f.report("pass", pull)
+			})
+
+			claim := func(tx pgx.Tx) OutboxRow {
+				t.Helper()
+				var now time.Time
+				must(t, tx.QueryRow(ctx, `select now()`).Scan(&now))
+				rows, err := f.records.DueRows(ctx, tx, f.issue.Project, f.issue.Key, []OutboxKind{OutboxKindAttestationRecord}, now)
+				must(t, err)
+				if len(rows) != 1 {
+					t.Fatalf("found %d due attestation rows, want exactly one", len(rows))
+				}
+				row, claimed, err := f.records.ClaimRow(ctx, tx, rows[0].ID, now, time.Minute)
+				must(t, err)
+				if !claimed {
+					t.Fatalf("could not claim due attestation row %d", rows[0].ID)
+				}
+				return row
+			}
+			var old OutboxRow
+			inTx(t, st, func(tx pgx.Tx) { old = claim(tx) })
+			payload, err := DecodeOutboxPayload(old)
+			must(t, err)
+			want := payload.(AttestationRecord)
+			if want.Repo != from || want.PullRequest != 41 || want.ReadHead != "read-x" {
+				t.Fatalf("the claim captured %+v, want the old name and head", want)
+			}
+
+			inTx(t, st, func(tx pgx.Tx) {
+				if tc == "pull request move" {
+					must(t, f.records.MovePullRequest(ctx, tx, from, want.PullRequest, to))
+				} else {
+					_, err := RenameIssueRepository(ctx, tx, f.issue.Key, from, to)
+					must(t, err)
+				}
+			})
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, f.records.FinishLeasedOutbox(ctx, tx, old.ID, old.LeaseToken))
+			})
+			inTx(t, st, func(tx pgx.Tx) {
+				next := claim(tx)
+				payload, err := DecodeOutboxPayload(next)
+				must(t, err)
+				want.Repo = strings.ToLower(to)
+				if got := payload.(AttestationRecord); got != want {
+					t.Errorf("the next claim captured %+v, want %+v", got, want)
+				}
+				must(t, f.records.FinishLeasedOutbox(ctx, tx, next.ID, next.LeaseToken))
+			})
+		})
+	}
+}
+
 func TestRenameRetainsTheEarlierPassThatALaterReadDidNotReplace(t *testing.T) {
 	t.Parallel()
 	const from, to = "acme/widgets", "Acme/Renamed"
@@ -654,7 +775,7 @@ func TestAnAttestationWithoutAStepDoesNotBorrowOneOnRename(t *testing.T) {
 		must(t, f.records.PutPullRequest(ctx, f.tx, PullRequest{Issue: f.issue.Key, Repo: x.Repo,
 			Number: x.Number, HeadSHA: x.Head, State: PullRequestOpen, Branch: "fix/x"}))
 		f.report("pass", x)
-		f.checkQueued("deliver the identified pass", "pass", x)
+		published := f.checkQueued("deliver the identified pass", "pass", x)
 		a, err := f.records.Attestations(ctx, f.tx, f.issue.Key, f.issue.Generation)
 		must(t, err)
 		if len(a) != 1 || a[0].Step == "" {
@@ -662,6 +783,7 @@ func TestAnAttestationWithoutAStepDoesNotBorrowOneOnRename(t *testing.T) {
 		}
 		unidentified := a[0]
 		unidentified.Attempt++
+		unidentified.Entry++
 		unidentified.Step, unidentified.Verdict = "", "read"
 		must(t, f.records.PutAttestation(ctx, f.tx, unidentified))
 		current, err := f.records.Attestations(ctx, f.tx, f.issue.Key, f.issue.Generation)
@@ -669,11 +791,16 @@ func TestAnAttestationWithoutAStepDoesNotBorrowOneOnRename(t *testing.T) {
 		if len(current) != 1 || current[0].Step != "" || current[0].Verdict != "read" {
 			t.Errorf("the unidentified report saved %+v, want a read with no borrowed step identity", current)
 		}
-		f.takeQueued()
+		if got := f.takeQueued(); len(got) != 0 {
+			t.Fatalf("a report with no standing run queued %+v, want no new verdict", got)
+		}
 		_, err = RenameIssueRepository(ctx, f.tx, f.issue.Key, from, to)
 		must(t, err)
-		if got := f.takeQueued(); len(got) != 0 {
-			t.Errorf("rename queued %+v for a key with no current step", got)
+		for i := range published {
+			published[i].Repo = strings.ToLower(to)
+		}
+		if got := f.takeQueued(); !slices.Equal(got, published) {
+			t.Errorf("rename queued %+v, want only the earlier published pass: %+v", got, published)
 		}
 	})
 }
@@ -682,12 +809,12 @@ func TestAttestationPublicationUsesTheAdjudicatedStepNotTheStandingEntry(t *test
 	t.Parallel()
 	const stepID = "16aee37d-b058-49b3-98a4-164ed7e6467a"
 	for _, test := range []struct {
-		name  string
-		step  string
-		entry int64
+		name, verdict, step string
+		entry               int64
 	}{
-		{name: "an earlier adjudicated step", step: stepID, entry: 2},
-		{name: "no adjudicated step", entry: 1},
+		{name: "an earlier adjudicated step", step: stepID, entry: 3, verdict: "read"},
+		{name: "unnamed pass", entry: 2, verdict: "pass"},
+		{name: "unnamed failure", entry: 2, verdict: "fail"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			withAttestationPublications(t, func(f *attestationPublicationFixture) {
@@ -696,6 +823,9 @@ func TestAttestationPublicationUsesTheAdjudicatedStepNotTheStandingEntry(t *test
 				input := AttestationPull{Repo: repo, Number: 41, Head: "source-a"}
 				own := AttestationPull{Repo: repo, Number: 42, Head: "verified-c"}
 				linked := AttestationPull{Repo: repo, Number: 43, Head: "linked-at-launch"}
+				carried := AttestationPull{Repo: repo, Number: 44, Head: "carried-head"}
+				f.report("pass", carried)
+				earlier := f.checkQueued("the earlier pass", "pass", carried)
 				a := taskOf(t, f.tx, key, gen, "a").ID
 				var ownRow PullRequest
 				for _, task := range []struct {
@@ -711,38 +841,45 @@ func TestAttestationPublicationUsesTheAdjudicatedStepNotTheStandingEntry(t *test
 					ownRow = pr
 				}
 				run, err := f.records.StartRun(ctx, f.tx, f.attester, TaskPlace{Kind: PlaceStep, Position: 1}, RunStart{
-					Claim: claim.Token("legion-legion-legion-208-reviewer"), StartedAt: planGivenAt, Entry: RunEntry{Entry: 1},
+					Claim: claim.Token("legion-legion-legion-208-reviewer"), StartedAt: planGivenAt, Entry: RunEntry{Entry: 2},
 					Record:          func(StepRef) StepRecord { return StepRecord{ID: stepID, Role: "reviewer"} },
 					PullRequestRead: true, PullRequest: &ownRow, AttestationPulls: []AttestationPull{linked},
 				})
 				must(t, err)
-				if run.Entry.Entry != 1 || run.Kept.ID != stepID {
-					t.Fatalf("the run is at entry %d with step %q, want entry 1 and %q", run.Entry.Entry, run.Kept.ID, stepID)
+				if run.Entry.Entry != 2 || run.Kept.ID != stepID {
+					t.Fatalf("the run is at entry %d with step %q, want entry 2 and %q", run.Entry.Entry, run.Kept.ID, stepID)
 				}
 				f.entry = test.entry
 				must(t, f.records.PutAttestation(ctx, f.tx, Attestation{
 					Issue: key, Generation: gen, Task: "a", Attester: "c", Position: 1,
-					Entry: test.entry, Step: test.step, SourceHead: input.Head, ReadHead: own.Head, Verdict: "read",
+					Entry: test.entry, Attempt: 1, Step: test.step, SourceHead: input.Head, ReadHead: own.Head, Verdict: test.verdict,
 				}))
-				var want []AttestationPull
+				want := []AttestationPull{input, own}
 				if test.step != "" {
-					want = []AttestationPull{input, own, linked}
+					want = append(want, linked)
 				}
-				for _, write := range f.checkQueued(test.name, "read", want...) {
-					if write.Step != test.step {
-						t.Errorf("publication for pull %d names step %q, want %q", write.PullRequest, write.Step, test.step)
+				if test.verdict == "fail" {
+					want = append(want, carried)
+				}
+				queued := f.checkQueued(test.name, test.verdict, want...)
+				for _, write := range queued {
+					if write.Step != stepID {
+						t.Errorf("publication for pull %d names step %q, want %q", write.PullRequest, write.Step, stepID)
 					}
 				}
 				if test.step == "" {
-					count, err := f.records.QueueOpenAttestations(ctx, f.tx, f.issue.Project)
-					must(t, err)
 					local, err := f.records.Attestations(ctx, f.tx, key, gen)
 					must(t, err)
 					if len(local) != 1 || local[0].Step != "" || local[0].ReadHead != own.Head || local[0].SourceHead != input.Head {
 						t.Fatalf("the unidentified verdict was not kept locally: %+v", local)
 					}
-					if count != 0 {
-						t.Errorf("boot queued %d writes without a step, want none", count)
+					if test.verdict == "pass" {
+						queued = append(queued, earlier...)
+					}
+					n, err := f.records.QueueOpenAttestations(ctx, f.tx, f.issue.Project)
+					must(t, err)
+					if got := f.takeQueued(); n != len(queued) || !slices.Equal(got, queued) {
+						t.Errorf("boot replay without a reporting step queued %+v, want %+v", got, queued)
 					}
 				}
 			})
@@ -761,21 +898,24 @@ type attestationPublicationFixture struct {
 
 func withAttestationPublications(t *testing.T, check func(*attestationPublicationFixture)) {
 	t.Helper()
-	st, records, ctx := migratedStore(t), NewStore(), t.Context()
+	inTx(t, migratedStore(t), func(tx pgx.Tx) { check(newAttestationPublicationFixture(t, tx)) })
+}
+
+func newAttestationPublicationFixture(t *testing.T, tx pgx.Tx) *attestationPublicationFixture {
+	t.Helper()
+	records, ctx := NewStore(), t.Context()
 	issue := issueFixture(planIssue)
 	gen := issue.Generation
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, writeIssue(ctx, tx, records, issue))
-		v, tasks, steps := ownersPlan(issue.Key, gen, 1, planOwner, planGivenAt)
-		tasks[0].Needs = nil
-		tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: gen, Task: "c", PlanVersion: 1,
-			Needs: []string{"a"}, State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}})
-		steps = append(steps, PlanStep{Issue: issue.Key, Generation: gen, Task: "c", Position: 1, Role: "reviewer", Type: plan.TypeReview})
-		putPlan(t, tx, v, tasks, steps)
-		check(&attestationPublicationFixture{
-			t: t, tx: tx, records: records, issue: issue, attester: taskOf(t, tx, issue.Key, gen, "c").ID,
-		})
-	})
+	must(t, writeIssue(ctx, tx, records, issue))
+	v, tasks, steps := ownersPlan(issue.Key, gen, 1, planOwner, planGivenAt)
+	tasks[0].Needs = nil
+	tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: gen, Task: "c", PlanVersion: 1,
+		Needs: []string{"a"}, State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}})
+	steps = append(steps, PlanStep{Issue: issue.Key, Generation: gen, Task: "c", Position: 1, Role: "reviewer", Type: plan.TypeReview})
+	putPlan(t, tx, v, tasks, steps)
+	return &attestationPublicationFixture{
+		t: t, tx: tx, records: records, issue: issue, attester: taskOf(t, tx, issue.Key, gen, "c").ID,
+	}
 }
 
 func (f *attestationPublicationFixture) report(verdict string, pulls ...AttestationPull) {

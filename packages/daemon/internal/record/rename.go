@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -322,8 +321,8 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 }
 
 // renamePullReferences changes only pull requests found on the destination under this issue.
-// A zero number selects all of them. Pending writes move with their pull request. A pull request
-// with no pending write gets its last publication under the new name in the same transaction.
+// A zero number selects all of them. A leased write must run again because its runner may
+// already hold the old name. If no write covers the new name, replay the last publication.
 func renamePullReferences(ctx context.Context, tx pgx.Tx, issue, from, to string, number int) (renamed, republished int, err error) {
 	const pr = `lower(s.pr_repo) = lower($2) and s.pr_number in (select number from moved)`
 	const given = `lower(s.given_pull_repo) = lower($2) and s.given_pull_number in (select number from moved)`
@@ -331,6 +330,18 @@ func renamePullReferences(ctx context.Context, tx pgx.Tx, issue, from, to string
 	const moved = `with moved as (
 		select number from pull_requests where issue = $1 and lower(repo) = lower($3) and ($4::integer = 0 or number = $4)
 	)`
+	// Rewrite before checking coverage. If a finish wins the row lock, the next statement sees
+	// no pending write. Otherwise the old lease's finish frees the rewritten row for a new claim.
+	tag, err := tx.Exec(ctx, moved+`
+	update outbox set payload = jsonb_set(payload, '{repo}', to_jsonb(lower($3))),
+		lease_token = `+queueAgainLeaseSQL+`
+	where issue = $1 and kind = $5 and lower(payload->>'repo') = lower($2)
+		and payload->>'repo' <> lower($3)
+		and (payload->>'pull_request')::integer in (select number from moved)`,
+		issue, from, to, number, string(OutboxKindAttestationRecord))
+	if err != nil {
+		return 0, 0, fmt.Errorf("write %s over %s on the queued attestations of %s: %w", to, from, issue, err)
+	}
 	rows, err := tx.Query(ctx, moved+`, runs as (
 		update step_starts s set
 			pr_repo = case when `+pr+` then $3 else s.pr_repo end,
@@ -349,60 +360,22 @@ func renamePullReferences(ctx context.Context, tx pgx.Tx, issue, from, to string
 				(b.issue, b.generation, b.task, b.attester, b.position, b.task_block_id, b.attester_block_id)
 		returning a.*, b.numbers
 	)
-	select a.generation, now(), a.task, a.attester, a.position, a.task_block_id, a.attester_block_id, republish.pulls
+	select `+attestationReplayFields+`, republish.pulls
 	from publications a `+currentAttestationTasks+`
 	cross join lateral (
 		select jsonb_agg(pull order by ord) as pulls
 		from jsonb_array_elements(a.publication_pulls) with ordinality as refs(pull, ord)
 		where pull->>'repo' = lower($3) and (pull->>'pull_request')::integer = any(a.numbers)
-			and not exists (select 1 from outbox o where `+queuedAttestationKeySQL+`
-				and lower(o.payload->>'repo') in (lower($2), lower($3))
-				and (o.payload->>'pull_request')::integer = (pull->>'pull_request')::integer)
+			and `+noQueuedAttestationPullSQL+`
 	) republish
-	where a.step_id <> '' and republish.pulls is not null
+	where republish.pulls is not null
 	order by a.generation, a.task, a.attester, a.position`, issue, from, to, number)
 	if err != nil {
 		return 0, 0, fmt.Errorf("write %s over %s on the saved pull request references of %s: %w", to, from, issue, err)
 	}
-	type publication struct {
-		attestation Attestation
-		at          time.Time
-		pulls       []attestationPublicationEntry
-	}
-	batches, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (publication, error) {
-		p := publication{attestation: Attestation{Issue: issue}}
-		var generation int64
-		a := &p.attestation
-		err := row.Scan(&generation, &p.at, &a.Task, &a.Attester, &a.Position, &a.TaskBlockID, &a.AttesterBlockID, &p.pulls)
-		p.attestation.Generation = uint64(generation)
-		return p, err
-	})
+	republished, err = NewStore().replayAttestationRows(ctx, tx, rows, false)
 	if err != nil {
 		return 0, 0, fmt.Errorf("read the attestations renamed from %s to %s on %s: %w", from, to, issue, err)
-	}
-	tag, err := tx.Exec(ctx, moved+`
-	update outbox set payload = jsonb_set(payload, '{repo}', to_jsonb(lower($3)))
-	where issue = $1 and kind = $5 and lower(payload->>'repo') = lower($2)
-		and (payload->>'pull_request')::integer in (select number from moved)`,
-		issue, from, to, number, string(OutboxKindAttestationRecord))
-	if err != nil {
-		return 0, 0, fmt.Errorf("write %s over %s on the queued attestations of %s: %w", to, from, issue, err)
-	}
-	records := NewStore()
-	for i := range batches {
-		batch := &batches[i]
-		a := &batch.attestation
-		for j := range batch.pulls {
-			pull := &batch.pulls[j]
-			published := &pull.LastPublication
-			if published.Step == "" || !published.matches(a) {
-				continue
-			}
-			if err := records.enqueueAttestationRecord(ctx, tx, a.Issue, published.record(a, pull.AttestationPull), batch.at); err != nil {
-				return 0, 0, err
-			}
-			republished++
-		}
 	}
 	return int(tag.RowsAffected()), republished, nil
 }

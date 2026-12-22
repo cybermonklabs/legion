@@ -308,13 +308,17 @@ func (PlanRecord) OutboxKind() OutboxKind { return OutboxKindPlanRecord }
 // AttestationRecord carries a verdict to Dispatch. A verdict and its publication batch commit
 // together. The block IDs scope the verdict to the registered plan blocks. A named pull request
 // further scopes it. When no pull request is known, the write omits both pull request fields.
-// Step identifies the run that gave the verdict. A verdict with no identifiable step cannot
-// be published. The outbox orders writes for the same pull request so a later verdict replaces
-// the earlier one.
+// Step is the reporting run where known, or the standing run used only to deliver a verdict of
+// verified heads. Dispatch accepts an equal attempt and entry as a replacement, so the outbox
+// sends writes for the same pull request in order.
 //
 // The older daemon cannot decode pending records with pull request fields. Follow the way back in
 // store/migrations/20261221103934_attestation_pulls.up.sql: drain them before rollback, rather than
 // stripping their pull request fields, which could credit a verdict to the wrong pull request.
+// For a rollback to before attestation publication, follow
+// docs/rollbacks/sections/rolling-back-the-release-that-publishes-attestations.md. That daemon
+// can replace a local verdict without queuing a write, so leaving an old queued row would send a
+// stale verdict on roll forward.
 type AttestationRecord struct {
 	Generation      uint64 `json:"generation"`
 	Task            string `json:"task"`
