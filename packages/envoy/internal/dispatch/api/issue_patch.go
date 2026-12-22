@@ -609,6 +609,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	named := make([]string, 0, 3+len(inheriting)+len(descendants))
 	named = append(named, descendants...)
 	var receivingChain []string
+	var authorityStart *string
 	if move.reparents && parent != nil {
 		named = append(named, *parent)
 		// The dependency lock holds the whole chain still while we collect the owner locks
@@ -618,14 +619,12 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 		named = append(named, ancestors...)
-		receivingChain, err = refs.IssueAuthorityAncestors(ctx, tx, *parent)
-		if err != nil {
-			return issueWriteResult{}, err
-		}
-		named = append(named, receivingChain...)
+		authorityStart = parent
+	} else if takingOver && !move.reparents {
+		authorityStart = &call.takeIn.tree
 	}
-	if takingOver && !move.reparents {
-		receivingChain, err = refs.IssueAuthorityAncestors(ctx, tx, call.takeIn.tree)
+	if authorityStart != nil {
+		receivingChain, err = refs.IssueAuthorityAncestors(ctx, tx, *authorityStart)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
@@ -651,10 +650,18 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	// Status authority stays in its own project. A move and a closed issue's reopen can
 	// also depend on ancestors outside it.
-	authorityChain := takingOver || parentProvided || checkStatusRights || unlistedStatusChecked(call.writer, legionProjectOf(key), status)
-	var chain, oldAuthority []string
+	var chains patchParentChains
 	if input.Status != nil || parentProvided || takingOver {
-		chain, oldAuthority, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, authorityChain, move.reparents || takingOver, named...)
+		mode := lockPatchParent
+		switch {
+		case move.reparents || takingOver:
+			mode = lockPatchMoveChains
+		case parentProvided || checkStatusRights || unlistedStatusChecked(call.writer, legionProjectOf(key), status):
+			mode = lockPatchStatusAuthority
+		case ruleStatus && !closes:
+			mode = lockPatchReopenChain
+		}
+		chains, err = lockPatchOwnersAndParent(ctx, tx, key, mode, named...)
 	} else {
 		err = lockPatchOwners(ctx, tx, key, named...)
 	}
@@ -749,7 +756,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, errorf(apicode.IssueClosed, "issue is closed")
 		}
 		if reopening {
-			reopen, err = s.deps.ParentStatusRule.decidePatchReopen(ctx, tx, call, before, chain, fields)
+			reopen, err = s.deps.ParentStatusRule.decidePatchReopen(ctx, tx, call, before, chains.physical, fields)
 			if err != nil {
 				return issueWriteResult{}, err
 			}
@@ -806,9 +813,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	var takenIn *model.TakeInReceipt
 	var moveController bool
 	if call.takeIn != nil {
-		oldChain := chain
+		oldChain := chains.physical
 		if takingOver {
-			oldChain = oldAuthority
+			oldChain = chains.authority
 		}
 		takenIn, err = call.takeIn.decide(ctx, tx, call.writer, before, parent, oldChain, descendants, receivingChain)
 		if err != nil {
@@ -1006,7 +1013,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// all. Their asks' restoration runs here, beside the issue's own, before the first write.
 	var above reopenAbove
 	if reopening && s.deps.ParentStatusRule.On() {
-		if above, err = s.planReopenAbove(documentCtx, tx, ledger, s.deps.ParentStatusRule, key, chain); err != nil {
+		if above, err = s.planReopenAbove(documentCtx, tx, ledger, s.deps.ParentStatusRule, key, chains.physical); err != nil {
 			return issueWriteResult{}, err
 		}
 		restoredEvents = append(restoredEvents, above.restoredEvents()...)

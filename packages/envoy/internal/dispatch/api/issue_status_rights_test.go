@@ -124,6 +124,10 @@ func TestIssueTakeoverTransfersChildStatusAndMoveRights(t *testing.T) {
 	newRoot := rig.issue(t, []string{"legion"}, "", "in_progress")
 	issue := rig.issue(t, nil, oldRoot, "in_progress")
 	child := rig.issue(t, nil, issue, "triage")
+	moves := []struct{ version, child string }{
+		{"v1", rig.issue(t, nil, issue, "triage")},
+		{"v2", rig.issue(t, nil, issue, "triage")},
+	}
 	rig.publishRoles(t, oldRoot, architectOf(oldTakeInArchitect))
 	rig.publishRoles(t, newRoot, architectOf(childStatusArchitect))
 	rig.publishRoles(t, issue, architectOf(foreignTakeInArchitect))
@@ -159,6 +163,21 @@ func TestIssueTakeoverTransfersChildStatusAndMoveRights(t *testing.T) {
 		requireTaken(t, "the new managing architect can set its child to todo",
 			childStatusRoutes[1].write(t, rig, current, key, "todo", false), http.StatusOK)
 		(ruleRig{database: rig.database}).requireIssue(t, key, "todo", issue)
+	}
+	for _, move := range moves {
+		t.Run(move.version+" move within the managing tree", func(t *testing.T) {
+			destination := rig.issue(t, nil, newRoot, "in_progress")
+			moveKeys := append(keys, move.child, destination)
+			before := childStatusSnapshotOf(t, rig, moveKeys...)
+			path := "/api/" + move.version + "/issues/" + move.child
+			body := map[string]any{"parent": destination}
+			requireChildStatusRefusal(t, old.send(t, http.MethodPatch, path, body),
+				"TREE_MOVE_NOT_PERMITTED", "architect")
+			requireChildStatusUnchanged(t, rig, before, moveKeys...)
+			requireTaken(t, "the new managing architect moves the included child",
+				current.send(t, http.MethodPatch, path, body), http.StatusOK)
+			(ruleRig{database: rig.database}).requireIssue(t, move.child, "triage", destination)
+		})
 	}
 }
 

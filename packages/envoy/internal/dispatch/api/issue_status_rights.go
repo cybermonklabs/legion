@@ -80,13 +80,12 @@ var issueAuthorityScopeChain = `with subject as (
 	from issues i left join issue_managers m on m.issue_key = i.key and $6::boolean
 	where i.key = $1
 ), chain as (
-	select s.key, s.labels collate "C" as labels, 0::bigint as depth, true as in_project from subject s
+	select s.key, s.labels collate "C" as labels, 0 as depth, true as in_project, false as has_manager from subject s
 	union all
-	select p.key, p.labels collate "C", a.depth,
-		bool_and(p.project_key = s.project_key) over (order by a.depth rows unbounded preceding)
+	select a.key, a.labels collate "C", a.depth,
+		bool_and(a.project_key = s.project_key) over (order by a.depth rows unbounded preceding), a.has_manager
 	from subject s
-	cross join lateral unnest(` + refs.IssueAuthorityAncestorsTerm("s.parent_key", "") + `) with ordinality a(key, depth)
-	join issues p on p.key = a.key
+	cross join lateral ` + refs.IssueAuthorityAncestorRowsTerm("s.parent_key") + ` a
 )`
 
 func treeScopeResult(rootScope string) string {
@@ -97,7 +96,7 @@ func treeScopeResult(rootScope string) string {
 select coalesce((select key from root), ''), exists (
 	select from chain c join issue_role_session_holders h on h.issue_key = c.key
 	where c.depth between 1 and (select depth from root) and h.session = $4 and h.role = $5 and c.in_project
-		and not exists (select from issue_managers m where m.issue_key = c.key)
+		and not c.has_manager
 )`
 }
 
