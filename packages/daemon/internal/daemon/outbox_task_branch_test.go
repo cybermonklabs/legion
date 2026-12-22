@@ -48,6 +48,7 @@ type taskBranchRig struct {
 type plannedTask struct {
 	id       string
 	needs    []string
+	attests  []string
 	stepType stepplan.Type
 	merges   bool
 }
@@ -75,7 +76,7 @@ func plannedRows(version int, tasks []plannedTask) ([]record.PlanTask, []record.
 			role = "reviewer"
 		}
 		rows = append(rows, record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: task.id, PlanVersion: version, BlockText: "Task " + task.id + ".",
-			Needs: task.needs, Merges: task.merges, State: record.TaskWaiting})
+			Needs: task.needs, Attests: task.attests, Merges: task.merges, State: record.TaskWaiting})
 		steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: task.id, Position: 1, Role: role, Type: kind})
 	}
 	return rows, steps

@@ -305,10 +305,9 @@ func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 }
 
 // A conflict notice addressed to a numbered agent of a review role is held by the claim's role, as
-// every message to a review role is (deliverHeld). On the issue's plan `critic critic`, of the
-// plan's critic of type review, the running step 2 is the second agent's of the role,
-// critic-2 (record.NameAgents), which works it on a claim of its own, and the record owes that
-// claim the notice of the conflict of the pull request's head sha-2 (workflow.ConflictNoticeAt).
+// every message to a review role is (deliverHeld). The plan `implementer critic critic` runs
+// its second review on critic-2's claim (record.NameAgents). That claim is owed the conflict
+// notice of its own pull request's head sha-2 (workflow.ConflictNoticeAt).
 // The notice is judged by the claim's role, critic, as the claim's machine and the pod-update sweep
 // judge it (outbox.recipientRole), and each attempt is the outbox's own run of the row (execute,
 // then settle):
@@ -329,15 +328,15 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 	publisher := &holderPublisher{}
 	pool, records := isolatedOutboxPool(t), record.NewStore()
 	steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
-		{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "critic", Type: planwords.TypeReview},
+		{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: planwords.TypeImplementation},
 		{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "critic", Type: planwords.TypeReview},
+		{Issue: key, Generation: 1, Task: "a", Position: 3, Role: "critic", Type: planwords.TypeReview},
 	})
-	if steps[1].Agent != "critic-2" {
-		t.Fatalf("UNKNOWN: the plan names the agent of step 2 %q, want critic-2, the critic's second agent", steps[1].Agent)
+	if steps[2].Agent != "critic-2" {
+		t.Fatalf("UNKNOWN: the plan names the agent of step 3 %q, want critic-2, the critic's second agent", steps[2].Agent)
 	}
-	numbered := mustClaimToken(t, key, claim.Role(steps[1].Agent))
+	numbered := mustClaimToken(t, key, claim.Role(steps[2].Agent))
 	architect := mustClaimToken(t, key, claim.RoleArchitect)
-	// The issue's seed places the plan's task at its first step, the first critic's.
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: architect, GivenAt: time.Now().UTC()}
@@ -369,12 +368,16 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 			}
 		}
 		taskID := storedTaskID(t, tx, runner.records, key, 1, "a")
-		place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
+		place := record.TaskPlace{Kind: record.PlaceStep, Position: 3}
 		if err := runner.records.MoveTask(ctx, tx, taskID, place, record.TaskRunning); err != nil {
 			return err
 		}
-		if _, err := runner.records.AssignTaskBranch(ctx, tx, taskID); err != nil {
+		branch, err := runner.records.AssignTaskBranch(ctx, tx, taskID)
+		if err != nil {
 			return err
+		}
+		if branch != pr.Branch {
+			return fmt.Errorf("task a holds %s, want its conflicting pull request's branch %s", branch, pr.Branch)
 		}
 		if err := runner.records.PutPullRequest(ctx, tx, pr); err != nil {
 			return err
@@ -383,13 +386,13 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 		if _, err := runner.records.StartRun(ctx, tx, taskID, place, record.RunStart{
 			Claim: numbered, StartedAt: at, Entry: record.RunEntry{Entry: 1},
 			Record: func(record.StepRef) record.StepRecord {
-				return record.StepRecord{Task: "a", Step: 2, Kind: record.PlaceStep, Role: "critic",
+				return record.StepRecord{Task: "a", Step: 3, Kind: record.PlaceStep, Role: "critic",
 					Agent: string(numbered), Generation: 1, StartedAt: &at}
 			},
 		}); err != nil {
 			return err
 		}
-		return runner.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: "critic", Claim: numbered, StepTask: "a", StepPlace: 2})
+		return runner.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: "critic", Claim: numbered, StepTask: "a", StepPlace: 3})
 	}); err != nil {
 		t.Fatalf("seed critic-2's step of %s and the conflict of its pull request: %v", key, err)
 	}
