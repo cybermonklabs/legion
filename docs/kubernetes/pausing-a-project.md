@@ -34,7 +34,7 @@ Four gates hold the project's work:
 - no task leaves for a role but the controller, so a task that a claim holds stays with that claim, the retry of a turn that a provider refused included (`sendPending`, `internal/supervise/delivery.go`);
 
 - no outbox row that launches a role, hands it a task or a message, or starts or ends a production check's look is claimable (`pauseHolds`, `internal/record/outbox.go`).
-  These are the `supervise` rows whose op is `start`, and the rows of the kinds `notice`, `phase_ended`, `hook_prompt`, `cap_prompt` (a kept prompt to an agent of a task, the review round cap's among them), `role_message`, `update_ask`, `merge_forward`, `merge_queue_removal`, `check_wake`, `check_look` and `check_bound`.
+  These are the `supervise` rows whose op is `start`, and the rows of the kinds `notice`, `phase_ended`, `hook_prompt`, `cap_prompt` (a kept prompt to an agent of a task), `role_message`, `update_ask`, `merge_forward`, `merge_queue_removal`, `check_wake`, `check_look` and `check_bound`.
   A held row takes no lease, so it keeps its place and spends no retry.
 
 **What still runs.**
@@ -107,8 +107,9 @@ These rules pass over it:
   That read counts every visible jj commit, a side head that no working copy and no bookmark reaches among them.
   It counts every commit Git reaches from a ref outside jj's own `refs/jj/*` as well: a ref that jj never imported, each Git worktree's `HEAD`, and each entry of the `refs/stash` reflog.
   It counts no commit that origin's branches or tags reach, and no commit with no change and no description.
+  Git, which reads each commit's parents from the commit itself, decides which of jj's commits those refs reach, since jj records a commit it read while `.git/shallow` listed it with no parent; on a shallow clone whose Git lacks part of the history origin's refs reach, a read that still finds work cannot be made (`lessGitReaches` and `historyWhole`, `internal/workspace/work.go`).
   jj's hidden commits, the rewritten, abandoned and undone ones that only `refs/jj/*` keep, are not counted, and go with the disk.
-  A commit that a fetch left visible after origin rewrote or deleted a branch counts too, since the read cannot tell it from a side head a role made, so a disk that holds one keeps its pod (`unowned_unpushed_work`).
+  A commit that a fetch left visible after origin rewrote or deleted a branch counts too, since this read does not tell it from a side head a role made, so a disk that holds one keeps its pod (`unowned_unpushed_work`).
   The launcher runs Git's plumbing alone for that read, with no pager, no signature check, no file monitor and no lazy fetch, so no program that a role writes into the clone's Git configuration runs as the launcher.
   No replace ref, entry of `shallow` or commit-graph file in the clone changes which parents the read walks (`gitReadOptions`, `internal/workspace/work.go`), and no entry of `info/grafts` does either, since the read names a graft file that does not exist (`launcherReadEnv`, `internal/launcher/workspaceread.go`).
   The read trusts the rest of the clone, which a role can also write: its objects, its refs under `refs/remotes/origin` and jj's own view of the commits (`ReadAllWork` says what each could hide).
@@ -214,7 +215,7 @@ A wake that a pause held is marked with its pause (`pod_resumes.pause_id`).
 One rule says which pause holds a wake, and every wake but the stop's owed launch reads it (`PauseOfWake`, `internal/store/wake_take.go`): the project's open pause, else the pause that held the outbox row the wake is taken for, else the pause whose stop of the role is the role's newest stop and newer than both the issue's newest release, recorded or given up on its record, and the role's last ready (`StoppingPauseTx`, `internal/store/pause_stops.go`).
 The launch that a stop owes a role is a wake of the pause that made the stop, which the stop transaction takes with that pause (`pods.WakePause`).
 So a wake taken while the project is paused is the open pause's, the wake of a row that a lane took before the pause and ran while it stood among them.
-The resume marks each row that its pause holds with the pause, whatever the row's due time (`outbox.held_by_pause`, `MarkPauseHeldRows`, `internal/record/store_outbox_readers.go`), and the wake that a notice, a hook's prompt, a phase-ended message, a kept prompt to an agent of a task, a merge-queue removal or a merge forward's message takes for such a row after the resume reads that mark (`Store.TakePodWake`, `internal/store/wake_take.go`, read by `wakeForDelivery`, `internal/daemon/wake.go`).
+The resume marks each row that its pause holds with the pause, whatever the row's due time (`outbox.held_by_pause`, `MarkPauseHeldRows`, `internal/record/store_outbox_readers.go`), and the wake that a notice, a hook's prompt, a phase-ended message, a kept prompt to an agent of a task, a merge-queue removal or a merge forward's message takes for such a row after the resume reads that mark (`Store.TakePodWake`, `internal/store/wake_take.go`, read by `wakeForDelivery`, `internal/daemon/delivery_wake.go`).
 A listener's wake, a CI settlement's wake and a backstop's wake are taken for no row, so they read the open pause and the pause that stopped the role alone (`wakeReleased`, `internal/workflow/wake.go`).
 A role message takes no wake for its row: after the resume, the outbox publishes a role message that the pause held for a role that a pause stopped, and the listener's report of that publish wakes the role.
 After the resume, the wake of a role that the pause stopped is that pause's whichever path takes it, a delivery written after the resume and the listener's report of a role message that the pause held or of a message that another session sends included, until the role's agent is ready again or a release of its pod is recorded.
@@ -261,13 +262,21 @@ The daemon logs four messages, each with the claim it is about where it has one:
 - While the project is paused, an operation that would start a turn of a role other than the controller answers 409 `PROJECT_PAUSED`, with the pause that stands, and changes nothing.
   These are the controller's `compact`, `fresh_session`, `retry`, `resume_agent` and `replace_pod`, and the operator's `legion claims resume`, `retry`, `compact`, `spawn` and `deliver`.
   The refusal's sentence ends by naming what lifts the pause: the controller's `resume` operation, which names no issue, or the operator's `legion project resume`.
+  While a project release holds every start as well ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)), each of them answers 409 `PROJECT_RELEASED` instead, because each route asks the release's refusal before the pause's (`releaseRefused` and `refusedWhilePaused`, `internal/api/server_refusals.go`).
+
+- While a project release runs ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)), a pause answers 409 `PROJECT_RELEASING`, at both doors, and writes nothing and stops no role; its sentence names the release, when it started and its bound.
+  The release reads each pod's unpushed work through a running role and asks those roles to push it, so a pause that stopped them would have the release read their pods only through their launchers, with a narrower count, and delete them with nobody asked.
+  A release runs from its record until it has finished its acts, or until a boot ended it: its record has no `finishedAt` and no `endedAt` (`ProjectRelease.Runs`, `internal/store/project_release.go`).
+  The pause's transaction reads the release's record under the same lock as the release's own transaction, so of a pause and a release asked at the same moment one is refused.
+  A pause once the release has finished is taken, although the release's mark still holds every start until the daemon's next boot: a finished release reads, asks, stops and deletes nothing more, and every claim it stopped is stored suspended by `project_release` (or by `operator` for a pod it left), so the pause stops no role then, and the next boot comes up paused, holding the start of each `project_release` claim it starts as a held `start` row until the resume (the controller gets no boot start and no pause hold, and a left pod's claims stay held as an operator's suspension).
 
 A caller whose plugin speaks a contract below the one that added the pause is served each of these refusals as the plain failure, its `code` and `error` alone, with no `setting`, `pause` or `lastPause`, and is served the release records' resumes without their `pause`.
 The contract the caller states in its request decides that, or, where it states none, the claims of the pod it asks from, as on the state (`placedByPod`, `internal/api/shaping.go`).
 
-`legion project release` (dispatch://INFRA-3583) is not in this release.
-It is designed to refuse while the project is paused, and while a pause's hold stands on any pod.
-An operator who must release a held pod ends its hold first, by resuming one role of the pod (`legion claims resume --claim <token>`), which works once the project runs.
+Against a daemon process that has run no release, `legion project release` ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)) answers 409 `PROJECT_PAUSED` while the project is paused and while a pause's hold stands on a pod, its dry run included, and records, stops and deletes nothing: a release reads a held pod in which no role process runs only through its launcher, whose count is narrower than its read through a role, asks nobody of it and deletes it, so the work its roles did not push could go with the pod uncounted.
+The refusal names the pause that stands and each pod a pause still holds (`heldPods`), with the claims of the pod stored suspended by `released`.
+Resume the project first, then end each pod's hold by resuming one role of the pod (`legion claims resume --claim <token>`), which works once the project runs, and run the release again.
+A hold also ends with no role resumed once nothing needs its pod after the resume, when the release of a pod no claim owns deletes the pod or an update round replaces it.
 
 **A restart or an upgrade.**
 The daemon reads the open pause at boot, before it restores any claim, and again at every outbox sweep, which runs every 30 seconds.

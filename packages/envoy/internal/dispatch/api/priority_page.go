@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -108,7 +109,7 @@ type priorityPageCursor struct {
 	Key       string    `json:"k"`
 }
 
-func priorityPageCursorOf(issue model.IssueSummary) string {
+func priorityPageCursorOf(issue displaymodel.IssueSummary) string {
 	cursor := priorityPageCursor{Status: issueStatusOutsidePlace, Rank: issue.Rank, CreatedAt: issue.CreatedAt.UTC(), Key: issue.Key}
 	if place := slices.Index(model.IssueStatuses, issue.Status); place >= 0 {
 		cursor.Status = place + 1
@@ -242,7 +243,7 @@ func priorityPageQuery(source issueListingSource, from priorityPageFrom) string 
 	       listed.in_page, listed.place,
 	       ` + issueSummaryColumnsWithMoved(issueAdvancesColumns, priorityPageMovedColumns, reads.values) + `
 	from listed join issues i on i.key = listed.key
-	` + issueSummaryJoins(true, reads.values, "") + `
+	` + issueSummaryJoins(true, reads.values, listingProgressJoin(source, true), "") + `
 `
 }
 
@@ -459,16 +460,20 @@ func priorityPageStatement(source issueListingSource, priority string, open bool
 }
 
 // readPriorityPage reads the complete listing or page of one priority's issues, finished as
-// every listing is (finishIssueListing). Both API versions use the same statement and scan,
-// and write their own envelope. A refusal is written here and answers ok false.
-func (s *server) readPriorityPage(w http.ResponseWriter, r *http.Request, source issueListingSource, priority string, open bool, page *issuePage) (issues []model.IssueSummary, total int, more, ok bool) {
+// every listing is (finishIssueListing), each row with the tree of its components reason as every
+// listing's rows carry it (shapeComponentsReasons). Both API versions use the same statement and
+// scan, and write their own envelope. A refusal is written here and answers ok false.
+func (s *server) readPriorityPage(w http.ResponseWriter, r *http.Request, source issueListingSource, priority string, open bool, page *issuePage) (issues []displaymodel.IssueSummary, total int, more, ok bool) {
 	text, arguments := priorityPageStatement(source, priority, open, page)
 	issues, total, more, err := s.scanPriorityPage(r.Context(), text, arguments, page)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, 0, false, false
 	}
-	issues, ok = s.finishIssueListing(w, r, issues, page != nil, "")
+	issues, ok = s.finishIssueListing(w, r, issues, page != nil, "", nil)
+	if ok {
+		s.shapeComponentsReasons(r, issues)
+	}
 	return issues, total, more, ok
 }
 
@@ -492,7 +497,7 @@ func (s *server) listPriorityPage(w http.ResponseWriter, r *http.Request, source
 
 // priorityPageScanRows orders summaries in place, comparing only their statement-assigned places.
 type priorityPageScanRows struct {
-	issues []model.IssueSummary
+	issues []displaymodel.IssueSummary
 	places []int64
 }
 
@@ -509,14 +514,14 @@ func (p *priorityPageScanRows) Swap(i, j int) {
 // empty page carries that count alone, and is dropped before it is resolved, as scanIssuePage does.
 //
 // page bounds the initial result capacity; nil requests the complete listing.
-func (s *server) scanPriorityPage(ctx context.Context, text string, arguments []any, page *issuePage) ([]model.IssueSummary, int, bool, error) {
+func (s *server) scanPriorityPage(ctx context.Context, text string, arguments []any, page *issuePage) ([]displaymodel.IssueSummary, int, bool, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, text, arguments...)
 	if err != nil {
 		return nil, 0, false, err
 	}
 	defer rows.Close()
-	listed := priorityPageScanRows{issues: []model.IssueSummary{}}
-	var direct []model.IssueSummary
+	listed := priorityPageScanRows{issues: []displaymodel.IssueSummary{}}
+	var direct []displaymodel.IssueSummary
 	var placed []bool
 	directCount := 0
 	actors := make(actorDecodeCache)
@@ -541,7 +546,7 @@ func (s *server) scanPriorityPage(ctx context.Context, text string, arguments []
 			return nil, 0, false, err
 		}
 		if page == nil && listed.places == nil && direct == nil && total > 0 {
-			direct = make([]model.IssueSummary, total)
+			direct = make([]displaymodel.IssueSummary, total)
 			placed = make([]bool, total)
 		}
 		if direct != nil {
@@ -551,7 +556,7 @@ func (s *server) scanPriorityPage(ctx context.Context, text string, arguments []
 				directCount++
 				continue
 			}
-			listed.issues = make([]model.IssueSummary, 0, max(total, directCount+1))
+			listed.issues = make([]displaymodel.IssueSummary, 0, max(total, directCount+1))
 			listed.places = make([]int64, 0, max(total, directCount+1))
 			for idx, seen := range placed {
 				if seen {
@@ -567,7 +572,7 @@ func (s *server) scanPriorityPage(ctx context.Context, text string, arguments []
 			if page != nil {
 				capacity = min(page.limit, max(total-page.offset, 0))
 			}
-			listed.issues = make([]model.IssueSummary, 0, capacity)
+			listed.issues = make([]displaymodel.IssueSummary, 0, capacity)
 			listed.places = make([]int64, 0, capacity)
 		}
 		if len(listed.places) > 0 && place < prevPlace {
@@ -584,7 +589,7 @@ func (s *server) scanPriorityPage(ctx context.Context, text string, arguments []
 		if directCount == len(direct) {
 			return direct, total, more, nil
 		}
-		issues := make([]model.IssueSummary, 0, directCount)
+		issues := make([]displaymodel.IssueSummary, 0, directCount)
 		for idx, seen := range placed {
 			if seen {
 				issues = append(issues, direct[idx])

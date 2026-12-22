@@ -8,7 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
-import { stepPageTasks } from "../../__tests__/page-tasks";
+import { type PageTasks, stepPageTasks } from "../../__tests__/page-tasks";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -28,6 +28,7 @@ import {
   installFakeParseWorker,
   restoreParseWorker,
 } from "./parse-worker-fixture";
+import { blockQuery } from "./reference-target";
 import { cutScope, EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import {
   COMMENT,
@@ -1924,22 +1925,6 @@ function looseText(container: HTMLElement): string {
     .join("");
 }
 
-/** The next task, so a row reads what one slice of a paint left in the element: the task that
- *  slice queued is ahead of this one, so exactly one of them has run when it resolves.
- *
- *  This one stays on the real clock (INFRA-1505). A paint fills one task until its budget runs
- *  out, and that budget is read from `performance.now()` (`useRenderedMarkdown`,
- *  `paintAcrossTasks`), which `jest.useFakeTimers()` freezes: under a fake clock one task
- *  paints the whole body, so the rows below - which read what a single slice left in the
- *  element - would have nothing to read. The rows also drive the parse worker through
- *  `parse-worker-fixture.ts`, whose own `tick` is a zero-delay `setTimeout` that a fake clock
- *  leaves waiting for an advance nothing makes. */
-function nextTask(): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, 0);
-  return promise;
-}
-
 /** Every count of the body's own paragraphs the element passes through from the call on, in
  *  order and from its own changes rather than from what a task happens to leave; the call it
  *  answers with ends the watch and gives them. */
@@ -1992,14 +1977,14 @@ function nodesRemovedDuring(element: HTMLElement): () => readonly Node[] {
   };
 }
 
-/** Stop on the first observed batch, not on a polling interval that can miss the whole paint. */
-async function firstRepaintBatch(container: HTMLElement, before: number): Promise<number> {
-  let count = topParagraphs(container).length;
-  for (let task = 0; task < 200 && count <= before; task += 1) {
-    await act(nextTask);
-    count = topParagraphs(container).length;
-  }
-  return count;
+/** Steps the paint a task at a time until a batch puts the element past `before` paragraphs, and
+ *  answers how many it held when the wait ended. A step is a task, so the wait stops on the first
+ *  batch, where a poll on an interval can miss the whole paint. The row's deadline bounds it,
+ *  since how many tasks a batch takes is each task's budget of this machine's time
+ *  (`useRenderedMarkdown`'s `SLICE_MS`). */
+function firstRepaintBatch(clock: PageTasks, container: HTMLElement, before: number): number {
+  clock.stepUntil(() => topParagraphs(container).length > before);
+  return topParagraphs(container).length;
 }
 
 /**
@@ -2331,30 +2316,28 @@ describe("A long body parsed in the worker", () => {
     const first = paragraphBody("A long turn before it grows");
     const added = 750;
     const edited = `${first}${"y\n\n".repeat(added)}`;
+    const clock = stepPageTasks();
     const view = render(
       <MarkdownBody taskComments={WHOLE_TEXT} markdown={first} preservePaintedNodes />
     );
     const removed = nodesRemovedDuring(markdownElement(view.container));
 
     try {
-      await act(() => worker.answer(0));
-      await waitFor(() => expect(topParagraphs(view.container)).toHaveLength(paragraphs + 1));
+      await clock.land("answer 0", worker.answer(0));
+      clock.stepUntil(() => topParagraphs(view.container).length === paragraphs + 1);
       const original = topParagraphs(view.container);
 
       view.rerender(
         <MarkdownBody taskComments={WHOLE_TEXT} markdown={edited} preservePaintedNodes />
       );
-      await act(() => worker.answer(1));
+      await clock.land("answer 1", worker.answer(1));
       expect(topParagraphs(view.container).length).toBeLessThan(original.length + added);
 
-      const count = await firstRepaintBatch(view.container, original.length);
-      expect(count).toBeGreaterThan(original.length);
+      const count = firstRepaintBatch(clock, view.container, original.length);
       expect(count).toBeLessThan(original.length + added);
       expect(pendingMark(view.container)).toBe("true");
-      await waitFor(() =>
-        expect(topParagraphs(view.container)).toHaveLength(original.length + added)
-      );
-      await waitFor(() => expect(pendingMark(view.container)).toBeNull());
+      clock.stepUntil(() => topParagraphs(view.container).length === original.length + added);
+      clock.stepUntil(() => pendingMark(view.container) === null);
       expect(fallbackMark(view.container)).toBeNull();
       const after = topParagraphs(view.container);
       const touched = new Set(removed());
@@ -2365,6 +2348,7 @@ describe("A long body parsed in the worker", () => {
     } finally {
       removed();
       view.unmount();
+      clock.restore();
     }
   });
 
@@ -2406,21 +2390,21 @@ describe("A long body parsed in the worker", () => {
     const added = 750;
     const edited = `${first}${"y\n\n".repeat(added)}`;
     const editedAgain = `${edited}${"z\n\n".repeat(50)}`;
+    const clock = stepPageTasks();
     const view = render(
       <MarkdownBody taskComments={WHOLE_TEXT} markdown={first} preservePaintedNodes />
     );
 
     try {
-      await act(() => worker.answer(0));
-      await waitFor(() => expect(topParagraphs(view.container)).toHaveLength(paragraphs + 1));
+      await clock.land("answer 0", worker.answer(0));
+      clock.stepUntil(() => topParagraphs(view.container).length === paragraphs + 1);
       const lead = topParagraphs(view.container)[0];
 
       view.rerender(
         <MarkdownBody taskComments={WHOLE_TEXT} markdown={edited} preservePaintedNodes />
       );
-      await act(() => worker.answer(1));
-      const count = await firstRepaintBatch(view.container, paragraphs + 1);
-      expect(count).toBeGreaterThan(paragraphs + 1);
+      await clock.land("answer 1", worker.answer(1));
+      const count = firstRepaintBatch(clock, view.container, paragraphs + 1);
       expect(count).toBeLessThan(paragraphs + 1 + added);
       expect(pendingMark(view.container)).toBe("true");
       expect(topParagraphs(view.container)[0]).toBe(lead);
@@ -2430,24 +2414,21 @@ describe("A long body parsed in the worker", () => {
       view.rerender(
         <MarkdownBody taskComments={WHOLE_TEXT} markdown={editedAgain} preservePaintedNodes />
       );
-      await waitFor(() =>
-        expect(topParagraphs(view.container)).toHaveLength(paragraphs + 1 + added)
-      );
-      await waitFor(() => expect(pendingMark(view.container)).toBe("true"));
+      clock.stepUntil(() => topParagraphs(view.container).length === paragraphs + 1 + added);
+      clock.stepUntil(() => pendingMark(view.container) === "true");
       expect(fallbackMark(view.container)).toBeNull();
       expect(topParagraphs(view.container).at(-1)?.textContent).toBe("y");
       expect(topParagraphs(view.container)[0]).toBe(lead);
 
-      await act(() => worker.answer(2));
-      await waitFor(() =>
-        expect(topParagraphs(view.container)).toHaveLength(paragraphs + 51 + added)
-      );
-      await waitFor(() => expect(pendingMark(view.container)).toBeNull());
+      await clock.land("answer 2", worker.answer(2));
+      clock.stepUntil(() => topParagraphs(view.container).length === paragraphs + 51 + added);
+      clock.stepUntil(() => pendingMark(view.container) === null);
       expect(fallbackMark(view.container)).toBeNull();
       expect(topParagraphs(view.container).at(-1)?.textContent).toBe("z");
       expect(topParagraphs(view.container)[0]).toBe(lead);
     } finally {
       view.unmount();
+      clock.restore();
     }
   });
 
@@ -2462,22 +2443,19 @@ describe("A long body parsed in the worker", () => {
     const worker = installFakeParseWorker();
     const first = paragraphBody("A turn a reader opened while it streamed");
     const grown = `${first}${"y\n\n".repeat(50)}`;
+    const clock = stepPageTasks();
     const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={first} />);
 
     try {
       // Nothing is painted here and nothing is painting: the reader has the body's own text,
       // which is what a first render owes them.
-      await waitFor(() => expect(pendingMark(view.container)).toBe("true"));
+      clock.stepUntil(() => pendingMark(view.container) === "true");
       expect(looseText(view.container)).toBe(first);
       expect(topParagraphs(view.container)).toHaveLength(0);
 
-      await act(() => worker.answer(0));
+      await clock.land("answer 0", worker.answer(0));
       // One task at a time up to the first batch, which is where the paint replaces that text.
-      for (let task = 0; task < 50 && topParagraphs(view.container).length === 0; task += 1) {
-        await act(nextTask);
-      }
-      const landed = topParagraphs(view.container).length;
-      expect(landed).toBeGreaterThan(0);
+      const landed = firstRepaintBatch(clock, view.container, 0);
       expect(landed).toBeLessThan(paragraphs + 1);
 
       // The frame arrives in the middle of that paint.
@@ -2489,18 +2467,19 @@ describe("A long body parsed in the worker", () => {
 
       // The paint still puts its whole body in, with no text of the new frame beside it, and
       // the element stays pending because that frame is owed.
-      await waitFor(() => expect(topParagraphs(view.container)).toHaveLength(paragraphs + 1));
+      clock.stepUntil(() => topParagraphs(view.container).length === paragraphs + 1);
       expect(looseText(view.container).length).toBe(0);
       expect(pendingMark(view.container)).toBe("true");
       expect(fallbackMark(view.container)).toBeNull();
 
-      await act(() => worker.answer(1));
-      await waitFor(() => expect(topParagraphs(view.container)).toHaveLength(paragraphs + 51));
+      await clock.land("answer 1", worker.answer(1));
+      clock.stepUntil(() => topParagraphs(view.container).length === paragraphs + 51);
       expect(looseText(view.container).length).toBe(0);
-      await waitFor(() => expect(pendingMark(view.container)).toBeNull());
+      clock.stepUntil(() => pendingMark(view.container) === null);
       expect(fallbackMark(view.container)).toBeNull();
     } finally {
       view.unmount();
+      clock.restore();
     }
   });
 
@@ -2786,41 +2765,36 @@ describe("A long body parsed in the worker", () => {
     const view = render(storedFrame(original, onRendered));
     const element = markdownElement(view.container);
     try {
+      clock.stepUntil(() => topParagraphs(view.container).length > 0);
+      view.rerender(
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown={latest}
+          onRendered={onRendered}
+          preservePaintedNodes
+        />
+      );
+      clock.stepUntil(() => worker.requests.length === 1);
+      expect(worker.requests[0]?.markdown).toBe(latest);
+      expect(topParagraphs(view.container).length).toBeLessThan(original.length);
+
+      const insert = spyOn(element, "insertBefore").mockImplementationOnce(() => {
+        throw failure;
+      });
       try {
-        clock.stepUntil(() => topParagraphs(view.container).length > 0);
-        view.rerender(
-          <MarkdownBody
-            taskComments={WHOLE_TEXT}
-            markdown={latest}
-            onRendered={onRendered}
-            preservePaintedNodes
-          />
-        );
-        clock.stepUntil(() => worker.requests.length === 1);
-        expect(worker.requests[0]?.markdown).toBe(latest);
-        expect(topParagraphs(view.container).length).toBeLessThan(original.length);
-
-        const insert = spyOn(element, "insertBefore").mockImplementationOnce(() => {
-          throw failure;
-        });
-        try {
-          expect(clock.stepUntilError()).toBe(failure);
-        } finally {
-          insert.mockRestore();
-        }
-
-        expect(looseText(view.container)).toBe(source);
-        expect(topParagraphs(view.container)).toHaveLength(0);
-        expect(pendingMark(view.container)).toBe("true");
-        expect(fallbackMark(view.container)).toBeNull();
-        expect(completed).toBe(0);
+        expect(clock.stepUntilError()).toBe(failure);
       } finally {
-        // The fake worker delivers its answer on a real timer.
-        clock.restore();
+        insert.mockRestore();
       }
 
-      await act(() => worker.answer(0));
-      await waitFor(() => expect(pendingMark(view.container)).toBeNull());
+      expect(looseText(view.container)).toBe(source);
+      expect(topParagraphs(view.container)).toHaveLength(0);
+      expect(pendingMark(view.container)).toBe("true");
+      expect(fallbackMark(view.container)).toBeNull();
+      expect(completed).toBe(0);
+
+      await clock.land("answer 0", worker.answer(0));
+      clock.stepUntil(() => pendingMark(view.container) === null);
       expect(
         within(element).getByText("The new worker frame.", { selector: "strong" })
       ).toBeInTheDocument();
@@ -2830,6 +2804,7 @@ describe("A long body parsed in the worker", () => {
       expect(completed).toBe(1);
     } finally {
       view.unmount();
+      clock.restore();
     }
   });
 
@@ -2840,32 +2815,31 @@ describe("A long body parsed in the worker", () => {
     const first = paragraphBody("A body a reader is reading");
     const edited = `${first}${"y\n\n".repeat(50)}`;
     const editedAgain = `${edited}${"z\n\n".repeat(50)}`;
+    const clock = stepPageTasks();
     const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={first} />);
 
     try {
-      await act(() => worker.answer(0));
-      await waitFor(() => expect(topParagraphs(view.container)).toHaveLength(paragraphs + 1));
+      await clock.land("answer 0", worker.answer(0));
+      clock.stepUntil(() => topParagraphs(view.container).length === paragraphs + 1);
 
       view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={edited} />);
-      await act(() => worker.answer(1));
-      await waitFor(() =>
-        expect(topParagraphs(view.container).length).toBeLessThan(paragraphs + 1)
-      );
+      await clock.land("answer 1", worker.answer(1));
+      clock.stepUntil(() => topParagraphs(view.container).length < paragraphs + 1);
 
       const changes = paragraphCounts(markdownElement(view.container));
       view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={editedAgain} />);
-      await act(() => worker.answer(2));
+      await clock.land("answer 2", worker.answer(2));
 
-      // Each task leaves the whole prior body or a growing part of its replacement.
+      // Each task leaves the whole prior body or a growing part of its replacement: what the
+      // element holds is read as each task is taken, and once more where the wait ends.
       const seen: number[] = [];
-      for (let task = 0; task < 200; task += 1) {
-        seen.push(topParagraphs(view.container).length);
-        if (seen.at(-1) === paragraphs + 101) {
-          break;
-        }
-        await act(nextTask);
-      }
-      expect(seen.at(-1)).toBe(paragraphs + 101);
+      const held = (): number => topParagraphs(view.container).length;
+      clock.stepUntil(() => {
+        if (held() === paragraphs + 101) return true;
+        seen.push(held());
+        return false;
+      });
+      seen.push(held());
       const filling = seen.findIndex((count) => count !== paragraphs + 1);
       expect(seen.slice(0, filling)).toEqual(seen.slice(0, filling).map(() => paragraphs + 1));
       expect(seen.slice(filling)).toEqual([...seen.slice(filling)].sort((a, b) => a - b));
@@ -2873,6 +2847,7 @@ describe("A long body parsed in the worker", () => {
       expect(heldWhenEmptied(changes())).toBe(paragraphs + 1);
     } finally {
       view.unmount();
+      clock.restore();
     }
   });
 
@@ -2888,6 +2863,7 @@ describe("A long body parsed in the worker", () => {
     const onRendered = (): void => {
       completed += 1;
     };
+    const clock = stepPageTasks();
     const view = render(
       <MarkdownBody
         taskComments={WHOLE_TEXT}
@@ -2899,8 +2875,8 @@ describe("A long body parsed in the worker", () => {
     const removed = nodesRemovedDuring(markdownElement(view.container));
 
     try {
-      await act(() => worker.answer(0));
-      await waitFor(() => expect(pendingMark(view.container)).toBeNull());
+      await clock.land("answer 0", worker.answer(0));
+      clock.stepUntil(() => pendingMark(view.container) === null);
       const original = topParagraphs(view.container);
       expect(original).toHaveLength(paragraphs + 1);
       expect(completed).toBe(1);
@@ -2913,9 +2889,8 @@ describe("A long body parsed in the worker", () => {
           preservePaintedNodes
         />
       );
-      await act(() => worker.answer(1));
-      const count = await firstRepaintBatch(view.container, original.length + 50);
-      expect(count).toBeGreaterThan(original.length + 50);
+      await clock.land("answer 1", worker.answer(1));
+      const count = firstRepaintBatch(clock, view.container, original.length + 50);
       expect(count).toBeLessThan(original.length + added);
       expect(pendingMark(view.container)).toBe("true");
       expect(topParagraphs(view.container)[0]).toBe(original[1]);
@@ -2931,8 +2906,8 @@ describe("A long body parsed in the worker", () => {
           preservePaintedNodes
         />
       );
-      await act(() => worker.answer(2));
-      await waitFor(() => expect(pendingMark(view.container)).toBeNull());
+      await clock.land("answer 2", worker.answer(2));
+      clock.stepUntil(() => pendingMark(view.container) === null);
       expect(fallbackMark(view.container)).toBeNull();
       expect(completed).toBe(3);
       const after = topParagraphs(view.container);
@@ -2951,6 +2926,7 @@ describe("A long body parsed in the worker", () => {
     } finally {
       removed();
       view.unmount();
+      clock.restore();
     }
   });
 
@@ -3368,4 +3344,337 @@ describe("the task form's comment", () => {
     expect(first.html).not.toBe(second.html);
     for (const drawn of [first, second, both, none]) expect(drawn.kept).toBe(true);
   });
+});
+
+// The command bar draws an answer with `chips` (design v2, state 4): each link to an issue is
+// the issue's chip (`ItemChip`), its key, a status dot and its title; every other reference
+// keeps its words.
+test("a body drawn with chips draws each link to an issue as its chip, and any other reference as its words", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "DEMO-7",
+    project: "DEMO",
+    status: "done",
+    title: "Map the lunar craters",
+  });
+  const view = render(
+    <MarkdownBody
+      chips
+      taskComments={WHOLE_TEXT}
+      markdown="Mapped in [DEMO-7](dispatch://DEMO-7), as [its spec](dispatch://DEMO-7/spec) says."
+      referenceText=""
+    />
+  );
+  try {
+    const chip = await view.findByTestId("item-chip");
+    await waitFor(() => expect(chip.textContent).toBe("DEMO-7DoneMap the lunar craters"));
+    expect(chip.closest("a")).toHaveAttribute("href", "/issues/DEMO-7");
+    expect(view.getAllByTestId("item-chip")).toHaveLength(1);
+    const links = view.getAllByRole("link");
+    expect(links).toHaveLength(2);
+    expect(within(links[1] as HTMLElement).queryByTestId("item-chip")).toBeNull();
+  } finally {
+    view.unmount();
+    getIssueSummary.mockRestore();
+  }
+});
+
+// An issue is its chip once in a body drawn with chips (design v3, state 4): the answer of a real
+// model named DEMO-7 twice and drew its chip, title and all, at both places. A later link to it
+// keeps the words it was written with, as a plain link to the issue.
+test("a body drawn with chips draws an issue's chip at its first link, and a later link to it as its words", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "DEMO-7",
+    project: "DEMO",
+    status: "done",
+    title: "Map the lunar craters",
+  });
+  const view = render(
+    <MarkdownBody
+      chips
+      taskComments={WHOLE_TEXT}
+      markdown="Mapped in [DEMO-7](dispatch://DEMO-7); the notes of [DEMO-7](dispatch://DEMO-7) say why."
+      referenceText=""
+    />
+  );
+  try {
+    const chip = await view.findByTestId("item-chip");
+    await waitFor(() => expect(chip.textContent).toBe("DEMO-7DoneMap the lunar craters"));
+    expect(view.getAllByTestId("item-chip")).toHaveLength(1);
+    const links = view.getAllByRole("link");
+    expect(links.map((link) => link.getAttribute("href"))).toEqual([
+      "/issues/DEMO-7",
+      "/issues/DEMO-7",
+    ]);
+    expect(links[1]?.textContent).toBe("DEMO-7");
+    expect(view.container.textContent).toBe(
+      "Mapped in DEMO-7DoneMap the lunar craters; the notes of DEMO-7 say why."
+    );
+  } finally {
+    view.unmount();
+    getIssueSummary.mockRestore();
+  }
+});
+
+// A link whose words are formatted in part is one link that keeps its words as the paint drew
+// them (`portalHost`). At an issue's first link the chip is drawn in place of those words, which
+// are not drawn beside it a second time; a later link to the issue keeps its words, with their
+// formatting.
+test("a body drawn with chips draws the chip in place of its link's words formatted in part, and a later link keeps its own", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "DEMO-7",
+    project: "DEMO",
+    status: "done",
+    title: "Map the lunar craters",
+  });
+  const view = render(
+    <MarkdownBody
+      chips
+      taskComments={WHOLE_TEXT}
+      markdown="Mapped in [see **DEMO-7**](dispatch://DEMO-7); the notes of [*DEMO-7* again](dispatch://DEMO-7) say why."
+      referenceText=""
+    />
+  );
+  try {
+    const chip = await view.findByTestId("item-chip");
+    await waitFor(() => expect(chip.textContent).toBe("DEMO-7DoneMap the lunar craters"));
+    expect(view.getAllByTestId("item-chip")).toHaveLength(1);
+    const links = view.getAllByRole("link");
+    expect(links[0]?.textContent).toBe("DEMO-7DoneMap the lunar craters");
+    expect(links[1]?.textContent).toBe("DEMO-7 again");
+    expect(links[1]?.firstElementChild?.tagName).toBe("EM");
+    expect(view.container.textContent).toBe(
+      "Mapped in DEMO-7DoneMap the lunar craters; the notes of DEMO-7 again say why."
+    );
+  } finally {
+    view.unmount();
+    getIssueSummary.mockRestore();
+  }
+});
+
+// A chip is a box that never breaks (`ItemChip`), and a line may end after a box, so the full stop
+// after a chip went on alone to the next line in the side panel. The link and the punctuation
+// written right after it share one span that does not break, with nothing between them. The
+// punctuation stands one pixel nearer the chip than its glyph does (`-ml-px`): a full stop's own
+// side bearing read as a gap after the chip's rule.
+test("a body drawn with chips keeps the punctuation after a chip against it, on its line", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "DEMO-7",
+    project: "DEMO",
+    status: "done",
+    title: "Map the lunar craters",
+  });
+  const view = render(
+    <MarkdownBody
+      chips
+      taskComments={WHOLE_TEXT}
+      markdown="It needs a map, [DEMO-7](/issues/DEMO-7). Then [DEMO-7](/issues/DEMO-7) again."
+      referenceText=""
+    />
+  );
+  try {
+    const chip = await view.findByTestId("item-chip");
+    await waitFor(() => expect(chip.textContent).toBe("DEMO-7DoneMap the lunar craters"));
+    const line = chip.closest("[data-chip-line]");
+    if (line === null) throw new Error("the chip and its full stop share no line");
+    expect(line.className).toBe("whitespace-nowrap");
+    expect(line.textContent).toBe("DEMO-7DoneMap the lunar craters.");
+    expect(line.firstElementChild).toBe(chip.closest("a"));
+    const mark = line.querySelector("[data-chip-mark]");
+    expect(mark?.textContent).toBe(".");
+    expect(mark?.className).toBe("-ml-px");
+    expect(mark?.previousElementSibling).toBe(chip.closest("a"));
+    // The words after the full stop stay outside it, and so does the later plain link.
+    expect(view.container.textContent).toBe(
+      "It needs a map, DEMO-7DoneMap the lunar craters. Then DEMO-7 again."
+    );
+    expect(view.container.querySelectorAll("[data-chip-line]")).toHaveLength(1);
+  } finally {
+    view.unmount();
+    getIssueSummary.mockRestore();
+  }
+});
+
+// A time the command bar's agent writes is a link to its instant under `dispatch-time:`: the
+// body draws a `<time>` of that instant showing the link's words, with the instant whole on
+// hover as every time the page draws in words has it, and no link; an address that names no
+// instant draws the words alone.
+test("a time link draws as a time showing its words with the full date on hover, and a bad one as its words", async () => {
+  await warmMarkdownRenderer();
+  const view = render(
+    <MarkdownBody
+      chips
+      taskComments={WHOLE_TEXT}
+      markdown="Bob wrote [5 days ago](dispatch-time:2026-11-18T11:35:00Z), then [later](dispatch-time:last-week)."
+      referenceText=""
+      softBreaks="line"
+    />
+  );
+  try {
+    await waitFor(() => expect(view.container.querySelector("time")).not.toBeNull());
+    const time = view.container.querySelector("time");
+    expect(time?.textContent).toBe("5 days ago");
+    expect(time?.getAttribute("datetime")).toBe("2026-11-18T11:35:00Z");
+    expect(time?.getAttribute("title")).toBe(new Date("2026-11-18T11:35:00Z").toLocaleString());
+    expect(view.container.querySelectorAll("time")).toHaveLength(1);
+    expect(view.container.querySelector("a")).toBeNull();
+    expect(view.container.textContent).toBe("Bob wrote 5 days ago, then later.");
+  } finally {
+    view.unmount();
+  }
+});
+
+// A time link's words are the model's, whatever its instant would read as from here: a time it
+// called "last spring" draws as "last spring", never as words the page makes of its address.
+test("a time link draws the words the model wrote, not words made from its instant", async () => {
+  await warmMarkdownRenderer();
+  const instant = "2026-04-20T09:00:00Z";
+  const view = render(
+    <MarkdownBody
+      chips
+      taskComments={WHOLE_TEXT}
+      markdown={`The export broke [last spring](dispatch-time:${instant}).`}
+      referenceText=""
+      softBreaks="line"
+    />
+  );
+  try {
+    await waitFor(() => expect(view.container.querySelector("time")).not.toBeNull());
+    const time = view.container.querySelector("time");
+    expect(time?.textContent).toBe("last spring");
+    expect(time?.getAttribute("datetime")).toBe(instant);
+    expect(time?.getAttribute("title")).toBe(new Date(instant).toLocaleString());
+    expect(view.container.textContent).toBe("The export broke last spring.");
+  } finally {
+    view.unmount();
+  }
+});
+
+// A time link whose words are an issue's key names that issue: a real model wrote when DEMO-17
+// last moved as `[DEMO-17](dispatch-time:…)`, and the bar drew a time, so the reader lost the
+// issue. The bar draws the issue's chip there, as it draws every issue it names, with the time on
+// the chip's hover after its whole title and the full stop after it on its line - in an answer
+// whose text links no bare key (the conversation's) and in one that links the key an item frame
+// names (the short answer's).
+test("a time link whose words are an issue's key draws that issue's chip, with the time on hover", async () => {
+  await warmMarkdownRenderer();
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "DEMO-17",
+    project: "DEMO",
+    status: "backlog",
+    title: "PDF export: fonts missing on mobile",
+  });
+  const instant = "2026-10-10T09:00:00Z";
+  const chipWords = "DEMO-17BacklogPDF export: fonts missing on mobile";
+  try {
+    for (const referenceText of ["", "DEMO-17"]) {
+      const view = render(
+        <MarkdownBody
+          chips
+          taskComments={WHOLE_TEXT}
+          markdown={`Nothing has moved on [DEMO-17](dispatch-time:${instant}).`}
+          referenceText={referenceText}
+          softBreaks="line"
+        />
+      );
+      try {
+        // The body is drawn again once the key's issue is known to exist, which draws its chip
+        // anew, so the chip is the one drawn when its words are whole.
+        const chip = await waitFor(() => {
+          const drawn = view.getByTestId("item-chip");
+          expect(drawn.textContent).toBe(chipWords);
+          return drawn;
+        });
+        expect(chip).toHaveAttribute(
+          "title",
+          `PDF export: fonts missing on mobile · ${new Date(instant).toLocaleString()}`
+        );
+        expect(chip.closest("a")).toHaveAttribute("href", "/issues/DEMO-17");
+        expect(chip.closest("time")).toHaveAttribute("datetime", instant);
+        expect(view.getAllByTestId("item-chip")).toHaveLength(1);
+        expect(chip.closest("[data-chip-line]")?.textContent).toBe(`${chipWords}.`);
+        expect(view.container.textContent).toBe(`Nothing has moved on ${chipWords}.`);
+      } finally {
+        view.unmount();
+      }
+    }
+  } finally {
+    getIssueSummary.mockRestore();
+  }
+});
+
+// A long question titles its link cut to fit, and the sentence the link ends draws one stop: the
+// link's "…", never "…." with the full stop the answer's own sentence adds after it. The cut is
+// the one every page's link titles take, at 60 characters: the bar changes no other page. Once
+// the question is reworded short, its title ends in no "…", and the stop is back.
+test("a link whose title is cut draws no second full stop after its …, and draws it again once the title is whole", async () => {
+  await warmMarkdownRenderer();
+  // A block of a document reads as the headline of its text, cut as every link title is cut. (A
+  // post's own address reads as its citation, which no cut ends.)
+  const text =
+    "Does a reply in the side panel start a new turn, or is it the same turn as the last one?";
+  const reference = "dispatch://CORE-1/spec#b-p1";
+  const node = {
+    ...graphNodeFields(),
+    block_id: "p1",
+    changed_version: 1,
+    document: "dispatch://CORE-1/spec",
+    id: "CORE-1/spec#p1",
+    issue_key: "CORE-1",
+    kind: "block" as const,
+    project: "CORE",
+    ref: reference,
+    text,
+    text_tree: displayTree(text),
+  };
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issueSummary([]));
+  const read = Promise.withResolvers<Awaited<ReturnType<typeof api.getReferences>>>();
+  const getReferences = spyOn(api, "getReferences").mockReturnValue(read.promise);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MarkdownBody
+      chips
+      taskComments={WHOLE_TEXT}
+      markdown={`Asked in [${reference}](${reference}). Pick one.`}
+      referenceText=""
+      softBreaks="line"
+    />,
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
+  try {
+    const link = await view.findByRole("link", { name: reference });
+    // Until the block is read, the address ends in no "…", and the stop stays.
+    expect(view.container.textContent).toBe(`Asked in ${reference}. Pick one.`);
+    read.resolve({ edges: [], node });
+    // Cut at 60 characters, as every link title is cut.
+    await waitFor(() =>
+      expect(link.textContent).toBe("Does a reply in the side panel start a new turn, or is it th…")
+    );
+    expect(view.container.textContent).toBe(
+      "Asked in Does a reply in the side panel start a new turn, or is it th… Pick one."
+    );
+
+    const reworded = "One turn or two";
+    act(() =>
+      client.setQueryData(blockQuery(reference).queryKey, (answer) =>
+        answer === undefined
+          ? answer
+          : { ...answer, node: { ...node, text: reworded, text_tree: displayTree(reworded) } }
+      )
+    );
+    await waitFor(() => expect(link.textContent).toBe(reworded));
+    expect(view.container.textContent).toBe(`Asked in ${reworded}. Pick one.`);
+  } finally {
+    view.unmount();
+    getReferences.mockRestore();
+    getIssueSummary.mockRestore();
+  }
 });

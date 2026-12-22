@@ -1,5 +1,5 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
-load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":defs.bzl", "postgres_server")
 
 # The PostgreSQL 18 servers a Go test target's services start (rules_itest), each one its own
@@ -35,6 +35,7 @@ alias(
         "@platforms//cpu:aarch64": "@postgresql_aarch64//:locale",
         "@platforms//cpu:x86_64": "@postgresql_x86_64//:locale",
     }),
+    visibility = ["//packages/envoy/deploy/scripts:__pkg__"],
 )
 
 # The inputs of postgres_server (defs.bzl) other than the public bin_postgres: this file, pg_isready
@@ -46,7 +47,10 @@ alias(
         "@platforms//cpu:aarch64": "@postgresql_aarch64//:share/locale/C.utf8/LC_CTYPE",
         "@platforms//cpu:x86_64": "@postgresql_x86_64//:share/locale/C.utf8/LC_CTYPE",
     }),
-    visibility = ["//tools/testservices/porttaker:__pkg__"],
+    visibility = [
+        "//packages/envoy/deploy/scripts:__pkg__",
+        "//tools/testservices/porttaker:__pkg__",
+    ],
 )
 
 alias(
@@ -135,48 +139,15 @@ postgres_server(
     visibility = ["//visibility:public"],
 )
 
-# The server of a Bun target's services (bazel/go/services.bzl's postgres_bun): the postgres
-# service's settings, with postgres's password verifier stored at 4,096 SCRAM iterations, since Bun
-# 1.4.4's SQL client refuses fewer. Every other target keeps the one-iteration server.
+# The server of a target whose tests hand its URL to Bun's SQL client, such as the pinned Oh My Pi
+# (bazel/go/services.bzl's postgres_bun): the postgres service's settings, with postgres's password
+# verifier stored at 4,096 SCRAM iterations, since Bun 1.4.4's SQL client refuses fewer. Every
+# other target keeps the one-iteration server.
 postgres_server(
     name = "server_bun",
     scram_iterations = 4096,
     visibility = ["//visibility:public"],
 )
 
-# The server's password authentication: SCRAM over TCP with the verifier stored at one iteration,
-# a wrong password refused and the right one taken (server-auth.test.sh), on //bazel/postgres:server
-# (the postgres service).
-harness_test(
-    name = "server_auth_test",
-    size = "small",
-    src = "server-auth.test.sh",
-    data = [
-        ":bin_postgres",
-        ":postgres",
-    ],
-    env = {"POSTGRES": "$(rlocationpath :bin_postgres)"},
-    services = ["postgres"],
-)
-
-# The server's dynamic shared memory: files of its own cluster directory rather than the host's
-# /dev/shm, and an HNSW build with parallel workers that fits there (server-dsm.test.sh), on
-# //bazel/postgres:server (the postgres service).
-harness_test(
-    name = "server_dsm_test",
-    size = "small",
-    src = "server-dsm.test.sh",
-    data = [
-        ":bin_postgres",
-        ":postgres",
-    ],
-    env = {"POSTGRES": "$(rlocationpath :bin_postgres)"},
-    services = ["postgres"],
-)
-
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

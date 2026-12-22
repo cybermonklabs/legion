@@ -20,7 +20,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -71,7 +73,7 @@ func newFreshSessionRig(t *testing.T) *freshSessionRig {
 	// the store itself (supervisor.Step), so this rig's supervisor holds the test database's own.
 	sup.store = openOutboxStore(t, pool)
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
 	rig := &freshSessionRig{t: t, pool: pool, records: records, issue: issue, sup: sup, rt: rt, engine: engine}
 	trees := outboxTreeStore(t, pool, issue.Key)
@@ -82,7 +84,7 @@ func newFreshSessionRig(t *testing.T) *freshSessionRig {
 		// A retired claim's start provisions its workspace again, as it does for a re-admitted tree.
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: workspaceDir, Bookmark: "legion/" + issue.Key}, nil
-		}}}
+		}}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	// The operator's own routes, wired as the daemon wires them: what `legion claims` talks to.
 	rig.operatorAPI = api.NewServer("127.0.0.1", 8437, api.Options{
 		Supervisor: sup, BootTokens: api.NewBootTokens(trees), Project: "legion", DispatchProject: "LEGION",
@@ -90,7 +92,7 @@ func newFreshSessionRig(t *testing.T) *freshSessionRig {
 		Handlers: []intake.Handler{engine}, Log: quietLogger(),
 	}).Handler
 	rig.implementer = mustClaimToken(t, issue.Key, claim.RoleImplementer)
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: rig.implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: rig.implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create the implementer: %v", err)
@@ -120,7 +122,7 @@ func (r *freshSessionRig) register(session, file string) {
 			r.t.Fatalf("boot the implementer: handle %T: %v", ev, err)
 		}
 	}
-	r.machine.Wait()
+	testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
 }
 
 func (r *freshSessionRig) must(ev supervise.Event) {
@@ -163,7 +165,7 @@ func (r *freshSessionRig) refuseTurns(turns int) {
 	r.t.Helper()
 	// The phase task's prompt is acknowledged once its send is over, so its result is awaited
 	// across the turns below.
-	r.machine.Wait()
+	testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
 	pending := r.machine.Claim().Pending
 	if pending == nil {
 		r.t.Fatal("the implementer holds no task for its provider to refuse")
@@ -179,7 +181,7 @@ func (r *freshSessionRig) refuseTurns(turns int) {
 	}
 	r.must(supervise.StreamPromptResult{Claim: r.implementer, DeliveryID: pending.ID, AgentInvoked: true,
 		Error: "invalid_request_error", HTTPStatus: 400})
-	r.machine.Wait()
+	testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
 }
 
 // told is one notice the workflow queued, whether for the issue's architect or for the
@@ -303,7 +305,7 @@ func TestARefusal400HoldsTheIssueForItsArchitect(t *testing.T) {
 func TestAPluginTurnRefused400HoldsTheIssueForItsArchitect(t *testing.T) {
 	t.Parallel()
 	rig := newFreshSessionRig(t)
-	rig.machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
 	pending := rig.machine.Claim().Pending
 	if pending == nil {
 		t.Fatal("the implementer holds no task to finish before its reminder's turn")
@@ -311,14 +313,14 @@ func TestAPluginTurnRefused400HoldsTheIssueForItsArchitect(t *testing.T) {
 	rig.must(supervise.StreamTurnStart{Claim: rig.implementer})
 	rig.must(supervise.StreamTurnEnd{Claim: rig.implementer})
 	rig.must(supervise.StreamPromptResult{Claim: rig.implementer, DeliveryID: pending.ID, AgentInvoked: true})
-	rig.machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
 	if got := rig.machine.Claim(); got.State != supervise.StateIdle || got.Pending != nil {
 		t.Fatalf("after its task's turn the implementer is %s holding %+v, want it idle owing nothing", got.State, got.Pending)
 	}
 
 	rig.must(supervise.RequestTurnOutcome{Claim: rig.implementer, Generation: rig.machine.Claim().Generation, Sequence: 2,
 		Refused: true, Message: refusal400, HTTPStatus: 400, Unprompted: true})
-	rig.machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
 
 	got := rig.machine.Claim()
 	if got.State != supervise.StateFailed || got.FailureCause != supervise.CauseProviderError ||
@@ -367,7 +369,7 @@ func TestAnArchitectsRetryOfARefusedClaimResumesItsSessionWithThePhaseTask(t *te
 			t.Fatalf("run what the retry queued: %v", err)
 		}
 	}
-	rig.machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
 
 	if got := rig.machine.Claim(); got.State != supervise.StateLaunching || got.Session != oldSession || got.Abandoned.Session != "" {
 		t.Fatalf("after the retry the implementer is %s on session %q, abandoned %+v, want it launching to resume %q",
@@ -422,7 +424,7 @@ func TestTheOperatorsFreshSessionRetryOfAStoppedWorkerStartsANewSessionWithThePh
 			t.Fatalf("run what the retry queued: %v", err)
 		}
 	}
-	rig.machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
 
 	if got := rig.machine.Claim(); got.State != supervise.StateLaunching || got.Session != "" || got.SessionFile != "" {
 		t.Fatalf("after the retry the implementer is %s on session %q (%s), want it launching with no session to resume", got.State, got.Session, got.SessionFile)

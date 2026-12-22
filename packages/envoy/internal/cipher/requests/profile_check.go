@@ -94,9 +94,8 @@ func gitHubProfile(served policy.Secret) bool {
 // Create answers, and nil both for profiles the broker could mint and for any it could not
 // decide. names are the names the request asks for, set the snapshot Create evaluates them
 // against, facts what Dispatch answered for them (projectFacts, resolved before this), reason
-// the request object's own reason, target the target its signed locations name (the zero
-// record.Target for none) and repositories what Dispatch answered of the requesting credential's
-// projects' repositories (readProjectRepositories), all as Create holds them. It runs
+// the request object's own reason, and target the target its signed locations name.
+// It runs
 // after reuseLiveGrant, which asks nobody for a grant that already exists, and before the
 // transaction, so a refusal writes no request row, makes no credential-request record and
 // interrupts no person; it also holds no row lock while it waits on GitHub, which is the rule
@@ -117,7 +116,16 @@ func gitHubProfile(served policy.Secret) bool {
 // answers those in a moment, in the order a caller reads them. A state that is not pending
 // skips it too, so an agent-tier request and the Legion daemon's own token command reach GitHub
 // for nothing.
-func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, names []string, set *policy.Set, facts projectFacts, reason string, target record.Target, repositories *projectRepositories) error {
+//
+// Where the check would run, it first reads whether a pending request of this broker already
+// holds one of sorted (pendingOverlap), unless checkAlways. Such a request makes the transaction
+// join the ask to it or refuse it REQUEST_PENDING, and put no new request to a person, so the
+// check would mint at GitHub and spend the enrollment's checks (DefaultNarrowingChecks) for
+// nothing, on every rerun of the ask while that request waits. It then makes no check and answers
+// blocked; Create starts again with checkAlways where that request is gone once it holds its
+// locks. A read that fails runs the check. Only an ask that reached here reads: one a live grant
+// answered, one naming no GitHub profile and one the policy decides at once never do.
+func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, scope requestScope, names, sorted []string, set *policy.Set, facts projectFacts, reason string, target record.Target, checkAlways bool) (blocked bool, err error) {
 	profiled := false
 	for _, name := range names {
 		if gitHubProfile(set.Secrets[name]) {
@@ -126,20 +134,25 @@ func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, names []
 		}
 	}
 	if !profiled {
-		return nil
+		return false, nil
 	}
 	requester, err := m.requester(ctx, m.Store.Pool, enr, facts)
 	if err != nil {
 		m.skippedNarrowingCheck(enr.ID, "", "the requester could not be read", err)
-		return nil
+		return false, nil
 	}
 	e, err := m.evaluate(set, names, requester, reason)
 	if err != nil || e.state != "pending" {
-		return nil
+		return false, nil
+	}
+	if !checkAlways {
+		if overlap, err := m.pendingOverlap(ctx, scope, sorted); err == nil && overlap {
+			return true, nil
+		}
 	}
 	if !m.narrowingCheckLimiter().Allow(enr.ID) {
 		m.skippedNarrowingCheck(enr.ID, "", "this enrollment has made more checks than its bound allows", nil)
-		return nil
+		return false, nil
 	}
 	budget, cancel := m.clock().WithTimeout(ctx, m.narrowingCheckBudget())
 	defer cancel()
@@ -157,23 +170,22 @@ func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, names []
 		mint := m.Minters[secretType]
 		if mint == nil {
 			m.skippedNarrowingCheck(enr.ID, d.Name, "this broker has no "+secretType+" minter", nil)
-			return nil
+			return false, nil
 		}
-		checked, refusal := m.checkProfile(budget, mint, enr.ID, d.Name, source, served, target, repositories)
+		checked, refusal := m.checkProfile(budget, mint, enr.ID, d.Name, source, served, target)
 		if !checked {
-			return nil
+			return false, nil
 		}
 		if refusal != nil {
 			m.refusedBeforeApproval(enr.ID, d.Name, refusal)
-			return refusal
+			return false, refusal
 		}
 	}
-	return nil
+	return false, nil
 }
 
-// checkProfile is the check mint's verdict on one GitHub profile, for the scope in effect: the
-// request's target, or the profile's own where it names none, a project-form profile's target
-// held to repositories (gitHubScope). checked
+// checkProfile is the check mint's verdict on the target's or profile's scope (gitHubScope).
+// checked
 // is true with no refusal where GitHub would serve its release, and true with the refusal Create
 // answers where it would not. checked is false where trouble ended the check instead — a stored
 // value that could not be read or that the minter cannot mint from, an answer that is neither a
@@ -192,12 +204,12 @@ func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, names []
 // the App's JWT, a 403 of some other kind and a 404 on the token route each say nothing about the
 // scope. Refusing the request for one of those would tell the caller to fix a profile that is not
 // at fault and would hide a broken App key behind it.
-func (m *Machine) checkProfile(ctx context.Context, mint Minter, enrollmentID, name, source string, served policy.Secret, target record.Target, repositories *projectRepositories) (checked bool, refusal error) {
+func (m *Machine) checkProfile(ctx context.Context, mint Minter, enrollmentID, name, source string, served policy.Secret, target record.Target) (checked bool, refusal error) {
 	// Create holds the target to the profile inside its transaction, once the policy has decided
 	// the names (checkTarget), which is after this check. This check runs only for a request the
 	// policy sends to a person, so no name here is denied, and a target gitHubScope refuses is
 	// answered now, as the refusal checkTarget would make, before GitHub is asked anything.
-	scope, err := gitHubScope(name, served, target, repositories)
+	scope, err := gitHubScope(name, served, target)
 	if err != nil {
 		return true, err
 	}
@@ -244,11 +256,16 @@ func (m *Machine) checkProfile(ctx context.Context, mint Minter, enrollmentID, n
 	case errors.Is(err, secrets.ErrMintStoredValue):
 		// The stored value was read and the minter cannot mint from it: for a github-app secret
 		// it is no JSON object of an app_id and a private_key, or the key does not parse; for a
-		// github-installations one it is no installation tokens the decoder reads. The secret's
-		// owner stores a new value, and the release says the same thing again. GitHub said nothing
-		// here either, and the error holds no part of the value.
+		// github-app-kms one no object of an app_id and a Cloud KMS key version, or a key version
+		// GitHub answers another App for; for a github-installations one it is no installation
+		// tokens the decoder reads. The secret's owner stores a new value, and the release says the
+		// same thing again. Nothing GitHub said is about the profile, and the error holds no part of
+		// the value.
 		why := "the stored value is not an App id and private key the minter can read"
-		if served.Type() == policy.TypeGitHubInstallations {
+		switch served.Type() {
+		case policy.TypeGitHubAppKMS:
+			why = "the stored value is not an App id and Cloud KMS key version of that App the minter can sign with"
+		case policy.TypeGitHubInstallations:
 			why = "the stored value is not installation tokens the minter can read"
 		}
 		m.skippedNarrowingCheck(enrollmentID, name, why, err)
@@ -294,7 +311,7 @@ func (m *Machine) checkMint(ctx context.Context, mint Minter, name string, serve
 	defer cancel()
 	// The request the release of this name would make, of the name's own type, which its minter
 	// counts this attempt under.
-	request := mintRequest(name, served.Type(), served, value, scope)
+	request := mintRequest(name, served.Type(), served, value, scope, "")
 	request.Check = true
 	_, err := mint(bounded, request)
 	if err != nil && bounded.Err() != nil {

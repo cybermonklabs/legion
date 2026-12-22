@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "sqltext",
+    srcs = [
+        "printf.go",
+        "sqltext.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/lint/internal/sqltext",
+    visibility = ["//packages/envoy/internal/lint:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/astread",
+        "//packages/envoy/internal/lint/internal/report",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "sqltext_test",
+    srcs = ["printf_test.go"],
+    deps = [":sqltext"],
+)

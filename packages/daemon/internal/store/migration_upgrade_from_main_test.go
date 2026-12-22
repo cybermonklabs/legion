@@ -11,7 +11,7 @@ import (
 
 // thisBranchsMigrations are the versions this branch adds (dispatch://INFRA-714), which main has
 // not recorded; main carries every other version of the embedded set and nothing of its own beyond
-// mainsNewestMigration. Store.apply asks each migration whether its own version is recorded, so an
+// mainsNewestMigration. pg.Pool.Migrate asks each migration whether its own version is recorded, so an
 // upgrade of a database main migrated applies exactly these, in version order, over main's rows —
 // the three that rewrite outbox_kind_check (20261105081500, 20261107095842 and 20261108152000)
 // after main's own 20261108000545, which added the claim-release kind, and after main's
@@ -217,7 +217,7 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // kind list either, and the outbox kinds (20261203030347) put the task copies' list in the table
 // outbox_kinds and replace the check with a foreign key to it. The database the test builds
 // records none of them, and the upgrade applies all of them whatever the newest version that
-// baseline recorded is: Store.apply asks each migration whether its own version is recorded. A
+// baseline recorded is: pg.Pool.Migrate asks each migration whether its own version is recorded. A
 // version above migrations.OutboxKinds is skipped with no line of its own: the baseline predates
 // the outbox kinds' table and every migration above it, so the test leaves out each such version
 // too, and the upgrade applies it.
@@ -261,7 +261,8 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // CHECK` validates the rows the table holds, so a list that left any of the eight kinds out would
 // fail Migrate (SQLSTATE 23514) and leave the daemon unable to boot. The outbox kinds
 // (20261203030347) then put the task copies' list in the table outbox_kinds, whose foreign key
-// validates those rows too. The negative controls are each of the eight kinds taken out of any of
+// validates those rows too. None of the answer-record migrations rewrites that check or changes
+// the seeded rows. The negative controls are each of the eight kinds taken out of any of
 // the eight lists, where the Migrate below then fails on that pending row.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
@@ -691,5 +692,65 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 		},
 	} {
 		t.Run(release.name, func(t *testing.T) { upgradeFrom(t, release) })
+	}
+}
+
+// The answer migrations can arrive before or after main drops outbox_kinds. The historical
+// baseline with the table lacks the answer records; the post-drop baseline also lacks the
+// lower-numbered agent-message migration. Both upgrades must apply every missing migration once,
+// keep the pending rows and accept agent_message without recreating the dropped table.
+func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing.T) {
+	t.Parallel()
+	for _, baseline := range []struct {
+		name    string
+		newest  int
+		dropped bool
+	}{
+		{"with the kinds table", migrations.OutboxKinds, false},
+		{"after the kinds table was dropped", dropOutboxKindsVersion, true},
+	} {
+		t.Run(baseline.name, func(t *testing.T) {
+			t.Parallel()
+			lacks := slices.Clone(answerRecordVersions)
+			if baseline.dropped {
+				lacks = append(lacks, agentMessageKindVersion)
+			}
+			var seeded []string
+			upgradeFrom(t, releaseDatabase{
+				name:   baseline.name,
+				newest: baseline.newest,
+				lacks:  lacks,
+				seed: func(t *testing.T, store *Store) {
+					if baseline.dropped {
+						if got := rowsAsText(t, store, `select coalesce(to_regclass('outbox_kinds')::text, 'none')`); !slices.Equal(got, []string{"none"}) {
+							t.Fatalf("post-drop baseline holds outbox_kinds: %v", got)
+						}
+						seeded = []string{"notice", "supervise"}
+					} else {
+						seeded = rowsAsText(t, store, `select kind from outbox_kinds order by kind`)
+						if len(seeded) != 41 {
+							t.Fatalf("historical outbox_kinds holds %v, want its 41 kinds", seeded)
+						}
+					}
+					for _, kind := range seeded {
+						if err := queueRowOfKind(store, kind); err != nil {
+							t.Fatalf("queue %s before the upgrade: %v", kind, err)
+						}
+					}
+				},
+				check: func(t *testing.T, store *Store) {
+					kept := rowsAsText(t, store, `select kind from outbox order by kind collate "C"`)
+					if want := slices.Sorted(slices.Values(seeded)); !slices.Equal(kept, want) {
+						t.Errorf("rows after the upgrade = %v, want the pending rows %v", kept, want)
+					}
+					if got := rowsAsText(t, store, `select coalesce(to_regclass('outbox_kinds')::text, 'none')`); !slices.Equal(got, []string{"none"}) {
+						t.Errorf("outbox_kinds after the upgrade = %v, want no table", got)
+					}
+					if err := queueRowOfKind(store, "agent_message"); err != nil {
+						t.Errorf("queue agent_message after the upgrade: %v", err)
+					}
+				},
+			})
+		})
 	}
 }

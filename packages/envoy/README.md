@@ -57,6 +57,11 @@ The secrets broker (`cmd/cipherd`) supports these types for `agent-secrets secre
 
 - `github-app`: stores an App id and private key; releases installation tokens for its listed GitHub owners.
 
+- `github-app-kms`: stores an App id and the full name of the Cloud KMS key version that holds the App's private key, and no key;
+  releases installation tokens as `github-app` does, each App JSON Web Token signed by Cloud KMS, and no App JSON Web Token itself.
+  `BROKER_KMS_APP_SECRETS` binds each such secret, by name, to its one key version (whitespace-separated `<SECRET NAME>=<key version>` entries), and the binding, not the value, chooses what Cloud KMS signs: a secret it binds to no version, or to another, is refused and signs nothing (`class=binding`).
+  The broker's Google identity needs `roles/cloudkms.signer` on the key, and `roles/cloudkms.publicKeyViewer` for each binding check to log the key version's public-key fingerprint, in the form the App's settings page lists its keys in.
+
 - `google-login`: stores an `authorized_user` credential; releases a Google access token, not the refresh token.
 
 - `azure-login`: stores `{"tenant_id":"<tenant>","client_id":"<client>"}`;
@@ -86,6 +91,12 @@ The secrets broker (`cmd/cipherd`) supports these types for `agent-secrets secre
   it is human tier, names its `--requesters`, and takes a `--max-grant` of an hour or less, as a `google-service-account` secret does whether or not it is marked.
   The secret's `--requesters` name its one person owner, and at human tier the registered services that may ask beside them.
 
+- `userdata`: stores `{"service_account":"<id>@<project>.iam.gserviceaccount.com","bucket":"<bucket>","domain":"<domain>"}`;
+  releases a bare Google access token that reaches only `users/<email>/` of that bucket, where `<email>` is the lowercased address of the person the releasing session acts for.
+  The broker mints the account's token as for `google-service-account`, under the same `BROKER_SERVICE_ACCOUNT_SECRETS` binding, and trades it at Google's Security Token Service for a token with a Credential Access Boundary on that prefix. The scoped token lasts no longer than the account token and at most one hour.
+  A session that acts for no person, and a person whose address is not of the stored domain, get nothing.
+  The secret names its `--requesters`, people and groups alone.
+
 Without a type, the broker releases the stored value unchanged.
 
 One decoder reads each type's stored value, `secrets.ParseValue`, which the minters, the broker's policy load and `agent-secrets secret` all call.
@@ -105,7 +116,9 @@ The broker reads each typed secret’s value once for each new version or type, 
 
 - `cmd/listener` — per-machine listener service, which serves the webhook routes
 
-- `docker/Dockerfile` — the one Envoy image, holding the listener, Dispatch, the broker and `agent-secrets`; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
+- `rolegeneration` — a role's holder generation in one Cloud Storage object, raised by `envoy-infra roles generation` (`infra/`); its fake of Cloud Storage is `rolegeneration/rolegenerationtest`
+
+- `docker/Dockerfile` — the Envoy image, including `event-jobs`; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
 
 - `deploy` — compose files and deploy scripts
 
@@ -153,11 +166,29 @@ go test -timeout 20m ./...
 go test -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
 go vet ./...
+go run ./cmd/dispatch-modules lint
+dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" ./...; rc=$?; rm -rf -- "$dir"; [ "$rc" -eq 0 ]
 ```
 
+`go run ./cmd/dispatch-modules lint` is the boundary lint ("Dispatch reaches Envoy through public packages"): `check`, then golangci-lint at the pinned release, which it builds from `tools/pinned/golangci-lint` unless `--golangci-lint <path>` names one, with a copy of `.golangci-boundaries.yml` whose module rules and baseline exclusions it fills from the module notes and `cmd/dispatch-modules/baseline.txt`.
+CI runs the same command, with `--exact` where `.github/scripts/dispatch-modules-mode.sh` chooses it, and then `prove`; pass `--exact` locally after a change that can change `write`'s outputs.
+The committed file holds nothing between those markers, so `golangci-lint run -c .golangci-boundaries.yml` alone loads no module rule.
+
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
-run that includes it passes `-timeout 20m` (`docs/testing.md` at the repository root, "Go's
+run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the repository root, "Go's
 package deadline").
+
+The code rules under `internal/lint` run only through the vet tool `cmd/code-rules`: plain
+`go vet ./...` runs none of them, so the last line builds the tool and vets the module with
+it. That vet starts from an empty `GOCACHE`, because a vet result's cache key holds only the
+files the build compiles: with a warm cache, go vet reuses a package's result after a change to a
+file its build leaves out, which some analyzers also read (`pass.IgnoredFiles`). CI runs the same
+vet with `GOOS=linux` as the Bazel test
+`//packages/envoy:code_rules_vet`, once for each tag set that
+`.github/scripts/go_build_tags.py . linux <arch>` prints, so it compiles every file of the module
+that linux builds under some tags. It starts from an empty `GOCACHE` under its own
+`TEST_TMPDIR`, for the same reason (`go_code_rules_vet` in `bazel/go/defs.bzl` at the repository
+root).
 
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,
@@ -165,8 +196,12 @@ vet `infra/` too (`infra/README.md`, "Changing the module").
 
 The Postgres-backed tests read `DISPATCH_TEST_DATABASE_URL` (Dispatch) and
 `BROKER_TEST_DATABASE_URL` (the secrets broker). Without them most of those tests skip, and
-`go test` still prints `ok`. `scripts/dev-postgres.sh` starts a pgvector Postgres and
-prints its URL, and `scripts/database-skips.sh` (`scripts/README.md`) reads one package's
+`go test` still prints `ok`. `scripts/dev-postgres.sh` starts a pgvector Postgres that allows
+10 prepared transactions (`-c max_prepared_transactions=10`), which the event horizon's tests
+need, and prints its URL; it refuses to reuse a `dispatch-pg` whose server allows fewer, with
+the commands that move its databases to a new container
+(`docs/site/src/content/docs/dispatch/server/local-postgres.md` at the repository root).
+`scripts/database-skips.sh` (`scripts/README.md`) reads one package's
 `go test -json` report and fails on any skip its table does not expect.
 
 Build tags hold the slow and live suites, which `go test ./...` does not build: among them
@@ -214,16 +249,18 @@ CI's former priority check, `.github/scripts/priority-conflicts.sh` at commit `0
 whether a head's new commits only merge the base in; `GET /livez` answers while it serves.
 A request carries at most 64 questions or pairs, and
 the Go client sends any number of forward-merge pairs 64 at a time; a repository that is not
-`<owner>/<name>` in GitHub's characters, or a commit that is not a full 40-digit SHA, is refused
+`<owner>/<name>` in GitHub's characters, or a commit that is not a full SHA (40 lowercase hex
+digits, or 64 in a SHA-256 repository), is refused
 `400` before any git runs.
 Dispatch's `GET /api/v2/repositories/{owner}/{repo}/forward-merge` route shares the same production `conflicts.Client` instance as the merge window evaluator to answer one pair against a freshly resolved base branch commit.
 
 For each forward-merge pair, both rules require `from` to be an ancestor of `to`.
 They examine the commits reachable from `to` that neither `from` nor `base` reaches (`git rev-list from..to ^base`).
 Each commit must have exactly two parents, at least one of which `base` reaches, in either parent position.
+A commit beside a parent the branch already holds brings no `base` commit in: both rules accept it only where it records the tree of its other parent, so it hides no edit.
 `forward_merge_only` is true only when every re-merge of those parents is clean and writes the commit's recorded tree.
-`base_merges_only` also accepts two-parent base merges whose parents conflict when re-merged.
-Both rules reject ordinary commits, clean merges with an edited tree, and merges of three or more parents.
+`base_merges_only` accepts each such merge whatever tree it records: one whose parents conflict when re-merged, and one whose tree differs from the tree a clean re-merge writes.
+Both rules reject ordinary commits and merges of three or more parents.
 
 A forward-merge request may carry `deadline`, an RFC 3339 time when its caller stops waiting.
 For a future deadline, the worker returns all completed pairs five seconds before it, or sooner if every pair has finished.
@@ -246,7 +283,8 @@ date. The worker keeps up to 200,000 answers in memory, keyed by `MethodVersion`
 every verdict, and that `error`, which is a fact about the commits. It keeps no other `error`, so
 the next request asks git again.
 
-It keeps one bare, blobless clone per repository and fetches, once for a request, only the commits it lacks, each under a ref of its own (`refs/fetched/<fetch time>/<sha>`), so the server sends only what the clone does not hold.
+It keeps one bare, blobless clone per repository, made in the object format the repository's commits are named in (40 hex digits, sha1, or 64, sha256: git fetches into no repository of another format), and fetches, once for a request, only the commits it lacks, each under a ref of its own (`refs/fetched/<fetch time>/<sha>`), so the server sends only what the clone does not hold.
+A request that names no commit, a staging-ref delete, makes the clone in the format already known, else sha1; the first request that names commits of the other format replaces that clone while it is still empty, under the objects lock, with its pooled comparison repositories, and a clone that holds objects stays as it is, so a request of the wrong length fails at its fetch.
 The existence probe cannot fetch: it runs without a promisor remote.
 If the batch fetch fails, each question fetches its own commits.
 A commit the origin no longer serves then fails only the questions that name it.
@@ -275,6 +313,96 @@ The `envoy-infra:gcp:Dispatch` input `mergeWindowImage` runs it beside Dispatch 
 app's `DISPATCH_MERGE_WINDOW_WORKER_URL` (`infra/README.md`). The release's first push creates
 the GHCR package `envoy-merge-window` private, and the component's pods pull with no credential,
 so an organization owner sets that package public after that first push.
+
+## Code survival
+
+Run `event-jobs code-survival` from the Envoy image with a writable work volume.
+The job clones each repository in `events.code_repository_list`, replays the default branch's first-parent Git patches with rename detection, and removes the clone after the run.
+It reads each commit's patch a line at a time and keeps none of its text, so its memory does not grow with a commit's patch size; of a line longer than 64 KiB it reads the first 64 KiB, which is enough to tell what the line is.
+It records lines added and still present 30 days after each pull request's merge commit, and which later pull requests removed those lines.
+Binary content holds no line: a commit that replaces a text file with binary content removes the text's lines.
+Git's patch of a binary change holds no line, so the lines of text that replaces binary content are not counted; the lines later commits add to it are.
+It waits another 48 hours before writing a measurement, to account for late arrivals with earlier committer times.
+It stores counts and issue keys, not patches, titles or bodies.
+When a force-push removes a measured merge from the first-parent chain, the job marks the pull request gone; if the merge returns, the job measures it again.
+
+The job reads pull request facts from `events.github_pull_messages`.
+For older commits with no stored message, those before the oldest stored message, it reads GitHub's pull request list twice, one whole read after the other, and asks GitHub about none of those commits one by one: a pull request reopened during a read can move another past a page boundary so that read skips it, and the other read names it unless a second reopen moves it again; a commit neither read names merged no pull request.
+For a missing message at or after the oldest stored one, it asks GitHub about the commit.
+It saves each answer in `events.code_commit_pulls`, including when the commit merged no pull request, in batches of at most 500 answers to per-commit questions (50,000 rows in all) while it asks, so a run that fails or is cut off keeps all but its last batch and the next run asks only about the rest.
+The job also fetches a body marked truncated when it needs it.
+When GitHub answers that a rate limit holds a read back (a 403 or 429 with `Retry-After`, or with `X-RateLimit-Remaining: 0`), the job waits as long as the answer says, at most an hour at a time, and reads again.
+The deployment installs the job's views and result tables before the first run.
+The job checks the columns it uses at startup.
+A run's result is its rows of `events.code_removals`, then of `events.code_line_versions`, then its `events.code_tips` row, all of one stamp; the tip row is written last and marks the run committed.
+Each of the three inserts goes with `insert_quorum` set to every replica of `events.code_tips` and `insert_quorum_parallel = 0`.
+An insert the store does not confirm, whose answer was lost or which the store refused, stops the whole run at once: it may still commit, so the run sends no insert after it, for that repository or any later one, and exits non-zero.
+A repository that fails on its own, at its clone or a read from GitHub, does not stop the run: the next repository runs, and the run then exits non-zero naming the failed one.
+Every read of the result, the job's own and the deployment's saved queries, counts the rows of committed runs alone, chosen before the newest row of a pull request is: a stopped run's rows are left in the store and read by nobody.
+A run sends every statement to one replica, the first address the store's host resolves to.
+Before it stamps, it reads which replica of `events.code_tips` answers at each address the host resolves to, and refuses to go on unless those are every replica Keeper registers for the table, each at one address, naming the registered replicas no address reaches and the replicas Keeper does not register.
+Then it kills every statement of its login still running on each of those addresses and refuses to go on while one survives, then runs `SYSTEM SYNC REPLICA` on the three tables on its one replica, and then stamps its run a millisecond after the newest stamp the three tables hold of the repository, a stopped run's included, where its clock is not past it.
+So no run's rows share a stamp with an earlier run's, whether the clock went back, two runs read one millisecond, or an earlier insert landed after its client gave up.
+
+| Required setting | Value |
+| --- | --- |
+| `EVENT_JOBS_CLICKHOUSE_URL` | ClickHouse's HTTP or HTTPS endpoint, by a name that resolves to every replica's address, such as the store's headless Service. |
+| `EVENT_JOBS_CLICKHOUSE_USER` | The job's scoped ClickHouse login. |
+| `EVENT_JOBS_CLICKHOUSE_PASSWORD` | That login's password. |
+| `GITHUB_TOKEN_FILE` or `GITHUB_TOKEN` | A read-only GitHub installation token with contents and pull request access to the listed repositories. `GITHUB_TOKEN_FILE` names a file that holds it, either the minter's one-line JSON object with a `token` field or the token alone; the job reads the file again before each repository's clone and at each GitHub request, a request sent again after a wait included, so a run that outlives one token uses the next one the minter writes. A file whose JSON object has no `token` fails that repository with an error naming the file. Where `GITHUB_TOKEN_FILE` is unset, the job uses `GITHUB_TOKEN`'s value for the whole run. The job logs neither the token nor the file's content. |
+| `EVENT_JOBS_WORK_DIR` | Writable directory with space for the largest listed repository. |
+
+The token's GitHub rate limit is shared: every token minted from one GitHub App installation spends the installation's one hourly budget, which Dispatch and agents use too.
+The job leaves `EVENT_JOBS_GITHUB_RESERVE` calls of it (default 5000; 0 leaves none) to those other users.
+It reads `X-RateLimit-Remaining` and `X-RateLimit-Reset` from each GitHub answer, and while the last count is under the reserve, each GitHub read first waits until a second past the reset, at most an hour.
+It logs each wait once, with the count, the reserve and the reset time.
+A value that is not a whole number of 0 or more stops the job before it starts.
+
+An isolated test can set `GITHUB_API_URL` and `CODE_SURVIVAL_GIT_BASE` to its own endpoints instead of `https://api.github.com` and `https://github.com`.
+
+## Git facts
+
+Run `event-jobs git-facts` from the Envoy image, hourly, with a work volume that the runs keep.
+For each repository in `events.code_repository_list`, the job keeps a bare clone under `git-facts/` in the work directory, and each run fetches the default branch and `refs/pull/<n>/head` of each pull request it reads.
+It stores counts, commit IDs, times and file names, not patches or the text of a line.
+
+A repository's first run, one with no `ok` row in `events.git_runs`, is its backfill.
+It reads GitHub's list of pull requests: each one created on or after 2026-11-01, each one open now, and each one `EVENT_JOBS_GIT_BACKFILL_PRS` names.
+For each pull request created before the store's oldest `pr` or `review` item of the repository, it also reads GitHub's reviews from before that item.
+Every later run reads nothing from GitHub.
+A backfill can need more GitHub reads than one hour's rate limit allows; it waits out the limit as code survival does.
+It reads the pull requests whose newest record says open, either the newest stored `pr` item or the pull request's newest `events.git_pr_runs` row, and those that a stored `pr` item closed after their newest `events.git_pr_runs` row.
+Stored items come from `events.github_pull_items`.
+
+Each run writes these tables:
+
+| Table | Rows |
+| --- | --- |
+| `events.git_base_commits` | Each new first-parent commit of the default branch: each one after the last `ok` run's tip, or on the first run each one committed at or after `backfill_from`. A row holds the commit's committer time, the pull request its subject names as `(#N)` or `Merge pull request #N` (0 for none), and the files it changed. |
+| `events.git_merges` | Each merge commit on a pull request head's first-parent chain down to its merge base with the default branch. For a head that the default branch already holds, the merge base is taken with the first parent of the first-parent commit that landed it, so a pull request that landed by its own merge commit, or through another's, keeps its forward merges. A row holds the second parent, whether that parent is on the default branch (`git merge-base --is-ancestor`), and whether a merge of the two parents conflicts and in which files (`git merge-tree --write-tree --name-only`). |
+| `events.git_pr_runs` | Each pull request the run read, with its head and the state the run found: `open`, `closed` or `merged`. |
+| `events.git_conflicts` | Each open pull request's head against the default branch's tip. When the pull request did not conflict at its last row and conflicts now, `onset_sha` is the first default-branch commit since the last run's tip that conflicts with the head. The job checks the first-parent commits between the two tips in order, since a later commit can revert a conflict and another bring it back. |
+| `events.git_pair_conflicts` | For each tree root that `events.git_pull_roots` gives, each pair of the root's open pull requests in one repository. A root with more than 60 open pull requests in a repository gets one row with `pr_a = pr_b = 0`. A store without that view gets no rows, and the run still succeeds. |
+| `events.git_return_fixes` | For each changes-requested review by a login that `events.review_app_list` names `legion-reviewer`: the lines added or removed from the review's commit to the commit of that login's next approving or changes-requested review, else to the head. The job counts these lines with `git log --first-parent --no-merges -p -U0 -w`, in four classes: documents (`*.md`, `*.txt`, `*.rst`), comments (a line opening `//`, `/*`, `*`, `#`, `--`, `(*` or `"""`), tests (`tests/`, `test/`, `testdata/`, `_test.`, a file name starting `test_`, `.test.`, `.e2e.`), and production (the rest). |
+| `events.git_approvals` | Each approving review, with the reviewer's login: from GitHub's reviews in the backfill, then from the stored `review` items in state `approved`. When a stored item dismisses an approval, the job writes its row again with `dismissed = 1`. A later run rebuilds each reviewer's reviews from the stored items, these rows and the `events.git_return_fixes` rows, so a fix that the backfill ended at a later review keeps that end. |
+| `events.git_runs` | One row for each repository and run: the tip the run read, `ok`, the error of a repository that failed, and `backfill_from` (2026-11-01, or the creation time of the oldest pull request that `EVENT_JOBS_GIT_BACKFILL_PRS` names when that is earlier). |
+
+Each pull request's `events.git_pr_runs` row goes in after every other fact of the run, so a run that stops before it leaves the pull request on the next run's list.
+The merge rows go in first, with `insert_quorum` set to every replica that `system.replicas` names for `events.git_merges`, read at the start of the run.
+So a pull request's newest `events.git_pr_runs` row always belongs to a run whose merge rows every replica holds.
+The `events.git_runs` row goes in last.
+An insert the store does not confirm stops the whole run, as it does for code survival.
+A repository that fails on its own, at its fetch, a git command, or a read from GitHub or the store, gets an `events.git_runs` row with `ok = 0` and its error, and the next repository runs.
+A reviewed commit the clone lacks is fetched; the job skips its fix only where the remote answers that it does not have the commit, and any other failed fetch fails the repository.
+The job checks the columns it uses at startup, and sends every statement to one replica, the first address the store's host resolves to.
+
+It reads the settings that code survival reads, with its own login, and one more. It reads the GitHub token again before each git fetch and at each GitHub request, as code survival does.
+
+| Setting | Value |
+| --- | --- |
+| `EVENT_JOBS_GIT_BACKFILL_PRS` | Optional. More pull requests for a repository's first run to read, as `owner/name#number` entries separated by commas or white space. |
+
+An isolated test can set `GITHUB_API_URL` and `GIT_FACTS_GIT_BASE` to its own endpoints instead of `https://api.github.com` and `https://github.com`.
 
 ## The edge listener
 
@@ -526,8 +654,10 @@ are in [`consumernames/README.md`](consumernames/README.md).
   `ENVOY_STREAMS_OPERATOR_MADE`, null when unset) before its first NATS connect.
 - **A host's listener.** `ENVOY_LISTENER_ROLE=host`, read exactly, marks a listener that connects
   as the NATS user its host's sessions share (`natsgrant.Host`). It runs fixed names for good, reads
-  no cutover marker, and refuses `ENVOY_CONSUMER_NAMES=fresh`. The `host:Listener` component
-  renders the role only under its input `hostUser: true`.
+  no cutover marker, and refuses `ENVOY_CONSUMER_NAMES=fresh`. Its user holds no stream's create or
+  update, so it owns no stream: its start reads `ENVOY_NOTIFICATIONS`, ends naming it when the
+  server holds none, and opens only buckets it finds at the deployment's copies. The
+  `host:Listener` component renders the role only under its input `hostUser: true`.
 - **The fixed mode's marker gate.** The session consumers' connection and the main client, on
   which the durable is created and bound, each make no consumer call and no durable create,
   correction or bind until a read of the selection bucket's cutover marker (`envoy.bucket`) on that
@@ -536,8 +666,12 @@ are in [`consumernames/README.md`](consumernames/README.md).
   such read).
   - Every disconnect shuts the gate, and each reconnect reads the marker again.
   - A converted bucket stops the process, naming `ENVOY_CONSUMER_NAMES`.
-  - A read that fails keeps the gate shut and is read again. Meanwhile a registration is answered
-    `503 consumer_error` naming the marker.
+  - A read that fails keeps the gate shut and is read again.
+  - A registration that finds the gate shut, after a reconnect whose read has not answered yet or
+    while a failed read waits to run again, reads the marker on the current connection itself,
+    sharing a read another registration has out, within its own budget. It is answered once that
+    read opens the gate, and `503 consumer_error` naming the marker when the read fails, says the
+    cutover is done or does not answer within the budget.
   - At the start, a marker the listener cannot read makes the start wait rather than run fixed
     names unread.
   - A read the listener's user may not make is no marker, so the gate opens: the listener beside

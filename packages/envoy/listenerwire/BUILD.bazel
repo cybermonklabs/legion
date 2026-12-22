@@ -6,6 +6,7 @@ go_library(
     srcs = [
         "envelope_generated.go",
         "expects_reply.go",
+        "legion_project_token_generated.go",
         "listenerwire.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
@@ -53,11 +54,14 @@ go_test(
 # keep
 filegroup(
     name = "reads_contracts",
-    srcs = ["envelope_generated.go"],
+    srcs = [
+        "envelope_generated.go",
+        "legion_project_token_generated.go",
+    ],
     visibility = ["//packages/contracts:__pkg__"],
 )
 
-# The six client packages clients_test.go inspects with the declared go's `go list -deps -export`
+# The seven client packages clients_test.go inspects with the declared go's `go list -deps -export`
 # (wirecheck.Check), as their sources (bazel/go:srcs.bzl): no test runs a binary or archive Bazel
 # built, so a run of listenerwire_test compiles none of them with Bazel.
 # keep
@@ -66,6 +70,7 @@ go_srcs(
     deps = [
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/notify",
+        "//packages/daemon/internal/registrywrite",
         "//packages/envoy/internal/cipher/wake",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/testnats/cmd/refillrig",

@@ -6,13 +6,14 @@ The actions reach no network. Each served commit's source is a declared reposito
 http_archive of this repository's archive of the commit, held to its digest), and its modules come
 from @go_module_proxy_served, the served commits' own GOPROXY=file:// tree, which holds them because
 MODULE.bazel names the commit's go.mod and go.sum (bazel/tools/served-modules/<commit>); the action
-fails where those checked-in files are not the commit's own. This checkout's builds read its
-declared Go sources and //:go_work, and their modules come from @go_module_proxy, as a test's go
-build does."""
+fails where those checked-in files are not the commit's own. This checkout's builds read Go sources
+from the compile dependencies, workspace files from //:go_work, and modules from @go_module_proxy."""
 
-def _parsers_action(ctx, entries, entry_files, mnemonic, progress_message):
+load("@rules_go//go:def.bzl", "GoArchive")
+
+def _parsers_action(ctx, entries, entry_files, mnemonic, progress_message, go_sources = []):
     sources = {}
-    for file in ctx.files.srcs + ctx.files._install_inputs:
+    for file in ctx.files.srcs + ctx.files._install_inputs + go_sources:
         if not file.is_source:
             fail("%s: %s is built by another target, and the action copies source files by their paths from the root" % (ctx.label, file.short_path))
         sources[file.path] = file
@@ -68,7 +69,28 @@ def _served_parsers_impl(ctx):
     return _parsers_action(ctx, served, served_files, "ServedParsers", "Building the served parsers of %{label}")
 
 def _repository_parsers_impl(ctx):
-    return _parsers_action(ctx, ["repository"], [], "RepositoryParsers", "Building this checkout's parsers of %{label}")
+    go_sources = []
+    for dep in ctx.attr.deps:
+        for package in dep[GoArchive].transitive.to_list():
+            if not package.label.workspace_name:
+                # Match go_srcs: include source embeds, but let the module proxy supply external deps.
+                go_sources.extend([file for file in package.srcs + package._embedsrcs if file.is_source])
+
+    # The replay's glue-selection check also reads the docs package's Go sources. Keep the
+    # selection out of the parser outputs so other parser consumers do not get these runfiles.
+    docs_sources = [
+        file
+        for file in go_sources
+        if file.dirname == "packages/envoy/internal/dispatch/docs" and file.extension == "go" and not file.basename.endswith("_test.go")
+    ]
+    return _parsers_action(
+        ctx,
+        ["repository"],
+        [],
+        "RepositoryParsers",
+        "Building this checkout's parsers of %{label}",
+        go_sources = go_sources,
+    ) + [OutputGroupInfo(docs_sources = depset(docs_sources))]
 
 _COMMON_ATTRS = {
     "_build": attr.label(
@@ -110,13 +132,18 @@ served_parsers = rule(
 repository_parsers = rule(
     implementation = _repository_parsers_impl,
     attrs = _COMMON_ATTRS | {
+        "deps": attr.label_list(
+            mandatory = True,
+            providers = [GoArchive],
+            doc = "Go targets whose compile dependencies supply the parsers' source and embed files.",
+        ),
         "srcs": attr.label_list(
             allow_files = True,
             mandatory = True,
-            doc = "Every file served-parsers.ts reads and builds, each a source file, copied under its path from the root: its own sources, the Go sources of what the parsers import, and //:go_work.",
+            doc = "The parser build scripts and workspace files copied under their paths from the root.",
         ),
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
     },
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "This checkout's parser, the same with the document-text glue's undeclared form, and the ask oracle in its nodes form, built once and offline (served-parsers.ts).",
+    doc = "This checkout's parser and the ask oracle in its nodes form, built once and offline (served-parsers.ts).",
 )

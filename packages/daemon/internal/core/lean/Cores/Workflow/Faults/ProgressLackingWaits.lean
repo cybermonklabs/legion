@@ -1,0 +1,204 @@
+import Cores.Workflow.ProgressStated
+
+/-!
+# ProgressLackingWaits: row 3 as a plant of the whole step, refuted by one fact
+
+INFRA-6532 R12, row 3 of the model-coverage report (the draft's section 5): before LEGION's decision of 2026-12-16
+22:36Z the settle had no return pass, so a passed task whose own head's read lacks an input was neither done nor
+returned, and the read of the same head cannot change: it waited forever (`Faults/LackingWaits.lean:20`, `waitsPass`).
+
+The plant puts that rule back as a whole step: `stepPass pass` is the copy's `step` with the settle's last pass a
+parameter; over the copy's pass `returnLacking` it is the copy's step (`stepPass_copy`, by `rfl`; `returnLacking` is
+called only in `settle`, `Step.lean:1015`), and the plant `stepWith` is `stepPass waitsPass`.
+
+The fact, on #9982's fixture (`Witnesses/OwnHeadRead.lean`, copied here with the running steps known, which the loader's
+contract asks): `c` implements, needs `a`, passed at `head-c`, its pull request open at `head-c`, its run at place 1
+standing and no read of `head-c`, so its read is due (M4, `before_read`); `c`'s join took `a` at `head-a`, and `a` has
+since passed again and is done at `head-a2`. The fact's one act is the engine's write of that read's answer (main's rule
+E1, `EngineWrite.readAnswer`, `Fact.lean:262-264`): `head-c` holds its own head and not `a` at `head-a2`, an answer the
+engine's guard takes (`ReadAnswerOK`), written in place of `c`'s joined inputs with the digest of the inputs the read
+compared (`answeredTask`, `Fact.lean:213-215`), so the read stands (`readStands`, `Attest.lean:797-798`) and lacks `a`
+at `head-a2` (`readLacksInput`, `Attest.lean:818-820`); then its close (`Settle`, `AgentAvailable`).
+
+- `refutes : ¬ FactKeepsProgress stepWith`: from `before`, which keeps `Inv` and `Kept` (no evidence, `kept_empty`),
+  the fact meets `FactActs` and leaves `c` open with no next move (`stuck`): passed, its head's read standing, nothing
+  it waits for.
+- `control`: the copy's `step` on the same fact returns `c` to its implementation step, running, its start owed (M1).
+-/
+
+namespace Workflow.Faults.ProgressLackingWaits
+
+open Workflow Workflow.Progress
+
+/-! ## The plant -/
+
+/-- The settle's last pass before LEGION's decision of 2026-12-16 22:36Z: none (`Faults/LackingWaits.lean:20`). -/
+def waitsPass (st : Stepping) : Stepping := st
+
+/-- `settle` (`Step.lean:1013-1016`) with its last pass `pass`. -/
+def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
+  let st : Stepping := { s, effects := [], «at» := at_ }
+  let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations (releaseVerifying st)) none)))
+  (st.s, st.effects)
+
+/-- `step` (`Step.lean:1024-1035`) over `settlePass pass`. -/
+def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × List Effect :=
+  if e.kind == EventReport then report s e.«at» e.report
+  else if e.kind == EventDelivered then
+    let st := closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e.effect) Core.Delivered
+    (st.s, st.effects)
+  else if e.kind == EventPullRequest then pullRequestEvent s e.«at» e.pullRequest
+  else if e.kind == EventAgentAvailable then agentAvailable s e.«at» e.agentGeneration none
+  else if e.kind == EventAwaitAgent then awaitAgent s e.«at» e.agentStart
+  else if e.kind == EventSettle then settlePass pass s e.«at»
+  else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
+  else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
+  else (s, [])
+
+/-- Over the copy's last pass, `stepPass` is the copy's step: it differs from it in that pass alone. -/
+theorem stepPass_copy : stepPass returnLacking = step := by
+  funext s e
+  rfl
+
+/-- The planted step: the copy's step with the settle's last pass `returnLacking` replaced by `waitsPass`. -/
+def stepWith : State → Event → State × List Effect := stepPass waitsPass
+
+/-! ## Reading `Inv` -/
+
+instance (s : State) (t : Task) : Decidable (∃ i, HeldStart s t i) :=
+  decidable_of_iff (∃ i, i < s.agentWaiters.length ∧ HeldStart s t i)
+    ⟨fun ⟨i, _, h⟩ => ⟨i, h⟩, fun ⟨i, h⟩ => ⟨i, h.1, h⟩⟩
+
+set_option synthInstance.maxSize 1024 in
+instance (s : State) (t : Task) : Decidable (Carried s t) := by unfold Carried IdleCarried; infer_instance
+
+/-- Decides a part of `Inv` of a concrete state: unfolds the parts that carry no `Decidable` instance. -/
+local macro "inv_decide" : tactic => `(tactic| (
+  try unfold Rows.Contract
+  try unfold Rows.ImplementsAtSteps
+  try unfold OneMerge
+  try unfold OwesApart
+  try unfold EntriesBelow
+  try unfold RunsApart
+  try unfold NoHolds
+  try unfold Ledger
+  try unfold Occupants
+  repeat' apply And.intro
+  all_goals decide +kernel))
+
+/-- A fact's close leaves an issue that wants agents with an open task that has no next move: `FactKeepsProgress`
+fails for the step. -/
+theorem refute_of {stepFn : State → Event → State × List Effect} {s : State} {acts : List Act} {at_ : Core.Time}
+    {mid post : List Act} (hI : Inv s) (hK : Progress.Kept s) (hA : FactActs stepFn at_ mid post s [] acts)
+    (hout : (factOf stepFn s acts at_ mid post).outOfWorkflow = false)
+    {t : Task} (hm : t ∈ (factOf stepFn s acts at_ mid post).tasks) (hf : Finished t = false)
+    (hn : ¬ NextMove (fun _ => True) (factOf stepFn s acts at_ mid post) t) : ¬ FactKeepsProgress stepFn := by
+  intro h
+  exact hn ((h (fun _ => True) s acts at_ mid post (invL_of hI) hK (factActsL_of hA) (fun _ _ _ => trivial)).2.2
+    hout t ⟨hm, hf⟩)
+
+/-! ## The fact -/
+
+def implStep : LineStep :=
+  { (default : LineStep) with phase := Implementing, role := Implementer, claim := "impl", implements := true }
+
+/-- `a`: done at `head-a2`, the head it passed at again after `c`'s join took it at `head-a`. -/
+def aTask : Task :=
+  { (default : Task) with id := "a", line := [implStep], «at» := 1, state := TaskDone, passedHead := "head-a2" }
+
+/-- What `c`'s pass carried to `head-c`: its join's input `a@head-a`, older than `a`'s passed head `head-a2`. -/
+def carried : List Input := [{ key := "a", head := "head-a" }]
+
+/-- The answer of the read of `head-c`: its own head, and not `a` at `head-a2`. -/
+def lacking : List Input := [{ key := "head:c", head := "head-c" }]
+
+/-- `c`: needs `a`, passed at `head-c`, with the record `inputs`, its pull request open at `head-c`. -/
+def cTask (inputs : List Input) : Task :=
+  { (default : Task) with
+    id := "c", line := [implStep], «at» := 1, state := TaskPassed, needs := ["a"], passedHead := "head-c",
+    joinedHead := "head-c", joinedInputs := inputs, pullState := PullRequestOpen, pullHead := "head-c" }
+
+/-- `c`'s implementer's run at place 1, the run its read names. -/
+def cRun : Run :=
+  { (default : Run) with task := "c", place := 1, role := Implementer, claim := "impl-c", entry := 1, given := true }
+
+/-- Before the fact: `c` passed, no read of `head-c`, its run standing. -/
+def before : State :=
+  { (default : State) with
+    attests := true, runningAgentsKnown := true, tasks := [aTask, cTask carried], runs := [cRun] }
+
+/-- The digest of the inputs the read of `head-c` compared, which the engine writes beside its answer (`readKey`). -/
+def digest : String := "digest-c"
+
+/-- The engine's write of the read's answer (`answeredTask`): `c`'s joined inputs become `c`'s own head, the digest and
+the compared inputs' value,
+and the inputs the read compared are those `c` needs now, `a` at `head-a2`; so the read stands and lacks `a` there. -/
+def answered : State := withTask before 1 (answeredTask before (before.tasks.getD 1 default) lacking digest "c-c")
+
+def acts : List Act := [.write answered]
+
+/-- The state the fact leaves with the plant, no engine act inside its close. -/
+def planted : State := factOf stepWith before acts 100 [] []
+
+/-- The state the same fact leaves with the copy's step. -/
+def copied : State := factOf step before acts 100 [] []
+
+/-- The plan's needs: `a` below `c`. -/
+def rank (id : String) : Nat := if id == "c" then 1 else 0
+
+theorem before_inv : Inv before := by
+  refine ⟨⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_⟩ <;> inv_decide
+
+/-- `before` has no evidence, so it keeps `Kept`. -/
+theorem before_kept : Progress.Kept before := Progress.kept_empty rfl
+
+/-- Before the fact `c` has a next move: its read is due (M4). -/
+theorem before_read (reaches : Notice → Prop) : NextMove reaches before (before.tasks.getD 1 default) :=
+  .read (by decide +kernel) (by decide +kernel)
+
+/-- The fact meets its contract for a step whose effects on these states carry ids above 0: the read's answer is a
+write of the engine of a read due that its guard takes (`ReadAnswerOK`: of `c`'s joined head, the join ready, the
+answer `c`'s own head, the pull request at the joined head), which leaves the loader's contract, no hold and the
+running steps as they were. -/
+theorem acts_ok (stepFn : State → Event → State × List Effect)
+    (h1 : IdsPositive (stepFn answered (NewSettle 100)).2)
+    (h2 : IdsPositive (stepFn (stepFn answered (NewSettle 100)).1
+      (NewAgentAvailable 100 (stepFn answered (NewSettle 100)).1.generation)).2) :
+    FactActs stepFn 100 [] [] before [] acts := by
+  refine ⟨trivial, [], [],
+    .readAnswer before 1 lacking digest "c-c" (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel),
+    ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, h1, rfl, h2, rfl, trivial⟩ <;> inv_decide
+
+/-- With the plant, `c` is open and has no next move, whatever notices reach: passed, so neither idle nor waiting for
+its agent or a join; its head's read stands, so none is due; `a` is done and no task attests. -/
+theorem stuck (reaches : Notice → Prop) :
+    planted.outOfWorkflow = false ∧ planted.tasks.getD 1 default ∈ planted.tasks ∧
+      Finished (planted.tasks.getD 1 default) = false ∧
+      (planted.tasks.getD 1 default).id = "c" ∧ (planted.tasks.getD 1 default).state = TaskPassed ∧
+      ¬ NextMove reaches planted (planted.tasks.getD 1 default) := by
+  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, ?_⟩
+  exact not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
+
+/-- Row 3's rule refutes guarantee 1 (`FactKeepsProgress`, `ProgressStated.lean`): one fact from a state that keeps the
+invariant and `Kept` leaves `c` with no next move. -/
+theorem refutes : ¬ FactKeepsProgress stepWith := by
+  obtain ⟨hout, hm, hf, -, -, hn⟩ := stuck (fun _ => True)
+  exact refute_of before_inv before_kept (acts_ok stepWith (by unfold IdsPositive; decide +kernel)
+    (by unfold IdsPositive; decide +kernel)) hout hm hf hn
+
+/-- The control: the copy's step meets the same fact's contract, and returns `c` to its implementation step, running
+and waiting for nothing, its count of returns raised and its start owed (M1). -/
+theorem control (reaches : Notice → Prop) :
+    FactActs step 100 [] [] before [] acts ∧ (copied.tasks.getD 1 default).id = "c" ∧
+      (copied.tasks.getD 1 default).pass = 1 ∧ NextMove reaches copied (copied.tasks.getD 1 default) :=
+  ⟨acts_ok step (by unfold IdsPositive; decide +kernel) (by unfold IdsPositive; decide +kernel),
+    by decide +kernel, by decide +kernel, .owed (by decide +kernel) (by decide +kernel)⟩
+
+/-- info: 'Workflow.Faults.ProgressLackingWaits.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms refutes
+/-- info: 'Workflow.Faults.ProgressLackingWaits.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms control
+
+end Workflow.Faults.ProgressLackingWaits

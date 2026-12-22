@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The `envoy_subscribe` topic guide says that a GitHub wildcard does not receive CI copies unless
+  its topic names `ci`.
+time: 2026-12-19T22:31:10Z
+custom:
+  Issue: INFRA-3663

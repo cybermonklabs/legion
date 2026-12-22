@@ -19,7 +19,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -81,7 +83,7 @@ func newWorkingCopyRig(t *testing.T, runtimeName string) *workingCopyRig {
 	}
 	stateDir := t.TempDir()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		WorkspaceDir: engineWorkspaceDir(config.Config{Runtime: config.Runtime{Name: runtimeName}, StateDir: stateDir})}, quietLogger())
+		WorkspaceDir: engineWorkspaceDir(config.Config{Runtime: config.Runtime{Name: runtimeName}, StateDir: stateDir})}, quietLogger(), workflowtest.Core)
 	w := &workflowRuntime{pool: pool, records: records, engine: engine}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.WorkingCopy = w.workingCopy
@@ -96,6 +98,8 @@ func newWorkingCopyRig(t *testing.T, runtimeName string) *workingCopyRig {
 			acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: claim.IssueBranch(workingCopyIssue)}, nil
 			}},
+			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+			now: time.Now,
 		},
 	}
 }
@@ -201,7 +205,7 @@ func (r *workingCopyRig) machine() *supervise.Machine {
 
 func (r *workingCopyRig) wait() {
 	if machine, found := r.sup.Machine(r.token); found {
-		machine.Wait()
+		testwait.Returns(r.t, "the implementer's machine's decisions in flight to end", machine.Wait)
 	}
 }
 

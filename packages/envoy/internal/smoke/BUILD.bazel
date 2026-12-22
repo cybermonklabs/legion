@@ -1,9 +1,12 @@
 load("//bazel/go:defs.bzl", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
+# gazelle:build_tags smoke
+
 go_test(
     name = "smoke_test",
     srcs = [
+        "envoyinfra_test.go",
         "listener_test.go",
         "rdsbundle_test.go",
         "subject_not_deployed_test.go",

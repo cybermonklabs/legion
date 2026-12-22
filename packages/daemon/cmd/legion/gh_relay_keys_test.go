@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // ghRelayKeyMarker is the hidden marker a keyed comment's body ends with: an attempt's random id,
@@ -350,7 +352,7 @@ func TestAPostAnsweredWhileTheJournalIsLockedIsStillJournaled(t *testing.T) {
 	if run := ghRelayRun(t, env, "api", "--method", "POST", comments[1:], "-f", "body=Review done."); run.code != 0 {
 		t.Fatalf("the post = exit %d: %s", run.code, run.stderr)
 	}
-	<-given
+	testwait.Receive(t, "the journal's lock to be given back", given)
 
 	if attempt := ghRelayJournalAttempt(t, env); !attempt.Answered {
 		t.Fatalf("the journal's attempt = %+v, want it answered: GitHub answered 201 while the lock was held", attempt)
@@ -471,7 +473,7 @@ func TestTwoIdenticalPostsAtOnceMakeTwoComments(t *testing.T) {
 	case <-time.After(10 * time.Second):
 	}
 	close(release)
-	a, b := <-runs, <-runs
+	a, b := testwait.Receive(t, "the first post's run", runs), testwait.Receive(t, "the second post's run", runs)
 
 	if !arrived {
 		t.Fatalf("the second post did not reach GitHub while the first's answer was pending: the second run = exit %d, stderr %q",
@@ -827,11 +829,13 @@ func TestALookCutShortStampsNoSendAndMovesNoLookBack(t *testing.T) {
 	ghRelayAgeJournal(t, env, ghKeyedSettle+5*time.Second)
 	opened := ghRelayJournalAttempt(t, env)
 
-	// GitHub answers the look after gh's own wait, so gh goes away while the relay reads.
+	// gh goes away once GitHub has the look, whose answer comes only after: gh goes away while
+	// the relay reads.
 	took := fmt.Sprintf(`[{"id":42,"body":%q,"created_at":%q}]`, first.Body, time.Now().UTC().Format(time.RFC3339))
+	looking, held := make(chan struct{}, 1), make(chan struct{})
 	proxy.relayReplies("api.github.com", "GET", comments+"?*",
-		ghRelayReply{Status: 200, Body: `[]`, Delay: 25 * time.Second}, ghRelayReply{Status: 200, Body: took})
-	cut := ghRelayRun(t, env, args...)
+		ghRelayReply{Status: 200, Body: `[]`, Arrived: looking, After: held}, ghRelayReply{Status: 200, Body: took})
+	cut := ghRelayRunLeftWhileTheRelayReads(t, env, looking, held, args...)
 
 	if posts := ghRelayPosts(proxy.relayTake(), "POST", comments); len(posts) != 0 || cut.code == 0 {
 		t.Fatalf("the cut run posted %d times and exited %d, want no post and a failure: gh went away before anything was sent", len(posts), cut.code)

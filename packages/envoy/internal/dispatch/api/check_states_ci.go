@@ -36,12 +36,11 @@ type checkStateHead struct {
 	pullRequests []checkStatePullRequest
 }
 
-// checkStatePullRequest is one pull request at a subject's commit: its number, and isFormer, which
-// says the commit is a former head of it, where false says the commit is its current open head.
-// At a commit two pull requests share, the commit can be a former head of one and the current head
-// of the other, so each carries its own.
+// checkStatePullRequest is one pull request at a subject's commit. Its branch is the
+// current head ref, including for a former head.
 type checkStatePullRequest struct {
 	number   int
+	branch   string
 	isFormer bool
 }
 
@@ -96,9 +95,14 @@ type prExpiry struct {
 //     and at a former head alike, with no error. So does a nil records, a process that runs with
 //     no CI bucket (NATS off).
 //   - Otherwise each check is read from its run as the results route reads one (ciAnswerOf): no
-//     run of its name is absent, a run that has not concluded is not_completed, success passes,
-//     neutral, skipped and cancelled prove nothing, and every other conclusion fails, with
-//     GitHub's word as the case where the event's cases list it, and failure where they do not.
+//     run of its name is absent, and so is a run of ci-ok's that started at or after
+//     contracts.CIOKEvidenceEnd, by the start the record holds or, where it holds none, the time
+//     it observed the run (recordedStart), or at no time that reads, unless the record keeps a
+//     run of its name from before that instant beside it (cistore's Check.BeforeCIOKEnd), which
+//     then decides; a run that has not concluded is not_completed,
+//     success passes, neutral, skipped and cancelled prove nothing, and every other conclusion
+//     fails, with GitHub's word as the case where the event's cases list it, and failure where
+//     they do not.
 //
 // Where a read failed, ciExpiry still carries each pull request whose read answered before or
 // after it.
@@ -185,8 +189,22 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 		var run *ciRun
 		if check, held := record.Checks[contracts.CheckNameKey(p.name)]; held {
 			run = &ciRun{id: int64(check.CheckRunID), name: p.name, status: check.Status, conclusion: check.Conclusion, htmlURL: check.URL}
+			observed, _ := time.Parse(time.RFC3339, check.ObservedAt)
 			if run.status == ciRunCompleted {
-				run.completedAt, _ = time.Parse(time.RFC3339, check.ObservedAt)
+				run.completedAt = observed
+			}
+			// The run's start decides whether a run of ci-ok's proves a check (ciOKProvesNothing),
+			// as GitHub's started_at does on the results route: the record's StartedAt, and where
+			// a writer of an earlier release left none, the time of its last observation, its
+			// completion where it completed, which is never before its start.
+			run.startedAt = recordedStart(check.StartedAt, observed)
+			// The newest run of ci-ok's from before the end decides where the record keeps one
+			// beside its own run (cistore's Check.BeforeCIOKEnd), as it does on the results route
+			// (ciRunReplaces).
+			if before := check.BeforeCIOKEnd; before.CheckRunID > 0 && ciOKProvesNothing(run) {
+				completed, _ := time.Parse(time.RFC3339, before.ObservedAt)
+				run = &ciRun{id: int64(before.CheckRunID), name: p.name, status: ciRunCompleted, conclusion: before.Conclusion,
+					htmlURL: before.URL, startedAt: recordedStart(before.StartedAt, completed), completedAt: completed}
 			}
 		}
 		ci, result := ciAnswerOf(p.check, p.name, at, run, false, words)
@@ -210,4 +228,13 @@ const ciCaseFailure = string(cievidence.ConclusionFailure)
 // settle marks the issue again for a retry.
 func ciReadSettles(err error) bool {
 	return err == nil || errors.Is(err, cistore.ErrRecordOverflowed)
+}
+
+// recordedStart is a run's start as the CI record holds it: started, its StartedAt, where that
+// reads, and else observed, the time the record observed the run, which is never before its start.
+func recordedStart(started string, observed time.Time) time.Time {
+	if at, err := time.Parse(time.RFC3339, started); err == nil {
+		return at
+	}
+	return observed
 }

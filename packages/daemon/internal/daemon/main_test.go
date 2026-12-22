@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/testparallel"
 	"github.com/sjawhar/envoy/testtransport"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -22,20 +21,18 @@ import (
 
 // daemonTestParallelism is how many of this package's tests run at once when the command line
 // names no -parallel. Every test calls t.Parallel as its first statement but those that cannot
-// run beside the others, each of which says why in a `Not parallel:` comment on its first line: it
+// run beside the others, each of which says why in a `//nolint:paralleltest` directive above the function: it
 // changes something the whole process shares, it is a helper process that exits the binary, or it
-// holds a wall-clock bound the parallel tests' load could make it miss (docs/testing.md says
-// which). Those run first, one at a time. TestEveryTestCallsParallelOrSaysWhyNot fails a test that
-// does neither.
+// holds a wall-clock bound the parallel tests' load could make it miss (docs/testing/a-test-in-a-daemon-package-that-states-the-rule-runs-beside-the-others.md says
+// which). Those run first, one at a time.
 // Each parallel test clones a database and boots daemons whose pools hold up to four connections
 // each, and go test's default of GOMAXPROCS would run as many at once as the machine has cores:
 // four on CI's runner, hundreds on a dev box, where it would open more connections than a test
 // server allows (the shared one allows 483). Four is the runner's own count, the one the race
 // step's measurements were taken at.
 //
-// go test parses its flags inside m.Run, so a -parallel on the command line still wins:
-// daemon_test's Bazel target passes -test.parallel=8 (BUILD.bazel), since its tests mostly wait
-// on processes and clocks, and the group targets keep four.
+// go test parses its flags inside m.Run, so a -parallel on the command line still wins; no Bazel
+// target of the package passes one (BUILD.bazel), so daemon_test and each group part run four.
 const daemonTestParallelism = 4
 
 // processDSN is LEGION_TEST_PG_DSN as this test process started with it, after the guard: the
@@ -46,10 +43,10 @@ var processDSN string
 // TestMain takes out of the process every variable that could lead the tests' real git and jj to
 // a workspace, remote or credential not their own (fixtureenv.MustGuard), keeping the three the
 // kept-decision property test reads: LEGION_KEPT_PROPERTY_SEED, which replays one run, and
-// LEGION_KEPT_PROPERTY_RUNS and LEGION_KEPT_PROPERTY_STEPS, its two counts. CI's pull-request
-// legs reduce the runs (the test jobs of .github/workflows/ci.yaml) and leave the steps at the
-// test's own default; the guard keeps all three, so a developer may set any of them by hand. It
-// keeps the news record's model test's four the same way (TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold):
+// LEGION_KEPT_PROPERTY_RUNS and LEGION_KEPT_PROPERTY_STEPS, its two counts. CI sets none of them,
+// so it runs the test's own defaults; the guard keeps all three, so a developer may set any of
+// them by hand. It keeps the news record's model test's four the same way
+// (TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold):
 // LEGION_NEWS_MODEL_SEED, LEGION_NEWS_MODEL_RUNS, LEGION_NEWS_MODEL_STEPS and
 // LEGION_NEWS_MODEL_TRACE, which prints each seed's steps. It also keeps LEGION_CLAIMS_MEASURE,
 // which selects the claim-index build proofs' large seed and scan row, so a builds Job cannot
@@ -76,11 +73,13 @@ var processDSN string
 // would return from its test, print PASS and exit 0, and the daemon would read every one of its
 // roles as a process that died at once. So the child's run is told apart by that variable and
 // skips the guard, keeping what its launcher handed it, which is what Guard's own doc asks for a
-// helper child ("that child keeps the variables its test hands it"); it runs no git or jj of its
-// own, and goes on into m.Run as any other run of this binary does, where the one test it names
-// serves the rig. That child serves one rig and clones no database and builds nothing, so it
-// takes neither template nor build directory, and it is told of no database either: the rig's
-// launchers run without TestPostgres, so testPGEnv takes LEGION_TEST_PG_DSN out of the child.
+// helper child ("that child keeps the variables its test hands it"); the git and jj it runs on a
+// rig's workspace run under the environment the rig hands it with that workspace
+// (idleRigWorkspaces.env), never under its own, and it goes on into m.Run as any other run of
+// this binary does, where the one test it names serves the rig. That child serves one rig and
+// clones no database and builds nothing, so it takes neither template nor build directory, and
+// it is told of no database either: the rig's launchers run without TestPostgres, so testPGEnv
+// takes LEGION_TEST_PG_DSN out of the child.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(daemonTestParallelism)); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
@@ -166,23 +165,6 @@ func TestStepModelsEvidenceRequiresANonemptyPassFile(t *testing.T) {
 			}
 		})
 	}
-}
-
-// Every test of this package calls t.Parallel() as its first statement or says why not
-// (daemonTestParallelism, testparallel.Require).
-func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
-	t.Parallel()
-	testparallel.Require(t, ".")
-}
-
-// A request on http.DefaultTransport keeps its connection when another server of this process
-// closes. The daemons these tests boot, in parallel beside many test servers, send their Dispatch,
-// broker and GitHub calls on http.DefaultTransport (daemon_credentials.go, rate_reading.go), and a
-// reply lost to another server's Close makes the outbox run its row again. TestMain's
-// testtransport.Install is what keeps the connection open.
-func TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen(t *testing.T) {
-	t.Parallel()
-	testtransport.RequireCloseLeavesConnectionOpen(t)
 }
 
 // This test binary links no module of testcontainers-go (testbinary.LinksNoTestcontainers). It

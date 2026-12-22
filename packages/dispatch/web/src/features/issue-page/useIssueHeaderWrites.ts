@@ -1,7 +1,8 @@
-import { useMutationState, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 
 import { api, apiErrorCodeIn, apiErrorMessage, issuePatchRequest } from "../../api/client";
 import { landIssueWrite, mergeIssue } from "../../api/issue-cache";
+import { useKeyedMutationState } from "../../api/pending-writes";
 import { userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { Issue, IssueDetails, UserIssueState, UserState } from "../../api/types";
@@ -19,8 +20,8 @@ import {
   type KeyedWriteResult,
   useKeyedWrite,
 } from "../writes/useKeyedWrite";
-import { PROPERTY_LABELS } from "./page-structure";
 import { CONTROL_LABELS, issueStatusWord } from "./page-words";
+import { PROPERTY_LABELS } from "./property-labels";
 
 /** A title Dispatch refuses the same way every time, so its refusal is shown with no Retry. */
 const titleRefusals = new Set(["CAP_EXCEEDED", "ISSUE_CLOSED"]);
@@ -199,8 +200,9 @@ export function useIssueHeaderWrites(
   };
   // Every status write of the header goes through the rule's question (`useIssueStatusMove`):
   // the pick (`statusWrite`, below), and Close and Reopen through the drafts (`updateIssue`). A
-  // status write Dispatch refused under the rule - the page read the parent or the children before
-  // they changed - asks the rule's question, as a refused dry run does (`statusMove.onError`).
+  // status write Dispatch refused under the rule - the page read the children before they changed,
+  // or could not see an open issue below a closed child - asks the rule's question, as a refused
+  // dry run does (`statusMove.onError`).
   const statusMove = useIssueStatusMove(issue);
   const updateIssue = useKeyedWrite({
     ...fieldWrite,
@@ -292,7 +294,7 @@ export function useIssueHeaderWrites(
   // the last that holds a status is the newest pick. A pick waiting its turn in the issue's line
   // is pending from its press, so it shows at once. The mutation cache holds each as the press
   // its keyed write made (`KeyedPress`), with the save inside it.
-  const pendingStatuses = useMutationState({
+  const pendingStatuses = useKeyedMutationState({
     filters: { exact: true, mutationKey, status: "pending" },
     select: (mutation) => {
       const press = mutation.state.variables as KeyedPress<IssueFieldsSave> | undefined;

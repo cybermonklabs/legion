@@ -1,0 +1,81 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "answerloop",
+    srcs = [
+        "answerloop.go",
+        "classify.go",
+        "question.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/answerloop",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/answer",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/dispatchtool",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/ghtool",
+        "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/notify",
+        "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/platform/pg",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/store",
+        "//packages/daemon/internal/websearch",
+    ],
+)
+
+go_test(
+    name = "answerloop_test",
+    srcs = [
+        "classify_test.go",
+        "delivery_test.go",
+        "dispatch_test.go",
+        "engine_test.go",
+        "loop_test.go",
+        "pause_test.go",
+        "released_test.go",
+        "rig_test.go",
+        "websearch_test.go",
+    ],
+    deadline = 900,  # keep
+    embed = [":answerloop"],
+    # The pinned Oh My Pi its real-binary tests run (testbin.OMP): the path names the bytes, and
+    # its release's only Linux build is linux-x64 (x86_64).
+    env_inherit = ["LEGION_TEST_OMP"],  # keep
+    # The loop's workers, one goroutine per conversation being answered, share its running,
+    # waiting and kept state under Loop.mu.
+    race = "on",  # keep
+    # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
+    services = ["postgres"],
+    tags = ["x86_64"],  # keep
+    deps = [
+        "//packages/daemon/internal/answer",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/dispatch/dispatchtest",
+        "//packages/daemon/internal/dispatchtool",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/ghtool",
+        "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/notify",
+        "//packages/daemon/internal/omprpc",
+        "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/platform/pg",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/store",
+        "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/websearch",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

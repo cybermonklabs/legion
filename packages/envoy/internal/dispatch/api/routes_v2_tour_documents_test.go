@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 func init() { addTourSteps("documents", documentsTourSteps) }
@@ -730,7 +731,8 @@ func newestVersionFactsOf(t *testing.T, row map[string]json.RawMessage) newestVe
 // records no size (its size null), and an artifact with no version at all (null, null, null and
 // 0), which the read by id and a document citing it (GET /api/v2/artifacts/{id}/references,
 // direction=out) answer alike. The upload of a version answers the row counting the version it
-// wrote, and a reference closure's member the facts the list answers of it.
+// wrote, the rename of a document the facts the list answers of it, and a reference closure's
+// member the facts the list answers of it.
 func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -794,7 +796,7 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 		var at *time.Time
 		var size *int
 		err := database.Pool.QueryRow(t.Context(), `
-			select v.number, v.created_at, `+model.VersionSize+` from artifact_versions v
+			select v.number, v.created_at, `+versions.SizeOf("v")+` from artifact_versions v
 			where v.artifact_id = $1 order by v.number desc limit 1`, id).Scan(&number, &at, &size)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatalf("read the newest version of %s: %v", id, err)
@@ -827,6 +829,19 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 	read := decodeBody[map[string]json.RawMessage](t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+none, nil, "alice"))
 	if facts := newestVersionFactsOf(t, read); facts.Number != nil || facts.At != nil || facts.Size != nil || *facts.Count != 0 {
 		t.Errorf("GET /api/v2/artifacts/{id} of an artifact with no version answers %v, want null, null, null and 0", read)
+	}
+
+	// The rename's answer is the document's row as it now stands: the facts of its newest version
+	// and its count, as the issue's list answers them.
+	renamedResponse := dispatchRequest(t, handler, http.MethodPatch, "/api/v2/artifacts/"+notes, map[string]any{"name": "Renamed notes.md"}, "alice")
+	if renamedResponse.Code != http.StatusOK {
+		t.Fatalf("rename the notes under /api/v2: %d %s", renamedResponse.Code, renamedResponse.Body.String())
+	}
+	renamed := decodeBody[map[string]json.RawMessage](t, renamedResponse)
+	if facts := newestVersionFactsOf(t, renamed); !reflect.DeepEqual(facts.Number, rows[notes].Number) ||
+		!reflect.DeepEqual(facts.Size, rows[notes].Size) || *facts.Count != *rows[notes].Count || facts.At == nil ||
+		!facts.At.Equal(*rows[notes].At) {
+		t.Errorf("the rename's answer says %v, and the issue's list %+v", renamed, rows[notes])
 	}
 
 	// The citing issue is another project's, where no issue of the same title asks to be read first.

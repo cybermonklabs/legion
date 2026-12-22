@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgerrcode"
 )
 
 const requestKeyWireVersion = 20261212234329
@@ -138,7 +140,7 @@ func TestRequestKeyWireMigrationRefusesAnEnvelopeWithoutItsValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := database.MigrateSet(t.Context(), migrationsThrough(t, requestKeyWireVersion))
-	if !isSQLState(err, "22023") || !strings.Contains(err.Error(), "marked answer lacks its value or recipient object") {
+	if !ReadSQLState(err).Is(pgerrcode.InvalidParameterValue) || !strings.Contains(err.Error(), "marked answer lacks its value or recipient object") {
 		t.Fatalf("migration discarded an unreadable answer instead of refusing it: %v", err)
 	}
 	var after string

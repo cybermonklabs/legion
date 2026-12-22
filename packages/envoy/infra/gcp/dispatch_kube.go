@@ -18,6 +18,7 @@ import (
 	networkingv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/networking/v1"
 	policyv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/policy/v1"
 	schedulingv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/scheduling/v1"
+	"github.com/pulumi/pulumi-random/sdk/v4/go/random"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
@@ -33,6 +34,11 @@ const dispatchSOCKS5Port = 1055
 // presents to the secrets broker. The broker refuses a token living longer than an hour from its
 // issue, so the kubelet mints it for exactly that and rewrites it before it expires.
 const agentSecretsTokenSeconds = 3600
+
+// dispatchMergeBotRunnerAccount is the merge bot runner's ServiceAccount in the component's
+// namespace. Its name is fixed rather than <hostname>-merge-bot-runner because the deployment's
+// Workload Identity grant, made outside this component, names it.
+const dispatchMergeBotRunnerAccount = "merge-bot-runner"
 
 // clusterLocal is the in-cluster DNS name of Service name in namespace: what one pod calls
 // another workload's Service at.
@@ -154,11 +160,10 @@ func dispatchSpread(selector *metav1.LabelSelectorArgs) (*corev1.AffinityArgs, c
 
 // secretChecksum is a component Secret's resourceVersion, stamped as checksum/<secret name> on the
 // pod template of every Deployment whose containers read that Secret through their environment,
-// which a running container never re-reads. The Kubernetes provider replaces a Secret whose data
-// changes (the component leaves enableSecretMutable off), and the replacement's new
-// resourceVersion changes the annotation, so the pods roll once the new Secret exists; an
-// unchanged Secret keeps its version, so the annotation never plans a roll by itself. Secrets the
-// component does not own (the NATS seed, the GitHub App key) carry no checksum.
+// which a running container never re-reads. The resourceVersion changes when the provider
+// updates the Secret, so the pods roll after the update. An unchanged Secret keeps its version
+// and rolls no pod. Secrets the component does not own (the NATS seed, the GitHub App key) carry
+// no checksum.
 func secretChecksum(secret *corev1.Secret) pulumi.StringOutput {
 	return secret.Metadata.ResourceVersion().Elem()
 }
@@ -334,13 +339,11 @@ func envVars(env []string) corev1.EnvVarArray {
 }
 
 // The pod volumes of the secrets the app's pod mounts through the CSI driver beside the NATS seed,
-// whose volume is natsSeedFile: the Azure embedder's key, the endpoint answerer's bearer token and
-// the Legion state reader tokens. Each is the volume of its mountedSecrets entry, which names both
-// the SecretProviderClass newDispatchKubernetes registers for it and the pod volume that mounts
-// that class (csiVolume).
+// whose volume is natsSeedFile: the Azure embedder's key and the Legion state reader tokens. Each
+// is the volume of its mountedSecrets entry, which names both the SecretProviderClass
+// newDispatchKubernetes registers for it and the pod volume that mounts that class (csiVolume).
 const (
 	dispatchAzureKeyVolume          = "azure-embed-key"
-	dispatchChatTokenVolume         = "chat-token"
 	dispatchLegionStateTokensVolume = "legion-state-tokens"
 )
 
@@ -399,8 +402,8 @@ func (secrets dispatchMountedSecrets) byVolume(volume string) (dispatchMountedSe
 // mountedSecrets lists the Secret Manager secrets the pods mount through the CSI driver, in the
 // order newDispatchKubernetes registers their SecretProviderClasses, one for each: natsSeedSecret
 // without natsAudience, which both pods mount; azureEmbedKeySecret with the Azure embedder's key
-// form; chatTokenSecret with the endpoint answerer; and legionStateTokens, one file per project,
-// where it names any, the last three of which the app's pod mounts. It is the one list of them:
+// form; and legionStateTokens, one file per project, where it names any, the last two of which
+// the app's pod mounts. It is the one list of them:
 // newDispatchKubernetes registers a class for each entry it lists and none for any other, a pod
 // mounts an entry's volume exactly while it lists that entry (byVolume), and lookupDispatchCluster
 // refuses a cluster with the add-on off exactly while it lists one, naming the NATS seed without
@@ -415,10 +418,6 @@ func (s dispatchSettings) mountedSecrets() dispatchMountedSecrets {
 	if s.azure.key {
 		mounted = append(mounted, dispatchMountedSecret{input: "azureEmbedKeySecret", volume: dispatchAzureKeyVolume,
 			files: oneFile("key", func(a *DispatchArgs) pulumi.StringInput { return a.AzureEmbedKeySecret })})
-	}
-	if s.answerer.place == dispatchAnswererEndpoint {
-		mounted = append(mounted, dispatchMountedSecret{input: "chatTokenSecret", volume: dispatchChatTokenVolume,
-			files: oneFile("token", func(a *DispatchArgs) pulumi.StringInput { return a.ChatTokenSecret })})
 	}
 	if len(s.legionStateTokens) > 0 {
 		mounted = append(mounted, dispatchMountedSecret{input: "legionStateTokens", volume: dispatchLegionStateTokensVolume,
@@ -456,17 +455,16 @@ type dispatchAccountUIDs struct{ app, listener pulumi.StringOutput }
 // them without natsAudience. It answers with both accounts' uids.
 func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, args *DispatchArgs, s dispatchSettings, cloud *dispatchCluster, database *dispatchDatabase) (dispatchAccountUIDs, error) {
 	dispatch := dispatchType + " " + name
-	// The provider is the component's own, so it can promise mutable ConfigMaps: pulumi-kubernetes
-	// replaces a ConfigMap whose data changes otherwise, deleting it first, and a front-door pod
-	// scheduled in that window fails to mount its serve config, ConfigMap <hostname>-serve. The
-	// update in place rolls no pod, and needs none (newDispatchFrontDoor says why). Its
-	// clusterIdentifier is the cluster half's: dispatchCluster.clusterIdentifier says when it is set
-	// and why.
+	// Without mutable ConfigMaps and Secrets, Pulumi deletes a fixed-name object before
+	// recreating it. Pods starting in that gap cannot mount their serve config or read credentials.
+	// A serve config update needs no pod rollout (see newDispatchFrontDoor).
+	// The cluster half decides when to set clusterIdentifier and why.
 	provider, err := kubernetes.NewProvider(ctx, s.hostname+"-kubernetes", &kubernetes.ProviderArgs{
 		Kubeconfig:             cloud.kubeconfig,
 		ClusterIdentifier:      cloud.clusterIdentifier,
 		EnableServerSideApply:  pulumi.Bool(true),
 		EnableConfigMapMutable: pulumi.Bool(true),
+		EnableSecretMutable:    pulumi.Bool(true),
 	}, pulumi.Parent(comp))
 	if err != nil {
 		return dispatchAccountUIDs{}, err
@@ -496,8 +494,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// its input is unset, through the proxy on loopback. The password is databasePassword, which
 	// only beside existingDatabaseInstance is taken, or else the generated one. url.UserPassword
 	// escapes what a URL's userinfo reserves and leaves a letter or a digit as it is, so the
-	// generated password, all letters and digits, renders as it always did, and a deployment that
-	// sets none of the three keeps the exact Secret data it has. The names are Postgres identifiers
+	// generated password, all letters and digits, needs no escaping. The names are Postgres identifiers
 	// (dispatchDatabaseIdentifier), which need no escaping.
 	password := database.password.Result
 	if args.DatabasePassword != nil {
@@ -506,12 +503,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	databaseURL := password.ApplyT(func(password string) string {
 		return "postgres://" + url.UserPassword(s.databaseUser, password).String() + "@127.0.0.1:5432/" + s.databaseName + "?sslmode=disable"
 	}).(pulumi.StringOutput)
-	// DISPATCH_SIGNING_KEY is the key set auth.ParseSigningKeys reads: the generations' results
-	// in the list's order, one space between them. One generation joins to that result alone,
-	// unchanged, so a deployment already running one key keeps the exact Secret data it has and
-	// this release's first apply plans no change to it (TestDispatchDefaultSigningKeySetIsTodaysOneKey
-	// pins those bytes). The join runs on a StringArray, so every element is a string already and
-	// there is no resolution the apply could fail on.
+	// auth.ParseSigningKeys reads generations in order, separated by one space. A single
+	// generation must keep the existing signing bytes so a session still verifies
+	// (TestDispatchDefaultSigningKeySetIsTodaysOneKey).
 	results := make(pulumi.StringArray, 0, len(database.signing))
 	for _, key := range database.signing {
 		results = append(results, key.Result)
@@ -519,25 +513,53 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	signingKey := results.ToStringArrayOutput().ApplyT(func(keys []string) string {
 		return strings.Join(keys, " ")
 	}).(pulumi.StringOutput)
+	// The Web Push key has no keepers and is independent of signing key rotation:
+	// replacing it would invalidate existing subscriptions.
+	pushKey, err := random.NewRandomBytes(ctx, s.hostname+"-push-vapid-key", &random.RandomBytesArgs{
+		Length: pulumi.Int(32),
+	}, pulumi.Parent(comp), pulumi.Protect(s.deletionProtection))
+	if err != nil {
+		return dispatchAccountUIDs{}, err
+	}
+	pushVAPIDKey := pushKey.Base64.ApplyT(func(value string) string {
+		return strings.Map(func(r rune) rune {
+			switch r {
+			case '+':
+				return '-'
+			case '/':
+				return '_'
+			case '=':
+				return -1
+			default:
+				return r
+			}
+		}, value)
+	}).(pulumi.StringOutput)
 	// The sign-in client secret is one key of this Secret only where sign-in is on: without the
 	// sign-in inputs signInClientSecret is nil, which refuseDispatchSeedInSecret cannot take, and
 	// the app reads no such variable anyway.
-	dispatchData := pulumi.StringMap{"DATABASE_URL": databaseURL, "DISPATCH_SIGNING_KEY": signingKey}
+	dispatchData := pulumi.StringMap{
+		"DATABASE_URL":            databaseURL,
+		"DISPATCH_SIGNING_KEY":    signingKey,
+		"DISPATCH_PUSH_VAPID_KEY": pushVAPIDKey,
+	}
 	if s.sharedAgentToken {
 		dispatchData["DISPATCH_AGENT_TOKEN"] = database.agentToken
 	}
 	if s.signInOn {
 		dispatchData["DISPATCH_SIGNIN_CLIENT_SECRET"] = refuseDispatchSeedInSecret(args.SignInClientSecret, dispatch, "signInClientSecret")
 	}
+	if s.eventStore {
+		dispatchData[dispatchEventStorePasswordKey] = dispatchEventStorePassword(args.EventStore.SchemaPassword, dispatch)
+	}
 	dispatchSecret, err := corev1.NewSecret(ctx, dispatchSecretName, &corev1.SecretArgs{Metadata: metadata(dispatchSecretName), StringData: dispatchData}, child...)
 	if err != nil {
 		return dispatchAccountUIDs{}, err
 	}
-	// The listener's Deployment, Service, ServiceAccount and bearer share one name. The bearer is
-	// a Secret of its own: the listener's pod names this one and never the component's dispatch
-	// Secret, which holds DATABASE_URL and DISPATCH_SIGNING_KEY. The account is the listener's
-	// own, so no listener pod can project a token naming the app's account (dispatch_cloud.go
-	// grants it the NATS seed alone, and nothing with natsAudience).
+	// The listener's Deployment, Service, ServiceAccount and bearer Secret share one name.
+	// A separate Secret keeps DATABASE_URL, DISPATCH_SIGNING_KEY and DISPATCH_PUSH_VAPID_KEY
+	// out of the listener. Its account cannot project the app's identity: dispatch_cloud.go
+	// grants it only the NATS seed, and no grant with natsAudience.
 	listenerName := s.hostname + "-listener"
 	listenerSecret, err := corev1.NewSecret(ctx, listenerName, &corev1.SecretArgs{
 		Metadata: metadata(listenerName), StringData: pulumi.StringMap{"ENVOY_API_TOKEN": database.listenerToken.Result},
@@ -744,6 +766,15 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		}
 	}
 
+	// The merge bot runner's account, rendered before any runner exists so that the deployment can
+	// grant it its Google account first. It automounts no token: the runner calls no Kubernetes API.
+	if _, err := corev1.NewServiceAccount(ctx, s.hostname+"-"+dispatchMergeBotRunnerAccount, &corev1.ServiceAccountArgs{
+		Metadata:                     googleAccountMeta(metadata(dispatchMergeBotRunnerAccount), args.MergeBotRunnerGoogleServiceAccount),
+		AutomountServiceAccountToken: pulumi.Bool(false),
+	}, child...); err != nil {
+		return dispatchAccountUIDs{}, err
+	}
+
 	// The front door, one thing and registered as one: the Tailscale Service svc:<hostname> itself
 	// (newDispatchTailscaleService), with tailnetAuthKey the Secret holding the key its pods join the
 	// tailnet with, the children newDispatchFrontDoor builds and renders its pod from (its TLS
@@ -897,7 +928,10 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.sharedAgentToken {
 		appEnv = append(appEnv, secretEnv("DISPATCH_AGENT_TOKEN", dispatchSecretName, "DISPATCH_AGENT_TOKEN"))
 	}
-	appEnv = append(appEnv, secretEnv("DISPATCH_SIGNING_KEY", dispatchSecretName, "DISPATCH_SIGNING_KEY"))
+	appEnv = append(appEnv,
+		secretEnv("DISPATCH_SIGNING_KEY", dispatchSecretName, "DISPATCH_SIGNING_KEY"),
+		secretEnv("DISPATCH_PUSH_VAPID_KEY", dispatchSecretName, "DISPATCH_PUSH_VAPID_KEY"),
+	)
 	if args.MergeWindowImage != "" {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_WORKER_URL", dispatchMergeWindowURL(s)))
 	}
@@ -913,8 +947,8 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(args.MergeBotGroupSizes) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_GROUP_SIZES", dispatchMergeBotGroupSizes(args.MergeBotGroupSizes)))
 	}
-	if args.MergeBotCI != "" {
-		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_CI", args.MergeBotCI))
+	if len(args.MergeBotStacks) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_STACKS", dispatchMergeBotStacks(args.MergeBotStacks)))
 	}
 	// The four sign-in variables render together or not at all, in the place they always held, so
 	// a deployment with sign-in on renders what it always rendered (gcp/testdata/dispatch-pod.golden)
@@ -935,8 +969,8 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// DISPATCH_CONVERSATION_FRAME_ORIGINS, only with conversationFrameOrigins, in every mode that
 	// takes it. So a deployment that sets none of these inputs renders byte for byte what it always
 	// rendered.
-	// DISPATCH_PARENT_STATUS_RULE=on comes next, only with parentStatusRule, in every mode: it is
-	// no sign-in setting, and after the origins it moves none of the variables above it.
+	// DISPATCH_PARENT_STATUS_RULE_PROJECTS comes next, only with parentStatusRuleProjects, in every
+	// mode: it is no sign-in setting, and after the origins it moves none of the variables above it.
 	if s.signInOn {
 		appEnv = append(appEnv, secretEnv("DISPATCH_SIGNIN_CLIENT_SECRET", dispatchSecretName, "DISPATCH_SIGNIN_CLIENT_SECRET"),
 			valueEnv("DISPATCH_SIGNIN_ISSUER", "https://accounts.google.com"), valueEnv("DISPATCH_SIGNIN_CLIENT_ID", s.signIn.clientID), valueEnv("DISPATCH_SIGNIN_DOMAIN", s.signIn.domain))
@@ -971,13 +1005,19 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(s.conversationFrameOrigins) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_CONVERSATION_FRAME_ORIGINS", strings.Join(s.conversationFrameOrigins, ",")))
 	}
-	if s.parentStatusRule {
-		appEnv = append(appEnv, valueEnv("DISPATCH_PARENT_STATUS_RULE", "on"))
+	if len(s.parentStatusRuleProjects) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_PARENT_STATUS_RULE_PROJECTS", strings.Join(s.parentStatusRuleProjects, ",")))
 	}
 	if s.issueCreateScope {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_SCOPE", "on"))
 	}
-	appEnv = append(appEnv, valueEnv("DISPATCH_LISTEN_HOST", "0.0.0.0"),
+	// DISPATCH_NATIVE_REMOVAL_STEP renders in every mode, on or off but never absent, so that a later
+	// Dispatch build that refuses to start without it can reach a stack that already renders it.
+	nativeRemovalStep := "off"
+	if s.nativeRemovalStep {
+		nativeRemovalStep = "on"
+	}
+	appEnv = append(appEnv, valueEnv("DISPATCH_LISTEN_HOST", "0.0.0.0"), valueEnv("DISPATCH_NATIVE_REMOVAL_STEP", nativeRemovalStep),
 		corev1.EnvVarArgs{Name: pulumi.String("NATS_URLS"), Value: natsURL}, valueEnv("ENVOY_ALLOW_REMOTE_NATS", "1"), nats.env)
 	// The proxy renders only in the SOCKS5 mode. The replica count follows it, only when set.
 	// The stream's byte limit renders in the listener's environment alone (dispatchListenerEnv).
@@ -1023,12 +1063,17 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			corev1.VolumeProjectionArgs{ServiceAccountToken: &corev1.ServiceAccountTokenProjectionArgs{Audience: pulumi.String(s.agentSecretsAudience), ExpirationSeconds: pulumi.Int(agentSecretsTokenSeconds), Path: pulumi.String("agent-secrets-account-token")}},
 		}}})
 	}
+	brokerEnv, brokerMounts, brokerVolumes := s.broker.pod()
+	appEnv = append(appEnv, brokerEnv...)
+	appMounts = append(appMounts, brokerMounts...)
+	appVolumes = append(appVolumes, brokerVolumes...)
 	if s.oidcAudience != "" {
 		// Dispatch verifies a caller's projected ServiceAccount token itself, which is how the
 		// secrets broker's judge reads Dispatch. The issuer is this cluster's own unless
-		// oidcIssuer names another, so a token minted in this cluster needs the audience alone;
-		// it is an Output there, rendered once the cluster's project, location and name resolve.
-		// Dispatch refuses half the pair at boot (oidc.ConfigFromEnv), so both render together.
+		// oidcIssuer names another, or names each cluster Dispatch trusts, so a token minted in
+		// this cluster needs the audience alone; it is an Output there, rendered once the
+		// cluster's project, location and name resolve. Dispatch refuses half the pair at boot
+		// (oidc.PairFromEnv), so both render together.
 		issuer := cloud.issuer
 		if s.oidcIssuer != "" {
 			issuer = pulumi.String(s.oidcIssuer).ToStringOutput()
@@ -1086,42 +1131,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appVolumes = append(appVolumes, key.csiVolume(s))
 		appGrants = append(appGrants, database.azureKeyAccessor)
 	}
-	if s.answerer.place == dispatchAnswererAzure {
-		// The server generates text on an Azure AI Foundry chat deployment. The endpoint and the
-		// deployment are Inputs, rendered once they resolve, with a seed refused then; the
-		// api-version and the scope render only when their inputs are set, where Dispatch
-		// otherwise sends no api-version and asks for the scope the embedder asks for. The sign-in
-		// is the shared keyless credential below, which this form takes no API key beside.
-		appEnv = append(appEnv, valueEnv("DISPATCH_ANSWERER", dispatchAnswererAzure),
-			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_CHAT_ENDPOINT"), Value: refuseDispatchSeed(args.AzureChatEndpoint, dispatch, "azureChatEndpoint")},
-			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_CHAT_DEPLOYMENT"), Value: refuseDispatchSeed(args.AzureChatDeployment, dispatch, "azureChatDeployment")},
-			valueEnv("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE", strconv.Itoa(s.answerer.tokensPerMinute)))
-		if s.answerer.apiVersion != "" {
-			appEnv = append(appEnv, valueEnv("DISPATCH_AZURE_CHAT_API_VERSION", s.answerer.apiVersion))
-		}
-		if s.answerer.scope != "" {
-			appEnv = append(appEnv, valueEnv("DISPATCH_AZURE_CHAT_SCOPE", s.answerer.scope))
-		}
-	}
-	if s.answerer.place == dispatchAnswererEndpoint {
-		// The other form: an OpenAI-shaped service whose bearer token is read at run time from
-		// Secret Manager through its own SecretProviderClass and volume, as the Azure embedder's
-		// key is, and the pods wait for its grant (below).
-		appEnv = append(appEnv, valueEnv("DISPATCH_ANSWERER", dispatchAnswererEndpoint),
-			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_CHAT_ENDPOINT"), Value: refuseDispatchSeed(args.ChatEndpoint, dispatch, "chatEndpoint")},
-			valueEnv("DISPATCH_CHAT_MODEL", s.answerer.model))
-	}
-	if token, ok := secrets.byVolume(dispatchChatTokenVolume); ok {
-		// That form's bearer token, whose class and volume are named from its entry in secrets,
-		// which mountedSecrets lists with the endpoint answerer alone, so its variable follows the
-		// answerer's own. DISPATCH_CHAT_TOKEN_FILE names the mounted file, which Dispatch re-reads
-		// on every call; the CSI driver writes it when a pod starts and the cluster turns on no
-		// Secret Manager rotation, so a rotation reaches Dispatch only when its pods restart.
-		appEnv = append(appEnv, valueEnv("DISPATCH_CHAT_TOKEN_FILE", "/var/run/secrets/chat-token/token"))
-		appMounts = append(appMounts, corev1.VolumeMountArgs{Name: pulumi.String(token.volume), MountPath: pulumi.String("/var/run/secrets/chat-token"), ReadOnly: pulumi.Bool(true)})
-		appVolumes = append(appVolumes, token.csiVolume(s))
-		appGrants = append(appGrants, database.chatTokenAccessor)
-	}
 	if tokens, ok := secrets.byVolume(dispatchLegionStateTokensVolume); ok {
 		// The Legion state intake's read-only bearers, one file per project key in the directory
 		// DISPATCH_LEGION_STATE_TOKEN_DIR names, whose class and volume are named from its entry in
@@ -1139,8 +1148,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		}
 	}
 	if s.azure.keyless {
-		// The shared sign-in, rendered whenever either feature is on Azure: the embedder in its
-		// keyless form, the answerer in its only form. The kubelet projects a service-account token
+		// The embedder's keyless sign-in. The kubelet projects a service-account token
 		// for the federation's audience into the pod and rotates it before its hour runs out;
 		// Dispatch re-reads the file on every exchange with Entra, whose federated credential
 		// trusts the token's issuer and subject (the serviceAccountIssuer and
@@ -1158,6 +1166,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		// The profiler binds 127.0.0.1 inside the pod, so no Service or NetworkPolicy changes:
 		// an operator reaches it through kubectl port-forward.
 		appEnv = append(appEnv, valueEnv("DISPATCH_PPROF_PORT", strconv.Itoa(s.pprofPort)))
+	}
+	if s.eventStore {
+		// The event store's ClickHouse, which Dispatch applies the event schema to. Its password is
+		// a key of <hostname>-dispatch, whose checksum the pod carries, so a new password rolls the
+		// app's pods.
+		appEnv = append(appEnv, dispatchEventStoreEnv(args.EventStore, dispatch, dispatchSecretName)...)
 	}
 	if s.apiV1End != "" {
 		// The end of /api/v1, which Dispatch holds /api/v1 requests to: a Sunset header while

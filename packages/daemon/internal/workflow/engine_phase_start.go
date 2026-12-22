@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -70,6 +69,12 @@ type moveStart struct {
 	// pull is the start's decision where its caller read an open run or the new run's own row.
 	// The historical pr argument remains the move's judgement until a new start decides its own.
 	pull taskPull
+	// owedEffect is the workflow core's id of the owe_task effect the start carries out
+	// (startMarks.owedEffect), 0 for a move the core did not owe.
+	owedEffect int64
+	// obligation is the exact original episode this move's start carries.
+	obligation           *record.ObligationRef
+	obligationGeneration uint64
 }
 
 // startMove starts what the move of s's task into move.into starts once the move is written, on s,
@@ -136,16 +141,31 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		return err
 	}
 	pull := move.pull
+	var linkedMerge *record.PullRequest
 	if move.into == phase.Merging {
 		// The merger and the retro beside it work this new decision, not an ended run's row.
+		wasDecided := pull.decided
 		if pull, err = e.startPull(ctx, tx, s, pull); err != nil {
 			return err
 		}
 		pr = pull.row
+		if pr == nil {
+			// A carried decision can name no pull request even when an own row now exists.
+			ownAbsenceKnown := !wasDecided && pull.decided
+			linkedMerge, err = e.linkedMergeOfTask(ctx, tx, s, nil, ownAbsenceKnown)
+			if err != nil {
+				return err
+			}
+		}
 	}
-	standing := record.MergedInMerging(pr, move.into)
+	merge := pr
+	if linkedMerge != nil {
+		merge = linkedMerge
+	}
+	standing := record.MergedInMerging(merge, move.into)
+	closes := mergeClosesAtMove(merge, move.into)
 	linkHolds := false
-	if mergeClosesAtMove(pr, move.into) {
+	if closes {
 		holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
 		if err != nil {
 			return err
@@ -162,10 +182,15 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		standing = !linkHolds
 	}
 	if standing {
-		if err := e.startStandingStep(ctx, tx, s, pull); err != nil {
+		if linkedMerge == nil {
+			err = e.startStandingStep(ctx, tx, s, pull)
+		} else if step, ok := standingStep(s); ok {
+			err = e.startMadeMerge(ctx, tx, s, step, decidedPull(linkedMerge))
+		}
+		if err != nil {
 			return err
 		}
-	} else if err := e.startWith(ctx, tx, s, move.role, move.start, startMarks{afterSignOff: taken.Owed}, pull); err != nil {
+	} else if err := e.startWith(ctx, tx, s, move.role, move.start, startMarks{afterSignOff: taken.Owed, owedEffect: move.owedEffect, obligation: move.obligation, obligationGeneration: move.obligationGeneration}, pull); err != nil {
 		return err
 	} else if taken.Unproved != "" && move.role == claim.RoleMerger {
 		if err := e.logUnprovedStart(ctx, s, taken.Unproved); err != nil {
@@ -173,7 +198,7 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		}
 	}
 	if w.RetroBesideMerge && move.into == phase.Merging {
-		if err := e.giveRetroBesideMerge(ctx, tx, s, pr, linkHolds); err != nil {
+		if err := e.giveRetroBesideMerge(ctx, tx, s, pr, closes && !linkHolds); err != nil {
 			return err
 		}
 	}
@@ -190,10 +215,10 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 			return err
 		}
 	}
-	if !mergeClosesAtMove(pr, move.into) {
+	if !closes {
 		return nil
 	}
-	_, err = e.closeMerged(ctx, tx, s, pr, nil)
+	_, err = e.closeMerged(ctx, tx, s, merge, nil)
 	return err
 }
 
@@ -202,9 +227,7 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 // no other Legion issue's branch (record.PullRequest.MergedIntoIssueBase). The move takes it
 // (closeMerged): the issue waits in verifying for its close, or closes where its close waits for
 // nothing. A merge into such a branch takes nothing, at the move as at the merge (merged) and the
-// boot's sweep (sweepMerged): the issue stays in merging. It is the statement that the move's take
-// (startMove) and the task of the retro beside the merge (handRetroTask) read, so that the task
-// says the merger merges beside it only where a merger starts.
+// boot's sweep (sweepMerged): the issue stays in merging.
 func mergeClosesAtMove(pr *record.PullRequest, into phase.Phase) bool {
 	return record.MergedInMerging(pr, into) && !pr.MergedIntoIssueBase
 }
@@ -288,7 +311,15 @@ func (e *Engine) markRunStartedAtRetro(ctx context.Context, tx pgx.Tx, issue rec
 // held issue UntoldHeld), so a version approved while it was held can reach the holder of the
 // phase entered with no change set recorded, which that start cannot carry and the reconcile
 // records and sends.
+//
+// The check reads the record as the move's start leaves it. A start the fact hands the workflow core
+// (handOff) is made, or held on the core's wait for its agent, only at the fact's settle
+// (giveStarts), so where the fact holds a hand-off of issue the check waits for it (afterStarts):
+// read before the start, it would find the holder owed news its start carries.
 func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	if afterStarts(ctx, issue.Key, func(ctx context.Context, tx pgx.Tx) error { return e.queueMovedNews(ctx, tx, issue) }) {
+		return nil
+	}
 	facts, err := record.TreeNewsFacts(ctx, e.store, tx, e.cfg.Steps, issue.Tree)
 	if err != nil {
 		return err
@@ -390,7 +421,10 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 // TriggerGateOpened): an issue that has left admitted starts nothing and tells nothing at a second
 // opening, and a tree that lingers starts nothing, as no move runs in it. A run with no plan rows,
 // which the first step settles for no issue Legion records, moves out of admitted on today's line
-// (transition on noPlanScope).
+// (transition on noPlanScope). A plan the first step settled whose two or more tasks record no
+// needs, its generation's own or one carried from an earlier
+// generation (CarryPlan), starts no task: it holds the issue (HoldForSinks), and the version its
+// architect registers ends the hold.
 //
 // A child's own architect starts between the branch row and the first worker's start
 // (StartFirstPhase says why here): the start childArchitectStart writes, with no phase, entry or
@@ -421,6 +455,9 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	}
 	if stored == nil {
 		return e.transition(ctx, tx, noPlanScope(issue), TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{}, nil, "")
+	}
+	if _, held, err := e.HoldForSinks(ctx, tx, issue); err != nil || held {
+		return err
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase != phase.Admitted {
 		return err

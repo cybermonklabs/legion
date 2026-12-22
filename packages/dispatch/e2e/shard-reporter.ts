@@ -58,11 +58,13 @@ function parallelModeOf(suite: Suite): ParallelMode {
  *  which Playwright packs with other such rows of its file (:2421-2423 and :2443-2450) and which
  *  this places alone. Playwright's own split spreads those rows over the legs too, so placing
  *  them one by one cuts no group that must stay on one machine (e2e/shard-split.ts says why).
- *  Every project of this config is `fullyParallel`, and one spec file sets a mode:
+ *  Every project of this config is `fullyParallel`, and three kinds of `describe` set a mode:
  *  e2e/conversation-large.e2e.ts runs its three rows as one `serial` describe, so in its project,
- *  `chromium-alone`, which the shard lane does not run, they are one unit. Every other row of the
- *  config is its own unit today; e2e/__tests__/shard-split.test.ts lists a fixture config that
- *  holds the other shapes. */
+ *  `chromium-alone`, which the shard lane does not run, they are one unit; e2e/task-form.e2e.ts
+ *  runs its rows in four `default` describes, so in `chromium` each of the four is one unit; and
+ *  each block that calls `seedOncePerBlock` (e2e/block-seed.ts) runs in `default` mode, so its
+ *  rows are one unit in each project that runs them (e2e/accessibility.e2e.ts's). Every other row
+ *  of the config is its own unit today. */
 function groupOf(test: TestCase): { holder: TestCase | Suite; kind: UnitKind } {
   let insideParallel = false;
   let outermostSequential: Suite | undefined;
@@ -84,19 +86,18 @@ function groupOf(test: TestCase): { holder: TestCase | Suite; kind: UnitKind } {
   };
 }
 
-/** The titles of `entry` below its file, as a JSON report and a listing hold them: each `describe`
- *  from the file down, one with no title as "", then the entry's own. The table and the listing
- *  key a row by these joined by `titleSeparator` (`rowTimes`, e2e/tools/shard-weights.ts, and
- *  `rowsOfListing`, e2e/configurations.ts), so the placement weighs it by its own time. They are
- *  not read off `titlePath()`, which leaves a `describe` with no title out (Playwright 1.64.1's
- *  `Suite.titlePath`, playwright/lib/common/index.js:2617-2622), where the JSON reporter keeps it
- *  as a suite titled "" (`_serializeSuite`, lib/runner/index.js:4343-4352): a row inside one would
- *  be keyed apart from its entry in the table, and weighed by its file's mean. */
+/** The titles of `entry` below its file: each titled `describe` from the file down, then the
+ *  entry's own. The table and the listing key a row by these joined by `titleSeparator`
+ *  (`rowTimes`, e2e/tools/shard-weights.ts, and `rowsOfListing`, e2e/configurations.ts), so the
+ *  placement weighs it by its own time. Like them, and like Playwright 1.64.1's own title path
+ *  (`Suite.titlePath`, playwright/lib/common/index.js:2617-2622), they leave a `describe` with no
+ *  title out, which the JSON reporter keeps as a suite titled "" (`_serializeSuite`,
+ *  lib/runner/index.js:4343-4352). */
 function titlesBelowFile(entry: Suite | TestCase): string[] {
   const titles: string[] = [];
   let at: Suite | TestCase = entry;
   while (at.type !== "file") {
-    titles.push(at.title);
+    if (at.type !== "describe" || at.title !== "") titles.push(at.title);
     if (at.parent === undefined) {
       throw new Error(`"${entry.title}" is in no file suite, so it has no titles below one`);
     }
@@ -116,11 +117,8 @@ function projectOf(projectSuite: Suite): string {
 /** The row that `test`, of the file suite `fileSuite` in the project suite `projectSuite`, is
  *  placed as: its project, its file and its titles below the file joined by `titleSeparator`,
  *  which together key its time in the table, and whether it runs. `preprocess` places every row
- *  as this builds it, and keys the row's unit by the same project and file.
- *  e2e/__tests__/shard-split.test.ts holds these keys against the listing's through
- *  `fixtures/row-keys.reporter.ts`, which writes each row as this builds it, so what that test
- *  reads is what `preprocess` places by and no copy of it. */
-export function rowOf(projectSuite: Suite, fileSuite: Suite, test: TestCase): Row {
+ *  as this builds it, and keys the row's unit by the same project and file. */
+function rowOf(projectSuite: Suite, fileSuite: Suite, test: TestCase): Row {
   return {
     // A file suite's title is its path relative to the config's root, where a report names the
     // same file (playwright/lib/common/index.js:2872 at 1.64.1), so it keys the table.
@@ -129,6 +127,44 @@ export function rowOf(projectSuite: Suite, fileSuite: Suite, test: TestCase): Ro
     runs: test.expectedStatus !== "skipped",
     title: titlesBelowFile(test).join(titleSeparator),
   };
+}
+
+/** The units a sharded run's rows are placed in: one for each holder `groupOf` names, each
+ *  carrying its own rows and tests, over every project of `suite` but the setup projects
+ *  `setups` names. `preprocess` places these. A unit is read off its holder and never looked up by
+ *  its key, which two units can share. */
+function placementUnits(
+  suite: Suite,
+  setups: ReadonlySet<string>
+): (Unit & { rows: Row[]; tests: TestCase[] })[] {
+  const units = new Map<TestCase | Suite, Unit & { rows: Row[]; tests: TestCase[] }>();
+  for (const projectSuite of suite.suites) {
+    if (setups.has(projectOf(projectSuite))) continue;
+    for (const fileSuite of projectSuite.suites) {
+      for (const test of fileSuite.allTests()) {
+        const row = rowOf(projectSuite, fileSuite, test);
+        const { holder, kind } = groupOf(test);
+        let unit = units.get(holder);
+        if (unit === undefined) {
+          unit = {
+            key: unitKey(
+              kind,
+              row.project,
+              row.file,
+              test.repeatEachIndex,
+              titlesBelowFile(holder)
+            ),
+            rows: [],
+            tests: [],
+          };
+          units.set(holder, unit);
+        }
+        unit.rows.push(row);
+        unit.tests.push(test);
+      }
+    }
+  }
+  return [...units.values()];
 }
 
 /** Places a sharded run's rows on its legs by measured row time (`e2e/shard-split.ts` says why
@@ -206,38 +242,7 @@ export default class ShardReporter implements Reporter {
     }
     if (shard.total === 1) return;
     const weights = JSON.parse(readFileSync(weightsFile, "utf8")) as ShardWeights;
-    // One unit for each holder `groupOf` names, each carrying its own rows, so the rows a leg
-    // keeps are read off the units placed on it and never looked up by a key two units can share.
-    const units = new Map<TestCase | Suite, Unit & { rows: Row[]; tests: TestCase[] }>();
-    const fileSuites: Suite[] = [];
-    for (const projectSuite of suite.suites) {
-      if (setups.has(projectOf(projectSuite))) continue;
-      for (const fileSuite of projectSuite.suites) {
-        fileSuites.push(fileSuite);
-        for (const test of fileSuite.allTests()) {
-          const row = rowOf(projectSuite, fileSuite, test);
-          const { holder, kind } = groupOf(test);
-          let unit = units.get(holder);
-          if (unit === undefined) {
-            unit = {
-              key: unitKey(
-                kind,
-                row.project,
-                row.file,
-                test.repeatEachIndex,
-                titlesBelowFile(holder)
-              ),
-              rows: [],
-              tests: [],
-            };
-            units.set(holder, unit);
-          }
-          unit.rows.push(row);
-          unit.tests.push(test);
-        }
-      }
-    }
-    const { loads, placed } = placeUnits([...units.values()], weights, shard.total);
+    const { loads, placed } = placeUnits(placementUnits(suite, setups), weights, shard.total);
     const mine = placed.filter((unit) => unit.shard === shard.current);
     const kept = new Set(mine.flatMap((unit) => unit.tests));
     const isMine = (test: TestCase) => kept.has(test);
@@ -256,7 +261,11 @@ export default class ShardReporter implements Reporter {
         for (const child of [...entry.entries()]) keepMine(child);
       }
     };
-    for (const fileSuite of fileSuites) keepMine(fileSuite);
+    for (const projectSuite of suite.suites) {
+      if (setups.has(projectOf(projectSuite))) continue;
+      // A copy, as above: an exclusion splices the project suite's own array.
+      for (const fileSuite of [...projectSuite.suites]) keepMine(fileSuite);
+    }
     const rows = mine.reduce((sum, unit) => sum + unit.rows.length, 0);
     const estimated = mine.reduce((sum, unit) => sum + unit.estimated, 0);
     const total = loads.reduce((sum, load) => sum + load, 0);

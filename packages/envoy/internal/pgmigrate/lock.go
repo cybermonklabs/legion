@@ -579,15 +579,16 @@ const (
 // between them, not the start: a start also takes its migrations' successful attempts, however
 // long they run, and the attempt running when the budget runs out overruns it. Where that
 // attempt's wait holds readers, the watch cuts it within deadlineInterval of the cut, after any
-// dial and failed reading from the cut on (cancelWaitQuery), and its retry returns within
-// deadlineCleanup (8 s) after that; where its waits hold none, it keeps each wait up to its own
-// bound (its lock_timeout, or IndexBuildLockTimeout for a concurrent build or drop), and the close
-// of the watch's connection (watchCloseTimeout, 1 s) and the diagnosis after it follow
-// (LockTimeout and diagnosisCleanupTimeout, 6 s). In both cases the rollback follows, and in
-// Dispatch the advisory key's release. The deploy's Pulumi apply waits for the Deployment's roll up
-// to its progress deadline of 600 s (Kubernetes's default progressDeadlineSeconds, which Dispatch's
-// Deployment in packages/envoy/infra/gcp/dispatch_kube.go keeps): a release whose migrations run
-// long must fit that deadline itself, since the runner does not enforce it.
+// dial and failed reading from the cut on (cancelWaitQuery), and the package's own steps after
+// that take at most deadlineCleanup (8 s), once a cutting reading sends its query. Where its waits
+// hold none, it keeps each wait up to its own bound (its lock_timeout, or IndexBuildLockTimeout
+// for a concurrent build or drop), and the close of the watch's connection (watchCloseTimeout,
+// 1 s) and the diagnosis after it follow (LockTimeout and diagnosisCleanupTimeout, 6 s). In both
+// cases the rollback of the attempt's transaction comes on top, and in Dispatch the advisory key's
+// release. The deploy's Pulumi apply waits for the Deployment's roll up to its progress deadline
+// of 600 s (Kubernetes's default progressDeadlineSeconds, which Dispatch's Deployment in
+// packages/envoy/infra/gcp/dispatch_kube.go keeps): a release whose migrations run long must fit
+// that deadline itself, since the runner does not enforce it.
 const LockTimeoutRetryBudget = 3 * time.Minute
 
 // deadlineCancelTimeout bounds the query of each of the lock watch's readings from an attempt's
@@ -1077,11 +1078,12 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 				sent()
 			}
 			// pgx sends a call with no arguments as one simple Query, which runs every statement of
-			// its text, and each text here holds one: a migration's own, which concurrentIndex
-			// refused for more than one statement before the session was touched
+			// its text, and each text here holds one: a migration's own, which scanConcurrentIndex
+			// refused for any token after the statement's semicolon before the session was touched
 			// (execNonTransactional); an IndexBuild's, which IndexBuild.migration writes from two
 			// sanitized identifiers and its caller's Definition; and the drop of a build's leftover,
-			// which dropOwnLeftover writes from one sanitized identifier.
+			// which dropOwnLeftover writes from one sanitized identifier. Postgres refuses CREATE
+			// INDEX CONCURRENTLY in a query string of several statements too (SQLSTATE 25001).
 			_, err = conn.Exec(statementCtx, migration.SQL)
 		} else {
 			_, err = conn.Exec(ctx, migration.SQL)
@@ -1185,6 +1187,10 @@ func DiagnoseLockTimeout(ctx context.Context, err error) {
 	timedOut.Diagnoses = diagnose(ctx)
 }
 
+// notCollected joins a diagnosis's label ("diagnosis", or a holder's "diagnosis of pid N") to why
+// it was not read.
+const notCollected = " not collected: "
+
 // diagnoseHolders reads holderDiagnosis for each holder on a connection opened by dial, in a
 // read-only transaction, within LockTimeout on c. The attempt has ended before the diagnosis
 // runs (DiagnoseLockTimeout). Rollback and close share diagnosisCleanupTimeout, and dial's release
@@ -1199,7 +1205,7 @@ func diagnoseHolders(ctx context.Context, c clock.Clock, d clock.Deadline, dial 
 	defer cancel()
 	conn, release, err := dial(ctx)
 	if err != nil {
-		return []string{"diagnosis not collected: " + err.Error()}
+		return []string{"diagnosis" + notCollected + err.Error()}
 	}
 	// The rollback goes first and the close second: the rollback needs the connection the close
 	// ends. Both run on one context of their own (diagnosisCleanupTimeout), which bounds the two
@@ -1218,7 +1224,7 @@ func diagnoseHolders(ctx context.Context, c clock.Clock, d clock.Deadline, dial 
 	}()
 	tx, err = conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return []string{"diagnosis not collected: " + diagnosisFailure(err)}
+		return []string{"diagnosis" + notCollected + diagnosisFailure(err)}
 	}
 	diagnoses := make([]string, len(holders))
 	for i, holder := range holders {
@@ -1228,8 +1234,8 @@ func diagnoseHolders(ctx context.Context, c clock.Clock, d clock.Deadline, dial 
 }
 
 // diagnosisQuery reads, for one session, what an operator chasing it needs: its activity, from
-// pg_stat_activity, beside every lock it holds or waits for, from pg_locks. It is printed in
-// cmd/dispatch/README.md ("Database migrations") for running by hand against a live database.
+// pg_stat_activity, beside every lock it holds or waits for, from pg_locks. The store's README
+// documents the operator's diagnostic query for running by hand against a live database.
 const diagnosisQuery = `
 	select a.state, a.xact_start, a.backend_xid::text, a.wait_event_type, a.wait_event, a.query,
 		l.locktype, l.mode, l.granted, l.relation::regclass::text
@@ -1249,15 +1255,15 @@ func holderDiagnosis(ctx context.Context, tx pgx.Tx, pid uint32) string {
 	label := fmt.Sprintf("diagnosis of pid %d", pid)
 	nested, err := tx.Begin(ctx)
 	if err != nil {
-		return label + " not collected: " + diagnosisFailure(err)
+		return label + notCollected + diagnosisFailure(err)
 	}
 	defer nested.Rollback(ctx)
 	if _, err := nested.Exec(ctx, "select pg_stat_clear_snapshot()"); err != nil {
-		return label + " not collected: " + diagnosisFailure(err)
+		return label + notCollected + diagnosisFailure(err)
 	}
 	rows, err := nested.Query(ctx, diagnosisQuery, pid)
 	if err != nil {
-		return label + " not collected: " + diagnosisFailure(err)
+		return label + notCollected + diagnosisFailure(err)
 	}
 	defer rows.Close()
 	var activity string
@@ -1268,7 +1274,7 @@ func holderDiagnosis(ctx context.Context, tx pgx.Tx, pid uint32) string {
 		var xactStart *time.Time
 		var granted *bool
 		if err := rows.Scan(&state, &xactStart, &xid, &waitType, &waitEvent, &query, &lockType, &mode, &granted, &relation); err != nil {
-			return label + " not collected: " + diagnosisFailure(err)
+			return label + notCollected + diagnosisFailure(err)
 		}
 		if !read {
 			read = true
@@ -1310,7 +1316,7 @@ func holderDiagnosis(ctx context.Context, tx pgx.Tx, pid uint32) string {
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return label + " not collected: " + diagnosisFailure(err)
+		return label + notCollected + diagnosisFailure(err)
 	}
 	if !read {
 		return label + ": the session had ended when the diagnosis read it"
@@ -1428,15 +1434,21 @@ func sessionList(sessions []Session) string {
 
 // LockTimeoutError is a migration that gave up waiting for a lock, when its lock_timeout ran out
 // or, once its attempt would take the run past its retry budget, when the lock watch cancelled
-// the wait (RunDeadline). A transactional migration rolled back; a concurrent build or drop may
-// have left an INVALID index, which the next attempt, or the next start, drops, and a build then
-// builds again.
+// the wait (RunDeadline). A transactional migration rolled back; a concurrent build may have left
+// an INVALID index, which the next attempt, or the next start, drops, and a build then builds
+// again; a concurrent drop may have left its index INVALID, which the next attempt drops.
 type LockTimeoutError struct {
 	Migration        string
 	NonTransactional bool
-	// Drop reports that the timed-out statement was a marked migration's concurrent drop of an
-	// index (ExecNonTransactional sets it), not a concurrent build or the drop of a build's leftover.
+	// Drop reports that the timed-out statement was a concurrent drop of an index, a marked
+	// migration's (ExecNonTransactional sets it) or ExecIndexDrop's, not a concurrent build or the
+	// drop of a build's leftover.
 	Drop bool
+	// CallerRetries reports that the timed-out statement's caller tries it again itself, later
+	// (ExecIndexDrop sets it, for the drop of an index a release retires), so the text names the
+	// statement by its own Migration name rather than as a migration, and says it is tried again
+	// rather than that the service must start again.
+	CallerRetries bool
 	// FirstLock reports that the timeout ended the runner's SHARE UPDATE EXCLUSIVE first lock
 	// (FirstLockTimeout) rather than one of the migration's own statements.
 	FirstLock bool
@@ -1475,8 +1487,15 @@ func (e *LockTimeoutError) Error() string {
 		next = "the next start"
 	}
 	effect := " and applied nothing"
-	if e.NonTransactional {
+	switch {
+	case e.NonTransactional && e.Drop:
+		effect = "; a concurrent drop may have left the index INVALID; " + next + " drops it"
+	case e.NonTransactional:
 		effect = "; a concurrent build or drop may have left an INVALID index; " + next + " drops that leftover, and a build then builds the index again"
+	}
+	subject := "migration " + e.Migration
+	if e.CallerRetries {
+		subject = e.Migration
 	}
 	bound := fmt.Sprintf("%s unless the migration sets its own", e.Timeout)
 	switch {
@@ -1492,13 +1511,13 @@ func (e *LockTimeoutError) Error() string {
 		ended = fmt.Sprintf("when the lock watch cancelled the wait, which would have taken the run's timed-out attempts and pauses past its retry budget of %s, while it waited for that lock under its lock_timeout (%s)", e.RetryBudget, bound)
 	}
 	if e.Wait == nil {
-		fmt.Fprintf(&b, "migration %s gave up waiting for a lock %s%s; the lock watch did not see which lock", e.Migration, ended, effect)
+		fmt.Fprintf(&b, "%s gave up waiting for a lock %s%s; the lock watch did not see which lock", subject, ended, effect)
 		if e.WatchErr != nil {
 			fmt.Fprintf(&b, " (%v)", e.WatchErr)
 		}
 		fmt.Fprintf(&b, ". Find the transactions open longer than that: select pid, usename, application_name, state, xact_start, query from pg_stat_activity where xact_start < now() - interval '%d milliseconds' order by xact_start", e.Timeout.Milliseconds())
 	} else {
-		fmt.Fprintf(&b, "migration %s gave up waiting for %s on %s %s%s", e.Migration, e.Wait.Mode, e.Wait.Object, ended, effect)
+		fmt.Fprintf(&b, "%s gave up waiting for %s on %s %s%s", subject, e.Wait.Mode, e.Wait.Object, ended, effect)
 		if len(e.Wait.Holders) > 0 {
 			fmt.Fprintf(&b, "; it was queued behind %s", sessionList(e.Wait.Holders))
 		}
@@ -1518,9 +1537,12 @@ func (e *LockTimeoutError) Error() string {
 	for _, diagnosis := range e.Diagnoses {
 		b.WriteString("; " + diagnosis)
 	}
-	if e.RunDeadline {
+	switch {
+	case e.RunDeadline:
 		fmt.Fprintf(&b, "; the run's retry budget is spent, and the next start tries the migration again: %v", e.Err)
-	} else {
+	case e.CallerRetries:
+		fmt.Fprintf(&b, "; end the holder or let it finish; the drop is tried again later: %v", e.Err)
+	default:
 		fmt.Fprintf(&b, "; end the holder or let it finish, then start the service again: %v", e.Err)
 	}
 	return b.String()
@@ -1595,10 +1617,11 @@ const lockWaitQuery = lockWaitColumns + lockWaitRows
 //
 // The race it leaves: Postgres can grant the lock between the statement's read of pg_locks and the
 // moment the cancel takes effect. The cancel then interrupts the statement's own work, rolling a
-// transactional attempt back so the next start runs the migration again. Each reader-holding lock
-// wait the watch sees from the cut on is cancelled, failing the start by the cut +
-// deadlineInterval + deadlineCleanup, plus diagnosisCleanupTimeout and the close of its connection
-// for a build or a drop, plus the rollback (and, in Dispatch, the advisory key's release).
+// transactional attempt back so the next start runs the migration again. The guarantee needs a
+// cutting reading that sends its query: each reader-holding lock wait the watch sees from the cut
+// on is cancelled, failing the start by the cut + deadlineInterval + deadlineCleanup, plus
+// diagnosisCleanupTimeout and the close of its connection for a build or a drop, plus the rollback
+// (and, in Dispatch, the advisory key's release).
 //
 // Two things the watch meets from the cut on come before that cancel and add their time. Each dial
 // the watch makes (the first, where it has no connection at the cut; one after a failed reading,
@@ -1609,9 +1632,10 @@ const lockWaitQuery = lockWaitColumns + lockWaitRows
 // caps it. A dial bounded like a reading would be begun again from nothing at each reading, and on
 // a machine that dials slower than that bound no reading would ever come. And each cutting reading
 // that fails before the one that cancels (its query ran out of deadlineCancelTimeout, or the
-// transport broke) adds that bound, the close of its connection (watchCloseTimeout) and the dial
-// after it. Where no reading past the cut succeeds, nothing cancels the wait, and it keeps its own
-// bound. It is not a promise that no work of the migration is ever interrupted.
+// transport broke) adds that bound, the close of its connection (watchCloseTimeout), the next
+// tick's interval and the dial after it. Where no reading past the cut sends its query, nothing
+// cancels the wait, and it keeps its own bound. It is not a promise that no work of the migration
+// is ever interrupted.
 const cancelWaitQuery = lockWaitColumns + `,
 		case when (w.locktype = 'relation' and w.mode = 'AccessExclusiveLock')
 			or exists (
@@ -1664,14 +1688,36 @@ type watch struct {
 	// the recorded wait, taken just after a reading that was not held back.
 	// Only the watch's goroutine touches it.
 	heldBack bool
+	// signallingBound, where a test sets it (withSignallingBound), bounds each cutting reading
+	// taken before a reading's row has said the backend was signalled, in place of
+	// deadlineCancelTimeout, and is read as each such reading starts: a bound read then, such as
+	// what is left of the test's own deadline. Those are the readings that may be the one that
+	// signals, and the ones the stop ends only where no row of theirs can change what the error
+	// says (stop). Nil, as in production, leaves every cutting reading at deadlineCancelTimeout.
+	signallingBound func() time.Duration
+}
+
+// watchOption sets a field of a watch before its goroutine starts.
+type watchOption func(*watch)
+
+// withSignallingBound gives a watch its signallingBound. A test that needs the signalling
+// reading's row, which only a row can carry, sets it to what is left of its own deadline, since a
+// loaded database can answer that reading after deadlineCancelTimeout. A watch without it keeps
+// that bound: TestACuttingReadingAfterAFailedOneKeepsItsScanPastTheStop's first reading, which
+// never has its row, must end on it, with an error, before the test's give-up.
+func withSignallingBound(bound func() time.Duration) watchOption {
+	return func(w *watch) { w.signallingBound = bound }
 }
 
 // startWatch starts a watch of backend pid, reading every interval on c, which from cut on cancels
 // each reader-holding wait it sees (cancelWaitQuery) where cuts is true.
-func startWatch(ctx context.Context, c clock.Clock, interval time.Duration, dial func(context.Context) (*pgx.Conn, func(), error), pid uint32, cut time.Time, cuts bool) *watch {
+func startWatch(ctx context.Context, c clock.Clock, interval time.Duration, dial func(context.Context) (*pgx.Conn, func(), error), pid uint32, cut time.Time, cuts bool, opts ...watchOption) *watch {
 	ctx, cancel := context.WithCancel(ctx)
 	readings, abandon := context.WithCancel(context.WithoutCancel(ctx))
 	w := &watch{cancel: cancel, abandon: abandon, done: make(chan struct{})}
+	for _, opt := range opts {
+		opt(w)
+	}
 	go w.run(ctx, readings, c, interval, dial, pid, cut, cuts)
 	return w
 }
@@ -1804,11 +1850,15 @@ func (w *watch) run(ctx, readings context.Context, c clock.Clock, interval time.
 			// cancelWaitQuery says what bounds a dial here, and the query's bound begins once the
 			// watch has a connection.
 			if connect(ctx) {
+				bound := deadlineCancelTimeout
+				if !backendSignalled && w.signallingBound != nil {
+					bound = w.signallingBound()
+				}
 				queryParent := readings
 				if backendSignalled {
 					queryParent = ctx
 				}
-				queryCtx, cancelQuery := context.WithTimeout(queryParent, deadlineCancelTimeout)
+				queryCtx, cancelQuery := context.WithTimeout(queryParent, bound)
 				read(queryCtx, cancelWaitQuery, true)
 				cancelQuery()
 			}

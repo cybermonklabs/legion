@@ -1,0 +1,761 @@
+import Cores.Workflow.SettleAttest
+
+/-!
+# A rejoin enables nothing
+
+A rejoin sends a task that implements nothing back to its first attesting place, waiting for its join (`Rejoined`): it
+keeps the task's id, needs, line and heads, and its steps no longer stand passed. Every reader the settle of the
+attestations decides by reads a task's steps passed only to require them: a join is ready only where each input
+passed, a need is done only where it is done or passed and on main, an attester covers its inputs only where they
+passed. While a task verifies, the rejoin instead holds a passed task, or one that waits for its attestation, waiting
+for that verifying (`Waited`, `waitVerifying`): only its wait changes, and no reader of another task reads a wait. So where the tasks
+`b` are the tasks `a` with some tasks rejoined or held so (`RejoinLe a b`), each of those readers that holds on `b`
+holds on `a`: a ready join, the same join there (`joinInputs_rej`), the needs done (`inputsDone_rej`), an attestation
+complete (`complete_rej`) and an open gate (`gateOpen_rej`). The step of the settle's fixpoint that a pass moving no
+task leaves a state the next pass keeps (`SettleStill.pass_after_still`) reads it: a pass's rejoins and holds make
+nothing finishable, rejoinable or movable in the next pass.
+-/
+
+namespace Workflow
+
+namespace RejoinMono
+
+open SettleAttest
+
+set_option linter.unusedSimpArgs false
+
+/-! ## A rejoined task -/
+
+theorem rejoined_stepsPassed (t : Task) : stepsPassed (Rejoined t) = false := by
+  simp [stepsPassed, Rejoined]; decide
+
+theorem rejoined_isDone (t : Task) : isDone (Rejoined t) = false := by
+  simp [isDone, Rejoined]; decide
+
+theorem rejoined_inputDone (t : Task) : inputDone (Rejoined t) = false := by
+  simp [inputDone, standsOnMain, rejoined_isDone, rejoined_stepsPassed]
+
+/-- A task held waiting for a verifying (`waitVerifying`): only its wait changes. -/
+def Waited (t : Task) : Task := { t with wait := WaitVerifying }
+
+/-- What `waitVerifying` leaves of a task: the task, or the task held waiting for the verifying. -/
+theorem verifyingHeld_cases (t : Task) : verifyingHeld t = t ∨ verifyingHeld t = Waited t := by
+  unfold verifyingHeld
+  split
+  · exact Or.inr rfl
+  · exact Or.inl rfl
+
+/-! ## Tasks with some rejoined -/
+
+/-- `b` is `a` with some tasks rejoined, or held waiting for a verifying. -/
+def RejoinLe (a b : List Task) : Prop :=
+  a.length = b.length ∧ ∀ i, b.getD i default = a.getD i default ∨ b.getD i default = Rejoined (a.getD i default) ∨
+    b.getD i default = Waited (a.getD i default)
+
+theorem RejoinLe.refl (a : List Task) : RejoinLe a a := ⟨rfl, fun _ => Or.inl rfl⟩
+
+/-- A field a rejoin and a hold keep reads the same of both lists. -/
+theorem RejoinLe.map {α : Type} {a b : List Task} (h : RejoinLe a b) (f : Task → α)
+    (hf : ∀ t, f (Rejoined t) = f t) : b.map f = a.map f := by
+  apply List.ext_getElem (by simp [h.1])
+  intro i h1 h2
+  have hb : i < b.length := by simpa using h1
+  have ha : i < a.length := by simpa using h2
+  simp only [List.getElem_map]
+  have hi := h.2 i
+  have e1 : b.getD i default = b[i] := by simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hb]
+  have e2 : a.getD i default = a[i] := by simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem ha]
+  rw [e1, e2] at hi
+  rcases hi with hi | hi | hi <;> rw [hi]
+  · exact hf _
+  · let t := a[i]
+    calc
+      f (Waited t) = f (Rejoined (Waited t)) := (hf (Waited t)).symm
+      _ = f (Rejoined t) := rfl
+      _ = f t := hf t
+
+theorem RejoinLe.ids {a b : List Task} (h : RejoinLe a b) : b.map (·.id) = a.map (·.id) :=
+  h.map (·.id) (fun _ => rfl)
+
+theorem RejoinLe.taskOf {a b : List Task} (h : RejoinLe a b) (id : String) :
+    (Workflow.taskOf b id).2 = (Workflow.taskOf a id).2 ∧
+      ((Workflow.taskOf b id).1 = (Workflow.taskOf a id).1 ∨
+        (Workflow.taskOf b id).1 = Rejoined (Workflow.taskOf a id).1 ∨
+        (Workflow.taskOf b id).1 = Waited (Workflow.taskOf a id).1) := by
+  unfold Workflow.taskOf
+  rw [taskIndex_ids h.ids id]
+  generalize taskIndex a id = p
+  obtain ⟨i, ok⟩ := p
+  cases ok
+  · exact ⟨rfl, Or.inl rfl⟩
+  · exact ⟨rfl, h.2 i⟩
+
+/-- A task of `b` whose steps passed is `a`'s, or `a`'s held waiting for a verifying. -/
+theorem RejoinLe.taskOf_passed {a b : List Task} (h : RejoinLe a b) (id : String)
+    (hp : stepsPassed (Workflow.taskOf b id).1 = true) :
+    (Workflow.taskOf b id).2 = (Workflow.taskOf a id).2 ∧
+      ((Workflow.taskOf b id).1 = (Workflow.taskOf a id).1 ∨
+        (Workflow.taskOf b id).1 = Waited (Workflow.taskOf a id).1) := by
+  obtain ⟨hok, hv⟩ := h.taskOf id
+  rcases hv with hv | hv | hv
+  · exact ⟨hok, Or.inl hv⟩
+  · rw [hv, rejoined_stepsPassed] at hp
+    exact absurd hp (by decide)
+  · exact ⟨hok, Or.inr hv⟩
+
+/-! ## Loops that stop early -/
+
+/-- Two lists related element by element. -/
+inductive All2 {α : Type} (rel : α → α → Prop) : List α → List α → Prop
+  | nil : All2 rel [] []
+  | cons {u v : α} {l m : List α} : rel u v → All2 rel l m → All2 rel (u :: l) (v :: m)
+
+theorem forIn_congr_mem {α β : Type} (L : List α) (init : β) (f g : α → β → Id (ForInStep β))
+    (h : ∀ a ∈ L, ∀ b, f a b = g a b) : forIn L init f = forIn L init g := by
+  induction L generalizing init with
+  | nil => rfl
+  | cons a L ih =>
+    rw [List.forIn_cons, List.forIn_cons, h a List.mem_cons_self init]
+    congr 1
+    funext r
+    cases r with
+    | done _ => rfl
+    | yield r => exact ih r fun a ha b => h a (List.mem_cons_of_mem _ ha) b
+
+/-- A loop that stops early with a result where a check fails, and otherwise goes on with no result, ends with no
+result only where the check held of every element. -/
+theorem forIn_none_all {α R A : Type} (P : α → Prop) (f : α → Option R × A → Id (ForInStep (Option R × A)))
+    (hf : ∀ a acc, (P a ∧ ∃ acc', f a (none, acc) = .yield (none, acc')) ∨
+      ∃ r acc', f a (none, acc) = .done (some r, acc')) :
+    ∀ (L : List α) (acc : A), (forIn L ((none : Option R), acc) f).1 = none → ∀ a ∈ L, P a
+  | [], _, _ => fun _ h => by simp at h
+  | a :: L, acc, hn => by
+    rw [List.forIn_cons] at hn
+    rcases hf a acc with ⟨hp, acc', he⟩ | ⟨r, acc', he⟩
+    · rw [he] at hn
+      intro b hb
+      rcases List.mem_cons.mp hb with rfl | hb
+      · exact hp
+      · exact forIn_none_all P f hf L acc' hn b hb
+    · rw [he] at hn
+      simp at hn
+
+/-- A loop whose only early stop is with the result `v` ends with no result or with `v`. -/
+theorem forIn_some_val {α R A : Type} (v : R) (f : α → Option R × A → Id (ForInStep (Option R × A)))
+    (hf : ∀ a acc, (∃ acc', f a (none, acc) = .yield (none, acc')) ∨ ∃ acc', f a (none, acc) = .done (some v, acc')) :
+    ∀ (L : List α) (acc : A) (r : R), (forIn L ((none : Option R), acc) f).1 = some r → r = v
+  | [], _, _, h => by simp at h
+  | a :: L, acc, r, hn => by
+    rw [List.forIn_cons] at hn
+    rcases hf a acc with ⟨acc', he⟩ | ⟨acc', he⟩
+    · rw [he] at hn
+      exact forIn_some_val v f hf L acc' r hn
+    · rw [he] at hn
+      exact (Option.some.inj hn).symm
+
+/-- Two loops over related lists, each pass of the second the first's, or an early stop with a result: where the
+second never stops early, both run alike. -/
+theorem forIn_rel {α R A : Type} (rel : α → α → Prop) (fA fB : α → Option R × A → Id (ForInStep (Option R × A)))
+    (h : ∀ u v acc, rel u v → fB u (none, acc) = fA v (none, acc) ∨ ∃ r acc', fB u (none, acc) = .done (some r, acc'))
+    (hyA : ∀ v acc s', fA v (none, acc) = .yield s' → s'.1 = none) :
+    ∀ (lB lA : List α), All2 rel lB lA → ∀ acc : A,
+      (forIn lB ((none : Option R), acc) fB).1 = none →
+        forIn lB ((none : Option R), acc) fB = forIn lA ((none : Option R), acc) fA
+  | [], [], _, _, _ => rfl
+  | [], _ :: _, hr, _, _ => nomatch hr
+  | _ :: _, [], hr, _, _ => nomatch hr
+  | u :: lB, v :: lA, hr, acc, hn => by
+    cases hr with
+    | cons huv hrest =>
+      rw [List.forIn_cons, List.forIn_cons] at *
+      rcases h u v acc huv with he | ⟨r, acc', he⟩
+      · rw [he] at hn ⊢
+        generalize hfa : fA v (none, acc) = q at hn ⊢
+        cases q with
+        | done s => rfl
+        | yield s =>
+          have hs : s.1 = none := hyA v acc s hfa
+          obtain ⟨s1, s2⟩ := s
+          simp only at hs
+          subst hs
+          exact forIn_rel rel fA fB h hyA lB lA hrest s2 hn
+      · rw [he] at hn
+        simp at hn
+
+theorem all2_self {α : Type} (l : List α) : All2 (· = ·) l l := by
+  induction l with
+  | nil => exact All2.nil
+  | cons a l ih => exact All2.cons rfl ih
+
+/-! ## What the joins read -/
+
+theorem visitInputs_rej {a b : List Task} (h : RejoinLe a b) :
+    ∀ (fuel : Nat) (id : String) (acc : List String × List String),
+      visitInputs b fuel id acc = visitInputs a fuel id acc
+  | 0, _, _ => rfl
+  | fuel + 1, id, (seen, found) => by
+    have ih := visitInputs_rej h fuel
+    obtain ⟨hok, hv⟩ := h.taskOf id
+    simp only [visitInputs]
+    generalize Workflow.taskOf b id = p at hok hv
+    generalize Workflow.taskOf a id = q at hok hv
+    obtain ⟨u, ok⟩ := p
+    obtain ⟨v, ok'⟩ := q
+    dsimp only at hok hv ⊢
+    subst hok
+    have himp : implements u = implements v := by rcases hv with rfl | rfl | rfl <;> rfl
+    have hn : u.needs = v.needs := by rcases hv with rfl | rfl | rfl <;> rfl
+    have hfun : (fun acc need => visitInputs b fuel need acc) = (fun acc need => visitInputs a fuel need acc) := by
+      funext acc need; exact ih need acc
+    simp only [himp, hn, hfun]
+
+theorem implementationInputs_rej {a b : List Task} (h : RejoinLe a b) (t : Task) :
+    implementationInputs b t = implementationInputs a t := by
+  have hneeds : b.map (fun u => u.needs.length) = a.map (fun u => u.needs.length) :=
+    h.map _ (fun _ => rfl)
+  have hfuel : needsFuel b t = needsFuel a t := by unfold needsFuel; rw [hneeds]
+  unfold implementationInputs
+  simp only [hfuel, visitInputs_rej h]
+  congr 1
+  congr 1
+  funext s
+  congr 1
+  exact forIn_congr_ids h.ids _ _ fun u v r huv => by simp only [huv]
+
+/-- Where the join of `t` is ready, each task it joins passed. -/
+theorem joinInputs_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t).2 = true) :
+    ∀ id ∈ t.needs ++ implementationInputs tasks t, stepsPassed (Workflow.taskOf tasks id).1 = true := by
+  unfold joinInputs at hr
+  simp only [Id.run_bind] at hr
+  revert hr
+  generalize t.needs ++ implementationInputs tasks t = L
+  intro hr
+  split at hr
+  · rename_i r heq
+    have hv := forIn_some_val ([], false) _ (fun a acc => by
+      dsimp only
+      split
+      · exact Or.inr ⟨_, rfl⟩
+      · split <;> exact Or.inl ⟨_, rfl⟩) L [] r heq
+    rw [hv] at hr
+    exact absurd hr (by decide)
+  · rename_i heq
+    refine forIn_none_all (fun id => stepsPassed (Workflow.taskOf tasks id).1 = true) _ (fun a acc => ?_) L [] heq
+    dsimp only
+    split
+    · exact Or.inr ⟨_, _, rfl⟩
+    · rename_i hc
+      refine Or.inl ⟨?_, ?_⟩
+      · simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at hc
+        simpa using hc.1.2
+      · split <;> exact ⟨_, rfl⟩
+
+/-- Where the join of `t` is ready on `b`, it is the same join on `a`. -/
+theorem joinInputs_rej {a b : List Task} (h : RejoinLe a b) (t : Task) (hr : (joinInputs b t).2 = true) :
+    joinInputs b t = joinInputs a t := by
+  have hp := joinInputs_passed b t hr
+  rw [implementationInputs_rej h t] at hp
+  unfold joinInputs
+  rw [implementationInputs_rej h t]
+  dsimp only
+  congr 2
+  apply forIn_congr_mem
+  intro id hid r
+  obtain ⟨hok, hv⟩ := h.taskOf_passed id (hp id hid)
+  generalize Workflow.taskOf b id = p at hok hv
+  generalize Workflow.taskOf a id = q at hok hv
+  obtain ⟨u, ok⟩ := p
+  obtain ⟨v, ok'⟩ := q
+  dsimp only at hok hv ⊢
+  subst hok
+  rcases hv with rfl | rfl <;> rfl
+
+theorem joinedCurrent_rej {a b : List Task} (h : RejoinLe a b) (t : Task) (hr : (joinInputs b t).2 = true) :
+    joinedCurrent b t = joinedCurrent a t := by
+  unfold joinedCurrent
+  rw [joinInputs_rej h t hr]
+
+theorem joinReady_rej {a b : List Task} (h : RejoinLe a b) (t : Task) (hr : (joinInputs b t).2 = true) :
+    (joinInputs a t).2 = true := by
+  rw [← joinInputs_rej h t hr]; exact hr
+
+theorem inputsDone_rej {a b : List Task} (h : RejoinLe a b) (t : Task) (hd : inputsDone b t = true) :
+    inputsDone a t = true := by
+  unfold inputsDone at hd ⊢
+  rw [List.all_eq_true] at hd ⊢
+  intro id hid
+  have hb := hd id hid
+  obtain ⟨hok, hv⟩ := h.taskOf id
+  rcases hv with hv | hv | hv
+  · rw [← hok, ← hv]; exact hb
+  · rw [hv, rejoined_inputDone] at hb
+    simp at hb
+  · rw [hv] at hb
+    rw [← hok]
+    exact hb
+
+/-! ## What the attesters' coverage reads -/
+
+/-- A state `sb` is `sa` with some tasks rejoined or held waiting for a verifying, as the attestation readers read
+it. -/
+structure Rej (sa sb : State) : Prop where
+  tasks : RejoinLe sa.tasks sb.tasks
+  attests : sb.attests = sa.attests
+  evidence : sb.evidence = sa.evidence
+
+theorem attestedInputs_rej {sa sb : State} (h : Rej sa sb) (t : Task) (p : Int64) :
+    attestedInputs sb t p = attestedInputs sa t p := by
+  unfold attestedInputs
+  rw [h.attests, implementationInputs_rej h.tasks t]
+
+theorem attesterCovered_rejoined (s : State) (u : Task) : attesterCovered s (Rejoined u) = attesterCovered s u := rfl
+
+theorem implementationInputs_rejoined (tasks : List Task) (u : Task) :
+    implementationInputs tasks (Rejoined u) = implementationInputs tasks u := rfl
+
+theorem attesterCovered_waited (s : State) (u : Task) : attesterCovered s (Waited u) = attesterCovered s u := rfl
+
+theorem implementationInputs_waited (tasks : List Task) (u : Task) :
+    implementationInputs tasks (Waited u) = implementationInputs tasks u := rfl
+
+/-- Where an attester covers its inputs on `sb`, it covers them on `sa`: an input it reads passed on `sb` passed on
+`sa`, at the same head. -/
+theorem attesterCovered_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hc : attesterCovered sb t = true) :
+    attesterCovered sa t = true := by
+  unfold attesterCovered at hc ⊢
+  simp only [Id.run_bind, attestedInputs_rej h, h.evidence] at hc ⊢
+  split at hc
+  · rename_i r heq
+    have hr := forIn_some_val false _ (fun x acc => by
+      dsimp only
+      split
+      · simp only [Rows.id_bind]
+        split
+        · rename_i r' heq'
+          have := forIn_some_val false _ (fun id u => by
+            try dsimp only
+            split
+            · exact Or.inr ⟨(), rfl⟩
+            · exact Or.inl ⟨(), rfl⟩) _ () r' heq'
+          subst this
+          exact Or.inr ⟨acc, rfl⟩
+        · exact Or.inl ⟨_, rfl⟩
+      · exact Or.inl ⟨_, rfl⟩) t.line 1 r heq
+    rw [hr] at hc
+    exact absurd hc (by decide)
+  · rename_i heq
+    rw [← forIn_rel (· = ·) _ _ ?hh ?hy t.line t.line (all2_self _) 1 heq, heq]
+    · rfl
+    case hh =>
+      intro u v acc huv
+      subst huv
+      dsimp only
+      by_cases hsp : isStepPlace t acc = true
+      · simp only [hsp, ↓reduceIte, Rows.id_bind]
+        split
+        · rename_i r heq'
+          exact Or.inr ⟨r, acc, rfl⟩
+        · rename_i heq'
+          left
+          rw [← forIn_rel (· = ·) _ _ ?ih ?iy _ _ (all2_self _) () heq', heq']
+          case ih =>
+            intro id id' w hid
+            subst hid
+            try dsimp only
+            obtain ⟨hok, hv⟩ := h.tasks.taskOf id
+            generalize Workflow.taskOf sb.tasks id = p at hok hv
+            generalize Workflow.taskOf sa.tasks id = q at hok hv
+            obtain ⟨tb, ok⟩ := p
+            obtain ⟨ta, ok'⟩ := q
+            dsimp only at hok hv ⊢
+            subst hok
+            rcases hv with rfl | rfl | rfl
+            rotate_right
+            · exact Or.inl rfl
+            · exact Or.inl rfl
+            · by_cases hcb : ((!(evidenceOf sa.evidence id t.id acc).2 || (Rejoined ta).passedHead == "" ||
+                  id != t.id && !stepsPassed (Rejoined ta) ||
+                  (evidenceOf sa.evidence id t.id acc).1.sourceHead != (Rejoined ta).passedHead ||
+                  (evidenceOf sa.evidence id t.id acc).1.verdict != VerdictPass ||
+                  (evidenceOf sa.evidence id t.id acc).1.readHead == "") = true)
+              · right
+                exact ⟨false, (), by rw [if_pos hcb]; rfl⟩
+              · left
+                have hca : ¬ ((!(evidenceOf sa.evidence id t.id acc).2 || ta.passedHead == "" ||
+                    id != t.id && !stepsPassed ta ||
+                    (evidenceOf sa.evidence id t.id acc).1.sourceHead != ta.passedHead ||
+                    (evidenceOf sa.evidence id t.id acc).1.verdict != VerdictPass ||
+                    (evidenceOf sa.evidence id t.id acc).1.readHead == "") = true) := by
+                  intro hca
+                  apply hcb
+                  simp only [rejoined_stepsPassed, Bool.not_false, Bool.and_true] at hcb ⊢
+                  simp only [Bool.or_eq_true, Bool.and_eq_true] at hca ⊢
+                  show _
+                  rcases hca with ((((h1 | h1) | ⟨h1, -⟩) | h1) | h1) | h1
+                  · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl h1))))
+                  · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inr h1))))
+                  · exact Or.inl (Or.inl (Or.inl (Or.inr h1)))
+                  · exact Or.inl (Or.inl (Or.inr h1))
+                  · exact Or.inl (Or.inr h1)
+                  · exact Or.inr h1
+                simp only [hcb, hca, ↓reduceIte]
+          case iy =>
+            intro id w s' hy
+            try dsimp only at hy
+            split at hy
+            · cases hy
+            · cases hy; rfl
+      · simp only [hsp, Bool.false_eq_true, ↓reduceIte]
+        first | exact Or.inl rfl | exact Or.inl trivial | simp
+    case hy =>
+      intro v acc s' hy
+      try dsimp only at hy
+      split at hy
+      · simp only [Rows.id_bind] at hy
+        split at hy
+        · cases hy
+        · cases hy; rfl
+      · cases hy; rfl
+
+theorem visitReads_rej {a b : List Task} (h : RejoinLe a b) (to : String) :
+    ∀ (fuel : Nat) (id : String) (seen : List String), visitReads b to fuel id seen = visitReads a to fuel id seen
+  | 0, _, _ => rfl
+  | fuel + 1, id, seen => by
+    have ih := visitReads_rej h to fuel
+    obtain ⟨hok, hv⟩ := h.taskOf id
+    simp only [visitReads]
+    generalize Workflow.taskOf b id = p at hok hv
+    generalize Workflow.taskOf a id = q at hok hv
+    obtain ⟨u, ok⟩ := p
+    obtain ⟨v, ok'⟩ := q
+    dsimp only at hok hv ⊢
+    subst hok
+    have hn : u.needs = v.needs := by rcases hv with rfl | rfl | rfl <;> rfl
+    have hfun : (fun (r : Bool × List String) (need : String) => if r.1 then (true, r.2) else
+        visitReads b to fuel need r.2) = (fun r need => if r.1 then (true, r.2) else visitReads a to fuel need r.2) := by
+      funext r need; rw [ih]
+    simp only [hn, ih]
+
+theorem reads_rej {a b : List Task} (h : RejoinLe a b) (fr to : String) : reads b fr to = reads a fr to := by
+  have hneeds : b.map (fun u => u.needs.length) = a.map (fun u => u.needs.length) :=
+    h.map _ (fun _ => rfl)
+  unfold reads
+  rw [hneeds, visitReads_rej h]
+
+theorem containsAttestationHeads_rej {sa sb : State} (h : Rej sa sb) (t : Task) :
+    containsAttestationHeads sb t = containsAttestationHeads sa t := by
+  suffices hHeads : heldAttestationHeads sb t = heldAttestationHeads sa t by
+    simp only [containsAttestationHeads, hHeads]
+  unfold heldAttestationHeads
+  rw [implementationInputs_rej h.tasks t, h.evidence]
+  simp only [reads_rej h.tasks]
+  congr 3
+  funext x r
+  obtain ⟨hok, hv⟩ := h.tasks.taskOf x.task
+  generalize Workflow.taskOf sb.tasks x.task = p at hok hv
+  generalize Workflow.taskOf sa.tasks x.task = q at hok hv
+  obtain ⟨u, ok⟩ := p
+  obtain ⟨v, ok'⟩ := q
+  dsimp only at hok hv ⊢
+  subst hok
+  rcases hv with rfl | rfl | rfl <;> rfl
+
+theorem neededAttestationHeads_rej {sa sb : State} (h : Rej sa sb) (t : Task) :
+    neededAttestationHeads sb t = neededAttestationHeads sa t := by
+  unfold neededAttestationHeads
+  rw [implementationInputs_rej h.tasks t, h.evidence]
+  simp only [reads_rej h.tasks]
+  congr 3
+  funext x r
+  obtain ⟨hok, hv⟩ := h.tasks.taskOf x.task
+  generalize Workflow.taskOf sb.tasks x.task = p at hok hv
+  generalize Workflow.taskOf sa.tasks x.task = q at hok hv
+  obtain ⟨u, ok⟩ := p
+  obtain ⟨v, ok'⟩ := q
+  dsimp only at hok hv ⊢
+  subst hok
+  rcases hv with rfl | rfl | rfl <;> rfl
+
+/-- Where the join of `t` is ready on `sb`, a read of `t`'s own head stands on `sb` exactly where it stands on `sa`: a
+rejoin keeps every input's passed head and the evidence (`readInputs`, main's `ReadStands`). -/
+theorem readStands_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hr : (joinInputs sb.tasks t).2 = true) :
+    readStands sb t = readStands sa t := by
+  have hi : readInputs sb t = readInputs sa t := by
+    unfold readInputs
+    rw [joinInputs_rej h.tasks t hr, neededAttestationHeads_rej h t]
+  unfold readStands
+  rw [hi]
+
+theorem visitInputs_found (tasks : List Task) : ∀ (fuel : Nat) (id : String) (acc : List String × List String),
+    (∀ x ∈ acc.2, implements (taskOf tasks x).1 = true) →
+    ∀ x ∈ (visitInputs tasks fuel id acc).2, implements (taskOf tasks x).1 = true
+  | 0, _, _, h => h
+  | fuel + 1, id, (seen, found), h => by
+    have key : ∀ (l : List String) (acc : List String × List String),
+        (∀ x ∈ acc.2, implements (taskOf tasks x).1 = true) →
+        ∀ x ∈ (l.foldl (fun acc need => visitInputs tasks fuel need acc) acc).2,
+          implements (taskOf tasks x).1 = true := by
+      intro l
+      induction l with
+      | nil => intro acc h; exact h
+      | cons a l ih => intro acc h; exact ih _ (visitInputs_found tasks fuel a acc h)
+    unfold visitInputs
+    split
+    · exact h
+    · generalize hT : taskOf tasks id = p
+      obtain ⟨u, ok⟩ := p
+      dsimp only
+      split
+      · exact h
+      · split
+        · rename_i hu
+          intro x hx
+          rw [List.mem_append, List.mem_singleton] at hx
+          rcases hx with hx | rfl
+          · exact h x hx
+          · rw [hT]; exact hu
+        · exact key _ _ h
+
+/-- An implementation input of a task implements. -/
+theorem mem_implementationInputs_implements {tasks : List Task} {t : Task} {id : String}
+    (h : id ∈ implementationInputs tasks t) : implements (taskOf tasks id).1 = true := by
+  unfold implementationInputs at h
+  simp only [Id.run_pure, Id.run_bind] at h
+  generalize hA : (forIn (m := Id) t.needs (([] : List String), ([] : List String)) fun need s =>
+    pure (ForInStep.yield (visitInputs tasks (needsFuel tasks t) need s))).run = acc at h
+  have hacc : ∀ x ∈ acc.2, implements (taskOf tasks x).1 = true := by
+    rw [← hA]
+    refine forIn_invariant _ _ _ (fun (a : List String × List String) => ∀ x ∈ a.2,
+      implements (taskOf tasks x).1 = true) (fun x hx => by simp at hx) ?_
+    intro need a ha
+    exact visitInputs_found tasks _ need a ha
+  have key : ∀ (l : List Task) (init : List String), (∀ x ∈ init, x ∈ acc.2) →
+      ∀ x ∈ (forIn (m := Id) l init fun u s =>
+        if acc.2.contains u.id = true then pure (ForInStep.yield (s ++ [u.id])) else pure (ForInStep.yield s)).run,
+        x ∈ acc.2 := by
+    intro l init hi
+    refine forIn_invariant _ _ _ (fun (l : List String) => ∀ x ∈ l, x ∈ acc.2) hi ?_
+    intro u l hl
+    split
+    · rename_i hc
+      intro x hx
+      change x ∈ l ++ [u.id] at hx
+      rw [List.mem_append, List.mem_singleton] at hx
+      rcases hx with hx | rfl
+      · exact hl x hx
+      · simpa using hc
+    · exact hl
+  exact hacc id (key tasks [] (fun x hx => by simp at hx) id h)
+
+/-- Where each task `b` rejoined implements nothing, `b` holds each task that implements as `a` does. -/
+theorem RejoinLe.taskOf_implements {a b : List Task} (h : RejoinLe a b)
+    (himp : ∀ i, b.getD i default ≠ a.getD i default → implements (a.getD i default) = false) (id : String)
+    (hi : implements (Workflow.taskOf a id).1 = true) : Workflow.taskOf b id = Workflow.taskOf a id := by
+  unfold Workflow.taskOf at hi ⊢
+  rw [taskIndex_ids h.ids id]
+  generalize taskIndex a id = p at hi ⊢
+  obtain ⟨i, ok⟩ := p
+  cases ok
+  · rfl
+  · simp only [↓reduceIte] at hi ⊢
+    by_cases he : b.getD i default = a.getD i default
+    · rw [he]
+    · rw [himp i he] at hi
+      exact absurd hi (by decide)
+
+/-- Where each task `sb` rejoined or held implements nothing and `t`'s needs are done on `sb`, a read of `t`'s own head
+stands on `sb` exactly where it stands on `sa`: a rejoin takes no need of `t` (a rejoined task is not done), a hold
+changes only a wait, and neither takes an implementation input (each implements). -/
+theorem readStands_rej_done {sa sb : State} (h : Rej sa sb)
+    (himp : ∀ i, sb.tasks.getD i default ≠ sa.tasks.getD i default → implements (sa.tasks.getD i default) = false)
+    (t : Task) (hd : inputsDone sb.tasks t = true) : readStands sb t = readStands sa t := by
+  have hsame : ∀ id ∈ t.needs ++ implementationInputs sa.tasks t,
+      (Workflow.taskOf sb.tasks id).2 = (Workflow.taskOf sa.tasks id).2 ∧
+      ((Workflow.taskOf sb.tasks id).1 = (Workflow.taskOf sa.tasks id).1 ∨
+        (Workflow.taskOf sb.tasks id).1 = Waited (Workflow.taskOf sa.tasks id).1) := by
+    intro id hid
+    rcases List.mem_append.1 hid with hn | hm
+    · obtain ⟨hok, hv⟩ := h.tasks.taskOf id
+      rcases hv with hv | hv | hv
+      · exact ⟨hok, Or.inl hv⟩
+      · exfalso
+        unfold inputsDone at hd
+        rw [List.all_eq_true] at hd
+        have hb := hd id hn
+        rw [hv, rejoined_inputDone] at hb
+        simp at hb
+      · exact ⟨hok, Or.inr hv⟩
+    · rw [h.tasks.taskOf_implements himp id (mem_implementationInputs_implements hm)]
+      exact ⟨rfl, Or.inl rfl⟩
+  have hj : joinInputs sb.tasks t = joinInputs sa.tasks t := by
+    unfold joinInputs
+    rw [implementationInputs_rej h.tasks t]
+    dsimp only
+    congr 2
+    apply forIn_congr_mem
+    intro id hid r
+    obtain ⟨hok, hv⟩ := hsame id hid
+    generalize Workflow.taskOf sb.tasks id = p at hok hv
+    generalize Workflow.taskOf sa.tasks id = q at hok hv
+    obtain ⟨u, ok⟩ := p
+    obtain ⟨v, ok'⟩ := q
+    dsimp only at hok hv ⊢
+    subst hok
+    rcases hv with rfl | rfl <;> rfl
+  have hi : readInputs sb t = readInputs sa t := by
+    unfold readInputs
+    rw [hj, neededAttestationHeads_rej h t]
+  unfold readStands
+  rw [hi]
+
+theorem rejoinLe_all2 : ∀ (a b : List Task), RejoinLe a b →
+    All2 (fun u v => u = v ∨ u = Rejoined v ∨ u = Waited v) b a
+  | [], [], _ => All2.nil
+  | [], _ :: _, h => absurd h.1 (by simp)
+  | _ :: _, [], h => absurd h.1 (by simp)
+  | x :: a, y :: b, h => by
+    refine All2.cons (by simpa using h.2 0) (rejoinLe_all2 a b ⟨by simpa using h.1, fun i => ?_⟩)
+    simpa using h.2 (i + 1)
+
+/-- Where the attesters reachable from `required` cover their inputs on `sb`, they do on `sa`, and the required ids
+grow alike. -/
+theorem attestedPass_rej {sa sb : State} (h : Rej sa sb) (required : List String) (x : List String × Bool)
+    (hp : attestedPass sb required = some x) : attestedPass sa required = some x := by
+  unfold attestedPass at hp ⊢
+  simp only [Id.run_bind] at hp ⊢
+  split at hp
+  · rename_i r heq
+    have hr := forIn_some_val none _ (fun u acc => by
+      try dsimp only
+      split
+      · exact Or.inl ⟨_, rfl⟩
+      · split <;> (try dsimp only) <;> split
+        all_goals first
+          | exact Or.inl ⟨_, rfl⟩
+          | (split
+             · exact Or.inr ⟨_, rfl⟩
+             · exact Or.inl ⟨_, rfl⟩)) sb.tasks _ r heq
+    subst hr
+    cases hp
+  · rename_i heq
+    rw [← forIn_rel (fun u v => u = v ∨ u = Rejoined v ∨ u = Waited v) _ _ ?hh ?hy sb.tasks sa.tasks
+      (rejoinLe_all2 _ _ h.tasks) _ heq, heq]
+    · exact hp
+    case hh =>
+      intro u v acc huv
+      try dsimp only
+      have hl : u.line = v.line := by rcases huv with rfl | rfl | rfl <;> rfl
+      have hi : implements u = implements v := by rcases huv with rfl | rfl | rfl <;> rfl
+      have hid : u.id = v.id := by rcases huv with rfl | rfl | rfl <;> rfl
+      have hcov : attesterCovered sb u = attesterCovered sb v := by rcases huv with rfl | rfl | rfl <;> rfl
+      have himpl : implementationInputs sb.tasks u = implementationInputs sa.tasks v := by
+        rcases huv with rfl | rfl | rfl
+        · exact implementationInputs_rej h.tasks u
+        · rw [implementationInputs_rejoined]; exact implementationInputs_rej h.tasks v
+        · rw [implementationInputs_waited]; exact implementationInputs_rej h.tasks v
+      simp only [hl, hi, hid, hcov, himpl]
+      by_cases hc : attesterCovered sb v = true
+      · simp only [hc, attesterCovered_rej h v hc]
+        exact Or.inl trivial
+      · have hcf : attesterCovered sb v = false := by simpa using hc
+        simp only [hcf, Bool.not_false, ↓reduceIte]
+        by_cases h1 : (!v.line.any fun step => step.attests) = true
+        · simp only [h1, ↓reduceIte]
+          exact Or.inl trivial
+        · simp only [h1, Bool.false_eq_true, ↓reduceIte]
+          by_cases h2 : (!implements v) = true
+          · simp only [h2, ↓reduceIte]
+            by_cases h3 : (!(implementationInputs sa.tasks v).any fun id => acc.fst.contains id) = true
+            · simp only [h3, ↓reduceIte]
+              exact Or.inl trivial
+            · simp only [h3, Bool.false_eq_true, ↓reduceIte]
+              exact Or.inr ⟨_, _, rfl⟩
+          · simp only [h2, Bool.false_eq_true, ↓reduceIte]
+            by_cases h3 : (![v.id].any fun id => acc.fst.contains id) = true
+            · simp only [h3, ↓reduceIte]
+              exact Or.inl trivial
+            · simp only [h3, Bool.false_eq_true, ↓reduceIte]
+              exact Or.inr ⟨_, _, rfl⟩
+    case hy =>
+      intro v acc s' hy
+      try dsimp only at hy
+      split at hy
+      · cases hy; rfl
+      · split at hy <;> (try dsimp only at hy) <;> split at hy
+        all_goals first
+          | (cases hy; rfl)
+          | (split at hy
+             · cases hy
+             · cases hy; rfl)
+
+theorem growAttested_rej {sa sb : State} (h : Rej sa sb) :
+    ∀ (fuel : Nat) (r : List String), growAttested sb fuel r = true → growAttested sa fuel r = true
+  | 0, _, _ => rfl
+  | fuel + 1, r, hg => by
+    unfold growAttested at hg ⊢
+    cases hp : attestedPass sb r with
+    | none => rw [hp] at hg; cases hg
+    | some x =>
+      rw [hp] at hg
+      rw [attestedPass_rej h r x hp]
+      obtain ⟨r', g⟩ := x
+      dsimp only at hg ⊢
+      split at hg
+      · rename_i hgt
+        rw [if_pos hgt]
+        exact growAttested_rej h fuel r' hg
+      · rename_i hgt
+        rw [if_neg hgt]
+
+theorem taskAttested_rej {sa sb : State} (h : Rej sa sb) (task : String) (ht : taskAttested sb task = true) :
+    taskAttested sa task = true := by
+  unfold taskAttested at ht ⊢
+  rw [h.tasks.1]
+  exact growAttested_rej h _ _ ht
+
+theorem joinedCurrent_ready (tasks : List Task) (t : Task) (h : joinedCurrent tasks t = true) :
+    (joinInputs tasks t).2 = true := by
+  unfold joinedCurrent at h
+  revert h
+  generalize joinInputs tasks t = p
+  obtain ⟨inputs, ready⟩ := p
+  cases ready
+  · simp
+  · intro _; rfl
+
+/-- **An attestation complete on `sb` is complete on `sa`**: a rejoin makes no task's attestation complete. -/
+theorem complete_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hc : AttestationComplete sb t) :
+    AttestationComplete sa t := by
+  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := hc
+  have hr := joinedCurrent_ready _ _ h2
+  refine ⟨inputsDone_rej h.tasks t h1, ?_, taskAttested_rej h t.id h3, attesterCovered_rej h t h4, ?_, ?_⟩
+  · rw [← joinedCurrent_rej h.tasks t hr]; exact h2
+  · rw [← containsAttestationHeads_rej h t]; exact h5
+  · unfold passedHeadCurrent at h6 ⊢
+    rw [← readStands_rej h t hr]; exact h6
+
+/-- **A gate open on `sb` is open on `sa`**: a rejoined task holds the gate shut on both, and a held one reads alike. -/
+theorem gateOpen_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hg : GateOpen sb t) : GateOpen sa t := by
+  obtain ⟨h1, h2⟩ := hg
+  refine ⟨fun u hu hne => ?_, h2.imp id (complete_rej h t)⟩
+  obtain ⟨i, hi, hiu⟩ := List.getElem_of_mem hu
+  have hib : i < sb.tasks.length := by rw [← h.tasks.1]; exact hi
+  have hga : sa.tasks.getD i default = u := by simp [List.getD_eq_getElem?_getD, hi, hiu]
+  have hmem : sb.tasks.getD i default ∈ sb.tasks := by
+    simp [List.getD_eq_getElem?_getD, hib]
+  rcases h.tasks.2 i with he | he | he
+  · rw [hga] at he
+    rw [he] at hmem
+    exact h1 u hmem hne
+  · rw [hga] at he
+    have hd := h1 _ hmem (by rw [he]; exact hne)
+    rw [he, rejoined_inputDone] at hd
+    exact absurd hd (by decide)
+  · rw [hga] at he
+    have hd := h1 _ hmem (by rw [he]; exact hne)
+    rw [he] at hd
+    exact hd
+
+end RejoinMono
+
+end Workflow
