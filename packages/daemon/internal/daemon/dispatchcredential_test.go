@@ -190,8 +190,9 @@ func TestTheBrokerSettingRefusesABootWithoutThePodIdentity(t *testing.T) {
 // no retry cures refuses the boot in the broker's own words, at its first trade, and Dispatch is
 // never called; a broker answering 503 is logged and traded with again, at the boot gate's pacing,
 // and the boot goes on.
+//
+//nolint:paralleltest // it writes the package variable readinessRetry (fastReadiness).
 func TestAPermanentBrokerRefusalRefusesTheBoot(t *testing.T) {
-	// Not parallel: it writes the package variable readinessRetry (fastReadiness).
 	fastReadiness(t, bootprobe.Retry{Initial: time.Millisecond, Max: 4 * time.Millisecond})
 	const words = "system:serviceaccount:legion:legion-daemon is listed by no exchange entry"
 

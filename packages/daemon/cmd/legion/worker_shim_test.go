@@ -114,8 +114,9 @@ func TestWorkerShimRefusesBeforeDialOrSpawn(t *testing.T) {
 // The command end to end: the hello carries the file's token, the providers directory reaches
 // the child's environment only, and the shim's exit status is the child's — which is what the
 // pane, and the runtime watching it, see.
+//
+//nolint:paralleltest // it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 func TestWorkerShimBridgesTheChildAndExitsWithItsStatus(t *testing.T) {
-	// Not parallel: it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	dir := t.TempDir()
 	socket := testtmp.Socket(t, "s")
 	ln, err := net.Listen("unix", socket)
@@ -146,7 +147,7 @@ func TestWorkerShimBridgesTheChildAndExitsWithItsStatus(t *testing.T) {
 	if code != 7 {
 		t.Fatalf("exit %d, want the child's 7; stderr: %s; stdout: %s", code, stderr.String(), stdout.String())
 	}
-	// The daemon side's report is waited for with no span of its own (testwait.Receive).
+	// The daemon side's report is waited for with testwait.Receive.
 	if err := testwait.Receive(t, "the daemon side of the shim's handshake", daemon); err != nil {
 		t.Fatalf("the daemon side: %v", err)
 	}
@@ -350,9 +351,9 @@ esac
 
 	var stdout, stderr bytes.Buffer
 	started := time.Now()
-	// The shim's return is waited for with no span of its own: the wait for the warm-up must be
+	// The shim's return is waited for with testwait.Receive: the wait for the warm-up must be
 	// bounded, so a shim that waited on it for ever fails here by name before the test binary's
-	// deadline (testwait.Receive), and a shim a loaded machine makes slow passes.
+	// deadline, and a shim a loaded machine makes slow passes.
 	returned := make(chan int, 1)
 	go func() {
 		returned <- run(context.Background(), []string{"legion", "worker-shim",
@@ -427,7 +428,7 @@ esac
 	first.Env = append(os.Environ(), testMainEnv+"=1")
 	var printed bytes.Buffer
 	first.Stdout, first.Stderr = &printed, &printed
-	first.WaitDelay = testwait.Bounded(t, 1<<60, 30*time.Second)
+	first.WaitDelay = testwait.Remaining(t)
 	if err := first.Start(); err != nil {
 		t.Fatalf("start the first shim: %v", err)
 	}
@@ -698,12 +699,11 @@ exit 9
 			command.Env = append(os.Environ(), testMainEnv+"=1")
 			var printed bytes.Buffer
 			command.Stdout, command.Stderr = &printed, &printed
-			// A shim that ran no stop leaves the agent holding these pipes until it gives up on
-			// its own, a minute on, and Wait reads them to their end. The delay that cuts that
-			// read short has no span of its own, only what is left of the test binary's deadline
-			// less 30 s (testwait.Bounded): a span would cut short a read of the shim's last lines
-			// that a loaded machine made slow, and fail the row where the stop ran.
-			command.WaitDelay = testwait.Bounded(t, 1<<60, 30*time.Second)
+			// A shim that ran no stop leaves the agent holding these pipes until it gives up on its
+			// own, a minute on, and Wait reads them to their end. The delay that cuts that read
+			// short is testwait.Remaining's: a short one would cut short a read of the shim's last
+			// lines that a loaded machine made slow, and fail the row where the stop ran.
+			command.WaitDelay = testwait.Remaining(t)
 			if err := command.Start(); err != nil {
 				t.Fatalf("start the shim: %v", err)
 			}
@@ -742,8 +742,9 @@ exit 9
 // quoted in its refusal: each shows the URL as the URL rule writes it (redact.URLCredentials, read
 // from the rule, never written out here), and neither the user name nor the token reaches the
 // pane.
+//
+//nolint:paralleltest // it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 func TestWorkerShimWritesNoURLCredentials(t *testing.T) {
-	// Not parallel: it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	dir := t.TempDir()
 	socket := testtmp.Socket(t, "s")
 	ln, err := net.Listen("unix", socket)
@@ -810,8 +811,9 @@ func TestWorkerShimWritesNoURLCredentials(t *testing.T) {
 // received before hello_ack"). A cut made before the URL rule would stop inside a URL's userinfo,
 // before its "@", where the rule finds no userinfo in what is left and keeps the start of the user
 // name and the password as the URL's host. The shim writes no part of either.
+//
+//nolint:paralleltest // it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 func TestWorkerShimWritesNoPartOfAUserinfoCutBeforeItsAt(t *testing.T) {
-	// Not parallel: it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	// Built as the other tests of this package build one, so the pre-push leak check reads no
 	// credential in the source. The line's first 80 bytes end inside the password, before the "@".
 	const user, pass = "legion-reader", "demopass-not-a-secret-48c1-48c1-48c1-48c1-48c1-48c1"
