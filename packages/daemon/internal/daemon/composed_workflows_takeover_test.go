@@ -494,7 +494,7 @@ func (r *composedTakeover) selectPlan(tree, key string) {
 	r.t.Helper()
 	writer := cliShell{t: r.t, dir: r.t.TempDir(), base: r.baseURL, session: r.architects[tree].session, token: r.scratch.token}
 	r.cli(writer, "artifact", "--issue", key, "--name", "plan.md", "--content",
-		":::plan_task{#"+takeoverTask+" steps=\"implementer,tester\"}\nImplement the selected serialization path.\n:::\n")
+		":::plan_task{#"+takeoverTask+" steps=\"implementer tester\"}\nImplement the selected serialization path.\n:::\n")
 	var summary struct {
 		Documents []struct{ ID, Slug string } `json:"documents"`
 	}
