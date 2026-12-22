@@ -163,7 +163,7 @@ func PutAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, acto
 	if len(read) != 1 {
 		return Attestation{}, false, fmt.Errorf("the read of %s answers %d attestations of id %s, which this write holds", write.Issue, len(read), id)
 	}
-	return read[0], set, nil
+	return read[0], len(set) > 0, nil
 }
 
 // IssueAttestations answers every attestation of one issue, of every generation, in the order of

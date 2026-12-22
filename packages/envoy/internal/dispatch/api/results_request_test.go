@@ -3,13 +3,17 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -252,13 +256,16 @@ func TestACouldNotRunResultIsRecordedWithItsReasonAndCountsForNothing(t *testing
 }
 
 // A pod of the release before this one serves beside it during a rolling deploy, and after a
-// rollback, and reads check_results by the columns it knows: verdict and no outcome. Its reading
-// of a live production or graph check counts every verdict but fail as a pass (liveResultStands,
-// unchanged here from main), so a row whose verdict column said could_not_run would read there as
-// a pass. A could_not_run recorded through this release is kept as a fail whose outcome says
-// could_not_run (verdictColumns): read as that release reads it, with no not_counted, it makes no
-// pass stand on a live check or on a branch check. The control is the row the first version of
-// this change wrote, verdict could_not_run: the same readings take it for a pass.
+// rollback, and reads check_results with its own scanner (previousScanCheckResult, main's
+// scanCheckResult at 5bf0225938b, renamed only): the columns it knows, no outcome, and no
+// not_counted. Its reading of a live production or graph check counts every verdict but fail as a
+// pass (liveResultStands, unchanged here from main), so a row whose verdict column said
+// could_not_run would read there as a pass. A could_not_run recorded through this release is kept
+// as a fail whose outcome says could_not_run (verdictColumns): that scanner, given the stored row,
+// reads a result that makes no pass stand on a before-merge head (subjectState), a live check or a
+// branch check, each function as main has it. The control is Review11983's reproduction on #11983:
+// the same scanner given a row whose verdict column says could_not_run, as the first version of
+// this change stored it, reads a pass on the live check.
 func TestAReleaseThatReadsNoOutcomeReadsACouldNotRunAsAFail(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true}, func(string, string) string { return "diverged" })
@@ -268,29 +275,58 @@ func TestAReleaseThatReadsNoOutcomeReadsACouldNotRunAsAFail(t *testing.T) {
 		"role": "tester", "observed": "The production cluster did not answer.",
 	})), "a tester's could_not_run")
 
-	// The row as the release before reads it: its columns of a result, none of them outcome.
-	old := displaymodel.CheckResult{ID: notRun["id"].(string)}
-	if err := database.Pool.QueryRow(context.Background(), `
-		select verdict, role, commit_sha, failed, skipped, excluded, created_at from check_results where id = $1::uuid
-	`, old.ID).Scan(&old.Verdict, &old.Role, &old.CommitSHA, &old.Failed, &old.Skipped, &old.Excluded, &old.CreatedAt); err != nil {
+	// The stored row, read by the release before's own column list and scanner.
+	old, err := previousScanCheckResult(database.Pool.QueryRow(context.Background(),
+		`select `+previousCheckResultColumns+` from check_results where id = $1::uuid`, notRun["id"]))
+	if err != nil {
 		t.Fatalf("read the row as the release before reads it: %v", err)
 	}
-	moved := false
-	old.CheckWordsMoved = &moved
-	old.CommitStands = &model.ResultCommitStands{Answer: model.CommitAtBasis}
-	stands := func(result displaymodel.CheckResult) (live, branch string) {
+	stands := func(result displaymodel.CheckResult) (before, live, branch displaymodel.CheckPassStands) {
+		moved := false
+		result.CheckWordsMoved = &moved
+		result.CommitStands = &model.ResultCommitStands{Answer: model.CommitAtBasis}
+		head := displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge, Results: []displaymodel.CheckResult{result}}
+		before = displaymodel.CheckPassStands{Answer: subjectState(head, model.CheckBasis{Commit: result.CommitSHA}, nil, nil).Answer}
 		check := displaymodel.CheckBlock{BlockID: "k1", When: checkWhenAfterMerge, Results: []displaymodel.CheckResult{result}}
-		deploy := &displaymodel.CheckDeploy{Program: "widgets", Commit: headCommit, DeployedAt: result.CreatedAt.Add(-time.Minute)}
-		live = liveResultStands(check, comparison{live: true, deploy: deploy, deployHolds: model.ResultCommitStands{Answer: model.CommitAtBasis}}).Answer
-		return live, newestResultStands(check, comparison{}).Answer
+		deploy := &displaymodel.CheckDeploy{Program: "widgets", Commit: result.CommitSHA, DeployedAt: result.CreatedAt.Add(-time.Minute)}
+		live = liveResultStands(check, comparison{live: true, deploy: deploy, deployHolds: model.ResultCommitStands{Answer: model.CommitAtBasis}})
+		return before, live, newestResultStands(check, comparison{})
 	}
-	if live, branch := stands(old); live == model.PassStandsYes || branch == model.PassStandsYes {
-		t.Fatalf("the release before reads a could_not_run row (verdict %q) as pass_stands %s on a live check and %s on a branch check, want no pass",
-			old.Verdict, live, branch)
+	before, live, branch := stands(old)
+	t.Logf("the release before reads the stored could_not_run as verdict %q, not_counted %q: before-merge %s, live %s (%s), branch %s (%s)",
+		old.Verdict, old.NotCounted, before.Answer, live.Answer, live.Reason, branch.Answer, branch.Reason)
+	if before.Answer == model.PassStandsYes || live.Answer == model.PassStandsYes || branch.Answer == model.PassStandsYes {
+		t.Fatal("the release before reads a pass from a could_not_run recorded through this release")
 	}
 	control := old
 	control.Verdict = "could_not_run"
-	if live, _ := stands(control); live != model.PassStandsYes {
-		t.Fatalf("control: a row whose verdict column says could_not_run reads %s on a live check, want yes, the hazard this storage avoids", live)
+	if _, live, _ := stands(control); live.Answer != model.PassStandsYes {
+		t.Fatalf("control: a row whose verdict column says could_not_run reads %s on a live check, want yes, the hazard this storage avoids", live.Answer)
 	}
+}
+
+// previousCheckResultColumns is checkResultColumns as main has it at 5bf0225938b, the release
+// before this one: no request_id and no outcome.
+const previousCheckResultColumns = `id::text, issue_key, check_issue_key, check_artifact_id::text, check_block_id,
+	check_version, check_sha256, role, surface, run, observed, commit_sha, negative_control,
+	failed, skipped, excluded, verdict, screenshots, session, actor, created_at, event_seq, commit_repo`
+
+// previousScanCheckResult is scanCheckResult as main has it at 5bf0225938b, renamed only, the
+// scanner Review11983's reproduction on #11983 copied: it sets no not_counted.
+func previousScanCheckResult(row pgx.Row) (displaymodel.CheckResult, error) {
+	var result displaymodel.CheckResult
+	var actorJSON []byte
+	if err := row.Scan(
+		&result.ID, &result.IssueKey, &result.CheckIssueKey, &result.CheckArtifactID, &result.CheckBlockID,
+		&result.CheckVersion, &result.CheckSHA256, &result.Role, &result.Surface, &result.Run,
+		&result.Observed, &result.CommitSHA, &result.NegativeControl, &result.Failed, &result.Skipped,
+		&result.Excluded, &result.Verdict, &result.Screenshots, &result.Session, &actorJSON,
+		&result.CreatedAt, &result.EventSeq, &result.CommitRepo,
+	); err != nil {
+		return displaymodel.CheckResult{}, err
+	}
+	if err := json.Unmarshal(actorJSON, &result.Actor); err != nil {
+		return displaymodel.CheckResult{}, fmt.Errorf("decode a result's actor: %w", err)
+	}
+	return result, nil
 }
