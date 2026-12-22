@@ -793,7 +793,7 @@ func parseServer(raw string, origins Origins) (Ref, bool) {
 			return documentPage(Ref{Kind: "artifact", IssueKey: key, ID: slug}, query, "v", value)
 		case len(parts) == 4 && (parts[2] == "asks" || parts[2] == "comments" || parts[2] == "messages"):
 			if id, ok := itemSegment(parts[3]); ok {
-				return pageBlock(Ref{Kind: strings.TrimSuffix(parts[2], "s"), IssueKey: key, ID: id}, value), true
+				return pageBlock(Ref{Kind: strings.TrimSuffix(strings.Replace(parts[2], "message", "comment", 1), "s"), IssueKey: key, ID: id}, value), true
 			}
 		}
 		return Ref{}, false
