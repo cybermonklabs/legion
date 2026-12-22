@@ -793,6 +793,8 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_edit_rebuild_test",
+    size = "medium",
+    timeout = "moderate",
     of = "docs_test",
     args = [
         "-test.run",
