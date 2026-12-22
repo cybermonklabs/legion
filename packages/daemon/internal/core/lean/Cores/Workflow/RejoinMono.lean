@@ -460,7 +460,7 @@ plan's attests and the implementation inputs, and keeps a carried mark only wher
 rejoin ends the mark (`Rejoined`), which adds the task to the reads of each step that reads it, and a hold keeps it. -/
 theorem attestedInputs_thins {sa sb : State} (h : Rej sa sb) (t : Task) (p : Int64) :
     Thins (· = ·) (attestedInputs sb t p) (attestedInputs sa t p) := by
-  unfold attestedInputs
+  simp only [attestedInputs_eq]
   rw [h.attests, implementationInputs_rej h.tasks t]
   generalize stepAt t p = sp
   obtain ⟨step, ok⟩ := sp
@@ -488,14 +488,14 @@ theorem attestedInputs_rej {sa sb : State} (h : Rej sa sb) (t : Task) (p : Int64
       else (attestedInputs sb t p).filter fun id => !(Workflow.taskOf sa.tasks id).1.endedUnmerged := by
   by_cases h3 : implements t = true
   · rw [if_pos h3]
-    unfold attestedInputs
+    simp only [attestedInputs_eq]
     rw [h.attests]
     generalize stepAt t p = sp
     obtain ⟨step, ok⟩ := sp
     dsimp only
     rw [if_pos h3, if_pos h3]
   · rw [if_neg h3]
-    unfold attestedInputs
+    simp only [attestedInputs_eq]
     rw [h.attests, implementationInputs_rej h.tasks t]
     generalize stepAt t p = sp
     obtain ⟨step, ok⟩ := sp

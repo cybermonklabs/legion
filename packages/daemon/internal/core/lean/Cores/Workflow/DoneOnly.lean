@@ -151,7 +151,8 @@ def attestedAs (s : State) (X : Task) (place : Int64) (m : Bool) : List String :
 /-- An attesting step reads a task exactly where it reads it for that task's own carried mark. -/
 theorem mem_attestedInputs_iff (s : State) (X : Task) (p : Int64) (id : String) :
     id ∈ attestedInputs s X p ↔ id ∈ attestedAs s X p (taskOf s.tasks id).1.endedUnmerged := by
-  unfold attestedInputs attestedAs
+  unfold attestedAs
+  simp only [attestedInputs_eq]
   rcases stepAt X p with ⟨step, ok⟩
   dsimp only
   by_cases h1 : (!s.attests) = true
@@ -533,7 +534,7 @@ theorem stepAt_attests {X : Task} {p : Int64} (hok : (stepAt X p).2 = true) (ha 
 /-- An id an attester's step reads: the attester has an attesting step, and the id is one `attestedPass` reads. -/
 theorem attests_of_mem {s : State} {X : Task} {p : Int64} {id : String} (h : id ∈ attestedInputs s X p) :
     X.line.any (fun step => step.attests) = true ∧ id ∈ readsOf s X := by
-  unfold attestedInputs at h
+  simp only [attestedInputs_eq] at h
   split at h
   · simp at h
   · generalize hst : stepAt X p = st at h

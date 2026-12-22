@@ -133,6 +133,18 @@ def lastImplementation (t : Task) : Int64 := Id.run do
     p := p - 1
   return 0
 
+def stepAttestationInputs (tasks : List Task) (t : Task) (place : Int64)
+    (filterInputs : List String → List String) : List String :=
+  let (step, ok) := stepAt t place
+  if !ok || !step.attests then []
+  else if implements t then
+    if place < lastImplementation t then [] else [t.id]
+  else filterInputs (implementationInputs tasks t)
+
+/-- Go's `plannedAttestedInputs` (`attest.go`): the inputs the plan names at this step, independent of carry marks. -/
+def plannedAttestedInputs (tasks : List Task) (t : Task) (place : Int64) : List String :=
+  stepAttestationInputs tasks t place id
+
 /-- Go's `attestedInputs` (`attest.go`): what an attesting step at `place` attests. An implementing task attests its own
 work from its last implementation on; any other task attests its implementation inputs, but a task carried from an ended
 change whose work did not merge (`endedUnmerged`): it attests what it joined, and its join reads no such task once its
@@ -140,11 +152,16 @@ steps passed (`joinIds`), so a tester a version adds is covered without a pass o
 def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
   if !s.attests then []
   else
-    let (step, ok) := stepAt t place
-    if !ok || !step.attests then []
-    else if implements t then
-      if place < lastImplementation t then [] else [t.id]
-    else (implementationInputs s.tasks t).filter fun id => !(taskOf s.tasks id).1.endedUnmerged
+    stepAttestationInputs s.tasks t place (fun inputs => inputs.filter fun id => !(taskOf s.tasks id).1.endedUnmerged)
+
+theorem attestedInputs_eq (s : State) (t : Task) (place : Int64) :
+    attestedInputs s t place =
+      (if !s.attests then [] else
+        let (step, ok) := stepAt t place
+        if !ok || !step.attests then []
+        else if implements t then
+          if place < lastImplementation t then [] else [t.id]
+        else (implementationInputs s.tasks t).filter fun id => !(taskOf s.tasks id).1.endedUnmerged) := rfl
 
 def putInput (inputs : List Input) («in» : Input) : List Input :=
   put inputs «in» fun x y => compare x.key y.key
@@ -787,7 +804,7 @@ def reads (tasks : List Task) («from» «to» : String) : Bool :=
 /-- The current plan still names this input at the attester's recorded step. -/
 def attestationNamed (tasks : List Task) (a : Attestation) : Bool :=
   let (attester, found) := taskOf tasks a.attester
-  found && (attestedInputs { (default : State) with tasks := tasks, attests := true } attester a.position).contains a.task
+  found && (plannedAttestedInputs tasks attester a.position).contains a.task
 
 theorem implementationInputs_congr_needs {tasks : List Task} {t u : Task} (h : t.needs = u.needs) :
     implementationInputs tasks t = implementationInputs tasks u := by
@@ -808,11 +825,22 @@ theorem attestationNamed_congr {tasks tasks' : List Task} (a : Attestation)
   have hstep : stepAt t a.position = stepAt u a.position := by unfold stepAt; rw [hline]
   have himpl : implements t = implements u := by unfold implements; rw [hline]
   have hlast : lastImplementation t = lastImplementation u := by unfold lastImplementation; rw [hline]
-  have hread : attestedInputs { (default : State) with tasks := tasks, attests := true } t a.position =
-      attestedInputs { (default : State) with tasks := tasks', attests := true } u a.position := by
-    unfold attestedInputs
+  have hread : plannedAttestedInputs tasks t a.position = plannedAttestedInputs tasks' u a.position := by
+    unfold plannedAttestedInputs stepAttestationInputs
     rw [hstep, himpl, hlast, hid, hinputs]
   simp only [attestationNamed, ht, hu, hfound, hread]
+
+-- The carry mark stops a live report naming this input, but it does not change what the plan names.
+example :
+    let input : Task := { (default : Task) with id := "a", line := [{ (default : LineStep) with implements := true }] }
+    let attester : Task := { (default : Task) with
+      id := "t", needs := ["a"], line := [{ (default : LineStep) with attests := true }] }
+    let unmarked : State := { (default : State) with attests := true, tasks := [input, attester] }
+    let marked : State := { unmarked with tasks := [{ input with endedUnmerged := true }, attester] }
+    let evidence : Attestation := { (default : Attestation) with task := "a", attester := "t", position := 1 }
+    attestationNamed unmarked.tasks evidence = true ∧ attestedInputs unmarked attester 1 = ["a"] ∧
+      attestationNamed marked.tasks evidence = true ∧ attestedInputs marked attester 1 = [] := by
+  decide +kernel
 
 def containsAttestationHeads (s : State) (t : Task) : Bool := Id.run do
   let inputs := implementationInputs s.tasks t

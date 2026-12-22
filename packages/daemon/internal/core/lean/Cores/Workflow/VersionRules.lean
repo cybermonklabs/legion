@@ -209,13 +209,7 @@ def joinInputsUnfiltered (tasks : List Task) (t : Task) : List Input × Bool := 
 /-- The unfiltered attested inputs: every implementation input of a task that implements nothing, a carried need among
 them. -/
 def attestedInputsUnfiltered (s : State) (t : Task) (place : Int64) : List String :=
-  if !s.attests then []
-  else
-    let (step, ok) := stepAt t place
-    if !ok || !step.attests then []
-    else if implements t then
-      if place < lastImplementation t then [] else [t.id]
-    else implementationInputs s.tasks t
+  if !s.attests then [] else plannedAttestedInputs s.tasks t place
 
 /-! ## The routes into verifying -/
 
@@ -755,7 +749,7 @@ theorem carried_unmerged_base (tasks : List Task) (t : Task)
 task carried from an ended change whose work did not merge. -/
 theorem attested_not_carried (s : State) (t : Task) (p : Int64) (id : String) (hi : implements t = false)
     (h : id ∈ attestedInputs s t p) : (taskOf s.tasks id).1.endedUnmerged = false := by
-  unfold attestedInputs at h
+  simp only [attestedInputs_eq] at h
   split at h
   · simp at h
   · generalize hst : stepAt t p = st at h
@@ -832,7 +826,8 @@ theorem joinIds_unmarked (tasks : List Task) (t : Task) (id : String)
 theorem attested_unmarked (s : State) (X : Task) (p : Int64) (id : String)
     (hm : (taskOf s.tasks id).1.endedUnmerged = false) :
     id ∈ attestedInputs s X p ↔ id ∈ attestedInputsUnfiltered s X p := by
-  unfold attestedInputs attestedInputsUnfiltered
+  unfold attestedInputsUnfiltered plannedAttestedInputs stepAttestationInputs
+  simp only [attestedInputs_eq]
   rcases stepAt X p with ⟨step, ok⟩
   dsimp only
   by_cases h1 : (!s.attests) = true
