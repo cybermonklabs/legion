@@ -35,7 +35,8 @@ const RootEnv = "LEGION_E2E_REPO_ROOT"
 const PrebuiltEnv = "LEGION_E2E_PREBUILT_ENVOY"
 
 // dispatchCommand is the Dispatch server's command, which this package gives a test only as the
-// test build: `go build -tags dispatchTestTag`, the build that holds the test hooks.
+// test build: `go build -tags testhooks`, which compiles in any test hook that builds only under
+// that tag.
 const (
 	dispatchCommand = "./cmd/dispatch"
 	dispatchTestTag = "testhooks"
