@@ -18,6 +18,7 @@ Three differences remain:
 - Bazel's `postgres_bun` service runs on a separate server. The Job gives those tests a separate 4,096-iteration login on its primary server.
 
 Before the first step, the Job reads each setting back and checks that the role is a superuser.
+A mismatched setting or a role that is not a superuser stops the Job before it reports a test verdict.
 It stops before any verdict unless each sidecar refuses a wrong password with PostgreSQL error code `28P01`.
 The Job records the settings and the database's locale in `run.json`.
 The Job exports the database URL that `ci.yaml` exports as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, and `LEGION_E2E_PG_DSN`.
