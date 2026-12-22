@@ -33,7 +33,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
-  The store's retired-index list is the one a recurring rebuild of the database's indexes reads, and it rebuilds no index on it.
+  A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
@@ -53,7 +53,8 @@ The three share one module, which pins their dependency versions, and one image;
 - Dispatch reads the result of a check carrying `ci_check` from CI, and refuses an agent's (`CHECK_PROVED_BY_CI`); it refuses a `ci_check` naming `merge-bot` or `merge-window`, which prove no check (`INVALID_CI_CHECK`).
   A ci-ok run that started at or after 2026-12-19T02:00:00Z proves no check, since ci-ok is a roll-up of every job and a check names the job or target that proves it, and the newest ci-ok run from before then still decides a check whatever later ci-ok runs its head holds (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`; the CI record keeps that run for the check states settler, `cistore.Check.BeforeCIOKEnd`).
   A document write that introduces a `ci_check` naming ci-ok is refused, and settlement deletes one a browser introduces; a check the document held with it in its newest version from before 2026-12-19T02:00:00Z keeps it.
-  Dispatch records GitHub's commit statuses, which the listener drops since they name no pull request; a commit status and a check run of the same name stay separate entries, so one cannot retire the other.
+  Dispatch records GitHub's commit statuses, which the listener records none of, since a status names no pull request; with `ENVOY_GITHUB_CI_COPIES=on` it publishes a status's copy alone.
+  A commit status and a check run of the same name stay separate entries, so one cannot retire the other.
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 

@@ -632,6 +632,12 @@
   },
   {
     "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
     "operation": "ack",
     "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.delivery-events.1.1.1.1.0",
     "crosses": true
