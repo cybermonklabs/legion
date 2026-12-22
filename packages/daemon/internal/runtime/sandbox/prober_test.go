@@ -343,16 +343,11 @@ func newBubbleProbeRig(t *testing.T) bubbleProbeRig {
 	return b
 }
 
-// eventuallyInBubble fails the test unless ok holds within bubbleWait of the bubble's clock, asking
-// it at testwait's pace (testwait.WithinPolling).
 func (g bubbleProbeRig) eventuallyInBubble(what string, ok func() bool) {
 	g.t.Helper()
 	testwait.WithinPolling(g.t, bubbleWait, testwait.Poll, what, ok)
 }
 
-// startWatchedInBubble runs start, which starts a runtime's informers on the rig's fakes, failing the
-// test on its error, and waits (eventuallyInBubble) until those informers have opened a watch of
-// each of informerResources more than before it ran (countWatches).
 func (g bubbleProbeRig) startWatchedInBubble(start func() error) {
 	g.t.Helper()
 	before := g.openedWatches()

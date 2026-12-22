@@ -500,10 +500,6 @@ func (g *rig) stepTo(fc *clocktest.Fake, at time.Time, ended func() bool) {
 	}
 }
 
-// givesUpAt moves fc one recheck at a time (stepTo) to a recheck short of after past began, and
-// fails the test if the wait under test has ended by then (ended); it then moves fc to after past
-// began, and fails the test unless the wait has ended there: both sides of a wait that must give up
-// at after. what names the wait in the failure.
 func (g *rig) givesUpAt(fc *clocktest.Fake, began time.Time, after time.Duration, ended func() bool, what string) {
 	g.t.Helper()
 	g.stepTo(fc, began.Add(after-recheckInterval), ended)
