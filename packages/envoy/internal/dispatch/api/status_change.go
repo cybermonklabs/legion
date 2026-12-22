@@ -526,6 +526,11 @@ func (s *server) planStatusChangeUnderLocks(
 		writes.steps = append(writes.steps, step.issueWriteStep)
 	}
 	steps = planned
+	for _, write := range writes.steps {
+		if _, err := s.authorizeChildStatus(ctx, tx, writer, write, nil, false); err != nil {
+			return statusChangePlan{}, nil, err
+		}
+	}
 	var holds func(string) bool
 	if change.dryRun {
 		holds = func(string) bool { return true }
