@@ -688,7 +688,8 @@ theorem waits_returnInputStep {p : Stepping} {t : Task} {row : Row} {c : Handoff
   unfold returnInputStep
   dsimp only
   split
-  · exact h
+  · rw [shareFailedInput_tasks]
+    exact h
   · have hw := returnedInput_wait p.s id
     generalize returnedInput p.s id = mv at hw ⊢
     have hqt := leftFrom_tasks p (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
@@ -738,9 +739,10 @@ theorem waits_returnAttested {st : Stepping} {ti : Nat} {c : Handoff}
     rw [(SettleFrame.same_tellInputHead _ _ _ _ _).1]
     exact hp
   rcases Bool.eq_false_or_eq_true (aTaskVerifies st.s.tasks) with hv | hv
-  -- while a task verifies the failed inputs are held, each hold writing one task's wait
+  -- while a task verifies the reports are shared and the failed inputs held, each hold writing one task's wait
   · rw [returnAttested_held_trace st ti c ha himp hins hf' hv]
-    exact holdInputs_inv (fun q : Stepping => Waits s r q.s.tasks) (fun _ _ hp => waits_waitVerifying hp) _ _ htells
+    exact holdInputs_inv (fun q : Stepping => Waits s r q.s.tasks) (fun _ _ hp => waits_waitVerifying hp) _ _
+      (shareFailedInputs_preserves (P := fun q : Stepping => Waits s r q.s.tasks) (fun _ _ hp _ => hp) _ _ htells)
   · rw [returnAttested_input_trace st ti c ha himp hins hf' hv, returnInputTrace_loop]
     exact forIn_keep (fun q : Stepping => Waits s r q.s.tasks) htells fun _ _ p hp => waits_returnInputStep hp
 
@@ -828,7 +830,7 @@ theorem ids_returnInputStep (p : Stepping) (t : Task) (row : Row) (c : Handoff) 
   unfold returnInputStep
   dsimp only
   split
-  · rfl
+  · rw [shareFailedInput_tasks]
   · have hmv := returnedInput_id p.s id
     obtain ⟨-, -, hpid⟩ := taskIndex_found hfound
     generalize returnedInput p.s id = mv at hmv ⊢
@@ -881,10 +883,12 @@ theorem ids_returnAttested (st : Stepping) (ti : Nat) (c : Handoff) (hN : (ids s
     rw [(SettleFrame.same_tellInputHead _ _ _ _ _).1]
     exact hq
   rcases Bool.eq_false_or_eq_true (aTaskVerifies st.s.tasks) with hv | hv
-  -- while a task verifies the failed inputs are held, each hold keeping every task's id
+  -- while a task verifies the reports are shared and the failed inputs held, each keeping every task's id
   · rw [returnAttested_held_trace st ti c ha himp hins hf' hv]
     exact holdInputs_inv (fun q : Stepping => ids q.s.tasks = ids st.s.tasks)
-      (fun x ti' hx => (waitVerifying_tasks x ti').2.1.trans hx) _ _ htells
+      (fun x ti' hx => (waitVerifying_tasks x ti').2.1.trans hx) _ _
+      (shareFailedInputs_preserves (P := fun q : Stepping => ids q.s.tasks = ids st.s.tasks) (fun _ _ hp _ => hp) _ _
+        htells)
   · rw [returnAttested_input_trace st ti c ha himp hins hf' hv, returnInputTrace_loop]
     exact forIn_keep (fun q : Stepping => ids q.s.tasks = ids st.s.tasks) htells fun a ha' q hq =>
       (ids_returnInputStep q _ _ _ a (by rw [hq]; exact hfound a ha') (by rw [hq]; exact hN)).trans hq
