@@ -161,6 +161,18 @@ func ownerBaseBeforeRuns(t *testing.T, issues ...record.Issue) (ownerBase, *stor
 	return b, st
 }
 
+// Leave the sign-off requeue out while a fixture exercises an earlier boot repair.
+func migrateOwnerFixtureBeforeSignoff(t *testing.T, st *store.Store) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(m migrations.Migration) bool {
+		return m.Version < stepRunsMigration || m.Version >= signoffNoticeMigrationVersion
+	}))
+}
+
 // putOwnerClaim stores token's claim, the own architect of issue in tree, in state (suspended by by
 // where it is suspended) and in session, as the store holds a claim the daemon launched.
 func putOwnerClaim(t *testing.T, st *store.Store, token claim.Token, tree, issue string, state supervise.ClaimState,
@@ -486,9 +498,7 @@ func TestAnOwnerReleasedByTheReleaseBeforeIsWokenAndToldOnce(t *testing.T) {
 					issue.Key, string(token), base.Add(-2*time.Hour)); err != nil {
 					t.Fatalf("seed the released owner's run with no plan rows in the earlier schema: %v", err)
 				}
-				if _, err := old.Migrate(legacy.ctx); err != nil {
-					t.Fatalf("upgrade the released owner's run with no plan rows: %v", err)
-				}
+				migrateOwnerFixtureBeforeSignoff(t, old)
 				r = &acceptanceRig{ownerBase: legacy, st: outboxTreeStore(t, legacy.pool, issue.Key), issue: issue, token: token, task: "default"}
 				putOwnerClaim(t, r.st, token, issue.Tree, issue.Key, supervise.StateSuspended, supervise.SuspendedByReleased, "ses-owner")
 				r.exec(`update claims set step_at = $1 where token = $2`, base.Add(-3*time.Hour), string(token))
@@ -676,9 +686,6 @@ const generationBoundsMigration = 20261215102522
 // before holds none of it either.
 const signOffTimeMigration = 20261217084900
 
-// The sign-off commit migration also needs the table the step-runs migration creates.
-const signOffReadCommitMigration = 20261222042641
-
 // noRoundCountMigration drops the round counts of phases and plan_tasks
 // (20261217084908_no_round_count), columns the step runs copy, so it applies only after the step
 // runs; the release before writes those columns.
@@ -686,12 +693,10 @@ const noRoundCountMigration = 20261217084908
 
 // A database the release before wrote, filled by plain SQL in the columns of that release, holds
 // one issue at accepting on the default steps and another at retro, each with its open run that
-// an earlier release started with no agent. It boots on this release (Store.Migrate applies the
-// told migration, the step runs' migration, 20261207052831, which names each run's claim, and
-// 20261210084214 and 20261215102522 after it), and each issue goes on: the silent pass queues the accepting issue's owner-step;
-// the test then marks it told on the new columns, as the outbox does at a publish
-// (record.Store.MarkOwnerStepTold), and the root architect's sign_off takes the accepting issue to its retro;
-// the other issue's implementer moves it back to implementing, a new start that resets the told columns.
+// an earlier release started with no agent. The told columns and step-run backfill let the
+// silent pass queue the acceptance and mark it told (record.Store.MarkOwnerStepTold). The
+// sign-off migration leaves that pending notice alone. The root architect's sign_off takes the
+// accepting issue to its retro; the other issue's implementer moves it back to implementing.
 // The control: the same database booted with no told migration fails the mark, whose columns it
 // lacks.
 func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
@@ -706,12 +711,13 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
+	withheld := func(migration migrations.Migration) bool {
 		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
 			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||
 			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration ||
-			migration.Version == signOffReadCommitMigration
-	}))
+			migration.Version == signoffNoticeMigrationVersion
+	}
+	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), withheld))
 	pool := st.Pool()
 	records := record.NewStore()
 	// The two issues in the release before's columns, as that release writes them: it names no
@@ -734,9 +740,9 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 			t.Fatalf("seed the open run of %s with the columns of the release before: %v", run.issue, err)
 		}
 	}
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("boot on this release: %v", err)
-	}
+	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(m migrations.Migration) bool {
+		return !withheld(m) || m.Version == signoffNoticeMigrationVersion
+	}))
 	owner := mustClaimToken(t, "LEGION-208", claim.RoleArchitect)
 	putOwnerClaim(t, st, owner, "LEGION-208", "LEGION-208", supervise.StateIdle, "", "ses-owner")
 	if _, err := pool.Exec(ctx, `update claims set step_at = $1 where token = $2`, before, string(owner)); err != nil {
@@ -754,16 +760,25 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 		return result
 	}
 
+	if before := signoffMigrationOwnerRows(t, pool); len(before) != 0 {
+		t.Fatalf("before the silent pass, owner-steps are queued for %v, want none", signoffMigrationIssues(before))
+	}
 	apply("owner-silent", intake.WorkerSilent{Issue: "LEGION-208", Role: claim.RoleArchitect, Generation: 1, LastStep: before, Bound: ownerBound})
-	var told int
-	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = 'LEGION-208' and kind = 'notice' and payload->>'kind' = 'owner-step'`).Scan(&told); err != nil || told != 1 {
-		t.Fatalf("the pass after the boot queued %d owner-steps (%v), want one", told, err)
+	queued := signoffMigrationOwnerRows(t, pool)
+	if len(queued) != 1 || queued[0].Issue != "LEGION-208" {
+		t.Fatalf("the silent pass queued owner-steps for %v, want one for LEGION-208", signoffMigrationIssues(queued))
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return markOwnerStepTold(ctx, tx, records, "LEGION-208",
 			record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}, record.OwnerTold{Launch: 1, Session: "ses-owner"})
 	}); err != nil {
 		t.Fatalf("mark the owner-step told on the migrated columns: %v", err)
+	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("upgrade to commit-bound sign-off: %v", err)
+	}
+	if after := signoffMigrationOwnerRows(t, pool); len(after) != 1 || after[0].ID != queued[0].ID {
+		t.Fatalf("the sign-off migration left owner-steps %+v, want only row %d from the silent pass", after, queued[0].ID)
 	}
 	var entry record.StepEntry
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {

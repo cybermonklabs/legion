@@ -3399,8 +3399,17 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// ownerStepTold's.
 	var told supervise.Claim
 	if payload.OwnerStep != nil {
-		if err := r.admitOwnerStep(ctx, row, issue, architect, payload); err != nil {
-			return err
+		if admissionErr := r.admitOwnerStep(ctx, row, issue, architect, payload); admissionErr != nil {
+			// A terminal claim cannot register. Settle its notice without asking the listener
+			// to publish, unless another start still owes that claim work.
+			view, err := r.heldClaim(ctx, nil, architect)
+			if err != nil {
+				return err
+			}
+			if state := view.State; record.ClaimEnded(state) {
+				return r.finishNoticeForEndedArchitect(ctx, row, payload, tree, architect, state, architectEnded(tree, state))
+			}
+			return admissionErr
 		}
 		if runs, err := r.ownerStepRuns(ctx, row.Issue, issue.Generation, *payload.OwnerStep); err != nil || !runs {
 			return err
