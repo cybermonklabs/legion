@@ -1,0 +1,30 @@
+{
+  "cases": [
+    {
+      "name": "full",
+      "session": "ses_notice_reader",
+      "subject": "notifications.github.acme.widgets.pull_request.opened",
+      "stream_seq": 4242,
+      "size": 1049049,
+      "event_id": "evt_relay_notice_fixture",
+      "topic": "notifications.github.acme.widgets.pull_request.opened",
+      "repo": "acme/widgets",
+      "trace_id": "trace-relay-notice-fixture",
+      "bare": false,
+      "notice": "{\"event_id\":\"670403851897b35ab10cd46ca9457196\",\"source\":\"envoy\",\"source_event_id\":\"evt_relay_notice_fixture\",\"topic\":\"notifications.github.acme.widgets.pull_request.opened\",\"dedupe_key\":\"envoy.too_large.670403851897b35ab10cd46ca9457196\",\"issued_at\":1800000000000,\"payload_summary\":\"a message too large to deliver: evt_relay_notice_fixture on notifications.github.acme.widgets.pull_request.opened, 1049049 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt_relay_notice_fixture\\\",\\\"original_topic\\\":\\\"notifications.github.acme.widgets.pull_request.opened\\\",\\\"stream_seq\\\":4242,\\\"size\\\":1049049,\\\"frame_size\\\":1049366,\\\"max_payload\\\":1048576,\\\"source\\\":\\\"github\\\",\\\"payload_summary\\\":\\\"acme/widgets#7 opened: a pull request whose frame is too large to relay\\\",\\\"repo\\\":\\\"acme/widgets\\\"}\",\"trace_id\":\"trace-relay-notice-fixture\"}"
+    },
+    {
+      "name": "bare",
+      "session": "ses_notice_reader",
+      "subject": "notifications.github.acme.widgets.pull_request.opened",
+      "stream_seq": 4242,
+      "size": 1049049,
+      "event_id": "evt_relay_notice_fixture",
+      "topic": "notifications.github.acme.widgets.pull_request.opened",
+      "repo": "acme/widgets",
+      "trace_id": "trace-relay-notice-fixture",
+      "bare": true,
+      "notice": "{\"event_id\":\"670403851897b35ab10cd46ca9457196\",\"source\":\"envoy\",\"source_event_id\":\"670403851897b35ab10cd46ca9457196\",\"topic\":\"notifications.github.acme.widgets.pull_request.opened\",\"dedupe_key\":\"envoy.too_large.670403851897b35ab10cd46ca9457196\",\"issued_at\":1800000000000,\"payload_summary\":\"a message too large to deliver: the message at stream sequence 4242 on notifications.github.acme.widgets.pull_request.opened, 1049049 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"original_topic\\\":\\\"notifications.github.acme.widgets.pull_request.opened\\\",\\\"stream_seq\\\":4242,\\\"size\\\":1049049,\\\"frame_size\\\":1049366,\\\"max_payload\\\":1048576,\\\"cut\\\":[\\\"event_id\\\",\\\"source\\\",\\\"payload_summary\\\",\\\"repo\\\",\\\"trace_id\\\"]}\",\"trace_id\":\"670403851897b35ab10cd46ca9457196\"}"
+    }
+  ]
+}
