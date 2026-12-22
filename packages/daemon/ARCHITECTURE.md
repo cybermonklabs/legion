@@ -129,7 +129,14 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The workflow opens, closes and withdraws obligations through `core.Open`, `core.Close` and `core.Moot`.
   The notice core opens no workflow obligation.
   Its state occupies a separate local row per project (`core = 'notice'` in `core_obligation_tables`).
-  `internal/record/store_notice_state.go` owns the SQL for that row and the format that links a notice to its outbox row.
+  `internal/record/store_notice_state.go` owns the SQL for that row and the format that links a notice to the raise that carries it.
+
+- The outbox keeps no message to an agent (`internal/store/raises`).
+  The transaction that raises a notice, controller notice, role message or other message kind writes one row of `message_raises`: its issue, kind, recipient and the ids of the records it names, never its words.
+  The words go to the daemon's carrier in memory once that transaction commits (`raises.Book`), and the outbox's lanes run each raise beside the rows of its lane, through the same executor and notice core (`internal/daemon/outbox_raises.go`).
+  On SIGTERM the carrier delivers what it still can within the stop's budget (`drainRaises`).
+  After an abrupt stop the next boot rebuilds what the record can say again, and writes one message on the issue and one alert for a raise whose words were lost and that the notice core never published (`recoverRaises`).
+  The first boot of the release also carries the message rows the release before left in the outbox.
 
 - An obligation's points are outbox rows of kind `core_point` on a lane of their own (`record.LaneCorePoint`), each due at its point's runner time on the core's clock: a point must apply within the runner's allowance of its time, so it waits behind no start or notice, and a project's pause holds none, since its event starts no turn.
 
