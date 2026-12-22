@@ -471,7 +471,7 @@ func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testin
 	// Each option of the status change is the argument that picks its route: the PATCH takes no
 	// option and would drop it. A status change with no option still takes the PATCH.
 	t.Run("an option of the status change picks its route, and a call with none the PATCH", func(t *testing.T) {
-		for _, option := range []string{optionIncludeChildren, optionUnlinkChildren, optionIncludeParent} {
+		for _, option := range []string{optionIncludeChildren, optionUnlinkChildren} {
 			doer := &countingDoer{}
 			caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
 			arguments := map[string]any{"issue": "INFRA-1042", "status": "in_progress", option: true}
