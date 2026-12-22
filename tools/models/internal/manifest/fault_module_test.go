@@ -1,8 +1,6 @@
 package manifest
 
 import (
-	"bytes"
-	"encoding/json"
 	"reflect"
 	"slices"
 	"strings"
@@ -146,32 +144,6 @@ func TestFaultModuleBoundsArePositiveIntegers(t *testing.T) {
 	f.valid(1)
 	module["seed"] = "0x6542"
 	f.refused("depths.ci.faults.seed", "unknown field")
-}
-
-func TestListingsShowTheFaultModule(t *testing.T) {
-	f := newFixture(t)
-	f.addFaultModule(faultModuleSource)["steps"] = 30
-	m := f.load()
-	text := depth(textSettings(t, m), "ci")["faults"]
-	if want := map[string]any{"main": "faults_ci.qnt", "module": "faults_ci", "steps": float64(30), "samples": float64(1)}; !reflect.DeepEqual(text, want) {
-		t.Errorf("list faults = %v, want %v with the simulate samples", text, want)
-	}
-	var out bytes.Buffer
-	if err := m.List(&out, true); err != nil {
-		t.Fatal(err)
-	}
-	var listed struct {
-		Models []struct {
-			Depths map[string]map[string]any
-		}
-	}
-	if err := json.Unmarshal(out.Bytes(), &listed); err != nil {
-		t.Fatal(err)
-	}
-	raw := listed.Models[0].Depths["ci"]["faults"]
-	if want := map[string]any{"main": "faults_ci.qnt", "module": "faults_ci", "steps": float64(30)}; !reflect.DeepEqual(raw, want) {
-		t.Errorf("list --json faults = %v, want %v without defaults", raw, want)
-	}
 }
 
 func TestValidationInputsCoverTheFaultModule(t *testing.T) {

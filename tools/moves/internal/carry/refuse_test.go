@@ -1,6 +1,7 @@
 package carry_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -245,6 +246,7 @@ func TestCarryRefusesTwoSidedConflictJJNoPushableMarkers(t *testing.T) {
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			h, path := shape.history(t)
+			testrepo.Git(t, h.dir, "tag", "main", h.head)
 			for _, mode := range []string{"--colocate", "--no-colocate"} {
 				ws := filepath.Join(t.TempDir(), "ws")
 				testrepo.JJ(t, filepath.Dir(ws), "git", "clone", mode, h.dir, ws)
@@ -263,10 +265,11 @@ func TestCarryRefusesTwoSidedConflictJJNoPushableMarkers(t *testing.T) {
 					t.Fatalf("%s: @'s conflicted paths are %q, want %s", mode, got, path)
 				}
 				// The labels the report names are the labels jj writes on each side.
-				target, branch := "legion-carry: the target, main@origin", "legion-carry: your branch with the moves applied"
+				const revision = `remote_bookmarks(exact:"main", exact:"origin")`
+				target, branch := "legion-carry: the target, "+revision, "legion-carry: your branch with the moves applied"
 				for _, phrase := range []string{
-					"the target is the side labelled \"" + target + "\"",
-					"your branch with the moves applied is the side labelled \"" + branch + "\" or with @'s own description \"Merge main@origin into the branch\"",
+					fmt.Sprintf("the target is the side labelled %q", target),
+					fmt.Sprintf("your branch with the moves applied is the side labelled %q or with @'s own description %q", branch, "Merge "+revision+" into the branch"),
 					"jj picks per conflict which side it shows as the +++++++ snapshot",
 					"resolve --tool :ours <path>` takes your branch's version and `--tool :theirs` the target's",
 				} {
@@ -275,7 +278,7 @@ func TestCarryRefusesTwoSidedConflictJJNoPushableMarkers(t *testing.T) {
 					}
 				}
 				content := testrepo.Read(t, ws, path)
-				branchLabelled := strings.Contains(content, "\""+branch+"\"") || strings.Contains(content, "\"Merge main@origin into the branch\" (restore destination)")
+				branchLabelled := strings.Contains(content, "\""+branch+"\"") || strings.Contains(content, "\"Merge "+revision+" into the branch\" (restore destination)")
 				if !strings.Contains(content, "\""+target+"\"") || !branchLabelled {
 					t.Fatalf("%s: %s's markers do not carry the labels the report names:\n%s", mode, path, content)
 				}
