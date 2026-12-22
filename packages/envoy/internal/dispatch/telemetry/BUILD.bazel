@@ -231,7 +231,13 @@ filegroup(
         data = [
             "REFERENCE.md",
             "//packages/envoy/internal/eventstoreimage",
-        ],
+        ] + (glob(["schema/*.up.sql"]) if name in [
+            "telemetry_containers_1_test",
+            "telemetry_containers_3_test",
+            "telemetry_containers_4_test",
+            "telemetry_containers_5_test",
+            "telemetry_containers_7_test",
+        ] else []),
         env = {
             "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
             "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],

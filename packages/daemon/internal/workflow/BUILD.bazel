@@ -619,6 +619,7 @@ go_test(
     # After its tests pass, check the held-merge-close and workflow-regression cases.
     check = ":held_merge_close_check",  # keep
     data = [
+        "handoff_line_extract.txt",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/daemon/internal/intake:all_files",  # keep
     ],

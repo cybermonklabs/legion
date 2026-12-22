@@ -303,6 +303,7 @@ go_test(
         anchored(LEGION_BUILDS_CENSUS),
     ],  # keep
     data = glob(["testdata/**"]) + [
+        "troubleshooting_refusals_extract.txt",  # keep
         "//:.github/go-release-targets.json",  # keep
         "//:.github/workflows/release.yaml",  # keep
         "//:deploy/kubernetes/daemon/legion.yaml.example",  # keep
