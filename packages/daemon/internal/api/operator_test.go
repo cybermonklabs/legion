@@ -710,7 +710,7 @@ func (r *childrenWaiter) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 
 // A workflow retry that waits for a child must not be reported as a worker start.
 func TestTheOperatorsRetryThatMovesTheIssueToAwaitingChildrenSaysItWaits(t *testing.T) {
-	const pastImplementing = "the daemon takes it back by itself to the first step of its walk after implementing that stands at or before that start (testing on today's line)," +
+	const pastImplementing = "the daemon takes it back by itself to the first step of its walk after implementing, where that step stands at or before that start (testing on today's line)," +
 		" or to that start where the walk holds none or its pull request merged during the wait (a merge into another issue's branch is no merge of it),"
 	for _, tc := range []struct {
 		role claim.Role
