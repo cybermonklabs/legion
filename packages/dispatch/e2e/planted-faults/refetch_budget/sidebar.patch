@@ -1,0 +1,18 @@
+diff --git a/packages/dispatch/web/src/api/event-feed.ts b/packages/dispatch/web/src/api/event-feed.ts
+index b6f356dd9..8ae007e9d 100644
+--- a/packages/dispatch/web/src/api/event-feed.ts
++++ b/packages/dispatch/web/src/api/event-feed.ts
+@@ -277,6 +277,13 @@ export function useEventFeed({
+         // reader of it (`activity-model`, `event-refresh`) narrows on the type to read the
+         // payload, which the route table carries as `unknown`.
+         const event = raw as DispatchEvent;
++        if (event.type === "issue.updated" && event.issue_key === "OTHER-1") {
++          for (const queryKey of [["issues", "pinned"], ["projects"], ["me", "asks", "waiting-count"]]) {
++            void queryClient.cancelQueries({ queryKey, exact: true }).then(() =>
++              queryClient.refetchQueries({ queryKey, exact: true })
++            );
++          }
++        }
+         if (event.type === "github_repository.invalidated") {
+           invalidateGitHubSnippets(
+             event.payload.every_repository ? undefined : event.payload.repository_ids

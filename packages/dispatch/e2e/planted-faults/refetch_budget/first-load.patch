@@ -1,0 +1,11 @@
+diff --git a/packages/dispatch/web/src/api/client.ts b/packages/dispatch/web/src/api/client.ts
+index f74b78008..1e7112af6 100644
+--- a/packages/dispatch/web/src/api/client.ts
++++ b/packages/dispatch/web/src/api/client.ts
+@@ -1973,5 +1973,6 @@ export class DispatchApiClient {
+   /** What a reference to the issue or one of its documents shows: title, status and each
+    *  document's name, kind and latest version, without the full issue read. */
+   getIssueSummary(key: string) {
++    if (key === "CORE-1") void this.read("/api/v1/issues/{key}/summary", { key });
+     return this.read("/api/v1/issues/{key}/summary", { key });
+   }
