@@ -91,8 +91,9 @@ func ruleText(rule callerRule) string {
 // and a row file's row with no rule, a bearer rule naming no code or one no bearer route gives, a
 // rule of any other kind naming a code of its own, which its kind fixes, a Legion daemon's rule
 // naming no record, a rule that reads a path value its route's path does not hold, a write into
-// the session its path names whose rule holds no session, and a route that admits no credential
-// and writes or resolves an id written short. The table as it stands is refused nothing.
+// the session its path names whose rule holds no session, a route that admits no credential and
+// writes or resolves an id written short, and a route whose rule is a socket's, whose gate no row
+// mounts. The table as it stands is refused nothing.
 func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 	// Not parallel: it writes the package variables routeRegistry and rowRegistry, the
 	// declarations every server of the package reads at register (plantedRefusal).
@@ -144,6 +145,9 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		}},
 		{"an issue creator's rule naming a code", "POST /api/v1/issues", func(route *routeDecl) {
 			route.Caller.Refusal = apicode.IssueCreateScopeRequired
+		}},
+		{"a socket's rule on a route", "GET /api/v1/limits", func(route *routeDecl) {
+			route.Caller = callerRule{Kind: callerSignInOrBrokerToken}
 		}},
 	}
 	for _, plant := range plants {
