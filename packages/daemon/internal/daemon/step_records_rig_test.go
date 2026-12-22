@@ -1343,14 +1343,19 @@ func withOwners(t *testing.T, want []stepWant, owners ...*stepOwner) []stepWant 
 // exactly (owner), and each other of kind step with its session and the model that answered it.
 // The error names the first record that is missing or wrong.
 func stepsHold(read stepRecordsRead, want []stepWant) error {
+	return taskStepsHold(read, "default", want)
+}
+
+// taskStepsHold is stepsHold for the records of task.
+func taskStepsHold(read stepRecordsRead, task string, want []stepWant) error {
 	for _, w := range want {
 		got := read.find(w.kind, w.step, w.attempt)
 		name := fmt.Sprintf("%s %d attempt %d", w.kind, w.step, w.attempt)
 		switch {
 		case got.ID == "":
 			return fmt.Errorf("the read holds no record of %s", name)
-		case got.Task != "default" || got.Role != w.role || got.Type != w.typ || got.Agent == "":
-			return fmt.Errorf("%s is task %q, role %q, type %q, agent %q; want task default, role %q, type %q and an agent", name, got.Task, got.Role, got.Type, got.Agent, w.role, w.typ)
+		case got.Task != task || got.Role != w.role || got.Type != w.typ || got.Agent == "":
+			return fmt.Errorf("%s is task %q, role %q, type %q, agent %q; want task %s, role %q, type %q and an agent", name, got.Task, got.Role, got.Type, got.Agent, task, w.role, w.typ)
 		case got.StartedAt == nil || got.EndedAt == nil || got.Result != w.result:
 			return fmt.Errorf("%s started %v, ended %v with result %q; want a start, an end and %q", name, got.StartedAt, got.EndedAt, got.Result, w.result)
 		case (got.ReturnedTo == nil) != (w.returnedTo == nil) || got.ReturnedTo != nil && *got.ReturnedTo != *w.returnedTo:

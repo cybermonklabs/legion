@@ -1405,11 +1405,14 @@ func retroReportRecorded(retro *record.RunRetro, run uint64) bool {
 // The report of a retro is taken with a commit or without one, and the commit is recorded nowhere:
 // the retro pushes nothing. A plugin before the completion-phase entry (completionPhaseContract)
 // reads the implementer in merging, and after the merge in verifying, as in its retro and attaches
-// the `@-` its workspace stands on. A plugin from that entry posts a rated completion with no
-// verdict and no commit where the claimed record's completionRetroReport is true, and otherwise
-// takes its step path, which attaches the commit of the phase the record's completionPhase names,
-// or the commit its workspace stands on: so does its completion that leaves out the rating, and
-// the agent cannot take that commit away. This route recomputes the selection from its own
+// the `@-` its workspace stands on. A plugin from that entry posts a completion with no verdict
+// and no commit where the claimed record's completionRetroReport is true and the completion is
+// rated, and a plugin from the retro-rating-optional entry (retroRatingOptionalContract) also
+// where that record names no completionPhase or a root architect sends it. Every other completion
+// takes the plugin's step path, which attaches the commit of the phase the record's
+// completionPhase names, or the commit its workspace stands on: so does an unrated completion
+// whose record names a phase, and the agent cannot take that commit away. This route recomputes
+// the selection from its own
 // snapshot, so a retro that began to be served between the record and the completion still reaches
 // this report with that phase's commit. The daemon and the plugins do not deploy together, so a
 // refusal of the commit would end that retro at its bound with no report. The verdict, the wake

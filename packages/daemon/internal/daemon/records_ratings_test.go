@@ -7,7 +7,6 @@
 package daemon
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -78,7 +77,7 @@ func TestTheTwoReadsHoldEachStepAndEachGivenRating(t *testing.T) {
 		}
 		r.deleteNode(deleted.ID)
 		err = r.vRecordsHold(walks)
-		if want := fmt.Sprintf("%s's read holds no record of step %d attempt 1", rated.key, place); err == nil || !strings.Contains(err.Error(), want) {
+		if want := fmt.Sprintf("%s: the read holds no record of step %d attempt 1", rated.key, place); err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("the assertion over the reads without the record of %s's %s = %v, want an error saying %q", rated.key, rated.ratedStep, err, want)
 		}
 	})
@@ -326,11 +325,9 @@ func (r *ownerStepsRig) vRecordsHold(walks []vRecordsWalk) error {
 }
 
 // recordsHold says whether read, the read of w's steps, lists one task, w's, and in it exactly the
-// records of w.records: each of that task and the generation of w's plan, started and ended no
-// earlier, with its role, type, result and return, its owner's agent, session and model, and, on
-// the retro alone, the rating and reason w's retro gave (none where it gave none). The attempt is
-// read by the record's place among the runs of its step (find) and the count of the records. The
-// error names w's issue and the first record that is missing or wrong.
+// records of w.records as taskStepsHold says, each also of the generation of w's plan, ended no
+// earlier than it started, and, on the retro alone, with the rating and reason w's retro gave (none
+// where it gave none). The error names w's issue and the first record that is missing or wrong.
 func (w vRecordsWalk) recordsHold(read stepRecordsRead) error {
 	if len(read.Tasks) != 1 || read.Tasks[0].Task != w.task {
 		var tasks []string
@@ -338,6 +335,9 @@ func (w vRecordsWalk) recordsHold(read stepRecordsRead) error {
 			tasks = append(tasks, task.Task)
 		}
 		return fmt.Errorf("%s's read lists the tasks %v, want its plan's one task %s", w.key, tasks, w.task)
+	}
+	if err := taskStepsHold(read, w.task, w.records); err != nil {
+		return fmt.Errorf("%s: %w", w.key, err)
 	}
 	for _, want := range w.records {
 		got := read.find(want.kind, want.step, want.attempt)
@@ -347,103 +347,53 @@ func (w vRecordsWalk) recordsHold(read stepRecordsRead) error {
 			rating = w.retro
 		}
 		switch {
-		case got.ID == "":
-			return fmt.Errorf("%s's read holds no record of %s", w.key, name)
-		case got.Task != w.task || got.Role != want.role || got.Type != want.typ:
-			return fmt.Errorf("%s's %s is task %q, role %q, type %q; want task %s, role %q, type %q", w.key, name, got.Task, got.Role, got.Type, w.task, want.role, want.typ)
 		case got.Generation != w.generation:
 			return fmt.Errorf("%s's %s is of generation %d, want %d, its plan's", w.key, name, got.Generation, w.generation)
-		case got.StartedAt == nil || got.EndedAt == nil || got.EndedAt.Before(*got.StartedAt) || got.Result != want.result:
-			return fmt.Errorf("%s's %s started %v, ended %v with result %q; want a start, an end no earlier and %q", w.key, name, got.StartedAt, got.EndedAt, got.Result, want.result)
-		case (got.ReturnedTo == nil) != (want.returnedTo == nil) || got.ReturnedTo != nil && *got.ReturnedTo != *want.returnedTo:
-			return fmt.Errorf("%s's %s returned to %v, want %v", w.key, name, got.ReturnedTo, want.returnedTo)
-		case got.Agent != want.owner.agent || got.Session != want.owner.session || got.Model != want.owner.model:
-			return fmt.Errorf("%s's %s names agent %q, session %q and model %q; want %q, %q and %q", w.key, name, got.Agent, got.Session, got.Model,
-				want.owner.agent, want.owner.session, want.owner.model)
+		case got.EndedAt.Before(*got.StartedAt):
+			return fmt.Errorf("%s's %s started %v and ended earlier, %v", w.key, name, got.StartedAt, got.EndedAt)
 		case rating == nil && (got.Rating != nil || got.RatingReason != nil):
 			return fmt.Errorf("%s's %s names the rating %v with the reason %v, want none", w.key, name, got.Rating, got.RatingReason)
 		case rating != nil && (got.Rating == nil || got.RatingReason == nil || *got.Rating != rating.Rating || *got.RatingReason != rating.Reason):
 			return fmt.Errorf("%s's %s names the rating %v with the reason %v, want %d %q", w.key, name, got.Rating, got.RatingReason, rating.Rating, rating.Reason)
 		}
 	}
-	if got := len(read.records()); got != len(w.records) {
-		return fmt.Errorf("%s's read holds %d records, want %d", w.key, got, len(w.records))
-	}
 	return nil
 }
 
-// vRecordsPlansHold says whether read, the read of the project, lists exactly the walks' issues,
-// newest close first, which is the reverse of the walks' order, each closed with the title Dispatch
-// was given for it and its own plan: the plan of its run (workflow.PlanID) at the generation of its
-// records, the owner's document at version 1 with the one task a of its steps, or the default steps
-// with no document; the rating and reason of its retro on the retro's record, or none where the
-// retro gave none (and so none from a completion that is no retro); its count of failed runs; and
-// its time, the earliest start and the latest end of the records of steps, its read of the walk's
-// steps, and their difference in whole seconds. The error names the first issue that is missing or
-// wrong.
+// vRecordsPlansHold says whether read, the read of the project, lists exactly the walks' issues as
+// finishedHold says, newest close first, which is the reverse of the walks' order: the rating of
+// each walk's retro, or none where it gave none (and so none from a completion that is no retro),
+// its count of failed runs, and its time from steps, its read of the walk's steps; and each with its
+// own plan (planHolds). The error names the first issue that is missing or wrong.
 func vRecordsPlansHold(read projectPlansRead, walks []vRecordsWalk, steps map[string]stepRecordsRead) error {
-	if len(read.Issues) != len(walks) {
-		return fmt.Errorf("the read lists %d finished issues, want %d", len(read.Issues), len(walks))
-	}
-	for place := 1; place < len(read.Issues); place++ {
-		if before, after := read.Issues[place-1], read.Issues[place]; after.ClosedAt.After(before.ClosedAt) {
-			return fmt.Errorf("%s closed at %s is listed after %s closed at %s, want the newest close first", after.Issue, after.ClosedAt, before.Issue, before.ClosedAt)
-		}
-	}
-	for place, got := range read.Issues {
-		w := walks[len(walks)-1-place]
-		if got.Issue != w.key {
-			return fmt.Errorf("the read lists %s in place %d, want %s: the walks closed in turn, so the newest close is the last walk's", got.Issue, place+1, w.key)
-		}
-		if err := w.planHolds(got); err != nil {
-			return err
-		}
-		retro := steps[w.key].find("retro", 0, 1)
-		switch {
-		case w.retro == nil && len(got.Ratings) != 0:
-			return fmt.Errorf("%s lists the ratings %+v, want none: its retro gave none", w.key, got.Ratings)
-		case w.retro != nil && len(got.Ratings) != 1:
-			return fmt.Errorf("%s lists the ratings %+v, want its retro's one rating %d", w.key, got.Ratings, w.retro.Rating)
-		case w.retro != nil && (got.Ratings[0].Rating != w.retro.Rating || got.Ratings[0].Reason != w.retro.Reason):
-			return fmt.Errorf("%s lists the rating %d %q, want its retro's %d %q", w.key, got.Ratings[0].Rating, got.Ratings[0].Reason, w.retro.Rating, w.retro.Reason)
-		case w.retro != nil && (got.Ratings[0].StepID != retro.ID || got.Ratings[0].EndedAt == nil || retro.EndedAt == nil ||
-			!got.Ratings[0].EndedAt.Equal(*retro.EndedAt)):
-			return fmt.Errorf("%s lists its rating on the record %s ended %v, want the retro's record %s ended %v", w.key,
-				got.Ratings[0].StepID, got.Ratings[0].EndedAt, retro.ID, retro.EndedAt)
-		}
+	want := make([]ratedWant, len(walks))
+	for place, w := range walks {
 		failed := 0
 		for _, run := range w.runs {
 			if run.failed {
 				failed++
 			}
 		}
-		if got.FailedSteps != failed {
-			return errors.New(failedStepsSay(w.key, got.FailedSteps, failed))
-		}
-		started, ended := steps[w.key].span()
-		seconds := int64(ended.Sub(started) / time.Second)
-		switch {
-		case got.StartedAt == nil || got.EndedAt == nil || got.DurationSeconds == nil:
-			return fmt.Errorf("%s lists started_at %v, ended_at %v and duration_seconds %v, want each", w.key, got.StartedAt, got.EndedAt, got.DurationSeconds)
-		case !got.StartedAt.Equal(started) || !got.EndedAt.Equal(ended) || *got.DurationSeconds != seconds:
-			return fmt.Errorf("%s lists %s to %s, %d seconds, want %s to %s, %d seconds, from its records", w.key, got.StartedAt, got.EndedAt,
-				*got.DurationSeconds, started, ended, seconds)
+		want[len(walks)-1-place] = ratedWant{walkIssue: w.walkIssue, rating: w.retro, failed: failed, steps: steps[w.key]}
+	}
+	if err := finishedHold(read, want); err != nil {
+		return err
+	}
+	for place, got := range read.Issues {
+		if err := walks[len(walks)-1-place].planHolds(got); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// planHolds says whether got, w's issue as the read of the project lists it, is closed with w's
-// title and w's own plan: the plan of w's run at w's generation, from the owner's document at
-// version 1 with the one task a of w's steps, or the default steps, from no document, as the one
-// task default.
+// planHolds says whether got, w's issue as the read of the project lists it, lists w's own plan:
+// the plan of w's run at w's generation (workflow.PlanID), from the owner's document at version 1
+// with the one task a of w's steps, or the default steps, from no document, as the one task
+// default.
 func (w vRecordsWalk) planHolds(got finishedIssueRead) error {
 	plan := got.Plan
 	switch {
-	case got.ClosedAt.IsZero():
-		return fmt.Errorf("%s is listed with no close", w.key)
-	case got.Title != w.title:
-		return fmt.Errorf("%s is listed with the title %q, want %q", w.key, got.Title, w.title)
 	case plan == nil:
 		return fmt.Errorf("%s lists no plan, want its own", w.key)
 	case plan.Issue != w.key || plan.Generation != w.generation || plan.ID != workflow.PlanID(w.key, w.generation):

@@ -208,19 +208,44 @@ type finishedIssueRead struct {
 	FailedSteps     int        `json:"failed_steps"`
 }
 
-// failedStepsSay is how plansHold names an issue whose count of failed steps is got, not want.
+// failedStepsSay is how finishedHold names an issue whose count of failed steps is got, not want.
 func failedStepsSay(issue string, got, want int) string {
 	return fmt.Sprintf("%s lists failed_steps %d, want %d", issue, got, want)
 }
 
-// plansHold says whether read lists exactly the issues of want, in want's order, which is newest
-// close first, each closed, with the title Dispatch was given for it, the default plan of its own
-// run (the plan node the daemon wrote for that issue and the generation of its records,
-// workflow.PlanID, so no two issues list one plan), or no plan for an unplanned one, its rating
-// with its reason on its retro's record (or none), its count of failed steps, and its time: the
-// earliest start and the latest end of the records of its steps, and their difference in whole
-// seconds. The error names the first issue that is missing or wrong.
+// plansHold says whether read lists exactly the issues of want as finishedHold says, each with the
+// default plan of its own run (the plan node the daemon wrote for that issue and the generation of
+// its records, workflow.PlanID, so no two issues list one plan), or no plan for an unplanned one.
+// The error names the first issue that is missing or wrong.
 func plansHold(read projectPlansRead, want []ratedWant) error {
+	if err := finishedHold(read, want); err != nil {
+		return err
+	}
+	for place, w := range want {
+		retro := w.steps.find("retro", 0, 1)
+		switch plan := read.Issues[place].Plan; {
+		case w.unplanned && plan != nil:
+			return fmt.Errorf("%s lists the plan %+v, want none: its run started before the release that writes each run's plan", w.key, *plan)
+		case w.unplanned:
+		case plan == nil:
+			return fmt.Errorf("%s lists no plan, want the default plan", w.key)
+		case plan.Issue != w.key || plan.Generation != retro.Generation || plan.ID != workflow.PlanID(w.key, retro.Generation):
+			return fmt.Errorf("%s lists the plan %s of %s at generation %d, want its own, %s of %s at the generation of its records, %d",
+				w.key, plan.ID, plan.Issue, plan.Generation, workflow.PlanID(w.key, retro.Generation), w.key, retro.Generation)
+		case plan.Source != "default" || plan.ArtifactID != nil || plan.Version != nil || len(plan.Tasks) != 1 ||
+			plan.Tasks[0].ID != "default" || !slices.Equal(plan.Tasks[0].Steps, ownerStepsDefault):
+			return fmt.Errorf("%s lists the plan %+v, want source default with no document and the one task default of %v", w.key, *plan, ownerStepsDefault)
+		}
+	}
+	return nil
+}
+
+// finishedHold says whether read lists exactly the issues of want, in want's order, which is
+// newest close first, each closed, with the title Dispatch was given for it, its rating with its
+// reason on its retro's record (or none), its count of failed steps, and its time: the earliest
+// start and the latest end of the records of its steps, and their difference in whole seconds. It
+// reads no plan. The error names the first issue that is missing or wrong.
+func finishedHold(read projectPlansRead, want []ratedWant) error {
 	if len(read.Issues) != len(want) {
 		return fmt.Errorf("the read lists %d finished issues, want %d", len(read.Issues), len(want))
 	}
@@ -235,24 +260,11 @@ func plansHold(read projectPlansRead, want []ratedWant) error {
 			return fmt.Errorf("the read lists %s in place %d, want %s: want's order is newest close first", got.Issue, place+1, w.key)
 		}
 		retro := w.steps.find("retro", 0, 1)
-		switch plan := got.Plan; {
+		switch {
 		case got.ClosedAt.IsZero():
 			return fmt.Errorf("%s is listed with no close", w.key)
 		case got.Title != w.title:
 			return fmt.Errorf("%s is listed with the title %q, want %q", w.key, got.Title, w.title)
-		case w.unplanned && plan != nil:
-			return fmt.Errorf("%s lists the plan %+v, want none: its run started before the release that writes each run's plan", w.key, *plan)
-		case w.unplanned:
-		case plan == nil:
-			return fmt.Errorf("%s lists no plan, want the default plan", w.key)
-		case plan.Issue != w.key || plan.Generation != retro.Generation || plan.ID != workflow.PlanID(w.key, retro.Generation):
-			return fmt.Errorf("%s lists the plan %s of %s at generation %d, want its own, %s of %s at the generation of its records, %d",
-				w.key, plan.ID, plan.Issue, plan.Generation, workflow.PlanID(w.key, retro.Generation), w.key, retro.Generation)
-		case plan.Source != "default" || plan.ArtifactID != nil || plan.Version != nil || len(plan.Tasks) != 1 ||
-			plan.Tasks[0].ID != "default" || !slices.Equal(plan.Tasks[0].Steps, ownerStepsDefault):
-			return fmt.Errorf("%s lists the plan %+v, want source default with no document and the one task default of %v", w.key, *plan, ownerStepsDefault)
-		}
-		switch {
 		case w.rating == nil && len(got.Ratings) != 0:
 			return fmt.Errorf("%s lists the ratings %+v, want none", w.key, got.Ratings)
 		case w.rating != nil && len(got.Ratings) != 1:

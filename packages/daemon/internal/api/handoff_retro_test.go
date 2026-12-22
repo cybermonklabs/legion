@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -88,16 +89,10 @@ func ratedReport(key string, agent claim.Token, run uint64) intake.RetroReport {
 	return intake.RetroReport{Issue: key, Claim: agent, Generation: run, PlanRating: &record.PlanRating{Rating: retroRating, Reason: retroReason}}
 }
 
-// oneRetroReport says whether got holds exactly the one fact want, the report of a retro, with the
-// rating compared by its value: intake.RetroReport.PlanRating is a pointer, nil for a report that
-// gives none.
+// oneRetroReport says whether got holds exactly the one fact want, the report of a retro, compared
+// by value, the rating it points to included.
 func oneRetroReport(got []intake.Fact, want intake.RetroReport) bool {
-	if len(got) != 1 {
-		return false
-	}
-	report, ok := got[0].(intake.RetroReport)
-	return ok && report.Issue == want.Issue && report.Claim == want.Claim && report.Generation == want.Generation &&
-		(report.PlanRating == nil) == (want.PlanRating == nil) && (want.PlanRating == nil || *report.PlanRating == *want.PlanRating)
+	return len(got) == 1 && reflect.DeepEqual(got[0], intake.Fact(want))
 }
 
 // newRetroAfterCloseClaim records LEGION-208 done with its retro after the close open on its run,

@@ -400,9 +400,9 @@ func TestARetroReportWithNoRatingIsTaken(t *testing.T) {
 			implementer, run := tc.open(t, h)
 
 			completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "the retro of the run", Commit: headSHA}))
-			// The fact carries no rating: the zero rating of the report, as a report that gives none.
+			// The fact carries no rating: a nil PlanRating, as a report that gives none.
 			want := intake.RetroReport{Issue: key, Claim: implementer.token, Generation: run}
-			if got := facts.recorded(); len(got) != 1 || got[0] != intake.Fact(want) {
+			if got := facts.recorded(); !oneRetroReport(got, want) {
 				t.Fatalf("facts = %#v, want the one report %#v, with no rating", got, want)
 			}
 			if retro := runRetroRow(t, h, key, run); retro.EndedAt == nil || retro.EndedBy != record.RetroEndReport || retro.Outcome != record.RetroOutcomePassed {
