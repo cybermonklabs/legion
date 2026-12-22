@@ -42,7 +42,7 @@ type CheckPassStands struct {
 	Answer   string                    `json:"answer" enum:"yes,no,unknown"`
 	Roles    []string                  `json:"roles,omitempty"`
 	NoRole   bool                      `json:"no_role,omitempty"`
-	Reason   string                    `json:"reason,omitempty" enum:"pass_and_fail,fail,no_result,not_placed,read_failed,program_not_named,no_deploy,deploy_not_merged,no_result_from_deploy,no_pull_request_on_branches,not_yet_due"`
+	Reason   string                    `json:"reason,omitempty" enum:"pass_and_fail,fail,no_result,not_placed,read_failed,program_not_named,no_deploy,deploy_not_merged,no_result_from_deploy,no_pull_request_on_branches"`
 	Subjects []model.PassStandsSubject `json:"subjects,omitempty"`
 	Results  []string                  `json:"results,omitempty"`
 	Commit   string                    `json:"commit,omitempty"`
@@ -164,6 +164,6 @@ type CheckBlock struct {
 	// no_pull_request_on_branches means no open or merged pull request is on a branch the
 	// check applies to: one it names, or, when it names none, one no check names.
 	ComparedWith    []model.CheckBasis `json:"compared_with"`
-	ComparedNothing string             `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches,not_yet_due"`
+	ComparedNothing string             `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches"`
 	PassStands      CheckPassStands    `json:"pass_stands"`
 }

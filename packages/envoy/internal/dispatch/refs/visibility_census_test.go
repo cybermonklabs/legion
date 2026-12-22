@@ -230,7 +230,9 @@ var readsWithoutAViewer = map[string]string{
 	"ReadItemIndex":             serverWork + " - a write's read phase reads the item's block index it plans against",
 	"ReadQuestionMapRevisions": noNode + " - the kept revision of each question-map key a sealed validator holds, which a read " +
 		"of the map for its reader put there",
-	"RecordExcerpts":   serverWork,
+	"RecordExcerpts": serverWork,
+	"RecordedBlockTextAt": nodeDetail + " - the results read and the check-states settler read the texts of one check block " +
+		"recorded at exactly its version and at a result's, to answer only whether its words moved (CheckWordsMoved)",
 	"RemovedBlockNode": nodeDetail,
 	"ScopeSources":     serverWork,
 	"SourceText":       serverWork,
