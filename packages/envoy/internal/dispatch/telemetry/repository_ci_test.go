@@ -129,6 +129,16 @@ func loadRepositoryCIFixture(t *testing.T, store *telemetrytest.Store) {
 	}
 }
 
+// repositoryCIQuery answers sql as the admin login. The repository CI views are read by
+// legion_reader, whose role sets no read limit; under legion_dispatch_reader's 5 s a read of the
+// nested views on a loaded machine can time out before it reads a row, which would test the
+// machine, not the figure. TestTheReaderRolesReadTheStoreUnderTheirLimits reads each view as both
+// reader roles.
+func repositoryCIQuery(t *testing.T, store *telemetrytest.Store, sql string) string {
+	t.Helper()
+	return store.Query(t, telemetrytest.Admin, sql)
+}
+
 // replaceRepositoryCIView makes view again from its statement in the migration with old replaced
 // by new, and makes it as the migration wrote it when the test ends.
 func replaceRepositoryCIView(t *testing.T, store *telemetrytest.Store, view, old, new string) {
@@ -271,7 +281,7 @@ func TestRepositoryCIWaitsSplitIntoTheirCriticalPaths(t *testing.T) {
 	store := migratedStore(t)
 	store.StopReader(t)
 	loadRepositoryCIFixture(t, store)
-	query := func(sql string) string { return store.Query(t, telemetrytest.DispatchReader, sql) }
+	query := func(sql string) string { return repositoryCIQuery(t, store, sql) }
 
 	waits := "SELECT kind, substring(head_sha, 1, 4), pull_request, ifNull(toString(wait_seconds), 'open'), is_open, runs FROM events.repository_ci_waits(" + repositoryCIRequired + ") ORDER BY first_run_at"
 	if got, want := query(waits), "pull_request\taaaa\t7\t1560\t0\t2\nmerge_group\tbbbb\t7\t1260\t0\t1\npull_request\tdddd\t8\topen\t1\t1\npull_request\teeee\t9\t300\t0\t1\npull_request\tffff\t10\t3000\t0\t2"; got != want {
@@ -349,7 +359,7 @@ func TestRepositoryCIHeadsKeepTheirPushRunsAndStartWhateverTheWindow(t *testing.
 	store := migratedStore(t)
 	store.StopReader(t)
 	loadRepositoryCIFixture(t, store)
-	query := func(sql string) string { return store.Query(t, telemetrytest.DispatchReader, sql) }
+	query := func(sql string) string { return repositoryCIQuery(t, store, sql) }
 	const edits = "SELECT head_sha, wait_seconds, runs, edit_runs, edit_run_seconds FROM events.repository_ci_waits(repository = 'acme/edits', since = '2026-12-10 00:00:00', until = '2026-12-11 00:00:00', required = ['ci-ok', 'pr-title'])"
 	const pushOnly = "5555555555555555555555555555555555555555\t599\t1\t1\t40"
 	if got := query(edits); got != pushOnly {
@@ -403,7 +413,7 @@ func TestRepositoryCIPricesListCountsCeilingsAndCompleteness(t *testing.T) {
 	store := migratedStore(t)
 	store.StopReader(t)
 	loadRepositoryCIFixture(t, store)
-	query := func(sql string) string { return store.Query(t, telemetrytest.DispatchReader, sql) }
+	query := func(sql string) string { return repositoryCIQuery(t, store, sql) }
 	const later12 = "repository = 'acme/later', since = '2026-12-12 00:00:00', until = '2026-12-13 00:00:00'"
 	const completeness = "SELECT hour, runs, completed_runs, jobless_runs, runs_all_jobs_ended, ifNull(toString(share_all_jobs_ended), 'null'), orphan_jobs, markers FROM events.repository_ci_completeness(" + later12 + ") ORDER BY hour"
 	const wantCompleteness = "2026-12-12 09:00:00\t1\t1\t0\t1\t1\t0\t0\n2026-12-12 10:00:00\t2\t2\t0\t1\t0.5\t0\t0\n" +
@@ -468,7 +478,7 @@ func TestRepositoryCIQueueReworkRunnerMinutesAndMerges(t *testing.T) {
 	store := migratedStore(t)
 	store.StopReader(t)
 	loadRepositoryCIFixture(t, store)
-	query := func(sql string) string { return store.Query(t, telemetrytest.DispatchReader, sql) }
+	query := func(sql string) string { return repositoryCIQuery(t, store, sql) }
 	for _, check := range []struct{ name, sql, want string }{
 		{"queue times", "SELECT pull_request, first_entered_at, merged_at, queue_seconds, entries, removals FROM events.repository_ci_queue_times(" + repositoryCIDay + ") ORDER BY pull_request",
 			"7\t2026-12-10 11:40:00.000\t2026-12-10 12:21:02.000\t2462\t2\t1\n9\t2026-12-10 14:30:00.000\t2026-12-10 14:40:01.000\t601\t1\t0"},
@@ -547,5 +557,51 @@ func TestLegionReaderReadsRepositoryCIOfAPublicRepositoryAlone(t *testing.T) {
 		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events."+view); !telemetry.IsCode(err, accessDenied) {
 			t.Errorf("legion_reader reading events.%s = %v, want ACCESS_DENIED", view, err)
 		}
+	}
+}
+
+// ciRunDelivery is GitHub's workflow_run body of attempt 1 of run 62 of Acme/Steps at action,
+// updated at updated.
+func ciRunDelivery(t *testing.T, action, updated, delivery string) telemetrytest.Publish {
+	t.Helper()
+	status, conclusion := "queued", any(nil)
+	if action == "completed" {
+		status, conclusion = "completed", "success"
+	}
+	body, err := json.Marshal(map[string]any{"action": action, "repository": map[string]any{"full_name": "Acme/Steps", "default_branch": "main"},
+		"workflow_run": map[string]any{"id": 62, "run_attempt": 1, "name": "CI", "path": ".github/workflows/ci.yml", "event": "push",
+			"status": status, "conclusion": conclusion, "head_branch": "work", "head_sha": "abcdefabcdefabcdefabcdefabcdefabcdefabcd",
+			"pull_requests": []any{}, "created_at": "2026-12-10T09:00:00Z", "run_started_at": "2026-12-10T09:00:00Z", "updated_at": updated}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return telemetrytest.Publish{Route: "github-ci", Event: json.RawMessage(`"workflow_run"`), Delivery: delivery, Body: body}
+}
+
+// A run attempt's request outlives the merge that folds its requested row into its completed one:
+// run 62's requested delivery, updated at 09:00:00, then its completed one, updated at 09:07:00, and
+// the requested delivery again, updated at 09:00:05 as a later copy says, leave
+// events.ci_run_requests the request at 09:00:00 once both tables are merged. Control: events.ci_runs, merged, holds the completed row alone, with no trace of the
+// request's time.
+func TestTheRequestOfARunOutlivesItsCompletedDelivery(t *testing.T) {
+	store := migratedStore(t)
+	store.StopReader(t)
+	insertBusIn(t, store, ciRunDelivery(t, "requested", "2026-12-10T09:00:00Z", "00000000-0000-4000-8000-000000000621"),
+		ciRunDelivery(t, "completed", "2026-12-10T09:07:00Z", "00000000-0000-4000-8000-000000000622"))
+	insertBusIn(t, store, ciRunDelivery(t, "requested", "2026-12-10T09:00:05Z", "00000000-0000-4000-8000-000000000623"))
+	for _, table := range []string{"ci_runs", "ci_run_requests"} {
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "OPTIMIZE TABLE events."+table+" FINAL"); err != nil {
+			t.Fatalf("merge events.%s: %v", table, err)
+		}
+	}
+	const kept = "SELECT count(), min(requested_at) FROM events.ci_run_requests WHERE repository = 'acme/steps' AND run_id = 62"
+	if got, want := store.Query(t, telemetrytest.Admin, kept), "1\t2026-12-10 09:00:00.000"; got != want {
+		t.Errorf("events.ci_run_requests after the merge: %q, want one row of 09:00:00", got)
+	}
+	const merged = "SELECT count(), any(action), any(updated_at) FROM events.ci_runs WHERE repository = 'acme/steps' AND run_id = 62"
+	if got := store.Query(t, telemetrytest.Admin, merged); got != "1\tcompleted\t2026-12-10 09:07:00.000" {
+		t.Errorf("control: events.ci_runs after the merge holds %q, want the completed row alone", got)
+	} else {
+		t.Log("control: events.ci_runs after the merge holds the completed row alone, updated at 09:07:00, with no request time")
 	}
 }
