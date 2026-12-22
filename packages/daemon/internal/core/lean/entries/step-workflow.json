@@ -7,6 +7,7 @@
   "lean": {
     "modules": [
       "Cores.ProgressLine.Workflow.ProgressFinal",
+      "Cores.ProgressLine.Workflow.Witnesses.HeadsUnrecordedStall",
       "Cores.Workflow",
       "Cores.Acceptance.Settle.Common",
       "Cores.Acceptance.Settle.DoneMidLoop",

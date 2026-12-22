@@ -977,6 +977,9 @@ MODULES = {
     "Cores.ProgressLine.Workflow.VersionRules": [
         "Cores.ProgressLine.Workflow.RejoinMono",
     ],
+    "Cores.ProgressLine.Workflow.Witnesses.HeadsUnrecordedStall": [
+        "Cores.ProgressLine.Workflow.ProgressKeptAll",
+    ],
     "Cores.ProgressLine.Workflow.Witnesses.Main9982": [
         "Cores.ProgressLine.Workflow.Witnesses.MergedGate",
         "Cores.ProgressLine.Workflow.Witnesses.UnreadReturn",
