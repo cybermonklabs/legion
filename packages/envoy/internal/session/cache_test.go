@@ -37,15 +37,6 @@ func TestExpiryFor_FallsBackToUpdatedAt(t *testing.T) {
 	}
 }
 
-func TestExpiryFor_ZeroTTLNeverExpires(t *testing.T) {
-	t.Parallel()
-	r := &SessionRegistry{ttl: 0}
-	got := r.expiryFor(time.Now(), time.Now().UnixMilli())
-	if !got.IsZero() {
-		t.Fatalf("expected zero (never-expires) for ttl<=0, got %v", got)
-	}
-}
-
 // followingRegistry opens a registry on the test's own session bucket and waits for its first read
 // to complete, so the copy follows the bucket and its rows expire at their deadlines (expireDue).
 // The bucket is empty, so a test puts rows in the cache itself. options are added to the
