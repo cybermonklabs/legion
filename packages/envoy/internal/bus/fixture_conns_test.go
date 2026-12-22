@@ -13,9 +13,9 @@ import (
 // nothing else references it, it is collected and its mark removed, so a test process keeps no
 // fixture connection, and nothing it references, after its test is done with it. A connection still
 // referenced stays marked.
+//
+//nolint:paralleltest // it runs the whole process's garbage collector (runtime.GC) in a loop and requires the dropped connection's mark to disappear within 10 s.
 func TestAFixtureConnectionIsForgottenOnceCollected(t *testing.T) {
-	// Not parallel: it runs the whole process's garbage collector (runtime.GC) in a loop
-	// and requires the dropped connection's mark to disappear within 10 s.
 	kept := &nats.Conn{}
 	CreateCopiedBucketsOn(kept)
 	dropped := &nats.Conn{}
