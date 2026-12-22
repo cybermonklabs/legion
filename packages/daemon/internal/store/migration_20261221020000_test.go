@@ -20,11 +20,12 @@ const insertEndedRetro = `insert into run_retros (issue, generation, tree, start
 
 // run_retros takes the two ends of a retro beside the merge that 20261221020000_retro_end_causes
 // adds, 'restart' and 'merge_moved', beside the causes before it, and refuses a cause no release
-// writes (the control that the check reads the cause at all). Its way back, run on that seeded
-// database, reads each row ended by one of the two as ended by the merger's return, keeps every
-// other row as it was, and leaves the schema of the release before; the roll forward after it
-// applies the migration again, which takes both causes again and keeps the rows the way back wrote.
-// The store stops at that release: a later one moves the retro's columns to task_retros.
+// writes (the control that the check reads the cause at all). Its way back, run for the project
+// LEGION on that seeded database, reads each row ended by one of the two as ended by the merger's
+// return, keeps every other row as it was, and leaves the schema of the release before; the roll
+// forward after it applies the migration again, which takes both causes again and keeps the rows the
+// way back wrote. The store stops at that release: a later one moves the retro's columns to
+// task_retros.
 func TestTheRetroEndCausesAdmitTheRestartAndTheMoveOfTheMergeAndGoBackToAReturn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -39,7 +40,7 @@ func TestTheRetroEndCausesAdmitTheRestartAndTheMoveOfTheMergeAndGoBackToAReturn(
 		t.Fatal("run_retros took a row ended by moved, a cause no release writes: the check reads no cause, so it proves nothing of the two it admits")
 	}
 
-	runTheWaysBack(t, openWayBackConn(t, st), retroEndCausesVersion-1, retroEndCausesVersion)
+	runTheWaysBack(t, openWayBackConn(t, st), retroEndCausesVersion-1, retroEndCausesVersion, "LEGION")
 	if got, want := rowsAsText(t, st, `select issue || ' ' || ended_by from run_retros order by issue`), []string{
 		"LEGION-1 return", "LEGION-2 return", "LEGION-3 return", "LEGION-4 bound",
 	}; !reflect.DeepEqual(got, want) {

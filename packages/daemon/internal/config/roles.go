@@ -78,26 +78,25 @@ func readRoleTypes(value *yaml.Node, key string) ([]plan.Type, error) {
 // each key's reader takes any name of a key's shape or of the role grammar (nameShape), and a
 // hook's reader any name of the role grammar other than the architect (readHookRoles), and this
 // check, run once every key it judges is set, refuses a name that is none of Legion's roles for
-// that key, listing them. It is the one refusal of such a name. Its keys: `worker_backends`,
-// `role_config_files`, `worker_stall_backstop_hours` and each hook's `roles`. Then it judges each
-// project's `default_steps`, which readDefaultSteps only parses, in the order of the projects'
-// keys (checkDefaultSteps).
-func checkDeploymentRoleKeys(cfg Config) error {
+// that key, listing them. Its keys are `worker_backends`, `role_config_files`,
+// `worker_stall_backstop_hours` and each hook's `roles`. Then it judges each project's
+// `default_steps` in project key order and returns the warnings from checkDefaultSteps.
+func checkDeploymentRoleKeys(cfg Config) ([]string, error) {
 	if err := namedRoles(cfg.WorkerBackends, "worker_backends", "an issue role", claim.Roles); err != nil {
-		return err
+		return nil, err
 	}
 	if err := namedRoles(cfg.RoleConfigFiles, "role_config_files", "a Legion role", RoleConfigRoles); err != nil {
-		return err
+		return nil, err
 	}
 	if err := namedRoles(cfg.WorkerStallBackstops, stallBackstopKey, "a Legion role", RoleConfigRoles); err != nil {
-		return err
+		return nil, err
 	}
 	// readHookRoles refuses the architect, so a hook takes every other role of an issue.
 	hookRoles := slices.DeleteFunc(slices.Clone(claim.Roles), func(role claim.Role) bool { return role == claim.RoleArchitect })
 	for index, hook := range cfg.Hooks {
 		for _, role := range hook.Roles {
 			if !slices.Contains(hookRoles, role) {
-				return fmt.Errorf("%s[%d].roles names %q, which is not a role a hook takes (%s)", hooksKey, index, role, runtime.JoinRoles(hookRoles))
+				return nil, fmt.Errorf("%s[%d].roles names %q, which is not a role a hook takes (%s)", hooksKey, index, role, runtime.JoinRoles(hookRoles))
 			}
 		}
 	}
@@ -105,30 +104,35 @@ func checkDeploymentRoleKeys(cfg Config) error {
 }
 
 // checkDefaultSteps holds each project's `default_steps` to the checks a plan of the one task
-// `default` with those steps passes against Legion's roles (plan.Refusals: plan.Supported, then
-// plan.Validate, judged as default steps, plan.Deployment.DefaultSteps), so the steps a task with
-// none runs are steps this release carries out. The projects are judged in the order of their
-// keys, and a refusal names the key, then gives every reason of both checks.
-func checkDefaultSteps(cfg Config) error {
+// `default` with those steps passes against Legion's roles (plan.Refusals, with
+// plan.Deployment.DefaultSteps set). Steps it takes that no step attests (plan.Unattested) warn
+// rather than refuse so deployments can correct their defaults before a later release refuses
+// them. The warning names only a step to add after the last implementation step: the list cannot
+// name another task that needs `default`.
+func checkDefaultSteps(cfg Config) ([]string, error) {
 	deployment := cfg.Deployment()
 	deployment.DefaultSteps = true
+	var warnings []string
 	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
 		steps := cfg.Projects[key].DefaultSteps
 		if steps == nil {
 			continue
 		}
+		field := projectField(key, cfg.Projects[key])
 		task := plan.Plan{Tasks: []plan.Task{{ID: plan.DefaultTask, Steps: steps}}}
-		refusals := plan.Refusals(task, deployment)
-		if len(refusals) == 0 {
-			continue
+		if refusals := plan.Refusals(task, deployment); len(refusals) > 0 {
+			reasons := make([]string, len(refusals))
+			for i, refusal := range refusals {
+				reasons[i] = refusal.Reason
+			}
+			return nil, fmt.Errorf("%s.default_steps: %s", field, strings.Join(reasons, " "))
 		}
-		reasons := make([]string, len(refusals))
-		for i, refusal := range refusals {
-			reasons[i] = refusal.Reason
+		if len(plan.Unattested(task, deployment)) > 0 {
+			warnings = append(warnings, field+".default_steps: no step attests the work of the task default: add a tester or reviewer step after the last step of the type implementation. "+
+				"A later release refuses these default steps.")
 		}
-		return fmt.Errorf("%s.default_steps: %s", projectField(key, cfg.Projects[key]), strings.Join(reasons, " "))
 	}
-	return nil
+	return warnings, nil
 }
 
 // namedRoles refuses the first role in name order that key names and roles does not hold, as the

@@ -459,11 +459,11 @@ func TestTheBlockReadsMergesByItsValue(t *testing.T) {
 // line, and implementing to testing or reviewing, since testing and review steps follow the last
 // implementation. Among the 42: a move back of another order than today's (testing-reviewing, on
 // implementer reviewer tester), a planner's move back to the implementer (planning-implementing,
-// on implementer planner), the merge's move back to the retro, a move back to an owner's
-// acceptance before the implementation (implementing-accepting, on acceptance:owner implementer),
+// on implementer tester planner), the merge's move back to the retro, a move back to an owner's
+// acceptance before the implementation (implementing-accepting, on acceptance:owner implementer tester),
 // and the moves of a step of a role the issue's plan defines, which may stand before the
 // implementer or after it: step-implementing (implementer checker), implementing-step (checker
-// implementer) and step-step (implementer checker linter).
+// implementer tester) and step-step (implementer checker linter).
 func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 	never := []string{
 		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
