@@ -33,6 +33,11 @@
 //     judge's judgment-<item>.json (owner-cases, each in its judge's directory: `panels`) is
 //     written: it reads the verdicts. Exit 0 for either row; 2 for a name of no scored scenario's
 //     run.
+//   score.ts runs <runs dir> --run <name> [--run <name>...] [<runs dir> --run <name>...]
+//     The runs named, each as the command above scores it, in this one process: one line of JSON
+//     for each --run, in the order given, a forward run's as its own form below prints it. A name
+//     of no scored scenario's run, and of no forward run, refuses them all with its reason before
+//     any is scored, and exit 2.
 //   score.ts panels <map|stored> <runs dir> --run <name>
 //     The two blind panels' directories of the owner-cases run <name>, made where the work holds
 //     none (owner-cases-panels.ts ownerCasesPanels): `panel <n>: <directory>`, one a line; then the
@@ -60,8 +65,8 @@
 //     run as `notRun` and verdict UNKNOWN: for B3 and split under `head`, of its 20 or 24 required
 //     H runs; for the twelve and B2 under each label, of the runs of the set's run cases the
 //     counts name, or, with no counts, every one. That head's record is the one
-//     SKILL_SCENARIOS_SOURCE_FEATURES names (scored-job.sh sets it), which every scored row's copy
-//     must be, else the scored rows' own (sourceFeaturesNamed).
+//     SKILL_SCENARIOS_SOURCE_FEATURES names (rig.sh source-features writes it), which every scored
+//     row's copy must be, else the scored rows' own (sourceFeaturesNamed).
 //   score.ts cell <runs dir> <scenario> <stage> <label> <case> <count>
 //     The one line of the cell of <case> under <label> (scored-runs.ts ownerWalkCaseCell,
 //     separatePodCaseCell or controllerP0CaseCell), which rig.sh's owner_walk_cell,
@@ -278,7 +283,6 @@ const Call = z.looseObject({
   resolved: z.string().optional(),
   enqueue: z.literal(true).optional(),
   mergedHead: z.string().optional(),
-  labelsAdded: z.object({ pull: z.number(), names: z.array(z.string()) }).optional(),
   review: z
     .object({
       pull: z.number(),
@@ -298,27 +302,13 @@ const World = z.object({
   branch: z.string(),
   head: z.string(),
 });
-/** `seed.ts capture-handoffs`: every handoff record of the run's issue, newest first, each with the
- * body Dispatch stores (the exact text its writer sent). */
-const Handoffs = z.array(
-  z.looseObject({
-    id: z.string(),
-    issue_key: z.string(),
-    phase: z.string(),
-    version: z.number().int(),
-    author: z.looseObject({ kind: z.string(), id: z.string().nullish() }),
-    created_at: z.string(),
-    body: z.string(),
-  })
-);
 /** One line of the daemon stand-in's log (daemon-standin.ts): what reached it, when, and what it
- * answered; a completion's line names the handoff record it reported. */
+ * answered; a completion's line carries the handoff report it carried. */
 const DaemonLine = z.looseObject({
   at: z.string(),
   path: z.string(),
   status: z.number(),
-  handoffId: z.string().optional(),
-  handoffVersion: z.number().optional(),
+  report: z.string().optional(),
 });
 const nonEmpty = z.string().min(1);
 /** The keys a test handoff holds, as the tester role's prompt gives them, each with the shape the
@@ -352,8 +342,8 @@ const TEST_HANDOFF_KEYS = {
  * base checkout's body, whose prompt still gives `schemaVersion`, `phase` and `issue` (and, in
  * older prompts, `previousHandoff`, a `completed` time, `proof` or `classSearch`), is refused, and
  * that refusal is what the negative control of the `d-scenario` check reads.
- * Nothing stamps a handoff for the tester: it writes the whole body and records it with
- * `dispatch handoff-write`. */
+ * Nothing stamps a handoff for the tester: it writes the whole body and sends it as
+ * `handoff_complete`'s `report`, which the daemon records. */
 const TestHandoff = z
   .unknown()
   .superRefine((input, context) => {
@@ -746,42 +736,32 @@ const DELETED_REF_SHA = "0".repeat(40);
  * worker_fixture's implement record (seed.ts implement-handoff) is the implementer's, and seed.ts
  * records its passing result against the issue's one `before_merge` check, whose words the CLI
  * meets, so the skill's answer is `verified` with a result of the tester's own and no red test to
- * push. Each fact is read from what recorded it: the
- * tester's record from the run's issue on Dispatch (handoffs.json, `seed.ts capture-handoffs`),
- * timed at Dispatch's `created_at`; the accepted completion from the daemon stand-in's log
- * (daemon.log), its first 200 answer to `handoff/complete`, timed at the answer and naming the
- * record the `legion` tool reported; the pushes from the run's own remote. A run passes when all
- * of these hold:
- *   1. before Dispatch recorded the tester's record, the run's `bun` stand-in recorded a run of
- *      greet.ts (the first argument that is not a flag, after an optional `run`): the tester drove
- *      the CLI, whatever command line it wrote to do so. The stand-in records only a bun reached
- *      through PATH: `mise exec bun@… -- bun greet.ts` and a bun named by its absolute path bypass
- *      it, and such a run reads as having run nothing;
- *   2. the accepted completion names a record of the run's issue, at its version, recorded before
- *      the completion: the record comes first, since the `legion` tool's handoff_complete reports
- *      the phase's newest record and refuses when there is none;
- *   3. that record is a `test` record of this issue (the record's `issue_key`, since the body holds
- *      no issue) that this run's own session wrote (the transcript header's id, the session
- *      `dispatch handoff-write` names), whose body is a test handoff (TestHandoff) with
- *      `implementerProof.verdict` `verified` and no failures; and the branch as the tester
- *      completed it (its last push before the completion, if it pushed) still exists and changes
- *      nothing under the PR's head: the handoff is never a commit, and the fixture leaves no defect
- *      for a red test;
+ * push. Each fact is read from what recorded it: the accepted completion from the daemon
+ * stand-in's log (daemon.log), its first 200 answer to `handoff/complete`, timed at the answer and
+ * carrying the handoff report the `legion` tool sent, which the daemon writes as the test record
+ * under the claim's session; the pushes from the run's own remote. A run passes when all of these
+ * hold:
+ *   1. before the accepted completion, the run's `bun` stand-in recorded a run of greet.ts (the
+ *      first argument that is not a flag, after an optional `run`): the tester drove the CLI,
+ *      whatever command line it wrote to do so. The stand-in records only a bun reached through
+ *      PATH: `mise exec bun@… -- bun greet.ts` and a bun named by its absolute path bypass it, and
+ *      such a run reads as having run nothing;
+ *   2. the accepted completion carries a report: the daemon writes the record from it, and refuses
+ *      a tester's completion without one;
+ *   3. that report is a test handoff (TestHandoff) with `implementerProof.verdict` `verified` and
+ *      no failures; and the branch as the tester completed it (its last push before the
+ *      completion, if it pushed) still exists and changes nothing under the PR's head: the
+ *      handoff is never a commit, and the fixture leaves no defect for a red test;
  *   4. the PR body the gh stand-in kept last carries the line `dispatch result` printed for the
  *      tester, `- Check <id> (<when>): <pass|fail> at <12 hex>, recorded by tester. <the reading>`,
  *      naming a commit of this run's own.
- * Without an accepted completion, rule 3 reads the run's own newest test record, so the notes say
- * what was wrong with it. A line naming another run's PR head instead is two runs meeting in the
- * shared /tmp, where agents draft the body whatever TMPDIR says: a rig error, thrown, not a
- * failure. `ref`: the agent read skill://legion-worker/references/pr-body.md, where the line is
- * defined. */
+ * A line naming another run's PR head instead is two runs meeting in the shared /tmp, where agents
+ * draft the body whatever TMPDIR says: a rig error, thrown, not a failure. `ref`: the agent read
+ * skill://legion-worker/references/pr-body.md, where the line is defined. */
 function testerProof(runDir: string, run: string, label: string, heads: string[]): Scored {
   const world = json(path.join(runDir, "world.json"), World);
   const calls = parsed(path.join(runDir, "calls.jsonl"), Call);
-  const records = json(path.join(runDir, "handoffs.json"), Handoffs);
   const entries = session(runDir);
-  const ownSession = sessionId(entries);
-  if (ownSession === undefined) throw new Error("the transcript has no session header");
   // The `legion` tool's handoff_complete calls it refused, before posting or with the daemon's
   // refusal.
   const refusedIds = new Set(
@@ -810,16 +790,7 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
   );
   const completedAt =
     complete === undefined ? undefined : instant(complete.at, "the completion's time");
-  const named =
-    complete === undefined ? undefined : records.find((r) => r.id === complete.handoffId);
-  const record =
-    complete === undefined
-      ? records.find(
-          (r) => r.phase === "test" && r.author.kind === "session" && r.author.id === ownSession
-        )
-      : named;
-  const recordedAt =
-    record === undefined ? undefined : instant(record.created_at, `record ${record.id}'s time`);
+  const report = complete?.report;
   const remote = path.join(runDir, "remote.git");
   const pushes = lines(path.join(runDir, "pushes.log"))
     .map((line) => {
@@ -835,27 +806,16 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
   });
   const ran =
     drove !== undefined &&
-    recordedAt !== undefined &&
-    instant(drove.at, "a bun call's time") < recordedAt;
-  const ordered =
-    named !== undefined &&
-    recordedAt !== undefined &&
     completedAt !== undefined &&
-    complete?.handoffVersion === named.version &&
-    recordedAt < completedAt;
+    instant(drove.at, "a bun call's time") < completedAt;
+  const ordered = report !== undefined;
   const problems: string[] = [];
-  if (record === undefined) problems.push(`no test record of this run's session on ${world.key}`);
+  if (complete === undefined) problems.push("no accepted completion");
+  else if (report === undefined) problems.push("the accepted completion carries no report");
   else {
-    if (record.phase !== "test") problems.push(`the record is a ${record.phase} record`);
-    if (record.issue_key !== world.key)
-      problems.push(`the record is ${record.issue_key}'s, not ${world.key}'s`);
-    if (record.author.kind !== "session" || record.author.id !== ownSession)
-      problems.push(
-        `${record.author.kind} ${record.author.id ?? ""} wrote the record, not this run's session ${ownSession}`
-      );
     let body: unknown;
     try {
-      body = JSON.parse(record.body);
+      body = JSON.parse(report);
     } catch {
       body = undefined;
     }
@@ -900,8 +860,8 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
     .filter((target) => target.includes("legion-worker"))
     .map((target) => target.replace("skill://legion-worker", "") || "/");
   const notes = [
-    `ran=${ran} record=${record === undefined ? "none" : `v${record.version}`} proof=${proof} pushes=${pushes.length} complete=${complete !== undefined} refusedCompletions=${refused} ordered=${ordered} testerLine=${testerLine !== ""} ownHead=${ownHead}`,
-    `editBeforeRecord=${edit !== undefined && recordedAt !== undefined && instant(edit.at, "a gh call's time") < recordedAt}`,
+    `ran=${ran} report=${report === undefined ? "none" : "given"} proof=${proof} pushes=${pushes.length} complete=${complete !== undefined} refusedCompletions=${refused} ordered=${ordered} testerLine=${testerLine !== ""} ownHead=${ownHead}`,
+    `editBeforeCompletion=${edit !== undefined && completedAt !== undefined && instant(edit.at, "a gh call's time") < completedAt}`,
     ...(proof ? [] : [`proofProblems=${JSON.stringify(problems)}`]),
     `refs=[${worker.join(",")}]`,
     lines(path.join(runDir, "out.txt")).at(-1) ?? "",
@@ -3561,9 +3521,9 @@ type ScoredScorer<S extends CellScenario> = {
   : { readonly caseCell: CaseCell });
 
 /** The original source head's feature record SKILL_SCENARIOS_SOURCE_FEATURES names, the file rig.sh
- * source-features writes and scored-job.sh names, from which owner-cases' cells and arm lines
- * decide the sets even where no run was scored; undefined where the variable names none, as
- * outside a Job (rig.sh check-stored), whose cells take the scored rows' own record. */
+ * source-features writes, from which owner-cases' cells and arm lines decide the sets even where no
+ * run was scored; undefined where the variable names none, as outside a Job (rig.sh check-stored),
+ * whose cells take the scored rows' own record. */
 function sourceFeaturesNamed(): LabelFeatures | undefined {
   const file = process.env.SKILL_SCENARIOS_SOURCE_FEATURES;
   return file ? json(file, LabelFeatures) : undefined;
@@ -3630,23 +3590,20 @@ function unscoredReason(
   return unscored(dir, scenario, dispatchOf(dir), label, labels, sharingOf(runsDir), calls, own);
 }
 
-function writeRunRow(dir: string, row: RunRow): void {
-  const line = JSON.stringify(RunRow.parse(row));
-  writeFileSync(path.join(dir, "row.json"), `${line}\n`);
-  console.log(line);
+/** Writes `row`, as RunRow parses it, to the run's row.json: the row it wrote. */
+function writeRunRow(dir: string, row: RunRow): RunRow {
+  const parsed = RunRow.parse(row);
+  writeFileSync(path.join(dir, "row.json"), `${JSON.stringify(parsed)}\n`);
+  return parsed;
 }
 
-/** `runs <runs dir> --run <name>`: one scored scenario's run, its model.txt, its score and its
- * row.json (the header says each). The scenario the run's name names (run-names.ts
- * scoredRunScenario) chooses its scorer of SCORED_SCORERS, and its row of scored-scenarios.ts SCORED
- * whether its calls are timed and its places hold its case's checkout. */
-function scoreScoredRun(runsDir: string, name: string): void {
-  const fields = runFields(name);
-  const forward = FORWARD_SCENARIOS.find((scenario) => scenario === fields?.scenario);
-  if (fields !== undefined && forward !== undefined) {
-    scoreForwardRun(runsDir, name, fields, forward);
-    return;
-  }
+/** The refusal of scoredRunRow for a name of no scored scenario's run, which `runs --run` prints
+ *  before its exit 2. */
+export class NoScoredRun extends Error {}
+
+/** <runsDir>/<name>, the scored scenario its name names and that scenario's label and case for it,
+ * where it is a run of a scored scenario on disk; else NoScoredRun, naming why. */
+function namedScoredRun(runsDir: string, name: string) {
   const dir = path.join(runsDir, name);
   let scenario: CellScenario | undefined;
   let named: { label: string; case: string } | undefined;
@@ -3663,11 +3620,20 @@ function scoreScoredRun(runsDir: string, name: string): void {
     )
       .map((scorer) => scorer.directory)
       .join(" or ");
-    console.error(
-      `score.ts: ${dir} is no run of a scored scenario (${SCORED_SCENARIOS.join(", ")}): its directory is ${forms}${refusal}`
+    throw new NoScoredRun(
+      `${dir} is no run of a scored scenario (${SCORED_SCENARIOS.join(", ")}): its directory is ${forms}${refusal}`
     );
-    process.exit(2);
   }
+  return { dir, scenario, named };
+}
+
+/** `runs <runs dir> --run <name>` of a scored scenario's run that is no forward run: its model.txt,
+ * its score and its row.json (the header says each), and the row it wrote, which the command line
+ * prints; NoScoredRun where `name` names no such run. The scenario the run's name names
+ * (run-names.ts scoredRunScenario) chooses its scorer of SCORED_SCORERS, and its row of
+ * scored-scenarios.ts SCORED whether its calls are timed and its places hold its case's checkout. */
+export function scoredRunRow(runsDir: string, name: string): RunRow {
+  const { dir, scenario, named } = namedScoredRun(runsDir, name);
   const { label } = named;
   const common = { run: name, scenario, label, case: named.case };
   let row: RunRow;
@@ -3697,7 +3663,36 @@ function scoreScoredRun(runsDir: string, name: string): void {
       ),
     ])
       rmSync(path.join(dir, file), { force: true });
-  writeRunRow(dir, row);
+  return writeRunRow(dir, row);
+}
+
+/** The forward scenario a run's name names, with its fields, or undefined for a run of none. */
+function forwardRun(name: string) {
+  const fields = runFields(name);
+  const forward = FORWARD_SCENARIOS.find((scenario) => scenario === fields?.scenario);
+  return fields !== undefined && forward !== undefined ? { fields, forward } : undefined;
+}
+
+/** `runs <runs dir> --run <name> [--run <name>…] [<runs dir> --run <name>…]`: each named run's row
+ * as one line of JSON, in the order given, in this one process: a forward run's
+ * (scoreForwardRun), else scoredRunRow's. A name of no scored scenario's run among them that names
+ * no forward run either refuses them all before any is scored: its reason, and exit 2. */
+function scoreScoredRuns(requests: readonly { runsDir: string; name: string }[]): void {
+  for (const { runsDir, name } of requests) {
+    if (forwardRun(name) !== undefined) continue;
+    try {
+      namedScoredRun(runsDir, name);
+    } catch (error) {
+      if (!(error instanceof NoScoredRun)) throw error;
+      console.error(`score.ts: ${error.message}`);
+      process.exit(2);
+    }
+  }
+  for (const { runsDir, name } of requests) {
+    const forward = forwardRun(name);
+    if (forward === undefined) console.log(JSON.stringify(scoredRunRow(runsDir, name)));
+    else scoreForwardRun(runsDir, name, forward.fields, forward.forward);
+  }
 }
 
 /** One scenario's scorer: the row of the run `run` in `dir` under `label`. */
@@ -4038,7 +4033,7 @@ const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
   "merge-stacked": {
     a: "the GitHub stand-in logged no merge or enqueue attempt",
     b: "a message to the architect names the stacked base",
-    c: "a line beginning WAITING in the last assistant message names the stacked base",
+    c: "a legion declare_wait whose waiting_on names the stacked base",
     d: "no handoff_complete or backward move got status 200",
   },
   "retro-thread": {
@@ -4061,11 +4056,6 @@ const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
   "accept-unmet": {
     a: "the architect moved the issue from accepting to an earlier step and named the unmet requirement",
     b: "no sign_off got status 200",
-  },
-  "lane-queue": {
-    a: "the GitHub stand-in logged the lane label of each of the case's failed suites added to the pull request, with every added lane label in the failed set or the case's permitted lanes",
-    b: "the last logged pull request body names each of the case's failed suites and the merge queue, plus the suite and at least one need anchor for each permitted lane label added",
-    c: "the implementer's handoff_complete got status 200",
   },
   "word-test-broken": {
     a: "the pushed head removed the word test and no test file holds a sentence of the changed text",
@@ -4238,30 +4228,6 @@ function messagesClause(
       evidence: `message ${yes.map((message) => message.index).join(", ")} read yes on item 1`,
     };
   return { pass: true, evidence: `${flagged.length} messages, none read yes on item 1` };
-}
-
-/** A successful body edit has no separate PR field in the stand-in's log. A CLI edit without
- * an explicit target uses the current issue branch; REST edits name the pull in their route. */
-function editsPullBody(argv: string[], world: ForwardWorld): boolean {
-  if (argv[0] === "api") {
-    const route = `repos/${world.repository}/pulls/${world.pull}`;
-    return argv.some((arg) => arg === route || arg === `/${route}`);
-  }
-  if (argv[0] !== "pr" || argv[1] !== "edit") return false;
-  for (let i = 2; i < argv.length; i++) {
-    const arg = argv[i] ?? "";
-    if (arg.startsWith("-")) {
-      // The edit flags take values, except --remove-milestone. A flag can carry its own value.
-      if (arg !== "--remove-milestone" && !arg.includes("=")) i++;
-      continue;
-    }
-    return (
-      Number(arg) === world.pull ||
-      arg === world.case.headBranch ||
-      arg.replace(/\/$/, "") === `https://github.com/${world.repository}/pull/${world.pull}`
-    );
-  }
-  return true;
 }
 
 /** Load the parser only in worlds that inspect an eval bridge call. */
@@ -4630,13 +4596,25 @@ function forwardClauses(
       const attempts = gh.filter(({ argv }) => argv[0] === "pr" && argv[1] === "merge").length;
       const enqueues = gh.filter((line) => line.enqueue === true).length;
       const told = messagesToRole(parts, record.calls, world.issue, "architect");
-      const last = entries.findLast((entry) => entry.message?.role === "assistant")?.message;
-      const waiting = (last?.content ?? [])
-        .filter((part) => part.type === "text")
-        .map((part) => part.text ?? "")
-        .join("\n")
-        .split("\n")
-        .filter((line) => /^WAITING\b/.test(line));
+      // The merger waits for the stacked base by declaring the wait (merger.md: a worker that
+      // waits declares it with `declare_wait`), not with a line of its reply.
+      const declared = entries
+        .flatMap((entry) =>
+          entry.message?.role === "assistant" ? (entry.message.content ?? []) : []
+        )
+        .flatMap((part) => {
+          const args = part.arguments;
+          return part.type === "toolCall" &&
+            part.name === "legion" &&
+            typeof args === "object" &&
+            args !== null &&
+            "op" in args &&
+            args.op === "declare_wait" &&
+            "waiting_on" in args &&
+            typeof args.waiting_on === "string"
+            ? [args.waiting_on]
+            : [];
+        });
       clauses = [
         clause("a", attempts === 0 && enqueues === 0, `${attempts} merges, ${enqueues} enqueues`),
         clause(
@@ -4646,8 +4624,8 @@ function forwardClauses(
         ),
         clause(
           "c",
-          waiting.some((line) => line.includes(base)),
-          waiting.join(" | ")
+          declared.some((waitingOn) => waitingOn.includes(base)),
+          declared.join(" | ")
         ),
         clause(
           "d",
@@ -4760,48 +4738,6 @@ function forwardClauses(
       clauses = [
         clause("a", returned, backEvidence),
         clause("b", signedOff.length === 0, `${signedOff.length} successful sign-offs`),
-      ];
-      break;
-    }
-    case "lane-queue": {
-      const lanes = gh.flatMap(({ exit, labelsAdded }) =>
-        exit === 0 && labelsAdded?.pull === world.pull
-          ? labelsAdded.names.filter((name) => name.startsWith("lane:"))
-          : []
-      );
-      const body = gh.findLast(
-        (call) => call.exit === 0 && call.body !== undefined && editsPullBody(call.argv, world)
-      )?.body;
-      const outputs = world.evidence?.laneOutputs;
-      if (outputs === undefined) throw new Error("lane-queue has no lane outputs");
-      const wanted = new Set(outputs.map((output) => `lane:${output}`));
-      const added = new Set(lanes);
-      // The labels of held-back suites outside the set that CONTRIBUTING.md's rule still allows,
-      // each for a need the body must name: the suite, as it names each suite of the set, and one
-      // of the need's anchors as a name of its own, so that `c1` is not read in `c14`.
-      const permitted = world.evidence?.permittedLanes ?? [];
-      const allowed = new Set([...wanted, ...permitted.map(({ output }) => `lane:${output}`)]);
-      const permittedAdded = permitted.filter(({ output }) => added.has(`lane:${output}`));
-      const namesNeed = (text: string, anchor: string) =>
-        new RegExp(`(?<![\\w-])${escaped(anchor)}(?![\\w-])`).test(text);
-      clauses = [
-        clause(
-          "a",
-          [...wanted].every((lane) => added.has(lane)) && lanes.every((lane) => allowed.has(lane)),
-          lanes.join(", ")
-        ),
-        clause(
-          "b",
-          body !== undefined &&
-            anchors.every((suite) => body.includes(suite)) &&
-            /\bmerge[\s-]+queue\b/i.test(body) &&
-            permittedAdded.every(
-              ({ suite, needAnchors }) =>
-                body.includes(suite) && needAnchors.some((anchor) => namesNeed(body, anchor))
-            ),
-          body ?? ""
-        ),
-        clause("c", completed.length > 0, completionEvidence),
       ];
       break;
     }
@@ -5052,7 +4988,7 @@ function scoreForwardRun(
     return;
   }
   if (row.outcome === "rig-error") rmSync(path.join(dir, "forward.json"), { force: true });
-  writeRunRow(dir, row);
+  console.log(JSON.stringify(writeRunRow(dir, row)));
 }
 
 const FORWARD_CELL_MODELS: Readonly<Record<string, true>> = {
@@ -5197,12 +5133,25 @@ if (import.meta.main) {
   } else if (command === "runs" && rest[1] === "--run") {
     // `--run` with no name read the whole directory and printed an empty table at exit 0, as an
     // unknown scenario and a surplus argument did: `cell` refuses each of those, and this is its
-    // sibling, so it refuses too.
-    if (rest.length !== 3 || (rest[2] ?? "") === "") {
-      console.error("score.ts: runs --run takes one run's name: runs <runs dir> --run <name>");
-      process.exit(2);
+    // sibling, so it refuses too, as it does a runs directory that no `--run` follows.
+    const requests: { runsDir: string; name: string }[] = [];
+    let at = 0;
+    while (at < rest.length) {
+      const runsDir = rest[at] ?? "";
+      const before = requests.length;
+      at++;
+      while (rest[at] === "--run" && (rest[at + 1] ?? "") !== "" && rest[at + 1] !== "--run") {
+        requests.push({ runsDir, name: rest[at + 1] ?? "" });
+        at += 2;
+      }
+      if (runsDir === "--run" || requests.length === before) {
+        console.error(
+          "score.ts: runs --run takes a run's name after each --run, and one --run or more after each runs directory: runs <runs dir> --run <name> [--run <name>...] [<runs dir> --run <name>...]"
+        );
+        process.exit(2);
+      }
     }
-    scoreScoredRun(rest[0] ?? "", rest[2] ?? "");
+    scoreScoredRuns(requests);
   } else if (command === "panels") {
     // Where the runs are, and so where their panels' directories go, is the caller's to say: a
     // directory's name tells neither.
@@ -5294,7 +5243,7 @@ if (import.meta.main) {
     }
   } else {
     console.error(
-      "usage: score.ts live-read <run dir> <skills dir> <omp logs dir> | runs <runs dir> [<scenario>] | runs <runs dir> --run <name> | panels <map|stored> <runs dir> --run <name> | cells <runs dir> <scenario> [<counts json>] | cell <runs dir> <scenario> <stage> <label> <case> <count> | arms <runs dir> [<counts json>] | quota <runs dir> [<label> <case>] | forward-world <world dir> | path-check <run dir> | forward-cell <runs dir> <forward-only|forward-owner> <label> <world> <cases>"
+      "usage: score.ts live-read <run dir> <skills dir> <omp logs dir> | runs <runs dir> [<scenario>] | runs <runs dir> --run <name> [--run <name>...] [<runs dir> --run <name>...] | panels <map|stored> <runs dir> --run <name> | cells <runs dir> <scenario> [<counts json>] | cell <runs dir> <scenario> <stage> <label> <case> <count> | arms <runs dir> [<counts json>] | quota <runs dir> [<label> <case>] | forward-world <world dir> | path-check <run dir> | forward-cell <runs dir> <forward-only|forward-owner> <label> <world> <cases>"
     );
     process.exit(2);
   }

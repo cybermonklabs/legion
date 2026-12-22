@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -93,15 +94,16 @@ func newOneStartRig(t *testing.T) oneStartRig {
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Planning, Generation: 1, Status: "in_progress"}
 	putOutboxIssue(t, pool, records, issue)
+	planner := mustClaimToken(t, issue.Key, claim.RolePlanner)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RolePlanner, Claim: "plan-claim"})
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RolePlanner, Claim: planner})
 	}); err != nil {
 		t.Fatalf("record the planner's phases row: %v", err)
 	}
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
-	applyFact(t, pool, "api", "plan-complete", intake.HandoffComplete{Generation: 1, Issue: issue.Key,
-		Role: claim.RolePlanner, Claim: "plan-claim", HandoffRecord: "plan", HandoffVersion: 1}, engine)
+		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	applyCompletion(t, pool, "plan-complete", intake.HandoffComplete{Generation: 1, Issue: issue.Key,
+		Role: claim.RolePlanner, Claim: planner, HandoffRecord: "plan", HandoffVersion: 1}, engine)
 
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
@@ -115,6 +117,8 @@ func newOneStartRig(t *testing.T) oneStartRig {
 			provisioned++
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		now: time.Now,
 	}
 	return oneStartRig{pool: pool, issue: issue, engine: engine, runner: runner, sup: sup, rt: rt, token: token, provisioned: &provisioned}
 }

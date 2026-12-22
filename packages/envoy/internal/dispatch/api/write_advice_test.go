@@ -16,11 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -841,30 +842,14 @@ func TestWriteAdviceOnIdempotentExternalIssueCreate(t *testing.T) {
 // their rows than the cap's writes and the person's last event
 // (requireAdviceCountThroughItsIndexes), not the issue's events or the whole log. Read the setting
 // before disabling it for the count and its EXPLAIN, so the result depends on the work done, not
-// on how fast Postgres ran.
+// on how fast Postgres ran. The write's wall-clock time depends on the machine, so it is a service
+// level that only TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds holds, in benchtime's
+// timing lane.
 func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 	t.Parallel()
 	probe := &adviceCountProbe{}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		clock: clocktest.Held(), settle: pastTheRun, tracer: probe,
-	})
-	createAdviceProject(t, handler, "PERF")
-	const (
-		seededEvents = 5000
-		writer       = "session-performance"
-	)
-	// An older history by a different session distinguishes a log scan from either an
-	// issue/actor index lookup or a backwards scan that stops at our issue's human event.
-	other := createAdviceIssue(t, handler, "PERF", "Unrelated history", nil)
-	seedAdviceHistory(t, database, other.Key, "session-unrelated", 2*seededEvents)
-	issue := createAdviceIssue(t, handler, "PERF", "Long event history", nil)
-	seedAdviceHistory(t, database, issue.Key, writer, seededEvents)
-	ctx := testwait.Context(t)
-	if _, err := database.Pool.Exec(ctx, `analyze events`); err != nil {
-		t.Fatalf("analyze events: %v", err)
-	}
+	handler, database, served, issueKey := adviceOnALongIssueHistory(t, probe)
 
-	const statementTimeout = "500ms"
 	// sessionRequest returns after the handler and both hooks have returned.
 	var setting string
 	var plan []byte
@@ -887,30 +872,105 @@ func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 			if err := tx.QueryRow(ctx, `explain (analyze, timing off, format json) `+statement.SQL, statement.Args...).Scan(&plan); err != nil {
 				return fmt.Errorf("explain the session-write count: %w", err)
 			}
-			if _, err := tx.Exec(ctx, `select set_config('statement_timeout', $1, true)`, statementTimeout); err != nil {
+			if _, err := tx.Exec(ctx, `select set_config('statement_timeout', $1, true)`, adviceStatementTimeout); err != nil {
 				return fmt.Errorf("restore statement_timeout for the remaining advice: %w", err)
 			}
 		}
 		return nil
 	}
 
-	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "bounded advice", "actor": adviceSessionActor(writer),
+	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/messages", map[string]any{
+		"body": "bounded advice", "actor": adviceSessionActor(adviceHistoryWriter),
 	})
 	if setting == "" {
 		t.Fatal("the advice answered without running its count of the session's writes")
 	}
-	if setting != statementTimeout {
-		t.Fatalf("the advice counted the session's writes under statement_timeout %q, want the %s writeAdvice sets", setting, statementTimeout)
+	if setting != adviceStatementTimeout {
+		t.Fatalf("the advice counted the session's writes under statement_timeout %q, want the %s writeAdvice sets", setting, adviceStatementTimeout)
 	}
 	advice := adviceFromResponse(t, response.Code, response.Body.String())
 	if advice.SessionWritesSinceHuman != contracts.SessionWritesSinceHumanMax {
-		t.Fatalf("session write count = %d after %d writes, want the cap, %d", advice.SessionWritesSinceHuman, seededEvents+1, contracts.SessionWritesSinceHumanMax)
+		t.Fatalf("session write count = %d after %d writes, want the cap, %d", advice.SessionWritesSinceHuman, adviceHistoryEvents+1, contracts.SessionWritesSinceHumanMax)
 	}
 	if len(plan) == 0 {
 		t.Fatal("the advice answered without checking its session-write count's plan")
 	}
 	requireAdviceCountThroughItsIndexes(t, explaintest.NewIndexKeys(database.Pool), explaintest.OnePlan(t, plan), "the count a session's write sends")
+}
+
+// TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds is the service level of the row above,
+// in benchtime's timing lane (benchtime.Timing): the session's write on the issue of 5,000 events
+// answers, advice and all, in under two seconds on the machine's clock. The count keeps the
+// 500 ms statement_timeout writeAdvice sets, so a count past it costs the write its advice and
+// fails here; the time includes the hook's read of that setting. The reading is a shared runner's
+// load as much as the advice's own work, so only this twin holds it; the count's plan is the row
+// above's, which every run checks.
+func TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds(t *testing.T) {
+	// Not parallel: it holds the write's time on the machine's clock to two seconds, which the
+	// load of the package's parallel tests could push past.
+	benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))
+	handler, _, served, issueKey := adviceOnALongIssueHistory(t, nil)
+	// sessionRequest returns after the handler and its hook have returned.
+	var setting string
+	served.adviceQueryHook = func(ctx context.Context, tx pgx.Tx, query string) error {
+		if query != "session_writes_since_human" {
+			return nil
+		}
+		if err := tx.QueryRow(ctx, `show statement_timeout`).Scan(&setting); err != nil {
+			return fmt.Errorf("read the count's statement_timeout: %w", err)
+		}
+		return nil
+	}
+
+	written := time.Now()
+	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/messages", map[string]any{
+		"body": "bounded advice", "actor": adviceSessionActor(adviceHistoryWriter),
+	})
+	took := time.Since(written)
+	t.Logf("the session's write on the issue of %d events answered in %v", adviceHistoryEvents, took.Round(time.Millisecond))
+	if setting == "" {
+		t.Fatal("the advice answered without running its count of the session's writes")
+	}
+	if setting != adviceStatementTimeout {
+		t.Fatalf("the advice counted the session's writes under statement_timeout %q, want the %s writeAdvice sets", setting, adviceStatementTimeout)
+	}
+	advice := adviceFromResponse(t, response.Code, response.Body.String())
+	if advice.SessionWritesSinceHuman != contracts.SessionWritesSinceHumanMax {
+		t.Fatalf("session write count = %d after %d writes, want the cap, %d", advice.SessionWritesSinceHuman, adviceHistoryEvents+1, contracts.SessionWritesSinceHumanMax)
+	}
+	if took >= 2*time.Second {
+		t.Errorf("the session's write on the issue of %d events answered in %v, want under 2s", adviceHistoryEvents, took.Round(time.Millisecond))
+	}
+}
+
+// The scene of the two rows above: the session that writes, the events it has written on the
+// issue, and the statement_timeout writeAdvice sets on the savepoint its count runs on.
+const (
+	adviceHistoryWriter    = "session-performance"
+	adviceHistoryEvents    = 5000
+	adviceStatementTimeout = "500ms"
+)
+
+// adviceOnALongIssueHistory is the scene of the two rows above: a server whose pool tracer traces
+// (none where tracer is nil), and an issue on which adviceHistoryWriter has written
+// adviceHistoryEvents events, beside another issue with twice as many by another session, with
+// the events table analyzed. It answers the handler, the database, the server and the issue's key.
+func adviceOnALongIssueHistory(t *testing.T, tracer pgx.QueryTracer) (http.Handler, *store.Store, *server, string) {
+	t.Helper()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		clock: clocktest.Held(), settle: pastTheRun, tracer: tracer,
+	})
+	createAdviceProject(t, handler, "PERF")
+	// An older history by a different session distinguishes a log scan from either an
+	// issue/actor index lookup or a backwards scan that stops at our issue's human event.
+	other := createAdviceIssue(t, handler, "PERF", "Unrelated history", nil)
+	seedAdviceHistory(t, database, other.Key, "session-unrelated", 2*adviceHistoryEvents)
+	issue := createAdviceIssue(t, handler, "PERF", "Long event history", nil)
+	seedAdviceHistory(t, database, issue.Key, adviceHistoryWriter, adviceHistoryEvents)
+	if _, err := database.Pool.Exec(testwait.Context(t), `analyze events`); err != nil {
+		t.Fatalf("analyze events: %v", err)
+	}
+	return handler, database, served, issue.Key
 }
 
 // adviceCountProbe records the first statement the count hook's connection sends after the
@@ -1078,8 +1138,8 @@ func newFailingAdviceHandlerLoggingTo(t *testing.T, query string, suggestionTime
 		}
 		_, err := tx.Exec(ctx, "select pg_advisory_xact_lock($1)", lockKey)
 		reached.Store(true)
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "57014" || pgErr.Message != "canceling statement due to statement timeout" {
+		state := store.ReadSQLState(err)
+		if !state.Is(pgerrcode.QueryCanceled) || state.PgError().Message != "canceling statement due to statement timeout" {
 			t.Errorf("the %s advice read did not hit statement_timeout at the held lock: %v", query, err)
 		}
 		return err

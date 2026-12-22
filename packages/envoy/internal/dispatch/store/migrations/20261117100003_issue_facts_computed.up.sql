@@ -1,4 +1,5 @@
 -- 20261117100003_issue_facts_computed.up.sql
+-- replaces: 20261117100003_issue_facts_computed.up.sql sha256:f4643a7900da7f099483b0ad6b426103ea2ee63b0fd81b45f50d7f84c5d58fd8
 --
 -- What the Legion facts consumer's last whole read of each project answered, and which build made
 -- it (dispatch://INFRA-2915, R9). The consumer reads a project whole (legionfacts.ComputeProject)
@@ -53,12 +54,15 @@
 -- read once.
 --
 -- One new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so the two builds roll together (cmd/dispatch/README.md,
--- "Database migrations"). The census answers 0, and rolling back past it is an image rollback
--- alone. While a release after this one rolls, the old build and the new one take the consumer's
--- lease in turn and computed_build holds one build, so each pass reads the projects whole again
--- under its own build until the older process stops (legionfacts.legionProjects says what that
--- costs).
+-- neither reads nor writes it, so the two builds roll together
+-- (`internal/dispatch/store/README.md`). Rolling back past it is an image rollback alone.
+-- replaces: 20261117100003_issue_facts_computed.up.sql sha256:0623ff5067c02fd06b9f490192e0ff56980d90ec3900010c631be1b8d7a3261e
+-- While a later release rolls, the old
+-- build and the new one take the consumer's lease in turn and computed_build holds one build, so
+-- each pass reads the projects whole again under its own build until the older process stops
+-- (legionfacts.legionProjects says what that costs).
+--
+-- The image stamp `processBuild` reads is `main.buildCommit`.
 create table issue_facts_computed (
     project_key text primary key,
     computed_at timestamptz not null,

@@ -149,7 +149,7 @@ jobs:
       - name: Mark the restored build cache's entries unused until the go-envoy build uses them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-working-set"
 
-      # The three binaries scripts/e2e-local.sh builds when it is run by hand.
+      # The stack binaries, as packages/envoy-client/test/envoy-stack.ts builds them.
       - name: Build the listener, natsd and fixturebuckets of the envoy module
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
         working-directory: packages/envoy
@@ -170,24 +170,18 @@ jobs:
           KEY: ${{ steps.go-envoy.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-envoy-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-envoy-test, on go-envoy's Go and runners, in a job of its own: its restore comes before
-  # every build that writes what it restores.
+  # go-envoy-test, on the x86_64 runner of the legs and browser job that use the host Go cache,
+  # in a job of its own: its restore comes before every build that writes what it restores.
   # why: .github/ci-notes/ci-caches.md#why-go-envoy-test-is-filled-in-a-job-of-its-own
   envoy-test:
     if: (inputs.only || 'all') == 'all'
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.runner }}
-    # Warm: 2.9 and 2.7 min a leg, save included. Cold: 4.5 and 4.2 min before an 8 s save (x64,
-    # arm64; scratch run 45722872215, when both legs ran the go test of every package, before the
-    # x86_64 parser build). 30 was about six times that cold job.
+    runs-on: ubuntu-24.04
+    # Warm: 2.9 min, save included. Cold: 4.5 min before an 8 s save (scratch run 45722872215,
+    # when the job ran the go test of every package).
     timeout-minutes: 30
     outputs:
-      # The key each leg saved, named by family and architecture as the daemon job's are.
+      # The key saved for refill-superseded.
       go-envoy-test-x64: ${{ steps.go-envoy-test-saved.outputs.go-envoy-test-x64 }}
-      go-envoy-test-arm64: ${{ steps.go-envoy-test-saved.outputs.go-envoy-test-arm64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -212,34 +206,20 @@ jobs:
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
 
-      # As the daemon job's first step of the script, for the builds below: the entry saved holds
-      # go-envoy's objects too, built here.
+      # As the daemon job's first step of the script, for the builds below.
       - name: Mark the restored build cache's entries unused until the go-envoy-test builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-test-working-set"
 
-      # The envoy job's build of the same name, so this entry holds those objects too. x86_64
-      # alone: the pi-legion suite builds the listener and fixturebuckets with the host go there,
-      # and no arm64 reader builds any of the three.
-      - name: Build the listener, natsd and fixturebuckets of the envoy module
-        if: runner.arch == 'X64'
-        run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
+      # Keep the objects used by the browser job's and two-build wrappers' host-go Dispatch builds.
+      - name: Build the Dispatch server of the envoy module
+        run: go build -o /dev/null ./cmd/dispatch
         working-directory: packages/envoy
 
-      # x86_64: build and start envoy's test binaries, running no test and needing no Postgres or
-      # image, for the package objects of the test-x86_64 legs' command builds. No reader makes a
-      # natslive host build.
+      # Build and start envoy's test binaries, running no test and needing no Postgres or image,
+      # for the package objects of the test-x86_64 legs' command builds.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - name: Build and start the test binary of every package of the envoy module, running no test
-        if: runner.arch == 'X64'
         run: go test -count=1 -run '^$' ./...
-        working-directory: packages/envoy
-
-      # arm64: the plain build of its one reader's command, no test binary: readme_guard's
-      # Dispatch server in the test-arm64 legs.
-      # why: .github/ci-notes/ci-caches.md#what-the-arm64-go-envoy-test-fill-builds-for-its-one-reader
-      - name: Build the Dispatch server of the envoy module
-        if: runner.arch == 'ARM64'
-        run: go build -o /dev/null ./cmd/dispatch
         working-directory: packages/envoy
 
       - name: Delete the build cache's entries neither envoy build used, and the module zips
@@ -272,7 +252,6 @@ jobs:
           - { job: envoy, family: go-envoy, arch: x64 }
           - { job: envoy, family: go-envoy, arch: arm64 }
           - { job: envoy-test, family: go-envoy-test, arch: x64 }
-          - { job: envoy-test, family: go-envoy-test, arch: arm64 }
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     env:

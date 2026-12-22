@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The model fallback no longer records OpenAI's `cyber_policy` refusal with Oh My Pi
+  (`ctx.models.recordFailure`), so the refusal cools no route: a cyber_policy refusal is about one
+  request's content, not the route. Before, a refusal Oh My Pi left in place cooled the refused
+  OpenAI route for five minutes in the whole Oh My Pi process, and every call to it there, the
+  role's task subagents and side calls included, waited it out. Every other content filter
+  (Anthropic's, OpenAI's `content_filter`, Google's and Amazon Bedrock's) is still recorded and
+  still cools its route, and a Google or Amazon Bedrock filter whose text names cyber_policy is read
+  as that provider's filter, not as OpenAI's refusal.
+time: 2026-12-19T19:09:02Z
+custom:
+  Issue: pr11020

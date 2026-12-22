@@ -5,7 +5,10 @@ set -euo pipefail
 
 daemon_go_results() {
   local log=$1 names=$2 module=$3
-  jq -nr --argjson names "$names" --arg module "$module" '
+  # A step's names can pass the 128 KiB cap on one argument once written as JSON, so jq reads them
+  # from a file.
+  jq -nr --slurpfile names <(printf '%s' "$names") --arg module "$module" '
+    $names[0] as $names |
     def package_name:
       if . == $module then "."
       elif startswith($module + "/") then "./" + .[(($module | length) + 1):]
@@ -59,6 +62,20 @@ daemon_go_main() {
   export DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN"
   export BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN"
   export LEGION_GO_JOB_ARTIFACTS="$out/artifacts"
+  # The leak guard's push tests record with LEGION_PREPUSH_STRACE: the install-strace build that the
+  # client copied into the Job's input. It is set only once the copy has the digest the client read
+  # beside that build.
+  local strace
+  strace=$(jq -c '.prepush_strace // empty' "$config")
+  if [ -n "$strace" ]; then
+    gcloud storage cp "$(jq -r '.object + "#" + .generation' <<<"$strace")" "$scratch/bin/prepush-strace"
+    if ! printf '%s  %s\n' "$(jq -r '.sha256' <<<"$strace")" "$scratch/bin/prepush-strace" | sha256sum --check --status; then
+      echo "the prepush strace recorder is not the build of sha256 $(jq -r '.sha256' <<<"$strace") that the client read" >&2
+      return 3
+    fi
+    chmod 0555 "$scratch/bin/prepush-strace"
+    export LEGION_PREPUSH_STRACE="$scratch/bin/prepush-strace"
+  fi
   legion-testpg ensure
   local pg_bin pg_user rolsuper max_connections max_prepared_transactions
   pg_bin=$(pg_config --bindir)
@@ -118,7 +135,7 @@ daemon_go_main() {
     [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
     # A test can print a framing byte itself; the shared process identity remains trusted.
     set +e
-    env -u OUTPUT -u INPUT -u CONFIG go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>"$out/step-$n.stderr.log" | tee "$out/step-$n.log"
+    env -u OUTPUT -u INPUT go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>"$out/step-$n.stderr.log" | tee "$out/step-$n.log"
     local -a statuses=("${PIPESTATUS[@]}")
     set -e
     [ "${statuses[1]}" -eq 0 ] || { echo "step $n: could not write its log" >&2; return 3; }

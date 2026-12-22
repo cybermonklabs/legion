@@ -48,7 +48,7 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 			GivenBy: "legion-legion-legion-208-architect", GivenAt: now}
 		tasks := []record.PlanTask{
 			{Task: "a", State: record.TaskDone, Place: stepAt(2), Counts: record.ReturnCounts{Pass: 1}},
-			{Task: "b", State: record.TaskRunning, Place: stepAt(2), Counts: record.ReturnCounts{Pass: 3, Rounds: 2}},
+			{Task: "b", State: record.TaskRunning, Place: stepAt(2), Counts: record.ReturnCounts{Pass: 3}},
 			{Task: "c", State: record.TaskWaiting, Needs: []string{"a", "b"}},
 			{Task: "d", State: record.TaskRunning, Place: stepAt(1)},
 			{Task: "h", State: record.TaskRunning, Place: stepAt(1)},
@@ -127,7 +127,7 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 		{ID: "b", State: "running", Needs: none, Kind: "step", Phase: "reviewing", Branch: branches["b"], Position: 2, Role: "reviewer", Agent: "reviewer-b",
 			Claim: "legion-legion-legion-208-reviewer-b", PhaseEntry: 1, PhaseEntryRole: claim.RoleReviewer,
 			PullRequest: &api.PullRequestView{Repo: repo, Number: 42, Head: "hb", State: "open", MergeState: "blocked", ReviewDecision: "approved"},
-			MergeWait:   &api.MergeWaitView{WaitsOn: "hb", MergeState: "blocked"}, Counts: api.TaskCountsView{Pass: 3, Rounds: 2}},
+			MergeWait:   &api.MergeWaitView{WaitsOn: "hb", MergeState: "blocked"}, Counts: api.TaskCountsView{Pass: 3}},
 		{ID: "c", State: "waiting", Needs: []string{"a", "b"}},
 		{ID: "d", State: "running", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["d"], Position: 1,
 			Role: "implementer", Agent: "implementer-d", Claim: "legion-legion-legion-208-implementer-d", Wait: "join"},
@@ -442,19 +442,19 @@ func TestAnIssueOfSeveralTasksServesItsMergingTasksMergeWait(t *testing.T) {
 	}
 }
 
-// shownCounts is what the implementer's view of an issue counts (api.PhaseView's Pass, Rounds and
+// shownCounts is what the implementer's view of an issue counts (api.PhaseView's Pass and
 // BackwardMoves), as a row or a task holds those counts.
 type shownCounts struct {
-	pass, rounds int
-	moves        map[string]int
+	pass  int
+	moves map[string]int
 }
 
 func rowCounts(row record.PhaseRow) shownCounts {
-	return shownCounts{pass: row.Pass, rounds: row.Rounds, moves: row.BackwardMoves}
+	return shownCounts{pass: row.Pass, moves: row.BackwardMoves}
 }
 
 func taskCounts(counts record.ReturnCounts) shownCounts {
-	return shownCounts{pass: counts.Pass, rounds: counts.Rounds, moves: counts.BackwardMoves}
+	return shownCounts{pass: counts.Pass, moves: counts.BackwardMoves}
 }
 
 // implementerRead is what one read of the store holds of the implementer of an issue: what the
@@ -508,7 +508,7 @@ func readImplementer(t *testing.T, st *store.Store, records record.Store, key st
 		if !shown {
 			return fmt.Errorf("%s's view shows no implementer, want the claim of its row now", key)
 		}
-		read.shown = shownCounts{pass: worker.Pass, rounds: worker.Rounds, moves: worker.BackwardMoves}
+		read.shown = shownCounts{pass: worker.Pass, moves: worker.BackwardMoves}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -539,9 +539,9 @@ func TestAFoldedRowCountsTheTaskOfTheRunThatChoseIt(t *testing.T) {
 		mustTaskWrite(t, recordtest.WriteIssue(ctx, tx, records, member))
 		putTaskPlan(t, tx, records, member, now, []claim.Role{claim.RoleImplementer, claim.RoleTester},
 			record.PlanTask{Task: "a", State: record.TaskRunning, Place: stepAt(1),
-				Counts: record.ReturnCounts{Pass: 4, Rounds: 3, BackwardMoves: map[string]int{"testing-implementing": 2}}},
+				Counts: record.ReturnCounts{Pass: 4, BackwardMoves: map[string]int{"testing-implementing": 2}}},
 			record.PlanTask{Task: "b", Needs: []string{"a"}, Merges: true, State: record.TaskWaiting,
-				Counts: record.ReturnCounts{Pass: 9, Rounds: 8}})
+				Counts: record.ReturnCounts{Pass: 9}})
 		startStepRun(t, tx, records, child, 1, "a", 1, implementer, 2, now)
 		mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: implementer,
 			StepTask: "a", StepPlace: 1, HandoffRecord: "implement-a", HandoffVersion: 1}))
@@ -591,10 +591,10 @@ func TestARowAHigherEntryChoseKeepsItsOwnCounts(t *testing.T) {
 		mustTaskWrite(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		putTaskPlan(t, tx, records, issue, now, []claim.Role{claim.RoleImplementer, claim.RoleTester},
 			record.PlanTask{Task: "a", Merges: true, State: record.TaskRunning, Place: stepAt(1),
-				Counts: record.ReturnCounts{Pass: 6, Rounds: 5, BackwardMoves: map[string]int{"testing-implementing": 3}}})
+				Counts: record.ReturnCounts{Pass: 6, BackwardMoves: map[string]int{"testing-implementing": 3}}})
 		startStepRun(t, tx, records, key, 1, "a", 1, implementer, 2, now)
 		mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: implementer,
-			Pass: 2, Rounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}}))
+			Pass: 2, BackwardMoves: map[string]int{"reviewing-implementing": 1}}))
 		// The entry a release before this one raised on a worker's row, which no write of this
 		// release makes (record.Store.PutPhase).
 		if _, err := tx.Exec(ctx, `update phases set entry = 3 where issue = $1 and role = $2`, key, string(claim.RoleImplementer)); err != nil {
@@ -655,7 +655,7 @@ func TestARunOfAnEarlierGenerationCountsNoTaskOfThePlanInForce(t *testing.T) {
 		second := taskIssue(key, key, 2)
 		mustTaskWrite(t, recordtest.WriteIssue(ctx, tx, records, second))
 		putTaskPlan(t, tx, records, second, now.Add(time.Minute), line, record.PlanTask{Task: "a", Merges: true, State: record.TaskWaiting,
-			Counts: record.ReturnCounts{Pass: 7, Rounds: 6, BackwardMoves: map[string]int{"testing-implementing": 4}}})
+			Counts: record.ReturnCounts{Pass: 7, BackwardMoves: map[string]int{"testing-implementing": 4}}})
 		_, err = recordtest.SeedAt(ctx, tx, records, second, phase.Admitted)
 		return err
 	}); err != nil {

@@ -16,11 +16,18 @@ func main() {
 	if err != nil {
 		os.Exit(126)
 	}
-	named, err := os.ReadFile(filepath.Join(filepath.Dir(self), "real-git"))
+	// syscall, not os.ReadFile: an os.File starts the runtime's poller, whose epoll descriptor the
+	// loop below then closes, and the runtime dies of "netpoll failed" (EBADF) before the exec.
+	fd, err := syscall.Open(filepath.Join(filepath.Dir(self), "real-git"), syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		os.Exit(126)
 	}
-	git := strings.TrimSuffix(string(named), "\n")
+	named := make([]byte, 4096)
+	n, err := syscall.Read(fd, named)
+	if err != nil {
+		os.Exit(126)
+	}
+	git := strings.TrimSuffix(string(named[:n]), "\n")
 	for fd := 3; fd < 256; fd++ {
 		syscall.Close(fd)
 	}

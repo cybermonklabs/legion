@@ -46,7 +46,7 @@ func TestTheWalkJudgesAKeyedStartOfARoleOfThePlanByItsSlotAlone(t *testing.T) {
 			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 				Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
 			putOutboxIssue(t, pool, records, issue)
-			seedKeyedPlanRole(t, &outbox{pool: pool, records: records}, issue)
+			seedKeyedPlanRole(t, &outbox{pool: pool, records: records, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}, issue)
 			st := outboxTreeStore(t, pool, issue.Tree)
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 			sup.deps.Runtime = podRolesRuntime{Runtime: rt, podFacts: podFacts{lacks: tc.lacks}}

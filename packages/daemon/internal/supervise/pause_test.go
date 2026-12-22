@@ -9,7 +9,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	goruntime "runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -178,34 +180,43 @@ func (h *harness) owedStopsNow() []PauseStop {
 }
 
 // countedPacer is a pacer over limiter on clock, as the daemon builds its own (internal/daemon's
-// run), and the count of the places joined in it so far. The pacer reads its clock once at each
-// join and once at each turn it gives (wakepace.Pacer's Join and turn), so the joins are the reads
-// less the turns. read, when not nil, is called at each read, before it. A waiting place has drawn
-// no token, so a count of tokens taken, which these tests once read off a wrapped Reserve, is now
-// a count of the places the machines joined: each paced launch that enters the pacing joins one.
+// run), and the count of the places joined in it so far. A join reads the pacer's clock once
+// (wakepace.Pacer's join), so the joins are the reads the join makes (pacerMethod); the pacer also
+// reads its clock at each turn it gives and at a bound a caller sets on a place
+// (wakepace.Place.LetOutBy), which join no place. read, when not nil, is called at each read,
+// before it. A waiting place has drawn no token, so a count of tokens taken, which these tests
+// once read off a wrapped Reserve, is now a count of the places the machines joined: each paced
+// launch that enters the pacing joins one.
 func countedPacer(clock Clock, limiter *wakepace.Limiter, read func()) (*wakepace.Pacer, func() int) {
-	var mu sync.Mutex
-	reads, turns := 0, 0
+	var joins atomic.Int64
 	pacer := wakepace.NewPacer(limiter, func() time.Time {
 		if read != nil {
 			read()
 		}
-		mu.Lock()
-		reads++
-		mu.Unlock()
+		if pacerMethod() == "(*Pacer).join" {
+			joins.Add(1)
+		}
 		return clock.Now()
-	}, func(at time.Time, f func()) {
-		clock.At(at, func() {
-			mu.Lock()
-			turns++
-			mu.Unlock()
-			f()
-		})
-	})
-	return pacer, func() int {
-		mu.Lock()
-		defer mu.Unlock()
-		return reads - turns
+	}, func(at time.Time, f func()) { clock.At(at, f) })
+	return pacer, func() int { return int(joins.Load()) }
+}
+
+// pacerMethod names the method of internal/wakepace that called the clock or timer function a
+// test hands its pacer (wakepace.NewPacer's now and at), read off the stack: "(*Pacer).join" for
+// a join's read of the clock and its arm of the turn its place waits for, "(*Place).LetOutBy" for
+// a bound's, and "" where no frame of the package is on the stack.
+func pacerMethod() string {
+	const pkg = "/internal/wakepace."
+	pcs := make([]uintptr, 16)
+	frames := goruntime.CallersFrames(pcs[:goruntime.Callers(2, pcs)])
+	for {
+		frame, more := frames.Next()
+		if i := strings.LastIndex(frame.Function, pkg); i >= 0 {
+			return frame.Function[i+len(pkg):]
+		}
+		if !more {
+			return ""
+		}
 	}
 }
 
@@ -524,6 +535,84 @@ func TestALaunchTheGateMeetsWhilePausedRunsNothingAndStopsTheClaimWithALaunchOwe
 		if p := h.pending(); !p.ConfirmedAt.IsZero() {
 			t.Fatalf("the stopped claim holds %+v, want its task taken back for the launch it is owed", p)
 		}
+	})
+}
+
+// The pause's rows beside sessiongone_test.go's
+// TestBootBudgetASuspensionSentWithSessionNotHeldAsksNoHoldAndSendsNoStop: a project pause's
+// stop is no request SuspendSessionNotHeld builds, so it asks the store the hold and sends the
+// clean stop as it always did, both where its request takes a held idle release over (the
+// second takeover of holdSuspension, which sets the hold's word to the taker's) and where the
+// pause's gate builds the stop itself (pauseStopDue). Each row restarts the machine before any
+// suspension is sent or held, as that test's rows do (restartCountingHolds), so the clean stop asks the
+// store first. The restart leaves the working claim's task confirmed with no result recorded, in
+// doubt (restoredDoubtStands), so the pause's held stop waits past the turn's end for the prompt's
+// result (stopWaitsForResult), which the restarted machine's harness does not send for it.
+func TestBootBudgetASuspensionSentWithSessionNotHeldLeavesAPausesStopAskingTheHoldAndStopping(t *testing.T) {
+	t.Parallel()
+	// sessionStopsPaused is pauseHarness whose Envoy clean stops are recorded, as sessionStops
+	// records them.
+	sessionStopsPaused := func(t *testing.T) (*harness, *pauseFlag, *stopTransaction, *[]string) {
+		t.Helper()
+		stopped := &[]string{}
+		h, flag, stops := pauseHarness(t, queuedClaim(), func(d *Deps) {
+			d.SessionGone = func(session string) { *stopped = append(*stopped, session) }
+		})
+		return h, flag, stops, stopped
+	}
+
+	t.Run("the pause's request takes a held idle release over", func(t *testing.T) {
+		h, flag, stops, stopped := sessionStopsPaused(t)
+		h.reach(StateWorking)
+		asks := restartCountingHolds(h, stopped)
+		if err := h.handle(RequestSuspend{Claim: h.token, Reason: "the idle pod was released", By: SuspendedByReleased}); !errors.Is(err, ErrSuspendHeld) {
+			t.Fatalf("the idle release of a claim in a turn = %v, want it held", err)
+		}
+		flag.set(7)
+		if err := h.handle(pauseStop(h.token, 7)); !errors.Is(err, ErrSuspendHeld) {
+			t.Fatalf("the pause's stop of a claim in a turn = %v, want it held", err)
+		}
+		if pause, held := h.heldPause(); !held || pause != 7 {
+			t.Fatalf("the held suspension names pause %d (held %v), want pause 7 to have taken the release over", pause, held)
+		}
+
+		task := h.pending().ID
+		h.mustQuiet(StreamTurnEnd{Claim: h.token})
+
+		h.wantState(StateIdle)
+		if n := asks(); n != 0 || len(*stopped) != 0 {
+			t.Fatalf("the turn's end asked the store a hold %d times and sent clean stops %v, want neither before the prompt's result", n, *stopped)
+		}
+		stops.wantStops(t)
+
+		h.must(StreamPromptResult{Claim: h.token, DeliveryID: task, AgentInvoked: true})
+
+		h.wantState(StateSuspended)
+		wantHoldAskedAndStop(t, asks(), *stopped)
+		stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7}, landed: true})
+	})
+
+	t.Run("the pause's gate stops the claim whose stalled turn's replacement it held", func(t *testing.T) {
+		h, flag, stops, stopped := sessionStopsPaused(t)
+		last, swept := stalledSweep(h)
+		asks := restartCountingHolds(h, stopped)
+		flag.set(7)
+
+		h.must(h.backstopOf(last, swept))
+
+		h.wantState(StateWorking)
+		if !h.armed(TimerPause) {
+			t.Fatal("the gate posted no stop of the claim for its next decision")
+		}
+		if n := asks(); n != 0 || len(*stopped) != 0 {
+			t.Fatalf("the held replacement asked the store a hold %d times and sent clean stops %v, want neither before the gate's stop", n, *stopped)
+		}
+
+		h.advance(0)
+
+		h.wantState(StateSuspended)
+		wantHoldAskedAndStop(t, asks(), *stopped)
+		stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, LaunchOwed: true}, landed: true})
 	})
 }
 

@@ -49,6 +49,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useParams } from "react-router-dom";
 import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
+import { spyOnTimingMarks } from "../../__tests__/first-screen-timing";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import {
@@ -82,7 +83,7 @@ import { thePageLeftItThere } from "../doc/readers-place";
 import { issueAsk, mockAskReads } from "../inbox/inbox-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
-import { DIALOG_RETURN_ATTRIBUTE, useDialog } from "../shell/useDialog";
+import { useDialog } from "../shell/useDialog";
 import { Sidebar } from "../sidebar/Sidebar";
 import {
   KEYED_SEND_ATTEMPT_MS,
@@ -804,7 +805,7 @@ describe("Stop", () => {
       send,
       begin,
       spyOn(rum, "rumTracking").mockReturnValue(true),
-      spyOn(rum, "rumMark").mockImplementation(() => {}),
+      spyOnTimingMarks(),
       spyOn(rum, "setRumUser").mockReturnValue("changed"),
       spyOn(rum, "startRumView").mockImplementation(() => {})
     );
@@ -4664,7 +4665,6 @@ const MODE_OPTIONS = ["Senddelivery mode", "Asidedelivery mode", "BTWdelivery mo
 test("the composer completes the session's slash commands, filtering as the person types", async () => {
   const user = userEvent.setup();
   const input = await renderWithCommands(COMMANDS);
-  await waitFor(() => expect(input).toHaveAccessibleName(/\//));
 
   await type(user, input, "/");
   await waitFor(() =>
@@ -4769,16 +4769,13 @@ test("a session with hundreds of commands shows fifty of them", async () => {
 
 // A command completion is offered only where the session has a list and takes the box as input
 // it runs: a session that sent no command list has nothing to complete, and a BTW is a side
-// question the session answers rather than input it runs. Neither hint names commands.
-// The delivery modes are the list's own rows and are offered throughout, since picking one is
-// how a reader leaves BTW without reaching for the header, so both hints still name the
-// key that opens them. A query no mode and no command matches opens no list at all: an empty
-// listbox says nothing and would take the Enter meant for Send.
+// question the session answers rather than input it runs. The delivery modes are the list's own
+// rows and are offered throughout, since picking one is how a reader leaves BTW without reaching
+// for the header. A query no mode and no command matches opens no list at all: an empty listbox
+// says nothing and would take the Enter meant for Send.
 test("no command completion is offered without a command list or in BTW", async () => {
   const user = userEvent.setup();
   const silent = await renderWithCommands();
-  expect(silent).toHaveAccessibleName(/\/ for send modes/);
-  expect(silent).not.toHaveAccessibleName(/commands/);
   await type(user, silent, "/");
   await waitFor(() => expect(commandOptions()).toEqual(MODE_OPTIONS));
 
@@ -4794,8 +4791,6 @@ test("no command completion is offered without a command list or in BTW", async 
 
   await user.selectOptions(screen.getByRole("combobox", { name: "Delivery mode" }), "btw");
   await waitFor(() => expect(input).toHaveAccessibleName(/^Delivered as BTW/));
-  expect(input).toHaveAccessibleName(/\/ for send modes/);
-  expect(input).not.toHaveAccessibleName(/commands/);
   await type(user, input, "/");
   await waitFor(() => expect(commandOptions()).toEqual(MODE_OPTIONS));
   await onFakeClock(async () => {
@@ -5888,8 +5883,7 @@ test("Send carries a command or a shell command that opens after whitespace with
 // An empty box is the one thing that refuses Send, and Send says so: on its title, as its
 // accessible description, and on a line in the composer a reader without a pointer can see. It
 // stays focusable (aria-disabled, not disabled), and neither a click nor Enter sends. With text
-// the line reads nothing: how to send is a rule of the page, which the question mark under the
-// box holds (INFRA-812, R6), not a word about this press.
+// the line reads nothing: how to send is explained on the help page, not by this press.
 test("with an empty box Send is refused, says why on screen, and sends nothing", async () => {
   const user = userEvent.setup();
   const createAgentMessage = acceptSends();
@@ -6532,8 +6526,7 @@ function clearedFrame(seq: number): AgentStreamFrame {
   return { kind: "context-cleared", seq, v: 1 };
 }
 
-/** The seven parts the one row under the message box carries (INFRA-812, R6), in the order a
- *  reader meets them. */
+/** The parts the one row under the message box carries, in the order a reader meets them. */
 const FOOTER_PARTS = [
   "agent-delivery-picker",
   "agent-footer-machine",
@@ -6541,7 +6534,6 @@ const FOOTER_PARTS = [
   "agent-model-picker",
   "agent-thinking-picker",
   "agent-context-ring",
-  "agent-help",
 ];
 
 /** Which of `FOOTER_PARTS` the row holds, in document order. */
@@ -6576,7 +6568,7 @@ test("the live view's header holds the back link, the name, the live state and t
 // R6. One row under the message box carries everything a person reads about the session and acts
 // on it with, in one order, and it sits under the box rather than over the transcript. The
 // directory is the part that shortens, so it keeps its whole path on `title`.
-test("one row under the message box holds the delivery picker, the machine, the directory, both pickers, the ring and the question mark", async () => {
+test("one row under the message box holds the delivery picker, the machine, the directory, both pickers and the ring", async () => {
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
   view.frame(contextFrame(3, 68_000, 200_000));
   await waitFor(() => expect(screen.getByTestId("agent-context-ring")).toBeTruthy());
@@ -6741,10 +6733,10 @@ function OpenDialog(): ReactNode {
 }
 
 // A ring with no reading is drawn only while its panel is open. A dialog opening over the panel -
-// the search bar - closes it, and the ring goes with it, so the dialog had no control to give the
-// focus back to as it closed, and the focus fell to the page's body. It now goes back to the group
-// the ring stood in, beside the question mark, which stays.
-test("a dialog opened over the open panel of a ring with no reading gives the focus back to the ring's group as it closes", async () => {
+// the search bar - closes it, and the ring goes with it, so the dialog gives the focus back to the
+// row the ring stood in, which stays and still draws the delivery picker, rather than to the
+// page's body: the ring's own place in the row holds nothing once the ring has gone.
+test("a dialog opened over the open panel of a ring with no reading gives the focus back to the row under the message box as it closes", async () => {
   const user = userEvent.setup();
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
   view.frame(contextFrame(3, 8_192, 32_768));
@@ -6759,32 +6751,12 @@ test("a dialog opened over the open panel of a ring with no reading gives the fo
   const dialog = render(<OpenDialog />);
   await waitFor(() => expect(screen.queryByTestId("agent-context-ring")).toBeNull());
   dialog.unmount();
-  const group = screen.getByTestId("agent-help").closest(`[${DIALOG_RETURN_ATTRIBUTE}]`);
+  const row = screen.getByTestId("agent-composer-footer");
   expect(
     document.activeElement,
     `the dialog gave the focus to ${document.activeElement?.tagName}`
-  ).toBe(group);
-});
-
-// Both panels open from the same corner, so opening help closes the context panel.
-test("the question mark under the box opens the help panel, which Escape closes", async () => {
-  const user = userEvent.setup();
-  const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
-  view.frame(contextFrame(3, 68_000, 200_000));
-  await waitFor(() => expect(screen.getByTestId("agent-context-ring")).toBeTruthy());
-
-  await user.click(screen.getByTestId("agent-context-ring"));
-  expect(screen.getByTestId("agent-context-popover")).toBeTruthy();
-
-  await user.click(screen.getByRole("button", { name: "What the message box does" }));
-
-  expect(screen.getByRole("dialog", { name: "What the message box does" })).toBeInTheDocument();
-  expect(screen.queryByTestId("agent-context-popover")).not.toBeInTheDocument();
-
-  await user.keyboard("{Escape}");
-
-  expect(screen.queryByTestId("agent-help-popover")).not.toBeInTheDocument();
-  expect(screen.getByTestId("agent-help")).toHaveAttribute("aria-expanded", "false");
+  ).toBe(row);
+  expect(within(row).getByRole("combobox", { name: "Delivery mode" })).toBeVisible();
 });
 
 // R6. The one line under the box belongs to Send: it reads nothing at rest, and says why a press

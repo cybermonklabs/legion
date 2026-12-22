@@ -1,7 +1,8 @@
 import { beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
 import { answerTurn, judgeRun } from "./judge";
 import { FAULT_ROWS } from "./judge-prompts";

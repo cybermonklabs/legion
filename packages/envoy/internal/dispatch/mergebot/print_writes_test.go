@@ -238,6 +238,8 @@ func (g *recordingGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/zip")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(g.targets[id])
+	case path == "/app":
+		g.encode(w, http.StatusOK, map[string]any{"id": 42, "slug": "merge-bot-tests"})
 	default:
 		githubtest.Unexpected(g.t, w, r)
 	}
@@ -343,7 +345,7 @@ func TestMergeBotPrintWritesNothing(t *testing.T) {
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: mergebotgithub.New(client),
 				Now:     func() time.Time { return botPassAt },
 				Builder: paths, Tokens: paths, Writes: paths,
-				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+				Results: func(context.Context, string, string, string, string, int, mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 					return mergebot.IssueResults{Read: true}, nil
 				}}
 
@@ -364,5 +366,66 @@ func TestMergeBotPrintWritesNothing(t *testing.T) {
 			}
 			row.reached(t, s)
 		})
+	}
+	// cmd/dispatch builds a print bot with every surface land uses: the staging store, the landing's
+	// reads and writes, and the window lease. Each case below gives such a bot a passed staging that
+	// land would merge now, runs the print path (Step) on it, and requires that print wrote nothing
+	// of the kind the case names. Its control then moves the same bot to land, which writes that, so
+	// print's silence is not that of a state where no path would write.
+	for _, row := range []struct {
+		name string
+		// wrote is each write of the case's kind that the bot has made.
+		wrote func(t *testing.T, r *stagingRig, g *landingGitHub) []string
+	}{{
+		name:  "a merge it journals of a staging land would merge",
+		wrote: func(t *testing.T, r *stagingRig, _ *landingGitHub) []string { return journal(t, r) },
+	}, {
+		name:  "a merge it does not journal of a staging land would merge",
+		wrote: func(_ *testing.T, _ *stagingRig, g *landingGitHub) []string { return g.merges() },
+	}, {
+		name: "a merge-bot success on a head land would merge",
+		wrote: func(_ *testing.T, _ *stagingRig, g *landingGitHub) []string {
+			return slices.DeleteFunc(g.posts(), func(p string) bool { return !strings.HasSuffix(p, " success") })
+		},
+	}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, g := newLandingRig(t)
+			r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: 4}
+			r.b.Modes[stagingRepo] = mergebot.ModePrint
+			printStep(t, r)
+			if got := row.wrote(t, r, g); len(got) != 0 {
+				t.Fatalf("the print path wrote %v", got)
+			}
+			if writes := slices.Concat(g.merges(), g.posts()); len(writes) != 0 {
+				t.Fatalf("the print path wrote to GitHub: %v", writes)
+			}
+			r.b.Modes[stagingRepo] = mergebot.ModeLand
+			r.step(t)
+			if got := row.wrote(t, r, g); len(got) == 0 {
+				t.Fatalf("control: land wrote nothing of this kind for the staging, so print's silence proves nothing: calls=%v", g.calls)
+			}
+		})
+	}
+}
+
+// printStep runs one step of r's bot as cmd/dispatch runs it (Step), after a window pass that
+// judged the rig's snapshot anew, and requires that the print path ran: it recorded print's group.
+func printStep(t *testing.T, r *stagingRig) {
+	t.Helper()
+	var now time.Time
+	if err := r.p.QueryRow(t.Context(), `select now()`).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	evaluation := r.readiness.Evaluation
+	evaluation.Judgement, evaluation.PassAt = storetest.Judgement(t, r.p, now), now
+	// The rig's staging step took the repository's staging claim (its half cursor) moments ago. With
+	// a staging interval of a microsecond the claim is free at this step, as it is one interval later
+	// in a deployment, so a write print made behind the claim would run.
+	r.b.Intervals.Staging = time.Microsecond
+	r.b.OnEvaluation(t.Context(), stagingRepo, r.readiness.Snapshot, evaluation)
+	r.b.Step(t.Context())
+	if last, held, err := r.s.LastGroup(t.Context(), stagingRepo); err != nil || !held || last.Mode != mergebot.ModePrint {
+		t.Fatalf("the print path did not run: last group %+v (%t, %v); logs=%s", last, held, err, r.logs.String())
 	}
 }

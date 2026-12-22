@@ -11,14 +11,15 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -61,9 +62,12 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // repository cache pods (refreshCacheTokens) and Secrets another Sandbox owns.
 // A pod waiting to be scheduled starts its launchers from the Secret as it is then.
 // The walk logs a missing default, a failed render, or a render missing the default directory.
-// A Secret with an empty default belongs to a controller whose project had no GitHub owner at
-// launch. It has nothing to refresh until its next pod. A conflicting write retries once on a
-// fresh read.
+// A Secret with an empty default belongs to a controller launched while its App reached no owner,
+// or, under the narrowed-github-credentials window, while its project's live repositories were of
+// none. Its gh volume is empty for the pod's life, so there is nothing to write, but its refresh
+// still mints the controller's bundle (writeSlotCredential), so the owners a mint reaches are
+// recorded and the pod's next launch replaces it (movedGhDirs). A conflicting write retries once
+// on a fresh read.
 // A refresh leaves the launcher token, annotations, default, and any keys no longer in the
 // render unchanged. It never deletes a key the running pod's fixed projection may still name.
 // Every live issue pod's provisioning
@@ -133,7 +137,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			} else {
 				err = errors.New("the token is not 64 lowercase hex characters")
 			}
-		case apierrors.IsNotFound(err):
+		case fault.Kubernetes(fault.KubeSecretGet, err).Class == fault.Gone:
 			err = nil
 		}
 		if err != nil {
@@ -267,7 +271,7 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 			}
 			return
 		}
-		if !apierrors.IsConflict(err) || retried {
+		if !fault.Kubernetes(fault.KubeSecretUpdate, err).RecognizedTransient() || retried {
 			failed(err)
 			return
 		}
@@ -544,7 +548,20 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 		}
 		owner := string(recorded)
 		if owner == "" {
-			return slotCredential{}, role, nil
+			if launcher != claim.RoleController || write.launched != nil {
+				return slotCredential{}, role, nil
+			}
+			// The controller's gh volume is empty and has nothing to refresh, but a bundle with no
+			// default records the owners its App reaches once its mint succeeds
+			// (appauth.ControllerCredential), and the drift read then finds the pod lacking them.
+			// An App installed on no owner is no failure: a later refresh asks again.
+			minting, cancel := call(ctx)
+			_, err = r.controllerCredential(minting, "")
+			cancel()
+			if errors.Is(err, runtime.ErrNoGitHubOwner) {
+				err = nil
+			}
+			return slotCredential{}, role, err
 		}
 		minting, cancel := call(ctx)
 		var bundle ghconfig.Bundle
@@ -559,14 +576,8 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 		}
 		served := servedLayout(pod, slot, repo, bundle)
 		written, ok := served[owner]
-		if !ok && (launcher != claim.RoleController || write.launched != nil || len(served) == 0) {
-			return slotCredential{}, role, fmt.Errorf("the credential holds no directory for the Secret's default owner %s", owner)
-		}
 		if !ok {
-			// The controller's default owner has no live repository left: the bundle is the
-			// owners the project's are still of (appauth.ControllerCredential), which are
-			// written, and the default's directory keeps what it holds.
-			written = served[bundle.Default]
+			return slotCredential{}, role, fmt.Errorf("the credential holds no directory for the Secret's default owner %s", owner)
 		}
 		wrote := slotCredential{owner: owner, app: written.App}
 		if write.launched != nil {
@@ -622,7 +633,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 			}
 			return wrote, role, nil
 		}
-		if !apierrors.IsConflict(err) || retried {
+		if !fault.Kubernetes(fault.KubeSecretUpdate, err).RecognizedTransient() || retried {
 			return slotCredential{}, role, err
 		}
 	}

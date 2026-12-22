@@ -155,7 +155,6 @@ func (h *harness) mustRefreshPass(gate *fakeAdmitter, trigger string) {
 // while the wake still waits, the lane admits K more refreshes than it holds, and this test
 // reads it at the asks taken while the wake waits.
 func TestARefreshAdmittedWhileIdleIsRelaunchedAtItsWakeAndGivesItsCreditBackThere(t *testing.T) {
-	t.Parallel()
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateIdle)
 	h.m.deps.PluginContract = refreshContract
@@ -193,7 +192,6 @@ func TestARefreshAdmittedWhileIdleIsRelaunchedAtItsWakeAndGivesItsCreditBackTher
 // raised while the claim was idle, and this test reads it at the state, at the starts and at the
 // task the claim no longer holds.
 func TestARefreshWhoseClaimIsInATurnAtItsTurnRelaunchesNothingAndIsAdmittedAgainWhenIdle(t *testing.T) {
-	t.Parallel()
 	const next = "review the pull request"
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateIdle)
@@ -248,7 +246,6 @@ func TestARefreshWhoseClaimIsInATurnAtItsTurnRelaunchesNothingAndIsAdmittedAgain
 // for a contract it already speaks, which this test reads at the starts and at the mark the
 // relaunch would have written.
 func TestARefreshWhoseClaimRegisteredCurrentInsideTheWaitRelaunchesNothing(t *testing.T) {
-	t.Parallel()
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateReady)
 	h.m.deps.PluginContract = refreshContract
@@ -301,7 +298,6 @@ func TestARefreshWhoseClaimRegisteredCurrentInsideTheWaitRelaunchesNothing(t *te
 // each case then ends with a credit out and nothing holding it, which this test reads at the
 // asks. The lagged second admission names a control of its own, at the row.
 func TestEveryRefreshThatRaisesNoRelaunchGivesItsCreditBack(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// prepare leaves the claim where the branch under test reads it, and says whether the
@@ -398,7 +394,6 @@ func TestEveryRefreshThatRaisesNoRelaunchGivesItsCreditBack(t *testing.T) {
 // the gate never granted, which is twice the rate in the pacing. This test reads it at the wake
 // the claim then holds and at the asks the gate was never made.
 func TestAnUncreditedRelaunchAsksTheGateAndRelaunchesNothingWhenItIsFull(t *testing.T) {
-	t.Parallel()
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateIdle)
 	h.m.deps.PluginContract = refreshContract
@@ -436,7 +431,6 @@ func TestAnUncreditedRelaunchAsksTheGateAndRelaunchesNothingWhenItIsFull(t *test
 // the credit is then held by a machine that did nothing with it until the sweep's own correction
 // takes it back, which this test reads at the asks.
 func TestARefreshOverAClaimWithNoProcessToReplaceGivesItsCreditBack(t *testing.T) {
-	t.Parallel()
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateSuspended)
 	h.m.deps.PluginContract = refreshContract
@@ -467,7 +461,6 @@ func TestARefreshOverAClaimWithNoProcessToReplaceGivesItsCreditBack(t *testing.T
 // for every turn that ends, outside the bound the gate holds it to, which this test reads at
 // the asks.
 func TestTheRelaunchHeldForATurnAsksTheGateAtThatTurnsEnd(t *testing.T) {
-	t.Parallel()
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateWorking)
 	h.m.deps.PluginContract = refreshContract
@@ -502,7 +495,6 @@ func TestTheRelaunchHeldForATurnAsksTheGateAtThatTurnsEnd(t *testing.T) {
 // answered): the claim is then relaunched at its turn's end past a full gate, which this test
 // reads at the starts taken while the gate refuses.
 func TestAHeldRelaunchTheGateRefusesAtTheTurnsEndWaitsForTheNextSweep(t *testing.T) {
-	t.Parallel()
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateWorking)
 	h.m.deps.PluginContract = refreshContract
@@ -557,7 +549,6 @@ func TestAHeldRelaunchTheGateRefusesAtTheTurnsEndWaitsForTheNextSweep(t *testing
 // the suspended claim then holds a credit for a wake that no longer exists, which this test
 // reads at the asks.
 func TestARefreshWhoseWakeIsLetGoWithTheClaimsProcessGivesItsCreditBack(t *testing.T) {
-	t.Parallel()
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateIdle)
 	h.m.deps.PluginContract = refreshContract
@@ -591,7 +582,6 @@ func TestARefreshWhoseWakeIsLetGoWithTheClaimsProcessGivesItsCreditBack(t *testi
 // the suspended claim then holds a credit for a relaunch that never ran, which this test reads
 // at the asks.
 func TestARefreshWhoseTurnEndsAHeldSuspensionGivesItsCreditBack(t *testing.T) {
-	t.Parallel()
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateIdle)
 	h.m.deps.PluginContract = refreshContract
@@ -660,7 +650,6 @@ func (s *cleanupReservedAfterFirstCheckStore) CheckLaunch(ctx context.Context, c
 // the idle claim then holds a credit for a relaunch that never ran, which this test reads at the
 // asks.
 func TestARefreshTheLaunchPathRefusesGivesItsCreditBack(t *testing.T) {
-	t.Parallel()
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateIdle)
 	h.m.deps.PluginContract = refreshContract
@@ -787,7 +776,6 @@ func (h *harness) wantTakeBackRefused(gate *fakeAdmitter, kept runtime.Locator, 
 // with the task still in the worker's hands (turnEndsWithItsResultToCome). The wake's turn then
 // reaches the take-back the store refuses.
 func TestATakeBackTheStoreRefusesAtTheRefreshsTurnGivesTheCreditBack(t *testing.T) {
-	t.Parallel()
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateIdle)
 	kept := h.locator()
@@ -817,7 +805,6 @@ func TestATakeBackTheStoreRefusesAtTheRefreshsTurnGivesTheCreditBack(t *testing.
 // relaunch last ran included, which this case reads before the tail both doors share
 // (PluginRelaunchFor, wantTakeBackRefused).
 func TestATakeBackTheStoreRefusesAtTheRelaunchsOwnDecisionGivesTheCreditBack(t *testing.T) {
-	t.Parallel()
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateIdle)
 	kept := h.locator()

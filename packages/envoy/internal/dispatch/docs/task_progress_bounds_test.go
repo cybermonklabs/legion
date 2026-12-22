@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -12,8 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -22,15 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// pgErrorCode is the SQLSTATE of the PostgreSQL error err wraps, or "" where it wraps none.
-func pgErrorCode(err error) string {
-	var failure *pgconn.PgError
-	if errors.As(err, &failure) {
-		return failure.Code
-	}
-	return ""
-}
 
 // Each transaction a batch opens ends within five seconds of its start, by the worker's own begin
 // and end and by pg_stat_activity, whatever holds it: no transaction waits on a lock another
@@ -65,6 +55,13 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		database := storetest.Open(t)
 		keys := seedUncountedIssues(t, database, oneOfTwo, twoOfThree, noneOfOne)
 		rig := newLifetimeRig(t, database)
+		// The idle bound is off, so the lock bound alone ends the publish. At its 500 ms, a worker
+		// the runner stalls between the publish's begin and its statements has its session ended
+		// idle in transaction (25P03) before the statement meets the lock, as the statement-bound
+		// row's run did (#10311's merge-group run 50305104428).
+		bounds := taskProgressLimits
+		bounds.idle = 0
+		rig.test.bounds = &bounds
 		count := newParkOnce(t)
 		rig.test.inCount = func(context.Context, []string) { count.park(0) }
 		returned := reconcileInTheBackground(t, rig.service)
@@ -104,6 +101,10 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		held := lockstep.HoldRow(t, database, &lockstep.Hold{Name: keys[0] + "'s row"},
 			`select 1 from issues where key = $1 for update`, keys[0])
 		rig := newLifetimeRig(t, database)
+		// The idle bound is off, as in the row above, so the lock bound alone ends the publish.
+		bounds := taskProgressLimits
+		bounds.idle = 0
+		rig.test.bounds = &bounds
 		if !reconcilePass(t, rig.service) {
 			t.Fatal("the pass found no drift left, with a row held")
 		}
@@ -139,7 +140,7 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		requireCounted(t, database, keys[0], 1, 2, 1)
 		requireCounted(t, database, keys[1], 2, 3, 1)
 		records := rig.requireEndedInTime(t, "a publish parked past the idle bound")
-		parked := requireEndedByTheServer(t, records, pid, "25P03")
+		parked := requireEndedByTheServer(t, records, pid, pgerrcode.IdleInTransactionSessionTimeout)
 		sampled := rig.sampledOf(pid)
 		if sampled == nil {
 			t.Fatalf("pg_stat_activity never showed the parked publish's backend %d", pid)
@@ -183,6 +184,12 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		rig := newLifetimeRig(t, database)
 		bounds := taskProgressLimits
 		bounds.statement = time.Millisecond
+		// The idle bound is off, so the statement bound alone ends each attempt. At its 500 ms, a
+		// worker the runner stalls between its begin and its snapshot's statement has its session
+		// ended idle in transaction (25P03) before the statement is sent, as #10311's merge-group
+		// run 50305104428 did at page 25. The idle bound's own row is the one parked between two
+		// statements.
+		bounds.idle = 0
 		rig.test.bounds = &bounds
 		// A statement the server finishes within the millisecond would pass the bound, so each
 		// snapshot waits behind a lock past it: the statement bound, at 1 ms, ends the wait
@@ -202,8 +209,8 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		records := rig.requireEndedInTime(t, "a statement bound of 1 ms")
 		var pages []int
 		for _, record := range records {
-			if code := pgErrorCode(record.err); code != "57014" {
-				t.Errorf("the %s of page %d ended with %v (SQLSTATE %q), want the statement timeout's 57014", record.phase, record.page, record.err, code)
+			if !store.ReadSQLState(record.err).Is(pgerrcode.QueryCanceled) {
+				t.Errorf("the %s of page %d ended with %v, want the statement timeout's SQLSTATE %s", record.phase, record.page, record.err, pgerrcode.QueryCanceled)
 			}
 			pages = append(pages, record.page)
 		}
@@ -239,7 +246,9 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		}
 		requireCounted(t, database, keys[0], 1, 2, 1)
 		records := rig.requireEndedInTime(t, "a publish parked past the transaction bound")
-		parked := requireEndedByTheServer(t, records, pid, "25P04")
+		// The pinned pgerrcode does not name PostgreSQL 17's transaction_timeout, SQLSTATE 25P04,
+		// so the code is built from its class.
+		parked := requireEndedByTheServer(t, records, pid, pgerrcode.InvalidTransactionState[:2]+"P04")
 		sampled := rig.sampledOf(pid)
 		if sampled == nil {
 			t.Fatalf("pg_stat_activity never showed the parked publish's backend %d", pid)
@@ -275,8 +284,8 @@ func requireLockTimeoutEndedThePublish(t *testing.T, records []*taskProgressTran
 		if record.phase != "publish" {
 			continue
 		}
-		if code := pgErrorCode(record.err); code != "55P03" {
-			t.Errorf("the first publish ended with %v (SQLSTATE %q), want the lock timeout's 55P03", record.err, code)
+		if !store.ReadSQLState(record.err).Is(pgerrcode.LockNotAvailable) {
+			t.Errorf("the first publish ended with %v, want the lock timeout's SQLSTATE %s", record.err, pgerrcode.LockNotAvailable)
 		}
 		return
 	}
@@ -297,8 +306,8 @@ func requireEndedByTheServer(t *testing.T, records []*taskProgressTransaction, p
 	if parked.err == nil {
 		t.Fatal("the parked publish succeeded, want a failure")
 	}
-	if code := pgErrorCode(parked.err); code != "" && code != want {
-		t.Errorf("the parked publish ended with %v (SQLSTATE %q), want %s", parked.err, code, want)
+	if state := store.ReadSQLState(parked.err); state.PgError() != nil && !state.Is(want) {
+		t.Errorf("the parked publish ended with %v, want SQLSTATE %s", parked.err, want)
 	}
 	return parked
 }

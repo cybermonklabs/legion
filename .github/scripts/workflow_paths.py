@@ -10,9 +10,11 @@ what a Docker build's context holds: a `.dockerignore` read
 as Docker reads it, the instructions of a Dockerfile, the sources and the destination of a COPY
 or ADD, and the bind mounts of a RUN, each read one way for each check that reads them.
 
-check-image-trigger-paths.sh and check-image-build-inputs.sh import it from the repository they
-check, running
-`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3` from that repository's root.
+check-image-trigger-paths.sh, check-image-build-inputs.sh and check-go-work-sum.sh import it from
+the repository they check, running
+`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3` from
+that repository's root, which keeps the caller's PYTHONPATH, where a Bazel target's declared
+PyYAML is (bazel/tools/defs.bzl).
 check-workflow-files.sh imports it from beside its own file, which a test fixture's link to that
 script leads back to.
 """
@@ -32,31 +34,26 @@ SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor", ".codegraph"}
 # The checks main's ruleset requires, by check run name, and the one list every checker reads them
 # from: ci-ok and pr-title, which .github/workflows/ci.yaml posts on every pull request and merge
 # group, and private-names, which .github/workflows/private-names.yaml posts on a pull request's
-# head and ci.yaml's private-names job on a merge group's first attempt.
+# head and ci.yaml's private-names job on every attempt of a merge group.
 REQUIRED_CHECKS = ("ci-ok", "pr-title", "private-names")
 # The required checks another workflow posts on a pull request's head, each mapped to that
 # workflow, whose job of the check's own id is, with a ci.yaml job of that id, the only job that may
 # carry the check's name (check-workflow-files.sh, rule 9). A ci.yaml job of that id would run
-# where MERGE_GROUP_CHECK_JOB_IF holds: on a group's first attempt (MERGE_GROUP_CHECK_IF), on a
-# scheduled run (SCHEDULE_IF), and on the first attempt of the merge bot's dispatch (MERGE_BOT_IF,
-# the group route .github/scripts/ci-route.sh admits for the bot). It carries the name
-# merge_group_check_name gives it: the check where MERGE_GROUP_CHECK_IF holds, `<check> (schedule)`
-# on a scheduled run, and `<check> (dispatch)` on the bot's dispatch, which the bot reads; GitHub
-# evaluates no name for a job it skips, so every other run posts the expression's text and never
-# the check's name. ci_workflow_rules.py's rule 13 holds ci.yaml to that job.
+# where MERGE_GROUP_CHECK_JOB_IF holds: on every attempt of a merge group and on the first attempt of
+# the merge bot's staging push (MERGE_GROUP_CHECK_IF; ci.yaml's push trigger names the bot's branches
+# alone), and on a scheduled run (SCHEDULE_IF). It carries the name merge_group_check_name gives
+# it: the check where MERGE_GROUP_CHECK_IF holds and `<check> (schedule)` on a scheduled run;
+# GitHub evaluates no name for a job it skips, so every other run posts the expression's text and
+# never the check's name. ci_workflow_rules.py's rule 13 holds ci.yaml to that job.
 MERGE_GROUP_CHECKS = {"private-names": ".github/workflows/private-names.yaml"}
-MERGE_GROUP_CHECK_IF = "github.event_name == 'merge_group' && github.run_attempt == '1'"
+MERGE_GROUP_CHECK_IF = "(github.event_name == 'merge_group' || github.event_name == 'push' && github.run_attempt == '1')"
 SCHEDULE_IF = "github.event_name == 'schedule'"
-MERGE_BOT_IF = ("(github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && "
-                "(inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && "
-                "inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || "
-                "startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))")
-MERGE_GROUP_CHECK_JOB_IF = f"({MERGE_GROUP_CHECK_IF}) || {SCHEDULE_IF} || {MERGE_BOT_IF}"
+MERGE_GROUP_CHECK_JOB_IF = f"({MERGE_GROUP_CHECK_IF}) || {SCHEDULE_IF}"
 
 
 def merge_group_check_name(check: str) -> str:
     return (f"${{{{ {MERGE_GROUP_CHECK_IF} && '{check}' || {SCHEDULE_IF} && '{check} (schedule)' || "
-            f"{MERGE_BOT_IF} && '{check} (dispatch)' || '{check} (not run)' }}}}")
+            f"'{check} (not run)' }}}}")
 
 
 def walk(root: Path = Path(".")) -> list[str]:
@@ -169,15 +166,17 @@ def _command(instruction: str) -> tuple[str, str]:
 def dockerfile_instructions(text: str) -> Iterator[tuple[int, str, str]]:
     """(line, command, arguments) of each instruction of a Dockerfile, as Docker reads one: its
     lines as BuildKit ends them (docker_lines), comment lines dropped, also inside a continuation,
-    continuation lines joined, blank lines skipped, the command in upper case and ended by any white
-    space (_command), the line the one the instruction starts on. check-image-trigger-paths.sh
-    reads the context sources of each, and check-image-build-inputs.sh where each puts them."""
+    continuation lines joined, blank lines skipped, also inside a continuation (BuildKit carries the
+    instruction on past one, and warns NoEmptyContinuation), the command in upper case and ended by
+    any white space (_command), the line the one the instruction starts on.
+    check-image-trigger-paths.sh reads the context sources of each, check-image-build-inputs.sh
+    where each puts them, and check-go-work-sum.sh the go work edit flags of a stage's RUNs."""
     pending, start = "", 0
     for number, raw in enumerate(docker_lines(text), start=1):
         stripped = raw.strip()
         if not pending:
             start = number
-        if stripped.startswith("#") or (not pending and not stripped):
+        if stripped.startswith("#") or not stripped:
             continue
         if stripped.endswith("\\"):
             pending += stripped[:-1] + " "

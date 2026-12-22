@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "headcuts",
+    srcs = ["headcuts.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/headcuts",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/astread",
+        "//packages/envoy/internal/lint/internal/report",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "headcuts_test",
+    srcs = ["headcuts_test.go"],
+    data = glob(["testdata/**"]) + [
+        # A census test stats each module file or package directory the analyzer's data names.
+        "//packages/envoy:go_tree",  # keep
+    ],
+    deps = [
+        ":headcuts",
+        "//packages/envoy/internal/lint/internal/linttest",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

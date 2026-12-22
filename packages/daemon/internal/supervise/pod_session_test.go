@@ -464,11 +464,7 @@ func TestARegistrationKeepsTheKeyItsProcessFirstHelloNamed(t *testing.T) {
 // registration alone (ensureRegistered), so a machine with no registrar — the daemon's wiring with
 // runtime.kubernetes.agent_secrets.exchange_audience unset — pins no key, and a later hello of the
 // same process naming another key logs no Warn of a registration that does not exist (R9). With a
-// registrar the first hello's key is pinned and the later one logged, naming both keys. Under
-// controller_only_exchange (Deps.ControllerOnlyExchange) only the controller's pod carries the
-// exchange identity, so an issue claim's machine registers nothing and records no registration,
-// as a machine with no registrar, while the controller's registers as every machine does without
-// the setting.
+// registrar the first hello's key is pinned and the later one logged, naming both keys.
 func TestAHelloPinsItsKeyOnlyWhereTheMachineRegisters(t *testing.T) {
 	t.Parallel()
 	const (
@@ -477,14 +473,12 @@ func TestAHelloPinsItsKeyOnlyWhereTheMachineRegisters(t *testing.T) {
 		second = "second-hello-key-thumbprint-bbbbbbbbbbbbbbb"
 	)
 	for name, tc := range map[string]struct {
-		of                        Claim
-		registrar                 *keyRecorder
-		controllerOnly, registers bool
+		of        Claim
+		registrar *keyRecorder
+		registers bool
 	}{
 		"with no registrar": {of: queuedClaim()},
 		"with a registrar":  {of: queuedClaim(), registrar: &keyRecorder{}, registers: true},
-		"an issue claim under controller_only_exchange": {of: queuedClaim(), registrar: &keyRecorder{}, controllerOnly: true},
-		"the controller under controller_only_exchange": {of: controllerClaim(), registrar: &keyRecorder{}, controllerOnly: true, registers: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarnessOf(t, tc.of)
@@ -492,7 +486,6 @@ func TestAHelloPinsItsKeyOnlyWhereTheMachineRegisters(t *testing.T) {
 			if tc.registrar != nil {
 				h.deps.Registrar = tc.registrar
 			}
-			h.deps.ControllerOnlyExchange = tc.controllerOnly
 			h.start(h.store.load(h.token))
 			incarnation := runtime.SandboxIncarnation(pod, 1)
 			h.rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{

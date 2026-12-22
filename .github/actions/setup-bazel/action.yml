@@ -4,10 +4,11 @@ description: >-
   writes the ~/.bazelrc each later Bazel command of the job reads, runs sandboxed actions under
   linux-sandbox, restores the shared repository cache (and, where the job asks, the repo contents
   cache), starts the remote cache, and exports the platform identity every test's key holds
-  (LEGION_PLATFORM). Each concern is a step below, and the file beside this one that the step runs
-  says what it does and why, so a change to one concern changes its own step and file.
+  (LEGION_PLATFORM). Where `host-go` is 'true', it also makes Bazel's Go SDK the job's host Go.
+  Each concern is a step below, and the file beside this one that the step runs says what it does
+  and why, so a change to one concern changes its own step and file.
 inputs:
-  # install.sh, go-env.sh and home-rc.sh.
+  # install.sh, host-go.sh, go-env.sh and home-rc.sh.
   bazel-diff:
     description: >-
       'true' to install bazel-diff on PATH as well, for `.github/scripts/ci-targets/impacted.sh`.
@@ -16,7 +17,15 @@ inputs:
   export-go-env:
     description: >-
       'true' to export GOCACHE, GOMODCACHE and GOROOT from the host `go env` into $GITHUB_ENV
-      for Bazel no-sandbox tests that invoke the host go command.
+      for Bazel no-sandbox tests that invoke the host go command: the go `host-go` puts on PATH,
+      or else the one an earlier step installed.
+    required: false
+    default: "false"
+  host-go:
+    description: >-
+      'true' to put the go of Bazel's Go SDK (the version go.work names) first on PATH for the
+      job's later steps, with GOTOOLCHAIN=local, as actions/setup-go does, and to
+      register setup-go's go problem matcher; a job that sets this runs no actions/setup-go.
     required: false
     default: "false"
 
@@ -82,10 +91,10 @@ runs:
   steps:
     # One block of steps a concern, in this order: the run's identity and the start of the platform
     # identity, which reads in the background beside the steps below; the remote-cache decision;
-    # the install and ~/.bazelrc; the repository cache; the sandbox; the remote cache's drain and
-    # start; the report; and the wait for the platform identity. A new step goes at the end of its
-    # concern's block, so new steps of two concerns go in different places, with another concern's
-    # steps between them.
+    # the install and ~/.bazelrc; the repository caches; host Go; the sandbox; the remote cache's
+    # drain and start; the report; and the wait for the platform identity. A new step goes at the
+    # end of its concern's block, so new steps of two concerns go in different places, with another
+    # concern's steps between them.
 
     # The run's identity (GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_JOB, RUNNER_NAME and
     # GITHUB_SHA) in $RUNNER_TEMP/run-identity.env, which no test declares as an input: a browser
@@ -127,14 +136,15 @@ runs:
         LEGION_CACHE_R2_SECRET_ACCESS_KEY: ${{ inputs.cache-r2-secret-access-key }}
       run: bash "$GITHUB_ACTION_PATH/remote-cache.sh" decide
 
-    # bazelisk, Bazel and bazel-diff, the host Go's caches and ~/.bazelrc's repository cache,
-    # downloader config and jobs (install.sh, which runs go-env.sh and home-rc.sh).
+    # bazelisk, Bazel and bazel-diff, and ~/.bazelrc's repository cache, downloader config and jobs
+    # (install.sh, which runs go-env.sh and home-rc.sh). Host Go's environment is exported here
+    # only when host-go does not replace it after the repository cache restore.
     # why: .github/ci-notes/ci-caches.md#the-downloader-config
     - name: Install bazelisk and the Bazel .bazelversion names
       shell: bash
       env:
         WITH_BAZEL_DIFF: ${{ inputs.bazel-diff }}
-        EXPORT_GO_ENV: ${{ inputs.export-go-env }}
+        EXPORT_GO_ENV: ${{ inputs.host-go == 'true' && 'false' || inputs.export-go-env }}
         REPO_CONTENTS: ${{ inputs.repo-contents }}
       run: bash "$GITHUB_ACTION_PATH/install.sh"
 
@@ -164,6 +174,25 @@ runs:
         path: /tmp/legion-bazel/repo-contents
         key: bazel-repo-contents-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
         restore-keys: bazel-repo-contents-${{ runner.os }}-${{ runner.arch }}-
+
+    # After both repository caches, so the SDK comes from them, and before the sandbox step, which
+    # reads the exported GOCACHE and GOMODCACHE. Its Bazel commands pass no startup option, so the
+    # server they start is the one later Bazel commands use. The matcher is setup-go's own.
+    # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
+    - if: inputs.host-go == 'true'
+      id: host-go
+      name: Make the Go SDK Bazel uses the job's host go
+      shell: bash
+      run: |
+        bash "$GITHUB_ACTION_PATH/host-go.sh"
+        echo "::add-matcher::$GITHUB_ACTION_PATH/go-matcher.json"
+
+    - if: inputs.host-go == 'true' && inputs.export-go-env == 'true'
+      name: Export the host go's caches and root for Bazel's no-sandbox tests
+      shell: bash
+      env:
+        EXPORT_GO_ENV: 'true'
+      run: bash "$GITHUB_ACTION_PATH/go-env.sh"
 
     # linux-sandbox for the job's sandboxed actions, and the test Docker where the job asks
     # (sandbox.sh).

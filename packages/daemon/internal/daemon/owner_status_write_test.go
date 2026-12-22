@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The tree of the test below (dispatch://INFRA-3178, the plan's list L2): a root and one child. The
@@ -181,7 +182,7 @@ func newOwnerMoveRig(t *testing.T) *ownerMoveRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 10, "LEGION", quietLogger())
 	parent := ownerMoveRoot
 	for _, issue := range []record.Issue{
@@ -219,7 +220,7 @@ func newOwnerMoveRig(t *testing.T) *ownerMoveRig {
 	logs := &testlog.Buffer{}
 	return &ownerMoveRig{t: t, pool: pool, records: records, engine: engine, admission: admission, dispatch: fake, logs: logs, applied: 1,
 		runner: &outbox{pool: pool, records: records, dispatch: fake, handlers: []intake.Handler{engine, admission},
-			dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now}}
+			dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}}
 }
 
 // write is session's write of status on the child: its event joins the log, and every event the

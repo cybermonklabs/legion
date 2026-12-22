@@ -45,12 +45,9 @@
 #             //packages/envoy/infra/host:host_pulumilive_test (a test-x86_64 test), else
 #             go-envoy-infra=false, so no other leg downloads the entry (its size since the fill's
 #             darwin vet left it is unmeasured; it was 1.2 GB with it);
-#             go-envoy-test=true on a test-x86_64
-#             leg that holds a label, whose host-go tests build the envoy module's commands, and on
-#             a test-arm64 leg only where it holds
-#             //packages/envoy/cmd/dispatch-readme-guard:readme_guard, that job's one test that
-#             builds them (the base commit's Dispatch server, from git history), else
-#             go-envoy-test=false; dispatch-build-cache, the entry's
+#             go-envoy-test=true on a test-x86_64 leg that holds a label, whose host-go tests build
+#             the envoy module's commands, and false on all other legs;
+#             dispatch-build-cache, the entry's
 #             fact; docker, the entry's fact that the part holds a requires-docker test or that
 #             targets.py gave the leg the canary's step, so the leg starts the test Docker and runs
 #             its canary first (ci.yaml); and, for each tool an install step of ci.yaml puts at a
@@ -136,9 +133,13 @@
 #             service step adds to runtime.bazelrc, recorded with those targets in leg/stamp;
 #             leg/go-tests, the part's Go tests, one label a line (go_tests: each go_test, and
 #             each wrapper whose data holds a ci-inner go_test), whose executed results the
-#             evidence step converts to test2json events; and, in a test-x86_64 or test-browser
-#             leg, dispatch-e2e-prepare.sh over the leg's entry in the manifest, which makes only
-#             the browser preparations its playwright, dispatch_host and docs_chromium facts name,
+#             evidence step converts to test2json events; for a part with a Go test, the Go
+#             SDK's test2json that conversion runs, so it runs no go command: built by Bazel as
+#             //bazel/go:test2json, copied to $RUNNER_TEMP/test2json and named in leg/test2json
+#             (a failed build is a warning that leaves no leg/test2json, and the evidence step
+#             then fails by name); and, in a test-x86_64 or test-browser leg,
+#             dispatch-e2e-prepare.sh over the leg's entry in the manifest, which makes only the
+#             browser preparations its playwright, dispatch_host and docs_chromium facts name,
 #             never reading a label, and uses the node_modules already there.
 #   service   Writes $RUNNER_TEMP/runtime.bazelrc once, after the leg's services started, as
 #             `test:ci --test_env=NAME=value` lines (test:ci, since --config=ci expands the
@@ -159,8 +160,7 @@
 #             each shard, the lane pull-request on the pull_request route and full on every other,
 #             built and run from the checkout's root, which it reads, so they enter the shards'
 #             keys; a failed run, or an output other than the two assignments, fails the leg by
-#             name. In a test-arm64 leg,
-#             GOCACHE at the one fixed path the Go restores fill; then every
+#             name. In a test-arm64 leg, GOCACHE at the fixed host build-cache path; then every
 #             line of $RUNNER_TEMP/runtime.bazelrc.d/*.bazelrc, which a step before this one may
 #             write. Each further line must be a `test:ci --<option>=<value>` line; none may name
 #             LEGION_RUN_FUZZ_ITERS or LEGION_KEPT_PROPERTY_RUNS, which reach their targets from the
@@ -378,18 +378,24 @@ validate_selection() {
   unset REGISTRY_BASE_SHA
   export REGISTRY_MODE=head REGISTRY_HEAD_SHA="$GITHUB_SHA"
   # A merge group checks each commit of its merged range, and so does a dispatch of main and the
-  # merge bot's group route (a staging or a merge group's final tree, which merge members as a
-  # group does).
+  # merge bot's staging push on the group route, which merges members as a group does.
   if [ "$GITHUB_EVENT_NAME" = merge_group ] ||
      { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${GITHUB_REF:-}" = refs/heads/main ]; } ||
-     { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$(field route)" = group ] &&
-       [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* || ${GITHUB_REF:-} == refs/heads/gh-readonly-queue/main/* ]]; }; then
+     { [ "$GITHUB_EVENT_NAME" = push ] && [ "$(field route)" = group ] &&
+       [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* ]]; }; then
     export REGISTRY_MODE=merged-range
   fi
   if [ -n "${LEGION_BASE_SHA:-}" ]; then
     export REGISTRY_BASE_SHA="$LEGION_BASE_SHA"
   fi
   export LEGION_BROWSER_IDENTITY_FILE="$RUNNER_TEMP/run-identity.env"
+  # The external tests that read the job's Postgres inherit this (bazel/go/services.bzl#JOB_URLS).
+  # Those tagged no-sandbox write it from outside the sandbox, so their test binaries share one test
+  # connection budget for that server rather than one each under their own TMPDIR; a sandboxed one
+  # could not, since the sandbox mounts the runner's home, which holds $RUNNER_TEMP, read-only.
+  if [ -n "${DISPATCH_TEST_DATABASE_URL:-}" ]; then
+    export DISPATCH_TEST_SLOTS_DIR="$RUNNER_TEMP/dispatch-test-slots"
+  fi
 }
 
 # frozen_rc: fails unless runtime.bazelrc is the file the service step froze.
@@ -510,12 +516,45 @@ cmd_prepare() {
   if [ -n "$stamped" ]; then
     stamp_leg "$stamped"
   fi
-  # The part's Go tests, whose executed results the evidence step converts to test2json events.
+  # The part's Go tests, whose executed results the evidence step converts to test2json events,
+  # with the Go SDK's test2json this step builds for it.
   mkdir -p "$legdir"
   go_tests > "$legdir/go-tests"
+  if [ -s "$legdir/go-tests" ]; then
+    prepare_test2json
+  fi
   case "$job" in
     test-x86_64 | test-browser) bash "$script_dir/dispatch-e2e-prepare.sh" "$manifest" "$job" "$leg" ;;
   esac
+}
+
+# prepare_test2json: the Go SDK's test2json, //bazel/go:test2json (bazel/go/sdk_command.bzl), which
+# the remote cache serves, copied out of Bazel's output tree to $RUNNER_TEMP/test2json, and that
+# path recorded in leg/test2json, from which leg-evidence.sh runs it. The runner's
+# `go tool test2json` would build it into the job's Go build cache first: the SDK ships none. The
+# binary is bazel-bin/bazel/go/test2json, the file the rule declares under its own name; no cquery
+# reads it, since cquery takes test:ci's options and its run would discard the build's analysis.
+# A failure here is a warning and leaves no leg/test2json: the tests still run, and the evidence
+# step fails, naming leg/test2json, once it has a Go result to convert, as a failed conversion
+# failed it before. The copy replaces an earlier one (Bazel leaves its outputs read-only), so a
+# second prepare in one RUNNER_TEMP passes.
+prepare_test2json() {
+  local bin why=
+  rm -f -- "$legdir/test2json"
+  if ! bazel build --config=ci //bazel/go:test2json; then
+    why="building //bazel/go:test2json failed"
+  elif ! bin=$(bazel info --config=ci bazel-bin); then
+    why="reading bazel-bin for //bazel/go:test2json failed"
+  elif [ ! -x "$bin/bazel/go/test2json" ]; then
+    why="//bazel/go:test2json built no executable $bin/bazel/go/test2json"
+  elif ! cp -f -- "$bin/bazel/go/test2json" "$RUNNER_TEMP/test2json"; then
+    why="copying //bazel/go:test2json to $RUNNER_TEMP/test2json failed"
+  fi
+  if [ -n "$why" ]; then
+    echo "::warning::ci-leg: $job leg $leg: $why, so the evidence step fails when it has a Go result to convert" >&2
+    return 0
+  fi
+  printf '%s\n' "$RUNNER_TEMP/test2json" > "$legdir/test2json"
 }
 
 # holds <label>: true when the part holds the label.
@@ -1205,7 +1244,6 @@ cmd_restores() {
   for label in "${labels[@]}"; do
     case "$label" in
       //packages/envoy/infra/host:host_pulumilive_test) infra=true ;;
-      //packages/envoy/cmd/dispatch-readme-guard:readme_guard) envoy_test=true ;;
     esac
   done
   echo "empty=$empty" >> "${GITHUB_OUTPUT:?ci-leg: restores writes its outputs to GITHUB_OUTPUT, which is unset}"
@@ -1231,7 +1269,7 @@ cmd_restores() {
 
 # A step of its own, so the merge bot restarts a run whose download of the archive failed instead
 # of counting it against the change (staging_recovery.go). env_inherit, not an attr query of the
-# part: a timed service test inherits its service's variables. Oh My Pi has a linux-x64 build alone.
+# part: a timed service test inherits its service's variables. Oh My Pi's only Linux build is linux-x64.
 cmd_omp() {
   if [ "$job" = test-x86_64 ] && inherits LEGION_TEST_OMP; then
     prepare_omp

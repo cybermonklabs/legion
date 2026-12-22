@@ -38,12 +38,18 @@ func newLabelWorld(t *testing.T) *store.Store {
 // label taken out, as the read was before the label (searchBM25Label): the control both label
 // tests compare against. It fails t unless each candidate scan of search_items the read makes
 // (`from search_items s`) tests the label; the inner Boolean scan of names holding every word
-// (searchBM25EveryWordNames) is not one, and tests none.
+// (searchBM25EveryWordNames) is not one, and tests none. The scan of a condition's words is in the
+// words function, not the read's text (searchConditionWordsFunction): it feeds the read's cost gate
+// and never its answer, and counts the words' candidates of every project, as INFRA-6722 spec v17's
+// R5 lets keyword statistics count rows a reader may not read, and each kind reads its own rows
+// from them with the label and every other test
+// (TestAnUnreadableMatchCountsTowardTheGateAndIsNeverAnswered).
 func withoutLabel(t *testing.T, read string, parameters searchParameters) string {
 	t.Helper()
 	label := searchBM25Label(parameters.projectScope()) + " and "
-	if labels, scans := strings.Count(read, label), strings.Count(read, "from search_items s\n"); labels != scans || scans == 0 {
-		t.Fatalf("the read tests the project label %d times in its %d scans of search_items, want once in each: %s", labels, scans, read)
+	scans := strings.Count(read, "from search_items s\n")
+	if labels := strings.Count(read, label); labels != scans || scans == 0 {
+		t.Fatalf("the read tests the project label %d times in its %d candidate scans of search_items, want once in each: %s", labels, scans, read)
 	}
 	return strings.ReplaceAll(read, label, "")
 }
@@ -57,37 +63,39 @@ func bm25ReadRows(read searchBM25Read) []string {
 	return rows
 }
 
-// The bm25 read of a search of one project tests each row's own project label before the owner
-// probes (searchBM25Label), so a row of another project costs its scan no probe: here the probes
-// of the issues' owner rows ran for SCOPE's issues alone, where the read without the label ran
-// them for each of OTHER's too. The control is that read without the label, which must probe
-// OTHER's issues, or the fixture does not reach the probes.
+// The bm25 read of a search of one project, on each path, tests each row's own project label
+// before the owner probes (searchBM25Label), so a row of another project costs its scan no probe:
+// here the probes of the issues' owner rows ran for SCOPE's issues alone, where the read without
+// the label ran them for each of OTHER's too. The control is that read without the label, which
+// must probe OTHER's issues, or the fixture does not reach the probes.
 func TestTheBM25ReadOfAProjectRejectsAnotherProjectsRowsBeforeItsOwnerProbes(t *testing.T) {
 	t.Parallel()
 	database := newLabelWorld(t)
 	ctx := context.Background()
 	parameters := searchParameters{text: "orrery", project: "SCOPE", limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
-	probes := func(read string) float64 {
-		var loops float64
-		for _, node := range explaintest.Nodes(t, explainBM25Read(t, ctx, database, "explain (analyze, format json) ", read, parameters)) {
-			if node.Relation == "issues" && node.Alias == "i" {
-				loops += node.Loops
+	for path := range searchBM25Paths {
+		probes := func(read string) float64 {
+			var loops float64
+			for _, node := range explaintest.Nodes(t, explainBM25Read(t, ctx, database, "explain (analyze, format json) ", read, path, parameters)) {
+				if node.Relation == "issues" && node.Alias == "i" {
+					loops += node.Loops
+				}
 			}
+			return loops
 		}
-		return loops
-	}
-	read := bm25ReadOf(parameters)
-	if control := probes(withoutLabel(t, read, parameters)); control < labelCrowd {
-		t.Fatalf("the read without the label probed issues' owners %v times, want at least OTHER's %d: the fixture reaches no probe", control, labelCrowd)
-	}
-	if got := probes(read); got >= labelCrowd {
-		t.Errorf("the read probed issues' owners %v times, want fewer than OTHER's %d issues: another project's rows reach the probes", got, labelCrowd)
+		read := bm25ReadOn(parameters, path)
+		if control := probes(withoutLabel(t, read, parameters)); control < labelCrowd {
+			t.Fatalf("on path %d the read without the label probed issues' owners %v times, want at least OTHER's %d: the fixture reaches no probe", path, control, labelCrowd)
+		}
+		if got := probes(read); got >= labelCrowd {
+			t.Errorf("on path %d the read probed issues' owners %v times, want fewer than OTHER's %d issues: another project's rows reach the probes", path, got, labelCrowd)
+		}
 	}
 }
 
-// The project label drops no row the owner tests keep, so the read answers the same
-// lists, in the same order, with it as without it: for a search of one project, of several, of
+// The project label drops no row the owner tests keep, so the read answers the same lists, in the
+// same order, with it as without it, on each path: for a search of one project, of several, of
 // every project, and of conditions alone, whose newest list tests the label too.
 func TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) {
 	t.Parallel()
@@ -105,25 +113,27 @@ func TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) {
 		{"every project", "orrery", "", nil},
 		{"conditions alone, one project", "-ferryboat", "SCOPE", nil},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			parameters := searchParameters{text: row.text, project: row.project, projects: row.projects, limit: searchDefaultLimit,
-				who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
-			read := bm25ReadOf(parameters)
-			got := bm25ReadAnswerOf(t, ctx, database, read, parameters)
-			want := bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, read, parameters), parameters)
-			if len(want.ids) == 0 {
-				t.Fatalf("the read without the label answers nothing for %q: the fixture tests no row", row.text)
-			}
-			if !slices.Equal(bm25ReadRows(got), bm25ReadRows(want)) {
-				t.Errorf("with the label the read answers %v, without it %v", bm25ReadRows(got), bm25ReadRows(want))
-			}
-		})
+		for path := range searchBM25Paths {
+			t.Run(fmt.Sprintf("%s on path %d", row.name, path), func(t *testing.T) {
+				parameters := searchParameters{text: row.text, project: row.project, projects: row.projects, limit: searchDefaultLimit,
+					who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+				read := bm25ReadOn(parameters, path)
+				got := bm25ReadAnswerOf(t, ctx, database, read, path, parameters)
+				want := bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, read, parameters), path, parameters)
+				if len(want.ids) == 0 {
+					t.Fatalf("the read without the label answers nothing for %q: the fixture tests no row", row.text)
+				}
+				if !slices.Equal(bm25ReadRows(got), bm25ReadRows(want)) {
+					t.Errorf("with the label the read answers %v, without it %v", bm25ReadRows(got), bm25ReadRows(want))
+				}
+			})
+		}
 	}
 }
 
-// The control of TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout: a label that disagrees
-// with its owner, planted by relabelling one of SCOPE's issues OTHER, makes the read with the label
-// lose that issue, which the read without it keeps, so the comparison can fail.
+// The control of TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout, on each path: a label
+// that disagrees with its owner, planted by relabelling one of SCOPE's issues OTHER, makes the read
+// with the label lose that issue, which the read without it keeps, so the comparison can fail.
 func TestTheBM25ReadComparisonSeesAStaleLabel(t *testing.T) {
 	t.Parallel()
 	database := newLabelWorld(t)
@@ -136,11 +146,13 @@ func TestTheBM25ReadComparisonSeesAStaleLabel(t *testing.T) {
 	}
 	parameters := searchParameters{text: "orrery", project: "SCOPE", limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
-	read := bm25ReadOf(parameters)
 	holds := func(answer searchBM25Read) bool {
 		return slices.ContainsFunc(bm25ReadRows(answer), func(row string) bool { return strings.HasSuffix(row, " issue "+stale) })
 	}
-	if got, want := bm25ReadAnswerOf(t, ctx, database, read, parameters), bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, read, parameters), parameters); holds(got) || !holds(want) {
-		t.Errorf("with %s relabelled OTHER, the read with the label holds it: %t, and without it: %t; want false and true", stale, holds(got), holds(want))
+	for path := range searchBM25Paths {
+		read := bm25ReadOn(parameters, path)
+		if got, want := bm25ReadAnswerOf(t, ctx, database, read, path, parameters), bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, read, parameters), path, parameters); holds(got) || !holds(want) {
+			t.Errorf("on path %d, with %s relabelled OTHER, the read with the label holds it: %t, and without it: %t; want false and true", path, stale, holds(got), holds(want))
+		}
 	}
 }

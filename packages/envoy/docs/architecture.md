@@ -9,6 +9,13 @@ Agent messages  --/       |
                             +── core NATS role lane ──> listener arbitration ──> current role holder
 ```
 
+The standalone `cmd/intake-receiver` is the public storage boundary for GitHub and Slack webhooks.
+It verifies raw signatures and writes `ENVOY_INTAKE_DELIVERIES`, putting bodies above 512 KiB in `envoy_intake_bodies` before publishing their receipts.
+`internal/intake/delivery` is the shared receipt codec and `internal/intake/bodies` owns whole-body puts and two-purge deletes.
+`internal/intake/stores` declares the stores and processor route durables; receiver startup checks them but creates nothing.
+The listener's existing webhook routes remain available until ingress moves to the receiver.
+The receiver's settings, health policy, metrics and shutdown order are in `cmd/intake-receiver/README.md`.
+
 ## Core pieces
 
 - `packages/contracts`
@@ -20,6 +27,10 @@ Agent messages  --/       |
   - machine-scoped consumer
   - routing and dedupe
   - hot wake vs cold resume
+- `rolegeneration`
+  - a role's holder generation in one Cloud Storage object outside NATS
+  - compare-and-set on the object's Cloud Storage generation
+  - imports neither NATS nor Pulumi; `envoy-infra roles generation` is its command
 - `cmd/github`
   - webhook verification
   - event normalization
@@ -41,6 +52,12 @@ Agent messages  --/       |
 - Session consumers: a session that asks at registration (`delivery`) gets a durable pull consumer `s-<session id>` on the stream, filtered on its agent subject and its stored followed topics; the listener that owns the session relays it in stream order on `notifications.envoy.deliver.<session id>` (core NATS, not stored) and acks a message only on the session's `done`.
   The session sends `done` after writing the message or deliberately skipping it.
   The one exception is a stored message whose frame (its bytes with the relay's headers) is past the server's max payload: the listener acks it with one WARN naming the session and the event, and the session does not receive it, so that message does not hold back the messages after it. A filter built from a stored row (a relay restart, an unsubscribe, a takeover of the session's role) holds only the topics the row's rule keeps and the filter itself takes (`sessionDelivery.storedRowFilter`: `store.LaneHolders.Keeps`, then `sessionFilter` with the row's merges): it drops another session's private stream subject (its inbox, a failed-delivery lane, or a wildcard reaching one), a Legion controller notice lane whose role the session does not hold now, as that role's claim record on the role bucket stream's leader says (`store.Registry.ReadLaneHolders`, `store.LaneHolders.Keeps`), a role lane, a topic the server refuses as a filter subject, a topic that does not begin with `notifications.`, and a wildcard that feeds a merge reaching another session's subjects; it drops no topic for what the deployed stream captures now. Of those drops only the last two are logged. A publish's `recipients` counts a session only through a topic that filter would hold, asked the same way: the row's rule and whether the filter takes the topic (`recipientJudgment.filtered`, `filterTakes`), then the row's merges (`carriedFor`). A claim that takes a Legion controller role from another session filters that session's consumer on its stored row again before the claim is answered, inside the claim route's 3.5 s budget, so a notice published on the role's lane after the answer reaches the new holder alone; a narrowing that did not land is logged at WARN. That consumer is the only way a message reaches a session: no plain NATS subscription of the session's own and no fallback path carries one.
+  When the oldest unanswered frame reaches the receipt deadline, the relay stops its pull and retains only that frame's metadata and server acker.
+  At the existing doubled and capped pause times, and at once at a registration with the same epoch (or at the edge a role claim) heard after that frame went out, it reads the exact stored sequence again and checks its stream identity, store time, consumer incarnation, ownership, stored filter and current edge permissions before resending that one frame.
+  A probe whose stored filter is no longer the one the relay last restarted on takes the full rewind instead, and so does one whose reads answer that the consumer, the stream or the stored message is gone or replaced; a read that fails without such an answer sends nothing and waits for the next pause time.
+  Silence sends no consumer reset, ACK or NAK, and replies to a retained probe never invoke the old acker directly from the receipt callback.
+  Before a full rewind at the acknowledgement floor, the relay honors any recorded NAK delay, retires the probe token, and acknowledges a recorded `done` only when the consumer incarnation, stream identity and exact stored message still match.
+  Each rewind out of a probe logs one INFO line, `session relay ends its pause probe and restarts at the ack floor`, whose `cause` names why: `reply`, `definite_mismatch`, `filter_changed`, `wake_filter_changed`, `edge_withheld`, `role_taken_over` or `send_failed`.
   The consumer is deleted when the session deregisters (`DELETE /v1/sessions/<id>`), when the session reaper deletes its record (`session.SessionReaper.DeleteConsumer`), when a shared listener's sweep finds the session gone (`sessionConsumerSweep.pass`), or by name at the next sweep interval on each shared listener that has held the session consumers' grant and whose session cache saw another listener delete its record (`sessionDelivery.keepObserved`).
   A sweep pass runs only on the task holding its machine's durable binding, at `ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL` (5m by default), and tries at most 256 deletes.
   It lists the stream's consumers only for an armed cause: a session record that lapsed with no observed delete (`session.SessionRegistry.OnLapse`), or a pass that could not finish.
@@ -79,6 +96,7 @@ Agent messages  --/       |
   That age bounds how long a record survives, not how long a session is alive: liveness is computed from each record's `UpdatedAt` (see “Session state”), never from the presence of a key
 - JetStream KV bucket `legion_agents`, no TTL and never deleted, for the Legion agent registry: one entry per Legion session the daemon ran, under `session.<id>` and the same entry under `issue.<ISSUE>.<id>` and `role.<role_token>.<id>` (`project.*` is the daemon's own and no listener read reaches it)
 - Each listener serves `envoy_interests` and `envoy_sessions` from an in-memory copy its watcher keeps (`internal/kvwatch`), and the role claims of `envoy_roles` too. A watcher reads its bucket again on a reconnect, a recreated bucket or a failed watch without emptying the copy: every row stays until the new read completes, each delivered record replaces its row as it arrives, and only the completed read removes the rows it did not find. An incomplete read removes nothing, and the listener reads again itself. The role claim watcher also reads its bucket in full one minute after each read that completed, by the same rules, so a claim the copy lost is put back and one the bucket no longer holds is taken out within 2 minutes. No act decides from that copy: each reads the role's claim record from the bucket when it acts.
+- one Cloud Storage object outside the NATS store holds a role's holder generation (`rolegeneration`), which a recovery raises before the role service serves again, so a store restored from a backup cannot roll the generation back
 
 ## Listener API
 
@@ -509,6 +527,7 @@ No other line of the listener carries that field.
 write inside the same 3.5 s budget taken from the request's own context, where a silent bus held
 each for the 10 s JetStream wait: each bucket call waits through `bus.BoundedOn` (`internal/bus/kv.go`), which stops waiting when the context ends, and ends the call at the drop of the connection it went out on, with `bus.ErrRequestLostWithConnection`.
 A call through nats.go's legacy KV handle takes no context, so that wait is all that bounds it; a call sent under the context, as the interest and session deletes send their read and delete (`bus.KeyValue.DeleteAtRead`, `DeleteWithin`), is also not sent once the context has ended.
+`POST /v1/interests/unsubscribe` and `DELETE /v1/sessions/{session_id}` are the exception to "the request's own context": they are a plugin's stop, the hand-back of its role claims and its deregistration, whose caller is most often a process that exits as it sends them, so apiAuth runs each, its broker-token check included, on a context the caller's going does not end (`stopOutlivesItsCaller`, `cmd/listener/apiauth.go`), bounded by its calls' own bounds end to end (`stopRequestBound`), and the claims are freed and the session's record deleted whether or not the caller is still there for the answer (`TestAStopWhoseCallerHungUpIsStillCarriedOut`).
 A call through a bucket's jetstream handle under a context with no deadline waits the owning bus client's request wait, 10 s (`bus.RequestTimeout`, unless the client set `bus.WithRequestWait`; a connection no client owns waits 10 s too), since the bus opens that handle with it as its default timeout (`wrapKeyValue`); the jetstream package's own default would end such a call at 5 s. In production that is the 10 s every store's legacy handle waits.
 Two callers that hold something while they wait have a shorter bound of their own: a broker token's spent-proof create waits at most the route budget, 3.5 s (`spentProofCreateBound`, `cmd/listener/brokerauth.go`), below the 5 s the client gives each attempt, and each write Dispatch's CI verify loop makes under its `ci-verify` lease waits at most `cistore.RecordWait`, 4 s, so the pass goes on and lets the lease go when it ends.
 The session reaper's delete and the serial maintenance loops (the interest and role reapers, the known-session touch, the chunk writes) keep the 10 s: they hold no lock or lease a request waits on, and the listener's shutdown still ends each of their writes.
@@ -532,6 +551,12 @@ write outside that budget: it comes last, on a bound of its own of one second, s
 answers within 4.5 s (`knownRecordWriteTimeout`, `answerRegistration`), but for two gaps: each
 read of the connection's state made once a bound has ended can add up to 100 ms (`ConnLockWait`),
 and a send or subscribe that meets a handshake begun just after its read waits for that attempt.
+A first attempt that no answer settled, one that ran out of its second or lost its connection, is
+sent again within what is left of the budget and that second after it, after 100 ms, then twice
+the pause before, up to 400 ms, and each retry's write ends 250 ms before that window does, so
+the read of the bucket's leader after it has time of its own. A retry is the same
+compare-and-swap at the admission's revision, so a record written since is never written over;
+one that finds the record its own lost-answer attempt wrote answers 200 with the record's WARN.
 A session holds a role exactly when the role's claim in `envoy_roles` names it, so a claim's
 rollback and its old holder's topic cleanup are best-effort tidying of interest topics within the
 same budget: a claim that landed answers 200 whatever the cleanup did, and a topic left behind
@@ -554,11 +579,46 @@ still answers inside its budget, and a narrowing the budget cut short, or whose 
 NATS reconnect or lost its request with its connection,
 is logged at WARN naming the role, its lane and both sessions.
 
+A registration's consumer calls (`consumerFor`, `cmd/listener/session_delivery.go`) hold two waits
+of their own inside that budget. In the fixed consumer naming mode, a registration that finds the
+session consumers' cutover-marker gate shut, after a reconnect whose hook has not yet read the
+marker or while a failed read waits for the bus's recovery, reads the marker on the current
+connection itself (`bus.Client.OpenMarker`, sharing the read another registration has out), and is
+refused `503 consumer_error` naming the marker only when that read does not open the gate; only a
+read of the marker opens it, on the connection it answered on, so no consumer call goes out before
+one has. Each read of the gate's state on the connection is made within the budget (`readWithin`),
+so a reconnect's handshake that holds nats.go's connection lock counts as the gate shut rather than
+holding the registration past its budget. A call the hub answers `503` with `err_code` `10008`
+(`JetStream system temporarily unavailable`, which a member gives while it knows no leader of the
+meta group, or of the consumer's or stream's own Raft group) is sent again after 100 ms, then after
+twice the pause before, up to 1 s, each such answer logged at WARN (`retryLeaderless`). Every server
+takes the JetStream API on a plain subscription, so a create or update so answered may still have
+been made by the meta leader (`bus.ErrConsumerWriteUnconfirmed`): a registration refused after one,
+on any attempt, settles the session consumer's filter against the bucket's row as for a call whose
+answer was lost, whatever a later call answered. A registration whose budget ends first is refused
+as before, `503 consumer_error`.
+
+In the fixed naming mode a registration does not wait for as long as the hub takes over the create
+of a missing consumer (`sendCreate`). Its start and gap are fixed under the session's lock
+(`bus.SessionConsumers.Prepare`), the create is sent on its own 5 s bound, and the registration
+waits for it at most 500 ms, or what is left of its budget. A create that ends in that time is
+answered as before; one still in flight is answered 200 with the start and gap it was fixed at and
+lands at exactly that start. While it is in flight, a registration of the same session answers
+with that start and sends no create; its gap is that start's, or its own resume point's when that
+point names another stream or lies past the stream's end (`resumeGap`), and a registration whose
+second stream read for that fails is refused. A relay restart pauses, and a delete waits for the
+create within its bound before it reads the bucket. The landing repairs the consumer under the
+session's lock, as a registration's confirm does, and then starts the relay, unless the session
+was deleted meanwhile (`land`). A create that fails after its answer is logged at WARN, and the
+session's next registration creates the consumer at the answered start, reporting a gap if that
+start aged out and warning of the failure (`keptCreate`). The fresh naming mode creates
+synchronously.
+
 ## Request body limits
 
 Every route that reads a request body reads it to a limit above the largest real request of that
 route: a `/v1` route through `http.MaxBytesReader`, and a webhook route through the webhook body
-budget's read (`webhook.BodyBudget`, below). A body past the limit is answered `413` with an error
+budget's read (`bodybudget.BodyBudget`, below). A body past the limit is answered `413` with an error
 that names the limit in bytes and in MiB, whatever the body holds. The route then does nothing
 else: it writes to no store, publishes nothing and makes no consumer. A `/v1` route refuses a
 request whose `Content-Length` is past the limit before it reads the body. A `/v1` body that is not
@@ -583,7 +643,7 @@ then parses them: an event whose signature does not check is a `401` whatever it
 Slack's `url_verification` handshake included, which Slack signs as it signs every request. The
 two routes read against one byte budget the listener holds, `ENVOY_WEBHOOK_BODY_BUDGET` bytes
 (64 MiB when unset), which the start logs as `listener webhook body budget: <bytes> bytes (<MiB>
-MiB) held at once across every webhook route` (`webhook.BodyBudget`). A body is charged as its
+MiB) held at once across every webhook route` (`bodybudget.BodyBudget`). A body is charged as its
 bytes arrive, never past its route's cap (GitHub 25 MiB, Slack 1 MiB) or its
 declared length, and stays charged until its handler returns, a refusal included, so a sender
 that sends only headers holds nothing. One read at a time may take the total past the budget, by

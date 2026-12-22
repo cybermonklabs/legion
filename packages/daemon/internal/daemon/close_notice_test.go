@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // These cases drive a close through newsPathRig's workflow, outbox and stored supervise machines.
@@ -44,7 +45,7 @@ func newCloseNoticeRig(t *testing.T, cfg workflow.Config, members ...pathMember)
 	t.Helper()
 	r := newNewsPathRig(t, 1, members...)
 	cfg.Project, cfg.Repositories, cfg.Steps = "LEGION", testRepositories, config.DesignGateRootIssues.Steps()
-	r.engine = workflow.New(r.records, cfg, quietLogger())
+	r.engine = workflow.New(r.records, cfg, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, r.engine, len(members), "LEGION", quietLogger())
 	r.runner.handlers = []intake.Handler{r.engine, r.admission}
 	answers := &workflowRuntime{pool: r.pool, records: r.records}

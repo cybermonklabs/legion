@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -311,7 +312,7 @@ func newHeldTaskRig(t *testing.T, options ...heldTaskOption) *heldTaskRig {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: heldTaskProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: heldTaskProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	trees := outboxTreeStore(t, pool, heldTaskRoot)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = keptClaimStore{Store: trees}
@@ -343,6 +344,7 @@ func newHeldTaskRig(t *testing.T, options ...heldTaskOption) *heldTaskRig {
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + heldTaskRoot}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
 	rig.put(rig.root)
 	rig.put(rig.child)
@@ -432,11 +434,13 @@ func (r *heldTaskRig) waitForSlot() {
 	r.put(r.root)
 }
 
-// linger is the root closed with its tree lingering, which is where the end of a linger hands a
-// child still in the workflow to Legion (workflow's unfinishedHandOvers).
+// linger is the root closed and its tree's linger ended, which is where the end of a linger hands
+// a child still in the workflow to Legion (workflow's unfinishedHandOvers).
 func (r *heldTaskRig) linger() {
 	r.t.Helper()
-	until := time.Now().Add(time.Hour)
+	// The hand-over row (handOver) stands only once the root's linger has ended (workflow's
+	// lingerExpired), so the deadline is now, not after it.
+	until := time.Now()
 	r.root.Phase, r.root.Status, r.root.LingerUntil = phase.Done, "done", &until
 	r.put(r.root)
 }

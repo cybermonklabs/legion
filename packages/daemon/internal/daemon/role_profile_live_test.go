@@ -113,6 +113,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The variables the scripts hand the driver beyond the live proofs' own (LEGION_E2E_NATS_URL,
@@ -386,6 +387,13 @@ func roleProfileEnv(t *testing.T, name string) string {
 		t.Fatalf("%s is unset; the proof's script sets it (scripts/e2e/README.md, the role-profile proofs)", name)
 	}
 	return value
+}
+
+// kindBrokerFromEnv is the broker the kind proof's script started (lib/kind-broker.sh):
+// LEGION_E2E_BROKER_URL and LEGION_E2E_BROKER_TOKEN_FILE.
+func kindBrokerFromEnv(t *testing.T) kindBroker {
+	t.Helper()
+	return kindBroker{URL: roleProfileEnv(t, "LEGION_E2E_BROKER_URL"), TokenFile: roleProfileEnv(t, "LEGION_E2E_BROKER_TOKEN_FILE")}
 }
 
 // secretFile writes body into a 0600 file of the run's own named name, and answers its path.
@@ -948,6 +956,7 @@ func (l *roleProfileLeg) boot(c *roleProfileCheck) {
 		f.Kubernetes = &roleProfileKubernetes{
 			Image: r.image, Kubeconfig: r.kubeconfig, Context: r.kubeContext, RouteConfigMap: roleProfileRouteConfigMap,
 			LeakCheckRepository: setting.Repository.String(), LeakCheckDigest: setting.ManifestSHA256,
+			Broker: kindBrokerFromEnv(t),
 		}
 	}
 	path := writeRoleProfileConfig(t, f)
@@ -1095,7 +1104,7 @@ func (l *roleProfileLeg) seed(c *roleProfileCheck) {
 		}
 	}
 	records := record.NewStore()
-	engine := workflow.New(records, engineConfig(l.cfg, "", nil), quietLogger())
+	engine := workflow.New(records, engineConfig(l.cfg, "", nil), quietLogger(), workflowtest.Core)
 	proof := &liveProof{t: t, cfg: l.cfg, board: l.board, st: r.st, records: records, project: l.ptoken}
 	number := int(time.Now().Unix() % 100000)
 	issue := func(key string, at phase.Phase, rank string) record.Issue {
@@ -3022,8 +3031,8 @@ func (c *roleProfileClaim) sent(text string) string {
 // working copy's adoption that carries no email (shimwire.AdoptWorkingCopy.Validate).
 type roleProfileTokens struct{ *workflowTokenRecorder }
 
-func (s roleProfileTokens) Token(ctx context.Context, role appauth.AppRole, repository string, _ []string) (appauth.Lease, error) {
-	lease, err := s.workflowTokenRecorder.Token(ctx, role, repository, []string{"legion"})
+func (s roleProfileTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	lease, err := s.workflowTokenRecorder.Token(ctx, role, owner)
 	if err == nil && lease.Identity.Email == "" {
 		lease.Identity.Email = "1+" + lease.Identity.Name + "@users.noreply.github.com"
 	}

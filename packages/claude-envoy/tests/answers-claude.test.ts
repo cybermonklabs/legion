@@ -1,9 +1,10 @@
 import { afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
-import { join, resolve } from "node:path"
+import { join } from "node:path"
 import type { SessionAnswer } from "@legion/contracts"
 import { renderSessionAnswers } from "@legion/envoy-client/session-answers"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
@@ -16,6 +17,7 @@ import { resolveModSocketPath } from "../hooks/mod-protocol"
 import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
 import { COMMAND_WAITING_VARIABLE } from "../src/user-turn-router"
 import { modSocketScratch } from "./mod-socket-scratch"
+import { buildPlugin } from "./plugin-build"
 import {
   exerciseRealTakeRetention,
   expectReference,
@@ -68,17 +70,12 @@ const binary = (): string => {
   return claude
 }
 
-const packageRoot = resolve(import.meta.dir, "..")
 const releasedPlugin = process.env["LEGION_TEST_CLAUDE_PLUGIN_DIR"]
 const plugin = temporaryDirectory("claude-reference-plugin")
 const makeRoot = temporaryDirectories("claude-reference")
 beforeAll(() => {
   if (skipped || releasedPlugin !== undefined) return
-  const build = Bun.spawnSync([process.execPath, "scripts/build.ts", "--out", plugin], {
-    cwd: packageRoot,
-    stderr: "pipe",
-  })
-  if (build.exitCode !== 0) throw new Error(`plugin build failed: ${build.stderr.toString()}`)
+  buildPlugin(plugin)
 })
 /** What a case waits for at most: a process's exit, or a turn's result line. */
 const WAIT_MS = 60_000
@@ -593,6 +590,7 @@ test.skipIf(skipped)(
 test.skipIf(skipped)(
   "compaction: after `/compact` in stream-json, the next Messages request carries the list",
   async () => {
+    useRowGuard(WAIT_MS * 4)
     const setup = await setUp()
     const first = answer("ask-1", "FIRST-ANSWER: before the compaction.", 30)
     setup.standin.list = [first]

@@ -6,7 +6,6 @@
 | A change to a role prompt, a skill or a task agent | `skill://brainstorming`, and name `skill://writing-skills` on each task that writes the text |
 | A change to what Legion and Dispatch are for (`STRATEGY.md`) | `skill://ce-strategy` |
 | A tree whose work stops converging | `skill://legion-stalled-work` |
-| An acceptance | `skill://legion-pr-state` |
 
 - **The architecture sources** are the root `ARCHITECTURE.md`, the `ARCHITECTURE.md` of each package that the design touches, their `.dispatch/architecture/<id>.md` notes, the spec and `STRATEGY.md`.
   Give them to the spec's fresh reader.

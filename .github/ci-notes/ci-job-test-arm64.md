@@ -11,20 +11,35 @@ A missing, malformed or incomplete manifest, wrong run or head, future attempt, 
 An earlier attempt of the same run and head is allowed: GitHub's rerun-failed-jobs can rerun a leg without rerunning `targets`.
 A validated empty part runs no tests and passes; the result reader itself refuses an empty requested set.
 
-`restores`, the first step after the selection's download, validates the manifest and writes step outputs of the leg's own job: `empty=true` for an empty part whose entry says no `docker`, on which every restore, install and setup step skips, so an empty leg runs only `ci-leg.sh`'s steps, its checkout, its download and its upload; `docker`, on which `setup-bazel` starts the test Docker and the step "Check the test Docker's contract" runs its canary; `go-envoy-infra`, on which a test-x86_64 leg's infra restore runs only for a part that holds that entry's one host-go reader, `//packages/envoy/infra/host:host_pulumilive_test` ([the family](ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key)); and `go-envoy-test`, on which a test-arm64 leg restores that entry only for a part that holds `//packages/envoy/cmd/dispatch-readme-guard:readme_guard`, and a test-x86_64 leg for any part that holds a label ([the arm64 fill](ci-caches.md#what-the-arm64-go-envoy-test-fill-builds-for-its-one-reader)).
+`restores`, the first step after the selection's download, validates the manifest and writes the step outputs of the leg's own job that `cmd_restores` in `.github/scripts/ci-leg.sh` names. Among them, one a line:
+
+- `docker`, on which `setup-bazel` starts the test Docker and the step "Check the test Docker's contract" runs its canary.
+- `empty=true` for an empty part whose entry says no `docker`, on which every restore, install and setup step skips, so an empty leg runs only `ci-leg.sh`'s steps, its checkout, its download and its upload.
+- `go-envoy-infra`, on which a test-x86_64 leg's infra restore runs only for a part that holds that entry's host-go reader, which `cmd_restores` names ([the family](ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key)).
+- `go-envoy-test`, which `cmd_restores` writes `true` only for a test-x86_64 leg whose part holds a label; no test-arm64 leg restores it ([why](ci-caches.md#why-arm64-tests-read-no-go-envoy-test-entry)).
 `prepare` installs only what the selected tests need: user-namespace permission, checkout dependencies, tool modules and additional Postgres services; in the x86_64 image leg it builds the listener image for its readers ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
 No step condition reads a part file; every other preparation decision stays inside the script.
-The arm64 legs restore go-envoy-test where the part holds readme_guard, and the elan home, before tests can write them; they restore no go-daemon entry, since no arm64 test reads the daemon module's build with the host go.
+The arm64 legs restore the elan home before tests can write it; they restore no go-daemon or go-envoy-test entry, since no arm64 test reads either.
 All legs use setup-bazel's shared repository cache and R2 remote cache, with no Bazel disk cache or disk-cache fill.
 The actual repository-cache and remote-cache behavior is described in [the cache notes](ci-caches.md#the-bazel-caches).
+
+## The build graph for the tests that read it
+
+A test that reads the build graph names `GRAPH_TEST_ENV` of `bazel/staged_graph.bzl` in its `env_inherit`, and its own leg makes the graph.
+After Bazel is set up, "Read whether this leg runs a test that reads the build graph" reads the leg's entry in `selection.json` and writes its `graph` output as `true` where `env_inherit` holds `CI_SIZE_GRAPH`, else `false`.
+"Write the build graph for this leg's tests that read it" runs only under `if: steps.graph-tests.outputs.graph == 'true'`.
+It runs `.github/scripts/ci-graph.sh /tmp/ci-graph.jsonl` and appends what `ci-graph.sh --env /tmp/ci-graph.jsonl` prints to `$GITHUB_ENV`: `CI_SIZE_GRAPH`, `CI_SIZE_TREE_DIGEST` and `CI_SIZE_INPUT_DIGEST`, which the script's header describes.
+Every other leg makes no graph, and no job uploads or downloads one.
+The path is the same literal on a host runner and in test-browser's container, since each such test inherits it, so it is in the test's key.
+The test's harness calls `staged_graph()` of `bazel/staged_graph.py` first: it refuses an unset graph or digest, a digest other than what `ci-graph.sh --env` gives in the test's checkout, and a graph whose tree record names another tree, so a cached result stands only for the tree, the modes and the graph it read.
+The query asks for no target's dependencies, so Bazel fetches only the rule repositories that BUILD files load.
+A failed graph fails the step before the leg's tests, and the merge bot reads that as a setup failure (`stagingSetupSteps` in `packages/envoy/internal/dispatch/mergebot/staging_recovery.go`), as it reads a failed "Set up Bazel".
 
 ## Restore ordering
 
 An extracting cache restore runs before every step that can write a path it restores, including a test or script that starts host Go.
 Go extracts module files read-only, so a later restore over them reports `Cannot open: File exists` and is treated as a miss.
 A `lookup-only` step extracts nothing and is not subject to that ordering.
-The arm64 go-envoy-test restore precedes setup-bazel and every module download; the frozen rc passes its fixed cache path to the tests.
-A step before it makes the module cache writable, since an earlier restore's modules are read-only and the next restore would otherwise read as a miss.
 
 ## The images pulled in the background
 
@@ -53,6 +68,7 @@ Both ordinary and fresh execution use this same frozen configuration.
 `ordinary` runs `bazel --bazelrc=$RUNNER_TEMP/runtime.bazelrc test --config=ci` over the exact part.
 A dispatch with `fresh: true` adds `--nocache_test_results` without changing selection.
 The script records Bazel's exit status and continues so evidence can be kept and the verdict can judge the BEP.
+`--config=ci` gives Bazel `--keep_going` (`bazel/rc/ci.bazelrc`), so a failed build stops no other target of the part (a failing test never did: `--test_keep_going` is Bazel's default): the targets it does not reach still run, and those it reaches are FAILED TO BUILD. One run reports every failing test, and the verdict still fails the leg on each; a crash or an interrupt still ends the run.
 
 `evidence`, under `!cancelled()` once the leg's checkout succeeded (after a failed checkout there is no `ci-leg.sh` to run, and its failure would read as the change's), copies each result's test.log, test.xml and test.outputs beside `ordinary/bep.json` before another invocation can overwrite bazel-testlogs.
 It writes test-results.jsonl with executed, locally reused or remotely reused provenance.
@@ -114,8 +130,9 @@ That writes the leg's failed-target file, in the format `packages/envoy/internal
 The step uploads it alone as `bazel-failed-<check run id>`.
 A file that cannot show every failed target and the files it reads says so (`complete: false`, with the reason), and no reader admits the leg on it.
 A failed target whose files did not all read (its query missing, a path the checkout does not hold, the tools' query unreadable) is left out of the file: the bot removes a member that a failed target names alone, and what did not read could hold a second member's change.
-So is a target the verdict does not show failing: a test that never ran (`bazel test` stops a leg's other tests at a build failure) or a pass whose evidence is incomplete names nothing a member broke, so the file leaves it out and is not complete, and the bot names no member from a target whose status is not a failed one (`FailedStatuses`).
-The format is version 2 (`FailedTargetsVersion`): the file is also not complete where a failed test can fail from a state no input shows, by a tag or attribute that runs it outside Bazel's sandbox (`no-sandbox`, `local`, `local = True`), lets it reach the network (`requires-network`), or gives it a server the job's tests share (`job-service=<service>`, `bazel/go/services.bzl`). `leg-failed-targets.sh` reads those from one more query, of the failed targets' own rules. Such a target stays in the file, so a member whose change reaches it still leaves. The bot reads a version-1 file as incomplete.
+So is a target the verdict does not show failing: a test that never ran (a run cut or crashed before it) or a pass whose evidence is incomplete names nothing a member broke, so the file leaves it out and is not complete, and the bot names no member from a target whose status is not a failed one (`FailedStatuses`).
+Under `--keep_going` a failed build leaves every other target a result, so a run whose only failures are FAILED TO BUILD can give a complete file: each target that failed to build names the members whose change reaches it, and a build failure no member reaches is one the group did not cause.
+The format is version 2 (`FailedTargetsVersion`): the file is also not complete where a failed test can fail from a state no input shows, by a tag or attribute that runs it outside Bazel's sandbox (`no-sandbox`, `local`, `local = True`), lets it reach the network (`requires-network`), gives it a server the job's tests share (`job-service=<service>`, `bazel/go/services.bzl`), or marks its result as one its inputs do not decide (`external`, which `service_test_tags` keeps on a service owner whose sandbox exits it takes away, since its tests still read the checkout and the host's tools). `leg-failed-targets.sh` reads those from one more query, of the failed targets' own rules. Such a target stays in the file, so a member whose change reaches it still leaves. The bot reads a version-1 file as incomplete.
 The file is compact JSON within the bot's 32 MiB (`FailedTargetsLimit`); past it the writer keeps the failed targets whose entries are smallest that fit and marks the file not complete, so the bot still reads it, and lands no group on it, instead of retrying a read error. A target it keeps still names a member whose change reaches it alone.
 
 ci-ok reads these files to tell a failure the group did not cause from one it did ([a failure the group did not cause](ci-job-targets.md#a-failure-the-group-did-not-cause)); the merge bot reads the same artifact. Only a merge group lands on that pass: the bot still splits a staging group whose run concluded failure.

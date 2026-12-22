@@ -279,7 +279,7 @@ func TestNoPaneIsToldAnXDGDirectory(t *testing.T) {
 	}
 }
 
-// The seven stall limits a Legion session's turn runs on reach a pane as ordinary -e pairs: the
+// The six stall limits a Legion session's turn runs on reach a pane as ordinary -e pairs: the
 // daemon merges the ones it holds into the spec's Env (the daemon package's SpawnSpec, after its
 // fork) and a pane carries Env verbatim, so nothing of them is tmux's own, and the controller's
 // pane is told them exactly as a phase worker's is.
@@ -292,7 +292,6 @@ func TestPanePairsCarryTheStallLimits(t *testing.T) {
 		"LEGION_STALL_REMINDER_MS":     "45000",
 		"LEGION_STALL_RESUME_MS":       "15000",
 		"LEGION_STALL_STEP_MS":         "120000",
-		"LEGION_STALL_WAITING_MS":      "900000",
 	}
 	in := PaneInputs{
 		StateDir: "/state", Workspace: "/state/workspaces/LEGION-43", DaemonURL: "http://127.0.0.1:13370",

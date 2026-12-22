@@ -64,9 +64,15 @@ func (e *editInFlight) browserWrites(t *testing.T, edit func(*pmdoc.Node) *pmdoc
 // browser's edits land while an agent's write is in flight.
 func lostEditService(t *testing.T) (*Service, string) {
 	t.Helper()
+	return lostEditServiceWith(t, lostEditDocument)
+}
+
+// lostEditServiceWith is lostEditService holding markdown.
+func lostEditServiceWith(t *testing.T, markdown string) (*Service, string) {
+	t.Helper()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, lostEditDocument)
+	seedServiceText(t, service, artifactID, markdown)
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the document's room: %v", err)
 	}
@@ -337,8 +343,11 @@ func TestAnUncontendedEditPublishesAnEmptyLossVerdict(t *testing.T) {
 }
 
 // Accepting a suggestion writes the document the same way an edit does and loses its text the
-// same way. It has no operation index, so its refusal names the suggestion, and a loss in the
-// second window reports on the accept rather than on an operation.
+// same way. It has no operation index, so its refusal names the suggestion, as an accept and not a
+// reject, and a loss in the second window reports on the accept rather than on an operation.
+//
+// Control: the accept's write recorded as a reject's (applySuggestion passing rejected true to
+// recordInsertedText) fails the first row at its "want the accept named" assertion.
 func TestAnAcceptedSuggestionIsRefusedWhenAConcurrentChangeRemovesItsText(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -390,6 +399,9 @@ func TestAnAcceptedSuggestionIsRefusedWhenAConcurrentChangeRemovesItsText(t *tes
 				if len(lost.Ops) != 0 {
 					t.Fatalf("refusal names operations %v, want none: an accept has no operation index", lost.Ops)
 				}
+				if lost.Rejected || !strings.Contains(lost.Error(), "the accepted suggestion's text") {
+					t.Fatalf("refusal says %q (rejected %t), want the accept named and no reject", lost.Error(), lost.Rejected)
+				}
 				return
 			}
 			if _, err := service.NamedVersion(joined, artifactID, "Accepted suggestion", human); err != nil {
@@ -403,6 +415,75 @@ func TestAnAcceptedSuggestionIsRefusedWhenAConcurrentChangeRemovesItsText(t *tes
 			lost, known := ledger.LostOps(artifactID)
 			if !known || len(lost) == 0 {
 				t.Fatalf("published verdict = %v (known %t), want the accept reported lost", lost, known)
+			}
+		})
+	}
+}
+
+// A reject that joins the blocks an insert split writes text again: its update keeps the left
+// block's element and writes the right block's text into it under the write's client ID. A browser
+// that deletes that block before the reject's version is rendered takes text the reject wrote, so
+// the capture is refused, and the refusal names the suggestion as rejected. A browser that deletes
+// the block the join dropped takes nothing the reject wrote, and the version is taken.
+//
+// Control: the reject's write recorded as an accept's (applySuggestion passing rejected false to
+// recordInsertedText) still refuses the first case, but its refusal says rejected false and names
+// the accepted suggestion's text, and the row fails at its "want the reject of" assertion.
+func TestARejectThatJoinsBlocksAnswersForTheTextItWroteAgain(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name    string
+		deletes string
+		refused bool
+	}{
+		{name: "the block that holds the moved text", deletes: "HelloQQ", refused: true},
+		{name: "the block the join dropped", deletes: "ZZ world."},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service, artifactID := lostEditServiceWith(t, "Intro paragraph.\n\nHelloQQ\n\nZZ world.\n")
+			for _, run := range []string{"QQ", "ZZ"} {
+				browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", run, testInsertMarkAttrs("ins", "user:bob"))
+			}
+			browser := model.Actor{Kind: "user", ID: "alice"}
+			service.addConnection(artifactID, service.nextConnection.Add(1), browser)
+
+			ctx := context.Background()
+			tx, err := service.store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the reject's transaction: %v", err)
+			}
+			testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
+			if _, _, err := lockArtifactOwner(ctx, tx, artifactID); err != nil {
+				t.Fatalf("lock document owner: %v", err)
+			}
+			joined, ledger := service.Join(ctx, tx)
+			testcleanup.Add(t, ledger.Discard)
+			if err := service.RejectSuggestion(joined, artifactID, "ins", lostEditAgent); err != nil {
+				t.Fatalf("reject the suggestion: %v", err)
+			}
+			if text, err := service.Text(joined, artifactID); err != nil || text != "Intro paragraph.\n\nHello world.\n" {
+				t.Fatalf("the reject's document = %q, %v; want the two paragraphs joined again", text, err)
+			}
+			if err := browserStyleWrite(service, artifactID, withoutTopLevelBlock(test.deletes), make(chan struct{})); err != nil {
+				t.Fatalf("browser write: %v", err)
+			}
+
+			_, err = service.SnapshotVersion(joined, artifactID, lostEditAgent)
+			if !test.refused {
+				if err != nil {
+					t.Fatalf("snapshot after the browser deleted %q = %v, want the reject's version taken: that block holds nothing the reject wrote", test.deletes, err)
+				}
+				return
+			}
+			var lost *ErrEditLost
+			if !errors.As(err, &lost) {
+				t.Fatalf("snapshot after the browser deleted %q = %v, want the reject refused as lost: that block holds the text the reject wrote again", test.deletes, err)
+			}
+			if !lost.Rejected || lost.Suggestion != "ins" {
+				t.Fatalf("refusal names suggestion %q (rejected %t), want the reject of %q", lost.Suggestion, lost.Rejected, "ins")
+			}
+			if message := lost.Error(); !strings.Contains(message, "rejecting the suggestion") || strings.Contains(message, "accepted") {
+				t.Fatalf("refusal says %q, want it to name the reject and no accept", message)
 			}
 		})
 	}

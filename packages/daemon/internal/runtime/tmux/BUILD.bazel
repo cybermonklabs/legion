@@ -120,9 +120,13 @@ go_test(
     },  # keep
     # Its tests run the `legion` and the stand-in Oh My Pi Bazel builds (env), and the declared Oh
     # My Pi (LEGION_TEST_OMP, the pinned x86_64 build) the model, resume and role-session tests run;
-    # no test of this package opens a database or runs a go command. So it runs in the sandbox
-    # under block-network, reads no server a job runs, and its passes are cached on those binaries'
-    # bytes. Its real-tmux tests run the declared tmux (tools), Ubuntu 24.04's build first on PATH.
+    # no test of this package runs a go command. So it runs in the sandbox under block-network,
+    # reads no server a job runs, and its passes are cached on those binaries' bytes. Its real-tmux
+    # tests run the declared tmux (tools), Ubuntu 24.04's build first on PATH.
+    # Its two session-database rows (sessionstore_test.go) open a database on a Postgres server of
+    # the target's own (services), which gives them LEGION_TEST_PG_DSN, and fail without it
+    # (testdb.RequireUnderBazel).
+    services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
     tools = [
         "omp",

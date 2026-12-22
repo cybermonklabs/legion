@@ -9,6 +9,10 @@ import { aliceWrite, otherTab, renderApp } from "./app-sign-out-fixture";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { SIGN_OUT_SETTLE_MS } from "./features/shell/sign-in-channel";
 import { writesOf } from "./features/writes/write-store";
+// Every row draws the signed-in shell, whose margin is a lazy part (`MarginColumn.tsx`) that no
+// row reads. Loaded here, with the file: a row that started the load could end before it lands,
+// and React reports it outside `act` in a later row, as a suspended resource that finished loading.
+import "./features/margin/Margin";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.

@@ -3,6 +3,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { CreateBroadcastInput, Message } from "../web/src/api/types";
+import { COMPOSER_WORDS } from "../web/src/features/conversation/composer-words";
 import {
   agentFilter,
   agentGroupToggle,
@@ -280,8 +281,8 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     await plannerToggle.click();
     await page.mouse.move(0, 0);
     await expect(plannerCard.getByRole("form", { name: "Comment composer" })).toBeVisible();
-    // Until a message is typed the hint's line says why Send waits; then it says how to send.
-    await expect(plannerCard).toContainText("Type a message first.");
+    // Until something is typed the line under Send says why Send waits.
+    await expect(plannerCard).toContainText(COMPOSER_WORDS.refusals.empty);
     const body = "Please inspect the current implementation.";
     const sentBody = `${body}\n`;
     const sent = page.waitForResponse(
@@ -292,7 +293,6 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     );
     const composer = plannerCard.getByRole("textbox", { name: "Comment" });
     await composer.fill(`/btw ${body}`);
-    await expect(plannerCard).toContainText("Ctrl/Cmd+Enter to send · Enter for a new line");
     await composer.press("Enter");
     await expect(composer).toHaveValue(`/btw ${sentBody}`);
     await composer.press("Control+Enter");

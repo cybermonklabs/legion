@@ -37,7 +37,9 @@ go_test(
         "omit_test.go",
         "open_refusals_test.go",
         "open_test.go",
+        "person_pods_test.go",
         "refusal_text_test.go",
+        "servicebindings_test.go",
         "stored_principals_test.go",
     ],
     # BOUNDARY runs in boot_boundary_test below.
@@ -71,6 +73,7 @@ go_test(
         "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/podperson",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",

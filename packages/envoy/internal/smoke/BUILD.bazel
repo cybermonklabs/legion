@@ -4,6 +4,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 go_test(
     name = "smoke_test",
     srcs = [
+        "envoyinfra_test.go",
         "listener_test.go",
         "rdsbundle_test.go",
         "subject_not_deployed_test.go",

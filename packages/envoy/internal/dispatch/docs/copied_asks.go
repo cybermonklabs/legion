@@ -288,15 +288,15 @@ const copiedAsksLockNamespace int32 = 0x434F5059
 // second key.
 // They then take turns on their copy bookkeeping and on nothing else, and
 // cannot deadlock: a holder takes the copy lock before any doc_settlements_pending row and before
-// any event append (TestCopyLockComesBeforeEveryPendingRowAndEvent), and an append takes only its
-// event owner's lock and row, which for the holder's appends are the owner lock it took before the
-// copy lock and that owner's row, which no writer takes without that lock, so the transaction
-// waiting on it holds nothing the holder goes on to take. A settlement takes it right after its
-// owner lock and room lock, an answer or a resolution after its owner lock and its read of the ask
-// row. The copy-source read is the next statement, so under READ COMMITTED its snapshot holds
-// every ask a sibling's settlement committed while this one waited, and the ask createAskBlock
-// opens commits in this transaction, which holds the lock until then. A settlement whose blocks
-// all have asks of their own and that retracts none takes none.
+// any event append (the code-rule analyzer copylockorder, internal/lint/copylockorder), and an
+// append takes only its event owner's lock and row, which for the holder's appends are the owner
+// lock it took before the copy lock and that owner's row, which no writer takes without that lock,
+// so the transaction waiting on it holds nothing the holder goes on to take. A settlement takes it
+// right after its owner lock and room lock, an answer or a resolution after its owner lock and its
+// read of the ask row. The copy-source read is the next statement, so under READ COMMITTED its
+// snapshot holds every ask a sibling's settlement committed while this one waited, and the ask
+// createAskBlock opens commits in this transaction, which holds the lock until then. A settlement
+// whose blocks all have asks of their own and that retracts none takes none.
 func lockProjectCopies(ctx context.Context, tx pgx.Tx, owner artifactOwner) error {
 	if owner.IssueKey != nil || owner.Project == "" {
 		return nil
@@ -422,8 +422,8 @@ func owedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, docume
 // within one session), and returns, sorted and once each, every other document of each document's
 // owner whose latest version holds the block of one of that document's asks with no ask of its own
 // under that block's id (copiesOf). A document's latest version is read for the block's opener as
-// copyOpenerArgs spells it, from askOpenerMark on. One that quotes the opener elsewhere, in
-// code, is settled for nothing.
+// copyOpenerArgs spells it, from pmdoc.WaitingOpenerMark on. One that quotes the opener elsewhere,
+// in code, is settled for nothing.
 // The caller has taken no pending row and appended no event. A copy's settlement waits on the row
 // this marks holding its own owner lock and room lock, which the caller never takes, and deletes
 // its own row before it appends an event, so the two can wait on each other in only one direction.
@@ -558,7 +558,7 @@ func copyOpenerArgs(blockIDs ...string) (ids, patterns []string) {
 	waiting := pmdoc.WaitingTypes()
 	prefixes := make([]string, len(waiting))
 	for i, typeName := range waiting {
-		prefixes[i] = "%" + likeLiteral(askOpenerMark(typeName))
+		prefixes[i] = "%" + likeLiteral(pmdoc.WaitingOpenerMark(typeName))
 	}
 	count := len(ends) * len(blockIDs) * len(prefixes)
 	ids = make([]string, 0, count)

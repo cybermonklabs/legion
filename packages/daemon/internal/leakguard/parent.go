@@ -228,20 +228,20 @@ func (g *Guard) parentObjects(scratch string) []string {
 
 // parentWarning names the effect of a failed parent read without turning it into a refusal.
 func (g *Guard) parentWarning(ctx context.Context, req PushRequest, consequence string, err error) {
-	g.parentLine(ctx, req, "the fork parent of "+RepoFromURL(req.URL)+" was not read, so "+consequence, err)
+	g.noteLine(ctx, req, "the fork parent of "+RepoFromURL(req.URL)+" was not read, so "+consequence, err)
 }
 
 // removeParentScratch removes only the directory made for this push, even after cancellation.
 // A failed removal changes no push result.
 func (g *Guard) removeParentScratch(ctx context.Context, req PushRequest, scratch string) {
 	if err := rolefile.RemoveTree(scratch); err != nil {
-		g.parentLine(ctx, req, "the scratch repository "+shownText(scratch)+" could not be removed", err)
+		g.noteLine(ctx, req, "the scratch repository "+shownText(scratch)+" could not be removed", err)
 	}
 }
 
-// parentLine writes a bounded, credential-free diagnostic rather than a guard answer. Once the
-// push's caller cancels the context, the guard writes neither read nor removal diagnostics.
-func (g *Guard) parentLine(ctx context.Context, req PushRequest, message string, why error) {
+// noteLine writes a bounded, credential-free diagnostic rather than a guard answer. Once the
+// push's caller cancels the context, the guard writes none.
+func (g *Guard) noteLine(ctx context.Context, req PushRequest, message string, why error) {
 	if ctx.Err() != nil {
 		return
 	}

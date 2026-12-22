@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 
@@ -81,11 +82,15 @@ type growth struct {
 // then still refused when the live state it leaves could not be decoded (refuseUndecodable, the
 // first step of the operation's record, recordLiveOperation).
 func refuseGrowth(g growth) error {
-	if err := g.margin.refusal(); err != nil {
-		return err
+	if g.margin != nil {
+		if err := g.margin.refusal(); err != nil {
+			return err
+		}
 	}
-	if err := g.anchors.refusal(); err != nil {
-		return err
+	if g.anchors.after != nil {
+		if err := g.anchors.refusal(); err != nil {
+			return err
+		}
 	}
 	if !g.unchanged && !g.serverState() {
 		if err := weighRendering(g.before, g.after); err != nil {
@@ -321,9 +326,9 @@ func elements(size pmdoc.DocumentSize) string {
 // document, a state ygo could not decode as one update, or nil. ygo decodes at most maxUpdateItems
 // structs in one update, and each struct takes at least one clock tick, so a state whose clocks sum
 // to no more than that is not decoded. A state past the cap is refused whether or not the write
-// grew the document: storing it would leave every read unable to load it. An upload's state past
-// the cap, or the decisions step's own write (applyDecisionsStep), is stored as a fresh history
-// instead, unless a room of the document may be open in a case holdRoomForRebuild names
+// grew the document: storing it would leave every read unable to load it. An upload's or an edit's
+// state past the cap, or the decisions step's own write (applyDecisionsStep), is stored as a fresh
+// history instead, unless a room of the document may be open in a case holdRoomForRebuild names
 // (recordLiveOperation, rebuildUpload).
 func refuseUndecodable(fork *crdt.Doc) error {
 	var clocks uint64
@@ -339,4 +344,32 @@ func refuseUndecodable(fork *crdt.Doc) error {
 			ErrDocumentTooLarge, maxUpdateItems)
 	}
 	return nil
+}
+
+// refuseRetryPastDecodeCap is refuseUndecodable's refusal of a placement retry, the identical batch
+// at an anchor a refusal names, which writes valid over fork, the request's copy of the live
+// document, judged against held, the tree the retry's batch starts from, as the write judges its
+// own (pmdoc.UpdateDocument): the record step judges that state once a write has applied, which no
+// trial reaches. It writes valid over a private copy of fork, so fork and any room publishing it
+// never see the trial, and judges the copy as the record step judges the write. It runs only on the
+// refusal path.
+func refuseRetryPastDecodeCap(fork *crdt.Doc, valid pmdoc.ValidDocument, held *pmdoc.Node) error {
+	if fork == nil {
+		return errors.New("a placement retry has no live document to weigh against the decode cap")
+	}
+	if err := refuseUndecodable(fork); err != nil {
+		return err
+	}
+	copied := newDocumentCopy()
+	if err := crdt.ApplyUpdateV1(copied, crdt.EncodeStateAsUpdateV1(fork, nil), nil); err != nil {
+		return err
+	}
+	// GetXmlFragment takes the document lock, which the transaction holds.
+	fragment := copied.GetXmlFragment(fragmentName)
+	if err := copied.TransactE(func(transaction *crdt.Transaction) error {
+		return pmdoc.UpdateDocument(transaction, fragment, valid, held)
+	}); err != nil {
+		return err
+	}
+	return refuseUndecodable(copied)
 }

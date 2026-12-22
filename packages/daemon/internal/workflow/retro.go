@@ -759,8 +759,11 @@ func (e *Engine) retroBoundEnded(ctx context.Context, tx pgx.Tx, fact intake.Ret
 // (record.RetroEndNextChange, StartNextChange) takes the issue into its next generation, which
 // takes no task of an earlier run's retro (record.RetroTaskHolds): the retro beside the merge that
 // went on while the issue verified, or the retro after the close when a request starts the change
-// at done, and that retro ends there. Its step row ends stopped at the fact's
-// settle. The end then takes the path every end of a retro of no phase takes
+// at done, and that retro ends there. A change the judge of the close starts waits until no run of
+// the issue is open (startChangeIfDue), and a retro this release opens keeps its
+// step's run open while it is open, so that change's end serves one case alone: a run_retros row
+// open with no open run of its step. Where the step's run is open, as at a todo, it ends stopped at
+// the fact's settle. The end then takes the path every end of a retro of no phase takes
 // (finishRetroAfterClose), which stops no claim of the issue and takes no pod of it at either
 // cause: those are the new run's.
 //
@@ -846,11 +849,14 @@ func (e *Engine) nameRetroEnd(ctx context.Context, tx pgx.Tx, issue record.Issue
 // finishRetroAfterClose is the one path of every end of the retro of no phase of issue, after its
 // close or beside its merge, ended the row as that end wrote it: the report (retroReported), the
 // bound (retroBoundEnded), a todo and a next change's start (EndOpenRetro), and the merger's return
-// (endRetroAtReturn). What the retro kept of the issue stops first, for an
-// issue still out of the workflow at its report or its bound (stopIssueAfterRetro). A todo and a
-// next change take the issue into a new run, read alike here, and a return or any end that finds
-// the issue in the workflow finds it in one: its claims and its pod are that run's, so none of
-// them stops any of them.
+// (endRetroAtReturn). What the retro kept of the issue stops first, for an issue still out of the
+// workflow at its report or its bound (stopIssueAfterRetro), and for a member of a lingering tree
+// at its report or its bound wherever it stands: the linger spared that agent and left the pod's
+// suspension to this end (beginLinger), and no idle rule stops a claim of a tree that lingers
+// (LeftPodClose), so the claim would stand idle in its pod until the linger ends. A todo and a
+// next change take the issue into a new run, read alike here, and any other end that finds the
+// issue in the workflow finds it in one: its claims and its pod are that run's, so none of them
+// stops any of them.
 //
 // What the tree the retro ran in kept for its retros then stops (stopTreeAfterRetro). That tree is
 // the one the ended row names (ended.Tree), never the issue's: a re-admission moves a child into a
@@ -865,7 +871,13 @@ func (e *Engine) finishRetroAfterClose(ctx context.Context, tx pgx.Tx, issue rec
 	if root == nil {
 		return fmt.Errorf("finish the %s of %s run %d: its tree root %s is not recorded", record.RetroName(issue, ended.Generation), issue.Key, ended.Generation, ended.Tree)
 	}
-	if ended.EndedBy != record.RetroEndTodo && ended.EndedBy != record.RetroEndNextChange && !InWorkflow(issue) {
+	stops := ended.EndedBy != record.RetroEndTodo && ended.EndedBy != record.RetroEndNextChange && !InWorkflow(issue)
+	if !stops && (ended.EndedBy == record.RetroEndReport || ended.EndedBy == record.RetroEndBound) && !claim.IsTreeRoot(issue.Key, issue.Tree) {
+		if stops, err = record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil {
+			return err
+		}
+	}
+	if stops {
 		if err := e.stopIssueAfterRetro(ctx, tx, issue, *root, ended); err != nil {
 			return err
 		}
@@ -1198,21 +1210,21 @@ func (e *Engine) architectRun(ctx context.Context, tx pgx.Tx, root record.Issue)
 	return e.store.RoleRun(ctx, tx, token, root, claim.RoleArchitect)
 }
 
-// retroWake wakes the architect of a tree root whose claim the tree's close suspended, or the
-// linger's end retired, on a message somebody published to its role topic while no live session
-// held it (a listener's role_message report naming held, a claim that is not released, as the
-// listener's report read it: Pods.ClaimByToken): the agent of a retro after a close of the tree
-// publishes its findings there, and the woken architect gets the message Envoy kept. It wakes
-// nothing for a claim that is no tree root's own architect while its tree takes such a wake
-// (RetroWakeOf: a retro after a close of the tree open, or the last one ended within the hour
-// Envoy keeps the message), for a claim in any other state (a release's is wakeReleased's, a live
-// one hears the message itself), and where such a wake is already queued. The wake is a start of
-// the architect with the wake's kind, no phase and no run, marked as a retro's wake
-// (record.SuperviseRequest.RetroWake), which the outbox lets past the guard that drops a wake of a
-// claim the daemon suspended.
+// retroWake wakes the architect of a tree root whose claim the tree's close suspended, its own
+// exit suspended (listenerWakeExited, for a tree that left the workflow), or the linger's end
+// retired, on a message somebody published to its role topic while no live session held it (a
+// listener's role_message report naming held, a claim that is not released, as the listener's
+// report read it: Pods.ClaimByToken): the agent of a retro after a close of the tree publishes its
+// findings there, and the woken architect gets the message Envoy kept. It wakes nothing for a claim
+// that is no tree root's own architect while its tree takes such a wake (RetroWakeOf: a retro after
+// a close of the tree open, or the last one ended within the hour Envoy keeps the message), for a
+// claim in any other state (a release's is wakeReleased's, a live one hears the message itself),
+// and where such a wake is already queued. The wake is a start of the architect with the wake's
+// kind, no phase and no run, marked as a retro's wake (record.SuperviseRequest.RetroWake), which
+// the outbox lets past the guard that drops a wake of a claim the daemon suspended.
 func (e *Engine) retroWake(ctx context.Context, tx pgx.Tx, held supervise.Claim) error {
-	if held.Role != claim.RoleArchitect ||
-		!(held.State == supervise.StateSuspended && held.SuspendedBy == supervise.SuspendedByDaemon || held.State == supervise.StateRetired) {
+	suspended := held.State == supervise.StateSuspended && held.SuspendedBy.ByRule()
+	if held.Role != claim.RoleArchitect || !suspended && held.State != supervise.StateRetired {
 		return nil
 	}
 	token := held.Token
