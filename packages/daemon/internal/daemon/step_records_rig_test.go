@@ -647,11 +647,9 @@ func (r *stepRecordsRig) retro() {
 }
 
 // rate is the implementer's retro, whose completion (retroCompletion) gives the rating of the plan
-// with its reason, which a pane at api.PlanRatingContract or later must give
-// (PLAN_RATING_REQUIRED), and leaves the issue in merging: on the line of the release before
+// with its reason, and leaves the issue in merging: on the line of the release before
 // (walkIssue.retroBefore) the retro's completion moves it there, and the retro beside the merge,
-// a task of no phase, moves it nowhere. A nil rating is a retro with none, a pane's of the plugin
-// before that contract.
+// a task of no phase, moves it nowhere. A nil rating is a retro that gives none, which is taken.
 func (r *stepRecordsRig) rate(rating *record.PlanRating) {
 	r.t.Helper()
 	r.work(claim.RoleImplementer, "", r.retroCompletion(rating), phase.Merging)
@@ -1350,14 +1348,19 @@ func withOwners(t *testing.T, want []stepWant, owners ...*stepOwner) []stepWant 
 // exactly (owner), and each other of kind step with its session and the model that answered it.
 // The error names the first record that is missing or wrong.
 func stepsHold(read stepRecordsRead, want []stepWant) error {
+	return taskStepsHold(read, "default", want)
+}
+
+// taskStepsHold is stepsHold for the records of task.
+func taskStepsHold(read stepRecordsRead, task string, want []stepWant) error {
 	for _, w := range want {
 		got := read.find(w.kind, w.step, w.attempt)
 		name := fmt.Sprintf("%s %d attempt %d", w.kind, w.step, w.attempt)
 		switch {
 		case got.ID == "":
 			return fmt.Errorf("the read holds no record of %s", name)
-		case got.Task != "default" || got.Role != w.role || got.Type != w.typ || got.Agent == "":
-			return fmt.Errorf("%s is task %q, role %q, type %q, agent %q; want task default, role %q, type %q and an agent", name, got.Task, got.Role, got.Type, got.Agent, w.role, w.typ)
+		case got.Task != task || got.Role != w.role || got.Type != w.typ || got.Agent == "":
+			return fmt.Errorf("%s is task %q, role %q, type %q, agent %q; want task %s, role %q, type %q and an agent", name, got.Task, got.Role, got.Type, got.Agent, task, w.role, w.typ)
 		case got.StartedAt == nil || got.EndedAt == nil || got.Result != w.result:
 			return fmt.Errorf("%s started %v, ended %v with result %q; want a start, an end and %q", name, got.StartedAt, got.EndedAt, got.Result, w.result)
 		case (got.ReturnedTo == nil) != (w.returnedTo == nil) || got.ReturnedTo != nil && *got.ReturnedTo != *w.returnedTo:
@@ -1802,7 +1805,13 @@ func (c *stepClaimant) send(frame shimwire.Frame) {
 	c.mu.Lock()
 	for last := c.aloneTurns.open(); starts && last != nil; last = c.aloneTurns.open() {
 		c.mu.Unlock()
-		<-last
+		select {
+		case <-last:
+		case <-testwait.Context(c.r.t).Done():
+			// send runs on beginAtArrival's goroutine too, where no method of t may stop it; the
+			// test's own wait for the turn (awaitTurn, begunAt) fails by name.
+			return
+		}
 		c.mu.Lock()
 	}
 	if starts {

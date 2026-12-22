@@ -392,7 +392,7 @@ func (r *personHandoverRig) readRecords(issue *drawnIssue) {
 func drawnAsTheSeed(issues []drawnIssue, declared config.Experiment, seed uint64) error {
 	source := seeded(seed)
 	for _, issue := range issues {
-		want, err := experiment.Draw(declared, source)
+		want, err := experiment.Draw(declared, issue.key, source)
 		if err != nil {
 			return err
 		}

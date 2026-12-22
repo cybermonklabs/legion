@@ -277,12 +277,16 @@ func (l *experimentLive) firstStep(issue experimentIssue) drawnIssue {
 // the daemon's operator bearer (--operator-token-file), which every state read needs.
 func (l *experimentLive) legionState(args ...string) string {
 	l.t.Helper()
-	command := exec.Command(l.legion, append([]string{"state", "--operator-token-file", l.r.d.cfg.OperatorTokenFile}, args...)...)
+	bound := testwait.Context(l.t)
+	command := exec.CommandContext(bound, l.legion, append([]string{"state", "--operator-token-file", l.r.d.cfg.OperatorTokenFile}, args...)...)
 	command.Dir = l.cliHome
 	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + l.cliHome, "LEGION_DAEMON_URL=" + l.r.d.base}
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	if err := command.Run(); err != nil {
+		if bound.Err() != nil {
+			l.t.Fatalf("`legion state %s` had not exited when its bound (testwait.Context) ended: %v\n%s%s", strings.Join(args, " "), err, stdout.String(), stderr.String())
+		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			l.t.Fatalf("`legion state %s` exited %d:\n%s%s", strings.Join(args, " "), exit.ExitCode(), stdout.String(), stderr.String())
