@@ -320,7 +320,7 @@ func TestAVersionThatReplacesThePlansOneTaskAsksTheArchitectToCloseItsPullReques
 		t.Fatalf("the owner's stop of default was refused: %+v", result.Refusal)
 	}
 
-	replacement := laterVersion(t, root.Key, root.Generation, 2, keyed(t, "y", "", []string{"implementer:y"}))
+	replacement := laterVersion(t, root.Key, root.Generation, 2, keyed(t, "y", "", []string{"implementer:y", "tester:y"}))
 	mustTake(t, "version 2", apply("version-2", replacement))
 	apply("version-2", replacement)
 	if closes := pullRequestCloses(t, pool); len(closes) != 0 {

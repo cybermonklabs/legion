@@ -481,7 +481,9 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 						// finds the first restart's start queued and untaken.
 						r.heldOutbox.hold(r.key, record.OutboxKindSupervise)
 					}
-					restart("first restart", 2, strings.Replace(planOf("implementer"), "#a ", "#"+selection.task+" ", 1), selection.task, selection.pass)
+					// A reviewer attests each restarted task's work. A tester there would leave the retained
+					// task's version 2 the stopped task's `implementer tester`, which changes nothing.
+					restart("first restart", 2, strings.Replace(planOf("implementer", "reviewer"), "#a ", "#"+selection.task+" ", 1), selection.task, selection.pass)
 					implementer := r.worker(claim.RoleImplementer)
 					take := func(what string) {
 						t.Helper()
@@ -527,7 +529,7 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 							t.Fatalf("the implementer holds %d prompts after the second stop, want the first restart's start never sent", len(implementer.prompts))
 						}
 						fixingTask = selection.again
-						restart("second restart", 3, textPlan(fixingTask, "implementer", "Make the change the issue asks for, within the retry's budget."),
+						restart("second restart", 3, textPlan(fixingTask, "implementer reviewer", "Make the change the issue asks for, within the retry's budget."),
 							fixingTask, selection.againPass)
 						take("second restart")
 					} else {
@@ -535,11 +537,15 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 					}
 					fixingPull, fixingBranch := r.number, claim.TaskBranch(r.key, fixingTask)
 					if fixingTask != "a" {
-						// A replacement opens its own pull request; a retained task keeps a's.
 						fixingPull++
 						r.github.open(fixingBranch, fixingPull)
 					}
-					r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "the reported retry is fixed", Commit: stepRecordsHead}, phase.Merging)
+					r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "the reported retry is fixed", Commit: stepRecordsHead}, phase.Reviewing)
+					reviewer := r.worker(claim.RoleReviewer)
+					reviewer.take()
+					reviewer.endTurn()
+					r.approve(reviewer, fixingPull)
+					r.waitPhase(phase.Merging)
 					// The restart keeps the issue generation, whose retro already reported.
 					if got := r.restartStateOf(r.key).retro; !reflect.DeepEqual(got, before.retro) {
 						t.Fatalf("the fixing work's retro = %+v, want the same completed retro %+v", got, before.retro)
