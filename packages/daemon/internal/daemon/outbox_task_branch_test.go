@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -592,19 +591,18 @@ func TestARetryJoinsTheHeadsItsRowKept(t *testing.T) {
 					return false
 				}
 				if tc.made {
-					made := httptest.NewRecorder()
-					rig.github.Handler(made, r)
-					if made.Code != http.StatusCreated {
-						t.Errorf("GitHub's write before the lost answer = %d %s, want 201", made.Code, made.Body.String())
+					// The caller's 502 leaves when this handler returns, so the need moves after
+					// GitHub made the write and before the caller reads its lost answer.
+					if made := githubtest.TookThenLost(w, r, rig.github.Handler); made != http.StatusCreated {
+						t.Errorf("GitHub's write before the lost answer = %d, want 201", made)
 					}
+				} else {
+					w.WriteHeader(http.StatusBadGateway)
 				}
 				var err error
 				if pushed, err = rig.github.TryCommit(needBranch, map[string]string{tc.need + "2.txt": tc.need + "2\n"}, tc.need+"2"); err != nil {
 					t.Errorf("push to %s as the first attempt ends: %v", tc.need, err)
-					w.WriteHeader(http.StatusInternalServerError)
-					return true
 				}
-				w.WriteHeader(http.StatusBadGateway)
 				return true
 			})
 			row, err := rig.queue("d")

@@ -43,6 +43,51 @@ func TestGenerateCheckRefusesAStaleFile(t *testing.T) {
 	}
 }
 
+func TestGenerateCheckRefusesDuplicateTheoremNames(t *testing.T) {
+	const first = "entries/step-x.json"
+	const second = "entries/step-y.json"
+	other := strings.NewReplacer(`"step-x"`, `"step-y"`, `"name": "a"`, `"name": "b"`).Replace(stepEntry)
+	for _, tc := range []struct {
+		name, file, content, secondPlace string
+	}{
+		{
+			"within a file", first,
+			strings.Replace(stepEntry, `"test": "TestLean_a"}]`, `"test": "TestLean_a"}, {"name": "a", "module": "Cores.A", "test": "TestLean_a"}]`, 1),
+			first + ":theorems[1]",
+		},
+		{
+			"across files", second,
+			strings.Replace(other, `"name": "b"`, `"name": "a"`, 1),
+			second + ":theorems[0]",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeProject(t, map[string]string{"Cores/A.lean": "\n", first: stepEntry, second: other})
+			out := filepath.Join(dir, "modules.bzl")
+			check := []string{"-check", dir, out}
+			if err := runGenerate(&bytes.Buffer{}, []string{dir, out}); err != nil {
+				t.Fatal(err)
+			}
+			if err := runGenerate(&bytes.Buffer{}, check); err != nil {
+				t.Fatalf("distinct theorem names: %v", err)
+			}
+			t.Log("generate -check accepted the fixture before introducing a duplicate")
+			if err := os.WriteFile(filepath.Join(dir, tc.file), []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			err := runGenerate(&bytes.Buffer{}, check)
+			if err == nil {
+				t.Fatal("generate -check accepted duplicate theorem name a")
+			}
+			for _, want := range []string{`"a"`, first + ":theorems[0]", tc.secondPlace} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("duplicate diagnostic %q does not contain %q", err, want)
+				}
+			}
+		})
+	}
+}
+
 func TestReadProjectRefuses(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -70,9 +115,10 @@ func TestReadProjectRefuses(t *testing.T) {
 func TestVerdict(t *testing.T) {
 	e := entry{ID: "step-x"}
 	e.Theorems = append(e.Theorems, struct {
+		Name   string `json:"name"`
 		Module string `json:"module"`
 		Test   string `json:"test"`
-	}{"Cores.A", "TestLean_a"})
+	}{"a", "Cores.A", "TestLean_a"})
 	e.Faults = append(e.Faults, struct {
 		Kind      string `json:"kind"`
 		Module    string `json:"module"`

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -430,7 +431,7 @@ func (s *server) issueCIHeads(ctx context.Context, issueKey, scope string, reade
 		if !ordered {
 			return nil, false, nil
 		}
-		if scope != "" {
+		if scope != "" || reader.gateHeads != nil {
 			if newest := newestMergedHead(attributed); newest >= 0 {
 				head := attributed[newest]
 				heads = append(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA})
@@ -713,18 +714,19 @@ func ciRunReplaces(name string, id int64, started time.Time, held *ciRun) bool {
 // from the whole body, so the status stays. The sentence is then cut to ciUnreadDetailRunes.
 func ciUnreadDetail(head delivery.NewestHead, err error) string {
 	return text.HeadRunes(fmt.Sprintf("GitHub could not be read for the check runs of %s at %s: %s.",
-		head.Repo, head.HeadSHA, gitHubErrorText(err)), ciUnreadDetailRunes)
+		head.Repo, head.HeadSHA, gitHubErrorText(err, false)), ciUnreadDetailRunes)
 }
 
-// gitHubErrorText is the text of err, a GitHub read's error. Where GitHub refused the read
-// (githubapp.StatusError) or rate-limited it (githubapp.RateLimitError), the body the error's
-// text ends with, as githubapp.ShownBody shows it, is replaced by the `message` GitHub writes in
-// the JSON it refuses a request with, read from the whole body, and left out where the body holds
-// none (withGitHubMessage). Any other error keeps its text.
-func gitHubErrorText(err error) string {
+// gitHubErrorText uses GitHub's message from a structured refusal rather than showing its JSON.
+// Request refusals can show a bounded gateway page and its size. Check results omit the page.
+func gitHubErrorText(err error, keepPage bool) string {
 	var refused *githubapp.StatusError
 	if errors.As(err, &refused) {
-		return withGitHubMessage(err.Error(), githubapp.ShownBody(refused.Body), refused.Message())
+		message := refused.Message()
+		if keepPage && message == "" && !json.Valid([]byte(refused.Body)) {
+			return err.Error()
+		}
+		return withGitHubMessage(err.Error(), githubapp.ShownBody(refused.Body), message)
 	}
 	if limited, ok := githubapp.AsRateLimit(err); ok {
 		return withGitHubMessage(err.Error(), githubapp.ShownBody(limited.Body), limited.Message())
@@ -740,7 +742,7 @@ func gitHubErrorText(err error) string {
 // 2,048 bytes, and its size, after the request's own text, and an error of any other package
 // carries whatever text it holds.
 func gitHubReason(err error) string {
-	reason := gitHubErrorText(err)
+	reason := gitHubErrorText(err, true)
 	head, cut := text.HeadBytes(reason, gitHubReasonBytes)
 	if !cut {
 		return reason

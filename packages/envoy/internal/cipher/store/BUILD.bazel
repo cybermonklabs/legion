@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "browser_sessions.go",
         "chainverifier.go",
+        "github_event_subscriptions.go",
         "grantlog.go",
         "person_signin.go",
         "person_signin_approve.go",

@@ -796,8 +796,8 @@ func TestOSSVFindConsumersSubscribesOnlyItsOwnInbox(t *testing.T) {
 
 // topologyPublish is the publish list of the topology service's grant for the stores of
 // topology.Declared(), spelled here from each row: JetStream's account info; then, for each store,
-// the info, create and update of its stream by the stream's exact name, a bucket's stream being
-// KV_<bucket>; and, after each store, for each of its declared consumers, the durable's info and
+// the info, create and update by the exact stream name, using KV_ and OBJ_ for buckets;
+// and, after each store, for each declared consumer, the durable's info and
 // create by its exact name, and the create with a filter token after the name, the subject nats.go
 // v1.55.0 sends the create of a consumer of one filter subject on (jsm.go, the create subject with
 // the filter subject).
@@ -807,12 +807,14 @@ func topologyPublish(t *testing.T) []string {
 	for _, store := range topology.Declared() {
 		var stream string
 		switch {
-		case store.Stream != nil && store.Bucket == nil:
+		case store.Stream != nil && store.Bucket == nil && store.Object == nil:
 			stream = store.Stream.Name
-		case store.Bucket != nil && store.Stream == nil:
+		case store.Bucket != nil && store.Stream == nil && store.Object == nil:
 			stream = "KV_" + store.Bucket.Bucket
+		case store.Object != nil && store.Stream == nil && store.Bucket == nil:
+			stream = "OBJ_" + store.Object.Bucket
 		default:
-			require.FailNow(t, "a row of topology.Declared() sets both or neither of Stream and Bucket", "%+v", store)
+			require.FailNow(t, "a declared row must set exactly one kind", "%+v", store)
 		}
 		require.NotEmpty(t, stream, "a row of topology.Declared() names no stream: %+v", store)
 		publish = append(publish, "$JS.API.STREAM.INFO."+stream, "$JS.API.STREAM.CREATE."+stream, "$JS.API.STREAM.UPDATE."+stream)
@@ -848,6 +850,9 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 	require.Equal(t, topologyPublish(t), grant.Publish, "Topology() publish")
 	require.Contains(t, grant.Publish, "$JS.API.STREAM.UPDATE.KV_envoy_listener", "the walk of the table reached no bucket")
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.dispatch-ci-revisions.>", "the walk of the table reached no consumer")
+	require.Contains(t, grant.Publish, "$JS.API.STREAM.CREATE.OBJ_envoy_intake_bodies")
+	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-github.>")
+	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack.>")
 	require.Equal(t, []string{"_INBOX_envoy._topology.>"}, grant.Subscribe, "Topology() subscribe")
 	require.Empty(t, grant.PublishDeny, "Topology() publish deny")
 	require.Empty(t, grant.SubscribeDeny, "Topology() subscribe deny")
@@ -868,6 +873,9 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 		"$JS.API.STREAM.PURGE.*",
 		"$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.other",
 		"$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.other.>",
+		"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.other",
+		"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.other.>",
+		"$JS.API.CONSUMER.CREATE.OBJ_envoy_intake_bodies.>",
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>",
 		"$JS.API.CONSUMER.DELETE.>",
 		"$JS.API.CONSUMER.MSG.NEXT.>",
@@ -945,6 +953,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"intake receiver", natsgrant.IntakeReceiver(), bus.IntakeReceiverInbox, nil},
 		// The consumer-age job's prefix is under the root from its start.
 		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
+		{"consumer-drill", natsgrant.ConsumerDrill(), natsgrant.ConsumerDrillInbox, nil},
 		{"capture-read", natsgrant.CaptureRead(), natsgrant.CaptureReadInbox, nil},
 		// ClickHouse's reader, Redpanda Connect, takes no inbox prefix (ClickHouse's comment), so it
 		// subscribes nats.go's default root, as the listener does.
@@ -1032,8 +1041,9 @@ func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 
 // Edge is Listener with the edge's changes and nothing else. In publish: in place of every
 // notification topic, the finite list of the edge's own subjects - the agent subjects, each
-// project's role subjects, the relay subjects, every edge machine's relay receipts, the resume
-// lane, and the exception lanes of the agent subjects and of each project's role subjects - and no
+// project's role subjects and its Legion report subject, the relay subjects, every edge machine's
+// relay receipts, the resume lane, and the exception lanes of the agent subjects and of each
+// project's role subjects - and no
 // create or update of the stream or of any bucket's stream, no direct get of any bucket, none of
 // the calls of the listener state bucket (ListenerState) or of the last-seen bucket (LastSeen),
 // and no purge of the merge-state bucket, all of which Listener holds and the edge's grant never
@@ -1061,6 +1071,9 @@ func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 			own := []string{"notifications.agent.>"}
 			for _, project := range projects {
 				own = append(own, "notifications.role."+project+".>")
+			}
+			for _, project := range projects {
+				own = append(own, "notifications.legion."+project+".reports")
 			}
 			own = append(own, "notifications.envoy.deliver.*", "notifications.envoy.relayreply.>", "notifications.envoy.resume.>", "notifications.envoy.exceptions.notifications.agent.>")
 			for _, project := range projects {
@@ -1197,6 +1210,24 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 	}
 	for _, entry := range edge.Publish {
 		require.False(t, strings.HasPrefix(entry, "_INBOX"), "Edge publishes to the reply inboxes %q", entry)
+	}
+}
+
+// A Legion daemon's notice core reads Envoy's receipts and dead letters of its notices on its
+// project's report subject (bus.LegionReportSubject). A shared listener's grant publishes every
+// project's; an edge's publishes the report subject of each project it serves, where its relay
+// sends the receipt of a frame its session answered done, beside that project's role subjects,
+// and no other project's; no session's grant publishes any. The listener's grant admits each,
+// which shows the matcher can find one.
+func TestTheReportSubjectIsAListenersAndAnEdgesForTheProjectsItServes(t *testing.T) {
+	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("m")
+	session, err := natsgrant.Session("ses_a")
+	require.NoError(t, err)
+	require.True(t, admits(edge.Publish, bus.LegionReportSubject("PRIV")), "Edge does not publish its served project's report subject")
+	require.False(t, admits(edge.Publish, bus.LegionReportSubject("INFRA")), "Edge publishes a report subject of a project it does not serve")
+	for _, subject := range []string{bus.LegionReportSubject("PRIV"), bus.LegionReportSubject("INFRA")} {
+		require.False(t, admits(session.Publish, subject), "Session publishes %s", subject)
+		require.True(t, admits(listener.Publish, subject), "Listener does not publish %s, so the matcher finds nothing", subject)
 	}
 }
 
@@ -1356,6 +1387,7 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"Topology()":          natsgrant.Topology(),
 		"ClickHouse()":        natsgrant.ClickHouse(),
 		"ConsumerAge()":       natsgrant.ConsumerAge(),
+		"ConsumerDrill()":     natsgrant.ConsumerDrill(),
 		"CaptureRead()":       natsgrant.CaptureRead(),
 		"HoldProbe()":         natsgrant.HoldProbe(),
 		"Operator(released)":  natsgrant.Operator(natsgrant.OperatorPhaseReleased),
