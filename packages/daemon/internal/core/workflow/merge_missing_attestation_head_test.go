@@ -406,11 +406,11 @@ func TestGateRecoveryWaitsWhileAnotherTaskVerifies(t *testing.T) {
 	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}
 	test := LineStep{Phase: Testing, Role: Tester, Claim: "t", Attests: true}
 	for _, tc := range []struct {
-		name        string
-		standing    bool
-		blocked     bool
-		hasRun      bool
-		alreadyTold bool
+		name		string
+		standing	bool
+		blocked		bool
+		hasRun		bool
+		alreadyTold	bool
 	}{
 		{name: "read would be queued", hasRun: true},
 		{name: "unreadable blocked join", blocked: true},
