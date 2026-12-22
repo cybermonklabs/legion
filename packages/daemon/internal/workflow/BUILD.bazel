@@ -523,6 +523,7 @@ go_test(
         "settled_heads_test.go",
         "settlement_unnamed_worker_test.go",
         "several_merges_engine_test.go",
+        "several_merges_link_scope_test.go",
         "several_pull_requests_test.go",
         "sign_off_start_test.go",
         "sign_off_tasks_test.go",
