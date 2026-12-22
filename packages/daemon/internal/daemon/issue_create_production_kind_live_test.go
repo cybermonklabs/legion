@@ -235,7 +235,7 @@ func runIssueCreateArm(t *testing.T, in issueCreateInputs, arm issueCreateArm) {
 	})
 	leakAPI := serveLiveLeakCheck(t)
 
-	seedFirstMessagePod(t, r, issue)
+	seedFirstMessagePod(t, r, issue, firstMessagePodRepository)
 	implementer, architect := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleArchitect)
 	seedFirstMessagePlan(t, r, issue, implementer)
 	seedIssueCreateArchitect(t, r, issue, architect)
