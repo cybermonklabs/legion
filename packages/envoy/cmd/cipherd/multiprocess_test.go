@@ -1280,6 +1280,7 @@ func TestABrokerFleetDerivesItsRereadRate(t *testing.T) {
 	// implementation detail, which is why they are written here rather than read from the
 	// package whose sizing is under test.
 	t.Run("1_TheFleetsStoreTrafficStaysInsideWhatOnePodWasAllowed", func(t *testing.T) {
+		t.Parallel()
 		const (
 			onePodRereadsPerSecond    = 4.0
 			onePodGCPRereadsPerSecond = 1.0
@@ -1366,6 +1367,7 @@ func TestABrokerFleetDerivesItsRereadRate(t *testing.T) {
 	// shared bucket has handed out fewer tokens for the first 90 seconds, and this row takes
 	// about 25.
 	t.Run("2_AtThreePodsAPodAcceptsRereadsAtTheRateItDerived", func(t *testing.T) {
+		t.Parallel()
 		const (
 			replicas = 3
 			// window is the span the accepted rereads are counted over: long enough that the
@@ -1430,6 +1432,7 @@ func TestABrokerFleetDerivesItsRereadRate(t *testing.T) {
 	// BROKER_SWEEP_SECONDS=1 that is about four seconds, and the wait ends on the surviving
 	// pods' own log lines rather than on a clock.
 	t.Run("3_TheRereadRefusalFollowsThePodCountUpAndBackDown", func(t *testing.T) {
+		t.Parallel()
 		const (
 			// atThreePods is 2.25 s rounded up, and atTwoPods the one second
 			// api.DefaultRereadOverallLimit, the default store's sizing at two pods, refills at.
