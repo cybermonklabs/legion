@@ -24,10 +24,11 @@ import (
 )
 
 // identifierWToBListedMembers is each stored-row member an entry of the W-to-B compatibility list
-// names, by entry. In a W-to-B comparison row pairing sets these members aside (rowSignature), so a
-// row B writes as W does but for them pairs with W's and binds its id; each such member that
-// differs is still a difference, which only its entry's path rule may judge. text_trees.version is
-// a key column of its table, so the pairing also resolves the row's key across it.
+// names, by entry. In a W-to-B or a W-to-H comparison row pairing sets these members aside
+// (rowSignature), so a row B or H writes as W does but for them pairs with W's and binds its id;
+// each such member that differs is still a difference, which only its entry's path rule may judge.
+// text_trees.version is a key column of its table, so the pairing also resolves the row's key
+// across it.
 var identifierWToBListedMembers = []identifierWToBListedMember{
 	{Entry: "WB-10a", Table: "events", Member: "published_destinations"},
 	{Entry: "WB-12d", Table: "events", Member: "actor.act.session"},
@@ -845,18 +846,25 @@ func wtobWB10aAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobFxSameCopy holds a project-keyed copy to the key-only publish of its event. The two differ in
-// their subject, their stream sequence and storage time, their Nats-Msg-Id
-// (dispatch-<id>:<subject>, bus.ForwardMsgID) and the envelope's topic, which the outbox sets to
-// each copy's own subject (outbox/batch.go:524 at B): the copy's envelope bytes are the key-only
-// publish's with that member's value alone written as the copy's subject, and its stored_at follows
-// the key-only publish's as its sequence does. Every other member is equal.
+// wtobFxSameCopy holds a project-keyed copy to the key-only publish of its event, which must carry
+// WB-13's header, as wtobFxCopyOf holds a copy to its owner publish.
 func wtobFxSameCopy(owner, copied map[string]any, event, subject string) error {
-	if id, _ := wtobFxHeader(copied, "Nats-Msg-Id"); !slices.Equal(id, []string{bus.ForwardMsgID(event, subject)}) {
-		return fmt.Errorf("the project-keyed copy's Nats-Msg-Id is not its event's on its subject")
-	}
 	if stream, _ := wtobFxHeader(copied, "Nats-Expected-Stream"); !slices.Equal(stream, []string{wtobFxNotificationStream}) {
 		return fmt.Errorf("the project-keyed copy does not require the notification stream")
+	}
+	return wtobFxCopyOf("the project-keyed copy", "the key-only publish", owner, copied, event, subject)
+}
+
+// wtobFxCopyOf holds copied, named copyName, an outbox copy of event on subject, to owner, named
+// ownerName, the publish of the same event on its owner subject. The two differ in their subject,
+// their stream sequence and storage time, their Nats-Msg-Id (dispatch-<id>:<subject>,
+// bus.ForwardMsgID) and the envelope's topic, which the outbox sets to each copy's own subject
+// (outbox/batch.go:524 at B): the copy's envelope bytes are the owner publish's with that member's
+// value alone written as the copy's subject, and its stored_at follows the owner publish's as its
+// sequence does. Every other member is equal.
+func wtobFxCopyOf(copyName, ownerName string, owner, copied map[string]any, event, subject string) error {
+	if id, _ := wtobFxHeader(copied, "Nats-Msg-Id"); !slices.Equal(id, []string{bus.ForwardMsgID(event, subject)}) {
+		return fmt.Errorf("%s's Nats-Msg-Id is not its event's on its subject", copyName)
 	}
 	raw := func(call map[string]any) []byte {
 		data, _ := call["data"].(map[string]any)
@@ -865,12 +873,12 @@ func wtobFxSameCopy(owner, copied map[string]any, event, subject string) error {
 	}
 	want, err := wtobFxWithTopic(raw(owner), subject)
 	if err != nil {
-		return fmt.Errorf("the key-only publish's envelope: %w", err)
+		return fmt.Errorf("%s's envelope: %w", ownerName, err)
 	}
 	if !bytes.Equal(raw(copied), want) {
-		return fmt.Errorf("the project-keyed copy's envelope is not the key-only publish's with its own subject as topic")
+		return fmt.Errorf("%s's envelope is not %s's with its own subject as topic", copyName, ownerName)
 	}
-	if err := wtobFxStoredInOrder(owner, copied); err != nil {
+	if err := wtobFxStoredInOrder(ownerName, copyName, owner, copied); err != nil {
 		return err
 	}
 	strip := func(call map[string]any) map[string]any {
@@ -885,7 +893,7 @@ func wtobFxSameCopy(owner, copied map[string]any, event, subject string) error {
 		return out
 	}
 	if !jsonEqualExact(strip(owner), strip(copied)) {
-		return fmt.Errorf("the project-keyed copy differs from the key-only publish beyond its subject, sequence, stored_at, Nats-Msg-Id and envelope topic")
+		return fmt.Errorf("%s differs from %s beyond its subject, sequence, stored_at, Nats-Msg-Id and envelope topic", copyName, ownerName)
 	}
 	return nil
 }
@@ -907,21 +915,21 @@ func wtobFxWithTopic(raw []byte, topic string) ([]byte, error) {
 	return slices.Concat(raw[:span.valueStart], value, raw[span.valueEnd:]), nil
 }
 
-// wtobFxStoredInOrder holds two messages of one stream to the order JetStream stores them in: the
-// one of the later sequence was stored no earlier. A message that names no stored_at is held to
-// nothing.
-func wtobFxStoredInOrder(a, b map[string]any) error {
-	aAt, aHas := a["stored_at"]
-	bAt, bHas := b["stored_at"]
+// wtobFxStoredInOrder holds owner and copied, two messages of one stream named ownerName and
+// copyName, to the order JetStream stores them in: the one of the later sequence was stored no
+// earlier. A message that names no stored_at is held to nothing.
+func wtobFxStoredInOrder(ownerName, copyName string, owner, copied map[string]any) error {
+	aAt, aHas := owner["stored_at"]
+	bAt, bHas := copied["stored_at"]
 	if !aHas && !bHas {
 		return nil
 	}
 	aTime, aOK := wtobFxTime(aAt)
 	bTime, bOK := wtobFxTime(bAt)
-	aSeq, _ := wtobFxInt(a["sequence"])
-	bSeq, _ := wtobFxInt(b["sequence"])
+	aSeq, _ := wtobFxInt(owner["sequence"])
+	bSeq, _ := wtobFxInt(copied["sequence"])
 	if !aOK || !bOK || aSeq < bSeq && bTime.Before(aTime) || bSeq < aSeq && aTime.Before(bTime) {
-		return fmt.Errorf("the project-keyed copy's stored_at does not follow the key-only publish's in their stream's order")
+		return fmt.Errorf("%s's stored_at does not follow %s's in their stream's order", copyName, ownerName)
 	}
 	return nil
 }
