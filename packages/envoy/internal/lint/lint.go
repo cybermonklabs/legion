@@ -18,8 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/changekindarms"
 	"github.com/sjawhar/envoy/internal/lint/changekinds"
 	"github.com/sjawhar/envoy/internal/lint/changelocktakers"
+	"github.com/sjawhar/envoy/internal/lint/codeliterals"
+	"github.com/sjawhar/envoy/internal/lint/codesites"
 	"github.com/sjawhar/envoy/internal/lint/copylockorder"
 	"github.com/sjawhar/envoy/internal/lint/copyrule"
+	"github.com/sjawhar/envoy/internal/lint/dbunavailable"
 	"github.com/sjawhar/envoy/internal/lint/decisionblock"
 	"github.com/sjawhar/envoy/internal/lint/decisionsdoc"
 	"github.com/sjawhar/envoy/internal/lint/deletedwriters"
@@ -77,8 +80,11 @@ var Analyzers = []*analysis.Analyzer{
 	changekindarms.Analyzer,
 	changekinds.Analyzer,
 	changelocktakers.Analyzer,
+	codeliterals.Analyzer,
+	codesites.Analyzer,
 	copylockorder.Analyzer,
 	copyrule.Analyzer,
+	dbunavailable.Analyzer,
 	decisionblock.Analyzer,
 	decisionsdoc.Analyzer,
 	deletedwriters.Analyzer,

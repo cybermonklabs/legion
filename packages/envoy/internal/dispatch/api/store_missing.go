@@ -12,7 +12,7 @@ import (
 // no store (errDatabaseUnavailable). It is the one place the non-test files of this package name
 // the code, besides the layer policy that lists it (apiRoute.layerRefusalCodes), and it is only
 // ever called from outside a route's handler: from answerStoreMissing, and from writeHandlerError
-// for a layer that met the error (TestOnlyTheStoreHelperMakesDatabaseUnavailable). No route's row
+// for a layer that met the error (the code-rule analyzer dbunavailable). No route's row
 // declares the code, so a handler that wrote it would be held to the declared set and fail.
 func writeDatabaseUnavailable(w http.ResponseWriter, r *http.Request) {
 	writeError(w, r, apicode.DatabaseUnavailable, "database unavailable")

@@ -24,5 +24,4 @@ go_test(
     name = "apicode_test",
     srcs = glob(["*_test.go"]),  # keep
     embed = [":apicode"],
-    deps = ["//packages/envoy/dispatchwire"],
 )

@@ -2,15 +2,10 @@ package api
 
 import (
 	"errors"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -18,104 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
-
-// databaseUnavailableReferences names the function of each reference a Go file makes to
-// apicode.DatabaseUnavailable, "" for one outside every function.
-func databaseUnavailableReferences(t *testing.T, fset *token.FileSet, file *ast.File) []string {
-	t.Helper()
-	// The name the file gives the apicode package, which an import may rename.
-	local := ""
-	for _, spec := range file.Imports {
-		path, err := strconv.Unquote(spec.Path.Value)
-		if err != nil {
-			t.Fatalf("%s: read an import path: %v", fset.Position(spec.Pos()), err)
-		}
-		if !strings.HasSuffix(path, "/internal/dispatch/api/apicode") {
-			continue
-		}
-		local = "apicode"
-		if spec.Name != nil {
-			local = spec.Name.Name
-		}
-	}
-	if local == "" {
-		return nil
-	}
-	var found []string
-	for _, declaration := range file.Decls {
-		name := ""
-		if function, ok := declaration.(*ast.FuncDecl); ok {
-			name = function.Name.Name
-		}
-		ast.Inspect(declaration, func(node ast.Node) bool {
-			selector, ok := node.(*ast.SelectorExpr)
-			if !ok {
-				return true
-			}
-			if pkg, ok := selector.X.(*ast.Ident); ok && pkg.Name == local && selector.Sel.Name == "DatabaseUnavailable" {
-				found = append(found, name)
-			}
-			return true
-		})
-	}
-	return found
-}
-
-// Only the store-unavailable layer makes DATABASE_UNAVAILABLE: no handler or helper of a route
-// writes it or returns it as a refusal, since a handler is held to what its row declares and no row
-// declares it. A store helper returns errDatabaseUnavailable, writeHandlerError leaves the answer to
-// the layer outside the handler (answerStoreMissing), and the code is named in two places of the
-// package's non-test files: writeDatabaseUnavailable, which every answer of it is written by, and
-// apiRoute.layerRefusalCodes, the list of what a layer may write.
-func TestOnlyTheStoreHelperMakesDatabaseUnavailable(t *testing.T) {
-	t.Parallel()
-	allowed := []string{"writeDatabaseUnavailable", "layerRefusalCodes"}
-
-	files, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	fset := token.NewFileSet()
-	checked, named := 0, 0
-	for _, name := range files {
-		if strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(fset, name, nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatalf("parse %s: %v", name, err)
-		}
-		checked++
-		for _, function := range databaseUnavailableReferences(t, fset, file) {
-			named++
-			if !slices.Contains(allowed, function) {
-				where := function
-				if where == "" {
-					where = "a declaration outside any function"
-				}
-				t.Errorf("%s names apicode.DatabaseUnavailable in %s: return errDatabaseUnavailable from a store helper, and leave the answer to the layer (answerStoreMissing)", name, where)
-			}
-		}
-	}
-	if checked == 0 || named != len(allowed) {
-		t.Errorf("the %d non-test files name apicode.DatabaseUnavailable %d times, want the %d places %v", checked, named, len(allowed), allowed)
-	}
-
-	// The check finds a reference in a function it does not allow, and one a file renames the
-	// package to write.
-	for _, source := range []string{
-		"package api\nimport \"github.com/sjawhar/envoy/internal/dispatch/api/apicode\"\nfunc handler() error { return errorf(apicode.DatabaseUnavailable, \"x\") }\n",
-		"package api\nimport codes \"github.com/sjawhar/envoy/internal/dispatch/api/apicode\"\nfunc handler() error { return errorf(codes.DatabaseUnavailable, \"x\") }\n",
-	} {
-		file, err := parser.ParseFile(fset, "control.go", source, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := databaseUnavailableReferences(t, fset, file); !slices.Equal(got, []string{"handler"}) {
-			t.Errorf("the check found %q in a handler that names the code, want [handler]:\n%s", got, source)
-		}
-	}
-}
 
 // A server built with no store answers DATABASE_UNAVAILABLE as a layer, and no route that reads no
 // store is refused for it: the index answers 200, and each route whose store read goes through a
