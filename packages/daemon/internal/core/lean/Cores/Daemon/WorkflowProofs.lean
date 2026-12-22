@@ -830,7 +830,7 @@ theorem answer_eq {s : WorkflowState} {e : WorkflowEvent} {g : Workflow.Effect} 
     split at hg
     · rename_i h
       refine ⟨by simp [answers, hp], by simpa [answeredIssue, hp] using h.2, ?_⟩
-      rw [if_pos h]
+      rw [ite_eq_left h]
       simp [answeredIssue, answeredEvent, hp]
     · simp at hg
   · by_cases hr : e.part = partTable ∧ reachesWork s.table e.table = true
@@ -2801,7 +2801,7 @@ theorem workflow_obligation_created_coverage :
           (coreAnswer opening passed).countP (opensOf f.open.kind f.open.subject),
           highestOf f.open.kind f.open.subject (stepWorkflow defaultLimits opening passed).1.table.highest ==
             some f.open.episode)) = [(true, 1, true)] := by
-  decide
+  decide +kernel
 
 open WorkflowWitness Workflow in
 /-- A tester's fail withdraws the implementer's task it supersedes, and a delivery closes it; either
@@ -2813,7 +2813,7 @@ theorem workflow_obligation_kept_coverage :
     find? owedID (stepWorkflow defaultLimits superseding failed).1.table.entries = none ∧
     (coreAnswer delivering delivered).any (fun f => f.kind == EffectClose && closeID f.close == owedID) = true ∧
     find? owedID (stepWorkflow defaultLimits delivering delivered).1.table.entries = none := by
-  decide
+  decide +kernel
 
 open WorkflowWitness in
 /-- The work point of the implementer's obligation tells its owner. -/
@@ -2846,7 +2846,7 @@ theorem workflow_opens_no_notice_coverage :
       (fun f => f.part == partWorkflow && f.workflow.kind == Workflow.EffectNotice) = true ∧
     (stepWorkflow defaultLimits rerunning rerun).1.table.entries.map (·.id.kind) =
       [Workflow.ObligationStep] := by
-  decide
+  decide +kernel
 
 open WorkflowWitness in
 /-- The planner's pass makes the implementer's obligation with R7's deadline and points under the
@@ -2859,7 +2859,7 @@ theorem workflow_obligation_created_points_coverage :
         (fun f => (f.table.kind, f.table.point, f.table.at_)) =
       [("ask_point", pointWork, 120200), ("ask_point", pointAlert, 2000200),
        ("ask_point", pointOutage, 2010200)] := by
-  decide
+  decide +kernel
 
 open WorkflowWitness in
 /-- At its alert point, the implementer's obligation, not yet alerted, answers `issue_alert`, to no
@@ -2895,7 +2895,7 @@ theorem workflow_forwards_coverage :
     (coreAnswer opening passed).any isC5 = true ∧
     (stepWorkflow defaultLimits opening passed).2.filter (·.part == partWorkflow) =
       ((coreAnswer opening passed).filter (fun g => !isC5 g)).map (forwarded "L-7") := by
-  decide
+  decide +kernel
 
 open WorkflowWitness in
 /-- After its work point told its owner, the implementer's obligation stays, the state unchanged
