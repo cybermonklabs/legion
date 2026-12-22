@@ -9,7 +9,14 @@
 // does not hold, and a target the run did not drive fail whatever else the run shows.
 // R1, R2 and R3 are the requirements of dispatch://LINUX-2878/spec, as short-transactions.ts
 // names them: R1's groups, R2's 5 s bound and R3's long-transaction log.
-import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  test as bunTest,
+  expect,
+  setDefaultTimeout,
+} from "bun:test";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -362,6 +369,47 @@ import {
   writerName,
   writerReach,
 } from "./short-transactions";
+
+/**
+ * Bazel runs this file in shards, each a target of its own (BUILD.bazel's bun_test and
+ * bun_test_shard_<n>), since a run of every test in one process takes about the whole of a long
+ * target's 900 s: SHORT_TRANSACTIONS_SHARD "<n>/<count>" registers every count-th test from the
+ * n-th, counting a test.each table or a together group as one. With no shard named, every test
+ * runs.
+ */
+const SHARD = shardOf(process.env.SHORT_TRANSACTIONS_SHARD);
+let registrations = 0;
+let grouped = false;
+
+function shardOf(value: string | undefined): { index: number; count: number } {
+  if (value === undefined) return { index: 0, count: 1 };
+  const [, n, count] = (/^([1-9]\d*)\/([1-9]\d*)$/.exec(value) ?? []).map(Number);
+  if (n === undefined || count === undefined || n > count) {
+    throw new Error(`SHORT_TRANSACTIONS_SHARD is ${value}, not <n>/<count> with n from 1 to count`);
+  }
+  return { index: n - 1, count };
+}
+
+/** ours deals the next registration to a shard, and answers whether that shard is this run's. */
+function ours(): boolean {
+  return grouped || registrations++ % SHARD.count === SHARD.index;
+}
+
+/** together registers its tests in one shard, for a test that reads what an earlier one left. */
+function together(register: () => void): void {
+  if (!ours()) return;
+  grouped = true;
+  try {
+    register();
+  } finally {
+    grouped = false;
+  }
+}
+
+function test(...args: Parameters<typeof bunTest>): void {
+  if (ours()) bunTest(...args);
+}
+test.each = ((table: never) => (ours() ? bunTest.each(table) : () => {})) as typeof bunTest.each;
 
 // Each analysis (analyze, analyzeCold) runs the script as a bun process of its own, which loads and
 // transpiles the whole script, 1.9 MB, before it reads its run, so a test's time is mostly those
@@ -26831,18 +26879,20 @@ st_stage_meaning_graph --admin-dsn-env ST_ADMIN --fixture-dir "$ST_FIXTURE" --mi
 
 let leftByMH16: string | undefined;
 
-test("MH16: a test's own files under work go when it ends, so a whole-file run holds one test's files at a time", () => {
-  leftByMH16 = join(work, `mh16-${runs++}`);
-  mkdirSync(leftByMH16);
-  writeFileSync(join(leftByMH16, "log"), "x");
-  expect(existsSync(leftByMH16)).toBe(true);
-});
+together(() => {
+  test("MH16: a test's own files under work go when it ends, so a whole-file run holds one test's files at a time", () => {
+    leftByMH16 = join(work, `mh16-${runs++}`);
+    mkdirSync(leftByMH16);
+    writeFileSync(join(leftByMH16, "log"), "x");
+    expect(existsSync(leftByMH16)).toBe(true);
+  });
 
-test("MH16: the next test finds the last one's files gone and beforeAll's shared files still there", () => {
-  expect(leftByMH16).toBeDefined();
-  expect(existsSync(leftByMH16 ?? work)).toBe(false);
-  expect(existsSync(PRODUCTION_IO)).toBe(true);
-  expect(existsSync(BASE_RUN)).toBe(true);
+  test("MH16: the next test finds the last one's files gone and beforeAll's shared files still there", () => {
+    expect(leftByMH16).toBeDefined();
+    expect(existsSync(leftByMH16 ?? work)).toBe(false);
+    expect(existsSync(PRODUCTION_IO)).toBe(true);
+    expect(existsSync(BASE_RUN)).toBe(true);
+  });
 });
 
 test("MH17: B3 judges every transaction of the server's drain of the default partition beside its attach: the drain's mark, each batch of its walk and its truncate, by the statements the server sends", () => {

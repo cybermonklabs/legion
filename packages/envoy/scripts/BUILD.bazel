@@ -353,33 +353,43 @@ harness_test(
 # about 2.5 times their dev-box reading (4.4 s against 1.8 s, 1.36 s against 0.52 s), so the
 # slowest row's CI time is about 8.5 s, and 20 s is more than twice it. Rows with a guard of
 # their own keep it.
-# The whole file takes about 320 s in one bun process on 8 CPUs, past Bazel's moderate 300 s, so
-# the target is long.
-bun_test(
-    name = "bun_test",
-    timeout = "long",
-    srcs = ["short-transactions.test.ts"],
-    bun_args = [
-        "--timeout=20000",
-        "scripts/short-transactions.test.ts",
-    ],
-    data = [
-        "fixtures/meaning-catalog-generated.json",
-        "lib-baseline.sh",
-        "short-transactions.sh",
-        "short-transactions.ts",
-        "//packages/dispatch:reads_envoy_scripts",
-        "//packages/envoy/internal/dispatch/api:reads_envoy_scripts",
-        "//packages/envoy/internal/dispatch/causepaths:paths.json",
-        "//packages/envoy/internal/dispatch/docs:testhooks.go",
-        "//packages/envoy/internal/dispatch/longtx:testdata/cloud-logging-export.json",
-        "//packages/envoy/loadtest:reads_envoy_scripts",
-        "//scripts/e2e/lib:reads_envoy_scripts",
-    ],
-    directory = "packages/envoy",
-    install = False,
-    script = None,
-)
+# The whole file takes 815 s to 943 s in one bun process on a build node, about the whole of a long
+# target's 900 s: each analysis is a bun process of its own, about 1.4 s of CPU, and about half the
+# tests run one or two. So the file runs in _RECIPE_SHARDS shards, each its own target, which CI
+# places as it places any test: bun_test runs shard 1 and bun_test_shard_<n> shard n, and the file
+# deals its tests over them by SHORT_TRANSACTIONS_SHARD. Each shard stays long, as a shard near a
+# quarter of the whole would pass moderate's 300 s on a busy runner.
+_RECIPE_SHARDS = 4
+
+[
+    bun_test(
+        name = "bun_test" if shard == 1 else "bun_test_shard_%d" % shard,
+        timeout = "long",
+        srcs = ["short-transactions.test.ts"],
+        bun_args = [
+            "--timeout=20000",
+            "scripts/short-transactions.test.ts",
+        ],
+        data = [
+            "fixtures/meaning-catalog-generated.json",
+            "lib-baseline.sh",
+            "short-transactions.sh",
+            "short-transactions.ts",
+            "//packages/dispatch:reads_envoy_scripts",
+            "//packages/envoy/internal/dispatch/api:reads_envoy_scripts",
+            "//packages/envoy/internal/dispatch/causepaths:paths.json",
+            "//packages/envoy/internal/dispatch/docs:testhooks.go",
+            "//packages/envoy/internal/dispatch/longtx:testdata/cloud-logging-export.json",
+            "//packages/envoy/loadtest:reads_envoy_scripts",
+            "//scripts/e2e/lib:reads_envoy_scripts",
+        ],
+        directory = "packages/envoy",
+        env = {"SHORT_TRANSACTIONS_SHARD": "%d/%d" % (shard, _RECIPE_SHARDS)},
+        install = False,
+        script = None,
+    )
+    for shard in range(1, _RECIPE_SHARDS + 1)
+]
 
 # The isolation test for telemetry-rig.sh (a stub bazel; no container and no network).
 harness_test(
