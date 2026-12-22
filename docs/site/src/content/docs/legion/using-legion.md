@@ -221,8 +221,8 @@ When its last check closes, the issue's ordinary close removes any remaining pod
   person's move takes the tree out at once and the slots its issues held go to the next issues in
   line; its agents stop, each once the turn it is in ends, however long that takes, so a turn
   already under way finishes what it was doing. To keep Legion off it for good, also take the
-  `legion` label off. Taking the label off alone does not stop a tree at work, but a root that
-  waits on a person then leaves the workflow (`phase: done`).
+  `legion` label off. Dispatch moves an issue whose label you take off to `backlog`, whatever its
+  status, so the label's removal alone stops a tree at work as a backlog does.
 - **To run it again**, set it back to `todo` with the label on, or approve its spec: a person's
   approval of a parked labelled issue's spec is queued by the daemon when the issue has no
   parent or a parent of another project, and the issue moves to `todo` itself; an approval that
