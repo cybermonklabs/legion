@@ -192,10 +192,11 @@ func TestANewCommitBeforeTheMergeRunsItsStaleStepsAgainAtTheMerge(t *testing.T) 
 			r.walkTo(t, key, phase.Merging)
 			entered := taskOf(t, r.pool, r.engine, key)
 			if len(entered.Reruns) != 2 {
-				t.Fatalf("task a entered its merge owing reruns %v, want the test's and the review's steps again", entered.Reruns)
+				t.Fatalf("task %s entered its merge owing reruns %v, want the test's and the review's steps again", entered.Task, entered.Reruns)
 			}
-			if got := startsIn(t, r.pool, key, claim.RoleTester, phase.Testing); len(got) == 0 || !strings.Contains(got[len(got)-1].Task, "Task a waits at its merge") {
-				t.Fatalf("the tester's newest start after the entry = %+v, want one told the task waits at its merge and its step runs again", got)
+			waits := "Task " + entered.Task + " waits at its merge"
+			if got := startsIn(t, r.pool, key, claim.RoleTester, phase.Testing); len(got) == 0 || !strings.Contains(got[len(got)-1].Task, waits) {
+				t.Fatalf("the tester's newest start after the entry = %+v, want one told %q and its step runs again", got, waits)
 			}
 			if got := recordedPR(t, r.pool, key).Approval; got == nil || got.Yes || got.MergerTold != "hold@"+headTwo {
 				t.Fatalf("the approval after the entry = %+v, want no and the merger told to hold at %s", got, headTwo)

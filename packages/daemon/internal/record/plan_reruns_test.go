@@ -345,3 +345,55 @@ func TestATasksRerunsEndWithItsStopOrMoveOutOfTheMerge(t *testing.T) {
 		})
 	}
 }
+
+// A move into the merge that leaves the task running there keeps the reruns, and why they are owed,
+// that the workflow core's save wrote before it, as it keeps the pull request the merge stands on:
+// the entry into the merge binds them itself where a reset before the merge left the approval no
+// (the core's afterEntry; the final review of #11469 at 08819779, M1), and the save writes the
+// binding before the move. A move into the merge that leaves the task done ends them (control), as
+// does a move from one step to another.
+func TestAMoveIntoTheMergeKeepsTheRerunsItsEntryBound(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	records := NewStore()
+	merge := TaskPlace{Kind: PlaceMerge}
+	for _, tc := range []struct {
+		name      string
+		place     TaskPlace
+		state     TaskState
+		want      []int64
+		mergePull int
+	}{
+		{name: "enter the merge running", place: merge, state: TaskRunning, want: []int64{1, 2}, mergePull: 41},
+		{name: "control: enter the merge done", place: merge, state: TaskDone, mergePull: 41},
+		{name: "control: move to another step", place: TaskPlace{Kind: PlaceStep, Position: 2}, state: TaskRunning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			inTx(t, st, func(tx pgx.Tx) {
+				putKeyedPlan(t, tx, 1, 1,
+					PlanStep{Role: "implementer", Type: "implementation", Agent: "implementer"},
+					PlanStep{Role: "tester", Type: "testing", Agent: "tester"},
+					PlanStep{Role: "reviewer", Type: "review", Agent: "reviewer"})
+				id := taskOf(t, tx, planIssue, 1, "a").ID
+				must(t, records.MoveTask(ctx, tx, id, TaskPlace{Kind: PlaceStep, Position: 3}, TaskRunning))
+				must(t, records.SetTaskReruns(ctx, tx, planIssue, 1, "a", []int64{1, 2}, "a new commit was pushed"))
+				must(t, records.SetMergePull(ctx, tx, planIssue, 1, "a", 41))
+				must(t, records.MoveTask(ctx, tx, id, tc.place, tc.state))
+				got := taskOf(t, tx, planIssue, 1, "a")
+				if got.State != tc.state || got.Place != tc.place {
+					t.Fatalf("task stands %s at %+v, want %s at %+v", got.State, got.Place, tc.state, tc.place)
+				}
+				wantWhy := ""
+				if len(tc.want) > 0 {
+					wantWhy = "a new commit was pushed"
+				}
+				if !slices.Equal(got.Reruns, tc.want) || got.RerunWhy != wantWhy || got.MergePull != tc.mergePull {
+					t.Fatalf("task keeps reruns %v owed for %q on #%d, want %v owed for %q on #%d",
+						got.Reruns, got.RerunWhy, got.MergePull, tc.want, wantWhy, tc.mergePull)
+				}
+			})
+		})
+	}
+}
