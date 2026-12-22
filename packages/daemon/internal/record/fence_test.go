@@ -487,7 +487,7 @@ var openTables = map[string]string{
 	"admission_rank":              "admission's rank decision, one row a project, which each write keeps by its version (M6)",
 	"schema_version":              "the migrator's record of the migrations it applied",
 	"consumer_positions":          "each consumer's stream position, one row a consumer",
-	"leader":                      "one writer epoch per project, serialized by the project writer's epoch lock",
+	"leader":                      "one writer epoch per project, serialized by the leader lock before any tree lock",
 	"intake_consumers":            "logical consumer names and their provisioning revisions",
 	"core_obligation_tables":      "the composed workflow's project row, locked before loading or carrying obligations",
 	"core_outage_origins":         "the originating issue of a project outage, serialized by the project obligation row's lock",
@@ -498,10 +498,8 @@ var openTables = map[string]string{
 	"answer_spend":                "the answer loop's project-wide daily model spend",
 	"legacy_agent_waits_migrated": "the migration's rollback record, not read or written by facts",
 	"claims_queued_from_retired":  "the claim cutover migration's rollback record, not read or written by facts",
-	"leader":                      "the project epoch, protected by its own leader lock before any tree lock",
 	"quiet_replacements":          "due hints for the pod sweep, fenced separately from the pod and claim decisions they request",
 	"phase_completed_at_backfill": "the migration's rollback record, not read or written by facts",
-	"listener_reports":            "the project's listener-ready report; the greatest observation wins",
 }
 
 // Every table has both write-fence triggers or is listed in openTables. The read check uses
