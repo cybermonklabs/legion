@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  `legion gh` forwards GraphQL reads with duplicate JSON keys or GitHub block strings.
+  A mutation that matches the rules still needs proof that every destination is outside Legion.
+time: 2026-12-21T20:32:52Z
+custom:
+    Issue: gh-private-names-graphql
