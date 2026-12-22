@@ -8,6 +8,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -59,7 +61,7 @@ func TestAReadGivenUpOnRecordsDispatchsErrorWithItsNULAsAFarSidesErrorAndLogsItW
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newNewsReconcileRig(t)
-			logs := &syncBuffer{}
+			logs := &logtest.Buffer{}
 			r.runner.log = slog.New(slog.NewJSONHandler(logs, redact.HandlerOptions(nil)))
 			r.member(reconcileRoot, "", phase.Reviewing)
 			r.told(reconcileRoot, record.AudienceHolder, tc.told)

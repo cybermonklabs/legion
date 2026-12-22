@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // A hybrid search must keep keyword hits of kinds excluded only from its meaning arms.
@@ -2060,7 +2061,7 @@ func requireSearchAnswered(t *testing.T, answer *httptest.ResponseRecorder, degr
 
 // searchFallbackOn is the search_fallback the one request line logged holds past its first before
 // lines names, empty where it names none.
-func searchFallbackOn(t *testing.T, logged *logBuffer, before int) string {
+func searchFallbackOn(t *testing.T, logged *logtest.Buffer, before int) string {
 	t.Helper()
 	lines := accessLines(t, logged)[before:]
 	if len(lines) != 1 {

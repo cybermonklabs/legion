@@ -36,9 +36,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // A person's Rewrite and Define on the server: a stand-in model that rewrites and defines, a fake
@@ -312,7 +312,6 @@ type rewriteRigOptions struct {
 	timeout     time.Duration
 	rules       []modeltest.Rule
 	served      string
-	defineBound time.Duration
 	logger      *slog.Logger
 	buildCommit string
 	kind        agentloop.Kind
@@ -353,7 +352,7 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle,
-		defineBound: options.defineBound, logger: options.logger, buildCommit: options.buildCommit,
+		logger: options.logger, buildCommit: options.buildCommit,
 	})
 	rig := &rewriteRig{t: t, handler: handler, database: database, served: served, stand: stand, listener: listener}
 	rig.issue = createInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key
@@ -643,7 +642,7 @@ func (rig *rewriteRig) runRow(id string) rewriteRun {
 
 // awaitRunRecord waits for the run record (modelrun.Log) of the Rewrite run run among the lines
 // logged holds, which a run writes once, when it ends, and answers it.
-func awaitRunRecord(t *testing.T, logged *logBuffer, run string) map[string]string {
+func awaitRunRecord(t *testing.T, logged *logtest.Buffer, run string) map[string]string {
 	t.Helper()
 	return testwait.Until(t, "the run record of rewrite run "+run, func() (map[string]string, bool) {
 		found := runRecordOf(t, logged, run)
@@ -653,7 +652,7 @@ func awaitRunRecord(t *testing.T, logged *logBuffer, run string) map[string]stri
 
 // runRecordOf is the run record of the Rewrite run run among the lines logged holds, nil until the
 // run has logged it.
-func runRecordOf(t *testing.T, logged *logBuffer, run string) map[string]string {
+func runRecordOf(t *testing.T, logged *logtest.Buffer, run string) map[string]string {
 	t.Helper()
 	for _, record := range runRecords(t, logged, "rewrite") {
 		if record["run"] == run {
@@ -2618,25 +2617,22 @@ func TestAKeyedDefineThatFailsAfterItsModelCallKeepsItsFailure(t *testing.T) {
 // clock, while the database still holds the write: the keyed request answers 500 once the clock
 // reaches the bound, far short of the keyed layer's own (contracts.IdempotencyRunLimit, ten
 // minutes), and the definition and its Define use never commit, once the hold has ended too. The
-// bound is DefineBound, or the shorter one a test process sets (Deps.DefineBound,
-// DISPATCH_TEST_DEFINE_BOUND), and the Define is armed at the one in force. The server runs on a
-// fake clock the test moves to the bound. A trigger on definitions makes each insert wait for an
-// advisory lock the test holds and nothing else takes, so the backend that waits behind the
-// test's lock is the Define's insert, and the test lets it go only after the answer.
+// bound is DefineBound. The server runs on a fake clock the test moves to the bound. A trigger on
+// definitions makes each insert wait for an advisory lock the test holds and nothing else takes,
+// so the backend that waits behind the test's lock is the Define's insert, and the test lets it go
+// only after the answer.
 func TestADefinitionHandlerBoundsDatabaseWait(t *testing.T) {
 	t.Parallel()
 	for _, limit := range []struct {
 		name string
-		set  time.Duration
 		want time.Duration
 	}{
 		{name: "its own bound", want: DefineBound},
-		{name: "a test process's shorter bound", set: 10 * time.Second, want: 10 * time.Second},
 	} {
 		t.Run(limit.name, func(t *testing.T) {
 			t.Parallel()
 			fake := clocktest.New(fakeClockEpoch)
-			rig := newRewriteRigWith(t, nil, rewriteRigOptions{clock: fake, defineBound: limit.set})
+			rig := newRewriteRigWith(t, nil, rewriteRigOptions{clock: fake})
 			askID := rig.ask(rewriteQuestion + " The store holds it.")
 			ctx := context.Background()
 			if _, err := rig.database.Pool.Exec(ctx, `
@@ -3206,7 +3202,7 @@ var runRecordPattern = regexp.MustCompile(`(\w+)=("(?:[^"\\]|\\.)*"|\S*)`)
 
 // runRecords are the run records (modelrun.Log) of aid among the lines logged holds, each as its
 // key=value pairs, quoted values unquoted.
-func runRecords(t *testing.T, logged *logBuffer, aid string) []map[string]string {
+func runRecords(t *testing.T, logged *logtest.Buffer, aid string) []map[string]string {
 	t.Helper()
 	var records []map[string]string
 	for line := range strings.Lines(logged.String()) {
@@ -3378,8 +3374,8 @@ func TestTheCallersDefinitionsArePaged(t *testing.T) {
 	if second := list("limit=2&offset=2"); !slices.Equal(ids(second), newestFirst[2:]) || second.Total != 3 || second.Offset != 2 {
 		t.Errorf("the second page = %v total %d offset %d, want %v of 3 at offset 2", ids(second), second.Total, second.Offset, newestFirst[2:])
 	}
-	if past := list("offset=5"); len(past.Items) != 0 || past.Total != 3 || past.Limit != defaultListLimit || past.Offset != 5 {
-		t.Errorf("a page past the last = %+v, want no item, total 3, limit %d and offset 5", past, defaultListLimit)
+	if past := list("offset=5"); len(past.Items) != 0 || past.Total != 3 || past.Offset != 5 {
+		t.Errorf("a page past the last = %+v, want no item, total 3 and offset 5", past)
 	}
 	for query, code := range map[string]string{
 		"limit=0": "INVALID_LIMIT", "limit=201": "INVALID_LIMIT", "limit=two": "INVALID_LIMIT", "offset=-1": "INVALID_OFFSET",

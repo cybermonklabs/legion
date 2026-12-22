@@ -10,13 +10,13 @@ import (
 
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/tlstimeout"
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -29,7 +29,7 @@ import (
 func TestTheDaemonsGitHubRESTClientRecordsATLSHandshakeTimeout(t *testing.T) {
 	// Not parallel: it sets the package variables tlsTimeouts and clientBase, and the REST client transport of the whole process (githubrest.SetTransport, in countingTokens).
 	base := shortHandshakes(t)
-	var stderr testlog.Buffer
+	var stderr logtest.Buffer
 	dir := t.TempDir()
 	previous := tlsTimeouts
 	tlsTimeouts = &tlstimeout.Recorder{
@@ -218,9 +218,9 @@ func TestTheDaemonsMachineIdentityExchangeRecordsATLSHandshakeTimeout(t *testing
 // swapTLSTimeouts gives the test a tlsTimeouts of its own, restored when it ends: its line goes to
 // the buffer it answers, its stamps to a directory of the test's own, it runs no curl and each
 // probe has a second.
-func swapTLSTimeouts(t *testing.T) *testlog.Buffer {
+func swapTLSTimeouts(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	stderr := &testlog.Buffer{}
+	stderr := &logtest.Buffer{}
 	dir := t.TempDir()
 	previous := tlsTimeouts
 	tlsTimeouts = &tlstimeout.Recorder{
@@ -260,7 +260,7 @@ func shortHandshakes(t *testing.T) http.RoundTripper {
 // handshake timeouts at once, through bare, the same client with no record, and holds recorded to
 // net/http's TLS handshake timeout, bare's same error, and one record line in stderr naming legion,
 // the host and port alone and the handshake timeout, holding nothing of the call's proof or path.
-func checkBrokerCallRecorded(t *testing.T, stderr *testlog.Buffer, host string, recorded, bare *http.Client) {
+func checkBrokerCallRecorded(t *testing.T, stderr *logtest.Buffer, host string, recorded, bare *http.Client) {
 	t.Helper()
 	const proof = "invented-proof-not-a-secret"
 	call := func(client *http.Client) error {

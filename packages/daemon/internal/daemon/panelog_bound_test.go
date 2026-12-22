@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
@@ -112,7 +114,7 @@ func TestAHelperThatFloodsItsLogIsRelayedWithinTheBound(t *testing.T) {
 			rig := newPaneUserRig(t)
 			written := paneuser.LinesRelayed + over
 			pane := paneUserOf(t, rigPaneUser, sayingSwitch{lines: floodedAct(t, written, paneuser.LineKept+over)})
-			var logs syncBuffer
+			var logs logtest.Buffer
 
 			row.act(t, rig, pane, jsonLogger(&logs))
 
@@ -143,7 +145,7 @@ func TestAHelpersAnswerIsLoggedCutToTheBound(t *testing.T) {
 	rig := newPaneUserRig(t)
 	reason := "missing " + strings.Repeat("x", paneuser.LineKept)
 	pane := paneUserOf(t, rigPaneUser, sayingSwitch{lines: []string{helperLine(t, paneuser.ActLine{Kind: paneuser.LineDone, Reason: reason})}})
-	var logs syncBuffer
+	var logs logtest.Buffer
 	r := &outbox{stateDir: rig.stateDir, tokens: outboxTokens{}, log: jsonLogger(&logs), acts: newPaneActs(pane, rig.tools, ""), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
 	if err := r.provisionIn(context.Background(), "DEMO-1", acmeWidgets, "main", true); err != nil {
@@ -178,7 +180,7 @@ func TestTheBootsCredentialFixUpNamesTheFirstEntriesItsHelperNamesAndCountsTheRe
 	lines = append(lines, helperLine(t, paneuser.ActLine{Kind: paneuser.LineDone}))
 	cfg := config.Config{StateDir: stateDir, Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{PaneUser: rigPaneUser.Name}}}
 	acts := newPaneActs(paneUserOf(t, rigPaneUser, sayingSwitch{lines: lines}), nil, "")
-	var logs syncBuffer
+	var logs logtest.Buffer
 
 	if err := reconfigureCloneCredential(context.Background(), cfg, map[string]string{"git": realGit}, acts, jsonLogger(&logs)); err != nil {
 		t.Fatalf("the boot's credential fix-up whose helper named a flood of entries: %v", err)
@@ -219,7 +221,7 @@ func TestTheBackfillNamesTheFirstEntriesAPaneLeftAndCountsTheRest(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
-	var logs syncBuffer
+	var logs logtest.Buffer
 
 	clones, err := paneUserActs{}.SharedClones(stateDir, paneuser.Entries{
 		Log: jsonLogger(&logs), Message: "the backfill passed over an entry below the shared clones",
@@ -253,7 +255,7 @@ func TestAnErrorAHelperWroteReachesTheDaemonCutToTheBound(t *testing.T) {
 		t.Parallel()
 		cfg := config.Config{StateDir: t.TempDir(), Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{PaneUser: rigPaneUser.Name}}}
 		acts := newPaneActs(paneUserOf(t, rigPaneUser, sayingSwitch{lines: []string{helperLine(t, paneuser.ActLine{Kind: paneuser.LineDone, Error: wrote})}}), nil, "")
-		var logs syncBuffer
+		var logs logtest.Buffer
 
 		if err := reconfigureCloneCredential(ctx, cfg, map[string]string{"git": realGit}, acts, jsonLogger(&logs)); err != nil {
 			t.Fatalf("the boot's credential fix-up whose helper answered an error: %v", err)

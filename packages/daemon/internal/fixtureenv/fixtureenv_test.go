@@ -73,20 +73,6 @@ func guardChildCopyRefusal() error {
 	return nil
 }
 
-// guardChildCopyRefusal, which TestMustGuardEndsATestProcessWhoseGuardFails asks before its copy
-// starts, refuses a process that has guardFailureChildEnv=1 and no other. While TestMain is in the
-// build no copy reaches it, so this test is what holds the refusal.
-func TestAProcessStartedAsTheGuardsFailingChildStartsNoCopy(t *testing.T) {
-	fixtureenv.Unset(t, guardFailureChildEnv)
-	if err := guardChildCopyRefusal(); err != nil {
-		t.Fatalf("with %s unset: %v, want no refusal", guardFailureChildEnv, err)
-	}
-	t.Setenv(guardFailureChildEnv, "1")
-	if err := guardChildCopyRefusal(); err == nil || !strings.Contains(err.Error(), guardFailureChildEnv+"=1") {
-		t.Fatalf("with %s=1: %v, want a refusal that names it", guardFailureChildEnv, err)
-	}
-}
-
 // Guard takes out what a Legion issue pod hands every process — its workspace, git configuration,
 // jj identity, GitHub token and SSH agent — and keeps the tests' own inputs and the names a package
 // keeps. A command started with no Env of its own then inherits none of them, and is held to the

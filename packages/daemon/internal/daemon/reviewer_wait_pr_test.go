@@ -12,6 +12,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -185,7 +188,7 @@ func TestReviewerWaitsForPullRequestAndReceivesHeldMessage(t *testing.T) {
 	publisher := &holderPublisher{}
 	runner, sup, pool := runnerIn(t, phase.Implementing, "in_progress", publisher, quietLogger())
 	clock := reviewerWaitRig(t, sup, pool)
-	var logs syncBuffer
+	var logs logtest.Buffer
 	sup.deps.Log = slog.New(slog.NewJSONHandler(&logs, nil))
 	sup.deps.PluginContract = api.DaemonAPIVersion()
 	rt := sup.deps.Runtime.(*fake.Runtime)
@@ -288,7 +291,7 @@ func TestAClosedTreeRetiresAReviewerWaitingForItsPullRequest(t *testing.T) {
 			sup.store, sup.deps.Store = st, st
 			launchedClaim(t, sup, issue, issue, claim.RoleImplementer)
 			clock := reviewerWaitRig(t, sup, pool)
-			var logs syncBuffer
+			var logs logtest.Buffer
 			runner.log = slog.New(slog.NewJSONHandler(&logs, nil))
 			now := time.Now().UTC()
 			runner.now = func() time.Time { return now }
@@ -401,7 +404,7 @@ func TestAWaitingReviewerTakesNoPacedWake(t *testing.T) {
 	_, sup, pool := runnerIn(t, phase.Implementing, "in_progress", &holderPublisher{}, quietLogger())
 	clock := reviewerWaitRig(t, sup, pool)
 	sup.deps.WakePace = lettingOutAtOnce(clock)
-	var logs syncBuffer
+	var logs logtest.Buffer
 	sup.deps.Log = slog.New(slog.NewJSONHandler(&logs, nil))
 	rt := sup.deps.Runtime.(*fake.Runtime)
 	machine, _ := waitingReviewer(t, sup, pool)

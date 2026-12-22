@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // The keeper's lines about a bucket its grant refuses (keepBuckets).
@@ -42,8 +43,8 @@ type deniedKeeper struct {
 // given subject. The relay counts sends to counted.
 func startDeniedKeeper(t *testing.T, denied, counted string, buckets ...string) *deniedKeeper {
 	t.Helper()
-	seed, user := testnats.User(t)
-	_, admin := testnats.User(t)
+	seed, user := testnkeys.User(t)
+	_, admin := testnkeys.User(t)
 	cluster := testnats.StartClusterConfig(t, 3, fmt.Sprintf(
 		"authorization {\n  users = [ {nkey: %q, permissions: {publish: {allow: [\">\"], deny: [%q]}}}, {nkey: %q} ]\n}\nno_auth_user: %q\n",
 		user, denied, admin, admin))

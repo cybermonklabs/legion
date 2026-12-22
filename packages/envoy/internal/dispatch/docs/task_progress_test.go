@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // seedUncountedIssue commits issue TP-<number> whose primary document's version 1 is markdown,
@@ -234,7 +235,7 @@ func reconcileInTheBackground(t *testing.T, service *Service) <-chan bool {
 }
 
 // taskProgressService is a document service on database whose lines go to a log of its own.
-func taskProgressService(t *testing.T, database *store.Store) (*Service, *storetest.LockedLog) {
+func taskProgressService(t *testing.T, database *store.Store) (*Service, *logtest.Buffer) {
 	t.Helper()
 	logs, logger := testLogger(slog.LevelInfo)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger})

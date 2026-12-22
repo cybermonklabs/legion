@@ -10,9 +10,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
-
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func TestNativeReceiptGraphQLUsesSharedPricing(t *testing.T) {
@@ -43,7 +42,7 @@ func TestNativeReceiptGraphQLUsesSharedPricing(t *testing.T) {
 					_, _ = fmt.Fprintf(w, `{"data":{"rateLimit":{"cost":%d}}%s}`, price, row.suffix)
 				}
 			}})
-			var logs testlog.Buffer
+			var logs logtest.Buffer
 			stream := githubrate.NewReceiptStream(githubrate.ProcessIdentity{Program: "daemon", Process: "daemon-0", Instance: "test-native", Revision: "fixture-revision"},
 				slog.New(slog.NewJSONHandler(&logs, nil)), time.Now)
 			counter := githubrate.NewCounter()

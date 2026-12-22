@@ -62,9 +62,8 @@ kind_broker_exchange_audience=legion-broker-exchange
 kind_broker_registrar=system:serviceaccount:legion:legion-daemon
 kind_broker_pod_account=system:serviceaccount:legion:legion-worker
 # The namespaces whose legion-worker account the broker serves: `legion` alone unless the entry
-# script set more before it calls kind_broker_start (gateway-class-kind.sh runs its controls in
-# namespaces of their own). Each gets a legion-worker ServiceAccount and the run's CA, and one
-# service entry.
+# script set more before it calls kind_broker_start. Each gets a legion-worker ServiceAccount and
+# the run's CA, and one service entry.
 kind_broker_pod_namespaces=${kind_broker_pod_namespaces:-legion}
 kind_broker_url=
 kind_broker_ca_dir=
@@ -80,8 +79,8 @@ kind_broker_deployment=
 kind_broker_registered=
 
 # kind_broker_lists sets the broker's per-namespace lists: one service, exchange account and
-# registrar pair per pod namespace. For `legion` alone the lists hold one entry each; a proof with
-# control namespaces of its own (gateway-class-kind.sh) adds one entry each.
+# registrar pair per pod namespace. For `legion` alone the lists hold one entry each; each further
+# namespace adds one entry to each.
 kind_broker_lists() {
   local ns subject svc
   kind_broker_pod_registrars='' kind_broker_exchange_accounts='' kind_broker_services='' kind_broker_service_enrollers=''

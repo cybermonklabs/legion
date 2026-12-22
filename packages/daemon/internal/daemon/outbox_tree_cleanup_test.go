@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -974,7 +976,7 @@ func TestAConfirmedTreeCleanupOwesThePassThatAdmitsItsReadmittedRoot(t *testing.
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = st
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	admission := admit.New(records, engine, 2, "legion", slog.New(slog.NewJSONHandler(logs, nil)))
 	client := &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}
 	// The outbox is the daemon's own, as attach builds it over the runtime's handlers.

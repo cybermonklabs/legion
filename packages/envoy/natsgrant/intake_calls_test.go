@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func intakeTestGrant(p natsgrant.Permissions) testnats.Grant {
@@ -32,7 +33,7 @@ func intakeTestGrant(p natsgrant.Permissions) testnats.Grant {
 // holding exactly the receiver's rendered grant.
 func intakeTestServer(t *testing.T) (*testnats.Granted, nats.JetStreamContext, string) {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	server := testnats.StartGranted(t,
 		testnats.GrantedUser{Public: public, Grant: intakeTestGrant(natsgrant.IntakeReceiver())})
 	admin := testnats.Connect(t, server.AdminURL)

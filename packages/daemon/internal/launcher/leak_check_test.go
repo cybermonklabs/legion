@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -918,7 +920,7 @@ func TestLeakCheckInstallPIDOneHelper(t *testing.T) {
 	// The managers whose generations the reaper skips, which run none here. A failed pass of a
 	// namespaced manager's reaper is logged rather than thrown, and the log is read below: a
 	// reaper whose passes failed raced nothing.
-	reaperLog := &lockedBuffer{}
+	reaperLog := &logtest.Buffer{}
 	guard := &pidGuard{}
 	managers, err := newManagers(Config{RolesDir: rolesDir, Roles: []string{"tester"}, Stdout: reaperLog, Stderr: reaperLog}, guard)
 	if err != nil {

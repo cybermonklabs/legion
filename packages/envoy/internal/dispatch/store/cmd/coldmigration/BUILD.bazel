@@ -41,5 +41,5 @@ go_test(
         "exclusive-if-local",
         "external",
     ],  # keep
-    deps = ["//packages/envoy/internal/testpg/testdb"],
+    deps = ["//packages/envoy/testskip"],
 )

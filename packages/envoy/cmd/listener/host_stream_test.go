@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // hostStartWait bounds the credential wait of the starts TestAHostsListenerReadsTheStreamAndMakesNone
@@ -26,8 +27,8 @@ const hostStartWait = 5 * time.Second
 // host's listener's start connects and leaves the stream's configuration as it found it.
 func TestAHostsListenerReadsTheStreamAndMakesNone(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv.
-	hostSeed, hostPublic := testnats.User(t)
-	ownerSeed, ownerPublic := testnats.User(t)
+	hostSeed, hostPublic := testnkeys.User(t)
+	ownerSeed, ownerPublic := testnkeys.User(t)
 	host, owner := natsgrant.Host("host-a"), natsgrant.Listener("hub-a")
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: hostPublic, Publish: host.Publish, Subscribe: host.Subscribe},

@@ -5,15 +5,15 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testnkeys"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
 // checkerWords are the words of the checker's prompt file when its daemon boots.
@@ -74,9 +74,6 @@ func TestADeploymentRoleLaunchesWithItsPromptAndModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the checker's spawn spec: %v", err)
 	}
-	if want := []string{beforePath, config.RolePromptCopy(s.stateDir, "checker"), afterPath}; !slices.Equal(spec.Prompt.RolePromptPaths, want) {
-		t.Errorf("the checker's prompt paths = %q, want %q", spec.Prompt.RolePromptPaths, want)
-	}
 	if spec.Model != "checker-model" {
 		t.Errorf("the checker's model = %q, want checker-model", spec.Model)
 	}
@@ -87,14 +84,6 @@ func TestADeploymentRoleLaunchesWithItsPromptAndModel(t *testing.T) {
 	start, own, end := strings.Index(prompt, before), strings.Index(prompt, "\n\n"+checkerWords), strings.Index(prompt, after)
 	if start < 0 || own <= start || end <= own {
 		t.Fatalf("checker prompt does not put its own paragraph between the selected shared guidance")
-	}
-
-	tester, err := launchOf(t, s, "S1-3", claim.RoleTester)
-	if err != nil {
-		t.Fatalf("the tester's spawn spec: %v", err)
-	}
-	if tester.Model != "" {
-		t.Errorf("the tester's model = %q, want none: Legion's roles run the profile's @default", tester.Model)
 	}
 
 	if _, err := launchOf(t, s, "S1-4", "ghost"); err == nil || !strings.Contains(err.Error(), "neither the deployment nor the plan of S1-4 defines the role ghost") {

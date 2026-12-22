@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const scopeKinds = `[{"name":"example","hosts":["api.example.com"],"headers":["authorization"],"ways":["swap"]},{"name":"other","hosts":["other.example.com"],"ways":["swap"]}]`

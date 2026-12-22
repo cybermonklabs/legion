@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -24,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -136,11 +137,11 @@ func TestAnIssueEventWhoseTitleHoldsNULIsAppliedOnceWithAReplacementCharacter(t 
 // fills before it publishes its event. The consumer and the handlers log at warn and above into
 // the returned buffer, which is where a refused fact's error, and its SQLSTATE, is to be read.
 // GitHub answers that every reviewer can write to the repository.
-func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jetstream.Stream, *testlog.Buffer, *dispatchtest.Feed) {
+func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jetstream.Stream, *logtest.Buffer, *dispatchtest.Feed) {
 	t.Helper()
 	js := testnats.JetStream(t)
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
-	logs := &testlog.Buffer{}
+	logs := &logtest.Buffer{}
 	log := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: nulProject, Repositories: drainRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
@@ -178,7 +179,7 @@ func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jet
 // consumer runs, so the second delivery ends the wait with the redelivery counted, and the wait's
 // bound is testwait.Remaining: a fixed one of its own lets a slow store read fail the row. Its
 // reads of the consumer end there too (testwait.Context).
-func acknowledgedOnce(t *testing.T, stream jetstream.Stream, consumer string, seq uint64, logs *testlog.Buffer) {
+func acknowledgedOnce(t *testing.T, stream jetstream.Stream, consumer string, seq uint64, logs *logtest.Buffer) {
 	t.Helper()
 	requests := testwait.Context(t)
 	item, err := stream.Consumer(requests, consumer)

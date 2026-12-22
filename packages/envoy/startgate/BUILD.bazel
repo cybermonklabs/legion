@@ -18,9 +18,9 @@ go_test(
     ],
     embed = [":startgate"],
     deps = [
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/logtest",
         "//packages/envoy/testparallel",
         "@com_github_docker_docker//api/types/container",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",

@@ -8,11 +8,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 type heldTopicResult struct {
@@ -63,7 +64,7 @@ func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string
 		loadRetiredMachine(t, sup, token)
 	}
 	requireRetiredMachines(t, sup, keep && scenario != "missing")
-	var logs testlog.Buffer
+	var logs logtest.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 		if a.Key == slog.TimeKey {
 			return slog.Attr{}

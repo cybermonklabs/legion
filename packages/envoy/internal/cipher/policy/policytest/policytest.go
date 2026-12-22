@@ -20,8 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // Prefix is the namespace every Secret sits under.
@@ -381,12 +381,10 @@ func current(t testing.TB, loader policy.Loader) *policy.Current {
 // their ticker's lines in their own capture.
 func CaptureLog(t testing.TB) fmt.Stringer {
 	t.Helper()
-	logged := &lockedBuffer{}
+	logged := &logtest.Buffer{}
 	flags, output := log.Flags(), log.Writer()
 	log.SetFlags(0)
 	log.SetOutput(logged)
 	t.Cleanup(func() { log.SetFlags(flags); log.SetOutput(output) })
 	return logged
 }
-
-type lockedBuffer = logtest.Buffer

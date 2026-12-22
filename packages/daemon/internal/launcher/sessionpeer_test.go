@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
@@ -370,13 +371,13 @@ func TestTheSessionPeerCheckRefusesWithoutItsGenerationItsTableItsShimOrItsAgent
 type writerRig struct {
 	m        *manager
 	rolesDir string
-	log      *lockedBuffer
+	log      *logtest.Buffer
 	dialer   *sessionDialer
 }
 
 func newWriterRig(t *testing.T, database ompsessions.Database, dialer *sessionDialer) *writerRig {
 	t.Helper()
-	r := &writerRig{log: &lockedBuffer{}, dialer: dialer}
+	r := &writerRig{log: &logtest.Buffer{}, dialer: dialer}
 	r.rolesDir = namespaceScratch(t, filepath.Join("tester", RolePrivateDir, shimwire.GenerationDir(9), ompsessions.SocketName))
 	if err := layOutRoles(r.rolesDir, "", map[string]string{"tester": ownToken("launcher-token-tester") + "\n"}); err != nil {
 		t.Fatal(err)
@@ -678,7 +679,7 @@ func TestTheMetadataEndpointExchangesItsOwnTokenAndNeverTheWriterToken(t *testin
 	if err := cfg.validate(); err != nil {
 		t.Fatalf("a microVM issue pod's launcher with a writer audience is refused: %v", err)
 	}
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped, address := serveMetadata(ctx, cfg, nil, func(format string, args ...any) { _, _ = fmt.Fprintf(log, format+"\n", args...) })
 	if address == "" {

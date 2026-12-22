@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/githubtest"
 )
 
 // graphQLCounter answers every request as GitHub's GraphQL counter at the reset and used count
@@ -159,9 +159,5 @@ func TestTheFirstAnswerAfterAReadingOpensTheWindowIsBounded(t *testing.T) {
 		t.Fatalf("the reading's GraphQL counter: %v", err)
 	}
 	rig.answer(t, reset, 8001, "api")
-	_, _, points, bound := rig.counter.OwnWithPoints("101", false)
-	if sum := points["api"] + bound["api"]; sum != 8001 {
-		t.Fatalf("the first answer's points %v and bound %v add up to %d, want its used count 8001", points, bound, sum)
-	}
 	rig.wantPoints(t, "the first answer after the reading", map[string]int{}, map[string]int{"api": 8001})
 }

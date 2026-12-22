@@ -244,6 +244,7 @@ go_test(
     # requests_one_writer_test runs this test's inner with args of its own, compiled and linked once.
     shared_inner = True,  # keep
     deps = [
+        "//packages/envoy/githubtest",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/enroll",
@@ -279,14 +280,13 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/explaintest",
-        "//packages/envoy/internal/githubtest",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/ratelimit",
-        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/logtest",
         "//packages/envoy/testparallel",
+        "//packages/envoy/testport",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

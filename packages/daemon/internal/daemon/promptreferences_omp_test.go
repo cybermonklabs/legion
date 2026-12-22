@@ -17,9 +17,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testtmp"
 )
 
 // The load probe resolves every task agent and skill Legion's prompts name through the real Oh My

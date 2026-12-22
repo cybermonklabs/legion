@@ -57,7 +57,7 @@ func TestTheLeakCheckWaitsForAShutDownServiceAndFailsOneNeverShutDown(t *testing
 	// runner's 4 vCPU and its memory with them.
 	if os.Getenv("DISPATCH_TEST_DATABASE_URL") == "" {
 		// docs_test starts its own Postgres, so on GitHub Actions a missing one fails, as
-		// testdb.SkipOutsideCI does, rather than passing with nothing tested.
+		// testskip.SkipOutsideCI does, rather than passing with nothing tested.
 		const missing = "DISPATCH_TEST_DATABASE_URL is unset, so the child builds no service and nothing here is tested"
 		if os.Getenv("GITHUB_ACTIONS") == "true" {
 			t.Fatal(missing)

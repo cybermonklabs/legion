@@ -13,6 +13,8 @@ import (
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -102,7 +104,7 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 	// launched is a rig of config that logs to log, with the tester's first pod launched and its
 	// process then stopped, as TestRelaunchReplacesAPodWhoseInitKeepsFailing starts. It returns the
 	// first launch's locator and the Sandbox that the launch made.
-	launched := func(t *testing.T, config func(*Options), log *logBuffer) (*rig, runtime.Locator, *sandbox) {
+	launched := func(t *testing.T, config func(*Options), log *logtest.Buffer) (*rig, runtime.Locator, *sandbox) {
 		t.Helper()
 		g := newRig(t, nil, withOptions(config), withLog(log))
 		old := g.spawn(workerSpec(t))
@@ -138,7 +140,7 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 		return g.spawn(spec)
 	}
 	// replacements are the lines of log that a replacement of the issue's Sandbox wrote.
-	replacements := func(log *logBuffer) []string { return linesHolding(log.String(), "replacing the issue's Sandbox") }
+	replacements := func(log *logtest.Buffer) []string { return linesHolding(log.String(), "replacing the issue's Sandbox") }
 	// patches are the bodies of g's patches of the issue's Sandbox.
 	patches := func(g *rig) []string {
 		var bodies []string
@@ -161,7 +163,7 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 	// the Running patch. The new Sandbox carries no mark and owns the tester's Secret. Its new pod
 	// mounts the claim. The log holds one replacement line, which names the issue, the old uid, the
 	// claim and container.
-	reset := func(t *testing.T, g *rig, log *logBuffer, loc runtime.Locator, before *sandbox, oldPod, container string) {
+	reset := func(t *testing.T, g *rig, log *logtest.Buffer, loc runtime.Locator, before *sandbox, oldPod, container string) {
 		t.Helper()
 		want := []string{"delete sandbox", "create sandbox", "secrets", "write template", "run", "record addresses"}
 		if before.mode() == modeRunning {
@@ -224,7 +226,7 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 	// keeps fails the test unless the launch that answered loc kept before, the Sandbox as the
 	// launch found it, with its uid, deleted and created no Sandbox, and logged no replacement.
 	// Where podReplaced is set, the launch runs in a new pod in place of oldPod.
-	keeps := func(t *testing.T, g *rig, log *logBuffer, loc runtime.Locator, before *sandbox, oldPod string, podReplaced bool) {
+	keeps := func(t *testing.T, g *rig, log *logtest.Buffer, loc runtime.Locator, before *sandbox, oldPod string, podReplaced bool) {
 		t.Helper()
 		if made := sandboxRemakes(g, name); len(made) > 0 {
 			t.Fatalf("the launch wrote %v of the issue's Sandbox, want it kept", made)
@@ -306,7 +308,7 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 		{"workspace-init ended 137 with the reason Error", initContainer, status(corev1.PodPending, ended(initContainer, initRestartGrace+1, 137, "Error"))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			log := &logBuffer{}
+			log := &logtest.Buffer{}
 			g, old, _ := launched(t, kept, log)
 			fail(t, g, tc.edit)
 			before := g.sandbox(name)
@@ -315,7 +317,7 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 	}
 
 	t.Run("workspace-init ended 3 past its restart grace", func(t *testing.T) {
-		log := &logBuffer{}
+		log := &logtest.Buffer{}
 		g, old, before := launched(t, kept, log)
 		fail(t, g, status(corev1.PodPending, restarting(initContainer, initRestartGrace+1, workspace.InitExitOutsideVolume)))
 		keeps(t, g, log, next(t, g), before, old.Sandbox.PodUID, true)
@@ -323,7 +325,7 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 
 	for _, down := range takeDowns {
 		t.Run("workspace-init ended 1, and "+down.name+" took the pod down", func(t *testing.T) {
-			log := &logBuffer{}
+			log := &logtest.Buffer{}
 			g, old, _ := launched(t, kept, log)
 			fail(t, g, status(corev1.PodPending, initFailed))
 			g.clearActions()
@@ -353,7 +355,7 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 	// the launch stops in its wait, before its delete. The mark is then on the Sandbox, and the next
 	// launch, which reads no pod, resets the volume on it.
 	t.Run("workspace-init ended 1 under a Sandbox already Suspended, and the launch stopped before its delete", func(t *testing.T) {
-		first, old, _ := launched(t, kept, &logBuffer{})
+		first, old, _ := launched(t, kept, &logtest.Buffer{})
 		fail(t, first, status(corev1.PodPending, initFailed))
 		g, _ := first.suspendedCopy(name, withOptions(kept), withTestBootTimeout())
 		before := g.sandbox(name)
@@ -408,7 +410,7 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 		{"the init containers passed in the pod of a launch that failed after its Running patch", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			log := &logBuffer{}
+			log := &logtest.Buffer{}
 			g, _, _ := launched(t, kept, log)
 			if _, err := g.r.suspend(g.ctx, g.sandbox(name)); err != nil {
 				t.Fatal(err)
@@ -463,7 +465,7 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 	}
 
 	t.Run("workspace-init ended 2", func(t *testing.T) {
-		log := &logBuffer{}
+		log := &logtest.Buffer{}
 		g, old, before := launched(t, kept, log)
 		fail(t, g, status(corev1.PodPending, ended(initContainer, initRestartGrace+1, workspace.InitExitUsage, "Error")))
 		keeps(t, g, log, next(t, g), before, old.Sandbox.PodUID, true)
@@ -501,7 +503,7 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// failed is a kept rig whose pod failed as tc says.
-			failed := func(t *testing.T, log *logBuffer) (*rig, runtime.Locator, *sandbox) {
+			failed := func(t *testing.T, log *logtest.Buffer) (*rig, runtime.Locator, *sandbox) {
 				t.Helper()
 				g, old, before := launched(t, kept, log)
 				if tc.deleting {
@@ -511,13 +513,13 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 				return g, old, before
 			}
 			t.Run("the next launch", func(t *testing.T) {
-				log := &logBuffer{}
+				log := &logtest.Buffer{}
 				g, old, before := failed(t, log)
 				keeps(t, g, log, next(t, g), before, old.Sandbox.PodUID, true)
 			})
 			for _, down := range takeDowns {
 				t.Run(down.name, func(t *testing.T) {
-					log := &logBuffer{}
+					log := &logtest.Buffer{}
 					g, old, before := failed(t, log)
 					down.act(t, g, old)
 					if value, marked := mark(g); marked {
@@ -533,7 +535,7 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 	// it deletes the pod. That condition is no end of the kubelet's own, so a pod that carries it
 	// and is not being deleted resets the volume.
 	t.Run("a DisruptionTarget of another reason, workspace-init ended 1", func(t *testing.T) {
-		log := &logBuffer{}
+		log := &logtest.Buffer{}
 		g, old, _ := launched(t, kept, log)
 		fail(t, g, func(p *corev1.Pod) {
 			p.Status = corev1.PodStatus{
@@ -547,14 +549,14 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 	})
 
 	t.Run("workspace-init ended OOMKilled", func(t *testing.T) {
-		log := &logBuffer{}
+		log := &logtest.Buffer{}
 		g, old, before := launched(t, kept, log)
 		fail(t, g, status(corev1.PodPending, ended(initContainer, initRestartGrace+1, 137, "OOMKilled")))
 		keeps(t, g, log, next(t, g), before, old.Sandbox.PodUID, true)
 	})
 
 	t.Run("workspace-init failed inside its restart grace while the pod is Pending", func(t *testing.T) {
-		log := &logBuffer{}
+		log := &logtest.Buffer{}
 		g, old, before := launched(t, kept, log)
 		fail(t, g, status(corev1.PodPending, restarting(initContainer, 1, 1)))
 		loc := next(t, g)
@@ -565,7 +567,7 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 	})
 
 	t.Run("an ephemeral volume, workspace-init ended 1", func(t *testing.T) {
-		log := &logBuffer{}
+		log := &logtest.Buffer{}
 		g, old, before := launched(t, sandboxBlock(SandboxMicroVM), log)
 		if len(before.Spec.VolumeClaimTemplates) != 0 {
 			t.Fatalf("the Sandbox built with keep_volume off owns %+v, or this case proves nothing", before.Spec.VolumeClaimTemplates)

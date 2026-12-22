@@ -14,6 +14,8 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -388,11 +390,11 @@ const notRecovered = "workflow: the issues of the repositories to recover were n
 // leftOutBoard is a daemon over that board. Its Dispatch serves leftOutRoot's event log as
 // leftOutLog, or fails the read with readErr where readErr is set, and the daemon logs JSON to the
 // buffer it returns.
-func leftOutBoard(t *testing.T, leftOutLog []json.RawMessage, readErr error) (*workflowRuntime, *syncBuffer) {
+func leftOutBoard(t *testing.T, leftOutLog []json.RawMessage, readErr error) (*workflowRuntime, *logtest.Buffer) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	consumers := bootClaimConsumers(t, pool)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
 	records := record.NewStore()
 	client := &eventLogDispatch{logs: map[string][]json.RawMessage{
@@ -424,7 +426,7 @@ func leftOutBoard(t *testing.T, leftOutLog []json.RawMessage, readErr error) (*w
 // leftOutRoot has no record and no outbox row, and its row in the copy of Dispatch's issues holds
 // its listed status, triage. It returns the one line of logs that left leftOutRoot out, an ERROR
 // line naming leftOutRoot.
-func appliedWithout(t *testing.T, w *workflowRuntime, logs *syncBuffer) map[string]any {
+func appliedWithout(t *testing.T, w *workflowRuntime, logs *logtest.Buffer) map[string]any {
 	t.Helper()
 	var payload []byte
 	if err := w.pool.QueryRow(context.Background(), "select payload from outbox where issue = $1 and kind = $2",
@@ -462,7 +464,7 @@ func appliedWithout(t *testing.T, w *workflowRuntime, logs *syncBuffer) map[stri
 
 // appliedNothing checks a listing that failed: it recorded nothing, queued nothing, and logged no
 // line that left an issue out.
-func appliedNothing(t *testing.T, w *workflowRuntime, logs *syncBuffer) {
+func appliedNothing(t *testing.T, w *workflowRuntime, logs *logtest.Buffer) {
 	t.Helper()
 	for _, key := range []string{labelledRoot, leftOutRoot, listedTodo} {
 		if got := readIssue(t, w.pool, key); got != nil {
@@ -600,7 +602,7 @@ func TestARepositoryRecoveryLeavesOutAnUnreadableEventLogAndFailsOnARefusal(t *t
 	// pass runs one recovery pass over the board, with leftOutRoot's log served as log or its read
 	// failed with readErr. It returns the daemon, its logs and the pass's warnings that the issues
 	// were not recovered.
-	pass := func(t *testing.T, log []json.RawMessage, readErr error) (*workflowRuntime, *syncBuffer, []map[string]any) {
+	pass := func(t *testing.T, log []json.RawMessage, readErr error) (*workflowRuntime, *logtest.Buffer, []map[string]any) {
 		t.Helper()
 		w, logs := leftOutBoard(t, log, readErr)
 		// GitHub answered for acme/widgets again (readAnswered), so the pass lists the issues on it.
@@ -647,7 +649,7 @@ var heldWrite = record.OwnWriteAsker{Issue: heldTodo, ReadingSeq: 7, Status: "to
 // heldBoard is leftOutBoard with leftOutRoot's event log readable, and heldTodo listed too, holding
 // heldWrite's row. Its Dispatch serves heldTodo's event log as heldLog, or fails the read with
 // readErr where readErr is set.
-func heldBoard(t *testing.T, heldLog []json.RawMessage, readErr error) (*workflowRuntime, *syncBuffer) {
+func heldBoard(t *testing.T, heldLog []json.RawMessage, readErr error) (*workflowRuntime, *logtest.Buffer) {
 	t.Helper()
 	w, logs := leftOutBoard(t, labelledBy(leftOutRoot, "user"), nil)
 	client := w.dispatch.(*eventLogDispatch)
@@ -730,7 +732,7 @@ var heldLogs = []heldLog{
 // it, kept heldWrite's row and logged one ERROR line that names heldTodo, the event and its
 // sequence as tc does, and an error that says tc's cause. One that decided heldTodo recorded it and
 // kept no row of it. Only a listing that left heldTodo out logged that line.
-func heldApplied(t *testing.T, w *workflowRuntime, logs *syncBuffer, tc heldLog) {
+func heldApplied(t *testing.T, w *workflowRuntime, logs *logtest.Buffer, tc heldLog) {
 	t.Helper()
 	held := []string{ownWriteRowText(heldWrite.ReadingSeq, heldWrite.Status, heldWrite.Requester, "")}
 	rows := ownWriteRowsIn(t, w.pool, heldTodo)

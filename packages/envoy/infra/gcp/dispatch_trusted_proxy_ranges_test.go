@@ -9,7 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // trustedProxyRanges renders DISPATCH_TRUSTED_PROXY_RANGES wherever it is set, in every mode that
@@ -124,7 +124,7 @@ func appSpecWithout(t *testing.T, m *pulumitest.Mocks, names ...string) map[stri
 // Control: drop any one of the four checks, and its rows register Dispatch and fail.
 func TestDispatchRefusesTrustedProxyRangesItCannotUse(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	with := func(base func() *gcp.DispatchArgs, ranges ...string) func() *gcp.DispatchArgs {
 		return editedDispatchArgs(base, func(a *gcp.DispatchArgs) { a.TrustedProxyRanges = ranges })
 	}

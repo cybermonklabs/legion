@@ -11,13 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/answer"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -57,11 +58,11 @@ type pauseRig struct {
 	paused atomic.Bool
 	reads  atomic.Int64
 	gh     *countingTool
-	log    *testlog.Buffer
+	log    *logtest.Buffer
 }
 
 func newPauseRig(t *testing.T) *pauseRig {
-	p := &pauseRig{rig: newRig(t), log: &testlog.Buffer{}}
+	p := &pauseRig{rig: newRig(t), log: &logtest.Buffer{}}
 	p.gh = &countingTool{fakeTool: p.tool}
 	p.cfg.Paused = func() bool {
 		p.reads.Add(1)

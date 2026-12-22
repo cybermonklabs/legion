@@ -13,6 +13,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -129,7 +131,7 @@ type carriedCleanup struct {
 	rt                        *sandbox.Runtime
 	newRuntime                func() *sandbox.Runtime
 	sup                       *supervisor
-	logs                      *syncBuffer
+	logs                      *logtest.Buffer
 	logger                    *slog.Logger
 	lifecycle                 treelifecycle.Lifecycle
 	rootKey, childKey         string
@@ -177,7 +179,7 @@ func newCarriedCleanup(t *testing.T, opened bool) *carriedCleanup {
 	api := newIssueSandboxAPI(issueSandbox(rootSandbox, "sandbox-uid-root", rootKey, rootKey), issueSandbox(childSandbox, "sandbox-uid-child", rootKey, childKey))
 	server := httptest.NewServer(api)
 	t.Cleanup(func() { cancel(); server.Close() })
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	runtimeCtx, stopRuntime := context.WithCancel(ctx)
 	t.Cleanup(stopRuntime)

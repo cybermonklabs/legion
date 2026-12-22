@@ -15,9 +15,11 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testport"
+
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -319,7 +321,7 @@ func TestTheDaemonsNATSAuthPrintsNoSeedOrToken(t *testing.T) {
 	})
 
 	t.Run("every line LogEvents writes while a server refuses the connection", func(t *testing.T) {
-		var out lockedBuffer
+		var out logtest.Buffer
 		log := slog.New(slog.NewTextHandler(&out, nil))
 		logged := func(message string) int { return strings.Count(out.String(), `msg="`+message+`"`) }
 		channel := func() chan struct{} { return make(chan struct{}, 1) }

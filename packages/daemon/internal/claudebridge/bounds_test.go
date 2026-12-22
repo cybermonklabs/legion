@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -53,7 +55,7 @@ func TestBridgeKillGraceUsesTheDeadlineWhenArmed(t *testing.T) {
 	child, exited := startBridgeGraceChild(t)
 
 	clock := clocktest.New(time.Unix(0, 0))
-	logged := &lockedBuffer{}
+	logged := &logtest.Buffer{}
 	b := &bridge{cfg: Config{Clock: clock}, log: log.New(logged, "", 0)}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -97,7 +99,7 @@ func TestBridgeInputGraceUsesTheDeadlineWhenArmed(t *testing.T) {
 	t.Cleanup(func() { programbound.SetDeadline(time.Time{}) })
 	child, exited := startBridgeGraceChild(t)
 	clock := clocktest.New(time.Unix(0, 0))
-	logged := &lockedBuffer{}
+	logged := &logtest.Buffer{}
 	b := &bridge{cfg: Config{Clock: clock}, log: log.New(logged, "", 0)}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

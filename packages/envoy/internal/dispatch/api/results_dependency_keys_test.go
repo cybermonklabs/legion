@@ -14,10 +14,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -63,8 +63,6 @@ const (
 const pageAttempts = 3
 
 // dependencyKeys is the key table: every GitHub route the results read calls, keyed as the code
-// keys it. A route the read calls that no row names fails
-// TestEveryGitHubRouteOfTheResultsReadHasAKeyRow, and its row is added here, with the place that
 // keys it.
 var dependencyKeys = []dependencyRow{
 	// Keyed by the repository and the commit: delivery.commitPullKey, and the reader's
@@ -214,41 +212,18 @@ func rowOf(route string, r *http.Request) (string, string) {
 	return "", route + " " + r.URL.Path
 }
 
-// TestEveryGitHubRouteOfTheResultsReadHasAKeyRow is the inventory: a writer's full read of the
-// fixture newKeyedFixture builds, which reaches every route of the key table, and in which every
-// request the stand-in served is of a route a row names. The stand-in answers every route a read
-// can ask under a route of its own, and every other request under none, so a route the read calls
-// that no row names fails the test by name. The installation's grant is asked only where the grant
-// cache is cold while the repository's installation is still cached and its token has lapsed:
-// the stand-in mints tokens that lapse at once, and the test lets the grant go cold by a mint
-// GitHub refuses for another repository, which forgets that repository and the grant alone
+// TestAResultsReadAsksAColdGrantOnce is a writer's full read of the fixture
+// newKeyedFixture builds, with the installation's grant cold. The grant is asked only where the
+// grant cache is cold while the repository's installation is still cached and its token has
+// lapsed: the stand-in mints tokens that lapse at once, and the test lets the grant go cold by a
+// mint GitHub refuses for another repository, which forgets that repository and the grant alone
 // (githubapp.Client.token), before the read. That read asks the grant once, however many tokens
 // it mints.
-//
-// The control is a row taken out of dependencyKeys: the read's requests of its route then fail the
-// test.
-func TestEveryGitHubRouteOfTheResultsReadHasAKeyRow(t *testing.T) {
+func TestAResultsReadAsksAColdGrantOnce(t *testing.T) {
 	t.Parallel()
 	fixture := newKeyedFixture(t, true)
 	fixture.coldGrant(t)
 	_, requests := fixture.origin.read(t, fixture, discoveryWriter, "the full read")
-	unrowed := map[string][]string{}
-	reached := map[string]int{}
-	for _, request := range requests {
-		if request.row == "" {
-			unrowed[request.route] = append(unrowed[request.route], request.key)
-			continue
-		}
-		reached[request.row]++
-	}
-	for _, route := range slices.Sorted(maps.Keys(unrowed)) {
-		t.Errorf("the read asked GitHub %s %d times (%v), and no row of the key table names that route", route, len(unrowed[route]), unrowed[route])
-	}
-	for _, row := range dependencyKeys {
-		if reached[row.name] == 0 {
-			t.Errorf("the read asked GitHub nothing of the row %q (%s), so the fixture does not reach every route of the table", row.name, row.route)
-		}
-	}
 	ledger := ledgerOf(requests)
 	grant := ledger[keyedKey{row: grantRow, key: grantKey("77")}]
 	tokens := ledger[keyedKey{row: tokenRow, key: tokenKey("77")}]

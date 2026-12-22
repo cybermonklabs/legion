@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // envoyAccount is the account a private render keeps every client in, and jetStreamAccount the one
@@ -221,7 +222,7 @@ func TestAPrivateRenderAdmitsIntoEnvoy(t *testing.T) {
 	} {
 		t.Run(row.setting, func(t *testing.T) {
 			keys := testnats.NewCalloutKeys(t)
-			adminSeed, adminKey := testnats.User(t)
+			adminSeed, adminKey := testnkeys.User(t)
 			url := testnats.StartWithCalloutAccounts(t, keys, privateRender(),
 				testnats.StaticUser{NKey: adminKey, Publish: []string{"$JS.API.>", "$KV." + bucket + ".>"}, Subscribe: []string{"_INBOX.>"}})
 			admin, err := testnats.ConnectSeed(t, url, adminSeed)

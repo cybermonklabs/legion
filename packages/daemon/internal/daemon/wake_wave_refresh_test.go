@@ -32,6 +32,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -121,7 +123,7 @@ func refreshWaveConfig(t *testing.T) config.Config {
 // configuration carries: without it this daemon reads itself as one that can relaunch onto no
 // plugin at all, and the lane posts nothing whatever the gate holds (prepare's pluginRelaunchable,
 // refreshStalePlugins).
-func startRefreshWaveDaemon(t *testing.T, cfg config.Config, clock *waveClock, rt *waveRuntime, logged *syncBuffer) *daemon {
+func startRefreshWaveDaemon(t *testing.T, cfg config.Config, clock *waveClock, rt *waveRuntime, logged *logtest.Buffer) *daemon {
 	t.Helper()
 	relaunchable := true
 	return startWaveDaemon(t, cfg, clock, rt, logged, func(o *overrides) {
@@ -135,7 +137,7 @@ func startRefreshWaveDaemon(t *testing.T, cfg config.Config, clock *waveClock, r
 // (prepareSandbox, worker_stream_port 0 in testConfig), so the daemon's own line is where a test
 // learns it. The daemon answers /healthz only after it has written that line, so a started daemon
 // always has one.
-func waveStreamAddress(t *testing.T, logged *syncBuffer) string {
+func waveStreamAddress(t *testing.T, logged *logtest.Buffer) string {
 	t.Helper()
 	for line := range strings.Lines(logged.String()) {
 		entry := map[string]any{}
@@ -405,7 +407,7 @@ func baselineRootLaunches(t *testing.T) []time.Duration {
 	cfg := refreshWaveConfig(t)
 	roots := waveClaimsFrom(t, cfg, claim.RoleArchitect, refreshWaveStale+1, refreshWaveRoots,
 		func(i int, _ claim.Token) supervise.Claim { return unfinishedLaunch(t, i) })
-	clock, logged := newWaveClock(), &syncBuffer{}
+	clock, logged := newWaveClock(), &logtest.Buffer{}
 	rt := newWaveRuntime(clock)
 	origin := clock.Now()
 
@@ -478,7 +480,7 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 		func(i int, _ claim.Token) supervise.Claim { return unfinishedLaunch(t, i) })
 	rounded := stale[refreshWaveRounded-1]
 
-	clock, logged := newWaveClock(), &syncBuffer{}
+	clock, logged := newWaveClock(), &logtest.Buffer{}
 	rt := newWaveRuntime(clock)
 	origin := clock.Now()
 
@@ -790,7 +792,7 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 // both records are kept in the order they were made. A line with no launch left to pair with is
 // a failure rather than a skip: it would mean a wake wrote its line and launched nothing, and
 // the windows would then be counted over fewer wakes than the daemon says it ran.
-func wakeMomentsOfRun(t *testing.T, logged *syncBuffer, rt *waveRuntime) ([]time.Time, []claim.Token) {
+func wakeMomentsOfRun(t *testing.T, logged *logtest.Buffer, rt *waveRuntime) ([]time.Time, []claim.Token) {
 	t.Helper()
 	launches := rt.launches()
 	next := map[claim.Token]int{}
@@ -875,7 +877,7 @@ func TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst(t *testing.
 	})
 	roots := waveClaimsFrom(t, cfg, claim.RoleArchitect, paceStale+1, paceRoots,
 		func(i int, _ claim.Token) supervise.Claim { return unfinishedLaunch(t, i) })
-	clock, logged := newWaveClock(), &syncBuffer{}
+	clock, logged := newWaveClock(), &logtest.Buffer{}
 	rt := newWaveRuntime(clock)
 
 	relaunchable := true

@@ -72,6 +72,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testservicetiming"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 // DatabaseURLEnv names the Postgres server the broker's tests run against.
@@ -91,7 +92,7 @@ func rawServerURL(t testing.TB) string {
 	t.Helper()
 	raw := os.Getenv(DatabaseURLEnv)
 	if raw == "" {
-		testdb.SkipOutsideCI(t, "%s must be set to run Postgres-backed broker tests", DatabaseURLEnv)
+		testskip.SkipOutsideCI(t, "%s must be set to run Postgres-backed broker tests", DatabaseURLEnv)
 	}
 	return raw
 }

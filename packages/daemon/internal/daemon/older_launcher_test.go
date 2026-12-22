@@ -26,6 +26,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -156,7 +158,7 @@ type olderLauncherRig struct {
 	machine *supervise.Machine
 	// workflowLog is what the workflow wrote, where a fact it could not apply is logged with its
 	// error (workflowRuntime.applySessionFact).
-	workflowLog *syncBuffer
+	workflowLog *logtest.Buffer
 	runner      *outbox
 	notices     *outboxPublisher
 	dispatch    *outboxDispatch
@@ -205,7 +207,7 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 	conns := fake.NewConns()
 	conns.Register(token, fake.NewConn())
 	records := record.NewStore()
-	workflowLog := &syncBuffer{}
+	workflowLog := &logtest.Buffer{}
 	log := slog.New(slog.NewJSONHandler(workflowLog, nil))
 	engine := workflow.New(records, workflow.Config{Project: olderLauncherProject, Repositories: testRepositories}, log, workflowtest.Core)
 	w := &workflowRuntime{pool: pool, records: records, log: log, handlers: []intake.Handler{engine}}

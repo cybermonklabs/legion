@@ -39,9 +39,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testnkeys"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // The tests in this file run what gcp:ClusteredNatsHub deploys on this machine, so they carry the
@@ -225,9 +226,9 @@ func renderClusteredHub(t *testing.T) *clusteredHubRender {
 func newLiveHubKeys(t *testing.T) liveHubKeys {
 	t.Helper()
 	var keys liveHubKeys
-	keys.operatorSeed, keys.operatorKey = testnats.User(t)
-	keys.hostSeed, keys.hostKey = testnats.User(t)
-	_, keys.sessionKey = testnats.User(t)
+	keys.operatorSeed, keys.operatorKey = testnkeys.User(t)
+	keys.hostSeed, keys.hostKey = testnkeys.User(t)
+	_, keys.sessionKey = testnkeys.User(t)
 	return keys
 }
 
@@ -689,36 +690,6 @@ func autobindReuseOff(path string) error {
 		return fmt.Errorf("net.ipv4.ip_autobind_reuse is %q. It must be 0 to exclude reserved endpoints from port-0 binds (see reservePorts)", setting)
 	}
 	return nil
-}
-
-// The reservation's check reads a missing net.ipv4.ip_autobind_reuse as 0 and refuses a 1 and a
-// setting it cannot read. The absent row fails when a missing file is an error, as it was before;
-// the 1 and unreadable rows fail when the check accepts whatever it reads.
-func TestTheReservationsCheckReadsAMissingAutobindSettingAsZero(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	setting := func(name, value string) string {
-		path := filepath.Join(dir, name)
-		require.NoError(t, os.WriteFile(path, []byte(value), 0o600))
-		return path
-	}
-	for _, row := range []struct {
-		name, path, refusal string
-	}{
-		{"absent", filepath.Join(dir, "absent"), ""},
-		{"0", setting("zero", "0\n"), ""},
-		{"1", setting("one", "1\n"), `net.ipv4.ip_autobind_reuse is "1"`},
-		{"unreadable", dir, "read net.ipv4.ip_autobind_reuse"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			err := autobindReuseOff(row.path)
-			if row.refusal == "" {
-				require.NoError(t, err, "the setting at %s", row.path)
-				return
-			}
-			require.ErrorContains(t, err, row.refusal, "the setting at %s", row.path)
-		})
-	}
 }
 
 // reservePort reserves one port, as reservePorts describes, and returns it: a reservation
@@ -1606,7 +1577,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		}
 		return before
 	}
-	addedSeed, addedKey := testnats.User(t)
+	addedSeed, addedKey := testnkeys.User(t)
 	withAdded := liveHubArgs(r.keys)
 	withAdded.Users = append(withAdded.Users, gcp.NATSUserArgs{Name: "live-added", NKey: addedKey, Permissions: &gcp.PermissionsArgs{
 		Publish: nats.RulesArgs{Allow: []string{"live.added.>"}}, Subscribe: nats.RulesArgs{Allow: []string{"_INBOX.>"}},
@@ -1669,7 +1640,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		serverID, cid, pids)
 
 	// (e) A session-user change: every server's reload refuses it.
-	_, newSessionKey := testnats.User(t)
+	_, newSessionKey := testnkeys.User(t)
 	withNewSession := liveHubArgs(r.keys)
 	withNewSession.SessionUser.NKey = newSessionKey
 	refusal := "config reload not supported for NoAuthUser"

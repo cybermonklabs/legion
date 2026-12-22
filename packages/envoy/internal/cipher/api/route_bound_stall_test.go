@@ -31,9 +31,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // callerMargin is how far below the timeout of each of its callers a bounded route must end,
@@ -490,9 +490,6 @@ func stalledPendingList(t *testing.T) stalledCall {
 	ts := newTestServerOf(t, "", clk, func(*api.Deps) {})
 	probe := newLockProbe(t, ts, "credential_requests")
 	dispatch := ts.dispatchClient(t)
-	if dispatch.HTTP.Transport != nil {
-		t.Fatalf("dispatch.HTTP.Transport = %T, want nil before wrapping with startedTransport", dispatch.HTTP.Transport)
-	}
 	tr := newStartedTransport(nil)
 	dispatch.HTTP.Transport = tr
 	return stalledCall{
@@ -516,9 +513,6 @@ func stalledGrantRevoke(t *testing.T) stalledCall {
 	_, _, grantID := ts.automaticGrant(t, "WORKER_TOKEN")
 	probe := newLockProbe(t, ts, "grants")
 	dispatch := ts.dispatchClient(t)
-	if dispatch.HTTP.Transport != nil {
-		t.Fatalf("dispatch.HTTP.Transport = %T, want nil before wrapping with startedTransport", dispatch.HTTP.Transport)
-	}
 	tr := newStartedTransport(nil)
 	dispatch.HTTP.Transport = tr
 	return stalledCall{

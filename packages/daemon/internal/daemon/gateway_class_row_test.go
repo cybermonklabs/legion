@@ -22,6 +22,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -175,7 +177,7 @@ type gatewayRowRig struct {
 	st     *store.Store
 	runner *outbox
 	clock  *heldClock
-	logs   *syncBuffer
+	logs   *logtest.Buffer
 }
 
 func newGatewayRowRig(t *testing.T) *gatewayRowRig {
@@ -186,7 +188,7 @@ func newGatewayRowRig(t *testing.T) *gatewayRowRig {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	rig := &gatewayRowRig{pool: pool, st: st, clock: microClock(), logs: &syncBuffer{}}
+	rig := &gatewayRowRig{pool: pool, st: st, clock: microClock(), logs: &logtest.Buffer{}}
 	log := slog.New(slog.NewJSONHandler(rig.logs, nil))
 	rig.runner = &outbox{pool: pool, dispatchProject: "LEGION", project: "legion", records: record.NewStore(), log: log}
 	rig.runner.records = projectRecords{Store: record.NewStore(), project: "LEGION", wake: rig.runner.wake, log: log}
@@ -786,7 +788,7 @@ func TestAGatewayClassRowIsKeyedSoItsProjectsOutboxRunsIt(t *testing.T) {
 		t.Fatalf("keep the keys the gateway_class rows are queued under: %v", err)
 	}
 	clock := microClock()
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
 	rt := fake.NewRuntime()
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", project: "legion", marks: rt, log: log}
@@ -871,7 +873,7 @@ func TestAGatewayClassRowIsKeyedSoItsProjectsOutboxRunsIt(t *testing.T) {
 func TestTheGatewayClassLaneTakesNoRowOnceItsStopReturns(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
 	rt := fake.NewRuntime()
 	w := &workflowRuntime{pool: pool, dispatchProject: "LEGION", projectID: "legion", log: log, bootRecord: 41, outboxSweep: time.Hour}
@@ -906,7 +908,7 @@ func TestTheGatewayClassLaneTakesNoRowOnceItsStopReturns(t *testing.T) {
 // none is lost without a line.
 func TestALaunchsWordIsTakenAtOnceAndQueuedUntilItLands(t *testing.T) {
 	t.Parallel()
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
 	target := runtime.GatewayClassTarget{Issue: "LEGION-208", SandboxUID: "uid-issue"}
 	held := make(chan struct{})
@@ -964,7 +966,7 @@ func TestALaunchsWordIsTakenAtOnceAndQueuedUntilItLands(t *testing.T) {
 // its row is queued is queued once, and no word is dropped.
 func TestABurstOfLaunchWordsIsQueuedInFull(t *testing.T) {
 	t.Parallel()
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	held := make(chan struct{})
 	var mu sync.Mutex
 	queued := map[runtime.GatewayClassTarget]int{}
@@ -1018,7 +1020,7 @@ func TestABurstOfLaunchWordsIsQueuedInFull(t *testing.T) {
 // after that, as it logs one given after its stop: no word enters a holder nobody drains.
 func TestALaunchWordAfterTheDrainersContextEndedIsLogged(t *testing.T) {
 	t.Parallel()
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	ctx, cancel := context.WithCancel(context.Background())
 	marks := &launchMarks{}
 	stop := marks.bind(ctx, func(context.Context, ...runtime.GatewayClassTarget) error { return nil }, slog.New(slog.NewJSONHandler(logs, nil)))
@@ -1043,7 +1045,7 @@ func TestRunsLastWaitForTheGatewayClassLaneIsBounded(t *testing.T) {
 	for name, returns := range map[string]bool{"a lane that never returns": false, "a lane that returns": true} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			logs := &syncBuffer{}
+			logs := &logtest.Buffer{}
 			stuck := make(chan struct{})
 			t.Cleanup(func() { close(stuck) })
 			w := &workflowRuntime{stopGatewayClassLane: func() {

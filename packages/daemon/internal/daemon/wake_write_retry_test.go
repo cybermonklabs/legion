@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -157,7 +159,7 @@ func TestARefusedStopOfAStuckClockIsRetriedAndLandsBeforeTheLetOutsStart(t *test
 		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased}
 	recordResumeClockWrites(t, pool)
 	open := refuseWrites(t, pool, "pod_resumes", "new.queued and not old.queued")
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	p := &projectPause{ctx: t.Context(), store: w.idleStore, token: "legion", log: slog.New(slog.NewJSONHandler(logs, nil)),
 		retry: testWriteRetry}
 
@@ -243,7 +245,7 @@ func TestARefusedLetOutOfAHeldCatchUpIsRetriedUntilTheRowIsDue(t *testing.T) {
 	runningArchitect(t, pool, records, sup, root)
 	clock := &waveClock{now: wakeOrigin}
 	pacing := testCatchUpPacing(t, pool, wakepace.New(testWakeRate, testWakeBurst, nil), clock)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	pacing.log, pacing.retry = slog.New(slog.NewJSONHandler(logs, nil)), testWriteRetry
 	var wokenMu sync.Mutex
 	var woken []string

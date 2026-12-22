@@ -24,13 +24,14 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/hosttool"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testport"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -217,7 +218,7 @@ github_apps:
 	cmd.Dir = home
 	cmd.Env = env
 	cmd.ExtraFiles = []*os.File{fd}
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	cmd.Stdout = logs
 	if p.daemonLog != nil {
 		cmd.Stdout = io.MultiWriter(logs, p.daemonLog)

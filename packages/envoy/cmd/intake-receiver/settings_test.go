@@ -24,8 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/testnkeys"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // startBound is how long a start that its settings do not refuse is let run before it is
@@ -163,7 +164,7 @@ func standInNATS(t *testing.T, nonce string) (url string, connects <-chan map[st
 func TestTheRunningReceiverDialsWithEachCredentialRow(t *testing.T) {
 	const nonce = "stand-in-nonce"
 	dir := t.TempDir()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	seedFile := filepath.Join(dir, "seed")
 	require.NoError(t, os.WriteFile(seedFile, []byte(seed), 0o600))
 	tokenFile := filepath.Join(dir, "token")

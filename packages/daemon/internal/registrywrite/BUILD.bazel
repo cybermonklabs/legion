@@ -23,7 +23,7 @@ go_test(
     embed = [":registrywrite"],
     deps = [
         "//packages/daemon/internal/redact",
-        "//packages/daemon/internal/testlog",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/logtest",
     ],
 )

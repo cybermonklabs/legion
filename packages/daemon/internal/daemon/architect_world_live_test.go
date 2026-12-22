@@ -45,6 +45,9 @@ import (
 	"testing"
 	"time"
 
+	publicgithubtest "github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -173,7 +176,7 @@ func (w *archWorld) setupRepositories() {
 			bare, archOwner, spec.name, archOwner, spec.name, archOwner, spec.name)
 	}
 	writeProofFile(t, filepath.Join(w.home, ".gitconfig"), config.String())
-	w.github = githubtest.Server(t, githubtest.Spec{Handle: func(rw http.ResponseWriter, req *http.Request) {
+	w.github = publicgithubtest.Server(t, publicgithubtest.Spec{Handle: func(rw http.ResponseWriter, req *http.Request) {
 		path := req.URL.Path
 		for _, repo := range w.repos {
 			prefix := "/repos/" + repo.full()
@@ -290,7 +293,7 @@ func (w *archWorld) startIssuer(client, secret, callback string) string {
 	writeProofFile(t, file, secret)
 	command := exec.Command(binary, "--code-flow", client+"="+file+"="+callback, "--sign-in-as", archPersonEmail, "--sign-in-group", archPersonGroup)
 	command.Dir, command.Env = dir, []string{"HOME=" + dir, "PATH=" + os.Getenv("PATH")}
-	output := &syncBuffer{}
+	output := &logtest.Buffer{}
 	command.Stdout, command.Stderr = output, output
 	if err := command.Start(); err != nil {
 		t.Fatalf("start dev-oidc-issuer: %v", err)

@@ -19,6 +19,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/classify"
@@ -618,7 +620,7 @@ func TestCatchUpAwaitingStopsTheStartOnATLSFailureOfDispatch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := &refusingEvents{awaitingDispatch: awaitingDispatch{issue: dispatch.Issue{Key: "CAPTURE-2", LastSeq: 9}}, refusal: tc.refusal, approval: tc.approval}
-			var logs syncBuffer
+			var logs logtest.Buffer
 			pool, w := catchUpRigLogging(t, client, 0, slog.New(slog.NewJSONHandler(&logs, nil)))
 			waitingRoots(t, pool, "CAPTURE-2")
 			if tc.approval != nil {
@@ -925,7 +927,7 @@ func TestCatchUpAttemptRetriesAnAnsweredRefusalJoinedWithItsOwnBound(t *testing.
 					}
 				}
 				approval := fmt.Errorf("call Dispatch GET /api/v1/artifacts/artifact-root: %w", refusal)
-				var logs syncBuffer
+				var logs logtest.Buffer
 				w, client := boundedCatchUpRig(t, approval, slog.New(slog.NewJSONHandler(&logs, nil)))
 				client.holdCalls, client.wrapHeldError = 1, shape.wrapped
 				parent := testwait.Context(t)
@@ -993,7 +995,7 @@ func TestCatchUpAttemptRetriesAnAnsweredRefusalJoinedWithItsOwnBound(t *testing.
 	t.Run("base per-root deadline", func(t *testing.T) {
 		approval := fmt.Errorf("call Dispatch GET /api/v1/artifacts/artifact-root: %w",
 			&dispatch.Error{Status: http.StatusUnauthorized, Message: http.StatusText(http.StatusUnauthorized)})
-		var logs syncBuffer
+		var logs logtest.Buffer
 		w, client := boundedCatchUpRig(t, approval, slog.New(slog.NewJSONHandler(&logs, nil)))
 		client.wrapHeldError = true
 		// Match the other per-root deadline test's load margin before its held read begins.

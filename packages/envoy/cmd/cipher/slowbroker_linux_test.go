@@ -29,8 +29,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // serveRealHelperWith serves a real helper.Server against the broker at brokerURL, sending its
@@ -229,7 +229,7 @@ func TestEnrollThroughTheHelperAnswersTheBrokersOutcomeWhenTheBrokerIsSlow(t *te
 	slow.holds.Store(1)
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", h.sock)
 	t.Setenv("AGENT_SECRETS_KEY_DIR", keyDir)
-	var stdout, stderr cmdtest.LockedBuffer
+	var stdout, stderr logtest.Buffer
 	var exit int
 	done = make(chan struct{})
 	go func() {

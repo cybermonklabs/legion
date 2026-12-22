@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // caller_header_test.go holds the Dispatch-Caller header (dispatch://INFRA-7293, R2): every answer
@@ -489,7 +490,7 @@ type callerAnswer struct {
 // callerWalk sends every row its probes and keeps what fails.
 type callerWalk struct {
 	rig         *callerRig
-	logged      *logBuffer
+	logged      *logtest.Buffer
 	credentials callerCredentials
 	// server serves the rig's mounting to the socket rows' dials, made at the first.
 	server   *httptest.Server
@@ -685,7 +686,7 @@ func TestEveryAuthenticatedAnswerNamesItsCaller(t *testing.T) {
 
 // readWithLine serves GET path as credential presents it and answers the response and the
 // statements its access-log line counts (db_calls).
-func (rig *callerRig) readWithLine(t *testing.T, logged *logBuffer, credential callerCredential, path string) (*httptest.ResponseRecorder, int64) {
+func (rig *callerRig) readWithLine(t *testing.T, logged *logtest.Buffer, credential callerCredential, path string) (*httptest.ResponseRecorder, int64) {
 	t.Helper()
 	request := rig.request(http.MethodGet, path, "")
 	credential.present(t, request)

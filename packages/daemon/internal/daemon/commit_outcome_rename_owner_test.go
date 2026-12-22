@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -27,7 +29,7 @@ type renameRig struct {
 	pass   renamePass
 	direct *store.Pool
 	fault  *testdb.CommitFault
-	logs   *syncBuffer
+	logs   *logtest.Buffer
 }
 
 func newRenameRig(t *testing.T) *renameRig {

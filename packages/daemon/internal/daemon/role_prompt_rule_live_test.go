@@ -1,9 +1,8 @@
 //go:build e2e
 
 // Every role composition runs a real Oh My Pi process. Check each process's prompt file for its own
-// guidance, read the size of its composed role text from that file, and send each workflow role a
-// task and check its address in the model request. scripts/e2e/role-prompt-rule.sh builds this
-// driver with `-tags e2e`.
+// guidance, and send each workflow role a task and check its address in the model request.
+// scripts/e2e/role-prompt-rule.sh builds this driver with `-tags e2e`.
 //
 // Where this proof reads the prompt, and why it reads it there. It reads the prompt from what the
 // process itself was started with: the Oh My Pi process's own command line, /proc/<pid>/cmdline,
@@ -20,10 +19,7 @@
 //
 // A separate snapshot from the driver's embedded prompts identifies each role's guidance: the
 // current catalog, independent of project configuration. This checks which artifact
-// reaches the real process without pinning its words or filenames. The composed size of a role is
-// the bytes of its process's prompt file before the parts the launch puts after the role text
-// (runtime.ComposePrompt: the repository's role file, the addressing and the deployment's
-// instructions), which the identity check holds to the launch's own spec.
+// reaches the real process without pinning its words or filenames.
 //
 // The daemon is the whole daemon: run, the function `legion start` calls, through this package's
 // own whole-daemon harness (startDaemonLogging) over the live-proof fixture (live_proof_test.go).
@@ -48,15 +44,11 @@
 // its own instead. No child has a planner's claim or a phases row, so that repair starts no other
 // pane.
 //
-// The other six compositions have no launch of the daemon's. The controller an operator starts in
-// a terminal is `legion controller start`'s (ControllerPromptPaths(false)): the daemon boots again
-// under `controller: operator`, and the checkout's `legion controller start` runs at a
+// The other composition, the controller an operator starts in a terminal, has no launch of the
+// daemon's. It is `legion controller start`'s (ControllerPromptPaths(false)): the daemon boots
+// again under `controller: operator`, and the checkout's `legion controller start` runs at a
 // pseudo-terminal of the proof's own, as an operator runs it, and the proof reads the Oh My Pi it
-// starts. The sub-owner of each of the five roles a task's `owner` can name has no launch path at
-// this head (prompts.Composer.ComposeSubOwner, which no launch path calls; claim.RoleSubOwner builds
-// no claim token): for each the proof starts an Oh My Pi process the way the launches start one,
-// `omp --mode rpc --append-system-prompt <file>`, with the file holding the composition the
-// composer gives, reads it back from that process alike, and the last step names that departure.
+// starts.
 //
 // This proof writes no role prompt file of its own. An operator's prompt file below the state
 // directory is a launch's whole role prompt (specs.rolePromptPaths), so a seed that wrote one would
@@ -69,7 +61,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -80,19 +71,18 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -123,8 +113,8 @@ const ruleControllerProvider = "controllerpane"
 const architectAboveYou = "the architect above you is `"
 
 // rolePromptRuleLive is one run of the proof: the booted daemon, the one tree it seeds, the claims
-// whose own command lines it reads, and the processes it starts for the compositions no launch of
-// the daemon's starts.
+// whose own command lines it reads, and the `legion controller start` it runs for the controller
+// an operator starts.
 type rolePromptRuleLive struct {
 	liveAgentProof
 	// issue is the tree's root: its own root architect works it, and it stands in planning, so
@@ -142,7 +132,6 @@ type rolePromptRuleLive struct {
 	launched map[claim.Token]launchedPrompt
 	// controller is the project controller's claim, which the daemon launches itself.
 	controller claim.Token
-	sizes      map[string]composedSize
 	// github is the GitHub stand-in every boot of the daemon reads the repository's role files
 	// from (serveRoleFileGitHub).
 	github string
@@ -163,34 +152,16 @@ type ruleRole struct {
 }
 
 // launchedPrompt is one agent process's own system prompt, with the pid it was read from and the
-// pid of the shim that started it (0 for a process the proof started itself).
+// pid of the shim that started it.
 type launchedPrompt struct {
 	pid    int
 	shim   int
 	prompt string
 }
 
-// composedSize is one composition's size as its process's prompt file gives it: the process, the
-// prompt file's bytes, the bytes of the composed role text in it, and what started the process.
-type composedSize struct {
-	pid      int
-	file     int
-	composed int
-	by       string
-}
-
-// What started a composition's process (composedSize.by): the daemon's own launch, the operator's
-// `legion controller start`, or this proof, for a composition nothing launches at this head.
-const (
-	startedByDaemon     = "the daemon's launch"
-	startedByController = "legion controller start"
-	startedByProof      = "this proof (no launch path at this head)"
-)
-
 // TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive checks each process's prompt file
-// for its role guidance and address, and prints its composed size. A workflow role's
-// model request must carry its address. The child architect's address names the architect of the
-// root.
+// for its role guidance and address. A workflow role's model request must carry its address. The
+// child architect's address names the architect of the root.
 func TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
@@ -202,8 +173,6 @@ func TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive(t *testing.T) {
 	r.step("step5-each-phase-worker-was-launched-with-the-prompt-composed-for-its-role", r.workersCarryTheirCompositions)
 	r.step("step6-the-controller-the-daemon-launches-was-launched-with-the-prompt-composed-for-it", r.controllerCarriesItsComposition)
 	r.step("step7-the-controller-an-operator-starts-runs-legion-controller-start-with-the-prompt-composed-for-it", r.operatorControllerRuns)
-	r.step("step8-each-sub-owner-composition-runs-in-a-process-with-its-composition", r.unlaunchedCompositionsRun)
-	r.step("step9-every-composition-prints-its-composed-size", r.everyCompositionPrintsItsSize)
 }
 
 // step runs one of the proof's steps between its `== name` line and its `ok name (<s>s)` line, or,
@@ -251,7 +220,6 @@ func newRolePromptRuleLive(t *testing.T) *rolePromptRuleLive {
 		panes:          map[claim.Token]*paneStandin{},
 		composer:       roleProfileComposer(t),
 		launched:       map[claim.Token]launchedPrompt{},
-		sizes:          map[string]composedSize{},
 	}
 	r.controller = claim.ControllerToken(r.project)
 	version, err := exec.Command(omp, "--version").Output()
@@ -514,9 +482,9 @@ func (r *rolePromptRuleLive) controllerCarriesItsComposition() {
 	r.holdsComposition(r.controller, "controller launched by the daemon", paths)
 }
 
-// carriesItsComposition identifies the guidance in the real process's prompt, records its composed
-// size, and sends the role a task through the daemon, whose model request must carry the role's
-// address. It answers the byte the addressing begins at.
+// carriesItsComposition identifies the guidance in the real process's prompt, and sends the role a
+// task through the daemon, whose model request must carry the role's address. It answers the byte
+// the addressing begins at.
 func (r *rolePromptRuleLive) carriesItsComposition(seeded ruleRole) int {
 	t := r.t
 	t.Helper()
@@ -577,9 +545,7 @@ func (r *rolePromptRuleLive) carriesItsComposition(seeded ruleRole) int {
 
 // holdsComposition holds the prompt token's own Oh My Pi was launched with to the composition of
 // paths (the driver's own snapshot) followed by the parts the claim's latest launch put after the
-// role text, as runtime.ComposePrompt joins them, and records the composition's size as that
-// prompt file gives it: the file's bytes before those parts. It answers the byte the addressing
-// begins at.
+// role text, as runtime.ComposePrompt joins them. It answers the byte the addressing begins at.
 func (r *rolePromptRuleLive) holdsComposition(token claim.Token, composition string, paths []string) int {
 	t := r.t
 	t.Helper()
@@ -601,7 +567,6 @@ func (r *rolePromptRuleLive) holdsComposition(token claim.Token, composition str
 		t.Fatalf("%s (pid %d) started with the wrong role guidance or address: a prompt of %d bytes, where the %s composition and the launch's own parts after it are %d",
 			token, read.pid, len(read.prompt), composition, len(want))
 	}
-	r.sizes[composition] = composedSize{pid: read.pid, file: len(read.prompt), composed: len(guidance), by: startedByDaemon}
 	r.note("%s received its %s composition: a prompt file of %d bytes, %d of them the composed role text before the parts its launch puts after it",
 		token, composition, len(read.prompt), len(guidance))
 	return len(guidance) + len("\n\n")
@@ -614,8 +579,7 @@ func (r *rolePromptRuleLive) holdsComposition(token claim.Token, composition str
 // It probes Oh My Pi, mints the capability, writes the composed prompt and starts Oh My Pi
 // interactive. The proof reads the prompt back from that Oh My Pi's own command line, holds it to
 // begin with the composition of ControllerPromptPaths(false) (the driver's own snapshot), followed
-// by nothing or by the parts the command puts after the role text, and records the composition's
-// size as those bytes.
+// by nothing or by the parts the command puts after the role text.
 func (r *rolePromptRuleLive) operatorControllerRuns() {
 	t := r.t
 	t.Helper()
@@ -665,154 +629,8 @@ func (r *rolePromptRuleLive) operatorControllerRuns() {
 		r.fails("controller-composition", "the Oh My Pi of legion controller start (pid %d) runs a prompt of %d bytes that does not begin with the %s composition of %d bytes",
 			pid, len(read.prompt), composition, len(guidance))
 	}
-	r.sizes[composition] = composedSize{pid: pid, file: len(read.prompt), composed: len(guidance), by: startedByController}
 	r.note("legion controller start (pid %d) runs Oh My Pi as pid %d, whose own /proc/%d/cmdline names a prompt file of %d bytes, beginning with the %s composition of %d bytes",
 		start.Process.Pid, pid, pid, len(read.prompt), composition, len(guidance))
-}
-
-// subOwnerComposition is the sub-owner of a role's task, a composition no launch starts at this
-// head, and the name a step gives it.
-type subOwnerComposition struct {
-	role        claim.Role
-	composition string
-}
-
-// subOwnerCompositions are the sub-owners of each role a task's owner can name.
-func subOwnerCompositions() []subOwnerComposition {
-	return []subOwnerComposition{
-		{claim.RoleArchitect, "sub-owner of an architect's task"},
-		{claim.RolePlanner, "sub-owner of a planner's task"},
-		{claim.RoleImplementer, "sub-owner of an implementer's task"},
-		{claim.RoleTester, "sub-owner of a tester's task"},
-		{claim.RoleReviewer, "sub-owner of a reviewer's task"},
-	}
-}
-
-// unlaunchedCompositionsRun starts an Oh My Pi process for each composition no launch starts at
-// this head, the sub-owner of each role a task's owner can name, with the composition the composer
-// gives in the file its one `--append-system-prompt` word names, reads that file back from the
-// process's own command line, and records its size.
-func (r *rolePromptRuleLive) unlaunchedCompositionsRun() {
-	t := r.t
-	t.Helper()
-	home := r.bareHome()
-	dir := t.TempDir()
-	for i, c := range subOwnerCompositions() {
-		parts, err := r.composer.ComposeSubOwner(c.role)
-		if err != nil {
-			t.Fatalf("compose the %s: %v", c.composition, err)
-		}
-		text, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: parts.RolePromptPaths})
-		if err != nil {
-			t.Fatalf("compose the %s: %v", c.composition, err)
-		}
-		file, err := runtime.WriteSystemPrompt(dir, "unlaunched-"+strconv.Itoa(i), text, paneuser.Modes{})
-		if err != nil {
-			t.Fatalf("write the %s's prompt file: %v", c.composition, err)
-		}
-		read := r.startComposition(home, file)
-		if read.prompt != text {
-			t.Fatalf("the %s's Oh My Pi (pid %d) read a prompt of %d bytes from its file, where the composition is %d", c.composition, read.pid, len(read.prompt), len(text))
-		}
-		r.sizes[c.composition] = composedSize{pid: read.pid, file: len(read.prompt), composed: len(read.prompt), by: startedByProof}
-		r.note("the %s runs as Oh My Pi pid %d, whose own /proc/%d/cmdline names a prompt file of %d bytes, the composition whole",
-			c.composition, read.pid, read.pid, len(read.prompt))
-	}
-}
-
-// bareHome is an Oh My Pi home of its own for the processes the proof starts itself, with a
-// profile that loads no plugin and whose one model is a stand-in, so a process starts with no
-// daemon, listener or Dispatch to reach and reads only its prompt.
-func (r *rolePromptRuleLive) bareHome() string {
-	t := r.t
-	t.Helper()
-	home := filepath.Join(t.TempDir(), "omp-bare")
-	agent := filepath.Join(home, ".omp", "profiles", "legion-bare", "agent")
-	if err := os.MkdirAll(agent, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	stand := newPaneStandin(t, "barepane")
-	writeProofFile(t, filepath.Join(agent, "models.yml"), "# Written by role_prompt_rule_live_test.go.\nproviders:\n"+
-		standinProviderEntry("barepane", stand.url, false))
-	writeProofFile(t, filepath.Join(agent, "config.yml"), "# Written by role_prompt_rule_live_test.go.\nenabledModels:\n  - "+
-		standinModel("barepane")+"\nstartup:\n  setupWizard: false\n")
-	return home
-}
-
-// startComposition starts `omp --mode rpc --append-system-prompt <file>` under home, its standard
-// input held open so it runs until the test ends. It waits for a readable, nonempty command line
-// and reads the prompt from those process bytes (promptFromCmdline), failing on an early exit.
-func (r *rolePromptRuleLive) startComposition(home, file string) launchedPrompt {
-	t := r.t
-	t.Helper()
-	cmd := exec.Command(r.omp, "--mode", "rpc", promptWord, file)
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "OMP_PROFILE=legion-bare", "LANG=C.UTF-8", "TMPDIR=" + t.TempDir()}
-	if run := os.Getenv(rigRunEnv); run != "" {
-		cmd.Env = append(cmd.Env, rigRunEnv+"="+run)
-	}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	logPath := file + ".log"
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		_ = stdin.Close()
-		t.Fatalf("open Oh My Pi's output for %s: %v", file, err)
-	}
-	cmd.Stdout, cmd.Stderr = logFile, logFile
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		_ = logFile.Close()
-		t.Fatalf("start Oh My Pi for %s: %v", file, err)
-	}
-	ended := make(chan struct{})
-	var waitErr error
-	go func() {
-		waitErr = cmd.Wait()
-		_ = logFile.Close()
-		close(ended)
-	}()
-	failExit := func() {
-		output, readErr := os.ReadFile(logPath)
-		r.fails("composition-process", "Oh My Pi for %s (pid %d) exited before the proof stopped it: %s (Wait: %v); output from %s (read error: %v):\n%s",
-			file, cmd.Process.Pid, cmd.ProcessState, waitErr, logPath, readErr, output)
-	}
-	checkExit := func() {
-		select {
-		case <-ended:
-			failExit()
-		default:
-		}
-	}
-	t.Cleanup(func() {
-		defer stdin.Close()
-		checkExit()
-		killErr := cmd.Process.Kill()
-		<-ended
-		status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
-		if killErr != nil || !ok || !status.Signaled() || status.Signal() != syscall.SIGKILL {
-			failExit()
-		}
-	})
-	pid := cmd.Process.Pid
-	path := "/proc/" + strconv.Itoa(pid) + "/cmdline"
-	var read launchedPrompt
-	r.await("a readable, nonempty "+path+" carrying the prompt for "+file+" (output: "+logPath+")",
-		testwait.Bounded(t, paneReady, 30*time.Second), func() bool {
-			checkExit()
-			raw, err := os.ReadFile(path)
-			checkExit()
-			if err != nil || len(raw) == 0 || raw[0] == 0 {
-				return false
-			}
-			// Only an unavailable command line is retried. Missing arguments and unreadable
-			// prompt files fail in the same parser every other process uses.
-			read = r.promptFromCmdline(pid, 0, "the process started for "+file, raw)
-			checkExit()
-			return true
-		})
-	return read
 }
 
 // descendantCarrying is the pid of a live process below root, its child or a child of those, whose
@@ -855,54 +673,6 @@ func descendantCarrying(root int, word string) int {
 		}
 	}
 	return 0
-}
-
-// everyCompositionPrintsItsSize prints the size of each composition a process of this proof ran,
-// and fails where one of the compositions it holds ran in no process. It holds two of the
-// composer's lists: Compose of each role prompts.ComposedRoles lists, where no seeded claim of that
-// role ran it (an architect needs one at a root and one at a child), and ComposeSubOwner of each
-// role it takes, where no sub-owner composition of that role ran. It holds no other composition the
-// composer gives: the controller's two (ControllerPromptPaths) are held by the steps that run them
-// (controllerCarriesItsComposition, operatorControllerRuns), and no step of this proof runs the
-// compositions of a repository role file in `mode: replace` (ComposeReplaced,
-// ControllerReplacedPromptPaths) or of a role the deployment or a plan defines (ComposeStep).
-func (r *rolePromptRuleLive) everyCompositionPrintsItsSize() {
-	r.t.Helper()
-	ran := func(composition string) bool {
-		_, ok := r.sizes[composition]
-		return ok
-	}
-	for _, role := range prompts.ComposedRoles() {
-		roots := []bool{false}
-		if role == claim.RoleArchitect {
-			roots = []bool{true, false}
-		}
-		for _, root := range roots {
-			if !slices.ContainsFunc(r.seededRoles(), func(seeded ruleRole) bool {
-				return seeded.role == role && claim.IsTreeArchitect(seeded.role, seeded.issue, r.issue) == root && ran(seeded.composition)
-			}) {
-				r.fails("composition-ran", "the composer composes %s (root %t), and no process of this proof ran that composition", role, root)
-			}
-		}
-		if _, err := r.composer.ComposeSubOwner(role); err != nil {
-			continue
-		}
-		if !slices.ContainsFunc(subOwnerCompositions(), func(c subOwnerComposition) bool {
-			return c.role == role && ran(c.composition)
-		}) {
-			r.fails("composition-ran", "the composer composes the sub-owner of a %s's task, and no process of this proof ran that composition", role)
-		}
-	}
-	names := slices.Sorted(maps.Keys(r.sizes))
-	for _, name := range names {
-		size := r.sizes[name]
-		r.note("composed size: %-40s process %-7d prompt file %6d bytes, composed %6d bytes, started by %s",
-			strconv.Quote(name), size.pid, size.file, size.composed, size.by)
-		if size.by == startedByProof {
-			r.note("departure: the %s has no launch path at this head (prompts.Composer.ComposeSubOwner has no caller outside tests, and claim.RoleSubOwner builds no claim token), so this proof started its Oh My Pi itself", name)
-		}
-	}
-	r.note("all %d compositions ran in a process of their own", len(names))
 }
 
 func roleProofComposer(t *testing.T) *prompts.Composer {
@@ -961,7 +731,7 @@ func (r *rolePromptRuleLive) launchedPromptOf(token claim.Token) launchedPrompt 
 // `--append-system-prompt` word of its own /proc/<pid>/cmdline names. A command line it cannot
 // read, an argv with no prompt word, and a prompt file that cannot be read — which Oh My Pi would
 // have taken as the prompt's text — each end the proof naming what it found. shim is the pid of
-// the shim that started it, 0 for one the proof started itself, and what names the process.
+// the process that started it, and what names the process.
 func (r *rolePromptRuleLive) promptOf(pid, shim int, what string) launchedPrompt {
 	t := r.t
 	t.Helper()

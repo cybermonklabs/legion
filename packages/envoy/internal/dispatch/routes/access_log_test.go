@@ -10,14 +10,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
-// logBuffer is a log sink the router's goroutines may write while the test reads it.
-type logBuffer = logtest.Buffer
-
 // routeLines are the access-log lines logged holds for route, in order.
-func routeLines(logged *logBuffer, route string) []string {
+func routeLines(logged *logtest.Buffer, route string) []string {
 	var lines []string
 	for _, line := range strings.Split(logged.String(), "\n") {
 		if strings.Contains(line, `msg="`+accesslog.Message+`"`) && strings.Contains(line, " route="+route+" ") {
@@ -27,9 +24,9 @@ func routeLines(logged *logBuffer, route string) []string {
 	return lines
 }
 
-func captureAccessLog(t *testing.T) *logBuffer {
+func captureAccessLog(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	logged := &logBuffer{}
+	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
 	return logged
 }

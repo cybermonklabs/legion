@@ -14,10 +14,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 // TestTheRecordRouteAnswersAtTheObservedProjectSize uses the observed issue count, one synthetic
@@ -55,7 +56,7 @@ func TestTheRecordRouteAnswersAtTheObservedProjectSize(t *testing.T) {
 	if err := r.pool.QueryRow(ctx, `select count(*) from issues where project = 'LEGION'`).Scan(&total); err != nil || total != issueCount {
 		t.Fatalf("fixture has %d issues, want %d: %v", total, issueCount, err)
 	}
-	var log testlog.Buffer
+	var log logtest.Buffer
 	server := api.NewServer("127.0.0.1", 0, api.Options{
 		State: r.src, StateTransactions: r.claims.Pool(), OperatorToken: testOperatorToken, Log: slog.New(slog.NewJSONHandler(&log, nil)),
 	})

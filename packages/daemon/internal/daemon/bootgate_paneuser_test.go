@@ -15,6 +15,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
@@ -39,7 +41,7 @@ func TestABootUnderAPaneUserGoesOnWhereItsGateRefuses(t *testing.T) {
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.gate = func(context.Context) error { return errors.New(disabledPluginRefusal) }
 	cfg, o.paneUser = standInPaneUser(cfg, account, &paneUserSwitch{})
-	var logged syncBuffer
+	var logged logtest.Buffer
 
 	startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logged, nil)))
 
@@ -93,7 +95,7 @@ func TestALaunchUnderAPaneUserRunsTheBootGateAgainBeforeItsPaneStarts(t *testing
 	cfg, panes := standInPaneUser(testConfig(t), account, helper)
 	o := bootEnviron(cfg, overrides{getenv: getenv})
 	o.paneUser = panes
-	var logged syncBuffer
+	var logged logtest.Buffer
 	p, err := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o)
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
@@ -219,7 +221,7 @@ func TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound(t *testing.T) {
 	cfg, panes := standInPaneUser(cfg, account, stood.Switch)
 	o := bootEnviron(cfg, overrides{getenv: getenv})
 	o.paneUser = panes
-	var logged syncBuffer
+	var logged logtest.Buffer
 	p, err := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o)
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
@@ -507,7 +509,7 @@ func TestABootServesWhereItsModelFallbackReadAsThePaneUserNeverAnswers(t *testin
 	stood := paneusertest.StandIn(t, account, paneusertest.Stops())
 	cfg, panes := standInPaneUser(cfg, account, runOnlySwitch{read: stood.Switch, rest: &theHelpersWork{t: t}})
 	o := overrides{listen: heldListen, getenv: getenv, paneUser: panes}
-	var logged syncBuffer
+	var logged logtest.Buffer
 
 	startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logged, nil)))
 

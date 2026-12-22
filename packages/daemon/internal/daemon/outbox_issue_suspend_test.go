@@ -19,6 +19,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -323,7 +325,7 @@ func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 		})
 		t.Run(release.name+" that finds the Sandbox already gone", func(t *testing.T) {
 			rig, api, name := overSandbox(t, false)
-			var logs syncBuffer
+			var logs logtest.Buffer
 			rig.runner.log = jsonLogger(&logs)
 			rig.runner.backstop = time.Hour
 			var ended []string
@@ -622,7 +624,7 @@ type fenceRig struct {
 	engine    *workflow.Engine
 	admission *admit.Admission
 	// logs is everything the fixture logged, at debug, for a reader that reads a line of it.
-	logs *syncBuffer
+	logs *logtest.Buffer
 	root record.Issue
 	// rootSandbox is the root's own Sandbox, the one no child's departure may touch.
 	rootSandbox string
@@ -681,7 +683,7 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 	api := newIssueSandboxAPI(sandboxes...)
 	server := httptest.NewServer(api)
 	t.Cleanup(func() { cancel(); server.Close() })
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	runtimeCtx, stopRuntime := context.WithCancel(ctx)
 	t.Cleanup(stopRuntime)

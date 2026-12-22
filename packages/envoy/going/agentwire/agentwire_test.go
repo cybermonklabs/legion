@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testtmp"
+	"github.com/sjawhar/envoy/testtmp"
 )
 
 type countingReader struct {

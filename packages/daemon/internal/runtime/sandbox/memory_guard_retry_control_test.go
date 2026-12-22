@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -23,7 +25,7 @@ func TestMemoryGuardAKillTheReceiverRefusesTwiceAppliesOnTheThirdAttempt(t *test
 		{"controller_pod", "", controllerToken},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var logs lockedLog
+			var logs logtest.Buffer
 			calls := make(chan memoryKillCall, 4)
 			attempt := 0
 			receive := func(ctx context.Context, issue string, token claim.Token, podUID string, report shimwire.LauncherMemoryKill) error {

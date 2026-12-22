@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -42,7 +44,7 @@ func TestTheUnownedSweepReleasesAnUnusedPodAfterItsPauseEnds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newIdleRig(t)
-			var logs syncBuffer
+			var logs logtest.Buffer
 			rig.runner.log = slog.New(slog.NewJSONHandler(&logs, nil))
 			ctx := context.Background()
 			pausedUnusedPod(t, rig)

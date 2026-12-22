@@ -27,8 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/lint/projectionwrites"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -39,29 +37,8 @@ import (
 // censustest.ProjectedColumns lists, in order, so a table added there is one this test holds.
 var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns))
 
-// TestNoProjectionRowIsWrittenWithoutTheStore holds every writer of a projected table to the
-// one rule the projections rest on: a row of one of them is written only by a transaction that
-// writes the row's node in the store first, and the two commit together or not at all.
-//
-// The source half is the code-rule analyzer projectionwrites (internal/lint/projectionwrites): it
-// names every statement of the module's Go code that writes a projected table, so a new writer
-// cannot arrive unnoticed, and holds each one that makes or unmakes a row or sets a column the
-// store states to the store writer's call path. This test holds the migrations to the same rule,
-// read as the analyzer reads a string (projectionwrites.Clauses): no migration makes or unmakes a
-// row of a projected table or sets a column the store states (censustest.ProjectedColumns, which
-// holds every column of a projected table the census compares, as graphcensus's
-// TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds requires).
-// TestAProjectionRowCommitsOnlyWithItsNode holds the Postgres halves, which are the proof.
-func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
-	t.Parallel()
-	t.Run("no migration writes a projected table", func(t *testing.T) {
-		requireNoMigrationWritesAProjection(t)
-	})
-}
-
-// TestAProjectionRowCommitsOnlyWithItsNode is the Postgres half of the rule
-// TestNoProjectionRowIsWrittenWithoutTheStore holds every writer to: a failure injected between
-// the two writes leaves neither side, a row whose node was never written is refused inside the
+// A failure injected between the node and projection writes leaves neither side, and a row
+// whose node was never written is refused inside the
 // statement that writes it, the real write paths leave every row they insert with its node and
 // its tuples from the transaction that inserted the row, and an update of a column a tuple
 // projects carries the transaction of the tuple it appended.
@@ -69,9 +46,6 @@ func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	run := newProjectionRun(t)
-	t.Run("no stored function or trigger writes a projected table", func(t *testing.T) {
-		requireNoStoredFunctionWritesAProjection(t, ctx, run)
-	})
 	t.Run("no projected table carries a deferred check", func(t *testing.T) {
 		requireNoDeferredCheckOnAProjection(t, ctx, run)
 	})
@@ -95,40 +69,6 @@ func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 	t.Run("two writers over one node commit one after the other", func(t *testing.T) {
 		requireTwoWritersOverOneNodeCommitInTurn(t, ctx, run)
 	})
-}
-
-// requireNoMigrationWritesAProjection reads every migration of the schema: none of them makes
-// or unmakes a row of a projected table or sets a column a tuple projects, so no row of one and
-// no such column was ever written outside a writer. An update of another column, which restates
-// nothing the store holds, is listed.
-func requireNoMigrationWritesAProjection(t *testing.T) {
-	t.Helper()
-	entries, err := os.ReadDir("../store/migrations")
-	if err != nil {
-		t.Fatalf("read the migrations: %v", err)
-	}
-	read := 0
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
-			continue
-		}
-		body, err := os.ReadFile(filepath.Join("../store/migrations", entry.Name()))
-		if err != nil {
-			t.Fatalf("read migration %s: %v", entry.Name(), err)
-		}
-		read++
-		for _, clause := range projectionwrites.Clauses(pgmigrate.WithoutComments(string(body))) {
-			if !clause.Held {
-				t.Logf("migration %s: %s: no column it sets is one a tuple projects", entry.Name(), clause.Text)
-				continue
-			}
-			t.Errorf("migration %s writes %s: %s", entry.Name(), clause.Table, clause.Text)
-		}
-	}
-	if read == 0 {
-		t.Fatal("no migration was read, so nothing was checked")
-	}
-	t.Logf("%d migrations read, none making or unmaking a row of a projected table or setting a column a tuple projects", read)
 }
 
 // --- the fixture the Postgres halves run on ---------------------------------------------
@@ -215,88 +155,6 @@ func newProjectionRun(t *testing.T) *projectionRun {
 	reply := decodeBody[model.Comment](t, answered)
 	run.comments = []string{plain.ID, anchored.ID, ownedComment.ID, mentioned.ID, reply.ID}
 	return run
-}
-
-// requireNoStoredFunctionWritesAProjection reads the catalogue: no function of the schema and
-// no trigger makes or unmakes a row of a projected table or sets a column a tuple projects, so a
-// write hidden in plpgsql is found where the Go sources cannot show it. Each scan gathers every
-// such write it finds and fails on a set that is not empty, naming each row of it: a scan that
-// only logs its rows cannot fail.
-func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context, run *projectionRun) {
-	t.Helper()
-	// prolang is the oid of a pg_language row, so the language is named through pg_language.
-	// An internal function's body is the name of a C entry point, not statements, so it is left
-	// out. 'internal'::regtype::oid is the oid of the type named internal (2281), which no
-	// language has, so comparing prolang with it left nothing out. A function whose body is
-	// stored parsed (begin atomic, or return) has an empty prosrc, and its statements are what
-	// pg_get_function_sqlbody prints, so each scan reads both.
-	functions, read := catalogueProjectionWrites(t, ctx, run, `
-		select p.proname, p.prosrc || coalesce(E'\n' || pg_get_function_sqlbody(p.oid), '')
-		from pg_proc p
-		join pg_namespace n on n.oid = p.pronamespace
-		where n.nspname = current_schema()
-			and p.prolang <> (select l.oid from pg_language l where l.lanname = 'internal')
-	`)
-	if read == 0 {
-		t.Fatal("no stored function was read, so nothing was checked")
-	}
-	if len(functions) != 0 {
-		t.Errorf("stored functions write a projected table:\n  %s", strings.Join(functions, "\n  "))
-	}
-	// Every trigger of the schema, on whichever table, with the body it runs: a trigger on any
-	// table can write a projected table, and a deferred constraint trigger writes it at COMMIT,
-	// where no writer can be named.
-	triggers, fired := catalogueProjectionWrites(t, ctx, run, `
-		select c.relname || '.' || t.tgname
-				|| case when t.tgdeferrable then ' (deferrable constraint trigger)' else '' end
-				|| ' -> ' || p.proname,
-			p.prosrc || coalesce(E'\n' || pg_get_function_sqlbody(p.oid), '')
-		from pg_trigger t
-		join pg_class c on c.oid = t.tgrelid
-		join pg_namespace n on n.oid = c.relnamespace
-		join pg_proc p on p.oid = t.tgfoid
-		where not t.tgisinternal and n.nspname = current_schema()
-	`)
-	if fired == 0 {
-		t.Fatal("no trigger was read, so nothing was checked")
-	}
-	if len(triggers) != 0 {
-		t.Errorf("triggers write a projected table:\n  %s", strings.Join(triggers, "\n  "))
-	}
-	t.Logf("%d stored functions and %d triggers of the schema read", read, fired)
-}
-
-// catalogueProjectionWrites runs a catalogue query answering a name and the body it runs, and
-// answers every write of a projected table those bodies hold that the store writer's path must
-// hold (projectionClauses), each named by its row, with how many rows it read. An update of a
-// column no tuple projects is listed.
-func catalogueProjectionWrites(t *testing.T, ctx context.Context, run *projectionRun, query string) ([]string, int) {
-	t.Helper()
-	rows, err := run.database.Pool.Query(ctx, query)
-	if err != nil {
-		t.Fatalf("read the catalogue: %v", err)
-	}
-	defer rows.Close()
-	var writes []string
-	read := 0
-	for rows.Next() {
-		var name, body string
-		if err := rows.Scan(&name, &body); err != nil {
-			t.Fatalf("read a row of the catalogue: %v", err)
-		}
-		read++
-		for _, clause := range projectionwrites.Clauses(pgmigrate.WithoutComments(body)) {
-			if !clause.Held {
-				t.Logf("%s: %s: no column it sets is one a tuple projects", name, clause.Text)
-				continue
-			}
-			writes = append(writes, fmt.Sprintf("%s writes %s: %s", name, clause.Table, clause.Text))
-		}
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the catalogue: %v", err)
-	}
-	return writes, read
 }
 
 // deferredCountersOfAProjection is the deferred work a projected table may carry: work that

@@ -14,13 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // unsubscribeBody is the body of an unsubscribe of topics from sessionID, as the plugin sends it.
@@ -108,7 +108,7 @@ func newPromptSessionConsumerRig(t *testing.T, streamURL, consumerURL string) *s
 	if err := sessions.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("warm session cache: %v", err)
 	}
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	logger := logging.NewWithWriter("test-machine", logs)
 	t.Cleanup(func() {
 		if t.Failed() {

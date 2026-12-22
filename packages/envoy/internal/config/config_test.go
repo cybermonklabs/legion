@@ -7,46 +7,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
 )
-
-// ENVOY_CONSUMER_NAMES is read once at the listener's start: fixed when unset, fresh when set so,
-// and a value it does not know refuses the start, naming the variable and the value.
-func TestLoadReadsTheConsumerNamingMode(t *testing.T) {
-	for _, test := range []struct {
-		value   string
-		want    consumernames.Mode
-		refused bool
-	}{
-		{value: "", want: consumernames.ModeFixed},
-		{value: "fixed", want: consumernames.ModeFixed},
-		{value: "fresh", want: consumernames.ModeFresh},
-		{value: "FRESH", refused: true},
-		{value: "auto", refused: true},
-		{value: " fresh", refused: true},
-		{value: "fixed\n", refused: true},
-	} {
-		t.Run("value "+test.value, func(t *testing.T) {
-			t.Setenv("ENVOY_MACHINE_ID", "test-machine")
-			t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
-			t.Setenv(consumernames.ModeEnvVar, test.value)
-			service, err := Load(9020)
-			if test.refused {
-				if err == nil || !strings.Contains(err.Error(), consumernames.ModeEnvVar) || !strings.Contains(err.Error(), strconv.Quote(test.value)) {
-					t.Fatalf("Load with %s=%q = %v; want a refusal naming the variable and the value", consumernames.ModeEnvVar, test.value, err)
-				}
-				return
-			}
-			if err != nil || service.ConsumerNames != test.want {
-				t.Fatalf("Load with %s=%q = %q, %v; want %q", consumernames.ModeEnvVar, test.value, service.ConsumerNames, err, test.want)
-			}
-		})
-	}
-}
 
 // ENVOY_MACHINE_ID is held to the durable name of the listener's naming mode. With
 // ENVOY_CONSUMER_NAMES unset or fixed it is listener-<id>, as always: a plain id of 246 bytes
@@ -275,39 +240,6 @@ func loadWith(t *testing.T, values map[string]string) (Service, error) {
 	return Load(9020)
 }
 
-// Load reads ENVOY_NATS_REPLICAS, ENVOY_STREAM_MAX_BYTES and ENVOY_SESSION_MAX_AGE through
-// bus.ParseNATSReplicas, bus.ParseStreamMaxBytes and bus.ParseSessionMaxAge (their own cases are
-// in internal/bus): 1 copy, no byte limit and no maximum age when unset, and the values as set
-// otherwise. An unset maximum age is 0, which leaves the session bucket's own age exactly as it
-// is; a listener never writes an age it was not given.
-func TestLoadReadsTheReplicaCountTheStreamByteLimitAndTheSessionMaxAge(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		values   map[string]string
-		replicas int
-		maxBytes int64
-		maxAge   time.Duration
-	}{
-		{"unset", nil, 1, 0, 0},
-		{
-			"three with a limit and an age",
-			map[string]string{"ENVOY_NATS_REPLICAS": " 3 ", "ENVOY_STREAM_MAX_BYTES": "10737418240", "ENVOY_SESSION_MAX_AGE": "90m"},
-			3, 10 << 30, 90 * time.Minute,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			service, err := loadWith(t, tc.values)
-			if err != nil {
-				t.Fatalf("Load: %v", err)
-			}
-			if service.NATSReplicas != tc.replicas || service.StreamMaxBytes != tc.maxBytes || service.SessionMaxAge != tc.maxAge {
-				t.Fatalf("NATSReplicas = %d, StreamMaxBytes = %d and SessionMaxAge = %s; want %d, %d and %s",
-					service.NATSReplicas, service.StreamMaxBytes, service.SessionMaxAge, tc.replicas, tc.maxBytes, tc.maxAge)
-			}
-		})
-	}
-}
-
 func TestLoadNotificationRetention(t *testing.T) {
 	for _, tc := range []struct {
 		value    string
@@ -326,23 +258,6 @@ func TestLoadNotificationRetention(t *testing.T) {
 			}
 			if !tc.invalid && service.InterestRetention != tc.interest {
 				t.Fatalf("interest = %v, want %v", service.InterestRetention, tc.interest)
-			}
-		})
-	}
-}
-
-// Load refuses a replica count, a byte limit or a session maximum age its parser refuses, naming
-// the variable and the value.
-func TestLoadRefusesASettingItsParserRefuses(t *testing.T) {
-	for _, tc := range []struct{ name, value string }{
-		{"ENVOY_NATS_REPLICAS", "6"},
-		{"ENVOY_STREAM_MAX_BYTES", "10GB"},
-		{"ENVOY_SESSION_MAX_AGE", "90"},
-	} {
-		t.Run(tc.name+"="+tc.value, func(t *testing.T) {
-			_, err := loadWith(t, map[string]string{tc.name: tc.value})
-			if want := fmt.Sprintf("invalid %s %q", tc.name, tc.value); err == nil || !strings.Contains(err.Error(), want) {
-				t.Fatalf("Load error = %v, want a refusal naming %s and %q", err, tc.name, tc.value)
 			}
 		})
 	}

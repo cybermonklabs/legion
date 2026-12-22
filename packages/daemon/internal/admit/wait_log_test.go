@@ -8,9 +8,10 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 // A root that waits on unfinished Dispatch issues is logged waiting once for each set of issues it
@@ -28,7 +29,7 @@ func TestAWaitIsLoggedOncePerSetOfBlockersAndOnceAtItsEnd(t *testing.T) {
 		waits  = waitMessage
 		ended  = waitEndMessage
 	)
-	var logged testlog.Buffer
+	var logged logtest.Buffer
 	pool, admission := rootWaiting(t, &logged, root, []string{first, second}, first)
 	// names says whether line, a line of the log, names root as its issue and blockers, in whatever
 	// order, as its blockers.
@@ -94,7 +95,7 @@ func namesWait(line map[string]any, issue string, blockers ...string) bool {
 // rootWaiting is where each rule below starts: an admission of one slot that logs JSON into
 // logged, root waiting in todo on blockers, in the order Dispatch lists them and with its repeats,
 // and each issue of open in progress.
-func rootWaiting(t *testing.T, logged *testlog.Buffer, root string, open []string, blockers ...string) (*pgxpool.Pool, *Admission) {
+func rootWaiting(t *testing.T, logged *logtest.Buffer, root string, open []string, blockers ...string) (*pgxpool.Pool, *Admission) {
 	t.Helper()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(logged, nil)))
@@ -127,7 +128,7 @@ func TestAWaitIsTheSetOfIssuesItsRootWaitsOn(t *testing.T) {
 		second = "LEGION-SECOND"
 	)
 	t.Run("the same issues in another order or with a repeat", func(t *testing.T) {
-		var logged testlog.Buffer
+		var logged logtest.Buffer
 		pool, admission := rootWaiting(t, &logged, root, []string{first, second}, first, second)
 
 		tick(t, pool, admission, "tick")
@@ -140,7 +141,7 @@ func TestAWaitIsTheSetOfIssuesItsRootWaitsOn(t *testing.T) {
 		}
 	})
 	t.Run("a repeat, then another issue", func(t *testing.T) {
-		var logged testlog.Buffer
+		var logged logtest.Buffer
 		pool, admission := rootWaiting(t, &logged, root, []string{first, second}, first, first)
 
 		tick(t, pool, admission, "tick")
@@ -167,7 +168,7 @@ func TestAPassAHoldStopsAtAWaitingRootLeavesItsWaitAsLogged(t *testing.T) {
 		root  = "LEGION-ROOT"
 		first = "LEGION-FIRST"
 	)
-	var logged testlog.Buffer
+	var logged logtest.Buffer
 	pool, admission := rootWaiting(t, &logged, root, []string{first}, first)
 
 	tick(t, pool, admission, "tick")
@@ -200,7 +201,7 @@ func TestARootThatLeavesTheLineEndsItsWaitOnce(t *testing.T) {
 		root  = "LEGION-ROOT"
 		first = "LEGION-FIRST"
 	)
-	var logged testlog.Buffer
+	var logged logtest.Buffer
 	pool, admission := rootWaiting(t, &logged, root, []string{first}, first)
 
 	tick(t, pool, admission, "tick")

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // grantedConnection connects to uri as the nkey user whose seed is seed, with options, and
@@ -105,9 +106,9 @@ func nextMsg(t *testing.T, sub *natsgo.Subscription, what string) *natsgo.Msg {
 //     allow list as a filter (client.go:3474-3480, Sublist.MatchFilter at sublist.go:565-596), and
 //     the entry notifications.envoy.deliver.* covers one token past the prefix, not ">".
 func TestTheEdgeGrantsConsumerCallsReachPastItsPublishList(t *testing.T) {
-	edgeSeed, edgeKey := testnats.User(t)
-	sharedSeed, sharedKey := testnats.User(t)
-	readerSeed, readerKey := testnats.User(t)
+	edgeSeed, edgeKey := testnkeys.User(t)
+	sharedSeed, sharedKey := testnkeys.User(t)
+	readerSeed, readerKey := testnkeys.User(t)
 	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
 	_, uri := testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
@@ -211,8 +212,8 @@ func TestTheEdgeGrantsConsumerCallsReachPastItsPublishList(t *testing.T) {
 // receipt family is refused naming the family, and edge-b reads its own family's receipt, the
 // control that a subscription edge-b holds is delivered.
 func TestAnEdgeMachineAnswersAnotherMachinesFrameAndReadsOnlyItsOwnReceipts(t *testing.T) {
-	aSeed, aKey := testnats.User(t)
-	bSeed, bKey := testnats.User(t)
+	aSeed, aKey := testnkeys.User(t)
+	bSeed, bKey := testnkeys.User(t)
 	a, b := edge(t, "edge-a", "PRIV"), edge(t, "edge-b", "PRIV")
 	_, uri := testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: aKey, Publish: a.Publish, Subscribe: a.Subscribe},
@@ -263,9 +264,9 @@ func TestAnEdgeMachineAnswersAnotherMachinesFrameAndReadsOnlyItsOwnReceipts(t *t
 func TestTheEdgeCannotPublishADispatchEvent(t *testing.T) {
 	const subject = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
 	const marker = "notifications.agent.marker"
-	edgeSeed, edgeKey := testnats.User(t)
-	listenerSeed, listenerKey := testnats.User(t)
-	readerSeed, readerKey := testnats.User(t)
+	edgeSeed, edgeKey := testnkeys.User(t)
+	listenerSeed, listenerKey := testnkeys.User(t)
+	readerSeed, readerKey := testnkeys.User(t)
 	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("example-hub")
 	server, uri := testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
@@ -392,9 +393,9 @@ func publishOutcome(t *testing.T, uri, seed string, reader *natsgo.Subscription,
 // publish on every one of these subjects: a refusal of the edge's is its grant's, not a subject the
 // reader cannot see.
 func TestTheEdgeGrantPublishesOnlyItsOwnLanes(t *testing.T) {
-	edgeSeed, edgeKey := testnats.User(t)
-	listenerSeed, listenerKey := testnats.User(t)
-	readerSeed, readerKey := testnats.User(t)
+	edgeSeed, edgeKey := testnkeys.User(t)
+	listenerSeed, listenerKey := testnkeys.User(t)
+	readerSeed, readerKey := testnkeys.User(t)
 	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("m")
 	_, uri := testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},

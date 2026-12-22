@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // TestCopyMetaRefusesAFileThatIsNotAJSONObject: loadgen run refuses, before any connection, a

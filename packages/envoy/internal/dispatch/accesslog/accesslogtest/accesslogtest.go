@@ -4,8 +4,8 @@
 // read them so: accesslog itself, whose tests write the line; internal/dispatch/store, whose
 // tracer adds to the timings; and internal/dispatch/api and internal/dispatch/routes, whose
 // routes write the line for real. It is an ordinary package rather than a _test.go file because
-// Go cannot share test-only code across packages (internal/logtest says the same), and it imports
-// nothing of accesslog, whose own tests import it: they hold Message to accesslog.Message.
+// Go cannot share test-only code across packages (logtest says the same), and it imports
+// nothing of accesslog, whose own tests import it.
 package accesslogtest
 
 import (
@@ -15,8 +15,7 @@ import (
 	"testing"
 )
 
-// Message is the msg every access-log line carries, accesslog.Message, which accesslog's own
-// tests hold this copy to.
+// Message is the msg every access-log line carries, accesslog.Message.
 const Message = "dispatch: request"
 
 // Lines are the access-log lines of logged, a log written by slog's text handler as cmd/dispatch

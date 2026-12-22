@@ -37,6 +37,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -389,7 +391,7 @@ func (p branchlessPod) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator
 func (r *tasksRig) bootBranchless() {
 	r.t.Helper()
 	if r.logs == nil {
-		r.logs, r.readClock = &syncBuffer{}, newSwitchClock(supervise.RealClock{})
+		r.logs, r.readClock = &logtest.Buffer{}, newSwitchClock(supervise.RealClock{})
 	}
 	r.pod = &tasksPod{Runtime: fake.NewRuntime(), rig: r, pods: map[string]string{}, copies: map[string]podCopy{}}
 	r.pod.InPod = true

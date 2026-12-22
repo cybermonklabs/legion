@@ -15,6 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testskip"
+
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -104,7 +107,7 @@ func requireWatchman(t *testing.T) string {
 	t.Helper()
 	program, err := exec.LookPath("watchman")
 	if err != nil {
-		skipOutsideCI(t, "no watchman on PATH: %v", err)
+		testskip.SkipOutsideCI(t, "no watchman on PATH: %v", err)
 	}
 	return program
 }
@@ -166,7 +169,7 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 	t.Cleanup(func() { watchmanRestartDelay = previousDelay })
 	useContainerInit(t, true)
 
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	ctx, cancel := context.WithCancel(context.Background())
 	sock, done := serveWatchman(ctx, Config{RolesDir: rolesDir, Workspace: f.ws, WatchmanDir: stateDir}, &roleLog{stdout: log, stderr: log}, &pidGuard{})
 	t.Cleanup(func() {
@@ -362,7 +365,7 @@ func TestALauncherServesNoWatchmanWhereThePodHasNoIssueWorkspace(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			useContainerInit(t, tc.first)
-			log := &lockedBuffer{}
+			log := &logtest.Buffer{}
 			sock, done := serveWatchman(context.Background(), Config{RolesDir: t.TempDir(), Workspace: tc.workspace, WatchmanDir: t.TempDir()}, &roleLog{stdout: log, stderr: log}, &pidGuard{})
 			select {
 			case <-done:

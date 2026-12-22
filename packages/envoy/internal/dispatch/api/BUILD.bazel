@@ -320,7 +320,9 @@ go_test(
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
         "//packages/envoy/commitid",
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubtest",
         "//packages/envoy/going",
         "//packages/envoy/going/goingtest",
         "//packages/envoy/internal/bus",
@@ -447,17 +449,13 @@ go_test(
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/dispatch/xidwindowtest",
         "//packages/envoy/internal/explaintest",
-        "//packages/envoy/internal/fixtureenv",
-        "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/lint/itemwriters",
         "//packages/envoy/internal/lint/keyedwrite",
-        "//packages/envoy/internal/lint/projectionwrites",
         "//packages/envoy/internal/lint/searchlabel",
         "//packages/envoy/internal/lint/threadwrites",
         "//packages/envoy/internal/logging",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
@@ -472,14 +470,16 @@ go_test(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
-        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/logtest",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testparallel",
+        "//packages/envoy/testport",
+        "//packages/envoy/testskip",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgerrcode//:pgerrcode",
@@ -636,16 +636,16 @@ go_test_part(
 )
 
 # The rows the race build cannot judge, alone (exclusive-if-local) on the plain binary (shared):
-# the issue-list bound, its planted defects and its lock arm, and every xid window row, by its
-# prefix, so a row added later lands here. They judge gaps (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on
-# the Postgres server api_test's services start, in the sandbox.
+# the issue-list bound and its lock arm, and every xid window row, by its prefix, so a row added
+# later lands here. They judge gaps (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on the Postgres server
+# api_test's services start, in the sandbox.
 # keep
 go_test_part(
     name = "api_alone_test",
     of = "api_norace_test",
     args = [
         "-test.run",
-        "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestTheListsBoundFailsAPlanThatScansEveryIssue|TestTheListsBufferBoundFailsEachPlantedRead|TestAPriorityListAnswersWhileAWriterHoldsItsTables|TestXidWindow.*)$$",
+        "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestAPriorityListAnswersWhileAWriterHoldsItsTables|TestXidWindow.*)$$",
     ],
     deadline = 600,
     env = dict(

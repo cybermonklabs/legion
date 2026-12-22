@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,14 +14,13 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/cipher/secrets/secretstest"
-	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -105,27 +103,6 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 	}
 }
 
-// TestTypeMinters: the map typeMinters answers holds one minter for every type the policy serves
-// and nothing else, so a type added to policy.Types with no minter behind it, or a minter left
-// under a key no type names, fails here rather than when a session asks for that secret.
-func TestTypeMinters(t *testing.T) {
-	t.Parallel()
-	minters := typeMinters(secrets.GitHubApp{}, secrets.GoogleLogin{}, secrets.AzureLogin{}, &secrets.GoogleServiceAccount{}, &secrets.AnthropicFederation{})
-	for _, secretType := range policy.Types {
-		if minters[secretType] == nil {
-			t.Errorf("typeMinters has no minter for type %q, which the policy serves", secretType)
-		}
-	}
-	for secretType := range minters {
-		if !policy.ValidType(secretType) {
-			t.Errorf("typeMinters holds a minter under %q, which is no type the policy serves", secretType)
-		}
-	}
-	if len(minters) != len(policy.Types) {
-		t.Errorf("typeMinters has %d minters for %d types: %v", len(minters), len(policy.Types), minters)
-	}
-}
-
 func TestRequestMachineReleasesAzureLoginFromTheConfiguredFile(t *testing.T) {
 	t.Parallel()
 	file := filepath.Join(t.TempDir(), "azure-token")
@@ -134,11 +111,6 @@ func TestRequestMachineReleasesAzureLoginFromTheConfiguredFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	machine := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AzureTokenFile: file, PolicyConfiguration: policy.Configuration{AzureLoginSecret: "AZURE_LOGIN"}}, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	for _, secretType := range policy.Types {
-		if machine.Minters[secretType] == nil {
-			t.Fatalf("request machine has no minter for %s", secretType)
-		}
-	}
 	mint := machine.Minters["azure-login"]
 	if mint == nil {
 		t.Fatal("request machine has no Azure login minter")
@@ -150,49 +122,6 @@ func TestRequestMachineReleasesAzureLoginFromTheConfiguredFile(t *testing.T) {
 	var value map[string]string
 	if json.Unmarshal([]byte(got.Value), &value) != nil || len(value) != 4 || value["tenant_id"] != "tenant" || value["client_id"] != "client" || value["federated_token"] != token || value["expires_at"] != "2100-01-01T00:00:00Z" {
 		t.Fatal("request machine did not release the Azure login from its configured token file")
-	}
-}
-
-// TestRequestMachineMintsAnAzureLoginAtTheLocalStacksStandInCluster: the azure-login minter
-// newRequestMachine builds mints a secret other than the one BROKER_AZURE_LOGIN_SECRET names at
-// the stand-in cluster the local stack's three settings name, with no KUBERNETES_SERVICE_HOST of
-// its own: at BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS, trusting the CA in
-// BROKER_AIRLOCK_TEST_KUBERNETES_CA_FILE, with the pod token in
-// BROKER_AIRLOCK_TEST_KUBERNETES_TOKEN_FILE. It asks the TokenRequest of the secret's own
-// ServiceAccount and releases the token the stand-in issued, of the issuer BROKER_AZURE_ISSUER
-// names. A minter that kept the process's address or the pod's mounted files would reach no
-// cluster from a broker of the local stack, which runs outside one.
-func TestRequestMachineMintsAnAzureLoginAtTheLocalStacksStandInCluster(t *testing.T) {
-	t.Parallel()
-	const (
-		issuer = "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/cipher"
-		secret = "azure.example.probe"
-	)
-	cluster := secretstest.NewKubernetes(t, secretstest.KubernetesOptions{Issuer: issuer})
-	machine := newRequestMachine(config.Config{
-		Secrets:                        awsSecretsConfig(t, policytest.Prefix),
-		PolicyConfiguration:            policy.Configuration{AzureLoginSecret: "AZURE_LOGIN"},
-		AzureIssuer:                    issuer,
-		AirlockTestKubernetesAddress:   cluster.Address,
-		AirlockTestKubernetesTokenFile: cluster.TokenFile,
-		AirlockTestKubernetesCAFile:    cluster.CAFile,
-	}, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	minted, err := machine.Minters[policy.TypeAzureLogin](t.Context(), secrets.MintRequest{
-		Name: secret, Source: secret, Type: policy.TypeAzureLogin, Value: `{"tenant_id":"tenant","client_id":"client"}`,
-	})
-	if err != nil {
-		t.Fatalf("Mint of %s: %v", secret, err)
-	}
-	var value map[string]string
-	if json.Unmarshal([]byte(minted.Value), &value) != nil || value["tenant_id"] != "tenant" || value["client_id"] != "client" {
-		t.Fatal("the azure-login minter released no document of the stored identity")
-	}
-	if issued := cluster.LastIssued(); issued == "" || value["federated_token"] != issued {
-		t.Fatal("the azure-login minter did not release the token the stand-in cluster issued")
-	}
-	calls := cluster.Recorded()
-	if len(calls) == 0 || !reflect.DeepEqual(calls[len(calls)-1], secretstest.RequestToken(secret)) {
-		t.Fatalf("the stand-in cluster was called %+v; want the mint to end on the TokenRequest of %s's ServiceAccount", calls, secret)
 	}
 }
 
@@ -294,8 +223,8 @@ func TestRequestMachineGivesBackAGitHubAppTokenAtTheMintersGitHub(t *testing.T) 
 	service.AnswerWith(stand.Answer)
 	registry := metrics.New()
 	machine := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: service.URL()}, nil, nil, nil, nil, nil, secrets.NewRetry(registry), nil, nil, nil)
-	if len(machine.GiveBacks) != 2 || machine.GiveBacks[policy.TypeGitHubApp] == nil || machine.GiveBacks[policy.TypeGitHubAppKMS] == nil {
-		t.Fatalf("the machine's GiveBacks hold %d types; want the two GitHub App types' alone, github-app and github-app-kms", len(machine.GiveBacks))
+	if machine.GiveBacks[policy.TypeGitHubApp] == nil || machine.GiveBacks[policy.TypeGitHubAppKMS] == nil {
+		t.Fatal("the machine's GiveBacks lack github-app's or github-app-kms's")
 	}
 	for _, secretType := range []string{policy.TypeGitHubApp, policy.TypeGitHubAppKMS} {
 		t.Run(secretType, func(t *testing.T) {

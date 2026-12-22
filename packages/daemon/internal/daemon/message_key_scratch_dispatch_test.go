@@ -20,6 +20,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -384,7 +386,7 @@ func TestANoticePostStoppedBeforeItsRowSettlesPostsOnceAfterARestart(t *testing.
 	}
 	suggestNoText(t, scratch.base, scratch.token, issue)
 	endRequestKey(t, scratch, messageKey("LEGION", id))
-	var logs syncBuffer
+	var logs logtest.Buffer
 	r.restart(t, id, jsonLogger(&logs))
 	if got := markedEvents(t, scratch.base, scratch.token, issue, marker); !slices.Equal(got, []string{"comment.created"}) {
 		t.Fatalf("after the restart, the events that carry the notice's marker = %q, want still the one comment.created", got)

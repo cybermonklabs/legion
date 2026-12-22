@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -425,7 +425,7 @@ func TestGitHubHandler(t *testing.T) {
 // and pages no one, while a publish that failed still logs the failure. Either line names, after
 // the error, the delivery, its event and the topic whose publish did not complete.
 func TestAPublishRefusedAsTooLargeIsNotLoggedAsAFailure(t *testing.T) {
-	var logged capturedLog
+	var logged logtest.Buffer
 	previous, flags := log.Writer(), log.Flags()
 	log.SetOutput(&logged)
 	log.SetFlags(0)
@@ -462,7 +462,7 @@ func TestAPublishRefusedAsTooLargeIsNotLoggedAsAFailure(t *testing.T) {
 // answer stays the same. Another delivery that fails the same way logs the counted line again.
 // Each line names, after the error, its delivery, its event and, for a publish, its topic.
 func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
-	var logged capturedLog
+	var logged logtest.Buffer
 	previous, flags := log.Writer(), log.Flags()
 	log.SetOutput(&logged)
 	log.SetFlags(log.LstdFlags)
@@ -722,7 +722,7 @@ func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHa
 
 	bustest.FillStream(t, client)
 
-	var logged capturedLog
+	var logged logtest.Buffer
 	previous, flags := log.Writer(), log.Flags()
 	log.SetOutput(&logged)
 	log.SetFlags(log.LstdFlags)

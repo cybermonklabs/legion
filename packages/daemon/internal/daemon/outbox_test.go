@@ -22,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -1794,7 +1795,7 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 			t.Run(kind.name+", "+answer.name, func(t *testing.T) {
 				listener := newListenerStandIn(t, answer.status, answer.body)
 				runner, id, topic := kind.queue(t, listener)
-				logs := &syncBuffer{}
+				logs := &logtest.Buffer{}
 				runner.log = jsonLogger(logs)
 				queued, ok := outboxRowOf(t, runner.pool, id)
 				if !ok || queued.Kind != kind.kind {
@@ -5269,7 +5270,7 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 	refusal := &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CLOSED", Message: "issue is closed"}
 	client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-2", Status: "in_progress"}, postErr: refusal, statusErr: refusal}
 	publisher := &holderPublisher{}
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	runner := &outbox{
 		project: "legion", dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)),
 		pool: pool, records: records, dispatch: client, notices: publisher, supervisor: sup,
@@ -5500,7 +5501,7 @@ func TestTheRoutersNotFoundEndsADispatchWriteAndAStepRecordWaitsOnIt(t *testing.
 				Message: "no route for PUT /api/v1/issues/LEGION-2/steps/1f2e3d4c-5b6a-5978-8a9b-0c1d2e3f4a5b"}
 			client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-2", Status: "in_progress"}, recordErr: noStepRoute}
 			tc.meets(client, noRoute)
-			logs := &syncBuffer{}
+			logs := &logtest.Buffer{}
 			runner := &outbox{
 				project: "legion", dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)),
 				pool: pool, records: records, dispatch: client, notices: &holderPublisher{}, supervisor: sup,

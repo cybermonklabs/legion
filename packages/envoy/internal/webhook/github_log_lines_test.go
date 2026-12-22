@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -150,24 +149,6 @@ func TestAGitHubDeliveryWithNoHookTargetIsPublishedWithAnEmptyTarget(t *testing.
 	if got := envelopeTopics(githubStreamEnvelopes(t, client)); !slices.Equal(got, []string{topic}) {
 		t.Fatalf("the stream holds %v, want the push on %s", got, topic)
 	}
-}
-
-// capturedLog reads the lines written to the standard logger since the buffer was created or last
-// reset. Concurrent writes from other goroutines (such as NATS reconnect callbacks) share the
-// embedded logtest.Buffer's mutex; Reset and String are called on the test goroutine alone.
-type capturedLog struct {
-	logtest.Buffer
-	from int
-}
-
-// Reset marks the current end of the buffer so String returns only bytes logged after this call.
-func (l *capturedLog) Reset() {
-	l.from = l.Len()
-}
-
-// String returns everything logged since the buffer was created or last Reset.
-func (l *capturedLog) String() string {
-	return l.Buffer.String()[l.from:]
 }
 
 // captureLog sends the standard logger to a synchronized buffer with no date or time until the test

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const (
@@ -501,7 +502,7 @@ type heapPeerProcess struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
 	stdout *bufio.Reader
-	stderr *storetest.LockedLog
+	stderr *logtest.Buffer
 	done   bool
 }
 
@@ -523,7 +524,7 @@ func startHeapPeer(t *testing.T, serverURL, artifactID, login string) *heapPeerP
 	if err != nil {
 		t.Fatalf("open heap peer stdout: %v", err)
 	}
-	stderr := &storetest.LockedLog{}
+	stderr := &logtest.Buffer{}
 	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start heap peer child: %v", err)

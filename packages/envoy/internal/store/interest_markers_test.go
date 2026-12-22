@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // ownJSONLogs is a logger of the test's own that writes JSON records at DEBUG and up, and a
@@ -31,7 +33,7 @@ import (
 // runs beside the others (ownLogs is the same in text, at INFO and up).
 func ownJSONLogs(t *testing.T) (func() []map[string]any, *slog.Logger) {
 	t.Helper()
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	records := func() []map[string]any {
 		var records []map[string]any
 		for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
@@ -1035,7 +1037,7 @@ type grantedServer struct {
 // registry's bucket calls run on that client's clock, held to the test's give-up.
 func startGrantedServer(t *testing.T, deny []string, options ...OpenOption) grantedServer {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	quoted := make([]string, len(deny))
 	for i, subject := range deny {
 		quoted[i] = fmt.Sprintf("%q", subject)

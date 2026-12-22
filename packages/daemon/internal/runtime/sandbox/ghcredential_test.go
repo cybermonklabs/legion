@@ -19,6 +19,8 @@ import (
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -102,7 +104,7 @@ func TestASlotsGhFilesFollowItsClaimsRole(t *testing.T) {
 // the owner it rewrote.
 func TestTheRefresherRewritesOnlyTheOwnersWhoseGhFilesAreStale(t *testing.T) {
 	t.Parallel()
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	}))
@@ -192,7 +194,7 @@ func TestTheRefresherFollowsAReMintedLeaseIntoEveryRolesSecret(t *testing.T) {
 	first, second := "first", "second"
 	lease.Store(&first)
 	var refuse atomic.Bool
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 		credential := func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
@@ -283,7 +285,7 @@ func TestATickBuildsOneBundlePerAppRoleAndRepository(t *testing.T) {
 	t.Parallel()
 	var built sync.Map
 	var fail atomic.Bool
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	count := func(app appauth.AppRole) int {
 		asked, _ := built.LoadOrStore(app, new(atomic.Int64))
 		return int(asked.(*atomic.Int64).Load())
@@ -347,7 +349,7 @@ func TestAControllerIsRefreshedForTheOwnerItsSecretRecords(t *testing.T) {
 	// the recorded one by its refresh, which is what this test holds the tick to.
 	var asked atomic.Pointer[string]
 	asked.Store(new(string))
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	app := string(appOf(t, claim.RoleController))
 	// The project served sjawhar alone when the controller's pod was launched, and has since
 	// gained acme, which sorts before it.
@@ -566,7 +568,7 @@ func TestTheRefresherKeepsEveryLivePodsProvisioningTokenFresh(t *testing.T) {
 		tokens := &leaseTokens{}
 		first, second := "first", "second"
 		tokens.lease.Store(&first)
-		logs := &logBuffer{}
+		logs := &logtest.Buffer{}
 		g := newRig(t, nil, withLog(logs), withOptions(func(o *Options) { o.Tokens = tokens }))
 		repo := rootSpec(t).Repository
 		owner, cache := repo.Owner(), CacheSandboxName(testProject, repo)
@@ -700,7 +702,7 @@ func TestTheRefresherKeepsEveryLivePodsProvisioningTokenFresh(t *testing.T) {
 		tokens := &leaseTokens{}
 		first, second := "first", "second"
 		tokens.lease.Store(&first)
-		logs := &logBuffer{}
+		logs := &logtest.Buffer{}
 		g := newRig(t, nil, withLog(logs), withOptions(func(o *Options) { o.Tokens = tokens }))
 		repo := rootSpec(t).Repository
 		owner, cache := repo.Owner(), CacheSandboxName(testProject, repo)
@@ -749,7 +751,7 @@ func TestTheRefresherKeepsEveryLivePodsProvisioningTokenFresh(t *testing.T) {
 		tokens := &leaseTokens{}
 		first, second := "first", "second"
 		tokens.lease.Store(&first)
-		logs := &logBuffer{}
+		logs := &logtest.Buffer{}
 		g := newRig(t, nil, withLog(logs), withOptions(func(o *Options) { o.Tokens = tokens }))
 		owner := rootSpec(t).Repository.Owner()
 		unreadable := spawnIssue(t, g, "LEGION-313")
@@ -798,12 +800,12 @@ const (
 )
 
 // newCacheRefreshRig starts the refresher fixtures on the first GitHub lease.
-func newCacheRefreshRig(t *testing.T) (*rig, *leaseTokens, *logBuffer) {
+func newCacheRefreshRig(t *testing.T) (*rig, *leaseTokens, *logtest.Buffer) {
 	t.Helper()
 	tokens := &leaseTokens{}
 	first := "first"
 	tokens.lease.Store(&first)
-	logs := &logBuffer{}
+	logs := &logtest.Buffer{}
 	return newRig(t, nil, withLog(logs), withOptions(func(o *Options) { o.Tokens = tokens })), tokens, logs
 }
 
@@ -1495,9 +1497,9 @@ func TestTheRefresherKeepsARenamedIssuesWriteLeaseInItsOwnDirectory(t *testing.T
 // of sjawhar's, so the pair resolves while the App is installed on both owners: the case where the
 // directory a request is answered from turns on the repository and not on the owner. It answers
 // the rig, the issue pod's name, the architect's Secret's name and App, and the runtime's log.
-func renamedIssueOnBothOwners(t *testing.T) (g *rig, pod, name string, app appauth.AppRole, logs *lockedLog) {
+func renamedIssueOnBothOwners(t *testing.T) (g *rig, pod, name string, app appauth.AppRole, logs *logtest.Buffer) {
 	t.Helper()
-	logs = &lockedLog{}
+	logs = &logtest.Buffer{}
 	g = newRig(t, nil, withOptions(servingRenamed(servingSmoke, otherOfRecordedOwner)), withOptions(func(o *Options) {
 		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	}))
@@ -1699,7 +1701,7 @@ func TestAControllersRefreshKeepsItsInstalledDefaultOwnerAfterItsIssuesClose(t *
 	var live atomic.Pointer[[]ghrepo.Repository]
 	live.Store(&both)
 	listed := func() []ghrepo.Repository { return *live.Load() }
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 		served := servesOneOf(listed)
@@ -1742,7 +1744,7 @@ func TestAControllerRefreshRetriesWhenItsDefaultInstallationReturns(t *testing.T
 	var installations atomic.Pointer[[]ghrepo.Repository]
 	installations.Store(&both)
 	listed := func() []ghrepo.Repository { return *installations.Load() }
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 		served := servesOneOf(func() []ghrepo.Repository { return both })
@@ -1909,7 +1911,7 @@ func TestACredentialRefreshGoesOnAfterTheServedNamesMovedTheRoutedDefault(t *tes
 			served := servesOneOf(listed)
 			renames := ghrepo.MustRenames(smokeRename)
 			installed, left := appauth.NewInstalled(), appauth.NewLeftOut()
-			leases, installs, logs := &namedLeases{}, installedOnOwners(dirs), &lockedLog{}
+			leases, installs, logs := &namedLeases{}, installedOnOwners(dirs), &logtest.Buffer{}
 			g := newRig(t, nil, withOptions(func(o *Options) {
 				o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 				o.CacheRepositories = listed

@@ -16,13 +16,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -458,7 +459,7 @@ func TestAMergeReadLogsEachReadOfItsIssueResults(t *testing.T) {
 	const resultsMerge, productionMerge = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
 	earlier, later, latest := mergeReadStart.Add(-72*time.Hour), mergeReadStart.Add(-48*time.Hour), mergeReadStart.Add(-24*time.Hour)
 	r := newMergeReadRig(t)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	r.runner.log = jsonLogger(logs)
 	r.clearedClock(41)
 	r.productionCheck(0, productionMerge)
@@ -800,7 +801,7 @@ func TestARefreshAskedWhileTheLinksAreReadIsKept(t *testing.T) {
 func TestAMergeReadWhoseAnswerDoesNotApplyFails(t *testing.T) {
 	t.Parallel()
 	r := newMergeReadRig(t)
-	logs := &testlog.Buffer{}
+	logs := &logtest.Buffer{}
 	r.runner.log = slog.New(slog.NewJSONHandler(logs, nil))
 	r.clearedClock(41)
 	r.github.pulls["acme/widgets#41"] = mergeReadPull{branch: "legion/ACME-1", head: "h41", merge: "m41", merged: true, at: mergeReadStart}

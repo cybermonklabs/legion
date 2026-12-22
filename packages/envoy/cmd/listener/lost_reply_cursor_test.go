@@ -7,10 +7,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // A kept-lane walk's last cursor write, whose acknowledgement the connection's drop lost while the
@@ -34,7 +34,7 @@ func TestAKeptLaneCursorWriteWhoseAckTheDropLostIsReadBackAsLanded(t *testing.T)
 	t.Cleanup(client.Close)
 	const role = "lost-cursor-role"
 	lane := &roleKeepLaneCursor{
-		cfg:     listenerDeliveryHandlerConfig{client: client, logger: logging.NewWithWriter("test", &cmdtest.LockedBuffer{})},
+		cfg:     listenerDeliveryHandlerConfig{client: client, logger: logging.NewWithWriter("test", &logtest.Buffer{})},
 		role:    role,
 		subject: bus.KeptRoleCursorSubject(role),
 	}

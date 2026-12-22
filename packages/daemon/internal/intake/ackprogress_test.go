@@ -16,6 +16,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -177,7 +179,7 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *
 	// Watched before the daemon opens, so no signal of the held fact's can be made before the
 	// subscription that counts it exists.
 	progress := watchProgressSignals(t, js)
-	spec := consumerSpec(&lockedBuffer{})
+	spec := consumerSpec(&logtest.Buffer{})
 	// The fake Dispatch the backlog's events are read back from.
 	feed := newDispatchFeed()
 	spec.ReadDispatchEvent = feed.read
@@ -449,7 +451,7 @@ func TestTheProgressSignalStopsWhenItsHandlerEnds(t *testing.T) {
 		// its question of a stop() that has a tick in flight for certain rather than of one that
 		// happens to have caught a tick.
 		counted := &countedProgress{Msg: message, blocks: make(chan struct{})}
-		stop := keepInProgress(context.Background(), counted, progressEvery, slog.New(slog.NewTextHandler(&lockedBuffer{}, nil)))
+		stop := keepInProgress(context.Background(), counted, progressEvery, slog.New(slog.NewTextHandler(&logtest.Buffer{}, nil)))
 		free := sync.OnceFunc(func() { close(counted.blocks) })
 		// A wait that fails leaves the keeper running on a tick nothing freed, so the row frees the
 		// tick first and ends the keeper after it: stop() waits for the goroutine that tick holds,
@@ -551,7 +553,7 @@ const nakFailure = "retryable intake processing failure"
 // and no other, so the row's other retry measures the delay the nak asked for with nothing of the
 // row's own added to it.
 type heldNak struct {
-	buffer lockedBuffer
+	buffer logtest.Buffer
 	hold   time.Duration
 
 	mu    sync.Mutex
@@ -614,7 +616,7 @@ func TestTheProgressSignalStopsBeforeTheNakThatKeepsItsDelay(t *testing.T) {
 
 	// The keeper ticks every third of AckWait, so a hold of a third and a bit covers a whole
 	// interval whenever it starts.
-	spec := consumerSpec(&lockedBuffer{})
+	spec := consumerSpec(&logtest.Buffer{})
 	feed := newDispatchFeed()
 	spec.ReadDispatchEvent = feed.read
 	spec.AckWait, spec.NakDelay = 2*time.Second, 50*time.Millisecond
@@ -682,7 +684,7 @@ func TestTheProgressSignalsHandlerIsCutAtItsLimit(t *testing.T) {
 	// Not parallel: it bounds the cut at twice its 600 ms limit, a wall-clock bound the load of tests beside it can cross.
 	pool := migratedPool(t)
 	js, _ := testJetStream(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := consumerSpec(logs)
 	feed := newDispatchFeed()
 	spec.ReadDispatchEvent = feed.read
@@ -774,7 +776,7 @@ func TestAFactHeldPastItsAcknowledgementWindowSaysSoOnceWithHowLongItTook(t *tes
 	// Not parallel: its one line holds only while the keeper ticks inside consumerSpec's 200 ms window and a redelivered copy is handled within it: a margin the load of tests beside it can eat.
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := consumerSpec(logs)
 	feed := newDispatchFeed()
 	spec.ReadDispatchEvent = feed.read

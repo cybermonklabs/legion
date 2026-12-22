@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -30,7 +32,7 @@ func TestTheIntakeSaysSoWhenItDropsAFactDeliveredAgain(t *testing.T) {
 	t.Run("a delivery of a fact applied already", func(t *testing.T) {
 		pool := migratedPool(t)
 		js, stream := testJetStream(t)
-		logs := &lockedBuffer{}
+		logs := &logtest.Buffer{}
 		spec := consumerSpec(logs)
 		// A hang guard, not the subject: the row counts the lines one dropped duplicate writes, and a
 		// delivery either message got again would write one more. AckWait bounds each read this
@@ -119,7 +121,7 @@ func TestTheIntakeSaysSoWhenItDropsAFactDeliveredAgain(t *testing.T) {
 	// delivery count, and the record it replays; a replay has no delivery, so no delivery sequence.
 	t.Run("a replay of a fact applied already", func(t *testing.T) {
 		pool := migratedPool(t)
-		logs := &lockedBuffer{}
+		logs := &logtest.Buffer{}
 		recordPullRequest(t, pool, "LEGION-208", 42)
 		review := capturedGitHubEnvelope(t, "review.json")
 		consumer := githubConsumerName("CAPTURE")

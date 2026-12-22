@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -48,14 +50,14 @@ var comingBackWords = []string{"resume", "its roles", "the same session", "the s
 
 // watchedLog is a logger whose Info lines a test reads while the daemon writes them, as the
 // cancel tests of idle_release_test.go read the line a release wrote.
-func watchedLog() (*syncBuffer, *slog.Logger) {
-	logs := &syncBuffer{}
+func watchedLog() (*logtest.Buffer, *slog.Logger) {
+	logs := &logtest.Buffer{}
 	return logs, slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 }
 
 // releaseLogLines is every line of logs whose message is message, which is how one release's
 // own line is read out of the whole log its lane wrote.
-func releaseLogLines(logs *syncBuffer, message string) []string {
+func releaseLogLines(logs *logtest.Buffer, message string) []string {
 	var found []string
 	for _, line := range strings.Split(logs.String(), "\n") {
 		if strings.Contains(line, `msg="`+message+`"`) {
@@ -68,7 +70,7 @@ func releaseLogLines(logs *syncBuffer, message string) []string {
 // releaseLogLine is the one line of logs whose message is message. It fails where there is not
 // exactly one: each of these lines ends one act of one release, and a test reading the first of
 // two would miss a second release of the same pod writing the same words.
-func releaseLogLine(t *testing.T, logs *syncBuffer, message string) string {
+func releaseLogLine(t *testing.T, logs *logtest.Buffer, message string) string {
 	t.Helper()
 	found := releaseLogLines(logs, message)
 	if len(found) != 1 {
@@ -88,7 +90,7 @@ func heldOnce(hold workflow.IdleHold) string {
 // coming back to the pod (comingBackWords), and the whole log to hold neither line the idle
 // release writes: a release of a pod no role can use that borrowed either would tell an operator
 // reading the log to wait for sessions that are failed, retired or suspended.
-func saysNoRoleComesBack(t *testing.T, logs *syncBuffer, line, why string) {
+func saysNoRoleComesBack(t *testing.T, logs *logtest.Buffer, line, why string) {
 	t.Helper()
 	for _, word := range comingBackWords {
 		if strings.Contains(line, word) {

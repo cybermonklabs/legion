@@ -18,6 +18,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -488,7 +490,7 @@ esac`, appauth.TokenCommandOwner, tc.pending, time.Now().Add(time.Hour).UTC().Fo
 func TestAReviewOnAnOwnerTheReviewAppIsNotInstalledOnDecidesNothing(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionPool(t)
-	var logged syncBuffer
+	var logged logtest.Buffer
 	w := reviewPermissionRuntime(pool, "http://unused.invalid", slog.New(slog.NewJSONHandler(&logged, nil)))
 	tokens := &notInstalledTokens{}
 	w.tokens = tokens

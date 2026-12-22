@@ -92,7 +92,7 @@ func TestFixtureCommandsIgnoreAPlantedRepository(t *testing.T) {
 	before := fingerprint()
 
 	const helper = "!rig-credential-helper"
-	r := newSetupRig(t, private)
+	r := newSetupRig(t)
 	plant()
 	clone := r.plainClone()
 	r.git("-C", clone, "config", "credential.helper", helper)

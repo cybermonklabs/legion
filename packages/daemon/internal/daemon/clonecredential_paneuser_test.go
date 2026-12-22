@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -233,14 +235,14 @@ func TestTheBootsCredentialFixUpPassesWhatAPaneLeftBelowTheClones(t *testing.T) 
 			if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes); err != nil {
 				t.Errorf("legion config check refused what a pane left at %s: %v", left, err)
 			}
-			var booted syncBuffer
+			var booted logtest.Buffer
 			if _, err := prepare(cfg, slog.New(slog.NewTextHandler(&booted, nil)), o); err != nil {
 				t.Fatalf("the boot refused what a pane left at %s: %v", left, err)
 			}
 			if named := logLinesNaming(booted.String(), "path", left); len(named) > 1 {
 				t.Errorf("the boot named %s in %d lines, want one at most:\n%s", left, len(named), strings.Join(named, "\n"))
 			}
-			var logs syncBuffer
+			var logs logtest.Buffer
 			acts := newPaneActs(paneUserOf(t, account, helperInThisProcess{}), tools, "")
 			if err := reconfigureCloneCredential(context.Background(), cfg, tools, acts, slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
 				t.Fatalf("the boot's credential fix-up refused what a pane left at %s: %v; a pane cannot stop a boot", left, err)
@@ -349,7 +351,7 @@ func TestTheBootsCredentialFixUpLogsTheCloneRootItsHelperPassedOver(t *testing.T
 		helperLine(t, paneuser.ActLine{Kind: paneuser.LinePassed, Text: root, Error: "readdirent " + root + ": input/output error"}),
 		helperLine(t, paneuser.ActLine{Kind: paneuser.LineDone}),
 	}}), nil, "")
-	var logs syncBuffer
+	var logs logtest.Buffer
 
 	if err := reconfigureCloneCredential(context.Background(), cfg, map[string]string{"git": realGit}, acts, slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
 		t.Fatalf("the boot's credential fix-up whose helper passed over the clone root: %v", err)
@@ -412,7 +414,7 @@ func TestABootGoesOnWhenItsCredentialFixUpAsThePaneUserFails(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var logs syncBuffer
+			var logs logtest.Buffer
 			acts := newPaneActs(paneUserOf(t, account, tc.host(t)), tools, "")
 			if err := reconfigureCloneCredential(context.Background(), cfg, tools, acts, slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
 				t.Fatalf("the boot stopped where its credential fix-up as the pane user failed: %v", err)
@@ -428,7 +430,7 @@ func TestABootGoesOnWhenItsCredentialFixUpAsThePaneUserFails(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var logs syncBuffer
+		var logs logtest.Buffer
 		err = paneusertest.Ended(t, paneuser.OpConfigureCredential, func() error {
 			return reconfigureCloneCredential(context.Background(), cfg, tools, newPaneActs(pane, tools, ""), slog.New(slog.NewTextHandler(&logs, nil)))
 		})
@@ -479,7 +481,7 @@ func TestABootServesWhereItsCredentialFixUpAsThePaneUserNeverAnswers(t *testing.
 	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	cfg, o.paneUser = standInPaneUser(cfg, account, neverAnswers{account: account})
-	var logged syncBuffer
+	var logged logtest.Buffer
 
 	startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logged, nil)))
 

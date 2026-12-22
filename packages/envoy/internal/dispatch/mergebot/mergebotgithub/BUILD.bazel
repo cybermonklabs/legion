@@ -61,6 +61,7 @@ go_test(
     deps = [
         ":mergebotgithub",
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubtest",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/githubapp",
@@ -69,6 +70,5 @@ go_test(
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/githubtest",
     ],
 )

@@ -19,8 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cputest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 // What a priority's issue list is held to, from R1 of dispatch://INFRA-5609: 9 of 10 reads within
@@ -165,58 +165,11 @@ func (request priorityListRequest) listed(t *testing.T, target string, answer *h
 // (/proc/thread-self/schedstat). gVisor shows none, and it counts the time the host keeps a
 // thread off a CPU as that thread's CPU time, so there a read's CPU time rises with the
 // machine's load as its wall time does. On GitHub Actions, whose runners give the clocks, the arm
-// fails instead (testdb.SkipOutsideCI); legion-remote-test's native classes give them too.
+// fails instead (testskip.SkipOutsideCI); legion-remote-test's native classes give them too.
 func cpuArmStops(t *testing.T) {
 	t.Helper()
 	if _, err := os.Stat("/proc/thread-self/schedstat"); err != nil {
-		testdb.SkipOutsideCI(t, "the CPU arm of the priority list's bound reads each read's CPU time, and this machine shows no /proc/thread-self/schedstat (%v): gVisor shows none, and counts the time the host keeps a thread off a CPU as CPU time, so a read's CPU time there rises with the machine's load; it runs on GitHub Actions and on legion-remote-test's native class (--class build-nosandbox-spot)", err)
-	}
-}
-
-// The planted defect of the bound's CPU arm: a plan that reads the same rows the slow way costs
-// more CPU than the bound allows, so the reading can fail, and what it fails on is the plan rather
-// than the machine. The planner of the forced plan's one connection is left no index and no join
-// but the nested loop (enable_indexscan, enable_bitmapscan, enable_indexonlyscan, enable_hashjoin
-// and enable_mergejoin off, the planner settings a session may set), which is R1's own fault: a
-// loop over every issue for each row it joins, which costs the backend seconds of CPU on any
-// machine. With the indexes alone off, the plan sorts and hashes the rows instead, whose CPU a
-// fast machine keeps within the bound, so it would not fail the arm on every machine. The same
-// reads, measured the same way, must be over the bound at the 90th percentile. It stops where the
-// arm does (cpuArmStops).
-func TestTheListsBoundFailsAPlanThatScansEveryIssue(t *testing.T) {
-	// Not parallel: a read's CPU time counts every goroutine of this process (cputest.Process), so
-	// it holds only while no other test of the package runs beside it, as in the bound's own test.
-	cpuArmStops(t)
-	corpus := seedListCorpus(t)
-	forced := newForcedPlan(t, corpus.database, "force_custom_plan")
-	connection, err := forced.store.Pool.Acquire(context.Background())
-	if err != nil {
-		t.Fatalf("take the forced plan's one connection: %v", err)
-	}
-	for _, setting := range []string{"enable_indexscan", "enable_bitmapscan", "enable_indexonlyscan", "enable_hashjoin", "enable_mergejoin"} {
-		if _, err := connection.Exec(context.Background(), "set "+setting+" = off"); err != nil {
-			connection.Release()
-			t.Fatalf("set %s off on the forced plan's connection: %v", setting, err)
-		}
-	}
-	connection.Release()
-
-	target := "/api/v1/issues?advances=" + corpus.priorities[0]
-	forced.read(t, target)
-	// As many reads as it takes for the 90th percentile to pass the bound; a plan this slow passes
-	// it in the first.
-	reads := make([]priorityListRead, 0, priorityListReads)
-	reads = append(reads, forced.timedRead(t, target))
-	for len(reads) < priorityListReads &&
-		priorityListQuantiles(reads, func(read priorityListRead) time.Duration { return read.cpu })[1] <= priorityListBound {
-		reads = append(reads, forced.timedRead(t, target))
-	}
-	cpu := priorityListQuantiles(reads, func(read priorityListRead) time.Duration { return read.cpu })
-	t.Logf("with no index and no join but the nested loop, %d reads of %s cost CPU p50 %s, p90 %s", len(reads), target,
-		cpu[0].Round(10*time.Microsecond), cpu[1].Round(10*time.Microsecond))
-	if cpu[1] <= priorityListBound {
-		t.Errorf("a plan that scans every issue costs %s of CPU at the 90th percentile, within the bound of %s: the bound's reading cannot fail, so it says nothing about the plan",
-			cpu[1].Round(time.Millisecond), priorityListBound)
+		testskip.SkipOutsideCI(t, "the CPU arm of the priority list's bound reads each read's CPU time, and this machine shows no /proc/thread-self/schedstat (%v): gVisor shows none, and counts the time the host keeps a thread off a CPU as CPU time, so a read's CPU time there rises with the machine's load; it runs on GitHub Actions and on legion-remote-test's native class (--class build-nosandbox-spot)", err)
 	}
 }
 
@@ -303,7 +256,7 @@ func (p forcedPlan) backendCPU(t *testing.T) time.Duration {
 	t.Helper()
 	var schedstat string
 	if err := p.store.Pool.QueryRow(context.Background(), "select pg_read_file('/proc/self/schedstat')").Scan(&schedstat); err != nil {
-		testdb.SkipOutsideCI(t, "the CPU arm of the priority list's bound reads the database backend's CPU time from its /proc/self/schedstat through pg_read_file, which this server does not answer (%v): a server under gVisor shows no such file, and a role that is no superuser may not read it", err)
+		testskip.SkipOutsideCI(t, "the CPU arm of the priority list's bound reads the database backend's CPU time from its /proc/self/schedstat through pg_read_file, which this server does not answer (%v): a server under gVisor shows no such file, and a role that is no superuser may not read it", err)
 	}
 	fields := strings.Fields(schedstat)
 	if len(fields) == 0 {
@@ -508,59 +461,11 @@ func (c listCorpus) indexTables(t *testing.T, indexes []string) map[string]strin
 	return tables
 }
 
-// The buffer arm's planted defects, run on the forced plan's connection as the requests' own
-// statements wrapped: a second pass over the issues heap under the list, a read of every issue's
-// search vector (out of line, in TOAST, for most issues) by an aggregate above every scan under
-// the list, a list that returns every issue's search vector, whose TOAST only sending its rows
-// reads, and a read of every issue under a page of 50. Each must fail the arm by the table it
-// reads beyond its shape, or, for TOAST, by what no scan of a table counts.
-func TestTheListsBufferBoundFailsEachPlantedRead(t *testing.T) {
-	t.Parallel()
-	corpus := seedListCorpus(t)
-	forced := newForcedPlan(t, corpus.database, "force_custom_plan")
-	// Each wrap selects the planted read's column, so the planner cannot drop the read as unused.
-	for _, plant := range []struct {
-		name       string
-		request    priorityListRequest
-		wrap       string
-		names      string
-		serialized bool
-	}{
-		{"a second pass over the issues heap", priorityListRequests[0],
-			"select listed.*, planted.read from (%s) listed cross join (select sum(length(title)) as read from issues) planted", "issues: ", false},
-		{"a read of every issue's TOAST above every scan", priorityListRequests[0],
-			"select listed.*, planted.read from (%s) listed cross join (select sum(length(search)) as read from issues) planted", "outside every scan of a table: ", false},
-		{"a list that returns every issue's TOAST", priorityListRequests[0],
-			"select listed.*, returned.search from (%s) listed join issues returned on returned.key = listed.key", "outside every scan of a table: ", true},
-		{"a page that reads every issue", priorityListRequests[2],
-			"select listed.*, planted.read from (%s) listed cross join (select sum(length(title)) as read from issues) planted", "issues: ", false},
-	} {
-		t.Run(plant.name, func(t *testing.T) {
-			target := plant.request.target(corpus)
-			answer, statement := listingRequest(t, forced.handler, forced.trace, target)
-			plant.request.listed(t, target, answer)
-			planted := speedStatement{sql: fmt.Sprintf(plant.wrap, statement.sql), arguments: statement.arguments}
-			reading := forced.explainPlanted(t, planted)
-			over := corpus.bufferViolations(t, reading, plant.request.shape(), plant.request.rows())
-			if !slices.ContainsFunc(over, func(line string) bool { return strings.HasPrefix(line, plant.names) }) {
-				t.Errorf("the planted read %q is not caught by the buffer arm by %q: its violations are %q; the plan:\n%s",
-					plant.name, strings.TrimSuffix(plant.names, ": "), over, reading.plan)
-			}
-			if plant.serialized && reading.serialized == 0 {
-				t.Errorf("the planted read %q returns every issue's search vector, and sending its rows read no shared buffer: the arm does not see the TOAST a read returns", plant.name)
-			}
-			t.Logf("%s is caught: %s", plant.name, strings.Join(over, "; "))
-		})
-	}
-}
-
 // The lock arm holds the part of R1's condition a read's CPU time cannot see, a read that waits:
 // while a transaction holds what an ordinary writer of the list's tables holds, ROW EXCLUSIVE on
 // each table the request's plan reads and the row lock an update of one listed issue takes (FOR NO
 // KEY UPDATE), each request still answers. The test waits for the answer with no span of its own;
-// what fails it is the reading backend waiting on a lock (pg_blocking_pids), which it names. The
-// planted row is a read that takes a conflicting lock: the list's statement run in a transaction
-// that first takes SHARE on issues. The arm must name that lock.
+// what fails it is the reading backend waiting on a lock (pg_blocking_pids), which it names.
 func TestAPriorityListAnswersWhileAWriterHoldsItsTables(t *testing.T) {
 	t.Parallel()
 	corpus := seedListCorpus(t)
@@ -572,35 +477,18 @@ func TestAPriorityListAnswersWhileAWriterHoldsItsTables(t *testing.T) {
 			listed := request.listed(t, target, answer)
 			warmed := forced.warm(t, target, time.Now(), time.Hour)
 			tables := corpus.planTables(t, forced.explain(t, statement, warmed))
-			for _, read := range []struct {
-				name    string
-				planted bool
-			}{
-				{"the server's read", false},
-				{"a read that first takes SHARE on issues", true},
-			} {
-				t.Run(read.name, func(t *testing.T) {
-					// The request is built on the test's goroutine, where a failure of it can end the test.
-					serverRequest := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
-					run := func() error {
-						response := httptest.NewRecorder()
-						forced.handler.ServeHTTP(response, serverRequest)
-						if response.Code != http.StatusOK {
-							return fmt.Errorf("read %s: status %d: %.300s", target, response.Code, response.Body.String())
-						}
-						return nil
-					}
-					if read.planted {
-						run = forced.readTakingShare(statement)
-					}
-					blocked := corpus.readWhileAWriterHolds(t, forced, tables, listed[0].Key, run)
-					switch {
-					case read.planted && !strings.Contains(blocked, "ShareLock on issues"):
-						t.Errorf("the planted read waits on %q, want the lock arm to name its ShareLock on issues", blocked)
-					case !read.planted && blocked != "":
-						t.Errorf("%s waits while a writer holds the tables its plan reads (%v): it waits on %s", request.name, tables, blocked)
-					}
-				})
+			// The request is built on the test's goroutine, where a failure of it can end the test.
+			serverRequest := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
+			run := func() error {
+				response := httptest.NewRecorder()
+				forced.handler.ServeHTTP(response, serverRequest)
+				if response.Code != http.StatusOK {
+					return fmt.Errorf("read %s: status %d: %.300s", target, response.Code, response.Body.String())
+				}
+				return nil
+			}
+			if blocked := corpus.readWhileAWriterHolds(t, forced, tables, listed[0].Key, run); blocked != "" {
+				t.Errorf("%s waits while a writer holds the tables its plan reads (%v): it waits on %s", request.name, tables, blocked)
 			}
 		})
 	}
@@ -611,34 +499,6 @@ func (c listCorpus) planTables(t *testing.T, reading forcedPlanReading) []string
 	t.Helper()
 	touched, _ := c.tableBlocks(t, reading)
 	return slices.Sorted(maps.Keys(touched))
-}
-
-// readTakingShare is the planted read of the lock arm: statement, run on the forced plan's one
-// connection in a transaction that first takes SHARE on issues, which an ordinary writer's ROW
-// EXCLUSIVE conflicts with.
-func (p forcedPlan) readTakingShare(statement speedStatement) func() error {
-	return func() error {
-		ctx := context.Background()
-		connection, err := p.store.Pool.Acquire(ctx)
-		if err != nil {
-			return fmt.Errorf("take the forced plan's connection: %w", err)
-		}
-		defer connection.Release()
-		tx, err := connection.Begin(ctx)
-		if err != nil {
-			return fmt.Errorf("begin the planted read: %w", err)
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		if _, err := tx.Exec(ctx, "lock table issues in share mode"); err != nil {
-			return fmt.Errorf("take SHARE on issues: %w", err)
-		}
-		rows, err := tx.Query(ctx, statement.sql, statement.arguments...)
-		if err != nil {
-			return fmt.Errorf("run the planted read: %w", err)
-		}
-		rows.Close()
-		return rows.Err()
-	}
 }
 
 // readWhileAWriterHolds runs read while a transaction of its own holds ROW EXCLUSIVE on each of

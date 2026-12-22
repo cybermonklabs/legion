@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -66,7 +67,7 @@ func TestReadyzIsFalseUntilTheDaemonServes(t *testing.T) {
 		case <-ctx.Done():
 		}
 	}
-	logged := &syncBuffer{}
+	logged := &logtest.Buffer{}
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logged, nil)))
 
 	testwait.Receive(t, "the daemon to reach the seam before its latch", serving)

@@ -11,8 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // No writer that walks an issue's documents writes into a retired one.
@@ -101,7 +101,7 @@ func TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenA
 
 // loggedSince is the lines of logs written after its first from bytes (logs.Len) that hold
 // substring.
-func loggedSince(logs *storetest.LockedLog, from int, substring string) string {
+func loggedSince(logs *logtest.Buffer, from int, substring string) string {
 	var said strings.Builder
 	for line := range strings.Lines(logs.String()[from:]) {
 		if strings.Contains(line, substring) {

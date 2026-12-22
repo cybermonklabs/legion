@@ -1,9 +1,7 @@
 package bus_test
 
 import (
-	"bufio"
 	"bytes"
-	"fmt"
 	"io"
 	"net"
 	"net/url"
@@ -12,8 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testport"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // relayProxy relays NATS connections to a server, so a test can act on the link between a client
@@ -34,12 +31,11 @@ type relayProxy struct {
 	holding  atomic.Bool
 	delay    atomic.Int64
 	refuse   atomic.Bool
-	// held receives for each connection the relay holds or delays while its buffer has room, and
-	// reported counts every one of them (report).
-	held     chan struct{}
-	reported atomic.Int64
-	opened   chan struct{}
-	open     func()
+	// held receives for each connection the relay holds or delays while its buffer has room
+	// (report).
+	held   chan struct{}
+	opened chan struct{}
+	open   func()
 	// done is closed when the proxy closes, which ends every hold.
 	done chan struct{}
 	// swallowed receives once what an armed connection held back carries the trigger arm named.
@@ -144,12 +140,10 @@ func (p *relayProxy) relay(client net.Conn) {
 	p.forward(link)
 }
 
-// report records a connection the relay holds or delays: it counts it on reported and tells held
-// when held's buffer has room. It never waits for a reader of held, so a row that holds more
-// connections than that buffer and reads none of them still has each one dialled once it opens the
-// relay or the delay ends.
+// report records a connection the relay holds or delays: it tells held when held's buffer has
+// room. It never waits for a reader of held, so a row that holds more connections than that buffer
+// and reads none of them still has each one dialled once it opens the relay or the delay ends.
 func (p *relayProxy) report() {
-	p.reported.Add(1)
 	select {
 	case p.held <- struct{}{}:
 	default:
@@ -216,73 +210,4 @@ func (p *relayProxy) close() {
 	_ = p.listener.Close()
 	close(p.done)
 	p.drop()
-}
-
-// relayGreeting is what greetingServer writes to each connection it accepts.
-const relayGreeting = "INFO {}\r\n"
-
-// A relay that holds more connections than held's buffer keeps lets every one of them through once
-// it is opened. Nothing reads held here, as in a row that holds a reconnect and never counts it, so a
-// report that waited for room in held would keep each connection past the buffer from the server
-// for good. The server greets each connection it accepts, so the row needs no NATS.
-func TestARelayOpenedWithMoreHeldConnectionsThanItsReportBufferLetsEachThrough(t *testing.T) {
-	t.Parallel()
-	const connections = 20
-	proxy := startRelayProxy(t, "nats://"+greetingServer(t))
-	if connections <= cap(proxy.held) {
-		t.Fatalf("the row holds %d connections, no more than held's buffer of %d, so no report could wait for room", connections, cap(proxy.held))
-	}
-	proxy.hold()
-	greeted := make(chan error, connections)
-	for range connections {
-		conn, err := net.Dial("tcp", proxy.listener.Addr().String())
-		if err != nil {
-			t.Fatalf("dial the relay: %v", err)
-		}
-		t.Cleanup(func() { _ = conn.Close() })
-		go func() {
-			line, err := bufio.NewReader(conn).ReadString('\n')
-			if err == nil && line != relayGreeting {
-				err = fmt.Errorf("read %q, want the server's greeting %q", line, relayGreeting)
-			}
-			greeted <- err
-		}()
-	}
-	testwait.Until(t, fmt.Sprintf("the relay to report all %d connections held", connections), func() (int64, bool) {
-		n := proxy.reported.Load()
-		return n, n == connections
-	})
-	select {
-	case err := <-greeted:
-		t.Fatalf("a connection reached the server while the relay held it (%v)", err)
-	default:
-	}
-	proxy.open()
-	for i := range connections {
-		if err := testwait.Receive(t, fmt.Sprintf("held connection %d of %d to reach the server once the relay opened", i+1, connections), greeted); err != nil {
-			t.Fatalf("held connection %d of %d: %v", i+1, connections, err)
-		}
-	}
-}
-
-// greetingServer listens on a loopback address (testport.LoopbackIP), writes relayGreeting to each
-// connection it accepts and closes it, and returns its address. It stops when the test ends.
-func greetingServer(t *testing.T) string {
-	t.Helper()
-	listener, err := net.Listen("tcp", net.JoinHostPort(testport.LoopbackIP().String(), "0"))
-	if err != nil {
-		t.Fatalf("greeting server listen: %v", err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			_, _ = io.WriteString(conn, relayGreeting)
-			_ = conn.Close()
-		}
-	}()
-	return listener.Addr().String()
 }

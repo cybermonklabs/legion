@@ -20,10 +20,11 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testnatscallout"
+	"github.com/sjawhar/envoy/testnkeys"
 
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -195,7 +196,7 @@ func linesNaming(text string, words ...string) []string {
 // hub's server log names a permission the server refused the daemon's connection, the subject
 // among them, joined: "" when the grant refused nothing but the delete of the consumer earlier
 // releases made (earlierDeleteGrantSubject), which natsgrant.Daemon() does not hold.
-func tokenPermissionRefusals(logs *syncBuffer, hub *testnatscallout.Hub) string {
+func tokenPermissionRefusals(logs *logtest.Buffer, hub *testnatscallout.Hub) string {
 	lines := linesNaming(logs.String(), "NATS refused the daemon a permission")
 	lines = append(lines, linesNaming(hub.ServerLog(), "Publish Violation")...)
 	lines = append(lines, linesNaming(hub.ServerLog(), "Subscription Violation")...)
@@ -261,7 +262,7 @@ func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T)
 	if err != nil {
 		t.Fatalf("chooseNATSConnection of the service token: %v", err)
 	}
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	w := grantWorkflow(t, logs)
 	if err := w.connect(t.Context(), cfg, nc); err != nil {
 		t.Fatalf("connect the daemon through the auth service: %v\nthe auth service's log:\n%s", err, hub.ServiceLog())
@@ -326,7 +327,7 @@ func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T)
 	requireLogsNoToken(t, logs.String(), token)
 
 	t.Run("control: no credential", func(t *testing.T) {
-		control := grantWorkflow(t, &syncBuffer{})
+		control := grantWorkflow(t, &logtest.Buffer{})
 		attempt, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
 		err := control.connect(attempt, cfg, natsConnection{})
@@ -362,7 +363,7 @@ func TestABootedDaemonPresentsItsServiceTokenOnEveryConnectionThroughTheAuthServ
 	token := testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour))
 	cfg := workflowConfig(t, hub.URL())
 	cfg.NatsDaemonServiceTokenFile = tokenFile(t, token)
-	var out syncBuffer
+	var out logtest.Buffer
 	tokens, _ := appTokens(t, func(w http.ResponseWriter, _ *http.Request, _ string, _ int) { installed(w) })
 	if err := bootsOn(t, cfg, tokens, calls, 60*time.Second, slog.New(slog.NewTextHandler(&out, nil))); err != nil {
 		t.Fatalf("boot with the service token = %v, want the daemon serving\nthe auth service's log:\n%s", err, hub.ServiceLog())
@@ -418,7 +419,7 @@ func TestTheBootWaitsOutARefusalOfItsServiceTokenThroughTheAuthService(t *testin
 	token := testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour))
 	cfg := workflowConfig(t, hub.URL())
 	cfg.NatsDaemonServiceTokenFile = tokenFile(t, token)
-	var out syncBuffer
+	var out logtest.Buffer
 	tokens, _ := appTokens(t, func(w http.ResponseWriter, _ *http.Request, _ string, _ int) { installed(w) })
 
 	// While the token is refused the daemon is not ready: /readyz answers nothing, or 503, until

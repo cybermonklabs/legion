@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -33,7 +35,7 @@ func TestABacklogIsDeliveredOnceWhileEachFactTakesItsAcknowledgementWindow(t *te
 	t.Parallel()
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
-	spec := consumerSpec(&lockedBuffer{})
+	spec := consumerSpec(&logtest.Buffer{})
 	// The fake Dispatch the backlog's events are read back from.
 	feed := newDispatchFeed()
 	spec.ReadDispatchEvent = feed.read

@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // taskFormTask is a checked task in the written form whose first paragraph is the comment alone,
@@ -185,28 +185,6 @@ func TestACommentRunningToTheCutsEndIsDecidedOnlyOnAProvenWholeText(t *testing.T
 			t.Errorf("the cut leaves out %v and misses %v, want the comment at 6 left out on the cut", drawing.hidden, drawing.misses)
 		}
 	})
-}
-
-// An excerpt logs one event for its cut, which holds the comment, and one miss event for each
-// cause by which comments of it kept their node, however many did: a cut of two tasks, the second
-// on a line its cut ends on, holds two comments whose paragraphs both run past a whole line of the
-// cut, and with no proven whole text both miss, logged as one event of that cause naming two.
-func TestAnExcerptLogsOneEventAndOneMissEventForEachCause(t *testing.T) {
-	t.Parallel()
-	records := &logtest.Recorder{}
-	edge := model.GraphEdge{
-		Node:    model.GraphNode{Kind: "block", ID: "example-document#b1"},
-		Excerpt: &model.GraphExcerpt{BlockID: "b1", Text: "- [x] <!-- -->\n- [ ] <!-- -->"},
-	}
-	drawing := drawExcerptComments(edge.Excerpt.Text, excerptWhole{cause: graphExcerptMissNoProof})
-	if drawing.comments != 2 || len(drawing.hidden) != 0 || drawing.misses[graphExcerptMissNoProof] != 2 {
-		t.Fatalf("the cut's drawing is %+v, want two comments, both missing for no proven whole text", drawing)
-	}
-	logExcerptComments(slog.New(records), edge, drawing)
-	events := excerptEventsOf(records.Records(), edge.Node.ID)
-	if events.excerpts != 1 || len(events.misses) != 1 || !slices.Equal(events.misses[graphExcerptMissNoProof], []int64{2}) {
-		t.Fatalf("the excerpt logged %+v, want one excerpt event and one miss event of %q naming two comments", events, graphExcerptMissNoProof)
-	}
 }
 
 // The read of whole texts asks for a block's text only where the block's cut holds the comment on

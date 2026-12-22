@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	publicgithubtest "github.com/sjawhar/envoy/githubtest"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -26,7 +28,7 @@ func commenting(t *testing.T, g *githubtest.GitRepo) (api string, comments, requ
 	t.Helper()
 	var mu sync.Mutex
 	var bodies, seen []string
-	api = githubtest.Server(t, githubtest.Spec{
+	api = publicgithubtest.Server(t, publicgithubtest.Spec{
 		Record: func(r *http.Request) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -49,7 +51,7 @@ func commenting(t *testing.T, g *githubtest.GitRepo) (api string, comments, requ
 				return
 			}
 			if !g.Handler(w, r) {
-				githubtest.Unexpected(t, w, r)
+				publicgithubtest.Unexpected(t, w, r)
 			}
 		},
 	})
@@ -170,9 +172,9 @@ func TestFindCommentReadsEveryPageForTheMarkedComment(t *testing.T) {
 	var mu sync.Mutex
 	var sinces []string
 	var api string
-	api = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+	api = publicgithubtest.Server(t, publicgithubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/widgets/issues/1/comments" {
-			githubtest.Unexpected(t, w, r)
+			publicgithubtest.Unexpected(t, w, r)
 			return
 		}
 		page := r.URL.Query().Get("page")

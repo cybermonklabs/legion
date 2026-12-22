@@ -16,6 +16,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -111,18 +113,18 @@ func commentEvent(seq int64) json.RawMessage {
 // readErr where that is set. identity says what the store keeps, under writeID. The daemon logs
 // JSON to the buffer it returns. The test puts the identity in the store itself: it tests the
 // listing's preparation, not the HTTP write.
-func writeBoard(t *testing.T, identity writeIdentity, writeID, status string, seq int64, log []json.RawMessage, readErr error) (*workflowRuntime, *eventLogDispatch, *syncBuffer) {
+func writeBoard(t *testing.T, identity writeIdentity, writeID, status string, seq int64, log []json.RawMessage, readErr error) (*workflowRuntime, *eventLogDispatch, *logtest.Buffer) {
 	t.Helper()
 	return writeBoardOn(t, record.NewStore(), identity, writeID, status, seq, log, readErr)
 }
 
 // writeBoardOn is writeBoard whose daemon, engine and admission read and write through records.
 func writeBoardOn(t *testing.T, records record.Store, identity writeIdentity, writeID, status string, seq int64, log []json.RawMessage,
-	readErr error) (*workflowRuntime, *eventLogDispatch, *syncBuffer) {
+	readErr error) (*workflowRuntime, *eventLogDispatch, *logtest.Buffer) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	consumers := bootClaimConsumers(t, pool)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
 	putOutboxIssue(t, pool, records, record.Issue{Key: writeRoot, Tree: writeRoot, Project: "CAPTURE", Title: writeRoot, Phase: phase.Implementing,
 		Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1,

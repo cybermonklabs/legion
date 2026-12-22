@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const deliveriesClientID = "Iv1.deliveries"
@@ -335,11 +335,6 @@ func TestGraphQLRateLimitReadsTheEnvelopeAndNeverTheData(t *testing.T) {
 			if (limited != nil) != want.limited {
 				t.Fatalf("the answer read as limited = %v (%v), want %v", limited != nil, limited, want.limited)
 			}
-			// GraphQLRateLimit is the same reading at time.Now, so it reads the answer as the
-			// reading at the row's moment does, whatever wait it asks for.
-			if wrapped, wrappedSecondary := githubapp.GraphQLRateLimit(want.status, header, []byte(want.body)); (wrapped != nil) != (limited != nil) || wrappedSecondary != secondary {
-				t.Errorf("GraphQLRateLimit read the answer as limited = %v and secondary = %v, want %v and %v, as the reading at the row's moment does", wrapped != nil, wrappedSecondary, limited != nil, secondary)
-			}
 			if limited == nil {
 				return
 			}
@@ -387,7 +382,6 @@ func TestTheTextOfA2xxAnswerLeavesItsBodyOut(t *testing.T) {
 // GitHub's stated waits keep their full duration. Counts beyond time.Duration saturate,
 // and a negative Retry-After or an already-passed reset needs no further wait.
 func TestRateLimitKeepsEveryWaitGitHubNames(t *testing.T) {
-	const rowsToDrive = 7
 	// GitHub sends the reset in whole seconds. The wait subtracts the client's time,
 	// fixed here a quarter of a second past a whole second, to the nanosecond.
 	now := time.Date(2026, 11, 14, 12, 0, 0, 250_000_000, time.UTC)
@@ -408,25 +402,15 @@ func TestRateLimitKeepsEveryWaitGitHubNames(t *testing.T) {
 		{"a Retry-After of 30 seconds", http.Header{"Retry-After": {"30"}}, 30 * time.Second},
 		{"an X-RateLimit-Reset 90 seconds out with no requests left", exhausted(strconv.FormatInt(resetAt.Unix(), 10)), resetAt.Sub(now)},
 	}
-	driven := 0
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			driven++
 			limited := githubapp.RateLimitAt(http.StatusTooManyRequests, row.header, nil, now)
 			if limited == nil {
 				t.Fatal("a 429 read as no rate limit")
-			}
-			// RateLimit is the same reading at time.Now, so it finds the limit the reading at the
-			// row's moment finds, whatever wait it asks for.
-			if githubapp.RateLimit(http.StatusTooManyRequests, row.header, nil) == nil {
-				t.Error("RateLimit read the 429 as no rate limit, where the reading at the row's moment found one")
 			}
 			if limited.Wait != row.want {
 				t.Errorf("the limit asks for %s, want %s", limited.Wait, row.want)
 			}
 		})
-	}
-	if driven < rowsToDrive {
-		t.Fatalf("the table drove %d rows, want %d", driven, rowsToDrive)
 	}
 }

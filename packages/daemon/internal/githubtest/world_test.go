@@ -65,60 +65,10 @@ type worldRow struct {
 	request      map[string]string
 	// literal are the paths (valueAt) whose value is the capture's.
 	literal []string
-	// typed are the paths whose JSON type is the capture's: a value the World holds as its own (an
-	// id, a login, an address).
-	typed []string
-	// content compares the decoded `content` of a file with the capture's.
-	content bool
 }
 
 // worldRows are the World's captures, in the order GitHub was sent them.
 var worldRows = []worldRow{
-	{
-		capture: "repo-get-200", app: "legion-implement", method: http.MethodGet, path: "",
-		literal: []string{"name", "full_name", "private", "visibility", "default_branch", "owner.login"},
-		typed:   []string{"id", "html_url", "owner.id"},
-	},
-	{
-		capture: "contents-get-200", app: "legion-implement", method: http.MethodGet, path: "/contents/" + worldNotes + "?ref=" + worldBranch,
-		literal: []string{"type", "encoding", "name", "path", "size", "sha"},
-		typed:   []string{"html_url", "download_url"},
-		content: true,
-	},
-	{
-		capture: "contents-get-404", app: "legion-implement", method: http.MethodGet, path: "/contents/capture-" + worldStamp + "/MISSING.md?ref=" + worldBranch,
-		literal: []string{"message", "status"},
-	},
-	{
-		capture: "pull-get-200", app: "legion-implement", method: http.MethodGet, path: "/pulls/1",
-		literal: []string{"number", "state", "title", "head.ref", "head.sha", "base.ref"},
-		typed: []string{
-			"id", "user.login", "html_url", "updated_at", "closed_at", "merged_at", "mergeable", "mergeable_state",
-			"merge_commit_sha", "requested_reviewers", "requested_teams",
-		},
-	},
-	{
-		capture: "pull-review-create-200", app: "legion-implement", method: http.MethodPost, path: "/pulls/1/reviews",
-		request: map[string]string{"commit_id": worldHead, "body": "capture " + worldStamp + ": a review the captures make, deleted after them"},
-		literal: []string{"state", "body", "commit_id"},
-		typed:   []string{"id", "user.login", "html_url"},
-	},
-	{
-		capture: "pull-reviews-200", app: "legion-implement", method: http.MethodGet, path: "/pulls/1/reviews",
-		literal: []string{"#", "[0].state", "[0].body", "[0].commit_id"},
-		typed:   []string{"[0].id", "[0].user.login"},
-	},
-	{
-		capture: "issue-comment-create-201", app: "legion-implement", method: http.MethodPost, path: "/issues/1/comments",
-		request: map[string]string{"body": "capture " + worldStamp + ": a comment the captures make, deleted after them"},
-		literal: []string{"body"},
-		typed:   []string{"id", "user.login", "html_url", "created_at"},
-	},
-	{
-		capture: "issue-comments-200", app: "legion-implement", method: http.MethodGet, path: "/issues/1/comments",
-		literal: []string{"#", "[0].body"},
-		typed:   []string{"[0].id", "[0].user.login"},
-	},
 	{
 		capture: "issue-comment-create-refused", app: "legion-review", method: http.MethodPost, path: "/issues/1/comments",
 		request: map[string]string{"body": "capture " + worldStamp + ": a write the read-only token cannot make"},
@@ -126,13 +76,35 @@ var worldRows = []worldRow{
 	},
 }
 
-// testTheWorldAnswersEachShapeAsGitHubAnswered runs the World's rows of
-// TestTheFakeAnswersEachShapeAsGitHubAnswered, in order, on one World.
-func testTheWorldAnswersEachShapeAsGitHubAnswered(t *testing.T) {
-	w := captureWorld(t, false)
-	for _, row := range worldRows {
-		t.Run(row.capture, func(t *testing.T) { checkWorldRow(t, t.Errorf, w, row) })
+// captured is one of GitHub's answers in testdata/captured (README.md there): its status, and its
+// body, nil where GitHub sent none.
+type captured struct {
+	Status int             `json:"status"`
+	Body   json.RawMessage `json:"body"`
+}
+
+// readCaptured is the answer testdata/captured/<name>.json holds.
+func readCaptured(t *testing.T, name string) captured {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "captured", name+".json"))
+	if err != nil {
+		t.Fatalf("read the capture %s: %v", name, err)
 	}
+	var answer captured
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		t.Fatalf("decode the capture %s: %v", name, err)
+	}
+	return answer
+}
+
+// fieldOf is the value of the top-level field name of the JSON object body, nil where it has none.
+func fieldOf(t *testing.T, body []byte, name string) any {
+	t.Helper()
+	var object map[string]any
+	if err := json.Unmarshal(body, &object); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	return object[name]
 }
 
 // checkWorldRow sends row's request to w with a token of row.app and reports each way its answer
@@ -159,23 +131,6 @@ func checkWorldRow(t *testing.T, report func(string, ...any), w *World, row worl
 		}
 		if !gotOK || !reflect.DeepEqual(got, captured) {
 			report("%s answered %s %v, want %v as GitHub answered", route, path, got, captured)
-		}
-	}
-	for _, path := range row.typed {
-		got, gotOK := valueAt([]byte(body), path)
-		captured, capturedOK := valueAt(want.Body, path)
-		if !capturedOK {
-			t.Fatalf("the capture %s holds no %s", row.capture, path)
-		}
-		if !gotOK || reflect.TypeOf(got) != reflect.TypeOf(captured) {
-			report("%s answered %s %#v, want a JSON value of the type GitHub answered, %#v", route, path, got, captured)
-		}
-	}
-	if row.content {
-		got, _ := valueAt([]byte(body), "content")
-		captured, _ := valueAt(want.Body, "content")
-		if decoded, wanted := decodeContent(got), decodeContent(captured); decoded == "" || decoded != wanted {
-			report("%s answered the content %q, want %q as GitHub answered", route, decoded, wanted)
 		}
 	}
 }

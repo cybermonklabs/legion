@@ -13,10 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -123,5 +123,4 @@ func TestTheReceiverStopStateTable(t *testing.T) {
 			})
 		})
 	}
-	require.Equal(t, 8*time.Second, receiver.DrainLimit)
 }

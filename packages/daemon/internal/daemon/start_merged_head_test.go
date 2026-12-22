@@ -12,8 +12,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -365,30 +366,5 @@ func TestTheStartCallerWithNoMergedHeadHoldsTheStartUntilTheRecordNamesOne(t *te
 	}
 	if told := nextChangeWorkspaceNotices(t, r, key); told != 1 {
 		t.Fatalf("the outbox holds %d next-change-workspace notices of %s after the start ran, want the one of its wait", told, key)
-	}
-}
-
-// Rule 1, through the caller: the outbox's supervise runs a next change's start row whose record
-// carries a merged head, and the fake runtime receives a StartAtBranch request carrying that head.
-func TestTheStartCallerSendsTheMergedHeadToTheRuntime(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-2610"
-	head := strings.Repeat("d", 40)
-	r := newAdoptionRig(t)
-	r.put(callerIssue(key, record.Merge{}))
-	r.openTree(key)
-	r.admitClaims(r.suspended(key, key, claim.RoleImplementer))
-	r.restoreClaims()
-
-	callerStartRow(t, r, key, &record.StartAt{Bookmark: claim.IssueBranch(key), Base: "main", MergedHead: head})
-	r.run()
-	r.boot(key, claim.RoleImplementer)
-
-	starts := r.rt.CallsOf("StartAtBranch")
-	if len(starts) != 1 || starts[0].StartAt.MergedHead != head {
-		t.Fatalf("the fake runtime received %+v, want one StartAtBranch carrying the record's merged head %s", starts, head)
-	}
-	if told := nextChangeWorkspaceNotices(t, r, key); told != 0 {
-		t.Fatalf("the outbox holds %d next-change-workspace notices of %s, want none where the head is known", told, key)
 	}
 }

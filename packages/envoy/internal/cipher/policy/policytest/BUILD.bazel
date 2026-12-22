@@ -16,7 +16,7 @@ go_library(
         "//packages/envoy/internal/cipher/secretstore/memory",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/logtest",
     ],
 )

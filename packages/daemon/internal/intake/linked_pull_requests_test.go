@@ -15,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -438,7 +440,7 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 		}
 		t.Cleanup(counted.Close)
 		js, stream := testJetStream(t)
-		spec := consumerSpec(&lockedBuffer{})
+		spec := consumerSpec(&logtest.Buffer{})
 		spec.Repositories = linkedRepositories
 		// A hang guard, not the subject, as in TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction:
 		// the row counts the fact lock's statements exactly, so no delivery may fall due again.

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/githubtest"
 )
 
 // checkRunCommit is the commit the check runs below were made for.
@@ -157,10 +157,6 @@ func TestCheckRunWritesRefused(t *testing.T) {
 	if err := client.UpdateCheckRunOutput(context.Background(), "installation-token", "acme", "web", 4242, "t", "s"); err == nil || !strings.Contains(err.Error(), "status 404") {
 		t.Fatalf("UpdateCheckRunOutput of a run GitHub cannot find: %v, want an error naming status 404", err)
 	}
-}
-
-func TestCreateCheckRunPostsCompletedWhenNoStatusIsGiven(t *testing.T) {
-	TestCheckRunWritesSendTheRunAndItsOutput(t)
 }
 
 func TestCreateCheckRunPostsInProgressWithNoConclusion(t *testing.T) {

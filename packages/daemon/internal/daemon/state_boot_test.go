@@ -16,6 +16,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -112,7 +115,7 @@ func TestABootedDaemonPublishesItsBootEventFirst(t *testing.T) {
 			issue := cfg.Project + "-1"
 			earlierSeq := seedBootStore(t, cfg, issue, tc.earlier, earlierRun)
 
-			var logs syncBuffer
+			var logs logtest.Buffer
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			o.workflowTokens = &workflowTokenRecorder{}
 			d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logs, nil)))

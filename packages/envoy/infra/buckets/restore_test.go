@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // snapshotOf takes a snapshot of stream as JetStream's API gives one, through conn, an operator's
@@ -115,8 +116,8 @@ func TestTheRestoreRunsUnderExactlyTheCommandsGrant(t *testing.T) {
 		{"control without " + chunks, slices.DeleteFunc(slices.Clone(publish), func(subject string) bool { return subject == chunks }), true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			adminSeed, admin := testnats.User(t)
-			bucketsSeed, buckets := testnats.User(t)
+			adminSeed, admin := testnkeys.User(t)
+			bucketsSeed, buckets := testnkeys.User(t)
 			_, uri := testnats.StartConfig(t, grantConfig(t, buckets, c.publish, subscribe, admin), []string{"-js"}, false)
 			operator, err := testnats.ConnectSeed(t, uri, adminSeed)
 			if err != nil {

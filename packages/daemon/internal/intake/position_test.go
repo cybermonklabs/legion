@@ -15,6 +15,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -27,7 +29,7 @@ func TestDispatchPositionIsIdleForARecreatedConsumerBehindPreExistingMessages(t 
 	t.Parallel()
 	js, stream := testJetStream(t)
 	pool := migratedPool(t)
-	spec := consumerSpec(&lockedBuffer{})
+	spec := consumerSpec(&logtest.Buffer{})
 	// The fake Dispatch the facts are read back from: the captured events, and the comment's.
 	feed := capturedFeed(t)
 	spec.ReadDispatchEvent = feed.read
@@ -114,7 +116,7 @@ func TestDispatchPositionIsNotIdleWhileTheStoreHoldsAMessageTheConsumerHasNotCou
 	ctx := testwait.Context(t)
 	served, _ := testJetStream(t)
 	standIn := &lagStandIn{JetStream: served}
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	clock := clocktest.New(time.Now())
 	spec := consumerSpec(logs)
 	spec.Clock = clock
@@ -265,7 +267,7 @@ func TestAMissingGitHubConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
 			pool := migratedPool(t)
 			createWrites(t, pool)
 			js, stream := testJetStream(t)
-			logs := &lockedBuffer{}
+			logs := &logtest.Buffer{}
 			spec := consumerSpec(logs)
 			github := githubConsumerName(spec.Project)
 
@@ -324,7 +326,7 @@ func TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn(t *tes
 	ctx := testwait.Context(t)
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := consumerSpec(logs)
 	// Each Lag below answers within consumerOldestBound and consumerLagBound, which run on the
 	// test's clock: it never moves, so neither bound passes, whatever the load beside the test.
@@ -419,7 +421,7 @@ func TestAMissingConsumerWithNoStoredPositionStartsAtTheNextMessage(t *testing.T
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := consumerSpec(logs)
 	github := githubConsumerName(spec.Project)
 
@@ -466,7 +468,7 @@ func TestAStoredPositionOlderThanTheStreamWarnsOfEventsThatMayHaveBeenMissed(t *
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := consumerSpec(logs)
 	github := githubConsumerName(spec.Project)
 	if _, err := pool.Exec(context.Background(), `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, 9000, $2)`,

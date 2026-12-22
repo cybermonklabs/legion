@@ -10,11 +10,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 // linkedPullRequest is the pull request acme/other#45 that key links in Dispatch, open at
@@ -57,7 +58,7 @@ func ciToldTo(t *testing.T, pool *pgxpool.Pool, key string, pr record.PullReques
 
 // unnamedLines is each line of logged that says a CI settlement left out a recipient whose claim the
 // daemon cannot name (settlementUnnamedLine), as its JSON fields.
-func unnamedLines(t *testing.T, logged *testlog.Buffer) []map[string]any {
+func unnamedLines(t *testing.T, logged *logtest.Buffer) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
 	for line := range strings.SplitSeq(strings.TrimSpace(logged.String()), "\n") {
@@ -87,7 +88,7 @@ func unnamedLines(t *testing.T, logged *testlog.Buffer) []map[string]any {
 func TestASettlementOfALinkWhileTwoTasksImplementIsRecordedAndToldToEachTasksImplementer(t *testing.T) {
 	t.Parallel()
 	engine, root, pool := aheadOfB(t)
-	logged := &testlog.Buffer{}
+	logged := &logtest.Buffer{}
 	engine.log = slog.New(slog.NewJSONHandler(logged, nil))
 	link := linkedPullRequest(t, pool, engine, root.Key)
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing {
@@ -141,7 +142,7 @@ func TestASettlementOfALinkWhileOneTaskImplementsIsToldAsBefore(t *testing.T) {
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskWaiting})
 	engine := returnEngine()
-	logged := &testlog.Buffer{}
+	logged := &logtest.Buffer{}
 	engine.log = slog.New(slog.NewJSONHandler(logged, nil))
 	link := linkedPullRequest(t, pool, engine, root.Key)
 

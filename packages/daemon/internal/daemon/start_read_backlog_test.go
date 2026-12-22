@@ -10,8 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -48,7 +50,7 @@ func (b *standInBacklog) GitHubCaughtUp(_ context.Context, through int64) (intak
 // while the record holds it open, and CAPTURE-2's #87, which GitHub answers as recorded, with
 // backlog as the GitHub backlog the read waits on for at most bound. It answers the start's log and
 // whether GitHub was asked for a pull request while caught said the backlog was not caught up.
-func startAfterBacklog(t *testing.T, backlog githubBacklog, caught func() bool, bound time.Duration) (*syncBuffer, bool) {
+func startAfterBacklog(t *testing.T, backlog githubBacklog, caught func() bool, bound time.Duration) (*logtest.Buffer, bool) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	seedCapture(t, pool, phase.Testing, "testing", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim"})
@@ -70,7 +72,7 @@ func startAfterBacklog(t *testing.T, backlog githubBacklog, caught func() bool, 
 			http.NotFound(w, r)
 		}
 	}})
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	w := readRuntime(pool, api.URL, slog.New(slog.NewJSONHandler(logs, nil)))
 	w.githubBacklog, w.catchUpBound, w.catchUpEvery = backlog, bound, 5*time.Millisecond
 	w.readIssuesAtStart(context.Background())
@@ -143,7 +145,7 @@ func (unreadableStream) GitHubCaughtUp(context.Context, int64) (intake.GitHubCat
 
 // assertBacklogLines fails unless logs hold one recovered_by_boot_read line, of #86's state, and
 // one boot_read_summary line, each saying backlog_caught_up caughtUp.
-func assertBacklogLines(t *testing.T, logs *syncBuffer, caughtUp bool) {
+func assertBacklogLines(t *testing.T, logs *logtest.Buffer, caughtUp bool) {
 	t.Helper()
 	recovered := loggedMessages(t, logs.String(), "recovered_by_boot_read")
 	if len(recovered) != 1 || recovered[0]["pullRequest"] != float64(86) || recovered[0]["backlog_caught_up"] != caughtUp {

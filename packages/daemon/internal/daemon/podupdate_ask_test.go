@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -36,7 +38,7 @@ const (
 // publisher and a log — with the claim supervisor the executor reads the round from. Each role in
 // rounds gets a claim on LEGION-208 in the round given, "" for no round; a role not in rounds has
 // no claim this daemon supervises.
-func askRunner(t *testing.T, publisher outboxNotices, rounds map[claim.Role]string) (*outbox, *syncBuffer) {
+func askRunner(t *testing.T, publisher outboxNotices, rounds map[claim.Role]string) (*outbox, *logtest.Buffer) {
 	t.Helper()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	for role, round := range rounds {
@@ -45,7 +47,7 @@ func askRunner(t *testing.T, publisher outboxNotices, rounds map[claim.Role]stri
 			t.Fatalf("create the %s's claim: %v", role, err)
 		}
 	}
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	return &outbox{project: "legion", pool: isolatedOutboxPool(t), records: record.NewStore(), notices: publisher, supervisor: sup, log: jsonLogger(logs), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}, logs
 }
 
@@ -259,7 +261,7 @@ func TestPodUpdateAskWakesNoReleasedPod(t *testing.T) {
 	rig.runner.trees = trees
 	publisher := &outboxPublisher{}
 	rig.runner.notices = publisher
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	rig.runner.log = jsonLogger(logs)
 	resumes := len(rig.rt.CallsOf("Resume"))
 

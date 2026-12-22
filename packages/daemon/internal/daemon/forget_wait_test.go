@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -71,7 +73,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 			Generation: 1, State: supervise.StateFailed, Session: taken, SessionFile: "/tmp/controller.jsonl"}, ""); err != nil {
 			t.Fatalf("create the failed controller: %v", err)
 		}
-		var logs syncBuffer
+		var logs logtest.Buffer
 		k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 0, slog.New(slog.NewJSONHandler(&logs, nil)))
 		clock := time.Now()
 		k.now = func() time.Time { return clock }
@@ -177,7 +179,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 			Generation: 1, State: supervise.StateFailed, Session: taken, SessionFile: "/tmp/controller.jsonl"}, ""); err != nil {
 			t.Fatalf("create the failed controller: %v", err)
 		}
-		var logs syncBuffer
+		var logs logtest.Buffer
 		k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 0, slog.New(slog.NewJSONHandler(&logs, nil)))
 		clock := time.Now()
 		k.now = func() time.Time { return clock }

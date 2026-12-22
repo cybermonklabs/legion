@@ -13,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -93,7 +95,7 @@ func TestAnEnvoySourcedStreamReadDecodesAndIsNotGivenUp(t *testing.T) {
 
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
-	spec := consumerSpec(&lockedBuffer{})
+	spec := consumerSpec(&logtest.Buffer{})
 	applied := make(chan Fact, 4)
 	stop := startConsume(t, js, spec, pool, handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
 		select {
@@ -188,7 +190,7 @@ func TestTheStreamSubjectNamesTheRepository(t *testing.T) {
 		t.Fatalf("decode under two repositories of one prefix = %#v, %v; want it refused as ambiguous, naming both", decoded.Fact, err)
 	}
 	pool := migratedPool(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", Repositories: colliding, NakDelay: time.Second,
 		Logger: slog.New(slog.NewTextHandler(logs, nil)), ReadDispatchEvent: readCapturedEvent,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the ambiguous stream subject")})

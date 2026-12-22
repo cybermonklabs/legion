@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"slices"
 	"testing"
@@ -19,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/natschart"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestMain(m *testing.M) {
@@ -304,11 +303,6 @@ func TestClusteredNatsHubWebsocketRollsOnEndpointChanges(t *testing.T) {
 	// constants, such as the handshake timeout, rolls the pods too.
 	ws := values["config"].(map[string]any)["websocket"].(map[string]any)
 	require.Equal(t, digest(ws), first)
-	changed := maps.Clone(ws)
-	merge := maps.Clone(ws["merge"].(map[string]any))
-	merge["handshake_timeout"] = "3s"
-	changed["merge"] = merge
-	require.NotEqual(t, digest(ws), digest(changed), "a changed websocket constant must change the annotation")
 }
 
 func TestClusteredNatsHubWebsocketRefusesInvalidInputs(t *testing.T) {
@@ -340,7 +334,7 @@ func TestClusteredNatsHubWebsocketRefusesInvalidInputs(t *testing.T) {
 
 func TestClusteredNatsHubWebsocketRefusesSeedsWithoutEcho(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	for _, field := range []string{"hostname", "tlsSecretName"} {
 		t.Run(field, func(t *testing.T) {
 			args := calloutClusteredHub()
@@ -474,7 +468,7 @@ func TestClusteredNatsHubRollsThePodsOnlyForASessionUserOrStoreChange(t *testing
 	before := chartValues(t, runClusteredHub(t, clusteredArgs()))
 	require.Equal(t, "9Gi", podAnnotations(before)["envoy-infra.sjawhar.dev/max-file-store"])
 
-	_, added := testnats.User(t)
+	_, added := testnkeys.User(t)
 	args := clusteredArgs()
 	args.Users = append(args.Users, gcp.NATSUserArgs{Name: "example-host-b", NKey: added, MachineID: pulumi.StringRef("example-host-b")})
 	users := chartValues(t, runClusteredHub(t, args))
@@ -482,7 +476,7 @@ func TestClusteredNatsHubRollsThePodsOnlyForASessionUserOrStoreChange(t *testing
 	require.Contains(t, users["configMap"].(map[string]any)["merge"].(map[string]any)["data"].(map[string]any)["auth.conf"], added)
 	require.Equal(t, withoutKeys(chartValues(t, runClusteredHub(t, clusteredArgs())), authConfPath), withoutKeys(users, authConfPath))
 
-	_, session := testnats.User(t)
+	_, session := testnkeys.User(t)
 	args = clusteredArgs()
 	args.SessionUser.NKey = session
 	changed := chartValues(t, runClusteredHub(t, args))

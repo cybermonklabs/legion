@@ -9,6 +9,8 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -305,7 +307,7 @@ func TestOpenConsumersRefusesASpecWithNoReaderOfDispatchEvents(t *testing.T) {
 	js, stream := testJetStream(t)
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
 	defer cancel()
-	spec := consumerSpec(&lockedBuffer{})
+	spec := consumerSpec(&logtest.Buffer{})
 	for _, field := range []string{"ReadDispatchEvent", "ReadDispatchProjectEvent"} {
 		t.Run(field, func(t *testing.T) {
 			missing := spec

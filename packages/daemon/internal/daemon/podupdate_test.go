@@ -29,6 +29,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -156,7 +158,7 @@ type podUpdateRig struct {
 	// notice for is reported (tellUpdateStalled), and where the workflow engine of the facts this
 	// supervision applies writes its own record (workflow's warnOnCommit). The machines keep
 	// their own quiet logger.
-	logs *syncBuffer
+	logs *logtest.Buffer
 	// log is that logger, kept so a rig that builds a second engine writes into the same buffer.
 	log *slog.Logger
 	// engine is the workflow engine of the facts this supervision applies (podUpdateWorkflow),
@@ -310,7 +312,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	// its answers: which claims a launch installs no plugin for, which only the daemon knows, from
 	// its configuration and the plan of each claim's issue (supervise.Deps.NoPluginInstall). A test that moves a role onto another
 	// backend writes rig.s.cfg, and the closure reads it when a registration asks.
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
 	// The workflow's own outbox, record reads and fact handlers, which is everything supervision
 	// is given of the workflow: the rows a sweep writes, the repository an issue's record holds

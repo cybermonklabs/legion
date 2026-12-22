@@ -81,6 +81,7 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 // --- the corpus ---
@@ -783,7 +784,7 @@ func replacedMarker(text string) string {
 
 // fixtureServer is the URL of the server DISPATCH_TEST_DATABASE_URL names, at its postgres
 // database, which testdb.DatabaseOn makes a test's own database from, and skips the test with
-// skip when that variable is unset, or fails it so on GitHub Actions (testdb.SkipOutsideCI). It
+// skip when that variable is unset, or fails it so on GitHub Actions (testskip.SkipOutsideCI). It
 // does not call testpg.URL, which starts a container when
 // the variable is unset. It makes nothing and connects to nothing, so a test that splits into
 // subtests skips at its start and makes its database in the subtest that uses it
@@ -792,7 +793,7 @@ func fixtureServer(t *testing.T, skip string) string {
 	t.Helper()
 	raw := os.Getenv("DISPATCH_TEST_DATABASE_URL")
 	if raw == "" {
-		testdb.SkipOutsideCI(t, "%s", skip)
+		testskip.SkipOutsideCI(t, "%s", skip)
 	}
 	adminURL, err := url.Parse(raw)
 	if err != nil {

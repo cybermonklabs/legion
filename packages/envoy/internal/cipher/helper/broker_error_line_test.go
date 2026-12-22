@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // TestABrokerRefusalPrintsOnOneLine: a refusal's code and words, from a broker at a clean address,
@@ -108,11 +109,11 @@ func TestACredentialIDTheBrokerIssuedLogsOnOneLine(t *testing.T) {
 		t.Fatal("the check passes an id written as it came, which starts a line of its own")
 	}
 	for _, id := range []string{"lcred-1", forged, "lcred-1\r\nFORGED", "lcred-1\x1b[2KFORGED"} {
-		for name, handler := range map[string]func(*syncBuffer) slog.Handler{
-			"text": func(b *syncBuffer) slog.Handler { return slog.NewTextHandler(b, nil) },
-			"json": func(b *syncBuffer) slog.Handler { return slog.NewJSONHandler(b, nil) },
+		for name, handler := range map[string]func(*logtest.Buffer) slog.Handler{
+			"text": func(b *logtest.Buffer) slog.Handler { return slog.NewTextHandler(b, nil) },
+			"json": func(b *logtest.Buffer) slog.Handler { return slog.NewJSONHandler(b, nil) },
 		} {
-			var out syncBuffer
+			var out logtest.Buffer
 			b := &Broker{MachineFile: filepath.Join(t.TempDir(), "machine.json"), Log: slog.New(handler(&out))}
 			b.unsaveFile(&machineCredential{id: id}, errors.New("no space left on device"))
 			if !oneLine(out.String()) {

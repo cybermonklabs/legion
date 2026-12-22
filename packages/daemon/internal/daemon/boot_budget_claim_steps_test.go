@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -144,7 +145,7 @@ func (w lockWaiter) stillWaits(ctx context.Context, pool *store.Pool) (bool, err
 // to wait on one of locks, and answers it. what names that statement in the test's failure. A
 // daemon that returns first fails the test with the error run returned, and so does the end of
 // testwait.Context.
-func awaitWaiter(t *testing.T, pool *store.Pool, done <-chan error, logs *syncBuffer, what, like string, locks ...*testLock) lockWaiter {
+func awaitWaiter(t *testing.T, pool *store.Pool, done <-chan error, logs *logtest.Buffer, what, like string, locks ...*testLock) lockWaiter {
 	t.Helper()
 	ctx := testwait.Context(t)
 	tick := time.NewTicker(lockPoll)
@@ -184,7 +185,7 @@ type letGoWrite struct {
 // write that does not ended before the test let it go, so the test waits for run's error
 // (testwait.ReceiveWithin, as long as a daemon may take to stop, and a minute more) and fails with
 // it.
-func holdEachWrite(t *testing.T, pool *store.Pool, done <-chan error, logs *syncBuffer, hold time.Duration, locks ...*testLock) []letGoWrite {
+func holdEachWrite(t *testing.T, pool *store.Pool, done <-chan error, logs *logtest.Buffer, hold time.Duration, locks ...*testLock) []letGoWrite {
 	t.Helper()
 	ctx := testwait.Context(t)
 	pending := slices.Clone(locks)
@@ -232,7 +233,7 @@ func requireBeganAfterLetGo(t *testing.T, first, second letGoWrite) {
 
 // awaitStarted waits for the daemon to log `legion daemon started`. A daemon that returns first
 // fails the test with the error run returned, and so does the end of testwait.Context.
-func awaitStarted(t *testing.T, done <-chan error, logs *syncBuffer) {
+func awaitStarted(t *testing.T, done <-chan error, logs *logtest.Buffer) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	tick := time.NewTicker(testwait.Poll)

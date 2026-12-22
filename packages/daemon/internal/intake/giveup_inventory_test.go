@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
@@ -131,7 +133,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 		{dispatch, issue + "issue.updated", []byte(`{`), ""},
 	}
 
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", Repositories: capturedRepositories, NakDelay: time.Second,
 		Logger: slog.New(slog.NewTextHandler(logs, nil)), ReadDispatchEvent: feed.read,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the give-up inventory")})

@@ -23,13 +23,14 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/testnatscallout"
+	"github.com/sjawhar/envoy/testnkeys"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	notices "github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -126,7 +127,7 @@ func tokenFile(t *testing.T, token string) string {
 // hub, named for t, with the options the daemon's workflow gives it (LogEvents into logs, or
 // nowhere when logs is nil, and ReconnectForever) and connectTimeout, then options; it is closed
 // when t ends, and a connect that fails fails t with the auth service's log.
-func connectService(t *testing.T, hub *testnatscallout.Hub, file string, logs *lockedBuffer, options ...nats.Option) *nats.Conn {
+func connectService(t *testing.T, hub *testnatscallout.Hub, file string, logs *logtest.Buffer, options ...nats.Option) *nats.Conn {
 	t.Helper()
 	var sink io.Writer = io.Discard
 	if logs != nil {
@@ -263,7 +264,7 @@ func linesNaming(text string, words ...string) []string {
 
 // permissionRefusals is every line in which the daemon's log (LogEvents) or the hub's server log
 // names a permission the server refused the daemon's connection, the subject among them, joined.
-func permissionRefusals(logs *lockedBuffer, hub *testnatscallout.Hub) string {
+func permissionRefusals(logs *logtest.Buffer, hub *testnatscallout.Hub) string {
 	lines := linesNaming(logs.String(), "NATS refused the daemon a permission")
 	lines = append(lines, linesNaming(hub.ServerLog(), "Publish Violation")...)
 	lines = append(lines, linesNaming(hub.ServerLog(), "Subscription Violation")...)
@@ -613,7 +614,7 @@ func TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon(t *testing
 	admin := hub.Admin(t)
 	createNotificationStream(t, admin)
 	token := testnkeys.ServiceToken(daemonAccount, time.Now().Add(time.Hour))
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	conn := connectService(t, hub, tokenFile(t, token), logs)
 
 	given := hub.Tokens()
@@ -791,7 +792,7 @@ func TestAServiceTokenConnectionRetriesARefusedReconnectThroughTheAuthService(t 
 	verifier := &refusingVerifier{}
 	hub := testnatscallout.Start(t, daemonServices, verifier.verify)
 	token := testnkeys.ServiceToken(daemonAccount, time.Now().Add(time.Hour))
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	reconnected, closed := make(chan struct{}, 1), make(chan struct{}, 1)
 	conn := connectService(t, hub, tokenFile(t, token), logs,
 		signalled(make(chan struct{}, 1), make(chan struct{}, 1), reconnected, closed))
@@ -889,7 +890,7 @@ func TestTheStartsWaitWaitsOutARefusedServiceTokenAndStopsAtARefusedSeedThroughT
 		if credential.Source() != natsauth.SourceServiceToken {
 			t.Fatalf("DaemonCredential's source = %q, want %q", credential.Source(), natsauth.SourceServiceToken)
 		}
-		logs := &lockedBuffer{}
+		logs := &logtest.Buffer{}
 		ctx, stop := context.WithCancel(testwait.Context(t))
 		defer stop()
 		attempts := 0
@@ -943,7 +944,7 @@ func TestTheStartsWaitWaitsOutARefusedServiceTokenAndStopsAtARefusedSeedThroughT
 				t.Fatalf("DaemonCredential's source = %q, with %s; want %q, with the case's", credential.Source(),
 					seedNamed(credential.Seed(), map[string]string{"the daemon seed": tc.seed}), tc.source)
 			}
-			logs := &lockedBuffer{}
+			logs := &logtest.Buffer{}
 			ctx, stop := context.WithCancel(testwait.Context(t))
 			defer stop()
 			attempts := 0
@@ -983,7 +984,7 @@ func TestTheStartsWaitWaitsOutARefusedServiceTokenAndStopsAtARefusedSeedThroughT
 // consumer) pass each time, and leave the outage's minute as it was.
 func TestTheAuthServicesRefusalOfTheServiceTokenIsLoggedOnceAMinute(t *testing.T) {
 	t.Parallel()
-	var out lockedBuffer
+	var out logtest.Buffer
 	start := time.Date(2026, time.November, 28, 12, 0, 0, 0, time.UTC)
 	now := start
 	var o nats.Options

@@ -16,6 +16,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -46,7 +48,7 @@ var mergersOwedAsk = record.MergeForwardMessage{Role: claim.RoleMerger, Step: re
 // buffer it answers; the implementer's phases row of retro is recorded; and the architect's role
 // topic has no holder, so the notice retro's completion queues for the architect is told to
 // nobody. The rig holds no claim yet.
-func askOwedInRetro(t *testing.T) (*outbox, *supervisor, *store.Pool, *holderPublisher, *workflow.Engine, *syncBuffer) {
+func askOwedInRetro(t *testing.T) (*outbox, *supervisor, *store.Pool, *holderPublisher, *workflow.Engine, *logtest.Buffer) {
 	t.Helper()
 	publisher := &holderPublisher{}
 	asked := record.MergeForward{Head: owedAskHead, Base: "main", Role: claim.RoleMerger, Phase: phase.Merging,
@@ -57,7 +59,7 @@ func askOwedInRetro(t *testing.T) (*outbox, *supervisor, *store.Pool, *holderPub
 		t.Fatalf("the runner's trees are a %T, want the store the move reads the merger's claim from", runner.trees)
 	}
 	sup.deps.Store = trees
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, slog.New(slog.NewJSONHandler(logs, nil)), workflowtest.Core)
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: runner.records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {

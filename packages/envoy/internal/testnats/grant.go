@@ -10,36 +10,29 @@ import (
 	"testing"
 )
 
-// MachinePlaceholder stands for the machine id in the grant fixtures: each fixture holds the grant
-// envoy-infra renders for the machine id MachinePlaceholder, and ListenerGrant and HostGrant put a
-// machine id in its place. It holds only letters and '_', which both spellings a grant writes a
+// MachinePlaceholder stands for the machine id in the grant fixture: the fixture holds the grant
+// envoy-infra renders for the machine id MachinePlaceholder, and ListenerGrant puts a machine id
+// in its place. It holds only letters and '_', which both spellings a grant writes a
 // machine id in leave as they are: the listener's names (bus.ListenerDurable, bus.ListenerQueue)
 // and the keys of the listener state bucket (bus.ListenerLeaseKey and the key families beside it),
-// which write '@' as "/40". So every subject of a fixture that names the machine holds it as it is,
+// which write '@' as "/40". So every subject of the fixture that names the machine holds it as it is,
 // and no other subject holds it. The machine id goes in as it is too, so a test passes an id both
 // spellings leave unchanged, as "box-a" is.
 const MachinePlaceholder = "__MACHINE_ID__"
 
-// The grant fixtures, in testdata/: the grants envoy-infra's core.ListenerPermissions and
-// core.HostPermissions render for MachinePlaceholder, so a test here can run a process under
-// exactly the grant a deployment gives it. This package cannot import natsgrant, which builds
-// those grants: natsgrant imports internal/bus, whose own in-package tests import this package.
-// This module cannot import envoy-infra, so the infra module's
-// TestTheTestGrantFixturesAreTheRenderedGrants (packages/envoy/infra/core) renders each grant and
-// fails unless its fixture holds the same bytes (EncodeGrant). After a change to a grant, rewrite
-// them from packages/envoy/infra with
+// The grant fixture, in testdata/: the grant envoy-infra's core.ListenerPermissions renders for
+// MachinePlaceholder, so a test here can run a process under exactly the grant a deployment gives
+// it. This package cannot import natsgrant, which builds that grant: natsgrant imports
+// internal/bus, whose own in-package tests import this package. This module cannot import
+// envoy-infra, so the infra module's TestTheTestGrantFixturesAreTheRenderedGrants
+// (packages/envoy/infra/core) renders the grant and fails unless the fixture holds the same bytes
+// (EncodeGrant). After a change to the grant, rewrite the fixture from packages/envoy/infra with
 //
 //	go test ./core -run TestTheTestGrantFixturesAreTheRenderedGrants -update
-const (
-	ListenerGrantFixture = "listener-permissions.json"
-	HostGrantFixture     = "host-permissions.json"
-)
+const ListenerGrantFixture = "listener-permissions.json"
 
 //go:embed testdata/listener-permissions.json
 var listenerGrantFixture []byte
-
-//go:embed testdata/host-permissions.json
-var hostGrantFixture []byte
 
 // Grant is one NATS user's permissions as a grant fixture holds them, in the shape of a
 // nats-server user's permissions object.
@@ -69,13 +62,6 @@ func EncodeGrant(grant Grant) ([]byte, error) {
 func ListenerGrant(t testing.TB, machineID string) Grant {
 	t.Helper()
 	return fixtureGrant(t, ListenerGrantFixture, listenerGrantFixture, machineID)
-}
-
-// HostGrant is the grant of a host's one NATS user as machine machineID, which its listener and
-// every session on the host share (core.HostPermissions), read from its fixture.
-func HostGrant(t testing.TB, machineID string) Grant {
-	t.Helper()
-	return fixtureGrant(t, HostGrantFixture, hostGrantFixture, machineID)
 }
 
 func fixtureGrant(t testing.TB, name string, data []byte, machineID string) Grant {

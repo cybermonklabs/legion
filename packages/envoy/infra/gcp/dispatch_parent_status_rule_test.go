@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/gcp"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // dispatchSwitchModes is each mode that runs Dispatch: a tailnet Dispatch with browser sign-in and
@@ -101,7 +101,7 @@ func TestDispatchRefusesAParentStatusRuleProjectsEntryThatIsNoProjectKey(t *test
 		}
 	}
 	t.Run("a seed in an entry", func(t *testing.T) {
-		seed, _ := testnats.User(t)
+		seed, _ := testnkeys.User(t)
 		args := dispatchArgs()
 		args.ParentStatusRuleProjects = []string{"ACME", strings.ToLower(seed)}
 		_, err := gcp.ResolveDispatch(args)

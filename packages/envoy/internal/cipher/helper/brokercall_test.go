@@ -21,8 +21,9 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // The broker-call ops (login, enroll-session-key, unenroll-session-key) against server_test.go's
@@ -153,7 +154,7 @@ func (s *heldSignIns) SignedIn() (string, string, error) { return "", "", nil }
 // answers, no request of the op is in flight and none can start.
 func TestAnOpHeldOnALockAnswersUnknownAtTheBoundAndSendsNothingAfter(t *testing.T) {
 	t.Parallel()
-	var out syncBuffer
+	var out logtest.Buffer
 	r := newLoggedRigOn(t, "", slog.New(slog.NewTextHandler(&out, nil)))
 	r.login(t)
 	release, open := testGate(t)

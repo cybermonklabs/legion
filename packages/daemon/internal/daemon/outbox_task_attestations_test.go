@@ -18,13 +18,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -431,7 +432,7 @@ func TestTaskAttestationReadsDropStaleEntriesAndPositions(t *testing.T) {
 				t.Fatal(err)
 			}
 			row.ID = 9002
-			var logged testlog.Buffer
+			var logged logtest.Buffer
 			r.runner.log = slog.New(slog.NewJSONHandler(&logged, nil))
 
 			if err := r.runner.execute(ctx, row); err != nil {

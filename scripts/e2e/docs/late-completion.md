@@ -59,7 +59,7 @@ In both modes each pane registers with the boot credentials the daemon gives its
 For the four driven phase workers under `--claude`, `heldTurn` checks a Claude Code session id, its matching transcript, this checkout's plugin contract and every recorded local-runtime launch on `claude`.
 The architect remains a real Oh My Pi pane in both modes and drives the real `sign_off` tool call in step 7.
 The fixture queues the architect and implementer through ordinary workflow-owned starts, not operator spawn, seeded claims or seeded boot tokens.
-Each Claude Code pane's `TMPDIR` is a directory of its own from `internal/testtmp`, short enough for the bridge's inbox socket: under the run's `TMPDIR` where it fits, else under `/tmp`.
+Each Claude Code pane's `TMPDIR` is a directory of its own from `packages/envoy/testtmp`, short enough for the bridge's inbox socket: under the run's `TMPDIR` where it fits, else under `/tmp`.
 Each pane's model is a stand-in of the driver's own that answers an armed turn with a `tool_use` block for the operation the step selected: `handoff_complete` with its report for completions, `submit_review` and then `handoff_complete` in one turn for the reviewer, `sign_off` for the architect, and `read_build` for the next-task check after an OLD-plugin upgrade.
 The host receives the same tool-call events as the plugins' own pane harness scripts (`packages/pi-shared/test/omp-harness.ts`, `messageStream`), so every request uses the shipped plugin's normal argument checks, grant and post.
 The call names the tool as the request offers it, which Oh My Pi spells `_legion` to an Anthropic Messages endpoint on the build measured.

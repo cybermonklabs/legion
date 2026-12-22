@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // expiryLogin logs b in against f, whose poll answers issued at once, and waits for the
@@ -36,7 +37,7 @@ func expiryLogin(t *testing.T, b *Broker) *machineCredential {
 }
 
 // logRecords parses a JSON slog buffer, keeping each record's time.
-func logRecords(t *testing.T, out *syncBuffer) []map[string]any {
+func logRecords(t *testing.T, out *logtest.Buffer) []map[string]any {
 	t.Helper()
 	var records []map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
@@ -82,7 +83,7 @@ func (et *expiryWatch) fire(t *testing.T, what string) time.Time {
 // instead of waiting for them.
 func TestTheHelperWarnsBeforeItsLauncherCredentialExpiresAndDropsItThen(t *testing.T) {
 	t.Parallel()
-	var out syncBuffer
+	var out logtest.Buffer
 	f := newFakeBroker(t)
 	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(),
 		Log: slog.New(slog.NewJSONHandler(&out, nil)), expiryWarning: 2 * time.Hour}
@@ -137,7 +138,7 @@ func TestTheHelperWarnsADayBeforeTheExpiry(t *testing.T) {
 		{25 * time.Hour, false},
 	} {
 		t.Run(tc.lifetime.String(), func(t *testing.T) {
-			var out syncBuffer
+			var out logtest.Buffer
 			f := newFakeBroker(t)
 			f.mu.Lock()
 			f.loginLifetime = tc.lifetime
@@ -179,7 +180,7 @@ func TestTheHelperWarnsADayBeforeTheExpiry(t *testing.T) {
 // moment a timer can fire in on a busy host.
 func TestANewerLoginSilencesTheExpiryOfTheCredentialItReplaces(t *testing.T) {
 	t.Parallel()
-	var out syncBuffer
+	var out logtest.Buffer
 	f := newFakeBroker(t)
 	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(),
 		Log: slog.New(slog.NewJSONHandler(&out, nil)), expiryWarning: time.Hour}
@@ -251,7 +252,7 @@ func TestANewerLoginSilencesTheExpiryOfTheCredentialItReplaces(t *testing.T) {
 // machine file, says so at ERROR, and the login reads expired, so `machine login` exits 1.
 func TestATokenAnswerWithoutTheCredentialIsNotKept(t *testing.T) {
 	t.Parallel()
-	var out syncBuffer
+	var out logtest.Buffer
 	f := newFakeBroker(t)
 	f.mu.Lock()
 	f.loginLifetime = 0

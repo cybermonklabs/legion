@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -59,7 +61,7 @@ func TestAnIssuePodsLauncherRunsTheProcessCensusBesideItsGuard(t *testing.T) {
 			return previous(cfg)
 		}
 		t.Cleanup(func() { newCensus = previous })
-		stderr := &lockedBuffer{}
+		stderr := &logtest.Buffer{}
 		log := &roleLog{stderr: stderr}
 		_, own := log.writers("tester")
 		tester := &manager{role: "tester", log: log, stderr: own, child: &child{pid: roleInit}}

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -431,7 +433,7 @@ func nextMemoryKillCall(t *testing.T, calls <-chan memoryKillCall) memoryKillCal
 // naming the launcher: the connection stays open after it, and the report after it is read.
 func TestMemoryGuardServeLauncherHandsAKillToTheReceiverWithTheSessionsOwnIssueRoleAndPod(t *testing.T) {
 	t.Parallel()
-	var logs lockedLog
+	var logs logtest.Buffer
 	killed, calls := recordedMemoryKills()
 	launchers := newLaunchers(testLeakCheck, nil, nil, killed, nil, nil, slogTo(&logs))
 	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "l-1"})
@@ -475,7 +477,7 @@ func TestMemoryGuardServeLauncherHandsAKillToTheReceiverWithTheSessionsOwnIssueR
 // receiver is not called: the controller's pod is of no issue, so there is no issue to name.
 func TestMemoryGuardServeLauncherHandsAControllerKillToTheControllerReceiverWithTheSessionsOwnTokenAndPod(t *testing.T) {
 	t.Parallel()
-	var logs lockedLog
+	var logs logtest.Buffer
 	issueKilled, issueCalls := recordedMemoryKills()
 	controllerKilled, controllerCalls := recordedControllerMemoryKills()
 	launchers := newLaunchers(testLeakCheck, nil, nil, issueKilled, controllerKilled, nil, slogTo(&logs))
@@ -515,7 +517,7 @@ func TestMemoryGuardServeLauncherHandsAControllerKillToTheControllerReceiverWith
 // the cause, and the connection stays open.
 func TestKernelKillServeLauncherHandsTheReceiverTheReportWithItsCause(t *testing.T) {
 	t.Parallel()
-	var logs lockedLog
+	var logs logtest.Buffer
 	killed, calls := recordedMemoryKills()
 	launchers := newLaunchers(testLeakCheck, nil, nil, killed, nil, nil, slogTo(&logs))
 	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "l-1"})
@@ -568,7 +570,7 @@ func TestMemoryGuardServeLauncherDropsAKillNoReceiverCanTake(t *testing.T) {
 			"the daemon sets one in internal/daemon/kubernetes.go's sandboxRuntime (opts.ControllerMemoryGuardKilled)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var logs lockedLog
+			var logs logtest.Buffer
 			// The runtime has the receiver of the other kind alone.
 			var issueKilled runtime.MemoryGuardKilled
 			var controllerKilled runtime.ControllerMemoryGuardKilled

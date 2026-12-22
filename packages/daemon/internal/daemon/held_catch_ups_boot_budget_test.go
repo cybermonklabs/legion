@@ -13,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -209,7 +211,7 @@ func TestTheOrphanSweepPassesOverTheRepositoryCachesBesideTheClaims(t *testing.T
 		}}
 		o := heldCatchUpOverrides(rt)
 		o.orphanSweep = interval
-		logs := &syncBuffer{}
+		logs := &logtest.Buffer{}
 		// This returns only after an actual GET /healthz has answered OK.
 		startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 		var start cachePassStart

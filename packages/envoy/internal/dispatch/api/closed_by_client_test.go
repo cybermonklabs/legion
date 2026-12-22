@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // closed_by_client_test.go holds the access-log line of GET /api/v1/agents to what ended the
@@ -40,7 +41,7 @@ func agentsListAnswer(t *testing.T, handler http.Handler, ctx context.Context, a
 // agentsListLine is the one access-log line of GET /api/v1/agents that logged holds for the
 // request whose User-Agent is agent, failing the test when there is not exactly one, and the status
 // that line names.
-func agentsListLine(t *testing.T, logged *logBuffer, agent string) (line string, status int) {
+func agentsListLine(t *testing.T, logged *logtest.Buffer, agent string) (line string, status int) {
 	t.Helper()
 	var named []string
 	for _, line := range routeLines(t, logged, http.MethodGet, "/api/v1/agents") {

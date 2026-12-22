@@ -139,14 +139,12 @@ func baitPaths(bait []replacedBait) []string {
 
 // Every directory of the cover reaches the deleter on its command line, read back with
 // RoleCoverFlags, the registration `legion launcher volume-trim-delete` makes and role-init makes
-// too, on the standard library's flag.FlagSet: that command reads its flags with cobra, and the
-// case that runs this command line through the command itself is cmd/legion's
-// TestTheLaunchersCommandLineForItsDeleterIsOneVolumeTrimDeleteReads. The swap case drives the
-// covers end to end through this test binary re-entered, which carries them in its environment
-// since a test binary is not `legion` (useContainedDeleter), so this is what holds the argv of
-// the real command to the whole of the cover: a directory of RoleCover the trimmer does not pass
-// is a directory the pod's child never covers, and the flags read back as a cover other than the
-// one the trimmer was given.
+// too, on the standard library's flag.FlagSet, though that command reads its flags with cobra.
+// The swap case drives the covers end to end through this test binary re-entered, which carries
+// them in its environment since a test binary is not `legion` (useContainedDeleter), so this is
+// what holds the argv of the real command to the whole of the cover: a directory of RoleCover the
+// trimmer does not pass is a directory the pod's child never covers, and the flags read back as a
+// cover other than the one the trimmer was given.
 func TestTheDeletersCommandLineNamesEveryDirectoryItCovers(t *testing.T) {
 	t.Parallel()
 	cover := podCover()

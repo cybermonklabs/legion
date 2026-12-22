@@ -13,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -56,7 +58,7 @@ type readyWorkerRig struct {
 	// the phase holder is given again (resumeTaskOf).
 	engine *workflow.Engine
 	// logs is the engine's log, where a ready that queues no task names the rule that decided so.
-	logs *syncBuffer
+	logs *logtest.Buffer
 }
 
 // newReadyWorkerRig starts the tester of a testing issue and prompts it with the start's task.
@@ -102,7 +104,7 @@ func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	sup.deps.Store = st
 	sup.deps.ClaimActivity = st.ClaimActivity
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories}, jsonLogger(logs), workflowtest.Core)
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
 	rig := &readyWorkerRig{t: t, pool: pool, st: st, sup: sup, rt: rt, issue: issue, engine: engine, logs: logs,

@@ -1,0 +1,5 @@
+kind: Changed
+body: Use shared Envoy fixtures for test ports, HTTP servers, environment changes, keys, temporary directories and log buffers.
+time: 2026-12-08T16:47:39.623561594Z
+custom:
+    Issue: pr8145

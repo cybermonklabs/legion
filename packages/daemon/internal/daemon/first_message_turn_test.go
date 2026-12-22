@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -96,7 +98,7 @@ func TestAFirstMessageStartStopsWaitingOnceItsMessageCanNoLongerArrive(t *testin
 			rig := newAgentStartRig(t, false)
 			putTwoStepPlan(t, rig)
 			rig.runner.engine = workflow.New(rig.runner.records, workflow.Config{Project: "LEGION"}, quietLogger(), workflowtest.Core)
-			var logs syncBuffer
+			var logs logtest.Buffer
 			rig.runner.log = slog.New(slog.NewJSONHandler(&logs, nil))
 			if tc.pullRequestWait {
 				reviewerWaitRig(t, rig.runner.supervisor, rig.runner.pool)

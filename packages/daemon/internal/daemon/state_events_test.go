@@ -22,6 +22,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
@@ -58,7 +60,7 @@ type stateRig struct {
 	records     *record.Postgres
 	publisher   *outboxPublisher
 	runner      *outbox
-	logged      *syncBuffer
+	logged      *logtest.Buffer
 	stateURL    string
 	stateClient *http.Client
 	// created is the created_at of each state row a commit queued (commitIDs), read in its own
@@ -69,7 +71,7 @@ type stateRig struct {
 
 func newStateRig(t *testing.T) *stateRig {
 	t.Helper()
-	r := &stateRig{pool: isolatedOutboxPool(t), records: record.NewStore(), publisher: &outboxPublisher{}, logged: &syncBuffer{}}
+	r := &stateRig{pool: isolatedOutboxPool(t), records: record.NewStore(), publisher: &outboxPublisher{}, logged: &logtest.Buffer{}}
 	r.records.PublishState(stateTestRun, nil)
 	r.runner = &outbox{pool: r.pool, records: r.records, notices: r.publisher, project: "legion", dispatchProject: "LEGION",
 		log: slog.New(slog.NewJSONHandler(r.logged, nil)), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}

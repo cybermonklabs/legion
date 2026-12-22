@@ -37,6 +37,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -78,7 +80,7 @@ var (
 type p0StartLive struct {
 	liveProof
 	// logs is the daemon's own log as JSON lines, from which each step reads the starts and refusals.
-	logs *syncBuffer
+	logs *logtest.Buffer
 	// roots is every root handed to Legion so far, in that order; startedAt is the daemon's own
 	// start time at the first step, which no restart may move.
 	roots     []string
@@ -119,7 +121,7 @@ func newP0StartLive(t *testing.T) *p0StartLive {
 	proof := newLiveProofOn(t, workflowNATS(t))
 	proof.cfg.AdmissionCap = p0StartCap
 	proof.cfg.AdmissionP0Bound = new(p0StartBound)
-	r := &p0StartLive{liveProof: proof, logs: &syncBuffer{}}
+	r := &p0StartLive{liveProof: proof, logs: &logtest.Buffer{}}
 	// The issue above the inherited roots: Dispatch's, in another project, with its own P0, and
 	// handed to nobody. The daemon reads it when it walks an inherited root's Dispatch chain
 	// (chainOf), and finds no live root of its own there.

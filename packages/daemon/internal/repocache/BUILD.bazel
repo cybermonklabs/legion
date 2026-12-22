@@ -56,9 +56,9 @@ go_test(
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/repocache/fakegcs",
         "//packages/daemon/internal/runtime/shellprefix",
-        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/volumestat",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/testport",
     ],
 )

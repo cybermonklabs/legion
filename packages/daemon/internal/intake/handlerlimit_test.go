@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The three rows of this file hold the relation dispatch://INFRA-1574 put in the place of the
@@ -98,7 +100,7 @@ func TestTheIntakeHandlerLimitCoversTheReadsItsWindowBounds(t *testing.T) {
 	// caller of OpenConsumers passes through it, and the daemon passes worker_rpc_timeout_seconds
 	// as AckWait and sets no HandlerLimit of its own.
 	withWindow := func(ackWait, handlerLimit time.Duration) ConsumerSpec {
-		spec := consumerSpec(&lockedBuffer{})
+		spec := consumerSpec(&logtest.Buffer{})
 		spec.AckWait, spec.HandlerLimit = ackWait, handlerLimit
 		return spec
 	}
@@ -210,7 +212,7 @@ func TestAReviewFactsBoundedReadsFitTheDerivedLimit(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
-	spec := consumerSpec(&lockedBuffer{})
+	spec := consumerSpec(&logtest.Buffer{})
 	// A window of ten minutes derives a limit of thirty, well above the floor, so what the
 	// consumer runs under is the derivation and not defaultHandlerLimit. HandlerLimit is left
 	// unset for the same reason: the daemon sets none either.

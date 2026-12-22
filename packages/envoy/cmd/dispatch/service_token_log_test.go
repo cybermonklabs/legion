@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The service-token boot lines name each issuer of DISPATCH_OIDC_ISSUER through redact.URL: an

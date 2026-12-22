@@ -59,10 +59,10 @@ go_test(
     ],
     embed = [":tlstimeout"],
     deps = [
-        "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/logtest",
         "//packages/envoy/testexec",
+        "//packages/envoy/testport",
         "//packages/envoy/tlstimeout/tlstimeouttest",
     ] + select({
         "@rules_go//go/platform:aix": [

@@ -30,6 +30,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -692,7 +694,7 @@ type totalsWalk struct {
 	w     *workflowRuntime
 	sup   *supervisor
 	clock *heldClock
-	logs  *syncBuffer
+	logs  *logtest.Buffer
 	began chan struct{}
 }
 
@@ -716,7 +718,7 @@ func newTotalsWalk(t *testing.T, read func(context.Context) (runtime.LaunchTotal
 		conns[totalsPlanner] = totalsConn{read: read}
 	}
 	sup.deps.Conns = conns
-	walk := &totalsWalk{t: t, sup: sup, clock: &heldClock{}, logs: &syncBuffer{}, began: make(chan struct{}, 8)}
+	walk := &totalsWalk{t: t, sup: sup, clock: &heldClock{}, logs: &logtest.Buffer{}, began: make(chan struct{}, 8)}
 	walk.clock.advance(0)
 	walk.w = &workflowRuntime{log: jsonLogger(walk.logs), totalsClock: walk.clock, finalsWaitBegan: func([]claim.Token) {
 		select {

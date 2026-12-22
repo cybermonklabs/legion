@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -60,7 +62,7 @@ func TestAMessageWhoseSubjectOrEventIDIsNoStorableTextIsRecordedAndGivenUp(t *te
 			pool := migratedPool(t)
 			registerCaptureController(t, pool)
 			clock := clocktest.New(base)
-			logs := &lockedBuffer{}
+			logs := &logtest.Buffer{}
 			run := productionRun(t, pool, logs, clock)
 			run.spec.ReadDispatchEvent = feed.read
 			seq := uint64(900 + i)

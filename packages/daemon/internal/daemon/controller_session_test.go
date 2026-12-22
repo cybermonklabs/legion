@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -38,16 +40,16 @@ func sessionAged(now time.Time, age time.Duration) string {
 // built with the shipped session age (72 hours), and its keeper with the shipped turn bound (90
 // minutes) and the real clock the supervisor's machines read (stillClock). The keeper's and the
 // machines' lines are both written to logs, as JSON.
-func keptController(t *testing.T, c supervise.Claim) (*controllerKeeper, *supervisor, *fake.Runtime, *syncBuffer) {
+func keptController(t *testing.T, c supervise.Claim) (*controllerKeeper, *supervisor, *fake.Runtime, *logtest.Buffer) {
 	t.Helper()
 	return keptControllerAged(t, c, 72*time.Hour)
 }
 
 // keptControllerAged is keptController with the machines' session age maxAge, 0 for the rule off.
-func keptControllerAged(t *testing.T, c supervise.Claim, maxAge time.Duration) (*controllerKeeper, *supervisor, *fake.Runtime, *syncBuffer) {
+func keptControllerAged(t *testing.T, c supervise.Claim, maxAge time.Duration) (*controllerKeeper, *supervisor, *fake.Runtime, *logtest.Buffer) {
 	t.Helper()
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
 	sup.deps.Log = log
 	sup.deps.ControllerSessionMaxAge = maxAge
@@ -113,7 +115,7 @@ func wantUntouched(t *testing.T, sup *supervisor, rt *fake.Runtime, state superv
 // wantFreshFor is the controller's latest launch a fresh agent in place of old, for its age: a
 // spawn that resumes nothing, no resume, the old session recorded as the one left behind for its
 // age, and one R3 Warn line naming it.
-func wantFreshFor(t *testing.T, sup *supervisor, rt *fake.Runtime, logs *syncBuffer, old string) {
+func wantFreshFor(t *testing.T, sup *supervisor, rt *fake.Runtime, logs *logtest.Buffer, old string) {
 	t.Helper()
 	if resumes, spawns := rt.CallsOf("Resume"), rt.CallsOf("Spawn"); len(resumes) != 0 || len(spawns) != 1 || spawns[0].Spec.ResumeSessionFile != "" {
 		t.Fatalf("the relaunch started %d resumes and %d spawns (%+v), want one fresh spawn", len(resumes), len(spawns), spawns)
@@ -129,7 +131,7 @@ func wantFreshFor(t *testing.T, sup *supervisor, rt *fake.Runtime, logs *syncBuf
 }
 
 // wantResumed is the controller's latest launch a resume of session, with no spawn.
-func wantResumed(t *testing.T, rt *fake.Runtime, logs *syncBuffer) {
+func wantResumed(t *testing.T, rt *fake.Runtime, logs *logtest.Buffer) {
 	t.Helper()
 	if resumes, spawns := rt.CallsOf("Resume"), rt.CallsOf("Spawn"); len(resumes) != 1 || len(spawns) != 0 || resumes[0].Spec.ResumeSessionFile != controllerSessionFile {
 		t.Fatalf("the relaunch started %d resumes and %d spawns, want the one resume of %s", len(resumes), len(spawns), controllerSessionFile)
@@ -140,7 +142,7 @@ func wantResumed(t *testing.T, rt *fake.Runtime, logs *syncBuffer) {
 }
 
 // linesOf is every JSON line of logs whose message is msg, decoded.
-func linesOf(t *testing.T, logs *syncBuffer, msg string) []map[string]any {
+func linesOf(t *testing.T, logs *logtest.Buffer, msg string) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
 	for _, line := range strings.Split(logs.String(), "\n") {
@@ -357,7 +359,7 @@ func TestTheStartMessageDoesNotUndoAnOperatorsSuspension(t *testing.T) {
 	// wantUndisturbed is the controller after the keeper's start message: suspended by the operator
 	// on session, holding no delivery in memory or in the store, launched no more than launches
 	// times, with the keeper's one Info line.
-	wantUndisturbed := func(t *testing.T, sup *supervisor, rt *fake.Runtime, logs *syncBuffer, session string, launches int) {
+	wantUndisturbed := func(t *testing.T, sup *supervisor, rt *fake.Runtime, logs *logtest.Buffer, session string, launches int) {
 		t.Helper()
 		after := controllerOf(t, sup)
 		if after.State != supervise.StateSuspended || after.SuspendedBy != supervise.SuspendedByOperator || after.Session != session || after.Pending != nil {

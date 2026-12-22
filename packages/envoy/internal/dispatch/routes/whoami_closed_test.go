@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // whoami_closed_test.go holds the access-log line of GET /auth/whoami to what ended the request
@@ -82,7 +83,7 @@ func serveWhoamiOn(t *testing.T, handler http.Handler, ctx context.Context) <-ch
 
 // whoamiLineStatus is the status of the one access-log line of GET /auth/whoami logged holds,
 // failing the test when it holds not exactly one.
-func whoamiLineStatus(t *testing.T, logged *logBuffer) int {
+func whoamiLineStatus(t *testing.T, logged *logtest.Buffer) int {
 	t.Helper()
 	lines := routeLines(logged, "/auth/whoami")
 	if len(lines) != 1 {

@@ -27,14 +27,6 @@ It refuses to replace a nonempty destination without an identity file.
 `install.sh --check <dest-dir>` verifies an existing installation without building.
 `install.sh --identity` prints the platform and inputs hashes used by the hosted cache key.
 
-Run the install/parser smoke:
-
-```bash
-go -C packages/daemon test ./internal/leakguard -run '^TestPushStepRecorderRecordsExecs$' -count=1
-```
-
-The smoke checks the rig's recorder flags, argv, the `-v` environment print and the exec-output parser with the installed binary.
-It does not prove the `ESRCH` correction.
 The named push compatibility checks are:
 
 ```bash

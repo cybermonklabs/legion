@@ -9,11 +9,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The known-session store's reconnect hook answers nil whatever its move did, and logs a WARN for
@@ -99,7 +99,7 @@ func TestTheKnownSessionHookLogsNothingForARunThatIsOver(t *testing.T) {
 			if err := known.WaitForCacheReady(testwait.Context(t)); err != nil || !known.Opened() {
 				t.Fatalf("the store's watcher is not open (WaitForCacheReady %v, Opened %t); the case needs one open", err, known.Opened())
 			}
-			lines := &cmdtest.LockedBuffer{}
+			lines := &logtest.Buffer{}
 			logger := logging.NewWithWriter("test", lines)
 
 			ctx := tc.arrange(t, srv, client)

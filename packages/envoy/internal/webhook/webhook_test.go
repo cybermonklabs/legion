@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // mockPublisher records published envelopes for test assertions. Requests the handler serves at
@@ -96,7 +97,7 @@ func countedAsAFailedPublish(line string) bool {
 // and both are answered 503 as before. The publisher answers each route's publish with the error
 // the bus returns for each case.
 func TestAWebhookDeliveryStillInProcessIsNotLoggedAsAFailedPublish(t *testing.T) {
-	var logged capturedLog
+	var logged logtest.Buffer
 	previous, flags := log.Writer(), log.Flags()
 	log.SetOutput(&logged)
 	log.SetFlags(log.LstdFlags)

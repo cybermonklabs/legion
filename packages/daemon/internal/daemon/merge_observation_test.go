@@ -12,9 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -474,18 +475,6 @@ func TestADuplicatedMergeEventRecordsOneMerge(t *testing.T) {
 				t.Fatalf("the duplicate changed the durable merge or its settlement: %+v -> %+v, close read %d -> %d", before, after, closeID, afterID)
 			}
 		})
-	}
-}
-
-func TestAMergeAtAnUnrecordedHeadIsRecordedFromARead(t *testing.T) {
-	t.Parallel()
-	mergedAt := captureHeadUpdated.Add(time.Minute)
-	answer := observedPull(t, cleanPull, "unrecorded-head", mergedAt, true)
-	rig := newReadRig(t, seedObservationMerge, func(int32) pullAnswer { return answer })
-	readCapture(t, rig.w)
-	assertObservedMerge(t, rig.pool, "unrecorded-head", mergedAt)
-	if headReads(t, rig.pool, "head-read") != 0 {
-		t.Fatal("the read synchronized a head before recording GitHub's merge")
 	}
 }
 

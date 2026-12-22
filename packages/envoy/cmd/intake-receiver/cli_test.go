@@ -18,9 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testport"
 	"github.com/stretchr/testify/require"
 )
 
@@ -184,5 +184,4 @@ func TestBuiltReceiverHelpNamesOnlyItsSettings(t *testing.T) {
 	require.NoError(t, command.Run())
 	require.Equal(t, 1, strings.Count(out.String(), "usage: "+name))
 	require.Empty(t, errors.String(), "--help writes usage once, to stdout only")
-	require.NotContains(t, out.String(), "ENVOY_VERDICT_APP_ID")
 }

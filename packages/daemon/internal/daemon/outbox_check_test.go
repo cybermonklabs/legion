@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -23,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -292,7 +293,7 @@ func TestACheckStartWhoseLookIDIsNotTheStoredOneFinishesWithoutActing(t *testing
 			putProductionCheck(t, pool, records, check)
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 			machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
-			var logged testlog.Buffer
+			var logged logtest.Buffer
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 				log: slog.New(slog.NewTextHandler(&logged, nil)), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			task := "Production check of " + root.Key + ": root.\n" + intake.LookIDLine(tc.lookID)
@@ -713,7 +714,7 @@ func TestAnOlderDaemonsLookStartFinishesWithoutActingInEitherOrder(t *testing.T)
 			enqueueOutbox(t, pool, records, older)
 			id := bootOpenChecks(t, pool, records, booted, root.Key)
 			row := reissueRow(t, pool, root.Key)
-			var logged testlog.Buffer
+			var logged logtest.Buffer
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 				log: slog.New(slog.NewTextHandler(&logged, nil)), now: func() time.Time { return booted.Add(time.Minute) }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return booted.Add(time.Minute) }}
 
@@ -758,7 +759,7 @@ func TestTheBootsNewTaskOfALookOfAnIssueThatRunsAgainFinishesAtItsFence(t *testi
 	putProductionCheck(t, pool, records, check)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	machine, token := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
-	var logged testlog.Buffer
+	var logged logtest.Buffer
 	clock := time.Now()
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		log: slog.New(slog.NewTextHandler(&logged, nil)), now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
@@ -1383,7 +1384,7 @@ type lookRetirement struct {
 	rt      *fake.Runtime
 	runner  *outbox
 	token   claim.Token
-	logged  *testlog.Buffer
+	logged  *logtest.Buffer
 }
 
 func newLookRetirement(t *testing.T) *lookRetirement {
@@ -1398,7 +1399,7 @@ func newLookRetirement(t *testing.T) *lookRetirement {
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	answers := &workflowRuntime{pool: pool, records: records}
 	sup.deps.LookHolds, sup.deps.StepStands = answers.lookHolds, answers.stepStands
-	logged := &testlog.Buffer{}
+	logged := &logtest.Buffer{}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion",
 		stateDir: t.TempDir(), log: slog.New(slog.NewTextHandler(logged, nil)), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	return &lookRetirement{t: t, ctx: context.Background(), pool: pool, records: records, root: root, check: check, sup: sup, rt: rt,

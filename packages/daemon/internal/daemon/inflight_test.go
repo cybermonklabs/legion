@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -145,7 +147,7 @@ func (r *bootReconcileStall) ReconcileOrphans(ctx context.Context, known []runti
 // superviseMany starts a daemon over rt supervising 36 ready claims across 14 trees, the daemon
 // LEGION-650 records, then has the first worker of each of the first relaunching trees lose its
 // process, and returns once every one of their relaunches waits in the runtime.
-func superviseMany(t *testing.T, cfg config.Config, o overrides, rt *stallingRuntime, logs *syncBuffer, relaunching int) (*daemon, []claim.Token) {
+func superviseMany(t *testing.T, cfg config.Config, o overrides, rt *stallingRuntime, logs *logtest.Buffer, relaunching int) (*daemon, []claim.Token) {
 	t.Helper()
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 	workerRoles := []claim.Role{claim.RoleImplementer, claim.RoleReviewer}
@@ -196,16 +198,16 @@ func superviseMany(t *testing.T, cfg config.Config, o overrides, rt *stallingRun
 
 // runLogging runs the daemon on cfg with its log written to the returned buffer, without waiting for
 // it to serve, and returns what stops it: cancel, as SIGTERM does, and the channel run returns on.
-func runLogging(t *testing.T, cfg config.Config, o overrides) (context.CancelFunc, chan error, *syncBuffer) {
+func runLogging(t *testing.T, cfg config.Config, o overrides) (context.CancelFunc, chan error, *logtest.Buffer) {
 	t.Helper()
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	_, cancel, done := runTo(t, cfg, o, logs)
 	return cancel, done, logs
 }
 
 // runTo is runLogging with a supplied log buffer. It returns the daemon's context too, so a
 // test of a boot refusal can distinguish that refusal from the daemon being stopped.
-func runTo(t *testing.T, cfg config.Config, o overrides, logs *syncBuffer) (context.Context, context.CancelFunc, chan error) {
+func runTo(t *testing.T, cfg config.Config, o overrides, logs *logtest.Buffer) (context.Context, context.CancelFunc, chan error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -217,7 +219,7 @@ func runTo(t *testing.T, cfg config.Config, o overrides, logs *syncBuffer) (cont
 // stopRun cancels a daemon's context, as SIGTERM does, and waits up to bound for run to return on
 // done, failing the test with what the daemon logged meanwhile if it does not. It returns how long
 // the stop took and that log.
-func stopRun(t *testing.T, cancel context.CancelFunc, done <-chan error, logs *syncBuffer, bound time.Duration) (time.Duration, string) {
+func stopRun(t *testing.T, cancel context.CancelFunc, done <-chan error, logs *logtest.Buffer, bound time.Duration) (time.Duration, string) {
 	t.Helper()
 	mark := len(logs.String())
 	began := time.Now()
@@ -234,7 +236,7 @@ func stopRun(t *testing.T, cancel context.CancelFunc, done <-chan error, logs *s
 }
 
 // stopWithin is stopRun for a daemon startDaemonLogging started.
-func stopWithin(t *testing.T, d *daemon, logs *syncBuffer, bound time.Duration) (time.Duration, string) {
+func stopWithin(t *testing.T, d *daemon, logs *logtest.Buffer, bound time.Duration) (time.Duration, string) {
 	t.Helper()
 	d.stopped.Store(true)
 	d.transport.CloseIdleConnections()
@@ -328,7 +330,7 @@ func TestRunStopsInsideAPodGraceWhileRelaunchesWaitOnTheCluster(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	rt := newStallingRuntime(t, fake.NewRuntime(), false)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	d, relaunching := superviseMany(t, cfg, fakeRuntime(rt, &built{}), rt, logs, 3)
 
 	took, stopLog := stopWithin(t, d, logs, stopHangGuard(stopBudget))
@@ -351,7 +353,7 @@ func TestRunStampsItsBootWithoutWaitingOutALaunchThatIgnoresTheStop(t *testing.T
 	t.Parallel()
 	cfg := testConfig(t)
 	rt := newStallingRuntime(t, fake.NewRuntime(), true)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	o := fakeRuntime(rt, &built{})
 	o.stopBudget = time.Second
 	d, relaunching := superviseMany(t, cfg, o, rt, logs, 3)
@@ -375,7 +377,7 @@ func TestTheOperatorListingAnswersWhileRelaunchesWaitOnTheCluster(t *testing.T) 
 	const listingBound = 5 * time.Second
 	cfg := testConfig(t)
 	rt := newStallingRuntime(t, fake.NewRuntime(), false)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	d, relaunching := superviseMany(t, cfg, fakeRuntime(rt, &built{}), rt, logs, 3)
 	d.client.Timeout = listingBound
 
@@ -542,7 +544,7 @@ func stoppedSessionOf(t *testing.T, envoy *listenerRecorder, token claim.Token, 
 // bootSwept waits for the liveness sweep's first verdict, which a daemon with no controller
 // registered logs at WARN once per worker boot timeout: a test that requires a quiet stop calls it
 // before the stop marks its log, so the boot's line is never read as the stop's.
-func bootSwept(t *testing.T, logs *syncBuffer) {
+func bootSwept(t *testing.T, logs *logtest.Buffer) {
 	t.Helper()
 	testwait.Eventually(t, "the liveness sweep's first verdict", func() bool {
 		return strings.Contains(logs.String(), `"msg":"`+controllerNotRegistered)
@@ -602,7 +604,7 @@ func TestRunEndsAnOperatorSpawnInFlightWithTheDrainAndNamesIt(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	rt := newStallingRuntime(t, fake.NewRuntime(), false)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	o := fakeRuntime(rt, &built{})
 	o.stopBudget = 3 * time.Second
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
@@ -661,7 +663,7 @@ func TestRunRecordsAnOperatorSuspensionWhoseProcessExitsWithinTheDrain(t *testin
 	cfg := testConfig(t)
 	envoy := drainListener(t, &cfg, false)
 	rt := &exitingSuspend{Runtime: fake.NewRuntime(), stopping: make(chan claim.Token, 4), exit: make(chan struct{})}
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil)))
 	token := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
 	readyClaim(t, d, rt.Runtime, token)
@@ -729,7 +731,7 @@ func TestRunWaitsForTheCleanStopOfASuspensionDecidedBeforeTheHalt(t *testing.T) 
 		machines <- ctx
 		return build(ctx, listener, address, tokens, roleApps, repository, st, cached)
 	}
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 	supervising := <-machines
 	token := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
@@ -801,13 +803,13 @@ func TestRunWaitsForTheCleanStopOfASuspensionDecidedBeforeTheHalt(t *testing.T) 
 // runShim runs the real `legion worker-shim` for a launch whose boot token is bootToken against the
 // worker stream at address, wrapping a stand-in for Oh My Pi that writes one agent_start frame once
 // the file at say exists and then waits to be stopped. It returns the shim's log.
-func runShim(t *testing.T, address, bootToken, say string) *syncBuffer {
+func runShim(t *testing.T, address, bootToken, say string) *logtest.Buffer {
 	t.Helper()
 	network, path, err := workershim.ParseAddress(address)
 	if err != nil {
 		t.Fatalf("parse the worker stream address %s: %v", address, err)
 	}
-	log := &syncBuffer{}
+	log := &logtest.Buffer{}
 	ctx, cancel := context.WithCancel(context.Background())
 	ended := make(chan struct{})
 	go func() {
@@ -829,7 +831,7 @@ exec sleep 600`},
 }
 
 // awaitLog waits up to bound for log to hold want, failing the test with what it does hold.
-func awaitLog(t *testing.T, log *syncBuffer, want string, bound time.Duration, why string) {
+func awaitLog(t *testing.T, log *logtest.Buffer, want string, bound time.Duration, why string) {
 	t.Helper()
 	if !testwait.Holds(bound, testwait.Poll, func() bool { return strings.Contains(log.String(), want) }) {
 		t.Fatalf("%s: no %q within %s; the log holds:\n%s", why, want, bound, log)
@@ -849,7 +851,7 @@ func TestAFrameAShimWritesDuringTheDrainWaitsInItsBacklogForTheNextDaemon(t *tes
 	envoy := drainListener(t, &cfg, false)
 	rt := &exitingSuspend{Runtime: fake.NewRuntime(), stopping: make(chan claim.Token, 4), exit: make(chan struct{})}
 	rec := &built{}
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, rec), slog.New(slog.NewJSONHandler(logs, nil)))
 	suspended := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
 	readyClaim(t, d, rt.Runtime, suspended)
@@ -994,7 +996,7 @@ func TestAnOperatorsTreeCloseInFlightAtTheStopStopsTheTreesClaimsOverTheirConnec
 	rec := &built{}
 	rt := &closingRelease{Runtime: fake.NewRuntime(), rec: rec, root: root, entered: make(chan struct{}, 1), exit: make(chan struct{}),
 		hadConn: map[claim.Token]bool{}}
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, rec), slog.New(slog.NewJSONHandler(logs, nil)))
 	d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
 	worker := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-10", Role: claim.RoleImplementer, Prompt: "Reply ready and wait."})

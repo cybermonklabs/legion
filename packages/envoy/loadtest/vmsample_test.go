@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/shellword"
-	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testtmp"
 )
 
 // vmTestTarget is the target of these tests: two containers on one VM, so its samples carry the

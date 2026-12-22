@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestAnIntakeServiceIsAnsweredWithItsGrant(t *testing.T) {
@@ -32,7 +33,7 @@ func TestAnIntakeServiceIsAnsweredWithItsGrant(t *testing.T) {
 	} {
 		t.Run(string(row.kind), func(t *testing.T) {
 			keys := testnats.NewCalloutKeys(t)
-			adminSeed, adminKey := testnats.User(t)
+			adminSeed, adminKey := testnkeys.User(t)
 			server, url := testnats.StartWithCalloutServer(t, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
 			admin, err := testnats.ConnectSeed(t, url, adminSeed)
 			require.NoError(t, err)

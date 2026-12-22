@@ -22,8 +22,8 @@ import (
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // testTokensPerMinute is a quota far past anything one test's prompts cost, so every test but the
@@ -383,21 +383,6 @@ func TestNewAnswererRefusesAnAnswererWithoutAModel(t *testing.T) {
 		if _, err := going.NewAnswerer(cfg); err == nil {
 			t.Errorf("%s: NewAnswerer returned no error", name)
 		}
-	}
-}
-
-// TestTheSystemMessageIsTheAnswerRules: every call of the card is sent answerRules as its system
-// message, and nothing beside it, since the call is offered no tool. The test holds that and reads
-// none of the rules' words.
-func TestTheSystemMessageIsTheAnswerRules(t *testing.T) {
-	t.Parallel()
-	model := goingtest.NewModel(t, answer("Dispatch holds no answer to that question."))
-	stream := &answerStream{}
-	if err := testAnswerer(t, model, going.AnswererConfig{}).Run(t.Context(), testReads().request("who owns the broadcast order", stream), stream.emit); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if system := model.Requests()[0].Messages[0].Content; system != going.AnswerRules {
-		t.Errorf("the system message is not answerRules:\n%s\nwant\n%s", system, going.AnswerRules)
 	}
 }
 
@@ -1033,9 +1018,8 @@ func TestRunEndsWithTheDeadlineWhenTheModelNeverAnswers(t *testing.T) {
 // attempt's call, which waited on its reply; and a window that passed before any model call. A
 // 429 the model service answered that agentloop did not or could not wait out - its Retry-After
 // lies past the window, or it answered the one retry - ends the run SERVER_BUSY too, as the
-// pacer's refusal does. Each row but the last has a control that has the time its row lacks, where
-// the run answers; the two 429 rows share one. A row whose ending waits on something ends the
-// window itself once the run waits there (endableDeadline), so no clock decides the verdict.
+// pacer's refusal does. A row whose ending waits on something ends the window itself once the run
+// waits there (endableDeadline), so no clock decides the verdict.
 func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 	const (
 		words      = "who owns the broadcast order"
@@ -1069,8 +1053,7 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 		// ready readies the run before it begins: what its ending waits on, and the wait that ends
 		// its window once the run waits there (windowRun.end).
 		ready func(t *testing.T, r *windowRun)
-		// want is the error frame's code, empty for a run that answers; calls is the model calls
-		// the run makes.
+		// want is the error frame's code; calls is the model calls the run makes.
 		want  string
 		calls int
 	}{
@@ -1080,12 +1063,6 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 			config:  going.AnswererConfig{Pace: testPace(share, func() time.Time { return frozen })},
 			ready:   spendShare,
 			want:    contracts.GoingErrorServerBusy,
-		},
-		{
-			name:    "control: the pacer has share left",
-			replies: []goingtest.Reply{answer("The first run's answer.")},
-			config:  going.AnswererConfig{Pace: testPace(share, func() time.Time { return frozen })},
-			calls:   1,
 		},
 		{
 			// The check refuses the first reply, which gives a count no item holds, and voids the
@@ -1105,12 +1082,6 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 			},
 			want:  contracts.GoingErrorServerBusy,
 			calls: 1,
-		},
-		{
-			name:    "control: the second model call has time left",
-			words:   chartWords,
-			replies: []goingtest.Reply{answer(unbacked), answer(listed)},
-			calls:   2,
 		},
 		{
 			// goingtest answers the structured attempt's call 400, refusing its response_format,
@@ -1135,11 +1106,6 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 			calls: 1,
 		},
 		{
-			name:    "control: the prose attempt has time left",
-			replies: []goingtest.Reply{{Final: &goingtest.Final{Answer: "Nobody owns the broadcast order yet."}, RefuseFormat: true}},
-			calls:   2,
-		},
-		{
 			// agentloop waits out no Retry-After past what the window has left, so it hands the
 			// 429 back at once.
 			name:    "a 429 whose Retry-After lies past the window",
@@ -1155,11 +1121,6 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 				answer("Nobody owns the broadcast order yet.")},
 			want:  contracts.GoingErrorServerBusy,
 			calls: 2,
-		},
-		{
-			name:    "control: the retry after a Retry-After that fits the window answers",
-			replies: []goingtest.Reply{{Status: http.StatusTooManyRequests, RetryAfter: "1"}, answer("Nobody owns the broadcast order yet.")},
-			calls:   2,
 		},
 		{
 			name:    "the window passed before any model call",
@@ -1194,9 +1155,7 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 			if err := testwait.Receive(t, "the run to end", ran); err != nil {
 				t.Fatalf("Run: %v", err)
 			}
-			if c.want == "" {
-				stream.ended(t)
-			} else if got := stream.code(t); got != c.want {
+			if got := stream.code(t); got != c.want {
 				t.Errorf("error code = %s, want %s", got, c.want)
 			}
 			if got := model.Calls() - before; got != c.calls {

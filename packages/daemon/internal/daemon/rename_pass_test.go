@@ -22,12 +22,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -187,7 +189,7 @@ func renameTables(t *testing.T, logged string) map[string]renameTableTally {
 // repository, and GitHub spells the pair's `to` cybermonklabs/legion, at main. It returns once the
 // daemon answers /healthz, which it does only after the boot's rename pass has run (run's
 // renameAtBoot), so its table lines are logged by then.
-func renameBoot(t *testing.T, cfg config.Config, logged *syncBuffer) *daemon {
+func renameBoot(t *testing.T, cfg config.Config, logged *logtest.Buffer) *daemon {
 	t.Helper()
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{missing: map[string]bool{"implement " + renameFrom: true, "review " + renameFrom: true}}
@@ -249,7 +251,7 @@ func TestTheBootWritesEachRenamesNewNameOverItsOldOnce(t *testing.T) {
 		}
 	}
 
-	var logged syncBuffer
+	var logged logtest.Buffer
 	d := renameBoot(t, cfg, &logged)
 	stored := map[string]map[string]string{}
 	for _, key := range []string{p + "-1", p + "-2", p + "-3", p + "-4", p + "-9"} {
@@ -282,7 +284,7 @@ func TestTheBootWritesEachRenamesNewNameOverItsOldOnce(t *testing.T) {
 
 	d.stop()
 	rebindHeldPorts(t, &cfg)
-	var again syncBuffer
+	var again logtest.Buffer
 	renameBoot(t, cfg, &again)
 	want = map[string]renameTableTally{"issues": {}, "pull_requests": {}, "cleared_pull_requests": {}, "production_checks": {}, "repo_notes": {},
 		"merge_snapshot": {}, "pull_request_links": {}, "outbox": {}, "review_assignments": {}, "close_comments": {}}
@@ -322,7 +324,7 @@ func TestARenameWriteThatFailsIsLoggedAndTheNextBootWritesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var logged syncBuffer
+	var logged logtest.Buffer
 	d := renameBoot(t, cfg, &logged)
 	if names := storedRepositoryNames(t, pool, refused); !namedAll(names, renameFrom) {
 		t.Errorf("%s's stored names after the refused write = %v, want each left on %s", refused, names, renameFrom)
@@ -346,7 +348,7 @@ func TestARenameWriteThatFailsIsLoggedAndTheNextBootWritesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	rebindHeldPorts(t, &cfg)
-	var again syncBuffer
+	var again logtest.Buffer
 	renameBoot(t, cfg, &again)
 	if names := storedRepositoryNames(t, pool, refused); !namedAll(names, renameTo) {
 		t.Errorf("%s's stored names after the next boot = %v, want each on %s", refused, names, renameTo)
@@ -385,7 +387,7 @@ func TestAnIssueWithALivePodKeepsItsNamesUntilItsPodEnds(t *testing.T) {
 	}
 	// The pod was built from the repository the record names, as a Sandbox pod is.
 	rig.podBuiltFrom(renameFrom)
-	var logged syncBuffer
+	var logged logtest.Buffer
 	rig.w.log = slog.New(slog.NewJSONHandler(&logged, nil))
 	rig.w.repositories = transferredRepositories()
 	rig.w.launched = map[string]ghbranch.Repository{strings.ToLower(rig.issue.Key): {Name: ghrepo.MustParse(renameFrom), DefaultBranch: "main"}}
@@ -526,7 +528,7 @@ func TestAReleaseThatKeepsTheVolumeLeavesTheIssueOnItsOldName(t *testing.T) {
 			}
 			// The pod was built from the repository the record names, as a Sandbox pod is.
 			rig.podBuiltFrom(renameFrom)
-			var logged syncBuffer
+			var logged logtest.Buffer
 			rig.w.log = slog.New(slog.NewJSONHandler(&logged, nil))
 			rig.w.repositories = transferredRepositories()
 			rig.runner.podEnded = rig.w.podEndsOn(renamePodRuntime{rig.rt})
@@ -604,7 +606,7 @@ func TestABootKeepsEachIssueWhoseWorkspaceTheRuntimeMayStillHold(t *testing.T) {
 	seedRenameRecords(t, pool, "LEGION",
 		renameSeed{key: "LEGION-1", repo: renameFrom}, renameSeed{key: "LEGION-2", repo: renameFrom}, renameSeed{key: "LEGION-3", repo: renameFrom},
 		renameSeed{key: "LEGION-4", repo: renameFrom})
-	var logged syncBuffer
+	var logged logtest.Buffer
 	w := &workflowRuntime{pool: pool, dispatchProject: "LEGION", stateDir: t.TempDir(), repositories: transferredRepositories(),
 		log: slog.New(slog.NewJSONHandler(&logged, nil))}
 	rt := presenceRuntime{Runtime: fake.NewRuntime(), unread: map[string]bool{"LEGION-1": true},
@@ -671,7 +673,7 @@ func TestUnderTmuxAnIssueKeepsItsNamesWhileItsWorkspaceIsUnderTheOldName(t *test
 
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = st
-	var logged syncBuffer
+	var logged logtest.Buffer
 	w := &workflowRuntime{pool: pool, dispatchProject: "LEGION", stateDir: stateDir, repositories: transferredRepositories(),
 		log: slog.New(slog.NewJSONHandler(&logged, nil))}
 	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: st,
@@ -791,7 +793,7 @@ func TestAnIssueCloseEndsItsPodOnlyWhenTheStoreAuthorizedIt(t *testing.T) {
 // renameRuntime is a workflow runtime over pool for the rename pass of INFRA's pair, as a process
 // of its own boots it: its repository state holds no answer yet, its installation reads are
 // installs, and its GitHub, for the pass's read of the pair's `to`, answers at githubAPI.
-func renameRuntime(t *testing.T, pool *store.Pool, installs appauth.Installations, githubAPI string, logged *syncBuffer) *workflowRuntime {
+func renameRuntime(t *testing.T, pool *store.Pool, installs appauth.Installations, githubAPI string, logged *logtest.Buffer) *workflowRuntime {
 	t.Helper()
 	repos := newRepositories("LEGION", transferredLegion)
 	return &workflowRuntime{pool: pool, dispatchProject: "LEGION", stateDir: t.TempDir(), installs: installs, repositories: repos,
@@ -814,7 +816,7 @@ func TestAPairConfiguredBeforeItsTransferIsLeftUntilGitHubShowsIt(t *testing.T) 
 	installs := &installations{}
 	github := newNamedGitHub(t, map[string]string{renameTo: renameTo + "@main"}).url
 	rt := fake.NewRuntime()
-	var logged syncBuffer
+	var logged logtest.Buffer
 	w := renameRuntime(t, pool, installs, github, &logged)
 
 	w.renameAtBoot(ctx, rt)
@@ -881,7 +883,7 @@ func TestAPairWhoseReadsDoNotAnswerIsLeft(t *testing.T) {
 			seedRenameRecords(t, pool, "LEGION", renameSeed{key: "LEGION-1", repo: renameFrom})
 			installs := &installations{missing: map[string]bool{"implement " + renameFrom: true, "review " + renameFrom: true}}
 			installs.setFailing(&appauth.TransientError{Err: errors.New("GitHub answered 502")}, tc.fail...)
-			var logged syncBuffer
+			var logged logtest.Buffer
 			renameRuntime(t, pool, installs, tc.github(t), &logged).renameAtBoot(context.Background(), fake.NewRuntime())
 			if names := storedRepositoryNames(t, pool, "LEGION-1"); !namedAll(names, renameFrom) {
 				t.Fatalf("LEGION-1's stored names = %v, want them left on %s: GitHub's read did not answer", names, renameFrom)
@@ -906,7 +908,7 @@ func TestAPairWhoseNewNameARoleAppIsNotInstalledOnIsLeft(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	seedRenameRecords(t, pool, "LEGION", renameSeed{key: "LEGION-1", repo: renameFrom, note: true})
 	installs := &installations{missing: map[string]bool{"implement " + renameFrom: true, "review " + renameFrom: true, "review " + renameTo: true}}
-	var logged syncBuffer
+	var logged logtest.Buffer
 	renameRuntime(t, pool, installs, newNamedGitHub(t, map[string]string{renameTo: renameTo + "@main"}).url, &logged).
 		renameAtBoot(context.Background(), fake.NewRuntime())
 	if names := storedRepositoryNames(t, pool, "LEGION-1"); !namedAll(names, renameFrom) {
@@ -966,7 +968,7 @@ func TestAGitHubRedirectOfAPairsOldNameShowsItsTransfer(t *testing.T) {
 	}, appauth.Options{BaseURL: server.URL, HTTPClient: server.Client(), Stderr: io.Discard})
 	pool := isolatedOutboxPool(t)
 	seedRenameRecords(t, pool, "LEGION", renameSeed{key: "LEGION-1", repo: renameFrom, branch: "legion/LEGION-1"})
-	var logged syncBuffer
+	var logged logtest.Buffer
 	w := renameRuntime(t, pool, installs, server.URL, &logged)
 
 	w.renameAtBoot(context.Background(), fake.NewRuntime())
@@ -1074,13 +1076,13 @@ func TestTheRenamePassSendsGitHubNoRequestForAPairNoRowNames(t *testing.T) {
 	seedRenameRecords(t, pool, "LEGION", renameSeed{key: "LEGION-1", repo: renameTo, branch: "legion/LEGION-1", check: true, note: true},
 		renameSeed{key: "LEGION-2", repo: "acme/widgets"})
 	rt := fake.NewRuntime()
-	process := func(logged *syncBuffer) *workflowRuntime {
+	process := func(logged *logtest.Buffer) *workflowRuntime {
 		w := renameRuntime(t, pool, github.apps, github.url, logged)
 		w.defaultBranches = newDefaultBranches(github.apps, w.repositories, github.url, defaultBranchTTL, time.Now)
 		return w
 	}
 
-	var boot syncBuffer
+	var boot logtest.Buffer
 	process(&boot).renameAtBoot(ctx, rt)
 	if asked := github.take(); len(asked) != 0 {
 		t.Errorf("the boot's rename pass sent GitHub %v, want no request: no row names %s", asked, renameFrom)
@@ -1094,7 +1096,7 @@ func TestTheRenamePassSendsGitHubNoRequestForAPairNoRowNames(t *testing.T) {
 		t.Errorf("the boot's table lines = %+v, want each table's, nothing written and nothing left", got)
 	}
 
-	var podEnd syncBuffer
+	var podEnd logtest.Buffer
 	process(&podEnd).podEndsOn(rt)(ctx, []string{"LEGION-1", "LEGION-2"})
 	if asked := github.take(); len(asked) != 0 {
 		t.Errorf("the pod end's rename pass sent GitHub %v, want no request: no row of its issues names %s", asked, renameFrom)
@@ -1107,7 +1109,7 @@ func TestTheRenamePassSendsGitHubNoRequestForAPairNoRowNames(t *testing.T) {
 	}
 
 	seedRenameRecords(t, pool, "LEGION", renameSeed{key: "LEGION-3", repo: renameFrom})
-	var next syncBuffer
+	var next logtest.Buffer
 	process(&next).renameAtBoot(ctx, rt)
 	asked := github.take()
 	for _, read := range []string{"GET /repos/" + renameFrom + "/installation", "GET /repos/" + renameTo + "/installation", "GET /repos/" + renameTo} {

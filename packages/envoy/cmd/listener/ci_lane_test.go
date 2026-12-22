@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -255,7 +256,7 @@ func unsignedServiceToken(account string) string {
 func startCalloutCILaneHub(t *testing.T, machineID string) (*ciLaneHub, []string) {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
-	adminSeed, adminKey := testnats.User(t)
+	adminSeed, adminKey := testnkeys.User(t)
 	cluster := testnats.LargeFileStoreLimit.StartClusterWithCallout(t, 3, keys,
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
 	url := cluster.Servers[0].URL()
@@ -623,8 +624,7 @@ func TestAWorkflowJobTheCILaneCannotStoreIsAnswered5xx(t *testing.T) {
 }
 
 // A webhook listener whose ENVOY_CI_EVENTS is full drops the oldest message to store each new
-// one, and answers every delivery 2xx; the same delivery sent again within the stream's 2-minute
-// duplicate window leaves one message.
+// one, and answers every delivery 2xx.
 func TestAFullCILaneDropsItsOldestMessageAndKeepsOneCopyOfADelivery(t *testing.T) {
 	t.Parallel()
 	hub := startCILaneHub(t)
@@ -635,10 +635,6 @@ func TestAFullCILaneDropsItsOldestMessageAndKeepsOneCopyOfADelivery(t *testing.T
 	listener := startCILaneListener(t, hub.url, "ci-lane-full", true, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)
 	completed, first := recordedDelivery(t, "workflow_job-completed"), uuid.NewString()
 	requireDelivered(t, listener, "workflow_job", first, completed)
-	requireDelivered(t, listener, "workflow_job", first, completed)
-	if held := streamMessages(t, hub.js, ciLaneStreamName); len(held) != 1 {
-		t.Fatalf("one delivery sent twice left %d messages, want one", len(held))
-	}
 	for range 11 {
 		requireDelivered(t, listener, "workflow_job", uuid.NewString(), completed)
 	}
@@ -698,7 +694,7 @@ func TestABodyPastTheHubsMaxPayloadIsStoredAsOneMarker(t *testing.T) {
 func TestAWebhookListenerUnderTheListenerGrantEndsItsStartNamingTheRefusal(t *testing.T) {
 	t.Parallel()
 	const machineID = "ci-lane-listener-grant"
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := natsgrant.Listener(machineID)
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},

@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func copyPageDocument(t *testing.T, state []byte, client crdt.ClientID) *crdt.Doc {
@@ -177,14 +178,14 @@ func pageRefusalRows() []pageCheckRow {
 	}
 }
 
-func pageCheckRoom(t *testing.T, seed string) (*Service, string, *statusFramePage, *statusFramePage, *storetest.LockedLog) {
+func pageCheckRoom(t *testing.T, seed string) (*Service, string, *statusFramePage, *statusFramePage, *logtest.Buffer) {
 	t.Helper()
 	return pageCheckRoomJudged(t, seed, nil)
 }
 
 // pageCheckRoomJudged installs judged before the room's first load, where the room's check reads
 // the service's test seam once.
-func pageCheckRoomJudged(t *testing.T, seed string, judged func(crdt.InsertedItem)) (*Service, string, *statusFramePage, *statusFramePage, *storetest.LockedLog) {
+func pageCheckRoomJudged(t *testing.T, seed string, judged func(crdt.InsertedItem)) (*Service, string, *statusFramePage, *statusFramePage, *logtest.Buffer) {
 	t.Helper()
 	if seed == "" {
 		seed = pageCheckSeed

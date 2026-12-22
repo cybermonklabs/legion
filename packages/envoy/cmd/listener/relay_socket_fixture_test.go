@@ -28,11 +28,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The edge project every row of this file's rig admits, and the second project a row names when
@@ -82,7 +82,7 @@ type relaySocketRig struct {
 	broker  *ciphertokentest.StubBroker
 	caller  *ciphertokentest.Caller
 	clock   *relaySocketClock
-	logs    *cmdtest.LockedBuffer
+	logs    *logtest.Buffer
 	// proxy is the socket replica's way to the server when a row asked for one
 	// (withSocketNATSLatency, withSocketNATSProxy), nil otherwise: a row cuts it to make that
 	// replica's connection reconnect.
@@ -234,7 +234,7 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 	}
 	tokens.verifier.Store(verifier)
 
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the socket replica's log:\n%s", logs.String())

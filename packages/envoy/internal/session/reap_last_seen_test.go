@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // reapKnownWrites observes each bucket operation independently of the counter handed to the
@@ -107,14 +108,14 @@ type reapHeartbeatRig struct {
 	knownRows, entries nats.KeyValue
 	met                *metrics.Registry
 	counter            *metrics.Counter
-	logs               *lockedWriter
+	logs               *logtest.Buffer
 	heartbeat          int64
 }
 
 func newReapHeartbeatRig(t *testing.T, chunked bool) *reapHeartbeatRig {
 	t.Helper()
 	stamp := clocktest.New(time.Now().Truncate(time.Millisecond))
-	r := &reapHeartbeatRig{client: setupNATS(t), stamp: stamp, knownWrites: &reapKnownWrites{}, deletes: &reapEntryDelete{}, met: metrics.New(), logs: &lockedWriter{}}
+	r := &reapHeartbeatRig{client: setupNATS(t), stamp: stamp, knownWrites: &reapKnownWrites{}, deletes: &reapEntryDelete{}, met: metrics.New(), logs: &logtest.Buffer{}}
 	r.counter = r.met.NewCounter("envoy_known_session_reap_writes_total", "Known-record bucket writes sent by the session reaper.")
 	r.registry = reapingRegistry(t, r.client, &clock{}, WithSessionClock(stamp.Now), WithSessionLogger(slog.New(slog.NewTextHandler(r.logs, nil))), WithSessionBucketWrap(r.deletes.wrap))
 	r.known = openKnownOn(t, r.client.Conn, stamp.Now, WithKnownSessionTimers(clocktest.New(stamp.Now())), WithKnownSessionBucketWrap(r.knownWrites.wrap),

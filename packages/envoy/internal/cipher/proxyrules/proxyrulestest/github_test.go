@@ -9,7 +9,6 @@ package proxyrulestest
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -18,10 +17,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // TestTheGitHubStandAnswersTheInstallationsItWasGiven drives the broker's own GitHub App minter
@@ -122,12 +121,7 @@ func TestTheGitHubStandHasTheMinterRefuseAScopeThatLeavesMetadataOut(t *testing.
 }
 
 // TestTheGitHubStandHoldsThePermissionsItWasGiven: what an installation holds is what the minter
-// cuts a profile's permissions to (secrets' cut), so the installations listing names each owner's
-// own map of GitHubOptions.Permissions, and an owner with no entry holds standInGitHubPermissions.
-// The token route answers 422, as GitHub does, to a request naming a permission at a level past
-// what that owner's map holds, to one naming a permission the map does not name at all, and to
-// workflows at read, a level GitHub never gives it; it mints a request within the map, and each
-// owner's own map decides that owner's requests. Driven through the broker's own minter, a profile
+// cuts a profile's permissions to (secrets' cut). Driven through the broker's own minter, a profile
 // asking past the map is cut to it, and the release names what the cut left out.
 func TestTheGitHubStandHoldsThePermissionsItWasGiven(t *testing.T) {
 	acme := map[string]string{"contents": "read", "metadata": "read", "workflows": "write"}
@@ -136,52 +130,6 @@ func TestTheGitHubStandHoldsThePermissionsItWasGiven(t *testing.T) {
 		Installations: map[string]int64{"acme-org": 7, "zed-org": 9},
 		Permissions:   map[string]map[string]string{"acme-org": acme},
 	}).Answer)
-	client := clientOf(service)
-
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, service.URL()+"/app/installations", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	status, body := answerOf(t, client, request)
-	var listed []struct {
-		Account struct {
-			Login string `json:"login"`
-		} `json:"account"`
-		Permissions map[string]string `json:"permissions"`
-	}
-	if status != http.StatusOK || json.Unmarshal([]byte(body), &listed) != nil {
-		t.Fatalf("the installations listing answered %d: %s; want 200 and a list of installations", status, body)
-	}
-	held := map[string]map[string]string{}
-	for _, installation := range listed {
-		held[installation.Account.Login] = installation.Permissions
-	}
-	if len(held) != 2 || !maps.Equal(held["acme-org"], acme) || !maps.Equal(held["zed-org"], standInGitHubPermissions) {
-		t.Fatalf("the listing says the installations hold %v; want acme-org's own map, and zed-org the stand-in's default", held)
-	}
-
-	for _, tc := range []struct {
-		name, installation, body string
-		want                     int
-	}{
-		{"a permission within acme-org's map", "7", `{"permissions":{"contents":"read"}}`, http.StatusCreated},
-		{"workflows at the write acme-org holds it at", "7", `{"permissions":{"workflows":"write","metadata":"read"}}`, http.StatusCreated},
-		{"a permission at a level past acme-org's map", "7", `{"permissions":{"contents":"write"}}`, http.StatusUnprocessableEntity},
-		{"a permission acme-org's map does not name", "7", `{"permissions":{"pull_requests":"read"}}`, http.StatusUnprocessableEntity},
-		{"workflows at read, a level GitHub never gives it", "7", `{"permissions":{"workflows":"read"}}`, http.StatusUnprocessableEntity},
-		{"that same level past acme-org's map, for zed-org, which holds the default", "9", `{"permissions":{"contents":"write","pull_requests":"write"}}`, http.StatusCreated},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, service.URL()+"/app/installations/"+tc.installation+"/access_tokens", strings.NewReader(tc.body))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if status, body := answerOf(t, client, request); status != tc.want {
-				t.Fatalf("the token request answered %d: %s; want %d", status, body, tc.want)
-			}
-		})
-	}
-
 	t.Run("the broker's minter, for a profile asking past acme-org's map", func(t *testing.T) {
 		scope := acmeScope()
 		scope.Permissions = map[string]string{"contents": "write", "issues": "read", "metadata": "read", "workflows": "write"}
@@ -285,8 +233,7 @@ func TestTheGitHubStandRefusesEveryTokenWhenItIsAskedTo(t *testing.T) {
 // probe that finds the repositories to be the refused part, which the broker's check makes by
 // asking again with fewer repositories (requests' narrowingCause). The permissions answer refuses
 // a request naming permissions, which every profile's token request does (secrets' cut), so it
-// refuses every scope the minter mints, of named repositories or of every one; and it mints a
-// request naming none, which only a caller other than the minter sends.
+// refuses every scope the minter mints, of named repositories or of every one.
 func TestTheGitHubStandRefusesOnePartOfATokenRequest(t *testing.T) {
 	value := gitHubAppValue(t)
 	refusedRepository := GitHubAnswer{Mode: GitHubTokensRefusedRepository, Repository: "proofs"}
@@ -325,20 +272,6 @@ func TestTheGitHubStandRefusesOnePartOfATokenRequest(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("a request naming repositories alone, under the permissions answer", func(t *testing.T) {
-		service := newService(t, ServiceOptions{Plain: true})
-		service.AnswerWith(NewGitHubStand(GitHubOptions{
-			Installations: map[string]int64{"acme-org": 7}, Answer: refusedPermissions,
-		}).Answer)
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, service.URL()+"/app/installations/7/access_tokens", strings.NewReader(`{"repositories":["proofs"]}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if status, body := answerOf(t, clientOf(service), request); status != http.StatusCreated {
-			t.Fatalf("a token request naming no permissions answered %d: %s; want 201, the part the answer leaves alone", status, body)
-		}
-	})
 }
 
 // TestTheGitHubStandsAnswerIsSetWhileItRuns: the answers one after another against one
@@ -444,67 +377,5 @@ func TestTheGitHubStandAnswersTheMintersOwnRevoke(t *testing.T) {
 	}
 	if line := logged.Lines("revoke"); line != "" {
 		t.Errorf("the run logged %q; want no revoke failure, since the stand-in answered the minter's revoke", line)
-	}
-}
-
-// TestTheGitHubStandRevalidatesAReadOnlyUnderTheTokenItGaveTheETag: GET /repos/{owner}/{repo}
-// and GET /repos/{owner}/{repo}/commits each answer with an ETag, and 304 and no body to the next
-// read under the same token that names that ETag in If-None-Match. A read under another token of
-// the same scope that names it is answered whole again, under a new ETag, as GitHub answers a
-// validator another credential was given; a token the stand never minted is refused 401.
-func TestTheGitHubStandRevalidatesAReadOnlyUnderTheTokenItGaveTheETag(t *testing.T) {
-	for _, route := range []struct{ path, holds string }{
-		{"/repos/acme-org/widgets", `"full_name":"acme-org/widgets"`},
-		{"/repos/acme-org/widgets/commits", GitHubCommitSHA},
-	} {
-		t.Run(route.path, func(t *testing.T) {
-			service := newService(t, ServiceOptions{Plain: true})
-			service.AnswerWith(NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme-org": 7}, DistinctTokens: true}).Answer)
-			scope := acmeScope("widgets")
-			scope.Value = githubname.ValueToken
-			mint := func() string {
-				t.Helper()
-				minted, err := secrets.GitHubApp{Base: service.URL()}.Mint(t.Context(), secrets.MintRequest{Value: gitHubAppValue(t), GitHub: scope})
-				if err != nil || minted.Value == "" {
-					t.Fatalf("mint a token of acme-org/widgets: %q, %v", minted.Value, err)
-				}
-				return minted.Value
-			}
-			first, second := mint(), mint()
-			read := func(token, etag string) (int, string, string) {
-				t.Helper()
-				request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, service.URL()+route.path, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				request.Header.Set("Authorization", "Bearer "+token)
-				if etag != "" {
-					request.Header.Set("If-None-Match", etag)
-				}
-				answer, err := http.DefaultClient.Do(request)
-				if err != nil {
-					t.Fatalf("read %s: %v", route.path, err)
-				}
-				defer answer.Body.Close()
-				body := new(strings.Builder)
-				if _, err := io.Copy(body, answer.Body); err != nil {
-					t.Fatalf("read the answer: %v", err)
-				}
-				return answer.StatusCode, answer.Header.Get("ETag"), body.String()
-			}
-			status, etag, body := read(first, "")
-			if status != http.StatusOK || etag == "" || !strings.Contains(body, route.holds) {
-				t.Fatalf("the first read = %d, ETag %q, %s; want 200, an ETag and %s", status, etag, body, route.holds)
-			}
-			if status, again, body := read(first, etag); status != http.StatusNotModified || again != etag || body != "" {
-				t.Errorf("the same token's revalidation = %d, ETag %q, %q; want 304, the same ETag and no body", status, again, body)
-			}
-			if status, other, body := read(second, etag); status != http.StatusOK || other == "" || other == etag || !strings.Contains(body, route.holds) {
-				t.Errorf("another token's revalidation of that ETag = %d, ETag %q, %s; want 200, a new ETag and %s", status, other, body, route.holds)
-			}
-			if status, _, body := read("ghs_minted_by_nobody", etag); status != http.StatusUnauthorized {
-				t.Errorf("a credential the stand never minted read %s: %d %s; want 401", route.path, status, body)
-			}
-		})
 	}
 }

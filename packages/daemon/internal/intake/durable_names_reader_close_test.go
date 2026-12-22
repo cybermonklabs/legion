@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testnatsinprocess"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 )
@@ -36,7 +37,7 @@ func newReaderCloseRig(t *testing.T) readerCloseRig {
 	identifiedStream(t, js)
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
-	spec := freshSpec(t, &lockedBuffer{}, js)
+	spec := freshSpec(t, &logtest.Buffer{}, js)
 	d, err := newDurableNames(js, pool, spec, &remadeFailures{})
 	if err != nil {
 		t.Fatalf("the daemon's creator: %v", err)

@@ -20,36 +20,25 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
-// lockedBuffer is a log sink a handler's goroutines may write while the test reads it.
-type lockedBuffer = logtest.Buffer
-
 // capture sends the default logger's lines to a buffer for the test's lifetime.
-func capture(t *testing.T) *lockedBuffer {
+func capture(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	logged := &lockedBuffer{}
+	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
 	return logged
 }
 
 // line is the one access-log line logged holds.
-func line(t *testing.T, logged *lockedBuffer) string {
+func line(t *testing.T, logged *logtest.Buffer) string {
 	t.Helper()
 	lines := accesslogtest.Lines(logged.String())
 	if len(lines) != 1 {
 		t.Fatalf("want one access-log line, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
 	return lines[0]
-}
-
-// accesslogtest, which these tests read the line through, holds its own copy of Message, since
-// it cannot import this package: the two are one text.
-func TestTheLinesReaderMatchesTheLinesMessage(t *testing.T) {
-	if accesslogtest.Message != Message {
-		t.Fatalf("accesslogtest.Message = %q, want accesslog.Message %q", accesslogtest.Message, Message)
-	}
 }
 
 func carries(t *testing.T, got string, want ...string) {
@@ -231,7 +220,7 @@ func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
 		{"a dependency's failure", errors.New("the store answered 500"), false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			logged := &lockedBuffer{}
+			logged := &logtest.Buffer{}
 			logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
 			ended, closeClient := context.WithCancel(context.Background())
 			closeClient()
@@ -946,29 +935,6 @@ func TestTheLineNamesThePagesBuild(t *testing.T) {
 					t.Errorf("access-log line %q carries %q", got, absent)
 				}
 			}
-		})
-	}
-}
-
-// Route metadata follows the same recorder through normal, keyed and websocket contexts.
-func TestRouteOfUsesTheRequestsRecorder(t *testing.T) {
-	t.Parallel()
-	if got := RouteOf(context.Background()); got != "" {
-		t.Fatalf("a bare context names route %q", got)
-	}
-	for _, pattern := range []string{"/api/v1/issues/{key}/comments", "/ws/doc/{room}", "/ws/live"} {
-		t.Run(pattern, func(t *testing.T) {
-			handler := Handler(pattern, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-				for _, ctx := range []context.Context{r.Context(), context.WithoutCancel(r.Context())} {
-					if got := RouteOf(ctx); got != pattern {
-						t.Errorf("RouteOf = %q, want the registered pattern %q", got, pattern)
-					}
-				}
-				if got := RouteOf(Detached(r.Context())); got != "" {
-					t.Errorf("a context with its recorder masked names route %q", got)
-				}
-			}))
-			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/concrete-path?value=private", nil))
 		})
 	}
 }

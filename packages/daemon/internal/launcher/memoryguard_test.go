@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -1025,7 +1027,7 @@ func TestMemoryGuardSparesTheAgentAndEndsItsCommand(t *testing.T) {
 	)
 	pod.setAnon(guardHigh)
 	rig := useGuardPod(t, pod, nil)
-	log := &roleLog{stderr: &lockedBuffer{}}
+	log := &roleLog{stderr: &logtest.Buffer{}}
 	_, own := log.writers("tester")
 	tester := &manager{role: "tester", log: log, stderr: own, child: &child{pid: roleInit}}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1074,7 +1076,7 @@ func controllerDefaultsAck() shimwire.LauncherHelloAck {
 
 // guardLines are the guard's lines in a container's log that start with what: the launcher's own,
 // behind no role's prefix.
-func guardLines(log *lockedBuffer, what string) []string {
+func guardLines(log *logtest.Buffer, what string) []string {
 	var lines []string
 	for _, line := range strings.Split(log.String(), "\n") {
 		if strings.HasPrefix(line, "launcher: memory guard: "+what) {
@@ -1171,7 +1173,7 @@ func TestMemoryGuardRunsOnlyInTheContainersFirstProcess(t *testing.T) {
 		t.Fatalf("the launcher's memory guard lines are %q, want %q alone", got, want)
 	}
 
-	log := &roleLog{stderr: &lockedBuffer{}}
+	log := &roleLog{stderr: &logtest.Buffer{}}
 	managers := []*manager{{role: "tester", log: log}, {role: "reviewer", log: log}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1230,7 +1232,7 @@ func TestMemoryGuardAndTheGitLockSweepRunOnlyInTheContainersFirstProcess(t *test
 		t.Fatalf("a launcher that is not the container's first process removed %s; its log:\n%s", stale, f.stderr.String())
 	}
 
-	log := &roleLog{stderr: &lockedBuffer{}}
+	log := &roleLog{stderr: &logtest.Buffer{}}
 	managers := []*manager{{role: "tester", log: log}, {role: "reviewer", log: log}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1424,7 +1426,7 @@ func TestMemoryGuardKeepsThirtyTwoWaitingReportsAndDropsTheOldest(t *testing.T) 
 type heldConn struct {
 	writing, release chan struct{}
 	first            sync.Once
-	out              lockedBuffer
+	out              logtest.Buffer
 }
 
 func (c *heldConn) Write(p []byte) (int, error) {
@@ -1445,7 +1447,7 @@ func TestMemoryGuardDropsTheNextOldestWhileTheOldestIsBeingWritten(t *testing.T)
 		return shimwire.LauncherMemoryKill{Guard: "0123456789abcdef", Sequence: uint64(sequence), PID: first + sequence - 1,
 			Executable: "python3", SizeBytes: 600 * guardMiB, ReadingBytes: 3500 * guardMiB, LimitBytes: 4096 * guardMiB, At: time.Now()}
 	}
-	stderr := &lockedBuffer{}
+	stderr := &logtest.Buffer{}
 	m := &manager{role: "tester", stderr: stderr}
 	for sequence := 1; sequence <= maxWaitingMemoryKills; sequence++ {
 		m.queueMemoryKill(report(sequence))
@@ -1593,8 +1595,8 @@ func controllerTree(t *testing.T, sizes map[int]uint64) *guardPod {
 // controllerManager is the controller pod's one role as newManagers builds it, with its generation,
 // controllerTree's shim, running: it has no roles log, and its own lines, the guard's among them,
 // go to the log it answers.
-func controllerManager() (*manager, *lockedBuffer) {
-	log := &lockedBuffer{}
+func controllerManager() (*manager, *logtest.Buffer) {
+	log := &logtest.Buffer{}
 	return &manager{role: "controller", stderr: log, child: &child{pid: ctlShim}}, log
 }
 
@@ -1711,7 +1713,7 @@ func runControllerLauncherOf(t *testing.T, cfg Config) *rig {
 	token := ownToken("launcher-token")
 	listener := listenForLauncher(t, token)
 	ctx, cancel := context.WithCancel(context.Background())
-	g := &rig{t: t, listener: listener, private: shortTempDir(t), cancel: cancel, result: make(chan error, 1), stderr: &lockedBuffer{}}
+	g := &rig{t: t, listener: listener, private: shortTempDir(t), cancel: cancel, result: make(chan error, 1), stderr: &logtest.Buffer{}}
 	cfg.Connect, cfg.Token, cfg.Sandbox = "tcp://"+listener.Addr().String(), token, "legion-legion-controller"
 	cfg.Role, cfg.PodUID, cfg.PrivateDir, cfg.Stderr = "controller", "pod-1", g.private, g.stderr
 	go func() {
@@ -2550,7 +2552,7 @@ type guardEnded struct {
 
 // guardEndedLines are the guard's ended lines in log, read as guardEndeds, in order, from their
 // fields before the executable, whose name may hold any text (guardEndedFields).
-func guardEndedLines(log *lockedBuffer) []guardEnded {
+func guardEndedLines(log *logtest.Buffer) []guardEnded {
 	var out []guardEnded
 	for _, line := range guardLines(log, "ended ") {
 		var e guardEnded
@@ -3091,7 +3093,7 @@ func TestControllerPodMemoryGuardEndsTheGrowerLeftAfterADipBelowTheMarkByItsGrow
 // band's readings; started start before the band's last reading, which reads each of them once,
 // and the reading after is at the mark, where nothing has grown. It answers the guard's rig and
 // log.
-func guardHeldBeside(t *testing.T, started ...guardProcess) (*guardRig, *lockedBuffer) {
+func guardHeldBeside(t *testing.T, started ...guardProcess) (*guardRig, *logtest.Buffer) {
 	t.Helper()
 	pod := controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB})
 	pod.add(guardProcess{pid: 1700, ppid: ctlCommand, exe: "/usr/bin/python3.13", args: []string{"python3", "pool.py"}, anon: guardGiB})
@@ -3221,7 +3223,7 @@ func TestControllerPodMemoryGuardRanksANewProcessThatRunsAProgramOfItsOwnByItsWh
 
 // guardNewRead is the new_read of the guard's ended line for pid in log, what the reads at the mark
 // read of the processes new to the stay, "" where it wrote no such line.
-func guardNewRead(log *lockedBuffer, pid int) string {
+func guardNewRead(log *logtest.Buffer, pid int) string {
 	for _, line := range guardLines(log, fmt.Sprintf("ended pid=%d ", pid)) {
 		for _, field := range guardEndedFields(line) {
 			if value, ok := strings.CutPrefix(field, "new_read="); ok {
@@ -3747,7 +3749,7 @@ func TestControllerPodMemoryGuardRunsOnlyInTheContainersFirstProcess(t *testing.
 		t.Fatalf("the launcher's memory guard lines are %q, want %q alone", got, want)
 	}
 
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	m := &manager{role: "controller", stderr: log}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -3898,7 +3900,7 @@ func rolesDirControllerTree(t *testing.T) *guardPod {
 // (newManagers) from a roles directory that holds the controller's launcher token, token, with the
 // controller's generation of rolesDirControllerTree running: its role-init is the manager's child.
 // Its launcher dials connect, and its lines go to the log it answers.
-func rolesDirController(t *testing.T, token, connect string) (Config, []*manager, *pidGuard, *lockedBuffer) {
+func rolesDirController(t *testing.T, token, connect string) (Config, []*manager, *pidGuard, *logtest.Buffer) {
 	t.Helper()
 	rolesDir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(rolesDir, "controller", RoleLauncherDir), 0o755); err != nil {
@@ -3907,7 +3909,7 @@ func rolesDirController(t *testing.T, token, connect string) (Config, []*manager
 	if err := os.WriteFile(filepath.Join(rolesDir, "controller", RoleLauncherDir, LauncherTokenFile), []byte(token+"\n"), 0o400); err != nil {
 		t.Fatal(err)
 	}
-	stderr := &lockedBuffer{}
+	stderr := &logtest.Buffer{}
 	cfg := Config{
 		Connect: connect, Sandbox: "legion-legion-controller", PodUID: "pod-1",
 		RolesDir: rolesDir, Roles: []string{"controller"}, Stdout: stderr, Stderr: stderr, StopGrace: 2 * time.Second,
@@ -3946,7 +3948,7 @@ func TestControllerPodGuardStartsAtItsPresentSettingsInEitherForm(t *testing.T) 
 		pod func(t *testing.T) *guardPod
 		// serve runs the form's guard until the test's end, with no connection, so no hello is
 		// sent and no acknowledgement comes, and answers the log its lines go to.
-		serve func(t *testing.T) *lockedBuffer
+		serve func(t *testing.T) *logtest.Buffer
 	}{
 		{
 			name:   "the single-role form",
@@ -3956,7 +3958,7 @@ func TestControllerPodGuardStartsAtItsPresentSettingsInEitherForm(t *testing.T) 
 			pod: func(t *testing.T) *guardPod {
 				return controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB, ctlKernel: 900 * guardMiB})
 			},
-			serve: func(t *testing.T) *lockedBuffer {
+			serve: func(t *testing.T) *logtest.Buffer {
 				m, log := controllerManager()
 				serveControllerGuard(t, m, &pidGuard{})
 				return log
@@ -3968,7 +3970,7 @@ func TestControllerPodGuardStartsAtItsPresentSettingsInEitherForm(t *testing.T) 
 			wait:   "5s",
 			kernel: rolesDirCtlKernel,
 			pod:    rolesDirControllerTree,
-			serve: func(t *testing.T) *lockedBuffer {
+			serve: func(t *testing.T) *logtest.Buffer {
 				// Its launcher dials no daemon here: the test serves no connection of the role.
 				cfg, managers, pids, stderr := rolesDirController(t, ownToken("launcher-token-controller"), "tcp://127.0.0.1:1")
 				ctx, cancel := context.WithCancel(context.Background())
@@ -4147,7 +4149,7 @@ func TestControllerPodMemoryGuardTurnsOffOnAPanicInItsLoopAndTheLauncherServesOn
 // on it as the pod's watch does while no connection is up (queueMemoryKill). The manager then
 // serves its connections to a listener of the test's; the test gets the daemon's end of the
 // first, up to its hello, and the launcher's log.
-func waitingKillReport(t *testing.T, microVM bool, report shimwire.LauncherMemoryKill) (*roleConn, *lockedBuffer) {
+func waitingKillReport(t *testing.T, microVM bool, report shimwire.LauncherMemoryKill) (*roleConn, *logtest.Buffer) {
 	t.Helper()
 	cfg, tokens := issueRolesConfig(t, microVM, "tester")
 	return servedKillReport(t, tokens[0], cfg, report)
@@ -4175,7 +4177,7 @@ func issueRolesConfig(t *testing.T, microVM bool, roles ...string) (Config, []st
 
 // waitingControllerKillReport is waitingKillReport for the controller pod's one role: the
 // single-role form's manager as Run builds it, whose lines carry no role's prefix.
-func waitingControllerKillReport(t *testing.T, microVM bool, report shimwire.LauncherMemoryKill) (*roleConn, *lockedBuffer) {
+func waitingControllerKillReport(t *testing.T, microVM bool, report shimwire.LauncherMemoryKill) (*roleConn, *logtest.Buffer) {
 	t.Helper()
 	token := ownToken("launcher-token")
 	return servedKillReport(t, token, Config{
@@ -4186,7 +4188,7 @@ func waitingControllerKillReport(t *testing.T, microVM bool, report shimwire.Lau
 // servedKillReport is the rest of waitingKillReport and waitingControllerKillReport: it serves
 // cfg's first manager with report queued on it (servedManager), and answers the daemon's end of
 // its first connection, up to its hello, and the launcher's log.
-func servedKillReport(t *testing.T, token string, cfg Config, report shimwire.LauncherMemoryKill) (*roleConn, *lockedBuffer) {
+func servedKillReport(t *testing.T, token string, cfg Config, report shimwire.LauncherMemoryKill) (*roleConn, *logtest.Buffer) {
 	t.Helper()
 	_, listener, stderr := servedManager(t, token, cfg, report)
 	return acceptRole(t, listener), stderr
@@ -4196,10 +4198,10 @@ func servedKillReport(t *testing.T, token string, cfg Config, report shimwire.La
 // the pod, the log and the stop grace every such test's is given, queues reports on it and serves
 // its connections until the test's end (serveUntil), dialling again after each one ends: it
 // answers the manager, the daemon end and the launcher's log.
-func servedManager(t *testing.T, token string, cfg Config, reports ...shimwire.LauncherMemoryKill) (*manager, *daemonEnd, *lockedBuffer) {
+func servedManager(t *testing.T, token string, cfg Config, reports ...shimwire.LauncherMemoryKill) (*manager, *daemonEnd, *logtest.Buffer) {
 	t.Helper()
 	listener := listenForLauncher(t, token)
-	stderr := &lockedBuffer{}
+	stderr := &logtest.Buffer{}
 	cfg.Connect, cfg.PodUID, cfg.Stdout, cfg.Stderr, cfg.StopGrace = "tcp://"+listener.Addr().String(), "pod-1", stderr, stderr, 2*time.Second
 	managers, err := newManagers(cfg, &pidGuard{})
 	if err != nil {
@@ -4321,7 +4323,7 @@ func TestAMicroVMLauncherRaisesTheAgentsWorkAndKeepsItsOwnProcessesAtTheStarting
 	}
 	noGuard(t, "a microVM pod's launcher built a memory guard")
 	rig := useGuestPod(t, pod, nil)
-	log := &roleLog{stderr: &lockedBuffer{}}
+	log := &roleLog{stderr: &logtest.Buffer{}}
 	_, own := log.writers("tester")
 	tester := &manager{role: "tester", log: log, stderr: own, child: &child{pid: roleInit}}
 	ctx, cancel := context.WithCancel(context.Background())

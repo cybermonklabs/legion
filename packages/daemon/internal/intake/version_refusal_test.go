@@ -7,6 +7,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/natsversion"
 
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -39,7 +40,7 @@ func TestOpenConsumersRefusesAServerThatSkipsAFilter(t *testing.T) {
 	if _, err := refused.CreateStream(ctx, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}}); err != nil {
 		t.Fatalf("create the stream on the server announcing v2.10.29: %v", err)
 	}
-	consumers, err := OpenConsumers(ctx, refused, countedFixturePool(pool), consumerSpec(&lockedBuffer{}))
+	consumers, err := OpenConsumers(ctx, refused, countedFixturePool(pool), consumerSpec(&logtest.Buffer{}))
 	if err == nil {
 		t.Fatalf("OpenConsumers on the server announcing v2.10.29 opened %v, want a refusal naming its version", consumers)
 	}
@@ -48,7 +49,7 @@ func TestOpenConsumersRefusesAServerThatSkipsAFilter(t *testing.T) {
 	}
 
 	js, _ := testJetStream(t)
-	if _, err := OpenConsumers(ctx, js, countedFixturePool(pool), consumerSpec(&lockedBuffer{})); err != nil {
+	if _, err := OpenConsumers(ctx, js, countedFixturePool(pool), consumerSpec(&logtest.Buffer{})); err != nil {
 		t.Fatalf("OpenConsumers on the package's server (%s): %v, want the consumers open", js.Conn().ConnectedServerVersion(), err)
 	}
 }

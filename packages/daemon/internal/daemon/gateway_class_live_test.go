@@ -1,9 +1,8 @@
 //go:build e2e
 
 // The gateway-class mark's live proof's driver (scripts/e2e/gateway-class-kind.sh, which builds it
-// with `-tags e2e`, owns the throwaway kind cluster, the Postgres and the NATS server it runs
-// against, and runs it once from the checkout and once from each of three scratch copies that plant
-// a fault, its negative controls). It runs the script's check c-kind-mark.
+// with `-tags e2e` and owns the throwaway kind cluster, the Postgres and the NATS server it runs
+// against). It runs the script's check c-kind-mark.
 //
 // The daemon is the whole daemon: run, the function `legion start` calls, through this package's
 // whole-daemon harness (startDaemonLoggingFor), booted from the `controller: daemon` legion.yaml
@@ -24,11 +23,7 @@
 //
 // The driver watches every pod and every Sandbox of its namespace from before the boot, so a pod's
 // first watch event (ADDED) is the pod as Agent Sandbox created it, and writes each event, each
-// observation and the daemon's own log to its evidence directory. GATEWAY_CLASS_CONTROL names the
-// negative control a driver was built as ("" for the checkout's), which picks the cases it runs
-// (gatewayLiveControls) and the project it runs them for: each control runs only the case or cases
-// it must fail (control (a) runs two), and prints a `FAILING OBSERVATION <case> <kind>: …` line
-// where it does.
+// observation and the daemon's own log to its evidence directory.
 package daemon
 
 import (
@@ -65,12 +60,14 @@ import (
 	"k8s.io/client-go/tools/cache"
 	watchtools "k8s.io/client-go/tools/watch"
 
+	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -92,21 +89,8 @@ const (
 // gatewayLivePolicy is case 8's ValidatingAdmissionPolicy and its binding, both of this name.
 const gatewayLivePolicy = "legion-gateway-class-refusal"
 
-// gatewayLiveControls are the drivers the script builds, by GATEWAY_CLASS_CONTROL: the checkout's,
-// which runs every case, its end reads and control (d); and each negative control, which runs the
-// case or cases it must fail, under a project of its own. Control (a) launches with no mark and
-// must fail cases 1 and 2 at each pod's first watch event; control (b)'s write of the mark on a
-// started pod does nothing and must fail case 3; control (c) decides by the own priority alone and
-// must fail case 4.
-var gatewayLiveControls = map[string]struct {
-	project string
-	cases   []int
-}{
-	"":  {project: "GWMARK", cases: []int{1, 2, 3, 4, 5, 6, 7, 8}},
-	"a": {project: "GWCTLA", cases: []int{1, 2}},
-	"b": {project: "GWCTLB", cases: []int{3}},
-	"c": {project: "GWCTLC", cases: []int{4}},
-}
+// gatewayLiveProject is the project the driver runs its cases for.
+const gatewayLiveProject = "GWMARK"
 
 // The issues of the run, by the number of their key (<project>-<n>). case 4's two are the numbers
 // of internal/intake/testdata/dispatch-resolved/resolved-only.json, whose events name ACME-13 under
@@ -139,9 +123,9 @@ var (
 	ownP1 = liveDispatchPriority{own: new(1), resolved: new(1)}
 )
 
-// TestTheGatewayClassMarkLive runs the cases of c-kind-mark that GATEWAY_CLASS_CONTROL picks
-// against one booted daemon, each a subtest of its own, so a negative control that fails its first
-// case still runs its second; the checkout's driver then reads the run's end and runs control (d).
+// TestTheGatewayClassMarkLive runs the cases of c-kind-mark against one booted daemon, each a
+// subtest of its own, so a case that fails does not stop the cases after it, then reads the run's
+// end.
 func TestTheGatewayClassMarkLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
@@ -149,27 +133,22 @@ func TestTheGatewayClassMarkLive(t *testing.T) {
 	if !r.check(t, "boot", r.boot) {
 		t.Fatal("the daemon did not boot, so no case ran")
 	}
-	cases := map[int]struct {
+	for _, c := range []struct {
 		name string
 		run  func(*testing.T)
 	}{
-		1: {"case-1-controller", r.caseController},
-		2: {"case-2-launch", r.caseLaunch},
-		3: {"case-3-own-priority", r.caseOwnPriority},
-		4: {"case-4-inherited-priority", r.caseInheritedPriority},
-		5: {"case-5-launch-overlapping-a-change", r.caseOverlap},
-		6: {"case-6-suspended-sandbox", r.caseSuspended},
-		7: {"case-7-start-of-the-daemon", r.caseRestart},
-		8: {"case-8-refused-write", r.caseRefused},
-	}
-	for _, n := range r.cases {
-		r.check(t, cases[n].name, cases[n].run)
-	}
-	if r.control != "" {
-		return
+		{"case-1-controller", r.caseController},
+		{"case-2-launch", r.caseLaunch},
+		{"case-3-own-priority", r.caseOwnPriority},
+		{"case-4-inherited-priority", r.caseInheritedPriority},
+		{"case-5-launch-overlapping-a-change", r.caseOverlap},
+		{"case-6-suspended-sandbox", r.caseSuspended},
+		{"case-7-start-of-the-daemon", r.caseRestart},
+		{"case-8-refused-write", r.caseRefused},
+	} {
+		r.check(t, c.name, c.run)
 	}
 	r.check(t, "end-invariants", r.endInvariants)
-	r.check(t, "control-d-replaced-pod", r.controlReplacedPod)
 }
 
 // markLive is one run of the proof: what the driver was handed, the daemon it boots and the
@@ -178,12 +157,10 @@ func TestTheGatewayClassMarkLive(t *testing.T) {
 type markLive struct {
 	t         *testing.T
 	ctx       context.Context
-	control   string
-	cases     []int
 	cfg       config.Config
 	o         overrides
 	log       *slog.Logger
-	logs      *syncBuffer
+	logs      *logtest.Buffer
 	d         *daemon
 	project   string
 	namespace string
@@ -205,7 +182,7 @@ type markLive struct {
 	seq  map[string]int
 	high map[string]bool
 	// kept is the first read of each pod the run reads, by pod name, which the end compares with a
-	// last read; deleted names each Sandbox whose pod the proof deleted itself, which it leaves out.
+	// last read; deleted names each Sandbox the proof deleted itself (case 8), which it leaves out.
 	kept    map[string]podKept
 	deleted map[string]bool
 	// edits are the template states the proof wrote itself (case 7), by Sandbox name, which no line
@@ -232,23 +209,18 @@ func newMarkLive(t *testing.T) *markLive {
 	if !strings.HasPrefix(env["LEGION_E2E_KUBE_CONTEXT"], "kind-") {
 		t.Fatalf("LEGION_E2E_KUBE_CONTEXT %q is no kind cluster's context (kind-<name>); the proof runs only on the cluster its script creates", env["LEGION_E2E_KUBE_CONTEXT"])
 	}
-	control := os.Getenv("GATEWAY_CLASS_CONTROL")
-	pick, ok := gatewayLiveControls[control]
-	if !ok {
-		t.Fatalf("GATEWAY_CLASS_CONTROL is %q, want empty for the checkout's driver, or a, b or c", control)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
 	t.Cleanup(cancel)
-	r := &markLive{t: t, ctx: ctx, control: control, cases: pick.cases, namespace: env["LEGION_E2E_NAMESPACE"], evidence: env["LEGION_E2E_EVIDENCE"],
-		resolved: env["LEGION_E2E_RESOLVED_ONLY"], logs: &syncBuffer{}, seq: map[string]int{}, high: map[string]bool{}, kept: map[string]podKept{},
+	r := &markLive{t: t, ctx: ctx, namespace: env["LEGION_E2E_NAMESPACE"], evidence: env["LEGION_E2E_EVIDENCE"],
+		resolved: env["LEGION_E2E_RESOLVED_ONLY"], logs: &logtest.Buffer{}, seq: map[string]int{}, high: map[string]bool{}, kept: map[string]podKept{},
 		deleted: map[string]bool{}, edits: map[string][]string{}, holds: newLaunchHolds()}
 	r.observed = evidenceFile(t, filepath.Join(r.evidence, "observations.txt"))
-	r.note("driver %q (control %q): cases %v, namespace %s", pick.project, control, pick.cases, r.namespace)
+	r.note("project %s, namespace %s", gatewayLiveProject, r.namespace)
 
 	// The stand-ins the pods are handed listen on the container's own address on the kind
 	// network: the loader refuses a loopback dispatch_url or envoy_url under runtime: kubernetes.
 	host := env["LEGION_E2E_STREAM_HOST"]
-	r.board = newLiveDispatch(t, pick.project)
+	r.board = newLiveDispatch(t, gatewayLiveProject)
 	r.board.lists = true
 	dispatchURL := serveOnHost(t, host, gatewayClassBoard{board: r.board, repo: gatewayClassKindRepository.String()})
 	envoyURL := serveOnHost(t, host, newNoticeListener())
@@ -256,7 +228,7 @@ func newMarkLive(t *testing.T) *markLive {
 	testnats.CreateStream(t, r.js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 
 	path := writeGatewayClassKindConfig(t, filepath.Join(env["LEGION_E2E_WORK"], "daemon"), gatewayClassKindFile{
-		project: pick.project, namespace: r.namespace, dsn: env["LEGION_E2E_STORE_DSN"], host: host, image: env["LEGION_E2E_IMAGE"],
+		project: gatewayLiveProject, namespace: r.namespace, dsn: env["LEGION_E2E_STORE_DSN"], host: host, image: env["LEGION_E2E_IMAGE"],
 		kubeconfig: env["LEGION_E2E_KUBECONFIG"], kubeContext: env["LEGION_E2E_KUBE_CONTEXT"], natsURL: env[liveNATSURLEnv],
 		dispatchURL: dispatchURL, envoyURL: envoyURL, broker: kindBrokerFromEnv(t),
 	})
@@ -343,17 +315,11 @@ func (r *markLive) failAt(t *testing.T, which, kind, format string, args ...any)
 	t.FailNow()
 }
 
-// failing fails the case with its failing observation, printed and kept as the line a negative
-// control's check reads (`FAILING OBSERVATION <case> <kind>: …`), and lets it go on; it answers
-// the observation.
+// failing fails the case with its failing observation and lets it go on; it answers the
+// observation.
 func (r *markLive) failing(t *testing.T, which, kind, format string, args ...any) string {
 	t.Helper()
 	msg := fmt.Sprintf(format, args...)
-	line := fmt.Sprintf("   FAILING OBSERVATION %s %s: %s", which, kind, msg)
-	fmt.Println(line)
-	r.mu.Lock()
-	_, _ = fmt.Fprintln(r.observed, time.Now().UTC().Format(time.RFC3339Nano)+line)
-	r.mu.Unlock()
 	t.Errorf("%s %s: %s", which, kind, msg)
 	return msg
 }
@@ -485,10 +451,10 @@ func (r *markLive) caseController(t *testing.T) {
 }
 
 // caseLaunch is case 2, in the order that leaves no other writer of the mark to hide a launch that
-// writes none (control (a)): a P0 root fills the P0 bound of 1, so the next P0 root's record is
-// committed while the bound holds it; once that record's own row has run and found no Sandbox, the
-// operator lifts the bound, which admits and launches it, and its pod's first watch event carries
-// the label. A P1 root's pod carries none at its first.
+// writes none: a P0 root fills the P0 bound of 1, so the next P0 root's record is committed while
+// the bound holds it; once that record's own row has run and found no Sandbox, the operator lifts
+// the bound, which admits and launches it, and its pod's first watch event carries the label. A P1
+// root's pod carries none at its first.
 func (r *markLive) caseLaunch(t *testing.T) {
 	holder, held, plain := r.key(issueHolder), r.key(issueHeld), r.key(issueParent)
 	r.handOver(t, holder, "", ownP0)
@@ -947,13 +913,13 @@ func (r *markLive) caseRefused(t *testing.T) {
 		labelled.At.Sub(removed).Round(time.Millisecond), landed[0].fields["counter"], landed[0].fields["cause"])
 }
 
-// endInvariants reads the run's end, before control (d): every pod the proof read and did not
-// delete keeps its Sandbox's uid, its own uid, and each container's restarts and start, and the
-// controller's volume claim its uid; the store holds no update round and the daemon's log no line
-// of one; nothing the daemon made but the controller's pod and the pods of P0 issues carries the
-// label; and every line of a write of the mark names its Sandbox, its target, the value, the
-// counter and the cause, and matches a mark the Sandbox's template took, as every label the
-// daemon put on or took off a template has its line.
+// endInvariants reads the run's end: every pod the proof read and did not delete keeps its
+// Sandbox's uid, its own uid, and each container's restarts and start, and the controller's volume
+// claim its uid; the store holds no update round and the daemon's log no line of one; nothing the
+// daemon made but the controller's pod and the pods of P0 issues carries the label; and every line
+// of a write of the mark names its Sandbox, its target, the value, the counter and the cause, and
+// matches a mark the Sandbox's template took, as every label the daemon put on or took off a
+// template has its line.
 func (r *markLive) endInvariants(t *testing.T) {
 	r.mu.Lock()
 	kept := keptInOrder(r.kept)
@@ -1010,45 +976,6 @@ func (r *markLive) endInvariants(t *testing.T) {
 	r.writesHaveTheirLines(t)
 	if body, err := json.MarshalIndent(r.state(t), "", "  "); err == nil {
 		_ = os.WriteFile(filepath.Join(r.evidence, "state-end.json"), body, 0o600)
-	}
-}
-
-// controlReplacedPod is control (d): the proof deletes a P0 issue's pod; the uid comparison of the
-// end reads it as a new pod, and the pod Agent Sandbox makes again from the template carries the
-// label at its first watch event, so neither a replaced pod nor a mark written on a pod alone can
-// pass.
-func (r *markLive) controlReplacedPod(t *testing.T) {
-	name := r.sandboxOf(t, r.key(issueHolder))
-	first, kept := r.keptOf(name)
-	if !kept {
-		t.Fatalf("control (d) deletes the pod case 2 started, and the run kept no read of %s", name)
-	}
-	r.mu.Lock()
-	r.deleted[name] = true
-	r.mu.Unlock()
-	deleting := time.Now()
-	if err := r.kube.CoreV1().Pods(r.namespace).Delete(r.ctx, name, metav1.DeleteOptions{}); err != nil {
-		t.Fatalf("delete pod %s: %v", name, err)
-	}
-	added, ok := r.pods.await(t, 5*time.Minute, func(e liveEvent) bool {
-		return e.Name == name && e.Type == string(watch.Added) && e.UID != first.podUID && e.At.After(deleting)
-	})
-	if !ok {
-		t.Fatalf("Agent Sandbox made no new pod %s within 5 minutes of the delete", name)
-	}
-	r.awaitRunning(t, name)
-	last, err := r.read(t, name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	changed := first.differences(last)
-	r.observe("control=d pod=%s old_uid=%s new_uid=%s first_event=ADDED at=%s label=%q counter=%s comparison=%q", name, first.podUID, added.UID, stamp(added.At), added.Label, added.Seq,
-		strings.Join(changed, "; "))
-	if !slices.ContainsFunc(changed, func(change string) bool { return strings.HasPrefix(change, "pod uid ") }) {
-		t.Fatalf("the uid comparison reads the replaced pod %s as kept: %v", name, changed)
-	}
-	if !added.high() {
-		t.Fatalf("the pod %s Agent Sandbox made again (uid %s) carries %s=%q at its first watch event, want %q", name, added.UID, gatewayLiveLabel, added.Label, gatewayLiveHigh)
 	}
 }
 

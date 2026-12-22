@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 // pgTextsearchVersion creates the extension pg_textsearch and holds no other statement.
@@ -26,11 +26,11 @@ func pgTextsearchExtversion(t *testing.T, store *Store) string {
 // schema_migrations recording the migration that creates it. A new database holds no
 // pg_textsearch before the migrations run; one that does comes from a template that carries the
 // extension, as an issue pod's template1 does, and on it this test cannot tell whether a migration
-// creates it, so it skips there and fails on GitHub Actions (testdb.SkipOutsideCI).
+// creates it, so it skips there and fails on GitHub Actions (testskip.SkipOutsideCI).
 func TestEveryMigrationLeavesANewDatabaseHoldingPgTextsearch(t *testing.T) {
 	t.Parallel()
 	if version := pgTextsearchExtversion(t, openEmptyTestStore(t)); version != "" {
-		testdb.SkipOutsideCI(t, "a new database holds pg_textsearch %s before any migration runs: its template carries the extension, so this test cannot tell whether a migration creates it", version)
+		testskip.SkipOutsideCI(t, "a new database holds pg_textsearch %s before any migration runs: its template carries the extension, so this test cannot tell whether a migration creates it", version)
 	}
 	store := openMigratedTestStore(t, latestVersion)
 	if pgTextsearchExtversion(t, store) == "" {

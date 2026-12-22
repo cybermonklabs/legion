@@ -25,9 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -1527,7 +1527,7 @@ func failEveryFallbackClaim(t *testing.T, database *store.Store) {
 
 // failedClaims is how many fallback claims the log says failed: the pass logs one Error line for
 // each of them (publishFallbackCopies).
-func failedClaims(logged *lockedBuffer) int {
+func failedClaims(logged *logtest.Buffer) int {
 	var count int
 	for line := range strings.SplitSeq(logged.String(), "\n") {
 		if strings.Contains(line, "dispatch outbox: claim fallback copies") {
@@ -1552,7 +1552,7 @@ func failedClaims(logged *lockedBuffer) int {
 //
 // Not parallel: it swaps the default logger (logtest.SetDefault).
 func TestAFallbackPassWhoseClaimFailedHasTheHolderPassAgain(t *testing.T) {
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
 	defer cancel()

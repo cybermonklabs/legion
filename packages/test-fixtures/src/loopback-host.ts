@@ -7,7 +7,7 @@
 // own. A form POST of another test's OAuth client reached the stand-in of a real-binary row that
 // way and failed the row. An address no other server of the machine listens on is out of every
 // such client's reach, whatever port it gets. This is the rule the Go tests keep with
-// `internal/testport`'s `LoopbackIP`, in both Go modules.
+// `packages/envoy/testport`'s `LoopbackIP`, shared by both Go modules.
 
 /**
  * An address for one server a test's clients dial: on Linux, where every address of 127.0.0.0/8

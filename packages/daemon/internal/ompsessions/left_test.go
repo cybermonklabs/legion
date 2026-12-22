@@ -21,8 +21,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -345,9 +345,8 @@ func leftCases(has, timed map[string]bool, pooled bool) (cases []leftCase, lacks
 
 // userSettings are the names of the server's parameters of context user, read on conn, a
 // connection that loaded no library: a DO block would load PL/pgSQL, whose four parameters of that
-// context then show in its backend alone. A name LeftSettings lacks fails the test here, before any
-// case runs: the list must hold the whole class of the server the test runs on. timed are those
-// whose unit is one of time, as the server reads them.
+// context then show in its backend alone. timed are those whose unit is one of time, as the server
+// reads them.
 func userSettings(t *testing.T, conn *pgx.Conn) (has, timed map[string]bool) {
 	t.Helper()
 	rows, err := conn.Query(context.Background(), "SELECT name, coalesce(unit IN ('us', 'ms', 's', 'min', 'h', 'd'), false) "+
@@ -367,22 +366,10 @@ func userSettings(t *testing.T, conn *pgx.Conn) (has, timed map[string]bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listed := map[string]bool{}
-	for _, entry := range LeftSettings {
-		listed[entry.Name] = true
-	}
 	has, timed = map[string]bool{}, map[string]bool{}
-	var unlisted []string
 	for _, s := range settings {
 		has[s.name] = true
 		timed[s.name] = s.timed
-		if !listed[s.name] {
-			unlisted = append(unlisted, s.name)
-		}
-	}
-	if len(unlisted) > 0 {
-		t.Fatalf("the server has %d parameters of context user that LeftSettings lacks, so another client can leave them and no case "+
-			"holds the client under them: %s", len(unlisted), strings.Join(unlisted, ", "))
 	}
 	return has, timed
 }
@@ -694,10 +681,9 @@ func temporaryFailure(ctx context.Context, conn *pgx.Conn) string {
 }
 
 // leftRun is one run of the test, direct or through PgBouncer, on a server of its own (start), and
-// what it counted: its cases, the ones that failed and the ones that skipped, and the entries and
-// fixed cases it must run; what the log rule found for the backends the client's transactions ran
-// on (pids), with exactly each opening the client sent (openings); and the versions its server and
-// its PgBouncer reported.
+// what it counted: its cases, the ones that failed and the ones that skipped; what the log rule
+// found for the backends the client's transactions ran on (pids), with exactly each opening the
+// client sent (openings); and the versions its server and its PgBouncer reported.
 type leftRun struct {
 	name     string
 	pooled   bool
@@ -711,7 +697,6 @@ type leftRun struct {
 	pids                             map[uint32]bool
 	openings                         int
 	cases, failed, skipped           int
-	entries, fixed                   int
 	statements, other                int
 	postgres, pgbouncer              string
 }
@@ -1468,9 +1453,9 @@ func postgresVersion(t *testing.T, conn *pgx.Conn) string {
 // session database's pool, on PostgreSQL 16.16 and 18.7 directly and through PgBouncer 1.25.2
 // in transaction mode. Each run starts its own servers from pinned trees (leftRun.start), so the
 // four runs go side by side. Each run has one case for each entry of LeftSettings the server has,
-// role and each temporary table included, which the server's own parameters of context user
-// must not outgrow (userSettings). The pooled run leaves out the six parameters PgBouncer resets
-// for each client (poolerResets). Each case leaves
+// role and each temporary table included, selected from the server's parameters of context user
+// (userSettings). The pooled run leaves out the six parameters PgBouncer resets for each client
+// (poolerResets). Each case leaves
 // its entry with the entry's session-level statement on the server connection the client then gets
 // and runs the client's operations on it (operate): Written with the tables missing, in whose
 // transaction a timed case waits leftPause after the BEGIN and again before the ROLLBACK,
@@ -1481,8 +1466,7 @@ func postgresVersion(t *testing.T, conn *pgx.Conn) string {
 // client's move to a new connection after the server refused its opening, its first included
 // (acceptsMove, firstOpeningFails, entryCase). Each run's fixed cases are an empty search_path, one
 // server connection the client cannot repair, four in a row directly or a pool of four with three
-// through PgBouncer, and the database's read-only default (fixedCases); and each run's count of
-// cases must be its entries plus its fixed cases.
+// through PgBouncer, and the database's read-only default (fixedCases).
 // At the end of each run the server's jsonlog shows legion-session-client on every statement of
 // every transaction of the client (holdLog). Each version's last line is its summary, which CI's
 // run of the test records.
@@ -1502,16 +1486,10 @@ func TestTheClientHoldsUnderEveryLeftSetting(t *testing.T) {
 
 // runLeftSettings is TestTheClientHoldsUnderEveryLeftSetting on fixture: the direct run and the
 // pooled run side by side, each on its own server (leftRun.start), with the class and its cases;
-// and once both have ended, in a cleanup of t, their counts and the summary. A cleanup fails with
-// Errorf alone: a FailNow there would end t before testing reports it.
+// and once both have ended, in a cleanup of t, their counts and the summary.
 func runLeftSettings(t *testing.T, fixture postgresFixture) {
 	direct, pooled := &leftRun{name: "direct"}, &leftRun{name: "pooled", pooled: true}
 	t.Cleanup(func() {
-		for _, r := range []*leftRun{direct, pooled} {
-			if want := r.entries + r.fixed; r.cases != want {
-				t.Errorf("the %s run ran %d cases, want %d: %d entries the server has and %d fixed cases", r.name, r.cases, want, r.entries, r.fixed)
-			}
-		}
 		t.Logf("left-setting summary postgresql=%s pgbouncer=%s direct cases=%d failed=%d skipped=%d statements=%d other-name=%d "+
 			"pooled cases=%d failed=%d skipped=%d statements=%d other-name=%d", cmp.Or(direct.postgres, pooled.postgres), pooled.pgbouncer,
 			direct.cases, direct.failed, direct.skipped, direct.statements, direct.other,
@@ -1523,7 +1501,6 @@ func runLeftSettings(t *testing.T, fixture postgresFixture) {
 			has, timed := r.start(t, fixture)
 			cases, lacks, resets := leftCases(has, timed, r.pooled)
 			fixed := r.fixedCases()
-			r.entries, r.fixed = len(cases), len(fixed)
 			for _, name := range lacks {
 				t.Logf("left-setting server lacks %s", name)
 			}

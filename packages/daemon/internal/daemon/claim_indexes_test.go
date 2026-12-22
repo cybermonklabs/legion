@@ -10,8 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -28,7 +29,7 @@ func TestTheClaimIndexBuildIsTriedAgainUntilItIsValid(t *testing.T) {
 	t.Parallel()
 	t.Run("a build that fails twice and then passes", func(t *testing.T) {
 		t.Parallel()
-		var logs testlog.Buffer
+		var logs logtest.Buffer
 		var calls []time.Time
 		var paused []int
 		build := func(context.Context) error {
@@ -79,7 +80,7 @@ func TestTheClaimIndexBuildIsTriedAgainUntilItIsValid(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				var logs testlog.Buffer
+				var logs logtest.Buffer
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				called := make(chan struct{}, 1)
@@ -109,7 +110,7 @@ func TestTheClaimIndexBuildIsTriedAgainUntilItIsValid(t *testing.T) {
 	})
 	t.Run("a name another relation holds", func(t *testing.T) {
 		t.Parallel()
-		var logs testlog.Buffer
+		var logs logtest.Buffer
 		calls := 0
 		build := func(context.Context) error {
 			calls++

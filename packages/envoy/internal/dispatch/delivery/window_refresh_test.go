@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // windowKeyedCI is a fake of the listener's CI record bucket that keys each record as the bucket
@@ -125,7 +126,7 @@ func TestAnAnsweredReadClearsReviewsAWithdrawnApprovalLeftUnread(t *testing.T) {
 func TestAPassDueWhileASiblingHoldsTheLeaseStillRuns(t *testing.T) {
 	t.Parallel()
 	r, _ := newWindowTestReconcile(t, &windowTestCI{present: true})
-	var buffer lockedBuffer
+	var buffer logtest.Buffer
 	r.logger = slog.New(slog.NewJSONHandler(&buffer, nil))
 	sibling, err := pgx.ConnectConfig(t.Context(), r.pool.Config().ConnConfig)
 	if err != nil {
