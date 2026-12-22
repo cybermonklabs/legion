@@ -245,10 +245,12 @@ function ReplyThread({
           inline
           mutationKey={replySendKey(root.id)}
           onClose={noReturn}
-          onSent={() => {
-            void queryClient.invalidateQueries({ queryKey: readQuery.queryKey });
-            void queryClient.invalidateQueries({ queryKey: myRepliesKey });
-          }}
+          onSent={() =>
+            Promise.all([
+              queryClient.invalidateQueries({ queryKey: readQuery.queryKey }),
+              queryClient.invalidateQueries({ queryKey: myRepliesKey }),
+            ])
+          }
           owner={{ issueKey, kind: "issue" }}
           palette={palette}
           replyParent={root}

@@ -790,8 +790,10 @@ interface MentionComposerProps {
   /** The composer closes: by the reader's own Close, Escape or Discard (`byReader`), or as its
    *  send lands, which hands the focus on itself (its held Send). */
   readonly onClose: (byReader: boolean) => void;
-  /** Called with Dispatch's answer when the send succeeds, or `null` if there was no answer. */
-  readonly onSent: (answer: unknown) => void;
+  /** Called with Dispatch's answer when the send succeeds, or `null` if there was no answer. The
+   *  read it answers, where it starts one that draws what the send changed, keeps the send's press
+   *  the reader's until it settles, so a control that read takes away hands the focus on. */
+  readonly onSent: (answer: unknown) => unknown;
   /** Draws the composer as the issue page's box at the foot of its outline (`OutlineLook`), in
    *  place of its own look. A send that lands then calls `onSent` alone, since the box stays
    *  where it is and its host places the focus, and Escape ends the target or leaves the box
@@ -928,7 +930,7 @@ export function MentionComposer({
   // whose read failed or was stopped.
   const outgoing = useComposerSend(mutationKey, {
     composeAddress,
-    landed: (sent, answer) => landed(sent, answer),
+    landed: (sent, answer, press) => landed(sent, answer, press),
     refused: (held) =>
       edit !== undefined &&
       held.status === "refused" &&

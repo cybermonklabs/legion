@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -7,12 +7,14 @@ import { MemoryRouter } from "react-router-dom";
 
 import { holdNotifications } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
+import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import {
   answerArtifactReviews,
   answerAskAnswers,
   answerAskHandOns,
 } from "../../__tests__/send-answers";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import { handoffsQuery, myRepliesKey } from "../../api/queries";
@@ -37,6 +39,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { PublishedReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import asksOpenBody from "./fixtures/asks-open.json";
 import changesBody from "./fixtures/changes.json";
 import coverageBody from "./fixtures/coverage.json";
@@ -403,6 +406,66 @@ test("Send hands the focus on once its write lands", async () => {
   } finally {
     save.resolve();
     read.resolve(store.replies);
+    view.unmount();
+    stopFixup();
+  }
+});
+
+// A reply that lands past the write deadline, where Send's own hold keeps the press live no
+// longer: the reads its landing starts, of the thread and of the reader's replies, keep the press
+// the reader's until they settle (`MentionComposerProps.onSent`), so the replies read that takes
+// the item away hands the focus on.
+test("Send whose reply lands past the write deadline hands the focus on once the replies read after it takes the item away", async () => {
+  const user = userEvent.setup();
+  const store = questions(0);
+  const row = fixtures().replies.rows?.find((entry) => entry.kind === "comment");
+  const comment = store.changes[0];
+  if (row === undefined || comment === undefined) throw new Error("Missing comment thread");
+  store.replies = { ...store.replies, rows: [row] };
+  const root = { ...comment, author: row.root_author ?? comment.author, id: row.thread_id };
+  const read = Promise.withResolvers<MyRepliesResponse>();
+  const save = Promise.withResolvers<void>();
+  const { view } = draw(store, "today");
+  spies.push(
+    spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }),
+    spyOn(api, "createComment").mockImplementation(async (_key, input) => {
+      await save.promise;
+      if (input.body === undefined) throw new Error("Missing reply body");
+      return { ...root, body: input.body, id: "my-reply", reply_to: root.id };
+    }),
+    spyOn(api, "listAgents").mockResolvedValue([])
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const item = await screen.findByTestId(`dashboard-item-thread-${row.thread_id}`);
+    await user.type(await within(item).findByRole("textbox"), "Thanks for checking.");
+    const send = within(item).getByRole("button", { name: "Send" });
+    act(() => send.focus());
+    jest.useFakeTimers();
+    await userOnFakeClock().keyboard("{Enter}");
+    await tick(SEND_DEADLINE_MS + 5_000, 5_000);
+    expect(api.createComment).toHaveBeenCalledTimes(1);
+    // The deadline releases only the composer's focus hold: the reply is still out, so its draft
+    // and Send stay held while the press goes on to the landing.
+    expect(within(item).getByRole("button", { name: "Stop trying" })).toBeTruthy();
+    expect(within(item).getByRole("textbox")).toHaveAttribute("aria-disabled", "true");
+    expect(within(item).getByRole("button", { name: "Sending…" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    const reread = spyOn(api, "listMyReplies").mockReturnValue(read.promise);
+    await act(async () => save.resolve());
+    await tick(2_000);
+    expect(reread).toHaveBeenCalled();
+    expect(item).toBeInTheDocument();
+    await act(async () => read.resolve({ ...store.replies, rows: [] }));
+    await tick(2_000);
+    expect(item).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dashboard control" }));
+  } finally {
+    save.resolve();
+    read.resolve(store.replies);
+    realClock();
     view.unmount();
     stopFixup();
   }

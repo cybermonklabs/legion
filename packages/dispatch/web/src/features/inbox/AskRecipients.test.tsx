@@ -1,18 +1,20 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
-import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusedName, heldNotDisabled } from "../../__tests__/held-press";
 import { capitalClasses } from "../../__tests__/sentence-case";
+import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, AskFollower, Subscriber } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
 import { AskRecipients, type AskRecipientsProps, reachLabel, reachRows } from "./AskRecipients";
 import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
 
@@ -375,6 +377,108 @@ test.each([
       write.resolve();
       reread.resolve([]);
     });
+    view.unmount();
+    stopFixup();
+    unsubscribe.mockRestore();
+    listAgents.mockRestore();
+    read.mockRestore();
+  }
+});
+
+// An Unfollow or an Unsubscribe that ends leaving open whether it was made - the reader stopped
+// it, and Dispatch had made it - reads again at once what it may have changed, as its landing
+// does (`useKeyedWrite`'s `reread`), so the read that shows it made takes the chip away while the
+// press is still the reader's, and the focus goes on as it does after a landing. With no such
+// read, only a later one would take the chip away, once the press had ended, and leave the focus
+// on the body: this row ends with such a read past the press's bound.
+test.each([
+  [
+    "Unfollow that may have been made hands the focus on once the read its ending starts takes the follower away",
+    "Unfollow",
+  ],
+  [
+    "Unsubscribe that may have been made hands the focus on once the read its ending starts takes the subscriber away",
+    "Unsubscribe",
+  ],
+] as const)("%s", async (_title, action) => {
+  const user = userEvent.setup();
+  const write = Promise.withResolvers<void>();
+  const reread = Promise.withResolvers<[]>();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const threadKey = ["ask-thread", "ask-1"];
+  let removed = false;
+  const read = spyOn(api, "getIssueSubscribers").mockImplementation(async () =>
+    action === "Unsubscribe" && removed ? reread.promise : [subscriber("bob", "Bob")]
+  );
+  // Dispatch makes the change, and the reader's Stop trying ends the write all the same.
+  const remove = async () => {
+    try {
+      await write.promise;
+    } finally {
+      removed = true;
+    }
+  };
+  const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockImplementation(remove);
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const readFollowers = async () =>
+    action === "Unfollow" && removed ? reread.promise : followers.slice(0, 1);
+  function Host() {
+    const thread = useQuery({ queryFn: readFollowers, queryKey: threadKey });
+    return (
+      <main>
+        <AskRecipients
+          askId="ask-1"
+          claimant={null}
+          followers={thread.data ?? []}
+          owner={{ artifact_id: null, issue_key: "CORE-1" }}
+          removeFollower={remove}
+          route={null}
+          routeHolder={null}
+          routeStatus={null}
+        />
+      </main>
+    );
+  }
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Host />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const opener = await screen.findByRole("button", { name: action });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const confirm = within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" });
+    act(() => confirm.focus());
+    jest.useFakeTimers();
+    await userOnFakeClock().keyboard("{Enter}");
+    await tick(1_000);
+    expect(document.activeElement).toBe(opener);
+    await act(async () => write.reject(new SendStoppedError()));
+    await tick(2_000);
+    await act(async () => reread.resolve([]));
+    await tick(2_000);
+    // A read past the bound the press keeps from its write's end.
+    await tick(SEND_DEADLINE_MS + REQUEST_DEADLINE_MS, 5_000);
+    await act(() =>
+      client.invalidateQueries({ queryKey: action === "Unfollow" ? threadKey : ["subscribers"] })
+    );
+    await tick(2_000);
+    expect(opener).not.toBeInTheDocument();
+    // The control before the one that went, else, with none before it, the region it stood in.
+    const stay =
+      action === "Unfollow"
+        ? screen.getByRole("main")
+        : screen.getByRole("button", { name: "Unfollow" });
+    expect(document.activeElement).toBe(stay);
+  } finally {
+    realClock();
+    write.resolve();
+    reread.resolve([]);
     view.unmount();
     stopFixup();
     unsubscribe.mockRestore();

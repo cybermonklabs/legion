@@ -59,6 +59,7 @@ import type {
   IssueReferenceSummary,
   Message,
 } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { FOOT_COMPOSER_FRAME_BOUND } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { threadSendKey } from "../inbox/ThreadBody";
@@ -1889,6 +1890,59 @@ test.each([
     }
   }
 );
+
+// Guard: a send whose request waits on a read - the state of the party its mention names - goes
+// out once that read answers, under the press Send was made with (`HeldSends.send`'s `press`),
+// never under a press the reader made meanwhile. That later press began no write, so it ends as
+// such a press does, and a removal of its control once it has ended leaves the focus on the body
+// while the send is still out.
+test("guard: a press the reader makes while Send reads its mention's state is not kept live by the send that goes out after that read", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const answer = Promise.withResolvers<AgentStateRow[]>();
+  const states = spyOn(api, "listAgentStates").mockReturnValue(answer.promise);
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const out = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment").mockReturnValue(out.promise);
+  const page = (elsewhere: boolean) => (
+    <main>
+      <button type="button">Before</button>
+      {elsewhere ? (
+        <button type="button" {...heldPress(false, () => {})}>
+          Elsewhere
+        </button>
+      ) : null}
+    </main>
+  );
+  const { rerender, view } = renderComposer({ beside: page(true) });
+  try {
+    await user.click(screen.getByLabelText("Comment"));
+    await user.paste("[@Planner](dispatch://agent/A) has the numbers.");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await act(settle);
+    expect(createComment).not.toHaveBeenCalled();
+    const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+    act(() => elsewhere.focus());
+    await user.keyboard("{Enter}");
+    await act(async () => {
+      answer.resolve(await statesOf([{ ...planner, capabilities: ["aside"] }])(["A"], []));
+    });
+    await tick(200);
+    expect(createComment).toHaveBeenCalledTimes(1);
+    await tick(2_000);
+    expect(elsewhere).toHaveFocus();
+    rerender({ beside: page(false) });
+    await tick(200);
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    await act(async () => out.resolve(createdComment));
+    view.unmount();
+    realClock();
+    states.mockRestore();
+    listAgents.mockRestore();
+    createComment.mockRestore();
+  }
+});
 
 test("a failed capability read keeps an immediately sent mention as a draft and writes nothing", async () => {
   const user = userEvent.setup();

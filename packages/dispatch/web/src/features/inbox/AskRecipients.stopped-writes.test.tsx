@@ -1,8 +1,9 @@
 import { beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
-import { screen, waitFor, within } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: user-event turns React's act environment off while its press runs, so a Retry pressed through it would start its re-read outside act; the one Retry below is a bare click for that reason.
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client";
@@ -161,7 +162,12 @@ test("AskRecipients retries a stopped unfollow on the ask it was pressed on afte
 
     page.rerender({ askId: "ask-2" });
     removeFollower.mockImplementation(async () => {});
-    await retryTheRefusal();
+    // The Retry's landing reads the ask again (`reread`) under the hold the card draws for ask-2
+    // by now, which updates the card. user-event turns React's act environment off while its
+    // press runs, so the row presses Retry inside act and waits there until that read is done.
+    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
+    await tick(1_000);
+    await onRealTurns(() => page.queryClient.isMutating() === 0, "the Retry's read");
 
     expect(removeFollower).toHaveBeenCalledTimes(stopped + 1);
     const again = removeFollower.mock.calls.at(-1);

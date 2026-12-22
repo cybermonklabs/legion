@@ -1,8 +1,9 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef } from "react";
 
 import type { ApiError } from "../../api/client";
-import { focusLost, pressMadeIn } from "../../components/focus-place";
+import { causedByReader, focusLost, pressMadeIn, pressOfWrite } from "../../components/focus-place";
 import { ROW_SELECTOR } from "../../components/row-marker";
+import { pressStillReaders } from "../writes/write-store";
 import { useSendFormRef } from "./own-send-landing";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 
@@ -31,15 +32,21 @@ export function handOffPlace(form: HTMLElement): HTMLElement | null {
 }
 
 /** A reader-owned close (`byReader`) immediately moves keyboard focus to the nearest focusable
- *  ancestor outside the card. Other losses use the same ask's row or column stop only while the
- *  focus remains lost, rechecking the column's ask after commit and keeping body focus without a
- *  suitable place (see `components/focus-place.ts`). */
+ *  ancestor outside the card. So does, where the ask's own item takes no focus (`handOffPlace`), a
+ *  loss that a press of the reader's still owns: its write is out, or ended made or maybe made
+ *  (`pressStillReaders`), and the focus was on what that press put it on (`causedByReader`).
+ *  Other losses use the same ask's row or column stop only while the focus remains lost,
+ *  rechecking the column's ask after commit and keeping body focus without a suitable place (see
+ *  `components/focus-place.ts`). */
 export function handOffFocus(form: HTMLElement, byReader = false): void {
   const lost = document.activeElement;
   if (lost === null || !form.contains(lost)) return;
-  const place = byReader ? focusableAroundCard(form) : handOffPlace(form);
+  const own =
+    byReader ||
+    (handOffPlace(form) === null && causedByReader(lost) && pressStillReaders(pressOfWrite()));
+  const place = own ? focusableAroundCard(form) : handOffPlace(form);
   if (place === null) return;
-  if (byReader || !place.matches(PANE_SCROLLER_SELECTOR)) {
+  if (own || !place.matches(PANE_SCROLLER_SELECTOR)) {
     place.focus({ preventScroll: true });
     return;
   }
@@ -82,8 +89,8 @@ interface AnswerFormFocusOptions {
  * any other vanishing form for the ask's own row or the reading column's stop (`handOffPlace`),
  * leaves a control that disables itself under it the same way, and comes back to the pressed
  * control after a refusal of the form. Where neither holds the form, it stays on the body, save
- * where the reader's own act closed the form (`closedByReader`), which lands on the nearest
- * focusable ancestor outside the ask's card.
+ * where the reader's own act closed the form (`closedByReader`), or a press of theirs still owns
+ * the loss (`handOffFocus`), which lands on the nearest focusable ancestor outside the ask's card.
  */
 export function useAnswerFormFocus({
   closedByReader,
@@ -99,9 +106,10 @@ export function useAnswerFormFocus({
   // a press inside the form made is the Inbox's to place, from the item (`InboxItemFocusContext`,
   // `useInboxHandOff`). Any other removal moves the focus to the ask's own row, or to the reading
   // column's focus stop while it still shows the ask, with no scroll, and leaves it on the body
-  // anywhere else. A close of the reader's own (`closedByReader`) keeps the landing on the nearest
-  // focusable ancestor outside the ask's card (`handOffFocus`), read as the form goes from the ref
-  // its host wrote in the render that takes it away.
+  // anywhere else. A close of the reader's own (`closedByReader`), and a loss a press of theirs
+  // still owns, keep the landing on the nearest focusable ancestor outside the ask's card
+  // (`handOffFocus`), read as the form goes from the ref its host wrote in the render that takes
+  // it away.
   // React detaches a ref before removing its node, so the form is still in the document when this
   // cleanup runs. The form is also kept in `formRef` for the disabled-control hand-off below. The
   // callback is stable across renders: React re-runs a changed callback ref's cleanup on every

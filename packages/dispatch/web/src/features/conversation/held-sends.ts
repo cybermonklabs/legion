@@ -94,7 +94,8 @@ export interface ComposerSend {
   readonly mutationKey: readonly string[];
   readonly request: SentRequest;
   readonly draft: HeldDraft;
-  /** The focus hand-off of this press, in memory only. */
+  /** The press the send began under (`pressOfWrite`), in memory only: the write keeps it live
+   *  while it is out, and the surface holds it through the read the landing starts. */
   readonly focus?: WritePress;
   /** The first request's key identifies the live row even when Retry changes the HTTP key. */
   readonly rowKey: string;
@@ -976,10 +977,12 @@ export class HeldSends {
    *  through the host's save (`editAttempt`); its unedited Retry under its key makes that request
    *  again from the send's own record, the `If-Match` that press read with it, whatever request a
    *  build before this one kept beside the record. An edit an older build kept is never sent: it
-   *  is no press, and its Check again reads (`retry`). An Inbox send and a message to a session
-   *  keep `focus`, the press they began under, which their surface holds through the read their
-   *  landing starts (`refreshAfter`): the one armed now, unless its composer read something first
-   *  (`useComposerSend`'s `prepare`), when it is the press Send was made with. */
+   *  is no press, and its Check again reads (`retry`). Every send keeps `focus`, the press it
+   *  began under, which the write keeps live while it is out (`WriteSpec.press`) and its surface
+   *  holds through the read its landing starts - an Inbox reply's and a message to a session's
+   *  (`refreshAfter`), or its host's (`MentionComposerProps.onSent`): the one armed now, unless
+   *  its composer read something first (`useComposerSend`'s `prepare`), when it is the press Send
+   *  was made with. */
   send(
     mutationKey: MutationKey,
     request: SentRequest,
@@ -1019,10 +1022,7 @@ export class HeldSends {
       .run({
         detail: {
           draft: { ask: request.ask, draft: visibleDraft },
-          focus:
-            owner.kind === "session" || inboxThreadSentBy(mutationKey) !== undefined
-              ? focus
-              : undefined,
+          focus,
           mutationKey: sendName(mutationKey),
           request,
           restored: retry?.restored,
@@ -1036,6 +1036,7 @@ export class HeldSends {
         label: SEND_KIND_WORDS[sendKind(request)].label,
         made: SEND_KIND_WORDS[sendKind(request)].made,
         presentation: "composer",
+        press: focus,
         takesPlaceOf,
         target:
           owner.kind === "session" && request.edit === undefined

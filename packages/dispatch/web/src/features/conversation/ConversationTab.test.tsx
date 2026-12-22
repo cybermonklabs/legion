@@ -1655,6 +1655,56 @@ for (const action of ["Resolve", "Accept", "Reject"] as const) {
   });
 }
 
+// Under Open, the reader's own Resolve in the phone thread closes the thread once the server takes
+// it, and the thread view gives the focus back to the card's Expand thread that opened it. The
+// read the landing starts then drops the resolved comment, that Expand thread with it, and the
+// Resolve's press, which the closing view handed to the opener, is still out through that read
+// (`useCommentActionQueue` waits for it), so the focus goes on to the control now at its place.
+test("on a phone under Open, Resolve pressed from the keyboard in the thread hands the focus on when the read after its landing drops the comment", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = stubViewport(PHONE_WIDTH);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const root = comment("focus-comment", { body: "Comment to resolve" });
+  const resolved = { ...root, resolved: true };
+  const stub = stubLists({ comments: [root] });
+  const reread = Promise.withResolvers<CommentThreadPage>();
+  const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  const answer = Promise.withResolvers<Comment>();
+  const write = spyOn(api, "resolveComment").mockReturnValue(answer.promise);
+  const view = render(<main>{tab({ "CORE-1": issueState() }, true, newQueryClient())}</main>);
+  try {
+    await screen.findByText(root.body);
+    await user.click(screen.getByRole("button", { name: "Open" }));
+    const opener = screen.getByRole("button", { name: "Expand thread" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog", { name: "Thread" });
+    const resolve = within(dialog).getByRole("button", { name: "Resolve" });
+    list.mockReturnValue(reread.promise);
+    act(() => resolve.focus());
+    await user.keyboard("{Enter}");
+    expect(write).toHaveBeenCalledTimes(1);
+    await act(async () => answer.resolve(resolved));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Thread" })).not.toBeInTheDocument()
+    );
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(opener);
+    await act(async () => reread.resolve(commentThreadPage([resolved])));
+    await waitFor(() => expect(opener).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Closed" }));
+  } finally {
+    answer.resolve(resolved);
+    reread.resolve(commentThreadPage([resolved]));
+    view.unmount();
+    write.mockRestore();
+    stub.restore();
+    stopFocusFixup();
+    restoreViewport();
+  }
+});
+
 test("changing an ask does not redraw a comment whose Resolve failure is unchanged", async () => {
   const user = userEvent.setup();
   const ask = askRow({ question: "Original question?" });
@@ -2580,6 +2630,42 @@ test("on a phone, the thread composer's Escape pressed from the keyboard while a
       await docked.promise.catch(() => {});
     });
     phone.restore();
+  }
+});
+
+// The thread composer's Retry goes as its press sends the refused reply again, and the shared
+// hand-off walks the focus back onto Send, held while the reply is out. The reply's landing ends
+// the reply and takes the composer away, Send with it: the press that put the focus on Send
+// follows it there (`focus-place.ts`'s `follow`), so the focus goes on from its place.
+test("on a phone, the thread composer's Retry pressed from the keyboard hands the focus on when the reply's landing takes the composer away", async () => {
+  const user = userEvent.setup();
+  const landing = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment")
+    .mockRejectedValueOnce(new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" }))
+    .mockImplementation(() => landing.promise);
+  const phone = phoneOverCommentA(createComment);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    await screen.findByText("Comment A");
+    const dialog = await writeInThread(user, phone.turn(), "A reply sent again");
+    await user.click(within(dialog).getByRole("button", { name: "Send" }));
+    const retry = await within(dialog).findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
+    const send = within(dialog).getByRole("button", { name: "Sending…" });
+    await afterFrameAndTasks();
+    expect(send).toHaveFocus();
+    await act(async () =>
+      landing.resolve(comment("reply-1", { body: "A reply sent again", reply_to: "comment-a" }))
+    );
+    await waitFor(() => expect(send).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Pin" }));
+  } finally {
+    landing.resolve(comment("reply-1", { body: "A reply sent again", reply_to: "comment-a" }));
+    phone.restore();
+    stopFocusFixup();
   }
 });
 
