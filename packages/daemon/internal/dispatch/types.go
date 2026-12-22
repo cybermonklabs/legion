@@ -1348,6 +1348,10 @@ func Contended(err error) bool {
 // the two spellings change together.
 const ParentContended = "PARENT_CONTENDED"
 
+// IssueChecksNotPassing uses Dispatch's apicode.IssueChecksNotPassing spelling. The two
+// spellings change together (dispatch://INFRA-4843/artifact/plan-md#b-t-done-gate@v317).
+const IssueChecksNotPassing = "ISSUE_CHECKS_NOT_PASSING"
+
 // WriteIDTaken is Dispatch's 409 to a marked status write (HTTPClient.SetStatusMarked) whose UUID
 // an event already carries, on that issue or another: Dispatch stores a given UUID on at most one
 // event, so the write wrote nothing
