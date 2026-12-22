@@ -3,9 +3,9 @@
 The action runs `proof-sdk-offline.sh fetch` (that script's header says what it proves) in a copy
 of the install's inputs, //:bun_install_inputs: the two community skill packages seeded from
 GitHub, then the cold frozen install behind the fault proxy, which refuses the proof SDK's old
-GitHub route. Its output is one directory: cache/, the Bun cache that install filled, and
-proxy.log, the install's exit and the proxy's log. The test reads that verdict and installs again
-from the cache in the sandbox, with no network.
+GitHub route. Its output is one directory: the Bun cache as cache.tar, and proxy.log with the
+install's exit and the proxy's log. The test reads that verdict, extracts the cache and installs
+again in the sandbox, with no network.
 
 The output is an action's, not a repository rule's, so a leg whose install inputs match an earlier
 run's reads it from the remote cache, and only where the test runs; a repository would install the
