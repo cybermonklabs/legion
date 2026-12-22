@@ -12,19 +12,24 @@ Judge the running plan, not the wording of anything the architect wrote.
 Your brief names the root, the approved spec version, the selected plans and your perspective.
 
 1. **Read the approved spec first.**
-   Use `dispatch doc-read --issue <ROOT> --version <N>`.
+   Use `dispatch doc-read --issue <ROOT> --artifact <SPEC_DOCUMENT> --version <N>` with the document and version your brief names.
 
 2. **Read the running plan and board.**
    Read each selected plan at its named version with `dispatch doc-read`.
    Use `dispatch read --ref dispatch://<ISSUE>/children` at each level to verify which issues the tree includes.
-   For each issue, use `dispatch steps --issue <ISSUE>` to read task states and runs.
+   For each issue, use `dispatch steps --issue <ISSUE>` to read step states and runs.
+   Match the step records to the selected plan.
+   A running step alone does not show that a worker is currently working.
    Report any issue without a named plan or a confirmed default as missing evidence.
    Treat an unreadable plan as unknown, not as missing work.
    Do not substitute a newer Dispatch draft for the version Legion selected.
 
 3. **Read the pull requests.**
    Read the issue and step records for their pull request references.
-   Open those pull requests with `gh pr view` and inspect their changes with `gh pr diff`.
+   Use `gh pr view` for pull request metadata and note the base and head commits.
+   Batch metadata reads in GraphQL when you need several pull requests.
+   Use `git diff <BASE>...<HEAD>` in the matching repository clone.
+   If the clone lacks either commit, report the diff as unavailable.
    Read continuous integration checks once for each head you inspect.
    Do not watch or poll checks.
 
