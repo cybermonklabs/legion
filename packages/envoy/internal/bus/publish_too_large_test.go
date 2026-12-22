@@ -249,36 +249,39 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 	})
 
 	// An envelope under a Legion daemon outbox key is stored under a Nats-Msg-Id too, one that
-	// carries a 64-digit digest of its content, and the check counts that header: the envelope at
-	// the bound with its header is published, and the one a byte past it is refused, by the check
-	// and by the publish in the same words.
+	// carries a 64-digit digest of its content (StoredMsgID, MsgIDKey), and the check counts that
+	// id as the publish does, beside the relay's headers: the envelope at the bound is published,
+	// and the one a byte past it is refused, by the check and by the publish in the same words.
 	for _, key := range []string{"legion-outbox:1", "legion-outbox:1:1795017600000000"} {
 		t.Run("an envelope stored under "+key+"'s Nats-Msg-Id", func(t *testing.T) {
 			outbox := func(payload string) contracts.Envelope {
-				item := envelope(payload)
+				item := sizeEnvelope(topic, payload)
+				item.Source = "agent"
 				item.DedupeKey = key
 				return item
 			}
 			if contracts.DedupeKeyNamesTheUpstreamEvent(outbox("p")) {
 				t.Fatalf("UNKNOWN: the outbox key %q names its event, so this row would weigh the header a minted key earns", key)
 			}
-			msgID := key + "#" + strings.Repeat("0", 64) + ":" + outbox("p").Topic
-			header := envelopeSize(&nats.Msg{Header: nats.Header{nats.MsgIdHdr: []string{msgID}}})
-			fill := maxPayload - header - (encodedSize(outbox("p")) - 1)
-			atBound, pastBound := outbox(strings.Repeat("p", fill)), outbox(strings.Repeat("p", fill+1))
-			checked := client.TooLargeToPublish(ctx, pastBound)
-			says := fmt.Sprintf("an envelope of %d bytes against the server's max payload of %d bytes", maxPayload+1, maxPayload)
-			if !errors.Is(checked, ErrTooLarge) || !strings.Contains(fmt.Sprint(checked), says) {
-				t.Fatalf("an envelope past the max payload only with its Nats-Msg-Id header: %v, want an ErrTooLarge saying %q", checked, says)
+			msgID := StoredMsgID(outbox("p"))
+			if prefix, suffix := key+"#", ":"+topic; !strings.HasPrefix(msgID, prefix) || !strings.HasSuffix(msgID, suffix) || len(msgID) != len(prefix)+64+len(suffix) {
+				t.Fatalf("the outbox envelope is stored under %q, want %s, a 64-digit digest of its content and %s", msgID, prefix, suffix)
 			}
-			if published := client.Publish(pastBound); published == nil || published.Error() != checked.Error() {
-				t.Fatalf("the publish of the envelope past the bound with its header answered %v, want the check's own refusal %q", published, checked)
+			bound := max(MessageBytes(&nats.Msg{Header: msgIDHeader(msgID)}), reserved)
+			fixed := encodedSize(t, outbox("p")) - 1
+			atBound, pastBound := outbox(strings.Repeat("p", rig.maxPayload-bound-fixed)), outbox(strings.Repeat("p", rig.maxPayload-bound-fixed+1))
+			checked := rig.client.TooLargeToPublish(pastBound)
+			if !errors.Is(checked, ErrTooLarge) || !errors.Is(checked, ErrRefused) {
+				t.Fatalf("an envelope one byte past the max payload with its Nats-Msg-Id and the relay's headers: %v, want an ErrRefused naming ErrTooLarge", checked)
 			}
-			if err := client.TooLargeToPublish(ctx, atBound); err != nil {
-				t.Fatalf("an envelope of exactly the max payload with its Nats-Msg-Id header was refused: %v", err)
+			if published := rig.client.Publish(pastBound); published == nil || published.Error() != checked.Error() {
+				t.Fatalf("the publish of the envelope past the bound answered %v, want the check's own refusal %q", published, checked)
 			}
-			if err := client.Publish(atBound); err != nil {
-				t.Fatalf("the publish of the envelope at the bound with its header: %v", err)
+			if err := rig.client.TooLargeToPublish(atBound); err != nil {
+				t.Fatalf("an envelope at the bound with its Nats-Msg-Id header was refused: %v", err)
+			}
+			if err := rig.client.Publish(atBound); err != nil {
+				t.Fatalf("the publish of the envelope at the bound: %v", err)
 			}
 		})
 	}
