@@ -512,6 +512,10 @@ type routeRow struct {
 	// AuthorizeRequestKey is a route's caller check that must run even when a keyed write
 	// would be replayed instead of running its handler. A refusal writes its own answer.
 	AuthorizeRequestKey func(http.ResponseWriter, *http.Request) bool
+	// AuthorizeStoredSuccess checks a kept successful answer just before the keyed
+	// layer releases it. It may read the saved body but must not run the write.
+	// A refusal writes its own answer.
+	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
 	// ProjectScopedCallers declares that every caller of the route holds a credential scoped to
 	// one project, so the project check (withinProjectScope) answers before the handler: a key of
 	// no project is 403 PROJECT_SCOPE, never 404, and the route answers an existing project's key

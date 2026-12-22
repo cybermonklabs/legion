@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,6 +38,76 @@ func (s *server) signedGoingPerson(w http.ResponseWriter, r *http.Request) (stri
 func (s *server) authorizeGoingPlanKey(w http.ResponseWriter, r *http.Request) bool {
 	_, _, _, ok := s.signedGoingPerson(w, r)
 	return ok
+}
+
+// goingReplayReader binds a stored reply to its current signed-in owner.
+func (s *server) goingReplayReader(w http.ResponseWriter, r *http.Request) (string, *planBackend, bool) {
+	id, person, signIn, ok := s.signedGoingPerson(w, r)
+	if !ok {
+		return "", nil, false
+	}
+	ctx, pool := r.Context(), s.deps.Store.Pool
+	if _, err := goingrun.Read(ctx, pool, id, model.CanonicalLogin(person.ID)); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeGoingRunNotFound(w, r)
+		} else {
+			s.writeHandlerError(w, r, err)
+		}
+		return "", nil, false
+	}
+	if signIn.kind == goingGrantSignIn {
+		if err := s.goingSignInStands(ctx, pool, signIn, true); err != nil {
+			var ended goingGrantEnded
+			if errors.As(err, &ended) {
+				writeError(w, r, apicode.OAuthScopeRequired, "sign in yourself to review or undo a command run")
+			} else {
+				s.writeAuthenticationError(w, r, err)
+			}
+			return "", nil, false
+		}
+	}
+	reader, err := s.goingPlanReader(ctx, pool, person)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return "", nil, false
+	}
+	return id, reader, true
+}
+
+func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request, body []byte) bool {
+	id, reader, ok := s.goingReplayReader(w, r)
+	if !ok {
+		return false
+	}
+	var plan goingplan.Plan
+	if err := json.Unmarshal(body, &plan); err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	if plan.Run != id || plan.Number < 1 || len(plan.Rows) == 0 {
+		writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
+		return false
+	}
+	for i := range plan.Rows {
+		row := &plan.Rows[i]
+		before, after := row.Before, row.After
+		err := reader.releaseRow(r.Context(), row)
+		var hidden goingplan.Refusal
+		switch {
+		case errors.As(err, &hidden):
+			writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
+			return false
+		case err != nil:
+			s.writeHandlerError(w, r, err)
+			return false
+		case !bytes.Equal(before, row.Before) || !bytes.Equal(after, row.After):
+			// The current read would redact a relationship. Do not return
+			// the more revealing historical answer or replace its bytes.
+			writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
+			return false
+		}
+	}
+	return true
 }
 
 func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {

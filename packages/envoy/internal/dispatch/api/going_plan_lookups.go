@@ -207,19 +207,22 @@ func (b *planBackend) Observe(ctx context.Context, change agentwire.PlanChange) 
 // for the evidence the original proposal stored.
 func (b *planBackend) release(ctx context.Context, plan *goingplan.Plan) error {
 	for i := range plan.Rows {
-		row := &plan.Rows[i]
-		if err := goingplan.CheckVisibility(ctx, b.lookups, *row); err != nil {
-			var refused goingplan.Refusal
-			if errors.As(err, &refused) {
-				return planTargetRefusal()
-			}
-			return err
-		}
-		if err := row.FilterRelationships(ctx, b.visibleIssues); err != nil {
+		if err := b.releaseRow(ctx, &plan.Rows[i]); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (b *planBackend) releaseRow(ctx context.Context, row *goingplan.Row) error {
+	if err := goingplan.CheckVisibility(ctx, b.lookups, *row); err != nil {
+		var refused goingplan.Refusal
+		if errors.As(err, &refused) {
+			return planTargetRefusal()
+		}
+		return err
+	}
+	return row.FilterRelationships(ctx, b.visibleIssues)
 }
 
 func (b *planBackend) StatusSteps(ctx context.Context, opts goingplan.StatusOptions) ([]goingplan.StatusStep, error) {
