@@ -540,19 +540,31 @@ func quotedEvidence(evidence []string) string {
 	return strings.Join(quoted, ", ")
 }
 
-// Publish the first unreadable observation with its consequences. Later reads update the
-// observation, so a pod that still has no reader does not open the same operator action again.
+// noReaderDecline is the decline of a read of issue's pod, made at readAt for act, that found no
+// path of the pod that can read the workspace (noReader): reason pods.DeclineWorkspaceNoReader, the
+// pod the error names, no work and no message of its own, and the record of that read with its two
+// notices (store.WorkspaceNoReader), one to the issue's owning architect and one to the project's
+// controller, both of kind record.WorkspaceNoReaderNotice: the same facts of the read, each followed
+// by the steps of its own reader (noReaderNotice).
+// kept is the work the decline on record holds for that pod (store.Store.DeclinedWorkOf), which
+// the store keeps on the row (store's recordDecline) and the notices name. It is read before the
+// decline's own transaction, so a decline written or deleted between the two can make the notices'
+// words stale; the store's refusal of a confirmation (store.Store.ConfirmPodRelease, and at an
+// act's decision store.Store.PodReleaseConfirmationNow) reads the row itself. The record keeps
+// each line of the evidence as the store keeps a far side's text (storetext.FarSideErrorEnds), the
+// bound the notices quote it under (quotedEvidence), so neither the observation nor a read of the
+// records carries more of the pod's words than that. The store writes the record and queues the
+// two notices once for each pod (store's recordNoReader), so a second read of the same pod tells
+// nobody and stands as that observation's last read. role is the role the decline row names: the
+// role read through, else the issue's architect.
 func noReaderDecline(issue string, role claim.Role, act store.PodReleaseAct, readAt time.Time, noReader *runtime.NoWorkspaceReaderError,
 	kept store.DeclinedWork, facts ...string) (store.IdleReleaseDecline, error) {
-	read := noReaderFacts(issue, act, noReader, kept, facts)
-	shows := noReaderCaseOf(noReader, kept)
-	toArchitect := read + " " + noReaderArchitectSteps(issue, noReader.PodUID, shows)
-	legacy := record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: read + " " + noReaderControllerSteps(issue, noReader.PodUID, shows)}
+	toArchitect, toController := noReaderNotice(issue, act, noReader, kept, facts...)
 	architect, err := record.NewOutboxRow(issue, record.Notice{Kind: record.WorkspaceNoReaderNotice, Role: claim.RoleArchitect, Reason: toArchitect}, readAt)
 	if err != nil {
 		return store.IdleReleaseDecline{}, fmt.Errorf("encode the architect's notice of %s's pod that no path can read: %w", issue, err)
 	}
-	controller, err := record.NewOutboxRow(issue, legacy, readAt)
+	controller, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: toController}, readAt)
 	if err != nil {
 		return store.IdleReleaseDecline{}, fmt.Errorf("encode the controller's notice of %s's pod that no path can read: %w", issue, err)
 	}
@@ -560,19 +572,20 @@ func noReaderDecline(issue string, role claim.Role, act store.PodReleaseAct, rea
 	for i, line := range noReader.Evidence {
 		evidence[i] = storetext.FarSideErrorEnds(line)
 	}
-	operator := legacy
-	operator.Reason = read + " " + noReaderOperatorSteps(issue, noReader.PodUID, shows)
 	return store.IdleReleaseDecline{At: readAt, Role: role, Reason: pods.DeclineWorkspaceNoReader, PodUID: noReader.PodUID,
 		NoReader: &store.WorkspaceNoReader{Operation: act, Evidence: evidence,
 			Architect:  store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
-			Controller: store.IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}},
-		OnNotice: recordPodFaultOnNotice(record.OperatorFault{
-			Kind: "workspace-no-reader", Issue: issue, Dedupe: "workspace-no-reader/" + issue + "/" + noReader.PodUID,
-			Evidence: operator, OpenedAt: readAt,
-		})}, nil
+			Controller: store.IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}}}, nil
 }
 
-func noReaderFacts(issue string, act store.PodReleaseAct, noReader *runtime.NoWorkspaceReaderError, kept store.DeclinedWork, facts []string) string {
+// noReaderNotice is the reason of each notice of this read: the architect's copy and the
+// controller's copy. Both give the same facts of the read, then the work the decline keeps (kept)
+// and the facts of the act (facts). Each then gives the steps of its own reader for what the read
+// shows (noReaderCaseOf): the architect's (noReaderArchitectSteps) and the controller's
+// (noReaderControllerSteps). The architect and the controller act on this text and tell a person,
+// so it follows ASD-STE100.
+func noReaderNotice(issue string, act store.PodReleaseAct, noReader *runtime.NoWorkspaceReaderError, kept store.DeclinedWork,
+	facts ...string) (architect, controller string) {
 	parts := []string{
 		fmt.Sprintf("The daemon did not delete pod %s of %s. The workspace check for %s found no reader.",
 			noReader.PodUID, issue, podReleaseActWords(act)),
@@ -585,37 +598,15 @@ func noReaderFacts(issue string, act store.PodReleaseAct, noReader *runtime.NoWo
 	if kept.Holds() {
 		parts = append(parts, keptWorkWords(kept))
 	}
-	return strings.Join(parts, " ")
+	read, shows := strings.Join(parts, " "), noReaderCaseOf(noReader, kept)
+	return read + " " + noReaderArchitectSteps(issue, noReader.PodUID, shows),
+		read + " " + noReaderControllerSteps(issue, noReader.PodUID, shows)
 }
 
-func noReaderOperatorSteps(issue, pod string, shows noReaderCase) string {
-	preserve := "Preserve the pod and its disk."
-	if shows == noReaderKeptWork {
-		return fmt.Sprintf("%s Do not request release consent while the record shows unpushed work. "+
-			"Use `legion claims resume` with the operator grant to restore an eligible role in this pod if necessary. "+
-			"Have the role push the work to legion/%s. %s", preserve, issue, noReaderCarryWork)
-	}
-	if shows == noReaderUnasked {
-		preserve += " Use `legion claims resume` with the operator grant to restore an eligible role that can read the workspace, if possible."
-	}
-	return fmt.Sprintf("%s Read the current evidence with `legion issue pod-release-records %s`. "+
-		"If no reader can be restored, check the root issue for an existing release decision before you ask. "+
-		"Record consent only after a person explicitly confirms that the workspace of pod %s may go. "+
-		"Use `legion issue confirm-pod-release %s --pod-uid %s` with the operator grant. "+
-		"Give the reason, the person's identity and the reference for their consent. "+
-		"Do not delete the pod or its Sandbox yourself. %s", preserve, issue, pod, issue, pod, noReaderRules)
-}
-
-func recordPodFaultOnNotice(fault record.OperatorFault) func(context.Context, pgx.Tx, int64) error {
-	return func(ctx context.Context, tx pgx.Tx, row int64) error {
-		f := fault
-		f.NoticeRow = &row
-		_, err := record.NewStore().RecordOperatorFault(ctx, tx, f, true)
-		return err
-	}
-}
-
-// A shim's refusal distinguishes a pod with an old reader from a pod with no reader to ask.
+// noReaderFinding is what the evidence of a read that found no reader shows, in the sentence of
+// noReaderNotice that noReaderReason's opening says in short: a role's shim of the pod refused the
+// read, so the shims of the pod are older than the read (runtime.NoWorkspaceReaderError.ShimRefused),
+// or no shim was asked.
 func noReaderFinding(noReader *runtime.NoWorkspaceReaderError) string {
 	if noReader.ShimRefused {
 		return "The role shims of this pod cannot read the workspace: a role shim of the pod refused the read, so the shims of the pod are older than the read. No launcher of the pod makes the read."
@@ -812,7 +803,7 @@ func noReaderConfirm(issue, pod string) []string {
 	}
 }
 
-// The requested operation determines which release record the operator must inspect.
+// podReleaseActWords is act as noReaderNotice's first sentence names what deletes the disk.
 func podReleaseActWords(act store.PodReleaseAct) string {
 	switch act {
 	case store.PodReleaseLeftPodClose:

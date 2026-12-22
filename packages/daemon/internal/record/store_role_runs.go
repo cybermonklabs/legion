@@ -136,7 +136,7 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 		}
 		run := runs[token]
 		run.Queued = append(run.Queued, QueuedSupervise{ID: row.ID, Request: request, Attempts: row.Attempts,
-			Running: running, AwaitsPod: row.AwaitsPodSince != nil, Age: age, QueuedAt: row.CreatedAt})
+			Running: running, Age: age, QueuedAt: row.CreatedAt})
 		runs[token] = run
 	}
 	if err := rows.Err(); err != nil {

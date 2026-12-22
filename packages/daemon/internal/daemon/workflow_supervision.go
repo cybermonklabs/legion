@@ -326,13 +326,39 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 	}()
 }
 
-// The tree root has no supervising architect above it. Waking its own failing session
-// would add another refused turn, so the operator gets the root fault instead.
+// providerErrorRunReached tells who must know that a role's turns keep ending in a provider error
+// (supervise's Deps.ProviderErrorRunReached), and it is one of the two places that say who that is,
+// with the provider-errors paragraph of docs/site/src/content/docs/legion/troubleshooting.md, which
+// changes with it:
+//
+//   - a run of a phase worker's claim tells the architect that owns the issue and the project's
+//     controller;
+//   - a run of the tree root's architect's own claim tells the controller alone (tellsArchitect);
+//   - a run of a child's own architect's claim tells the architect above that child
+//     (record.NoticeStartsAtParent) and the controller.
+//
+// The machine counts the run and decides when to tell, and this names the notice kind, since
+// supervise records nothing of internal/record. An architect is told in a notice row, which the
+// notice executor delivers, waking it where its pod was released (deliverNotice,
+// wakeForDelivery): narrowing the work the provider keeps refusing is the architect's. The
+// controller is told in a row of its own, since compacting the agent's session or starting that
+// agent in a fresh session is the controller's; admission's own check stops a second controller
+// notice while one still waits in the outbox (TellController). The two rows are one transaction.
+// The machine calls it inside its own decision, so the notices are queued on a goroutine of their
+// own, bounded by readyReleaseTimeout; a failure is logged and is not the daemon's end, since the
+// run goes on and the task is sent again either way.
 func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason string) {
 	if c.Issue == "" || w.admission == nil {
 		return
 	}
 	notice := record.Notice{Kind: record.ProviderErrorsNotice, Role: c.Role, Reason: reason}
+	// The tree root's architect's own run tells no architect. The architect copy would reach the
+	// failing claim itself, since no architect stands above the root (OwningIssue's walk from the
+	// root ends at the root). Waking a session whose provider keeps refusing it adds one more
+	// failing turn, and compacting or refreshing that session is the controller's work, which the
+	// controller's notice already carries. A child's own architect's run does tell an architect:
+	// the notice's walk starts at the child's parent (record.NoticeStartsAtParent), so the
+	// architect above the child hears it, which is who can narrow that child's work.
 	tellsArchitect := !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)
 	// The controller's notice is keyed by this claim, not by another agent of its role.
 	told := record.ControllerNotice(notice)
@@ -354,31 +380,7 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 					return err
 				}
 			}
-			if tellsArchitect {
-				return w.admission.TellController(ctx, tx, told, c.Issue)
-			}
-			// Relaunching the same session can change Generation without ending the error run.
-			dedupe := fmt.Sprintf("provider-errors:%s:%d", c.Token, c.ProviderErrorEpoch)
-			first, err := w.records.MarkProcessed(ctx, tx, "provider-errors-fault", dedupe)
-			if err != nil || !first {
-				return err
-			}
-			id, err := w.admission.TellControllerID(ctx, tx, told, c.Issue)
-			if err != nil {
-				return err
-			}
-			evidence := told
-			evidence.Claim = c.Token
-			evidence.Reason = fmt.Sprintf("Architect claim %s, launch %d. %s", c.Token, c.Generation, reason)
-			var noticeRow *int64
-			if id != 0 {
-				noticeRow = &id
-			}
-			_, err = w.records.RecordOperatorFault(ctx, tx, record.OperatorFault{
-				Kind: "provider-errors", Issue: c.Issue, Dedupe: dedupe, NoticeRow: noticeRow,
-				Evidence: evidence, OpenedAt: time.Now().UTC(),
-			}, true)
-			return err
+			return w.admission.TellController(ctx, tx, told, c.Issue)
 		}); err != nil {
 			w.log.Warn("queue the provider-errors notices of a run of provider errors", "claim", c.Token, "tellsArchitect", tellsArchitect, "error", err)
 		}

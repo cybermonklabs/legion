@@ -237,9 +237,6 @@ func (n Notice) validateObligation(issue string) error {
 		if n.Claim != "" {
 			return fmt.Errorf("a %s notice names a claim; only a core obligation owner notice does", n.Kind)
 		}
-		if n.Kind == CoreObligationConfigNotice && (n.Obligation == nil || n.Obligation.Kind != "step" || n.Reason == "") {
-			return fmt.Errorf("a core obligation configuration notice requires a step obligation and refusal reason")
-		}
 		return nil
 	}
 	project, ok := n.Claim.Project()
@@ -269,11 +266,9 @@ func (s NoticeStep) StepPlace() StepPlace {
 // in intake_failures, which a replay or a discard names, the consumer that delivered it and its
 // subject.
 type NoticeGiveUp struct {
-	ID        int64  `json:"id"`
-	Consumer  string `json:"consumer"`
-	Subject   string `json:"subject"`
-	StreamSeq uint64 `json:"streamSeq,omitempty"`
-	LastError string `json:"lastError,omitempty"`
+	ID       int64  `json:"id"`
+	Consumer string `json:"consumer"`
+	Subject  string `json:"subject"`
 }
 
 // ProjectPause is what the controller is told when the operator pauses or resumes its project:

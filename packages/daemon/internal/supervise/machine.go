@@ -900,8 +900,6 @@ type Claim struct {
 	// attempt limit here, since a limit would fail every claim of a project at once in a provider
 	// outage.
 	ProviderErrorRun int
-	// ProviderErrorEpoch distinguishes runs even if a failed count write causes the same run to be reported again.
-	ProviderErrorEpoch int64
 	// Step is what the daemon last saw this claim's agent do, as the tool frames of its stream
 	// report it. It is written by the store's PutClaimStep alone and read back with the claim;
 	// no write a machine makes carries it or erases it, a launch's included: the store's putClaim
@@ -1289,10 +1287,6 @@ func (c Claim) ExitSuspended() bool {
 // of the two.
 func (c Claim) RuleHolds() bool {
 	return c.Holder().Holds()
-}
-
-func (c Claim) CanRecheckFailedLaunch(launch uint64) bool {
-	return c.State == StateFailed && c.Generation == launch && !c.RuleHolds()
 }
 
 // StepSuspends is whether a step preparation's suspension stands over this claim now: the claim is
@@ -3428,9 +3422,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	if pass, err := m.fence(ctx, ev); !pass {
 		return err
-	}
-	if retry, ok := ev.(RequestRetry); ok && retry.RecheckFailedLaunch != nil && !m.claim.CanRecheckFailedLaunch(*retry.RecheckFailedLaunch) {
-		return fmt.Errorf("claim %s no longer has the failed launch %d: %w", m.claim.Token, *retry.RecheckFailedLaunch, ErrStartLeft)
 	}
 	if hello, ok := ev.(StreamHello); ok && hello.AgentSecrets != nil && m.claim.Locator != nil && m.deps.Secrets != nil {
 		identity := *hello.AgentSecrets
@@ -7087,7 +7078,7 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 	c.Session, c.SessionFile = "", ""
 	c.AgentResumeGeneration = 0
 	c.TurnOutcomes = nil
-	c.resetProviderErrorRun()
+	c.ProviderErrorRun = 0
 	c.SessionRun = SessionRun{}
 }
 

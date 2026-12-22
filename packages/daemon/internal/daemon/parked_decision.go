@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -152,19 +151,39 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 // one controller row however often its row runs and however many copies carry it.
 const keptPodControllerSource = "workspace-kept-controller"
 
-// Disk evidence must outlive delivery because the workspace or its only reachable owner may be gone.
+// diskNotice is whether kind is a notice of an issue pod's disk that must not finish with nobody
+// told: a pod the daemon keeps for its disk (record.WorkspaceKeptNotice), or a replacement that
+// still took a disk that may hold work (record.WorkspaceTakenNotice, R7 of #5285).
+// Where its owning architect will not hold its role again, it goes to the controller
+// (tellControllerOfKeptPod).
 func diskNotice(kind record.NoticeKind) bool {
 	return kind == record.WorkspaceKeptNotice || kind == record.WorkspaceTakenNotice
 }
 
-// The original delivery key also identifies retries and re-held copies of the same disk notice.
+// tellControllerOfKeptPod hands a notice of an issue pod's disk (diskNotice) whose owning
+// architect will not hold its role again, for why, to the project's controller (the Legion
+// reviewer's point 1 on R6 of #5285). The daemon counts a kept pod told when it
+// queues the notice (store's recordDecline), and keeps the pod until a read finds it clean, and a
+// workspace-taken notice is the one word of a disk that is gone, so neither must finish with
+// nobody told: the controller gets a controller notice of its own with the notice's words
+// (record.ControllerNotice, published on the controller's role topic by its own row once the
+// registered controller session holds that role live, controllerNotice), queued once under key in
+// a transaction that marks key processed, so a row whose finish did not commit runs again and
+// queues nothing more. The undelivered row then finishes.
+//
+// It does nothing for a kind that is no disk notice, as parkDecision does nothing for a kind that
+// is no spec decision, so every place a notice finishes undelivered because nobody will hold its
+// architect's role calls both, before its own line: an architect that will not hold its role
+// again (noticeAnswered), and one that stopped with its finished tree, found before a publish
+// (deliverNotice, the Legion reviewer's point 3 on R6's review fixes) or before a re-hold
+// (reholdNotice). Every outcome logs one line that pairs the undelivered row with what became of
+// its notice, sent or handed over before under the same key, once the transaction has committed.
 func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row int64, notice record.Notice, key string,
 	architect claim.Token, why string) error {
 	if !diskNotice(notice.Kind) {
 		return nil
 	}
-	now := r.now().UTC()
-	copied, err := record.NewOutboxRow(issue, record.ControllerNotice(notice), now)
+	copied, err := record.NewOutboxRow(issue, record.ControllerNotice(notice), r.now().UTC())
 	if err != nil {
 		return fmt.Errorf("the controller's copy of the %s notice of %s is a row the outbox refuses: %w", notice.Kind, issue, err)
 	}
@@ -184,36 +203,11 @@ func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row 
 		if !fresh {
 			return nil
 		}
-		id, err := r.records.EnqueueID(ctx, tx, copied)
-		if err != nil {
-			return err
-		}
-		evidence := record.ControllerNotice(notice)
-		evidence.Reason = operatorDiskFailureReason(notice, architect, why)
-		_, err = r.records.RecordOperatorFault(ctx, tx, record.OperatorFault{
-			Kind: string(notice.Kind), Issue: issue, Dedupe: "workspace-delivery/" + issue + "/" + key,
-			NoticeRow: &id, Evidence: evidence, OpenedAt: now,
-		}, true)
-		return err
+		return r.records.Enqueue(ctx, tx, copied)
 	}); err != nil {
 		return fmt.Errorf("send the controller the %s notice of %s: %w", notice.Kind, issue, err)
 	}
 	return nil
-}
-
-func operatorDiskFailureReason(notice record.Notice, architect claim.Token, why string) string {
-	reason := fmt.Sprintf("The workspace notice did not reach architect %s. The delivery reason, in quotes, is %s. ",
-		architect, farSideQuoted(why))
-	if notice.Kind == record.WorkspaceTakenNotice {
-		return reason + notice.Reason +
-			" Check the recorded disk disposition. If the volume was kept, verify that it still exists before you attempt recovery. " +
-			"If the disk is gone, reconcile the work from pushed copies."
-	}
-	disk := strings.Replace(notice.Reason, "The project's controller can also ask for a round. ", "", 1)
-	disk = strings.Replace(disk, "Each round, the daemon's or the controller's, keeps the pod again", "Each round keeps the pod again", 1)
-	return reason + disk +
-		" Preserve the pod and its disk. Contact an eligible architect if one can act. " +
-		"Restore the workspace reader or use the operator grant to recover and push the work. " + noReaderCarryWork
 }
 
 // settleKept settles what an architect start row's task named of what its tree is owed, once the

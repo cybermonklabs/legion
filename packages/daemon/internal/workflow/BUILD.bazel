@@ -394,7 +394,6 @@ go_test(
         "notice_writers_doc_test.go",
         "nul_test.go",
         "open_change_todo_test.go",
-        "operator_fault_replacements_test.go",
         "owe_leaves_place_test.go",
         "owed_entry_reviewer_round_by_task_test.go",
         "owed_start_test.go",

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"google.golang.org/api/option"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -43,8 +42,6 @@ type overrides struct {
 	// runtime builds the runtime over the worker stream in place of the configured one; nil is the
 	// configured runtime.
 	runtime runtimeFactory
-	// alertClientOptions lets a live proof use a loopback Pub/Sub endpoint without cloud credentials.
-	alertClientOptions []option.ClientOption
 	// clock is the machines' time; nil is the wall clock.
 	clock supervise.Clock
 	// noWakeJitter, when true, builds the wake limiter with no jitter (wakepace.New with nil), so

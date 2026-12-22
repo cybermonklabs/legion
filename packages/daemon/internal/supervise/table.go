@@ -886,8 +886,6 @@ type RequestRetry struct {
 	FreshSession   bool
 	Readmission    Readmission
 	OneAttemptLeft bool
-	// RecheckFailedLaunch refuses recovery if this failed launch no longer owns the claim.
-	RecheckFailedLaunch *uint64
 	// Start is the work a workflow start retries the claim for, judged as RequestSpawn's is.
 	Start StartWork
 }

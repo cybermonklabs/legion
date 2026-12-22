@@ -848,18 +848,16 @@ func TestAWaitIsMarkedToldOnlyOnceItsNoticeIsWritten(t *testing.T) {
 	enqueue := rig.s.plan.enqueue
 	var refused atomic.Bool
 	rig.s.plan.enqueue = func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
-		if notice, ok := payloads[0].(podFaultNotice); ok && notice.Kind == record.PodWaitHeldNotice && !refused.Swap(true) {
+		if notice, ok := payloads[0].(record.ControllerNotice); ok && notice.Kind == record.PodWaitHeldNotice && !refused.Swap(true) {
 			return false, nil
 		}
 		return enqueue(ctx, issue, payloads...)
 	}
 	rig.sweepsSettled(1)
 	rig.wantPodWaitToldNothing("a sweep whose notice the store wrote nothing of")
-	wantNoPodFault(t, rig.pool, podUpdateIssue)
 	rig.clock.advance(time.Minute)
 	rig.sweepsSettled(2)
 	rig.wantPodWaitToldOnce("the two sweeps after it", checkerRole)
-	wantPodFault(t, rig.pool, podUpdateIssue, "update-workspace-declined", record.PodWaitHeldNotice, string(checkerRole))
 }
 
 // A pod-wait-held notice says what the pod was made without of each wait it names (podMadeList),

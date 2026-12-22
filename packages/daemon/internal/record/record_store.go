@@ -1681,10 +1681,6 @@ type Store interface {
 	// and newest stream sequence, and the newest records, at most newest, without their headers
 	// and payload (intake_failures.go).
 	OpenIntakeGiveUps(ctx context.Context, tx pgx.Tx, project string, newest int) (IntakeGiveUps, error)
-	RecordOperatorFault(ctx context.Context, tx pgx.Tx, fault OperatorFault, post bool) (bool, error)
-	LinkOperatorFaultNotice(ctx context.Context, tx pgx.Tx, dedupe string, noticeRow int64) error
-	OperatorFaults(ctx context.Context, tx pgx.Tx, project string, limit int) ([]OperatorFault, error)
-	OperatorFaultsSince(ctx context.Context, tx pgx.Tx, project string, since time.Time) ([]OperatorFault, error)
 	// GiveUpGoneKeptReview gives up, in the recording's transaction, a kept review GitHub reports
 	// gone, whole, as given up gone, counted as every give-up is (intake_failures.go); the daemon's
 	// records wake the controller notice's lane once it commits.

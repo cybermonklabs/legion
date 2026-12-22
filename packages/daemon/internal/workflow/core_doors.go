@@ -72,29 +72,7 @@ func (e *Engine) refuseLostStart(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil || !written {
 		return err
 	}
-	at := e.now()
-	controller := record.ControllerNotice{Kind: record.CoreObligationControllerNotice, Reason: refusal, Obligation: &owed}
-	row, err := record.NewOutboxRow(issue.Key, controller, at)
-	if err != nil {
-		return err
-	}
-	id, err := e.store.EnqueueID(ctx, tx, row)
-	if err != nil {
-		return err
-	}
-	evidence := record.Notice{
-		Kind: record.CoreObligationConfigNotice, Obligation: &owed,
-		Reason: fmt.Sprintf("%s. The step remains pending. Restore the deployment's `%s` setting or give the step another role.", why, setting),
-	}
-	if err := e.notice(ctx, tx, issue.Key, evidence); err != nil {
-		return err
-	}
-	_, err = e.store.RecordOperatorFault(ctx, tx, record.OperatorFault{
-		Kind: "core-obligation-config", Issue: issue.Key, NoticeRow: &id, OpenedAt: at,
-		Dedupe:   fmt.Sprintf("core-obligation-config:%s:%d:%d", issue.Key, obligationGeneration, owed.Episode),
-		Evidence: record.ControllerNotice(evidence),
-	}, true)
-	return err
+	return e.enqueue(ctx, tx, issue.Key, record.ControllerNotice{Kind: record.CoreObligationControllerNotice, Reason: refusal, Obligation: &owed})
 }
 
 // obligationStepKind is the obligation kind of an owed task or entry (workflow.ObligationStep,

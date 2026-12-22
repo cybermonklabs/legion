@@ -711,7 +711,7 @@ var validNoticeKinds = []NoticeKind{
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice, BranchRefusedNotice,
-	CoreObligationOwnerNotice, CoreObligationConfigNotice, ArchitectStalledNotice,
+	CoreObligationOwnerNotice,
 	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice,
 }
 

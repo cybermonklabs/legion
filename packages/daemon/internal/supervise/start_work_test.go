@@ -177,46 +177,6 @@ func TestARetryOfWorkTheIssueLeftLeavesTheFailedClaimAsItWas(t *testing.T) {
 	}
 }
 
-func TestAFailedLaunchRecheckDoesNotReviveAStoppedOrNewerClaim(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name       string
-		state      ClaimState
-		generation uint64
-		retry      bool
-	}{
-		{"same failed launch", StateFailed, 1, true},
-		{"newer failed launch", StateFailed, 2, false},
-		{"retired", StateRetired, 1, false},
-		{"suspended", StateSuspended, 1, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newBareHarness(t)
-			c := queuedClaim()
-			c.State, c.Generation, c.Session, c.SessionFile = tc.state, tc.generation, session, sessionFile
-			if c.State == StateSuspended {
-				c.SuspendedBy = SuspendedByOperator
-			}
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
-				t.Fatal(err)
-			}
-			h.start(c)
-			err := h.handle(RequestRetry{Claim: c.Token, RecheckFailedLaunch: new(uint64(1))})
-			if tc.retry {
-				if err != nil {
-					t.Fatalf("retry of matching failed launch: %v", err)
-				}
-				h.wantStarts(c.Token, 1)
-				return
-			}
-			if !errors.Is(err, ErrStartLeft) || h.claim().State != tc.state || h.claim().Generation != tc.generation {
-				t.Fatalf("stale recheck = %v, claim = %s at %d; want the unchanged claim", err, h.claim().State, h.claim().Generation)
-			}
-			h.wantStarts(c.Token, 0)
-		})
-	}
-}
-
 // A start's launch the wake pacing parks waits its turn written launching with no process, and the
 // issue can leave the start's work during the wait. The turn judges the work again: a launch whose
 // work the issue left, over a claim whose task is of that same work, starts no process and

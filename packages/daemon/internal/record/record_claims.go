@@ -158,13 +158,12 @@ type RoleRun struct {
 // measures from the row it runs (internal/daemon's awaitFirstMessageTurn) and the reviewer's launch
 // from this (internal/daemon's workflowRuntime.firstMessageKeepEnds), so both read the one moment.
 type QueuedSupervise struct {
-	ID        int64
-	Request   SuperviseRequest
-	Attempts  int
-	Running   bool
-	AwaitsPod bool // The latest attempt is waiting for its pod rather than failing the claim.
-	Age       time.Duration
-	QueuedAt  time.Time
+	ID       int64
+	Request  SuperviseRequest
+	Attempts int
+	Running  bool
+	Age      time.Duration
+	QueuedAt time.Time
 }
 
 // RoleClaim is a claim as RoleRun reads it: its state, its launch (generation), the word for what
@@ -189,7 +188,9 @@ type QueuedSupervise struct {
 // turn is a retro's or a look's rather than its phase's (workflow's phaseTurn).
 type RoleClaim struct {
 	State supervise.ClaimState
-	// Launch identifies the process incarnation, independently of the issue's workflow run.
+	// Launch is the claim's launch (claims.generation, supervise.Claim.Generation). Its one reader
+	// is the move into merging, which tells the merger's launch the merge forward it owes
+	// (workflow's askMergerAtEntry).
 	Launch         uint64
 	Tree           string
 	Session        string

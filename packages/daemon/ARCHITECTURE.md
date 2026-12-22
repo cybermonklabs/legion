@@ -194,9 +194,6 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox keeps and retries the notice, and the supervisor resumes a released claim on its next wake.
 
-- The daemon records faults that need an operator independently of the controller session, so they remain readable after a failed delivery or a process restart.
-  An issue fault and the outbox message that records it on the issue commit together when the issue has no message for that fault.
-
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.
 
 - A deployment may replace the job text of the planner, implementer, tester and reviewer alone (`role_prompt_files`); a repository's `.legion/roles/<role>.md` overlays or replaces the role prompt but keeps its `Working with Legion` section.

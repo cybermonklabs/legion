@@ -10,15 +10,6 @@ is wrong and, usually, what to do. This page collects the ones an operator or a 
 by where they show up. The commands assume `legion.yaml` and the operator token are in the current
 directory; `<KEY>` is an issue key such as `WIDGETS-12`.
 
-## Read operator faults
-
-`legion state --json` lists the latest 100 faults for the project under `operatorFaults`.
-Run `legion faults --since 24h --json` to read every fault that opened in the past 24 hours.
-Without `--since`, the command lists the full history.
-Each fault names the issue, or the project for a project-wide fault, and includes its evidence.
-The daemon keeps these records even if no controller is registered.
-For an issue fault, Dispatch also keeps a message on the issue.
-
 ## A task waits while another task runs
 
 Independent tasks can run at the same time in separate working copies of one issue.
@@ -931,10 +922,10 @@ For a Claude Code claim, a prompt's provider error counts in no run if the daemo
 another turn's clean report numbered after the prompt's turn. If the error arrives first, it counts
 like any other, until a clean turn ends the run. Either way, its task is still sent again on the
 ladder when the error can clear.
-A run of a phase worker's claim goes to the issue's architect and to the project's controller.
-A run of a child architect's claim goes to its parent's architect and to the controller.
-For the root architect's claim, the daemon records an operator fault and keeps the controller notice.
-The count does not hold or stop the claim. A prompt's task is still kept and sent again on the
+A run of a phase worker's claim is told to the architect that owns the issue and to the project's
+controller, a run of the tree root's architect's own claim to the controller alone, and a run of a
+child's own architect's claim to the architect above that child and the controller. Nothing is held
+and nothing is stopped by that count. A prompt's task is still kept and still sent again on the
 ladder, and the notice says so; a turn that no prompt of the daemon's ran carried no task, so
 nothing is sent again for it, the reminders keep their pace, and a notice whose sixth turn was such
 a turn says that the daemon sends no task again for it. The run goes back to zero three ways: at a

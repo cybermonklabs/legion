@@ -34,8 +34,8 @@ func (w *workflowRuntime) wakeOutbox(issue string, kind record.OutboxKind) {
 // supervision an outbox at all: rows to write, and no engine, no admission and no Dispatch client
 // behind it. Rows given together land together or not at all, so a stall is never half told.
 //
-// It answers whether it wrote the rows or had already recorded the waits.
-// Supervision builds its rows from a claim's issue with no record read, and a claim of another project's issue, which the operator's spawn makes under
+// It answers whether it wrote them. Supervision builds its rows from a claim's issue with no
+// record read, and a claim of another project's issue, which the operator's spawn makes under
 // this daemon's token, is in its sweeps as every claim is: a row keyed by that issue is one only
 // that project's daemon runs (claim.KeyOfProject). So for such an issue it writes nothing, logs
 // nothing and answers false, and each caller says what it did instead; the store's refusal of
@@ -44,72 +44,25 @@ func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, paylo
 	if !claim.KeyOfProject(w.dispatchProject, issue) {
 		return false, nil
 	}
-	wrote := false
+	rows := make([]record.OutboxRow, 0, len(payloads))
+	for _, payload := range payloads {
+		row, err := record.NewOutboxRow(issue, payload, time.Now().UTC())
+		if err != nil {
+			return false, fmt.Errorf("enqueue a %s row of %s: %w", payload.OutboxKind(), issue, err)
+		}
+		rows = append(rows, row)
+	}
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		for _, payload := range payloads {
-			if paired, ok := payload.(podFaultNotice); ok {
-				settled, err := w.enqueuePodFaultNotice(ctx, tx, issue, paired)
-				if err != nil {
-					return err
-				}
-				wrote = wrote || settled
-				continue
-			}
-			row, err := record.NewOutboxRow(issue, payload, time.Now().UTC())
-			if err != nil {
-				return fmt.Errorf("encode a %s row of %s: %w", payload.OutboxKind(), issue, err)
-			}
+		for _, row := range rows {
 			if err := w.records.Enqueue(ctx, tx, row); err != nil {
 				return fmt.Errorf("enqueue a %s row of %s: %w", row.Kind, issue, err)
 			}
-			wrote = true
 		}
 		return nil
 	}); err != nil {
 		return false, err
 	}
-	return wrote, nil
-}
-
-func (w *workflowRuntime) enqueuePodFaultNotice(ctx context.Context, tx pgx.Tx, issue string, paired podFaultNotice) (bool, error) {
-	var first string
-	var inserted []int
-	for i := range paired.faults {
-		fault := paired.faults[i]
-		fresh, err := w.records.RecordOperatorFault(ctx, tx, fault, true)
-		if err != nil {
-			return false, err
-		}
-		if fresh {
-			if first == "" {
-				first = fault.Dedupe
-			}
-			if paired.noticeForNew != nil {
-				inserted = append(inserted, i)
-			}
-		}
-	}
-	if paired.Kind == "" {
-		return first != "", nil
-	}
-	if first == "" {
-		// A restart forgets the sweep's marks, not the notices it committed.
-		return true, nil
-	}
-	legacy := paired.ControllerNotice
-	if paired.noticeForNew != nil {
-		legacy = paired.noticeForNew(inserted)
-	}
-	row, err := record.NewOutboxRow(issue, legacy, time.Now().UTC())
-	if err != nil {
-		return false, fmt.Errorf("encode the %s notice of %s: %w", legacy.Kind, issue, err)
-	}
-	id, err := w.records.EnqueueID(ctx, tx, row)
-	if err != nil {
-		return false, fmt.Errorf("enqueue the %s notice of %s: %w", legacy.Kind, issue, err)
-	}
-	// The batch has one legacy row. Its unique link belongs to the first new wait.
-	return true, w.records.LinkOperatorFaultNotice(ctx, tx, first, id)
+	return true, nil
 }
 
 // newOutbox is the daemon's outbox over this runtime: its stores and Dispatch, and the workflow

@@ -140,9 +140,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !validNoticeKind(value.Kind) {
 			return fmt.Errorf("unknown notice kind %q", value.Kind)
 		}
-		if value.Kind == ArchitectStalledNotice && value.Reason == "" {
-			return fmt.Errorf("an architect-stalled notice requires a reason")
-		}
 		if err := value.validateObligation(issue); err != nil {
 			return err
 		}
@@ -295,9 +292,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.Op == "start" && value.Role == "" {
 			return fmt.Errorf("supervise start requires role")
-		}
-		if value.RecheckFailedLaunch != nil && !value.failedArchitectRecheck(issue) {
-			return fmt.Errorf("a failed launch recheck must be a taskless start of the root's own architect")
 		}
 		if value.Branch != "" {
 			key, slug, ok := claim.BranchTask(value.Branch)

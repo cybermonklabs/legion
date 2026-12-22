@@ -1330,40 +1330,6 @@ test("the gate names a key no schema names, and is blind under the loose blocks"
   expect<unknown>(parsedPayload).toEqual(payload);
 });
 
-test("the state reader keeps the producer's operator fault evidence", () => {
-  const faults = [
-    {
-      kind: "intake-gave-up",
-      issue: "LEGION",
-      dedupe: "intake-gave-up:LEGION:600",
-      openedAt: "2026-12-22T00:00:00Z",
-      evidence: {
-        kind: "intake-gave-up",
-        count: 1,
-        giveUps: [
-          {
-            id: 42,
-            consumer: "dispatch",
-            subject: "issue.updated",
-            streamSeq: 120,
-            lastError: "read failed",
-          },
-        ],
-      },
-    },
-  ];
-  expect(
-    LegionStateResponse.parse({ ...fixtureBody("state.json"), operatorFaults: faults })
-      .operatorFaults
-  ).toEqual(faults);
-});
-
-test("the state reader accepts partial operator fault records", () => {
-  const faults = [{}, { kind: "intake-gave-up", issue: "LEGION" }];
-  const state = LegionStateResponse.parse({ ...fixtureBody("state.json"), operatorFaults: faults });
-  expect(state.operatorFaults).toEqual(faults);
-});
-
 // `workers` is keyed by a plain string, so the schema no longer holds the role names and the gate
 // above cannot see a role the Go side adds. The key list it held is held here instead: every
 // worker key of every golden is a role of the step grammar, one of Legion's six or a role of the
@@ -4407,7 +4373,6 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     .filter((contract) => contract < repositoriesLiveContract);
   expect(served.contract).toEqual({ caller: Math.max(...recordedBelow) });
   expect("intakeGiveUps" in served).toBeFalse();
-  expect("operatorFaults" in served).toBeFalse();
   const {
     repositories: _narrowedBlock,
     contract: _narrowedMark,
@@ -4420,7 +4385,6 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     lowestPluginContract: _lowest,
     dispatchCredential: _credential,
     intakeGiveUps: _giveUps,
-    operatorFaults: _faults,
     ...rest
   } = servedBelowSlotsReadingContract(fixtureBody("state.json"));
   const daemon = rest.daemon as Record<string, unknown>;
