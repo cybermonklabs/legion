@@ -107,4 +107,82 @@ theorem no_old_run_control :
 
 end Cause
 
+namespace ReturnOrder
+
+private def implementer : LineStep :=
+  { (default : LineStep) with role := Implementer, phase := Implementing, claim := "i", implements := true }
+
+private def task (joined : Bool) : Task := { (default : Task) with
+  id := "a", «at» := 1, state := TaskRunning
+  line := [implementer, { (default : LineStep) with role := Tester, phase := Testing, claim := "t", together := joined }] }
+
+private def run : OpenRun := { (default : OpenRun) with
+  task := "a", place := 1, role := Implementer, claim := "i", entry := 1, generation := 3 }
+
+private def initial (joined : Bool) : Stepping :=
+  { s := { (default : State) with tasks := [task joined], generation := 3, openRuns := [run] },
+    effects := [], «at» := 200 }
+
+private def worked (g : Int64) : StepRecord := { (default : StepRecord) with
+  task := "a", place := 1, role := Implementer, claim := "i", entry := 1, generation := g }
+
+private def pre (joined : Bool) : Stepping :=
+  { initial joined with s.tasks := [{ task joined with pass := 1 }] }
+
+private def finish (g : Int64) : Effect :=
+  { (default : Effect) with kind := EffectEndStep, step := { worked g with result := ResultFailed, returnedTo := 1 } }
+
+private def oldTail (joined : Bool) (g : Int64) : Stepping :=
+  (emit (enter (pre joined) { task joined with pass := 1 } true default "retry" default) (finish g)).2
+
+private def newTail (joined : Bool) (g : Int64) : Stepping :=
+  if g != 0 && grouped (task joined) then
+    enter (emit (pre joined) (finish g)).2 { task joined with pass := 1 } true default "retry" default
+  else oldTail joined g
+
+private def actual (joined : Bool) (g : Int64) : Stepping :=
+  returnWork (initial joined) 0 1 default "retry" default (worked g)
+
+/-- A named end precedes the new entries at a joined destination. It is no longer the final effect. -/
+theorem grouped_named_witness :
+    (actual true 3).out = (newTail true 3).out ∧ (actual true 3).effects ≠ (oldTail true 3).effects ∧
+      (actual true 3).effects.head? = some { finish 3 with id := 1 } ∧
+      ((actual true 3).effects.getLast?).any (·.kind == EffectEndStep) = false := by
+  decide +kernel
+
+theorem unnamed_control :
+    (actual true 0).out = (oldTail true 0).out ∧
+      ((actual true 0).effects.getLast?).any (fun f => f.kind == EffectEndStep && f.step.result == ResultFailed) = true := by
+  decide +kernel
+
+theorem serial_named_control :
+    grouped (task false) = false ∧ implements (task false) = true ∧
+      (actual false 3).out = (newTail false 3).out ∧
+      ((actual false 3).effects.getLast?).any (fun f => f.kind == EffectEndStep && f.step.result == ResultFailed) = true := by
+  decide +kernel
+
+theorem serial_unnamed_control :
+    (actual false 0).out = (oldTail false 0).out ∧
+      ((actual false 0).effects.getLast?).any (fun f => f.kind == EffectEndStep && f.step.result == ResultFailed) = true := by
+  decide +kernel
+
+/-- info: 'Workflow.Witnesses.GroupEntryRetirement.ReturnOrder.grouped_named_witness' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in #print axioms grouped_named_witness
+/-- info: 'Workflow.Witnesses.GroupEntryRetirement.ReturnOrder.unnamed_control' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in #print axioms unnamed_control
+/-- info: 'Workflow.Witnesses.GroupEntryRetirement.ReturnOrder.serial_named_control' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in #print axioms serial_named_control
+/-- info: 'Workflow.Witnesses.GroupEntryRetirement.ReturnOrder.serial_unnamed_control' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in #print axioms serial_unnamed_control
+
+end ReturnOrder
+
 end Workflow.Witnesses.GroupEntryRetirement
