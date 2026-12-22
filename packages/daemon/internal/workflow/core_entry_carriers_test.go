@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	gotoken "go/token"
@@ -253,11 +254,23 @@ func busyMergeOfTwo(t *testing.T, r *retroRig, todays bool, aAt record.TaskPlace
 	return key
 }
 
-// releaseB stands b of key done at its merge, as its take leaves it (D2), and applies a fact that
-// writes the issue, whose settle hands the merger's agent on (CoreEvents.AgentAvailable).
+// releaseB stands b of key done at its merge, as its take leaves it (D2), its merger's run ended as
+// its completion ends it, and applies a fact that writes the issue, whose settle hands the merger's
+// agent on (CoreEvents.AgentAvailable).
 func releaseB(t *testing.T, r *retroRig, key string) {
 	t.Helper()
-	execSQL(t, r.pool, `update plan_tasks set state = 'done' where issue = $1 and generation = 1 and task = 'b'`, key)
+	seedRecord(t, r.pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		run, ran, err := records.LatestRun(ctx, tx, key, record.StepPlace{Task: "b", Kind: record.PlaceMerge})
+		if err != nil || !ran || run.Mark != record.RunOpen {
+			return fmt.Errorf("b's merger run = %+v (found %t), %v; want it open", run, ran, err)
+		}
+		if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `update plan_tasks set state = 'done' where issue = $1 and generation = 1 and task = 'b'`, key)
+		return err
+	})
 	standAsRows(t, r.pool, key)
 	factTx(t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := r.engine.store.Issue(ctx, tx, key)
