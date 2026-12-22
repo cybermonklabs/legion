@@ -66,10 +66,11 @@ type backlogStop struct {
 	// standsBefore is whether an ancestor of the issue stands in backlog under its present parent,
 	// and standsAfter the same under the parent the write leaves it under.
 	standsBefore, standsAfter bool
-	// below is each issue under the issue whose ancestor_in_backlog the write moves: none where the
-	// write leaves the issue stopped or running as it stood, and otherwise every issue under it
-	// with no issue in backlog between the two, nearest first, each after its parent.
-	below []refs.IssueDescendant
+	// walk is each issue under the issue with no issue in backlog between the two, nearest first,
+	// each after its parent, where the write starts or stops what stands under the issue, and none
+	// where it leaves that as it stood: the chain each event's ancestors are read from. told is
+	// those of them whose own stop the write moves (backlogTells), which it tells.
+	walk, told []refs.IssueDescendant
 }
 
 // afterInBacklog is whether the issue stands in backlog once a write of input, whose status is
@@ -119,7 +120,12 @@ func readBacklogStop(ctx context.Context, tx pgx.Tx, key string, input updateIss
 	if err != nil {
 		return backlogStop{}, err
 	}
-	stop.below = standingOnlyUnder(key, descendants)
+	stop.walk = standingOnlyUnder(key, descendants)
+	for _, row := range stop.walk {
+		if backlogTells(row) {
+			stop.told = append(stop.told, row)
+		}
+	}
 	return stop, nil
 }
 
@@ -142,6 +148,19 @@ func standingOnlyUnder(key string, descendants []refs.IssueDescendant) []refs.Is
 		}
 	}
 	return below
+}
+
+// backlogTells is whether a write that starts or stops what stands under an issue tells row, an
+// issue of standingOnlyUnder's, with an issue.updated naming ancestor_in_backlog: the issues in
+// the workflow (todo, in_progress, testing, needs_review, retro), whose agents the stop ends or the
+// return starts again. An issue in backlog, icebox, triage or done wants no agent whatever stands
+// above it, and its own next status write carries the bit as it then stands.
+func backlogTells(row refs.IssueDescendant) bool {
+	switch row.Status {
+	case "backlog", "icebox", model.IssueStatusTriage, "done":
+		return false
+	}
+	return true
 }
 
 // refuseStopWriter refuses, 403 LEGION_STOP_WRITER, the writer of call where it may not stop or

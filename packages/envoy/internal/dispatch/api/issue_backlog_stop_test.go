@@ -282,9 +282,11 @@ func (rig stopRig) eventCount(key string) int64 {
 }
 
 // TestAStopTellsEachIssueItStopsAndNoOther: a move to backlog appends one quiet issue.updated
-// naming ancestor_in_backlog alone on each issue under the moved one whose bit it moves, an issue
-// in backlog under it included, and none on an issue under that one, whose bit an issue nearer
-// already holds; the return to todo appends the same, with the bit false.
+// naming ancestor_in_backlog alone on each issue in the workflow under the moved one whose stop it
+// moves, an issue under an iceboxed one included, with its whole chain of ancestors; and none on
+// an issue in backlog or icebox, which wants no agent whatever stands above it, nor on an issue
+// under one in backlog, which that one already stops. The return to todo appends the same, with
+// the bit false.
 func TestAStopTellsEachIssueItStopsAndNoOther(t *testing.T) {
 	t.Parallel()
 	rig := newStopRig(t)
@@ -294,26 +296,34 @@ func TestAStopTellsEachIssueItStopsAndNoOther(t *testing.T) {
 	inner := rig.legionIssue("Child paused already", child)
 	requireTaken(t, "pause the inner child", person.patch(t, inner, map[string]any{"status": "backlog"}), http.StatusOK)
 	below := rig.legionIssue("Under the inner pause", inner)
-	belowEvents := rig.eventCount(below)
+	iced := rig.legionIssue("Child in icebox", root)
+	underIce := rig.legionIssue("Under the icebox", iced)
+	requireTaken(t, "icebox the child", person.patch(t, iced, map[string]any{"status": "icebox"}), http.StatusOK)
+	untold := map[string]int64{inner: rig.eventCount(inner), below: rig.eventCount(below), iced: rig.eventCount(iced)}
 
 	for _, step := range []struct {
 		status string
 		bit    bool
 	}{{"backlog", true}, {"todo", false}} {
 		requireTaken(t, "move the root to "+step.status, person.patch(t, root, map[string]any{"status": step.status}), http.StatusOK)
-		for _, key := range []string{child, inner} {
+		for key, ancestors := range map[string][]any{child: {root}, underIce: {iced, root}} {
 			event, payload := rig.newestEvent(key)
 			changed, _ := payload["changed"].([]any)
 			if len(changed) != 1 || changed[0] != "ancestor_in_backlog" || payload["ancestor_in_backlog"] != step.bit {
 				t.Errorf("after the root's %s, %s's newest event changed %v with ancestor_in_backlog %v, want [ancestor_in_backlog] and %t",
 					step.status, key, changed, payload["ancestor_in_backlog"], step.bit)
 			}
+			if got, _ := payload["ancestors"].([]any); !slices.Equal(got, ancestors) {
+				t.Errorf("after the root's %s, %s's event names the ancestors %v, want %v", step.status, key, got, ancestors)
+			}
 			if !events.Quiet(event) || event.Notify {
 				t.Errorf("after the root's %s, %s's ancestor_in_backlog event is quiet=%t notify=%t, want quiet and no notice", step.status, key, events.Quiet(event), event.Notify)
 			}
 		}
-		if got := rig.eventCount(below); got != belowEvents {
-			t.Errorf("after the root's %s, %s holds %d events, want %d: the inner pause already stops it", step.status, below, got, belowEvents)
+		for key, want := range untold {
+			if got := rig.eventCount(key); got != want {
+				t.Errorf("after the root's %s, %s holds %d events, want %d: the stop moved no agent of it", step.status, key, got, want)
+			}
 		}
 	}
 }
@@ -436,6 +446,8 @@ func TestAStatusWriteThatFindsItsIssueMovedIntoBacklogRunsAgain(t *testing.T) {
 	childAnswer := createIssueUnder(t, handler, "CORE", "Under the parent", parent, nil)
 	requireTaken(t, "file the child", childAnswer, http.StatusCreated)
 	child := decodeBody[model.Issue](t, childAnswer).Key
+	// The child is in the workflow, so the parent's stop and return move its agents.
+	setIssueStatus(t, handler, child, "todo")
 
 	ctx := context.Background()
 	gate, err := database.Pool.Begin(ctx)

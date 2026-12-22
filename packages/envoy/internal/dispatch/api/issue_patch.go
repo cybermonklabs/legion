@@ -573,7 +573,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// it (lockPatchOwners, lockPatchOwnersAndParent). It never holds one of those locks while
 	// waiting for another that a second write holds. Validation, the dependency walk and the rank
 	// reads below are plain reads of issues whose locks it holds.
-	named := make([]string, 0, 3+len(inheriting)+len(stop.below))
+	named := make([]string, 0, 3+len(inheriting)+len(stop.told))
 	if parent != nil {
 		named = append(named, *parent)
 	}
@@ -595,7 +595,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	for _, below := range inheriting {
 		named = append(named, below.Key)
 	}
-	for _, below := range stop.below {
+	for _, below := range stop.told {
 		named = append(named, below.Key)
 	}
 	lock := lockPatchOwners
@@ -1044,7 +1044,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	for _, below := range inheriting {
 		addOwner(&below.Key)
 	}
-	for _, below := range stop.below {
+	for _, below := range stop.told {
 		addOwner(&below.Key)
 	}
 	if len(owners) > 1 {
@@ -1266,7 +1266,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// read under the dependency lock moved. inheriting holds issues only where that move moved one.
 	// A step of a status change that unlinks a child appends its own, in its own transaction.
 	if len(inheriting) > 0 {
-		inherited, err := s.queueInheritedEvents(ctx, tx, ledger, actor, key, payload.Ancestors, inheriting, move.changed)
+		inherited, err := s.queueInheritedEvents(ctx, tx, ledger, actor, key, payload.Ancestors, inheriting, move.changed, nil)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
@@ -1275,8 +1275,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// Where the write stopped or started the issues under it (readBacklogStop), each of them now
 	// stands under backlog or no longer does: one issue.updated on each naming ancestor_in_backlog,
 	// which the Legion daemon of its project reads as its stop or its return (R36).
-	if len(stop.below) > 0 {
-		stopped, err := s.queueInheritedEvents(ctx, tx, ledger, actor, key, payload.Ancestors, stop.below, []string{"ancestor_in_backlog"})
+	if len(stop.told) > 0 {
+		stopped, err := s.queueInheritedEvents(ctx, tx, ledger, actor, key, payload.Ancestors, stop.walk, []string{"ancestor_in_backlog"}, backlogTells)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
@@ -1508,11 +1508,12 @@ func appendedIssueLastSeq(key string, appended []*model.Event) int {
 // in one statement (loadIssues) rather than one loadIssue per issue, and each issue's ancestors
 // follow from the descent's parent links and ancestors, written's own after the write, rather
 // than one walk per issue: a write over a large tree pays one descent, one read and one batch
-// however many issues are under it. It answers the events it queued, nearest first, which the
-// write's batch fills in as it runs.
+// however many issues are under it. tell, where it is not nil, keeps the events to the issues it
+// answers true for; the others still give the chain of the issues under them. It answers the
+// events it queued, nearest first, which the write's batch fills in as it runs.
 func (s *server) queueInheritedEvents(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, written string, ancestors []string,
-	descendants []refs.IssueDescendant, changed []string,
+	descendants []refs.IssueDescendant, changed []string, tell func(refs.IssueDescendant) bool,
 ) ([]*model.Event, error) {
 	chains := make(map[string][]string, len(descendants)+1)
 	chains[written] = ancestors
@@ -1528,7 +1529,9 @@ func (s *server) queueInheritedEvents(
 		above = above[:min(len(above), refs.IssueDepthCap-1)]
 		chain := make([]string, 0, len(above)+1)
 		chains[below.Key] = append(append(chain, below.Parent), above...)
-		keys = append(keys, below.Key)
+		if tell == nil || tell(below) {
+			keys = append(keys, below.Key)
+		}
 	}
 	issues, err := s.loadIssues(ctx, tx, keys)
 	if err != nil {
