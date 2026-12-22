@@ -7,12 +7,13 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"runtime/debug"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httptrace"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
-
-	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -21,109 +22,121 @@ import (
 // last byte.
 const endMark = `"end":"the last byte of the body"}`
 
-// An answered call, forced into the order that fails it: the goroutine writing the request is held
-// right after the body's last byte (heldWrite), the server reads the whole body and answers 200
-// with a body larger than net/http's read buffer, smithy-go gets the headers and closes the request
-// body, and only then is the write let go. With smithy-go's own body, net/http's read past the
-// Content-Length bytes gets the closed body's io.EOF from WriteTo, its write loop closes the
-// connection, and reading the response fails with "use of closed network connection". Through
-// Client the same order answers the call. When to delete this package is
-// TestASmithyRequestBodyClosedFirstStillFailsWriteTo's question, not this test's.
-func TestAClosedBodysWriteToStillFailsAnAnsweredCall(t *testing.T) {
+// Hold the last request write until an HTTP/1.1 server has accepted the body
+// and returned response headers. Closing the request body at that point must
+// not destroy the still-unread response. The unwrapped control plants a
+// WriterTo that fails after Close, independently of the installed SDK version.
+func TestClientPreservesTheAnswerAfterAnEarlyRequestBodyClose(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
-		through bool
+		wrapped bool
 	}{
-		{"smithy-go's own body fails the answered call", false},
-		{"through Client the call is answered", true},
+		{"unwrapped control", false},
+		{"wrapped client", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			payload := strings.Repeat("x", 64<<10) + endMark
 			answer := bytes.Repeat([]byte("a"), 256<<10)
-			held := &heldWrite{release: make(chan struct{}), closed: make(chan struct{})}
-			out, err := invokeInTheForcedOrder(t, answer, held, nil, tc.through)
-			if !held.didHold() {
-				t.Fatalf("the request's write was never held after its last byte (err %v): the order was not forced", err)
-			}
-			reported, written := held.written()
-			if !reported {
-				t.Fatalf("net/http never reported the request written (InvokeModel = %v): the order was not forced", err)
-			}
-			if tc.through {
-				if err != nil || out == nil || len(out.Body) != len(answer) || written != nil {
-					t.Fatalf("through Client: InvokeModel = %v and the request write %v, want the whole %d-byte answer to a request written whole", err, written, len(answer))
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if got, err := io.ReadAll(r.Body); err != nil || string(got) != payload {
+					http.Error(w, "incomplete request body", http.StatusBadRequest)
+					return
 				}
-				return
+				_, _ = w.Write(answer)
+			}))
+			defer server.Close()
+
+			held := &heldWrite{release: make(chan struct{}), closed: make(chan struct{})}
+			defer held.releaseWrite()
+			dial := (&net.Dialer{}).DialContext
+			transport := &http.Transport{
+				DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+					conn, err := dial(ctx, network, address)
+					if err != nil {
+						return nil, err
+					}
+					held.Conn = conn
+					return held, nil
+				},
 			}
-			if !errors.Is(written, io.EOF) {
-				t.Fatalf("without Client: net/http reported the request write as %v, want smithy-go's closed body's io.EOF, so this row forced nothing "+
-					"(InvokeModel = %v; TestASmithyRequestBodyClosedFirstStillFailsWriteTo says whether smithy-go still returns it)", written, err)
+			defer transport.CloseIdleConnections()
+			httpClient := &http.Client{Transport: transport}
+			send := httpClient.Do
+			if tc.wrapped {
+				send = Client(httpClient).Do
 			}
-			if !errors.Is(err, net.ErrClosed) {
-				t.Fatalf("without Client: InvokeModel = %v, want the read of the answer to fail on the closed connection", err)
+
+			wrote := make(chan error, 1)
+			ctx := httptrace.WithClientTrace(testwait.Context(t), &httptrace.ClientTrace{
+				WroteRequest: func(info httptrace.WroteRequestInfo) { wrote <- info.Err },
+			})
+			body := &closeFaultBody{data: strings.NewReader(payload)}
+			request, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, body)
+			if err != nil {
+				t.Fatal(err)
 			}
-			t.Logf("without Client, smithy-go %s: the request write %v, then %v", smithyVersion(), written, err)
+			request.ContentLength = int64(len(payload))
+			response, err := send(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			if response.StatusCode != http.StatusOK || !held.didHold() {
+				t.Fatalf("status = %d, held final write = %t; want 200 while the write is held", response.StatusCode, held.didHold())
+			}
+
+			_ = body.Close()
+			writeErr, err := held.letGo(wrote)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, readErr := io.ReadAll(response.Body)
+			if tc.wrapped {
+				if writeErr != nil || readErr != nil || !bytes.Equal(got, answer) {
+					t.Fatalf("wrapped client wrote with %v, read %d of %d response bytes with %v", writeErr, len(got), len(answer), readErr)
+				}
+			} else if !errors.Is(writeErr, io.EOF) || !errors.Is(readErr, net.ErrClosed) {
+				t.Fatalf("unwrapped control wrote with %v and read with %v, want EOF and a closed connection", writeErr, readErr)
+			}
 		})
 	}
 }
 
-// This package's removal check. smithy-go builds a request's body as its HTTP handler sends it
-// (Request.Build) and closes it once the response's headers are in. That closed body still has a
-// WriteTo returning io.EOF, which is the whole reason for Client. Once it returns nil, or the body
-// has no WriteTo, the smithy-go this module builds carries a fix of aws/smithy-go#719 (#728, #741
-// and #752 each propose one), and this package and every awsbody.Client call are to go.
-func TestASmithyRequestBodyClosedFirstStillFailsWriteTo(t *testing.T) {
-	t.Parallel()
-	stack := smithyhttp.NewStackRequest().(*smithyhttp.Request)
-	request, err := stack.SetStream(strings.NewReader("body"))
-	if err != nil {
-		t.Fatalf("SetStream: %v", err)
+type closeFaultBody struct {
+	data   *strings.Reader
+	closed atomic.Bool
+}
+
+func (b *closeFaultBody) Read(p []byte) (int, error) { return b.data.Read(p) }
+func (b *closeFaultBody) Close() error {
+	b.closed.Store(true)
+	return nil
+}
+func (b *closeFaultBody) WriteTo(w io.Writer) (int64, error) {
+	if b.closed.Load() {
+		return 0, io.EOF
 	}
-	request.ContentLength = int64(len("body"))
-	built := request.Build(context.Background())
-	if built.Body == nil {
-		t.Fatal("Build gave the request no body, so this check reads nothing")
-	}
-	if err := built.Body.Close(); err != nil {
-		t.Fatalf("closing the built body: %v", err)
-	}
-	writerTo, ok := built.Body.(io.WriterTo)
-	if !ok {
-		t.Fatalf("smithy-go %s's closed request body (%T) has no WriteTo, so net/http reads it through Read: a fix of aws/smithy-go#719 is in it. "+
-			"Delete package awsbody and every awsbody.Client call", smithyVersion(), built.Body)
-	}
-	if n, err := writerTo.WriteTo(io.Discard); !errors.Is(err, io.EOF) {
-		t.Fatalf("smithy-go %s's closed request body's WriteTo = %d, %v, no longer io.EOF: a fix of aws/smithy-go#719 is in it. "+
-			"Delete package awsbody and every awsbody.Client call", smithyVersion(), n, err)
-	}
+	return b.data.WriteTo(w)
 }
 
 // heldWrite is a client connection that holds the write carrying the request body's last byte,
 // after the byte has gone, until letGo, and reports its own Close.
 //
-// It records the hold BEFORE it writes those bytes. Recorded after the write, the record raced
-// the answer: on a loopback connection the server can read the body, answer, and the operation's
-// deserialize step can call letGo, all before this goroutine takes the lock - and letGo, seeing
-// no hold, returned at once and recorded nothing, so the test read "net/http never reported the
-// request written" of a call that was answered.
-//
-// Its Close closes the connection BEFORE it reports the close (closed). Reported first, the report
-// raced the answer: letGo returned at the report, the operation could read the whole answer from
-// the socket still open before the connection closed, and the row without Client read
-// "InvokeModel = <nil>" of the call it forces to fail.
-// TestAnAnswerIsNotReadWholeBetweenTheCloseSteps holds the rig between the two steps.
+// Mark the hold before writing the bytes, so the server cannot reply before the
+// test knows the write is held. Close the socket before signalling `closed`,
+// so the control cannot read a complete response on a still-open connection.
 type heldWrite struct {
 	net.Conn
 	release chan struct{}
 	closed  chan struct{}
 
-	mu        sync.Mutex
-	tail      []byte // the last len(endMark) bytes written
-	held      bool
-	writeErr  error // what net/http reported for the request's write, once reported is true
-	reported  bool
-	closeOnce sync.Once
+	mu          sync.Mutex
+	tail        []byte // the last len(endMark) bytes written
+	held        bool
+	closeOnce   sync.Once
+	releaseOnce sync.Once
 }
 
 func (c *heldWrite) Write(p []byte) (int, error) {
@@ -157,49 +170,18 @@ func (c *heldWrite) didHold() bool {
 	return c.held
 }
 
-// written reports whether net/http reported the request's write, and what it reported.
-func (c *heldWrite) written() (bool, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.reported, c.writeErr
+// letGo waits for the write result and, if the write failed, for net/http to
+// close the connection before the test reads the response.
+func (c *heldWrite) letGo(wrote <-chan error) (writeErr, waitErr error) {
+	c.releaseWrite()
+	writeErr, waitErr = testwait.ReceiveInHelper("heldWrite.letGo", "net/http's request write result", wrote)
+	if waitErr != nil || writeErr == nil {
+		return writeErr, waitErr
+	}
+	_, waitErr = testwait.ReceiveInHelper("heldWrite.letGo", fmt.Sprintf("the connection to close after %v", writeErr), c.closed)
+	return writeErr, waitErr
 }
 
-// letGo releases the held write and waits for net/http to report the request written (recorded
-// for written), and, when it reports an error, for the connection to be closed: the order the
-// answered call meets. Each wait is testwait's, with no bound of its own; a wait that gives up
-// returns its error, naming what it waited for.
-func (c *heldWrite) letGo(wrote <-chan error) error {
-	if !c.didHold() {
-		return nil
-	}
-	close(c.release)
-	err, waitErr := testwait.ReceiveInHelper("heldWrite.letGo", "net/http's report of the request's write, once letGo let the write go", wrote)
-	if waitErr != nil {
-		return waitErr
-	}
-	c.mu.Lock()
-	c.writeErr, c.reported = err, true
-	c.mu.Unlock()
-	if err == nil {
-		return nil
-	}
-	_, waitErr = testwait.ReceiveInHelper("heldWrite.letGo", fmt.Sprintf("the close of the connection whose request write failed (%v)", err), c.closed)
-	return waitErr
-}
-
-// smithyVersion is the version of smithy-go this test binary was built with.
-func smithyVersion() string {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return "(unknown)"
-	}
-	for _, dep := range info.Deps {
-		if dep.Path == "github.com/aws/smithy-go" {
-			if dep.Replace != nil {
-				return dep.Version + " => " + dep.Replace.Path + " " + dep.Replace.Version
-			}
-			return dep.Version
-		}
-	}
-	return "(not in the build)"
+func (c *heldWrite) releaseWrite() {
+	c.releaseOnce.Do(func() { close(c.release) })
 }

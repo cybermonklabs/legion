@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The envelope schema has GitHub's body for a non-CI GitHub event: `github_event`, `github_body`
+  (GitHub's bytes as a JSON text) and `github_body_omitted`, the marker of a body too large for one
+  message, which names the delivery and its object. Each is optional; a listener without
+  `ENVOY_GITHUB_BODIES` sends none.
+time: 2026-12-20T10:16:20Z
+custom:
+  Issue: INFRA-3663
