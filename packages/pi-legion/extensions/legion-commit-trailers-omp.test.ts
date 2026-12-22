@@ -326,7 +326,7 @@ function roleReply(turn: number): readonly Block[] {
  * file, so no config of the runner takes part in the read. `HOME` is the home of the pane, so jj
  * finds the config of the repository where the pane's jj put it, and writes nothing in the home of
  * the runner. It runs in `repo`, its `-R`, since jj reads the repository its working directory is
- * in before it applies `-R` (docs/testing.md). `--ignore-working-copy` stops the read from making a
+ * in before it applies `-R` (docs/testing/a-test-that-starts-jj-or-git-names-a-working-directory.md). `--ignore-working-copy` stops the read from making a
  * snapshot of its own.
  */
 async function committedDescription(pane: RolePane, repo: string): Promise<string> {

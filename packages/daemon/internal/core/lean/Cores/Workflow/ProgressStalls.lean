@@ -405,11 +405,11 @@ theorem finishedAttester_stalls :
 /-! ## A pull request that moved after the pass (row: Pull request moved after the pass) -/
 
 /-- Task `a` implements, passed at `h1`, joined at `h1`, and the read of its own head `h1` stands; its own pull request
-is open at `h2`; its run stands. -/
+is closed at `h2`; its run stands. -/
 def movedTask : Task :=
   { (default : Task) with
     id := "a", line := [implStep], «at» := 1, state := TaskPassed, passedHead := "h1", joinedHead := "h1",
-    joinedInputs := [{ key := "head:a", head := "h1" }], pullState := PullRequestOpen, pullHead := "h2",
+    joinedInputs := [{ key := "head:a", head := "h1" }], pullState := PullRequestClosed, pullHead := "h2",
     readComparedKnown := true }
 
 def pullMoved : State :=
@@ -419,11 +419,11 @@ def pullMoved : State :=
 /-- **Stall: `PullMovedAfterPass`** (the classification's row "Pull request moved after the pass; review approved
 behind the head"; after-cutover PR: pull moved after its pass and the approval re-entry,
 `infra-6532/pull-moved-after-pass`). Task `a` passed at `h1` and the read of its own head stands, while its own pull
-request is open at `h2` (a push after the pass, which the engine's GitHub write records). The close changes nothing:
-`finishAttested` needs its pull request at its joined head (`passedHeadCurrent`), and #10082's `returnLacking` returns
-only a read that lacks an input or a head no read can serve (`returnsLacking`, `Step.lean:961-964`). Its read stands,
-so none is due, and it waits for no task. With the rule (`ProgressCloseCx.pullMoved_control` on b66fed97) the settle
-returns `a` to its implementation (M1). -/
+request stands closed at `h2`. The close changes nothing: `finishAttested` needs its pull request at its joined head or
+at a head to which only merges of main lead from it (`passedHeadCurrent`, `carriedTo`); the read of whether they do is
+asked, and a pass it finds stale is returned, only of an open pull request (`forwardDue`, `movedFrom`). Its
+read stands, so none is due, and it waits for no task. Of an open pull request the settle asks that read
+(`MergesOfMain.passed_unanswered_asks`). -/
 theorem pullMoved_stalls :
     Stalls pullMoved [] 300 [] [] movedTask ∧ factOf step pullMoved [] 300 [] [] = pullMoved ∧ Kept pullMoved ∧
       Close.PullMovedAfterPass pullMoved := by
@@ -561,10 +561,13 @@ def doneImpl : Task :=
   { (default : Task) with id := "a", line := [implStep], «at» := 1, state := TaskDone, passedHead := "h1", joinedHead := "h1" }
 
 /-- Task `w` implements nothing; it needs `a` and waits for its attestation at its test, place 1, whose row is not
-written. -/
+written. It joined once, on `a` at `h1` (its joined head `h1`): the settle's rejoin before a first join (LEGION
+2026-12-19 11:30:16Z, `SettleAttest.RejoinsUnjoined`) takes only a task with no joined head and no run at its first
+attesting place. -/
 def unstoodWait : Task :=
   { (default : Task) with
-    id := "w", line := [testStep], «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"] }
+    id := "w", line := [testStep], «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"],
+    joinedHead := "h1", joinedInputs := [{ key := "a", head := "h1" }], joinAttempt := 1 }
 
 def workUnstood : State :=
   { (default : State) with attests := true, tasks := [doneImpl, unstoodWait], runningAgentsKnown := true }
@@ -575,11 +578,12 @@ def unstoodRank (x : String) : Nat := if x = "w" then 1 else 0
 /-- **Stall: a wait for attestation whose work does not stand** (`WorkNotStanding`, its non-implementing, off-main
 part; the classification's row "Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1)";
 after-cutover PR: the review handler as an engine write, `infra-6532/review-handler`). Task `w` implements nothing, is
-not on main, and waits for its attestation at its test, its input `a` done, while its row there is not completed and
-holds no approval (the engine's review handler writes a decision on a row no report completed). The close changes
-nothing: #10082's settle skips a wait whose work does not stand (`Step.lean:493-494`). No run of `w` stands, so no
-read is due, and it waits for no task. With the unstood rejoin (`ProgressCloseCx.workUnstood_control` on b66fed97) the
-settle rejoins it (M5). -/
+not on main, has joined once, and waits for its attestation at its test, its input `a` done, while its row there is not
+completed and holds no approval (the engine's review handler writes a decision on a row no report completed). The close
+changes nothing: #10082's settle skips a wait whose work does not stand (`Step.lean`'s `settlePass`) unless it
+waits before its first join (`Close.Cx.workNotStanding_unjoined_rejoins`). No run of `w` stands, so no read is due, and it
+waits for no task. With the unstood rejoin (`ProgressCloseCx.workUnstood_control` on b66fed97) the settle rejoins it
+(M5). -/
 theorem workNotStanding_stalls :
     Stalls workUnstood [] 300 [] [] unstoodWait ∧ factOf step workUnstood [] 300 [] [] = workUnstood ∧
       Kept workUnstood ∧ Close.WorkNotStanding workUnstood ∧ implements unstoodWait = false ∧
@@ -735,9 +739,10 @@ def settleOnce : State :=
     openRuns := [{ generation := 0, task := "w", place := 1, role := Implementer, claim := "i", entry := 1,
                    retroOpen := false }] }
 
-/-- The issue's own pull request's event at `hw`, for `w`. -/
+/-- The issue's own pull request's event at `hw`, for `w`: the core derives it own, as it has the Repo and Number of
+`settleOnce`'s pull request (`State.ownsPullRequest`). -/
 def passes : Event := NewPullRequest 4 {
-  task := "w", own := true, tells := false,
+  task := "w", tells := false,
   pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "hw" } }
 
 def settleFact : List Act := [.event passes]

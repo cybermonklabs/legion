@@ -7,8 +7,6 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/testparallel"
-
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -18,10 +16,10 @@ import (
 // names no -parallel. Every test calls t.Parallel as its first statement but those that change
 // something the whole process shares, rewrite a fixture tests beside them read
 // (TestCaptureGhHelpWalk's saved help), or hold code to a wall-clock bound that tests beside them
-// could use up (each says which in a `Not parallel:` comment on its first line); those run first,
-// one at a time. TestEveryTestCallsParallelOrSaysWhyNot fails a test that does neither. The tests
-// wait more than they compute — on the git and the stand-in gh scripts they start — so they run 8
-// at once, as cmd/legion's cmdTestParallelism does, where go test's default of GOMAXPROCS would
+// could use up (each gives its reason in a `//nolint:paralleltest` directive above the function); those run first,
+// one at a time. The tests wait more than they compute — on the git and the stand-in gh scripts
+// they start — so they run 8 at once, as cmd/legion's cmdTestParallelism does, where go test's
+// default of GOMAXPROCS would
 // run hundreds at once on a dev box. A -parallel on the command line still wins only because
 // TestMain sets this default before testwait.BinaryDeadline parses the command line
 // (flag.Parse): the set must stay above that call, or this default would replace a -parallel the
@@ -30,7 +28,7 @@ const ghrouteTestParallelism = 8
 
 // TestMain first takes out of the test process every variable that could lead a git to a
 // workspace, repository, remote or credential not the test's own (fixtureenv.MustGuard,
-// docs/testing.md, "A test that starts jj or git inherits no pod's environment"): this package's
+// docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md, "A test that starts jj or git inherits no pod's environment"): this package's
 // code reads a working directory's remotes and configuration with git (ReadGitRemotes), and its
 // tests run that git in fixtures of their own, so in a Legion issue pod an unguarded run would read
 // the pod's live workspace through the GIT_DIR its environment carries. LEGION_GH_PATH is kept: it
@@ -54,12 +52,5 @@ func TestMain(m *testing.M) {
 	if deadline, ok := testwait.BinaryDeadline(); ok {
 		programbound.SetDeadline(deadline)
 	}
-	os.Exit(m.Run())
-}
-
-// Every test of this package calls t.Parallel() as its first statement or says why not
-// (ghrouteTestParallelism, testparallel.Require).
-func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
-	t.Parallel()
-	testparallel.Require(t, ".")
+	os.Exit(testwait.Run(m))
 }

@@ -35,7 +35,7 @@ Boot can advance a restored revision even if the stored session belongs to a ret
 
 4. If the existing row's revision is lower than the value from `GET`, an authorized database operator can raise it.
    Keep all publishers stopped.
-   Connect to the [daemon's database](../kubernetes.md#reaching-the-daemons-database-by-hand) with `psql`.
+   Connect to the [daemon's database](../kubernetes/reaching-the-daemons-database-by-hand.md#reaching-the-daemons-database-by-hand) with `psql`.
    Set `dispatch_revision` with `\set dispatch_revision <revision-from-GET>`.
    Set `daemon_project` with `\set daemon_project <lower-case-project-key>`.
    Run this statement:
