@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -49,11 +50,12 @@ func (f LineFacts) DeclaredWait(issue Issue) (RunWait, bool) {
 // own transaction caused is recorded only when the fact settles (workflow's WaitReconciler); an
 // issue keeps the first declaration of its own that stands, whose text the line shows, and the
 // phases of what it does beside its declarations (atWorkBeside). The returns are read only where
-// an issue a wait released may no longer wait on a declaration: none stands, or something it does
-// beside them may keep a slot under the reader's rule. They are read from the latest runs of those
-// issues (Store.Runs): one whose declaration at the issue's generation ended at or after the
-// release, or has no recorded end, returns from that wait, so an act beside a standing declaration
-// takes the issue's row back. An issue that is not among issues reads none of them.
+// a release for its workers' declared waits alone (Issue.ReleasedForDeclaredWait) may no longer
+// hold the issue: no declaration stands, or something it does beside them may keep a slot under
+// the reader's rule. They are read from the latest runs of those issues (Store.Runs), each judged
+// by returnsFromDeclaredWait, so an act beside a standing declaration takes the issue's row back.
+// A release for an issue wait returns through no declaration: it waits for a free row. An issue
+// that is not among issues reads none of them.
 func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, owed []OwedStart,
 ) (map[string]RunWait, map[string][]phase.Phase, map[string]struct{}, error) {
 	byKey := make(map[string]Issue, len(issues))
@@ -65,7 +67,7 @@ func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project stri
 		return nil, nil, nil, err
 	}
 	standing := make(map[string]RunWait)
-	declaredAt := make(map[string]map[StepPlace]struct{})
+	declaredAt := make(map[string]declaredRuns)
 	for _, run := range open {
 		issue, ours := byKey[run.Ref.Issue()]
 		if !ours || run.Wait == nil {
@@ -80,9 +82,10 @@ func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project stri
 		}
 		if _, kept := standing[issue.Key]; !kept {
 			standing[issue.Key] = *run.Wait
-			declaredAt[issue.Key] = make(map[StepPlace]struct{})
+			declaredAt[issue.Key] = declaredRuns{places: make(map[StepPlace]struct{}), claims: make(map[claim.Token]struct{})}
 		}
-		declaredAt[issue.Key][run.Ref.Place()] = struct{}{}
+		declaredAt[issue.Key].places[run.Ref.Place()] = struct{}{}
+		declaredAt[issue.Key].claims[run.Claim] = struct{}{}
 	}
 	owedOf := make(map[string][]OwedStart)
 	for _, start := range owed {
@@ -99,7 +102,7 @@ func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project stri
 	var released []string
 	for _, issue := range issues {
 		_, declares := standing[issue.Key]
-		if _, works := beside[issue.Key]; issue.ReleasedForWaitAt != nil && (!declares || works) {
+		if _, works := beside[issue.Key]; issue.ReleasedForWaitAt != nil && issue.ReleasedForDeclaredWait && (!declares || works) {
 			released = append(released, issue.Key)
 		}
 	}
@@ -109,33 +112,51 @@ func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project stri
 	}
 	returns := make(map[string]struct{})
 	for _, run := range latest {
-		issue := byKey[run.Ref.Issue()]
-		if run.Wait == nil || run.Ref.Generation() != issue.Generation {
-			continue
-		}
-		if run.Wait.EndedAt == nil || !run.Wait.EndedAt.Before(*issue.ReleasedForWaitAt) {
+		if issue := byKey[run.Ref.Issue()]; returnsFromDeclaredWait(issue, run) {
 			returns[issue.Key] = struct{}{}
 		}
 	}
 	return standing, beside, returns, nil
 }
 
-// atWorkBeside is the phase of each act of issue beside the runs at declared, whose workers
-// declared a wait: each start it owes (owed), which waits for its slot, and each running step it
-// stands at (Issue.Running) that is not held and whose run at its own place (RunningStep.At)
-// declared no wait. A step of a join stands at its own place, so the reviewer of tester+reviewer
-// is at work while the tester waits. A step whose start waits for its agent, its join or an
-// attestation is no running step: what it waits on is at work, or waits.
-func atWorkBeside(issue Issue, owed []OwedStart, declared map[StepPlace]struct{}) []phase.Phase {
+// returnsFromDeclaredWait says whether run gives issue back the row a release for its workers'
+// declared waits alone took (Issue.ReleasedForDeclaredWait): run's declaration at the issue's
+// generation ended at or after the release, or has no recorded end. A release for an issue wait
+// returns through no declaration, whether one stood beside it or ended after it.
+func returnsFromDeclaredWait(issue Issue, run Run) bool {
+	if issue.ReleasedForWaitAt == nil || !issue.ReleasedForDeclaredWait || run.Wait == nil || run.Ref.Generation() != issue.Generation {
+		return false
+	}
+	return run.Wait.EndedAt == nil || !run.Wait.EndedAt.Before(*issue.ReleasedForWaitAt)
+}
+
+// declaredRuns is where the runs of one issue whose workers declared a standing wait stand
+// (Run.Ref.Place) and the claims they run on.
+type declaredRuns struct {
+	places map[StepPlace]struct{}
+	claims map[claim.Token]struct{}
+}
+
+// atWorkBeside is the phase of each act of issue beside its declared runs: each start it owes
+// (owed), which waits for its slot, that stands (OwedStart.Stands) at the issue's generation and
+// is not of a claim whose worker declared the wait, since the resume of a waiting worker keeps
+// its wait; and each running step it stands at (Issue.Running) that is not held and whose run at
+// its own place (RunningStep.At) declared no wait. A step of a join stands at its own place, so
+// the reviewer of tester+reviewer is at work while the tester waits. A step whose start waits for
+// its agent, its join or an attestation is no running step: what it waits on is at work, or waits.
+func atWorkBeside(issue Issue, owed []OwedStart, declared declaredRuns) []phase.Phase {
 	var at []phase.Phase
 	for _, start := range owed {
+		if _, waits := declared.claims[start.Claim]; !start.Stands || start.Generation != issue.Generation || waits {
+			continue
+		}
 		at = append(at, start.Phase)
 	}
 	for _, step := range issue.Running {
 		if step.Held {
 			continue
 		}
-		if _, waits := declared[step.At.StepPlace(step.Task)]; !waits {
+		if _, waits := declared.places[step.At.StepPlace(step.Task)]; !waits {
 			at = append(at, step.Phase)
 		}
 	}

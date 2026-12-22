@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 // RunWait is the declaration on one stored run. Its row supplies the run, task, role and claim.
@@ -100,7 +101,9 @@ func (s *Postgres) WaitingRuns(ctx context.Context, tx pgx.Tx, project string) (
 }
 
 // WaitEndCause reads whether run still owns its open phase and declaring session.
-// A same-session relaunch, release or update round changes none of these terms.
+// A same-session relaunch, release or update round changes none of these terms. A later step of a
+// join stands at the phase of the join's first step, as the step fence reads it (joinedPhase), not
+// at its own role's phase.
 func WaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, run Run) (string, error) {
 	if run.Mark != RunOpen {
 		return "run ended", nil
@@ -131,6 +134,16 @@ func WaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, ru
 		return "", err
 	}
 	if !stands {
+		if at, stands, err = joinedPhase(ctx, records, tx, issue, run); err != nil {
+			return "", err
+		}
+		if stands {
+			if stands, err = records.StepStands(ctx, tx, issue.Key, issue.Generation, run.Claim, at); err != nil {
+				return "", err
+			}
+		}
+	}
+	if !stands {
 		return "step no longer open", nil
 	}
 	rows, err := records.Phases(ctx, tx, issue.Key)
@@ -149,4 +162,24 @@ func WaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, ru
 		return "fresh session", nil
 	}
 	return "", nil
+}
+
+// joinedPhase is the phase a later step of a join that run works stands at, the phase of the join's
+// first step (RunningStep.Phase, which the step fence reads), from a fresh read of issue's running
+// steps (Store.RunningSteps) at the step's own place (RunningStep.At); false where run works no
+// such step.
+func joinedPhase(ctx context.Context, records Store, tx pgx.Tx, issue Issue, run Run) (phase.Phase, bool, error) {
+	if run.Ref.Kind() != PlaceStep {
+		return "", false, nil
+	}
+	steps, err := records.RunningSteps(ctx, tx, issue, PhaseCopy{Phase: issue.Phase, Hold: issue.Hold})
+	if err != nil {
+		return "", false, err
+	}
+	for _, step := range steps {
+		if step.At != step.Place && step.At.StepPlace(step.Task) == run.Ref.Place() {
+			return step.Phase, true, nil
+		}
+	}
+	return "", false, nil
 }

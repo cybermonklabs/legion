@@ -122,10 +122,11 @@ func (s *Postgres) ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) err
 // by neither, which is the truth about it — nothing released it for a wait. The statement returns
 // the index the delete took and the transaction's own time, and with the state events on
 // (PublishState) the release queues the state change naming the slot, as ReleaseSlot's does.
-func (s *Postgres) ReleaseSlotForWait(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error {
+func (s *Postgres) ReleaseSlotForWait(ctx context.Context, tx pgx.Tx, issue string, at time.Time, declared bool) error {
 	if err := s.slotReleased(ctx, tx, issue, tx.QueryRow(ctx, `with released as (delete from slots where issue = $1 returning issue, index),
-			marked as (update issues set released_for_wait_at = $2 from released where issues.key = released.issue)
-		select index, now() from released`, issue, at)); err != nil {
+			marked as (update issues set released_for_wait_at = $2, released_for_declared_wait = $3 from released
+				where issues.key = released.issue)
+		select index, now() from released`, issue, at, declared)); err != nil {
 		return fmt.Errorf("release the slot of %s for what it waits on: %w", issue, err)
 	}
 	return nil
@@ -170,7 +171,7 @@ func keyProject(key string) string {
 }
 
 func (s *Postgres) ClearReleasedForWait(ctx context.Context, tx pgx.Tx, issue string) error {
-	tag, err := tx.Exec(ctx, "update issues set released_for_wait_at = null where key = $1", issue)
+	tag, err := tx.Exec(ctx, "update issues set released_for_wait_at = null, released_for_declared_wait = false where key = $1", issue)
 	if err != nil {
 		return fmt.Errorf("clear the release of %s's slot for what it waits on: %w", issue, err)
 	}
@@ -183,7 +184,8 @@ func (s *Postgres) ClearReleasedForWait(ctx context.Context, tx pgx.Tx, issue st
 // slot by slot in the order it answers them, the state change naming that slot, as ReleaseSlot's
 // does (queueSlotRelease). A tree holding no slot deletes nothing and queues nothing.
 func (s *Postgres) ReleaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string) ([]string, error) {
-	tag, err := tx.Exec(ctx, "update issues set released_for_wait_at = null where tree = $1 and released_for_wait_at is not null", tree)
+	tag, err := tx.Exec(ctx, `update issues set released_for_wait_at = null, released_for_declared_wait = false
+		where tree = $1 and released_for_wait_at is not null`, tree)
 	if err != nil {
 		return nil, fmt.Errorf("clear the releases for a wait of %s's tree: %w", tree, err)
 	}
