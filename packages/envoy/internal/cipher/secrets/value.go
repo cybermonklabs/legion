@@ -113,9 +113,10 @@ type UserDataValue struct {
 }
 
 // githubAppSecret, githubAppKMSSecret, googleLoginSecret, googleServiceAccountSecret,
-// azureLoginSecret, anthropicFederationSecret and userDataSecret are the JSON objects each type
-// stores, as ParseValue decodes them. githubAppKMSSecret's PrivateKey is read only to refuse a
-// value that holds one, under its name in any case, as encoding/json matches a field.
+// azureLoginSecret, anthropicFederationSecret, slackLoginSecret and userDataSecret are the JSON
+// objects each type stores, as ParseValue decodes them. githubAppKMSSecret's PrivateKey is read
+// only to refuse a value that holds one, under its name in any case, as encoding/json matches a
+// field.
 type (
 	githubAppSecret struct {
 		AppID      string `json:"app_id"`
