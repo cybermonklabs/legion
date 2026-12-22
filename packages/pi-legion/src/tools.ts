@@ -1129,15 +1129,15 @@ export function createLegionTool(deps: {
         "takes a numbered name such as implementer-2. A step keeps its stored name when its agent belongs to that step's role, " +
         "unless another configured role reserves that name. Otherwise it uses the step role's own claim. " +
         "Shared keys do not reuse sessions across roles. Unkeyed steps have agents of their own. " +
-        "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task starts after each need " +
-        "passes its own steps, from their joined work. If a need merges by itself, a task that attests it can start once its steps pass; " +
-        "any other task starts only after that merge, from the default branch that holds it. " +
+        "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task starts from the joined work of its needs: " +
+        "a need that does not merge by itself is waited for until it passes its own steps; a need that merges by itself is waited for until " +
+        "its merge, and the task then starts from the default branch that holds it, unless the task attests that need, which it can then join once the need's steps pass. " +
         "A testing or review step attests its own task if it follows that task's last implementation step. It also attests each other task with an implementation step listed in its task's `attests`, using the same references as `needs`. " +
         "A need alone adds no attestation. Legion refuses an `attests` reference that names no task in this plan, a task of another issue, or a task the listing task does not need. " +
         "The owner's acceptance attests nothing. Runs started before task attestations do not use `attests`. " +
         "A dependency's pass is not an attestation permitting merge. Independent tasks can run at the same time. " +
-        'A task with `merges="true"`, or one no other task needs, merges its own pull request and runs its own retro. ' +
-        "If it has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
+        'Each task with `merges="true"`, and each task no other task needs, merges its own pull request and runs its own retro; a plan may have several such final tasks. ' +
+        "If such a task has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
         "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
         "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version that changes only " +
         "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
