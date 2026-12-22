@@ -207,30 +207,26 @@ func (take issueTakeoverWrite) checkReceivingRoot(ctx context.Context, q queryer
 }
 
 func (take issueTakeoverWrite) readOperation(ctx context.Context, q queryer, key string) (int64, *model.TakeInReceipt, error) {
-	var revision int64
-	var sameOperation bool
-	err := q.QueryRow(ctx, `select revision, operation = $2::uuid from issue_managers where issue_key = $1`,
-		key, take.operation).Scan(&revision, &sameOperation)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil, nil
-	}
-	if err != nil {
-		return 0, nil, fmt.Errorf("read the management revision of %s: %w", key, err)
-	}
-	if !sameOperation {
-		return revision, nil, nil
-	}
+	// The event keeps the original receipt even after a later takeover changes the manager
+	// of the selected issue or any of the descendants its receipt names.
 	var receipt model.TakeInReceipt
-	var issues []string
-	if err := q.QueryRow(ctx, `select e.payload->'taken_in',
-		array(select issue_key from issue_managers where operation = $2::uuid order by issue_key collate "C")
+	err := q.QueryRow(ctx, `select e.payload->'taken_in'
 		from events e where e.issue_key = $1 and e.type = 'issue.updated'
+		and e.payload->'taken_in'->>'kind' = $3
 		and lower(e.payload->'taken_in'->>'operation') = $2::uuid::text
-		order by e.seq desc limit 1`, key, take.operation).Scan(&receipt, &issues); err != nil {
+		order by e.seq desc limit 1`, key, take.operation, model.TakeInKindTakeover).Scan(&receipt)
+	if err == nil {
+		return 0, &receipt, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil, fmt.Errorf("read the committed takeover receipt of %s for %s: %w", key, take.operation, err)
 	}
-	receipt.Issues = issues
-	return revision, &receipt, nil
+
+	var revision int64
+	if err := q.QueryRow(ctx, `select coalesce((select revision from issue_managers where issue_key = $1), 0)`, key).Scan(&revision); err != nil {
+		return 0, nil, fmt.Errorf("read the management revision of %s: %w", key, err)
+	}
+	return revision, nil, nil
 }
 
 func (take issueTakeoverWrite) writeManagers(ctx context.Context, tx pgx.Tx, read issueTransferRead, newParent *string) ([]string, error) {

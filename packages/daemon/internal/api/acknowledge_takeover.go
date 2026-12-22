@@ -55,12 +55,12 @@ func (s *server) acknowledgeTakeover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Operation = strings.ToLower(req.Operation)
-	machine, holds := s.claimHolds(grant)
-	if !holds || machine.Claim().Session == "" {
+	_, holds := s.claimHolds(grant)
+	session := grant.ClaimSession()
+	if !holds || session == "" {
 		s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
 		return
 	}
-	architect := machine.Claim()
 	if s.dispatch == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
 		return
@@ -80,7 +80,7 @@ func (s *server) acknowledgeTakeover(w http.ResponseWriter, r *http.Request) {
 	}
 	fact := intake.TakeoverAcknowledged{Revision: *req.Revision, TakeIn: intake.TakeIn{
 		Issue: issue, Tree: req.Tree, Parent: req.Parent, Operation: req.Operation,
-		Architect: grant.Claim, Session: architect.Session, Chain: chain, Descendants: children,
+		Architect: grant.Claim, Session: session, Chain: chain, Descendants: children,
 	}}
 	// A retry must read the revision again; another takeover may have settled since this acknowledgement.
 	if !s.factTaken(w, r, "acknowledge-takeover:"+uuid.NewString(), fact) {
@@ -94,7 +94,7 @@ func (s *server) acknowledgeTakeover(w http.ResponseWriter, r *http.Request) {
 		if take != nil {
 			return string(take.State), nil
 		}
-		found, err := record.TakeoverAcknowledgedBy(ctx, tx, req.Operation, architect.Session)
+		found, err := record.TakeoverAcknowledgedBy(ctx, tx, req.Operation, session)
 		if err == nil && !found {
 			err = pgx.ErrNoRows
 		}

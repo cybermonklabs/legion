@@ -24,7 +24,6 @@ type Store interface {
 	TakeInStarts(ctx context.Context, tx pgx.Tx, issue string) ([]TakeInStart, error)
 	IssueManagers(ctx context.Context, tx pgx.Tx, keys []string) (map[string]Manager, error)
 	PutIssueManager(ctx context.Context, tx pgx.Tx, issue string, manager Manager) error
-	ManagedIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)
 	DeleteIssueManagers(ctx context.Context, tx pgx.Tx, keys []string) error
 	ManagementRevision(ctx context.Context, tx pgx.Tx, issue string) (uint64, error)
 	PutTakeoverReading(ctx context.Context, tx pgx.Tx, issue, parent, status string, seq int64) error
@@ -1844,8 +1843,11 @@ type Store interface {
 	// OutboxLeased reports whether row id is still in the outbox under leaseToken: false once
 	// another transaction deleted it while the runner held it (DropCatchUps, DropOutboxRows).
 	OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error)
-	// TreeIssues is every issue of tree, the root included, by key.
+	// TreeIssues is every physical member of tree, the root included, by key.
 	TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)
+	// ReadManagement reads every physical member, even one now managed elsewhere, followed by
+	// issues managed from tree whose environment is elsewhere. Each group is sorted by key.
+	ReadManagement(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)
 	// EarlierNotices is every unfinished notice row of tree's issues written before row id, oldest
 	// first: the rows the fence reads, from which the daemon keeps those that go to the same
 	// architect as the later one (its earlierNoticeFor), since a child's own architect and the

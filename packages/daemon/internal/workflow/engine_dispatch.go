@@ -487,7 +487,7 @@ func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue reco
 // authority than a daemon request on the same issue.
 func (e *Engine) architectOwns(ctx context.Context, tx pgx.Tx, issue record.Issue, architect string) (bool, error) {
 	tree := issue.ManagingTree()
-	members, err := record.ReadManagement(ctx, e.store, tx, tree)
+	members, err := e.store.ReadManagement(ctx, tx, tree)
 	if err != nil {
 		return false, err
 	}

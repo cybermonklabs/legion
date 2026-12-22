@@ -522,12 +522,13 @@ func checkStartsOf(requests []record.SuperviseRequest) []record.SuperviseRequest
 	return got
 }
 
-// stopsOf is every row among requests that stops role's claim: a close of the issue, a suspend and
-// a close of the tree.
+// stopsOf is every row among requests that closes or suspends the role's claim, including when its
+// tree begins to linger.
 func stopsOf(requests []record.SuperviseRequest, role claim.Role) []record.SuperviseRequest {
 	var got []record.SuperviseRequest
 	for _, request := range requests {
-		if request.Role == role && (request.Op == "issue_close" || request.Op == "suspend" || request.Op == "tree_close") {
+		if request.Role == role && (request.Op == "issue_close" || request.Op == "suspend" ||
+			request.Op == record.SuperviseTreeLingerSuspend || request.Op == "tree_close") {
 			got = append(got, request)
 		}
 	}
@@ -1626,7 +1627,7 @@ func TestARootsCloseSparesAMembersOpenRetro(t *testing.T) {
 		if role == claim.RoleImplementer {
 			continue
 		}
-		if stops := stopsOf(supervises, role); len(stops) != 1 || stops[0].Op != "suspend" {
+		if stops := stopsOf(supervises, role); len(stops) != 1 || stops[0].Op != record.SuperviseTreeLingerSuspend {
 			t.Fatalf("stops of the member's %s at the root's close = %+v, want the linger's suspend", role, stops)
 		}
 	}

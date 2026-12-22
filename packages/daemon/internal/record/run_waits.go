@@ -119,7 +119,7 @@ func WaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, ru
 			return "", err
 		}
 	}
-	if root == nil || root.Lingers() {
+	if root == nil || EnvironmentLingers(issue, *root) {
 		return "tree closed or lingers", nil
 	}
 	at, known := run.Phase()

@@ -552,42 +552,6 @@ func TestAPersonsMergeOfAHeldTasksPullRequestMovesThatTaskOn(t *testing.T) {
 	}
 }
 
-func TestAHeldTasksLastRunClosingOnMergeJoinsItsManagingTree(t *testing.T) {
-	t.Parallel()
-	pool, engine, root, _ := seedMergeShape(t, mergeShape{tasks: []planTask{
-		atStep("a", record.TaskRunning), atMerge("b", record.TaskRunning),
-	}})
-	if open := openRunsNow(t, pool, root.Key); len(open) != 1 || open[0].Ref.Task().String() != "b" {
-		t.Fatalf("before the merge, the open runs = %+v, want only b's merger", open)
-	}
-	const destination = "LEGION-850"
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		ctx, records := t.Context(), record.NewStore()
-		receiving := record.Issue{Key: destination, Tree: destination, Project: root.Project,
-			Repo: root.Repo, GitHubRepo: root.GitHubRepo, DefaultBranch: root.DefaultBranch, Status: "todo", Generation: 1}
-		if err := records.PutStanding(ctx, tx, receiving, record.PhaseCopy{Phase: phase.Admitted}); err != nil {
-			return err
-		}
-		take := record.TakeIn{Operation: "2c5bf893-b209-40fa-bde6-bdc3dd64f071", Issue: root.Key, Tree: destination,
-			Parent: destination, State: record.TakeInPending, Kind: record.TakeInKindTakeover, Issues: []string{root.Key}}
-		if err := records.PutTakeIn(ctx, tx, take); err != nil {
-			return err
-		}
-		if err := records.PutIssueManager(ctx, tx, root.Key, record.Manager{Tree: destination, Parent: destination, Operation: take.Operation}); err != nil {
-			return err
-		}
-		take.State = record.TakeInTaken
-		return records.SettleTakeIn(ctx, tx, take, map[string]uint64{root.Key: root.Generation})
-	})
-	mustSpend(t, "the person's merge of b's pull request", applyFacts(t, pool, engine)("merged-b",
-		intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 45, MergeSHA: "merge-b", HeadSHA: "head-b"}))
-	joined := issueOf(t, pool, engine, root.Key)
-	if joined.Tree != destination || joined.Generation != root.Generation {
-		t.Fatalf("after the last run closed, issue stands in %s at generation %d, want %s at %d",
-			joined.Tree, joined.Generation, destination, root.Generation)
-	}
-}
-
 // The merge of a held task's pull request ends the stacked-check wait of another issue on its
 // branch, as every other path of the merge handler does (openStackedChecks): that wait belongs to
 // the issue whose own pull request merged into the branch, is no part of the hold of the task's

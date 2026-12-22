@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/workflow/take_over.go b/packages/daemon/internal/workflow/take_over.go
 --- a/packages/daemon/internal/workflow/take_over.go
 +++ b/packages/daemon/internal/workflow/take_over.go
-@@ -120,5 +120,5 @@
- 		m := record.Manager{Tree: take.Tree, Parent: parent, Operation: take.Operation}
+@@ -123,5 +123,5 @@
+ 		m := record.Manager{Tree: take.Tree, ManagedAway: managedAway, Operation: take.Operation}
  		if c := claims[tokens[i]]; c != nil {
 -			m.EndingSession = c.Session
 +			m.EndingSession = ""

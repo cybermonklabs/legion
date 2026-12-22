@@ -61,7 +61,7 @@ func TestAnArchitectClosesItsAdmittedRootBeforeItsFirstPhase(t *testing.T) {
 	}
 	assertOutboxCount(t, pool, "linger_close", 1)
 	var reasons []string
-	rows, err := pool.Query(context.Background(), "select distinct payload->>'reason' from outbox where kind = 'supervise' and payload->>'op' = 'suspend'")
+	rows, err := pool.Query(context.Background(), "select distinct payload->>'reason' from outbox where kind = 'supervise' and payload->>'op' = 'tree_linger_suspend'")
 	if err != nil {
 		t.Fatalf("read the suspends: %v", err)
 	}

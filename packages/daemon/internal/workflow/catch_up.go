@@ -648,7 +648,7 @@ func TreeCatchUpIn(ctx context.Context, tx pgx.Tx, store record.Store, steps []r
 	}
 	var err error
 	if byKey == nil {
-		members, err = record.ReadManagement(ctx, store, tx, issue.ManagingTree())
+		members, err = store.ReadManagement(ctx, tx, issue.ManagingTree())
 		if err != nil {
 			return record.CatchUpTree{}, "", err
 		}
@@ -739,7 +739,7 @@ func awaitingAcceptance(ctx context.Context, tx pgx.Tx, store record.Store, issu
 	}
 	if byKey == nil {
 		var members []record.Issue
-		members, err = record.ReadManagement(ctx, store, tx, issue.ManagingTree())
+		members, err = store.ReadManagement(ctx, tx, issue.ManagingTree())
 		if err != nil {
 			return nil, err
 		}

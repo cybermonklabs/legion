@@ -201,10 +201,8 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 // The project's records (projectRecords) answer no record of another project's issue, whatever
 // key or tree a read names: the issues table holds every project's records, each under its
 // project, and a record of another project is no record of this daemon's. A read by key answers
-// none for another project's issue, a read by tree answers no member of another project's tree,
-// and the two lists answer this project's records alone; each answers this project's own records
-// as the store holds them. The raw store beside it reads every project's, so each case shows the
-// other project's record is there to be read.
+// none for another project's issue; reads by tree, management or list return only this project's
+// records. The raw store reads both projects, so the fixture can show the excluded rows exist.
 func TestTheProjectsRecordsReadNoRecordOfAnotherProjectsIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -289,6 +287,24 @@ func TestTheProjectsRecordsReadNoRecordOfAnotherProjectsIssue(t *testing.T) {
 			own, err := records.TreeIssues(ctx, tx, "LEGION-1")
 			if want := []string{"LEGION-1", "LEGION-2"}; err != nil || !reflect.DeepEqual(keysOf(own), want) {
 				t.Errorf("the project's tree of LEGION-1 = %v, %v; want %v", keysOf(own), err, want)
+			}
+			return nil
+		})
+	})
+	t.Run("ReadManagement", func(t *testing.T) {
+		read(t, func(tx pgx.Tx) error {
+			if err := raw.PutIssueManager(ctx, tx, "OTHERPROJECT-2", record.Manager{
+				Tree: "LEGION-1", Operation: "3ae6dd72-0c24-4408-b826-fc10ba2f3d93",
+			}); err != nil {
+				return err
+			}
+			all, err := raw.ReadManagement(ctx, tx, "LEGION-1")
+			if want := []string{"LEGION-1", "LEGION-2", "OTHERPROJECT-2"}; err != nil || !slices.Equal(keysOf(all), want) {
+				t.Fatalf("the raw store's management of LEGION-1 = %v, %v; want %v", keysOf(all), err, want)
+			}
+			own, err := records.ReadManagement(ctx, tx, "LEGION-1")
+			if want := []string{"LEGION-1", "LEGION-2"}; err != nil || !slices.Equal(keysOf(own), want) {
+				t.Errorf("the project's management of LEGION-1 = %v, %v; want %v", keysOf(own), err, want)
 			}
 			return nil
 		})

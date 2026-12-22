@@ -77,4 +77,4 @@ The claim patch in `workflow/take_over.go` leaves the old session off the settle
 | `fresh-adoption` | Use the take-in settlement that creates a new generation. | `handover preservation: saved position, branch, attempt or verdict changed` |
 | `management-fence` | Read the environment tree as the managing tree and keep the old architect's claim alive. | `handover management fence: the old manager's late register_plan was not refused` |
 | `skip-acknowledgement` | Treat the live architect as having acknowledged without checking its terms. | `handover acknowledgement: a live manager without acknowledgement did not prevent reservation` |
-| `forget-skipped` | Suspend the old architect without forgetting its session. Let the environment join and the next architect start proceed without a cleared session. | `handover fresh architect: the taken issue's next architect start resumed the old session` |
+| `forget-skipped` | Suspend the old architect and let the environment join and the next architect start proceed without forgetting the old session. | `handover fresh architect: the taken issue's next architect start resumed the old session` |

@@ -112,7 +112,7 @@ func assertSuspendedByTheLinger(t *testing.T, r *retroRig, mark int64) {
 	t.Helper()
 	supervises := supervisesSince(t, r.pool, returnedMember, mark)
 	for _, role := range claim.Roles {
-		if stops := stopsOf(supervises, role); len(stops) != 1 || stops[0].Op != "suspend" {
+		if stops := stopsOf(supervises, role); len(stops) != 1 || stops[0].Op != record.SuperviseTreeLingerSuspend {
 			t.Fatalf("stops of %s's %s at the linger's start = %+v, want the linger's one suspend", returnedMember, role, stops)
 		}
 	}

@@ -1407,7 +1407,7 @@ func TestARetroWakeTaskIsNotSentAtTheTreesReadmission(t *testing.T) {
 	if err := r.runner.execute(r.ctx, retroWakeRow(t, root, 79)); err != nil {
 		t.Fatalf("the retro wake of %s's architect = %v, want the architect resumed", root.Key, err)
 	}
-	suspend := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "suspend", Tree: root.Tree, Role: claim.RoleArchitect,
+	suspend := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: record.SuperviseTreeLingerSuspend, Tree: root.Tree, Role: claim.RoleArchitect,
 		Generation: root.Generation, Reason: "the tree of " + root.Key + " lingers"}, time.Now())
 	suspend.ID = 80
 	// The suspension of a launch is held until the agent is ready, and acts then, before any task

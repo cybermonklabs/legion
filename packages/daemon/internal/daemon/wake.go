@@ -629,7 +629,7 @@ func (r *outbox) wakeableIssue(ctx context.Context, key string, token claim.Toke
 	if root == nil {
 		return issue, false, nil
 	}
-	live := pods.InWorkflowNotLingering(issue.Standing(), root.Standing(), record.OutOfWorkflow)
+	live := pods.InWorkflowNotLingering(issue.Standing(), record.EnvironmentRootStanding(issue, *root), record.OutOfWorkflow)
 	if !live {
 		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			check, err := workflow.CheckWakeOf(ctx, r.records, tx, issue, token, time.Time{})

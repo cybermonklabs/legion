@@ -1323,7 +1323,7 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 	var retroRun uint64
 	var retroWake bool
 	var check *record.ProductionCheck
-	if !pods.InWorkflowNotLingering(issue.Standing(), root.Standing(), record.OutOfWorkflow) {
+	if !pods.InWorkflowNotLingering(issue.Standing(), record.EnvironmentRootStanding(*issue, *root), record.OutOfWorkflow) {
 		retroRun, retroWake, err = RetroWakeOf(ctx, e.store, tx, *issue, released.Token, e.now())
 		if err != nil {
 			return false, err

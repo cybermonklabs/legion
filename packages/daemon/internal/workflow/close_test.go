@@ -79,7 +79,7 @@ func TestAChildLeavingTheWorkflowNeverClosesItsTree(t *testing.T) {
 					t.Fatalf("%s rows %v, want one for every one of the child's claims, and none of the root's", tc.op, stopped)
 				}
 			}
-			for _, other := range []string{"suspend", "issue_close", "tree_close"} {
+			for _, other := range []string{"suspend", "tree_linger_suspend", "issue_close", "tree_close"} {
 				if other != tc.op && len(superviseRequests(t, pool, other)) != 0 {
 					t.Fatalf("the child's leave as %s queued %s rows %v, want %s rows alone", tc.notice, other, superviseRequests(t, pool, other), tc.op)
 				}
@@ -200,6 +200,8 @@ func TestStopActsFencesAnIssueCloseLikeASuspend(t *testing.T) {
 		{name: "an issue close with no id", id: 0, stop: record.SuperviseRequest{Op: "issue_close"}, lastStart: 11, want: true},
 		{name: "an issue close of a lingering tree reads no root", id: 10, stop: record.SuperviseRequest{Op: "issue_close"}, lastStart: 11, root: lingering, want: false},
 		{name: "a suspend a newer start superseded", id: 10, stop: record.SuperviseRequest{Op: "suspend"}, lastStart: 11, want: false},
+		{name: "a tree linger suspension no start followed", id: 10, stop: record.SuperviseRequest{Op: record.SuperviseTreeLingerSuspend}, lastStart: 4, want: true},
+		{name: "a tree linger suspension a newer start superseded", id: 10, stop: record.SuperviseRequest{Op: record.SuperviseTreeLingerSuspend}, lastStart: 11, want: false},
 		// A stopped task's step stop is fenced as a suspend is (stopTask): a later version of the
 		// plan that starts the task again writes a start the stop must not undo.
 		{name: "a step stop no start followed", id: 10, stop: record.SuperviseRequest{Op: "step_stop"}, lastStart: 4, want: true},

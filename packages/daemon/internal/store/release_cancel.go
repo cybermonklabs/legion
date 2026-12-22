@@ -668,16 +668,17 @@ func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow 
 	var tree string
 	var generation, treeGeneration, retroRun int64
 	var issuePhase, status, rootPhase, rootStatus, retroAgent string
-	var lingering, rootLingering, retroHolds, checkOpen bool
+	var lingering, retroHolds, checkOpen bool
+	var rootLingerUntil *time.Time
 	err := tx.QueryRow(ctx, `select i.tree, i.generation, i.tree_generation, i.phase, i.status, i.linger_until is not null,
-		root.phase, root.status, root.linger_until is not null, `+string(retroHoldsPod)+`, `+checkHoldsPod+`,
+		`+podEnvironmentStanding+`, `+string(retroHoldsPod)+`, `+checkHoldsPod+`,
 		coalesce(open_retro.generation, 0), coalesce(open_retro.agent, '')
-		from issues i join issues root on root.key = i.tree
+		`+podEnvironmentFrom+`
 		left join lateral (select generation, agent from run_retros
 			where issue = i.key and opened_at is not null and ended_at is null
 			order by generation desc limit 1) open_retro on true
 		where i.key = $1`, issue).Scan(
-		&tree, &generation, &treeGeneration, &issuePhase, &status, &lingering, &rootPhase, &rootStatus, &rootLingering,
+		&tree, &generation, &treeGeneration, &issuePhase, &status, &lingering, &rootPhase, &rootStatus, &rootLingerUntil,
 		&retroHolds, &checkOpen, &retroRun, &retroAgent)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issueStanding{}, nil
@@ -686,7 +687,7 @@ func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow 
 		return issueStanding{}, fmt.Errorf("read %s for the resumes of its cancelled release: %w", issue, err)
 	}
 	own := pods.Standing{Phase: phase.Phase(issuePhase), Status: status, Lingers: lingering}
-	root := pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus, Lingers: rootLingering}
+	root := pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus, Lingers: rootLingerUntil != nil}
 	ordinary := pods.InWorkflowNotLingering(own, root, outOfWorkflow)
 	own.RetroHolds, own.CheckOpen = retroHolds, checkOpen
 	live := pods.InWorkflowNotLingering(own, root, outOfWorkflow)

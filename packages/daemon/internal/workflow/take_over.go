@@ -16,6 +16,9 @@ import (
 )
 
 func (e *Engine) AcknowledgeTakeover(ctx context.Context, tx pgx.Tx, f intake.TakeoverAcknowledged) (*intake.Refusal, error) {
+	if refusal, err := intake.ArchitectSessionRefusal(ctx, e.store, tx, f.Architect, f.Session); err != nil || refusal != nil {
+		return refusal, err
+	}
 	r, census, err := e.takeInRequest(ctx, tx, f.TakeIn)
 	if err != nil {
 		return nil, err
@@ -114,16 +117,13 @@ func (e *Engine) TakeOver(ctx context.Context, tx pgx.Tx, take record.TakeIn, ar
 	if err != nil {
 		return nil, err
 	}
-	parent := take.Parent
-	if parent == intake.ParentKey(take.ExpectedParent) {
-		parent = ""
-	}
+	managedAway := take.Parent != "" && take.Parent != intake.ParentKey(take.ExpectedParent)
 	moved := make(map[string]uint64, len(take.Issues))
 	recordedKeys := make([]string, 0, len(issues))
 	for i, issue := range issues {
 		recordedKeys = append(recordedKeys, issue.Key)
 		moved[issue.Key] = issue.Generation
-		m := record.Manager{Tree: take.Tree, Parent: parent, Operation: take.Operation}
+		m := record.Manager{Tree: take.Tree, ManagedAway: managedAway, Operation: take.Operation}
 		if c := claims[tokens[i]]; c != nil {
 			m.EndingSession = c.Session
 		}

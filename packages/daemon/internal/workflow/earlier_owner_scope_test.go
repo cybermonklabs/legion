@@ -16,8 +16,8 @@ import (
 
 // projectScope is a store that reads the records of one project alone, as the daemon's store
 // reads them (internal/daemon's projectRecords): a record of another project is none, by key
-// (Issue), in the list of every record (Issues), in a tree (TreeIssues) and under a key
-// (QueuedRootsUnder).
+// (Issue), in the list of every record (Issues), in a tree (TreeIssues and ReadManagement) and
+// under a key (QueuedRootsUnder).
 type projectScope struct {
 	record.Store
 	project string
@@ -42,6 +42,11 @@ func (s projectScope) Issues(ctx context.Context, tx pgx.Tx) ([]record.Issue, er
 
 func (s projectScope) TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]record.Issue, error) {
 	all, err := s.Store.TreeIssues(ctx, tx, tree)
+	return s.own(all), err
+}
+
+func (s projectScope) ReadManagement(ctx context.Context, tx pgx.Tx, tree string) ([]record.Issue, error) {
+	all, err := s.Store.ReadManagement(ctx, tx, tree)
 	return s.own(all), err
 }
 

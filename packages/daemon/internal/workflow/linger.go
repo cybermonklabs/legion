@@ -1150,6 +1150,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	if err := e.endTaskWithLeave(ctx, tx, &root, status); err != nil {
 		return err
 	}
+	reason := "the tree of " + root.Key + " lingers"
 	for _, member := range members {
 		// A check that already outlives this close keeps its worker reachable too. Its idle
 		// release frees the otherwise-unused pod.
@@ -1169,7 +1170,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 				spared[member.Key] = spareClaim(spared[member.Key], worker)
 			}
 		}
-		if err := e.everyClaim(ctx, tx, member, "suspend", record.TreeLingerReason(root.Key), spared[member.Key]...); err != nil {
+		if err := e.everyClaim(ctx, tx, member, record.SuperviseTreeLingerSuspend, reason, spared[member.Key]...); err != nil {
 			return err
 		}
 		if len(spared[member.Key]) > 0 {

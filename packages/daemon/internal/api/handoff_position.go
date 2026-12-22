@@ -225,7 +225,7 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 		if err != nil {
 			return err
 		}
-		pos.treeGeneration, pos.lingers = root.TreeRun(), !issue.ManagedAway && root.Lingers()
+		pos.treeGeneration, pos.lingers = root.TreeRun(), record.EnvironmentLingers(*issue, *root)
 		if pos.entries, err = s.records.EntryRuns(ctx, tx, []string{key}); err != nil {
 			return err
 		}

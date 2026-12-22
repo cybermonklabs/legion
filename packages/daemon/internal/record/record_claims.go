@@ -329,15 +329,27 @@ func TreeLingers(ctx context.Context, store Store, tx pgx.Tx, tree string) (bool
 	return root != nil && root.Lingers(), err
 }
 
-// TreeLingerReason lets the outbox distinguish a queued tree-wide suspension from the issue's
-// own suspension, which can still apply after a takeover.
-func TreeLingerReason(tree string) string { return fmt.Sprintf("the tree of %s lingers", tree) }
+// EnvironmentLingers reports whether root's linger holds issue.
+// A takeover that moved the issue's parent detaches it from that root's lifecycle until the join.
+func EnvironmentLingers(issue, root Issue) bool {
+	return !issue.ManagedAway && root.Lingers()
+}
+
+// EnvironmentRootStanding is the standing that governs a wake of issue in its environment.
+// A detached issue stands on its own until it joins the managing tree.
+func EnvironmentRootStanding(issue, root Issue) pods.Standing {
+	if issue.ManagedAway {
+		return issue.Standing()
+	}
+	return root.Standing()
+}
 
 func IssueTreeLingers(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (bool, error) {
 	if issue.ManagedAway {
 		return false, nil
 	}
-	return TreeLingers(ctx, store, tx, issue.Tree)
+	root, err := store.Issue(ctx, tx, issue.Tree)
+	return root != nil && EnvironmentLingers(issue, *root), err
 }
 
 // ArchitectOfTree says whether architect can act for the managing tree's root or one of its

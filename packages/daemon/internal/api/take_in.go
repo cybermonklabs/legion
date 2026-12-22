@@ -46,13 +46,9 @@ func (s *server) takeIn(w http.ResponseWriter, r *http.Request) {
 	if !ok || !s.issueOfOwnProject(w, r, req.Issue) || req.Parent != "" && !s.issueOfOwnProject(w, r, req.Parent) {
 		return
 	}
-	machine, holds := s.claimHolds(grant)
-	if !holds {
-		s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
-		return
-	}
-	architect := machine.Claim()
-	if architect.Session == "" {
+	_, holds := s.claimHolds(grant)
+	session := grant.ClaimSession()
+	if !holds || session == "" {
 		s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
 		return
 	}
@@ -68,7 +64,7 @@ func (s *server) takeIn(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "take-in records are unavailable")
 		return
 	}
-	if s.answerTakeIn(w, r, req, grant, architect.Session, false) {
+	if s.answerTakeIn(w, r, req, grant, session, false) {
 		return
 	}
 	if s.dispatch == nil {
@@ -84,7 +80,7 @@ func (s *server) takeIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fact := intake.TakeIn{Issue: issue, Operation: req.Operation, Tree: grant.Tree, Parent: req.Parent,
-		Session: architect.Session, Architect: grant.Claim, Task: req.Task, IncludeChildren: req.IncludeChildren}
+		Session: session, Architect: grant.Claim, Task: req.Task, IncludeChildren: req.IncludeChildren}
 	if issue.Status != record.DoneStatus {
 		fact.Chain, ok = s.takeInChain(w, r, issue, read)
 		if !ok {
@@ -98,7 +94,7 @@ func (s *server) takeIn(w http.ResponseWriter, r *http.Request) {
 	if !s.factTaken(w, r, "take-in:"+req.Operation, fact) {
 		return
 	}
-	s.answerTakeIn(w, r, req, grant, architect.Session, true)
+	s.answerTakeIn(w, r, req, grant, session, true)
 }
 
 func (s *server) takeInParent(w http.ResponseWriter, r *http.Request, grant credential.Grant, key string) bool {

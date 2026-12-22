@@ -1634,7 +1634,9 @@ func (r *keptRun) park() {
 		r.awaitTheChildsMerge()
 	}
 	r.root.issue.Phase, r.root.issue.Status, r.root.issue.LingerUntil = phase.Done, status, nil
+	op := record.SuperviseOp("suspend")
 	if lingers {
+		op = record.SuperviseTreeLingerSuspend
 		// The linger's close (closeTheTree) is the expiry the outbox's linger row applies, which
 		// comes due at the deadline, so the deadline is the park's own moment: the linger has run
 		// out once the park is recorded, and what the root still waits for is that row's fact,
@@ -1647,7 +1649,7 @@ func (r *keptRun) park() {
 	if !lingers {
 		r.closeTreeLifecycle(keptRoot)
 	}
-	r.enqueue(keptRoot, record.SuperviseRequest{Op: "suspend", Tree: r.root.issue.Tree, Role: claim.RoleArchitect,
+	r.enqueue(keptRoot, record.SuperviseRequest{Op: op, Tree: r.root.issue.Tree, Role: claim.RoleArchitect,
 		Generation: r.root.issue.Generation, Reason: "the tree left the workflow"})
 	r.tracef("park status=%s lingers=%t merge-ready-child=%t generation=%d suspend-row=%d", r.root.issue.Status, lingers,
 		mode == keptParkOverAMergeReadyChild, r.root.issue.Generation, r.lastRow())

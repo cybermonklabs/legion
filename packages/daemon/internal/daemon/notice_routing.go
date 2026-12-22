@@ -305,7 +305,7 @@ func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, rou
 	if route.project, err = claim.ProjectToken(recorded.Project); err != nil {
 		return nil, nil, fmt.Errorf("%w: %w", errNoticeUnroutable, err)
 	}
-	members, err := record.ReadManagement(ctx, r.records, tx, root)
+	members, err := r.records.ReadManagement(ctx, tx, root)
 	if err != nil {
 		return nil, nil, err
 	}

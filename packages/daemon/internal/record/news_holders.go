@@ -330,7 +330,7 @@ func (c *NewsClaims) HoldsRecord(ctx context.Context, tx pgx.Tx, records Store, 
 // OwningIssue is the key of the issue whose architect owns member now: the owner walk from the
 // member itself (OwningIssue), built once for each managing tree in the caller's transaction.
 // The walk climbs through the member's parents, so it reads that tree's records and the incoming
-// issues it manages (ReadManagement), which the environment's member set alone cannot supply.
+// issues it manages (Store.ReadManagement), which the environment's member set alone cannot supply.
 // A reader in a transaction weighs the architect claims the store records (ArchitectRuns); the
 // daemon's outbox's start weighs the machine's live view (runs, WithLiveView), as the outbox
 // routes a notice.

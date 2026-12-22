@@ -2,6 +2,7 @@ package record
 
 import (
 	"maps"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -16,7 +17,7 @@ func TestIssueManagersReadsRequestedRowsAndReplacesPriorHandover(t *testing.T) {
 	records := NewStore()
 	const issue, other, absent = "LEGION-1", "LEGION-2", "LEGION-3"
 	first := Manager{Tree: "LEGION-40", Operation: "3ae6dd72-0c24-4408-b826-fc10ba2f3d93"}
-	second := Manager{Tree: "LEGION-41", Operation: "1557e517-2889-4ab3-bdc9-8fded06ec13a"}
+	second := Manager{Tree: "LEGION-41", Operation: "1557e517-2889-4ab3-bdc9-8fded06ec13a", ManagedAway: true}
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutIssueManager(ctx, tx, issue, first))
 		must(t, records.PutIssueManager(ctx, tx, other, first))
@@ -34,6 +35,50 @@ func TestIssueManagersReadsRequestedRowsAndReplacesPriorHandover(t *testing.T) {
 		if got, err = records.IssueManagers(ctx, tx, nil); err != nil || len(got) != 0 {
 			t.Fatalf("empty request: got %v, %v", got, err)
 		}
+	})
+}
+
+func TestReadManagementReturnsPhysicalMembersFirstAndEachIssueOnce(t *testing.T) {
+	t.Parallel()
+	ctx, st, records := t.Context(), migratedStore(t), NewStore()
+	const tree, other = "LEGION-20", "LEGION-30"
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, row := range []struct {
+			key, tree, managing string
+			away                bool
+		}{
+			{"LEGION-22", tree, other, true},
+			{"LEGION-12", other, tree, true},
+			{"LEGION-21", tree, tree, false},
+			{tree, tree, "", false},
+			{"LEGION-11", other, tree, true},
+			{other, other, "", false},
+		} {
+			issue := issueFixture(row.key)
+			issue.Tree = row.tree
+			must(t, records.PutStanding(ctx, tx, issue, PhaseCopy{Phase: issue.Phase}))
+			if row.managing != "" {
+				must(t, records.PutIssueManager(ctx, tx, row.key, Manager{
+					Tree: row.managing, Operation: "3ae6dd72-0c24-4408-b826-fc10ba2f3d93", ManagedAway: row.away,
+				}))
+			}
+		}
+		checkKeys := func(read string, issues []Issue, want []string) {
+			t.Helper()
+			keys := make([]string, 0, len(issues))
+			for _, issue := range issues {
+				keys = append(keys, issue.Key)
+			}
+			if !slices.Equal(keys, want) {
+				t.Fatalf("%s returned %v, want %v", read, keys, want)
+			}
+		}
+		members, err := records.ReadManagement(ctx, tx, tree)
+		must(t, err)
+		checkKeys("ReadManagement", members, []string{tree, "LEGION-21", "LEGION-22", "LEGION-11", "LEGION-12"})
+		physical, err := records.TreeIssues(ctx, tx, tree)
+		must(t, err)
+		checkKeys("TreeIssues", physical, []string{tree, "LEGION-21", "LEGION-22"})
 	})
 }
 
@@ -84,7 +129,7 @@ func TestOwnershipChangesWithoutMovingTheWorkflow(t *testing.T) {
 		if issue.Managing != tree || issue.ManagedAway != away {
 			t.Fatalf("%s: managing tree = %s, moved away = %t; want %s, %t", key, issue.Managing, issue.ManagedAway, tree, away)
 		}
-		members, err := ReadManagement(ctx, records, tx, tree)
+		members, err := records.ReadManagement(ctx, tx, tree)
 		must(t, err)
 		for _, architect := range []string{source, above, branch, child, destination, parent, sibling} {
 			token := architectToken(t, architect)
@@ -128,11 +173,9 @@ func TestOwnershipChangesWithoutMovingTheWorkflow(t *testing.T) {
 
 	t.Run("after handover under a new parent", func(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
-			m := Manager{Tree: destination, Operation: "3ae6dd72-0c24-4408-b826-fc10ba2f3d93"}
+			m := Manager{Tree: destination, Operation: "3ae6dd72-0c24-4408-b826-fc10ba2f3d93", ManagedAway: true}
 			must(t, records.PutIssueManager(ctx, tx, branch, m))
 			must(t, records.PutIssueManager(ctx, tx, child, m))
-			_, err := tx.Exec(ctx, "update issue_managers set parent = $1 where operation = $2", parent, m.Operation)
-			must(t, err)
 			issue := fixtures[branch]
 			issue.Parent = ParentOf(parent)
 			must(t, records.PutStanding(ctx, tx, issue, PhaseCopy{Phase: issue.Phase}))

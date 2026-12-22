@@ -527,7 +527,7 @@ func lingeringTreeOfTwoClaims(t *testing.T) (*pgxpool.Pool, *Engine, record.Issu
 func beginLingerReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	pool, _, _, member, second := lingeringTreeOfTwoClaims(t)
-	if !rowNamesClaim(t, pool, member.Key, "suspend", second) {
+	if !rowNamesClaim(t, pool, member.Key, "tree_linger_suspend", second) {
 		t.Fatalf("no suspend row of %s names the second claim %s: beginLinger must reach every claim of the role", member.Key, second)
 	}
 }

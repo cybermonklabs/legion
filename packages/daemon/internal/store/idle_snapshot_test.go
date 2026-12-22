@@ -219,7 +219,7 @@ func TestTheFirstViewOfAReleaseIsOneReadOnlySnapshot(t *testing.T) {
 		}
 		defer other.Close(context.Background())
 		_, err = other.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ('supervise', $1, '{"op": "suspend", "role": "implementer"}', 0, now(), '')`, issue)
+			values ('supervise', $1, '{"op": "tree_linger_suspend", "role": "implementer"}', 0, now(), '')`, issue)
 		return err
 	})
 	var seen pods.IdleView
@@ -234,6 +234,15 @@ func TestTheFirstViewOfAReleaseIsOneReadOnlySnapshot(t *testing.T) {
 	}
 	if seen.RoleStopQueued {
 		t.Error("the view carries a role stop committed after its snapshot began, want the snapshot's view")
+	}
+	if _, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
+		seen = view
+		return IdleReleaseMark{}, nil
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !seen.RoleStopQueued {
+		t.Error("the next snapshot missed the committed tree linger suspension")
 	}
 }
 

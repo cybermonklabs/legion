@@ -178,7 +178,7 @@ func ReadOwnerWalkOfTree(ctx context.Context, store Store, tx pgx.Tx, project, r
 }
 
 func readOwnerWalkOfTree(ctx context.Context, store Store, tx pgx.Tx, project, root string, runs func(claim.Token) bool) (OwnerWalk, error) {
-	members, err := ReadManagement(ctx, store, tx, root)
+	members, err := store.ReadManagement(ctx, tx, root)
 	if err != nil {
 		return OwnerWalk{}, err
 	}
@@ -231,16 +231,4 @@ func ReadOwnerClaim(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (c
 
 func isManagingArchitect(issue Issue, tree string) bool {
 	return issue.Tree == tree && issue.ManagingTree() == tree
-}
-
-func ReadManagement(ctx context.Context, store Store, tx pgx.Tx, tree string) ([]Issue, error) {
-	members, err := store.TreeIssues(ctx, tx, tree)
-	if err != nil {
-		return nil, err
-	}
-	managed, err := store.ManagedIssues(ctx, tx, tree)
-	if err != nil {
-		return nil, err
-	}
-	return append(members, managed...), nil
 }

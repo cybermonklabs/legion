@@ -191,7 +191,7 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	pods.JoinedReviewColumn("issues.key", "issues.generation") + `, ` +
 	pods.RunningColumn("issues.key", "issues.generation") + `, ` +
 	`exists(select 1 from outbox where outbox.issue = issues.key and outbox.kind = '` + string(OutboxKindMergeRead) + `'), ` +
-	`coalesce(manager_tree, issues.tree) as managing, coalesce(manager_parent <> '', false) as managed_away`)
+	`coalesce(manager_tree, issues.tree) as managing, coalesce(manager_managed_away, false) as managed_away`)
 
 // observedStepRoleColumn is the step role of the issue of the outer row of issues, as its read
 // computes it from the issue's step-run rows (stepRoleSQL, the one function of it), where those
@@ -204,7 +204,7 @@ var observedStepRoleColumn = builtSQL(`case when ` + standsAtStepSQL("issues") +
 	stepRoleSQL("issues.key", "issues.generation") + ` else '' end`)
 
 const issueFrom builtSQL = ` from issues left join
-	(select issue as manager_issue, tree as manager_tree, parent as manager_parent from issue_managers) im
+	(select issue as manager_issue, tree as manager_tree, managed_away as manager_managed_away from issue_managers) im
 	on im.manager_issue = issues.key`
 
 var issueByKeySQL builtSQL = "select " + issueColumns + issueFrom + " where key = $1"

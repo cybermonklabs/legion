@@ -163,6 +163,16 @@ var retroHoldsPod = builtSQL(`(exists (select 1 from run_retros rr where rr.open
 // closed issue. The workflow and outbox additionally hold each wake to the check's worker.
 const checkHoldsPod = `exists (select 1 from production_checks pc where pc.issue = i.key and pc.closed_at is null)`
 
+// podEnvironmentStanding is the SQL projection of record.EnvironmentRootStanding.
+// The environment root still fences the pod's tree and generation, but a moved issue stands
+// on its own until it joins its managing tree.
+const podEnvironmentStanding = `case when manager.managed_away then i.phase else root.phase end,
+	case when manager.managed_away then i.status else root.status end,
+	case when manager.managed_away then i.linger_until else root.linger_until end`
+
+const podEnvironmentFrom = `from issues i join issues root on root.key = i.tree
+	left join issue_managers manager on manager.issue = i.key`
+
 // StandsForUnstartedClaim is whether issue still asks a claim no start has run against to stand,
 // read in tx with the issue's row and its root's locked for share. A start that has just stored a
 // claim of issue asks it in a transaction of its own: a leave or a linger reads the issue's claims
@@ -178,12 +188,11 @@ const checkHoldsPod = `exists (select 1 from production_checks pc where pc.issue
 // (record.OutOfWorkflow), which the store does not restate.
 func StandsForUnstartedClaim(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow func(status string) bool) (bool, error) {
 	var issuePhase, status, rootPhase, rootStatus string
-	var lingering, rootLingering, openCheck bool
-	err := tx.QueryRow(ctx, `select i.phase, i.status, i.linger_until is not null,
-		root.phase, root.status, root.linger_until is not null,
-		exists (select 1 from production_checks pc where pc.issue = i.key and pc.closed_at is null)
-		from issues i join issues root on root.key = i.tree where i.key = $1 for share of i, root`, issue).Scan(
-		&issuePhase, &status, &lingering, &rootPhase, &rootStatus, &rootLingering, &openCheck)
+	var lingering, openCheck bool
+	var rootLingerUntil *time.Time
+	err := tx.QueryRow(ctx, `select i.phase, i.status, i.linger_until is not null, `+podEnvironmentStanding+`,
+		`+checkHoldsPod+` `+podEnvironmentFrom+` where i.key = $1 for share of i, root`, issue).Scan(
+		&issuePhase, &status, &lingering, &rootPhase, &rootStatus, &rootLingerUntil, &openCheck)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -195,7 +204,7 @@ func StandsForUnstartedClaim(ctx context.Context, tx pgx.Tx, issue string, outOf
 	}
 	return pods.InWorkflowNotLingering(
 		pods.Standing{Phase: phase.Phase(issuePhase), Status: status, Lingers: lingering},
-		pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus, Lingers: rootLingering},
+		pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus, Lingers: rootLingerUntil != nil},
 		outOfWorkflow), nil
 }
 
@@ -1233,9 +1242,9 @@ func (s *Store) idleRecordsOf() IdleRecords {
 var idleIssueSQL = builtSQL(`with claims as materialized (
 		select token, role from claims where issue = $1 and project = $2)
 	select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
-		root.phase, root.status, root.tree_generation, root.linger_until,
+		root.tree_generation, ` + podEnvironmentStanding + `,
 		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + string(retroHoldsPod) + `, ` + checkHoldsPod + `, ` + pods.RunningColumn("i.key", "i.generation") + `
-		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`)
+		` + podEnvironmentFrom + ` where i.key = $1 and lower(i.project) = $2`)
 
 // readIdleView is issue's pod as the idle rules read it (pods.IdleView), through tx; project is
 // the project token, as the claims hold it, and records the record's half of the view
@@ -1265,7 +1274,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	var running []byte
 	err := tx.QueryRow(ctx, string(idleIssueSQL), issue, project).Scan(
 		&view.Tree, &issuePhase, &heldFrom, &view.Status, &issueGeneration, &view.LingerUntil,
-		&rootPhase, &view.Root.Status, &rootGeneration, &view.Root.LingerUntil,
+		&rootGeneration, &rootPhase, &view.Root.Status, &view.Root.LingerUntil,
 		&view.Root.AwaitingPerson, &view.Root.Answered, &view.RetroHolds, &view.CheckOpen, &running)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -1357,7 +1366,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	if err := tx.QueryRow(ctx, `select
 		exists (select 1 from outbox where issue = $1 and `+string(idleWaitingRow)+`),
 		exists (select 1 from outbox where issue = $1 and kind = 'supervise'
-			and payload->>'op' in ('suspend', 'issue_close', 'tree_close', 'release')),
+			and payload->>'op' in ('suspend', 'tree_linger_suspend', 'issue_close', 'tree_close', 'release')),
 		exists (select 1 from outbox where issue = $1 and kind = 'issue_suspend'),
 		exists (select 1 from production_checks where issue = $1 and closed_at is null and look_open),
 		exists (select 1 from outbox where issue = $1 and kind = 'issue_bundle')`,

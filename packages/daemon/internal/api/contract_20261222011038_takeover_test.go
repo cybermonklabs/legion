@@ -116,3 +116,31 @@ func TestTakeoverAcknowledgementNotifiesTheProposedParentsArchitect(t *testing.T
 		t.Fatalf("acknowledgement notice to %s (%s), %v; want the architect of %s (%s)", issue, recipient, err, parent, sub.token)
 	}
 }
+
+func TestTakeoverAcknowledgementCannotUseAReplacedSession(t *testing.T) {
+	t.Parallel()
+	const source, destination = "LEGION-208", "LEGION-210"
+	h, _, statuses := newArchitectHarnessGating(t, nil, nil, nil, func(opts *Options) {
+		opts.Handlers, _ = statusHandlers(opts.Record)
+	})
+	seedTree(t, h, source)
+	seedTree(t, h, destination)
+	statuses.issues[source] = dispatch.Issue{Key: source, Status: "todo", LastSeq: 8}
+	manager := newLiveClaim(t, h, source, claim.RoleArchitect)
+	req := AcknowledgeTakeoverRequest{
+		GrantID: manager.grant(t), Issue: source, Tree: destination, Revision: new(uint64(0)), Operation: takeInFixtureOperation,
+	}
+	// The fact must judge the stored session even while the API's supervisor still holds the
+	// claim that issued this grant.
+	ctx, pool := t.Context(), h.store.Pool()
+	tag, err := pool.Exec(ctx, `update claims set session = 'replacement-architect-session' where token = $1`, manager.token)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("replace the stored architect session: %v (%v)", tag, err)
+	}
+	answer := h.requestUnsettled(http.MethodPost, "/legion/v1/children/acknowledge-takeover", req, nil)
+	assertFailureText(t, answer, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
+	var written bool
+	if err := pool.QueryRow(ctx, `select exists(select from takeover_acknowledgements where operation = $1)`, req.Operation).Scan(&written); err != nil || written {
+		t.Fatalf("stale acknowledgement recorded a row: %t (%v)", written, err)
+	}
+}

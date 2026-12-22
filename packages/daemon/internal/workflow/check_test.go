@@ -1444,14 +1444,13 @@ func lastOutboxID(t *testing.T, q outboxReader) int64 {
 	return id
 }
 
-// closeAndSuspendRows is every row queued after the row after that closes or suspends a claim,
-// suspends an issue's Sandbox or writes a Dispatch status: a supervise row of op issue_close or
-// suspend, an issue_suspend row and a dispatch_status row, each as its issue, its kind and its
-// payload, in queue order.
+// closeAndSuspendRows includes each row newer than after that closes or suspends a claim,
+// suspends an issue's Sandbox or writes a Dispatch status, each as its issue, kind and payload,
+// in queue order.
 func closeAndSuspendRows(t *testing.T, pool *pgxpool.Pool, after int64) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select issue || ' ' || kind || ' ' || payload::text from outbox where id > $1
-		and (kind in ('issue_suspend', 'dispatch_status') or (kind = 'supervise' and payload->>'op' in ('issue_close', 'suspend')))
+		and (kind in ('issue_suspend', 'dispatch_status') or (kind = 'supervise' and payload->>'op' in ('issue_close', 'suspend', 'tree_linger_suspend')))
 		order by id`, after)
 	if err != nil {
 		t.Fatalf("read the close and suspend rows: %v", err)

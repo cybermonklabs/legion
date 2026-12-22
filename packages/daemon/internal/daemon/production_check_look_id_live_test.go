@@ -2851,14 +2851,12 @@ func (r *lookIDLive) sameRowsAsTheTwin(f *lookIDFixture, assertion, moved, twinM
 	r.note("the move queued %d issue_close and suspension rows, the rows the same move of the twin %s, with no check, queued", len(mine), twin)
 }
 
-// movedRows is every issue_close and suspension row — a supervise row of op issue_close or
-// suspend, and an issue_suspend row — the transaction that applied the Dispatch event moved
-// queued, read from the database's own record of every outbox write (recordOutboxWrites) by that
-// transaction's id, which its processed_events row carries (xmin). Each is its kind and its payload
-// with key, the moved issue, written `<issue>`, sorted. A row's treeGeneration must be the run of
-// key's tree, as the tree's root's record holds it (its tree_generation, else its generation, as
-// record.Issue.TreeRun reads it), and is then written `<tree run>`; one of another value fails the
-// running part at assertion.
+// movedRows is every claim close, claim suspension and issue_suspend row the transaction that
+// applied the Dispatch event moved queued. It reads the database's record of each outbox write
+// (recordOutboxWrites) by the transaction id its processed_events row carries (xmin).
+// It returns each row's kind and payload, with key replaced by `<issue>`, sorted. The row's
+// treeGeneration must be the recorded run of the issue's tree (record.Issue.TreeRun). A different
+// value fails the assertion; a matching one is written `<tree run>`.
 func (f *lookIDFixture) movedRows(assertion, moved, key string) []string {
 	f.t.Helper()
 	var run int64
@@ -2868,7 +2866,7 @@ func (f *lookIDFixture) movedRows(assertion, moved, key string) []string {
 	}
 	rows, err := f.st.Pool().Query(context.Background(), `select w.kind, w.payload::text from outbox_written w
 		join processed_events p on w.xmin = p.xmin
-		where p.event_id = $1 and ((w.kind = $2 and w.payload->>'op' in ('issue_close', 'suspend')) or w.kind = $3)`,
+		where p.event_id = $1 and ((w.kind = $2 and w.payload->>'op' in ('issue_close', 'suspend', 'tree_linger_suspend')) or w.kind = $3)`,
 		moved, string(record.OutboxKindSupervise), string(record.OutboxKindIssueSuspend))
 	if err != nil {
 		f.t.Fatalf("read the rows the move %s queued: %v", moved, err)

@@ -242,7 +242,7 @@ func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree st
 		if err := tx.QueryRow(ctx, `select generation, linger_until is not null,
 			exists (select 1 from run_retros where tree = $1 and opened_at is not null and ended_at is null),
 			exists (select 1 from issues member join issue_managers manager on manager.issue = member.key
-				where member.tree = $1 and manager.parent <> '')
+				where member.tree = $1 and manager.managed_away)
 			from issues where key = $1 for update`, tree).Scan(&generation, &lingering, &retroOpen, &joining); err != nil {
 			return fmt.Errorf("read workflow tree %s: %w", tree, err)
 		}

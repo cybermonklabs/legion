@@ -90,3 +90,33 @@ func TestAttestationIdentityMigrationRollsBackAndReapplies(t *testing.T) {
 		t.Fatalf("roll-forward read %v, want the preserved verdict with no invented identity", got)
 	}
 }
+
+func TestTakeoverMigrationRetypesOnlyTreeLingerSuspensionsAndRollsBack(t *testing.T) {
+	t.Parallel()
+	const version = 20261222010854
+	st := emptyStore(t)
+	migrateThrough(t, st, version-1)
+	execAll(t, st, `insert into outbox (issue, kind, payload, attempts, next_at, last_error) values
+		('LEGION-1', 'supervise', '{"op":"suspend","tree":"LEGION-1","role":"architect","reason":"the tree of LEGION-1 lingers"}', 0, now(), ''),
+		('LEGION-2', 'supervise', '{"op":"suspend","tree":"LEGION-1","role":"tester","reason":"the issue left the workflow"}', 0, now(), ''),
+		('LEGION-3', 'supervise', '{"op":"suspend","tree":"LEGION-1","role":"tester","reason":"the tree of LEGION-9 lingers"}', 0, now(), ''),
+		('LEGION-4', 'supervise', '{"op":"release","tree":"LEGION-1","role":"tester","reason":"the tree of LEGION-1 lingers"}', 0, now(), '')`)
+	const kept = `select issue || ' ' || kind || ' ' || (payload - 'op')::text from outbox order by issue`
+	payloads := rowsAsText(t, st, kept)
+	if len(payloads) != 4 {
+		t.Fatalf("seeded %d outbox rows, want four", len(payloads))
+	}
+	assertRows := func(want ...string) {
+		t.Helper()
+		if got := rowsAsText(t, st, `select issue || ':' || (payload->>'op') from outbox order by issue`); !slices.Equal(got, want) {
+			t.Fatalf("outbox operations = %v, want %v", got, want)
+		}
+		if got := rowsAsText(t, st, kept); !slices.Equal(got, payloads) {
+			t.Fatalf("changing the operation rewrote outbox payloads: got %v, want %v", got, payloads)
+		}
+	}
+	applyVersion(t, st, version)
+	assertRows("LEGION-1:tree_linger_suspend", "LEGION-2:suspend", "LEGION-3:suspend", "LEGION-4:release")
+	execAll(t, st, wayBackOf(t, version, "the release that adds workflow takeover"))
+	assertRows("LEGION-1:suspend", "LEGION-2:suspend", "LEGION-3:suspend", "LEGION-4:release")
+}

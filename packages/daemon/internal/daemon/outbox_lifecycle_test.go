@@ -141,7 +141,7 @@ func TestSuspendingAClaimThatRunsNothingIsDone(t *testing.T) {
 		t.Fatalf("implementer = %s, want failed", got)
 	}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	suspend := mustOutboxRow(t, "LEGION-208", record.SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1}, time.Now())
+	suspend := mustOutboxRow(t, "LEGION-208", record.SuperviseRequest{Op: record.SuperviseTreeLingerSuspend, Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1}, time.Now())
 	if err := runner.execute(ctx, suspend); err != nil {
 		t.Fatalf("suspend a failed claim = %v, want done", err)
 	}
@@ -384,7 +384,7 @@ func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 	// suspendRow is the planner's suspend rows left unfinished, and the most attempts one has had.
 	suspendRow := func() (rows, attempts int) {
 		t.Helper()
-		if err := pool.QueryRow(ctx, "select count(*), coalesce(max(attempts), 0) from outbox where kind = 'supervise' and payload->>'op' = 'suspend' and payload->>'role' = 'planner'").
+		if err := pool.QueryRow(ctx, "select count(*), coalesce(max(attempts), 0) from outbox where kind = 'supervise' and payload->>'op' = 'tree_linger_suspend' and payload->>'role' = 'planner'").
 			Scan(&rows, &attempts); err != nil {
 			t.Fatalf("read the planner's suspend rows: %v", err)
 		}

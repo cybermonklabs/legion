@@ -861,7 +861,7 @@ func namedClaim(named claim.Token, issue string) error {
 
 func validSuperviseOp(op SuperviseOp) bool {
 	switch op {
-	case "start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop", "suspend_session", "forget_session":
+	case "start", "suspend", SuperviseTreeLingerSuspend, "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop", "suspend_session", "forget_session":
 		return true
 	default:
 		return false

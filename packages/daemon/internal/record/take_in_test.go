@@ -102,7 +102,7 @@ func TestKeptParentTakeoverRetainsTheMovedIssueAndItsSessionFence(t *testing.T) 
 	issue := issueFixture("LEGION-208")
 	inTx(t, st, func(tx pgx.Tx) {
 		seedAt(t, tx, issue, phase.Implementing)
-		first := record.Manager{Tree: "LEGION-209", Parent: "LEGION-209",
+		first := record.Manager{Tree: "LEGION-209", ManagedAway: true,
 			Operation: "840d71c8-24e5-49ba-bfe0-cb361505930a", EndingSession: "old-manager"}
 		second := record.Manager{Tree: "LEGION-210", Operation: "aef792e4-f85c-4e37-a741-1c37ddc25902"}
 		must(t, records.PutIssueManager(ctx, tx, issue.Key, first))

@@ -9,7 +9,7 @@ import (
 
 type Manager struct {
 	Tree          string
-	Parent        string
+	ManagedAway   bool
 	Operation     string
 	EndingSession string
 }
@@ -18,7 +18,7 @@ func (s *Postgres) IssueManagers(ctx context.Context, tx pgx.Tx, keys []string) 
 	if len(keys) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, `select issue, tree, parent, operation::text, ending_session from issue_managers where issue = any($1)`, keys)
+	rows, err := tx.Query(ctx, `select issue, tree, managed_away, operation::text, ending_session from issue_managers where issue = any($1)`, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read issue managers: %w", err)
 	}
@@ -27,7 +27,7 @@ func (s *Postgres) IssueManagers(ctx context.Context, tx pgx.Tx, keys []string) 
 	for rows.Next() {
 		var key string
 		var m Manager
-		if err := rows.Scan(&key, &m.Tree, &m.Parent, &m.Operation, &m.EndingSession); err != nil {
+		if err := rows.Scan(&key, &m.Tree, &m.ManagedAway, &m.Operation, &m.EndingSession); err != nil {
 			return nil, fmt.Errorf("read issue manager: %w", err)
 		}
 		if managers == nil {
@@ -42,11 +42,11 @@ func (s *Postgres) IssueManagers(ctx context.Context, tx pgx.Tx, keys []string) 
 }
 
 func (s *Postgres) PutIssueManager(ctx context.Context, tx pgx.Tx, issue string, m Manager) error {
-	_, err := tx.Exec(ctx, `insert into issue_managers (issue, tree, parent, operation, ending_session) values ($1, $2, $3, $4, $5)
+	_, err := tx.Exec(ctx, `insert into issue_managers (issue, tree, managed_away, operation, ending_session) values ($1, $2, $3, $4, $5)
 		on conflict (issue) do update set tree = excluded.tree, operation = excluded.operation,
-		parent = coalesce(nullif(excluded.parent, ''), issue_managers.parent),
+		managed_away = issue_managers.managed_away or excluded.managed_away,
 		ending_session = coalesce(nullif(excluded.ending_session, ''), issue_managers.ending_session)`,
-		issue, m.Tree, m.Parent, m.Operation, m.EndingSession)
+		issue, m.Tree, m.ManagedAway, m.Operation, m.EndingSession)
 	if err != nil {
 		return fmt.Errorf("record issue manager for %s: %w", issue, err)
 	}
@@ -59,12 +59,20 @@ func TakeoverSessionEnding(ctx context.Context, tx pgx.Tx, issue, session string
 	return ending, err
 }
 
-var managedIssuesSQL = "select " + issueColumns + issueFrom + ` where manager_tree = $1 and tree <> $1 order by key`
+var readManagementSQL builtSQL = "select " + issueColumns + issueFrom + `
+	where issues.key in (
+		select key from issues where tree = $1
+		union all
+		select issue from issue_managers where tree = $1
+	)
+	order by (issues.tree <> $1), issues.key`
 
-func (s *Postgres) ManagedIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error) {
-	issues, err := queryIssues(ctx, tx, string(managedIssuesSQL), tree)
+// ReadManagement returns physical members first, then incoming managed issues. Membership
+// is decided by key before the projection, so a member that also has a manager row appears once.
+func (s *Postgres) ReadManagement(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error) {
+	issues, err := queryIssues(ctx, tx, string(readManagementSQL), tree)
 	if err != nil {
-		return nil, fmt.Errorf("read issues managed from %s: %w", tree, err)
+		return nil, fmt.Errorf("read management of %s: %w", tree, err)
 	}
 	return issues, nil
 }

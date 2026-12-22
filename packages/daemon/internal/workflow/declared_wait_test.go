@@ -232,7 +232,7 @@ func TestDeclaredWaitSendGuardDistinguishesTakenWorkFromNewWork(t *testing.T) {
 
 func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"unchanged", "completion", "held", "phase changed", "left workflow", "tree lingers", "fresh session", "run ended"} {
+	for _, name := range []string{"unchanged", "completion", "held", "phase changed", "left workflow", "tree lingers", "moved from lingering tree", "fresh session", "run ended"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
@@ -280,6 +280,28 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 					if err := recordtest.WriteIssue(ctx, tx, records, *issue); err != nil {
 						return err
 					}
+				case "moved from lingering tree":
+					oldRoot, destination := "LEGION-207", "LEGION-210"
+					until := silenceClock().Add(time.Hour)
+					for _, root := range []record.Issue{
+						{Key: oldRoot, Tree: oldRoot, Project: issue.Project, Title: "Old root",
+							Generation: 1, Phase: phase.Done, Status: "done", Rank: "A", LingerUntil: &until},
+						{Key: destination, Tree: destination, Project: issue.Project, Title: "Receiving root",
+							Generation: 1, Phase: phase.Admitted, Status: "todo", Rank: "B"},
+					} {
+						if _, err := recordtest.SeedAt(ctx, tx, records, root, root.Phase); err != nil {
+							return err
+						}
+					}
+					issue.Tree, issue.Parent = oldRoot, &destination
+					if err := recordtest.WriteIssue(ctx, tx, records, *issue); err != nil {
+						return err
+					}
+					if err := records.PutIssueManager(ctx, tx, issue.Key, record.Manager{
+						Tree: destination, ManagedAway: true, Operation: "53d3c7f4-fce4-45e6-8e68-9700f4aeb03d",
+					}); err != nil {
+						return err
+					}
 				case "fresh session":
 					if _, err := tx.Exec(ctx, "update claims set session = 'new-session' where token = $1", string(run.Claim)); err != nil {
 						return err
@@ -300,9 +322,9 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 			if kept.Wait == nil || kept.Wait.ID != run.Wait.ID {
 				t.Fatalf("%s lost the original declaration: %+v", name, kept.Wait)
 			}
-			if name == "unchanged" {
+			if name == "unchanged" || name == "moved from lingering tree" {
 				if kept.Wait.EndedAt != nil {
-					t.Fatalf("unchanged work ended its wait: %+v", kept.Wait)
+					t.Fatalf("%s ended the standing wait: %+v", name, kept.Wait)
 				}
 				return
 			}

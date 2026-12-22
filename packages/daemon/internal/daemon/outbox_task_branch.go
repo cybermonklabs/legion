@@ -85,7 +85,7 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 	if err != nil {
 		return err
 	}
-	if root != nil && root.Lingers() {
+	if root != nil && record.EnvironmentLingers(issue, *root) {
 		r.log.Info("outbox task branch of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key,
 			"task", payload.Task, "tree", issue.Tree)
 		return nil

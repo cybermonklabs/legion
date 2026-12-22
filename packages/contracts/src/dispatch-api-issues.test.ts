@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import type { paths } from "./dispatch-api-v2";
 import { IssueEventChangesSchema } from "./dispatch-api-issues";
+import type { paths } from "./dispatch-api-v2";
 
 const receipt = {
   operation: "b0b9c33b-5a5b-462e-b785-6a4225da2ee0",

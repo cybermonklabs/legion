@@ -416,7 +416,7 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 	}
 	// The close suspends every claim once, the merger whose READY the merge ended among them: no
 	// transition suspends a worker of its own.
-	suspended := superviseRequests(t, pool, "suspend")
+	suspended := superviseRequests(t, pool, "tree_linger_suspend")
 	if !sameCounts(suspended, everyClaim) {
 		t.Fatalf("linger suspended %v, want each tree claim once: %v", suspended, everyClaim)
 	}

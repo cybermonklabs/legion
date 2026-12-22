@@ -319,9 +319,11 @@ exports_files(
         "e2e/issue-create-receiver.sh",
     ],
     visibility = [
+        "//packages/daemon/internal/admit:__pkg__",
         "//packages/daemon/internal/core/workflow:__pkg__",
         "//packages/daemon/internal/dispatch:__pkg__",
         "//packages/daemon/internal/record:__pkg__",
+        "//packages/daemon/internal/workflow:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/cipher/identity/kubernetes:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",

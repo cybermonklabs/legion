@@ -4664,22 +4664,21 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	case "suspend_session", "forget_session":
 		return r.takeoverSession(ctx, row, payload, token)
 	}
-	if issue.ManagedAway && payload.Tree == issue.Tree && (payload.Op == "tree_close" ||
-		payload.Op == "suspend" && payload.Reason == record.TreeLingerReason(issue.Tree)) {
+	if issue.ManagedAway && payload.Tree == issue.Tree &&
+		(payload.Op == "tree_close" || payload.Op == record.SuperviseTreeLingerSuspend) {
 		return nil
 	}
 	if err := r.waitForMarkedMergerStart(ctx, row, issue, payload, token); err != nil {
 		return err
 	}
-	// A close row of the issue's own tree runs through that tree's cleanup reservation. A suspend
-	// or tree close of a tree the issue has since left runs through stopInLeftTree; the checks below
-	// decide every other row.
+	// A close of the issue's own tree runs through its cleanup reservation. A suspend, tree linger
+	// suspension, or tree close of a tree the issue has left runs through stopInLeftTree.
 	if payload.Op == "tree_close" && payload.Tree == issue.Tree {
 		if handled, err := r.reservedTreeClose(ctx, row, payload, token); handled || err != nil {
 			return err
 		}
 	}
-	if (payload.Op == "suspend" || payload.Op == "tree_close") && payload.Tree != issue.Tree {
+	if (payload.Op == "suspend" || payload.Op == record.SuperviseTreeLingerSuspend || payload.Op == "tree_close") && payload.Tree != issue.Tree {
 		return r.stopInLeftTree(ctx, row, payload, issue, token)
 	}
 	// A look's retirement names a look that has ended, of a check that may have closed since or of
@@ -5561,7 +5560,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return r.awaitFirstMessageTurn(row, issue.Key, token, machine.Claim())
 		}
 		return nil
-	case "suspend", "step_stop":
+	case "suspend", record.SuperviseTreeLingerSuspend, "step_stop":
 		// A step stop is a suspend of the process of the step a stopped task ran (workflow's
 		// stopTask): the same fence, the same source (the daemon), so the session stays, the
 		// step's pending task retires with it (supervise's RetiresPhaseTask), the stranded report
@@ -5975,13 +5974,13 @@ func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, is
 	return "", true, nil
 }
 
-// stopInLeftTree handles a suspend or tree close that names a tree its issue has left. It stops a
-// machine only while the claim still stands in payload.Tree, waits for a stored claim in that tree
-// until its machine is available, and otherwise finishes without acting. The claim is the one the
-// row names, else its role's own token (record.SuperviseRequest.ClaimOf), which supervise reads
-// once and hands down: two claims of one issue can hold one role (a numbered agent of it,
-// `<role>-<n>`, on its own claim beside the role's own claim) — and a row of the old tree's close
-// names each claim that is not its role's own (workflow's claimTargets).
+// stopInLeftTree handles a suspend, tree linger suspension, or tree close that names a tree its
+// issue has left. It stops a machine only while the claim still stands in payload.Tree, waits for
+// a stored claim in that tree until its machine is available, and otherwise finishes without
+// acting. The claim is the one the row names, else its role's own token (record.SuperviseRequest.ClaimOf),
+// which supervise reads once and hands down: two claims of one issue can hold one role (a numbered
+// agent of it, `<role>-<n>`, on its own claim beside the role's own claim), and a row of the old
+// tree's close names each claim that is not its role's own (workflow's claimTargets).
 // This row and a new-tree start run on the issue's lifecycle lane, so the claim cannot be
 // re-pointed between this check and the suspension. A stop this call completes wakes the old
 // tree's close rows; this row releases no tree resources itself.
@@ -8450,7 +8449,7 @@ func (r *outbox) issueBranch(ctx context.Context, row record.OutboxRow, payload 
 	if err != nil {
 		return err
 	}
-	if root != nil && root.Lingers() {
+	if root != nil && record.EnvironmentLingers(issue, *root) {
 		r.log.Info("outbox issue branch of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key, "tree", issue.Tree)
 		return nil
 	}

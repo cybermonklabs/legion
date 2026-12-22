@@ -7,6 +7,8 @@
 --     raise exception 'cannot roll back while a takeover is pending or after one has transferred management';
 --   end if;
 -- end $$;
+-- update outbox set payload = jsonb_set(payload, '{op}', '"suspend"')
+--   where kind = 'supervise' and payload->>'op' = 'tree_linger_suspend';
 -- delete from take_ins where kind = 'takeover';
 -- drop table issue_managers, takeover_acknowledgements;
 -- alter table take_ins alter column parent set not null, drop column kind, drop column revision, drop column acknowledged;
@@ -31,7 +33,14 @@ create table takeover_acknowledgements (
 create table issue_managers (
     issue text primary key,
     tree text not null,
-    parent text not null default '',
+    managed_away boolean not null default false,
     ending_session text not null default '',
     operation uuid not null
 );
+
+create index issue_managers_tree on issue_managers (tree);
+
+-- Prior releases identify a queued linger suspension only by the writer's reason text.
+update outbox set payload = jsonb_set(payload, '{op}', '"tree_linger_suspend"')
+    where kind = 'supervise' and payload->>'op' = 'suspend'
+      and payload->>'reason' = ('the tree of ' || (payload->>'tree') || ' lingers');
