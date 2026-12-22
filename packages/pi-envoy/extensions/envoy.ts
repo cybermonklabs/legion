@@ -7612,8 +7612,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // The host roster identifies a task subagent even if there is no transcript on disk.
   const isSubagent = subagentSessionCheck();
 
-  const releaseDirectSubagent = async (parentID: string, topic: string) => {
-    if (!directSubagents.delete(topic) || !sessionOpen(parentID) || shuttingDown) return;
+  const releaseDirectSubagent = async (parentID: string, topic: string, route: DirectSubagent) => {
+    if (directSubagents.get(topic) !== route || !sessionOpen(parentID) || shuttingDown) return;
+    directSubagents.delete(topic);
     pendingSubagentRemovals.add(topic);
     await releaseSubagentInterests(parentID, [topic]);
   };
@@ -7636,11 +7637,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
         void inTopicTurns(
           [topic],
-          async () => {
-            if (directSubagents.get(topic) === child) {
-              await releaseDirectSubagent(parentID, topic);
-            }
-          },
+          () => releaseDirectSubagent(parentID, topic, child),
           sharedInterestTurns
         ).catch((error: unknown) =>
           logger.warn("envoy: could not release a removed subagent's reply address", {
@@ -7699,7 +7696,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               error: messageFor(error),
             });
           }
-          await releaseDirectSubagent(parentID, topic).catch((error: unknown) =>
+          await releaseDirectSubagent(parentID, topic, child).catch((error: unknown) =>
             logger.warn("envoy: could not release the task subagent's reply address", {
               error: messageFor(error),
             })
@@ -7739,7 +7736,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
       await inTopicTurns(
         [topic],
-        () => releaseDirectSubagent(parentID, topic),
+        async () => {
+          if (child.target === target) await releaseDirectSubagent(parentID, topic, child);
+        },
         sharedInterestTurns
       );
     },
