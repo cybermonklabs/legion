@@ -2,9 +2,9 @@
 //
 // The use form beside a request already pending that holds one of its names. The command rows run
 // the built binary against heldBroker, which refuses the first ask REQUEST_PENDING as the broker
-// does (requests.Machine.Create), with a box's key dir as the signer: a box keeps no note of its
-// requests, so the command finds the request in the refusal alone. Against the real broker, with
-// the notes a sign-in keeps, pending_join_linux_test.go.
+// does (requests.Machine.Create), with a box's key dir as the signer, so the command finds the
+// request in the refusal. Against the real broker, with two sessions of one sign-in,
+// pending_join_linux_test.go.
 package main
 
 import (
@@ -17,8 +17,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/cipheraddr"
 )
 
 // heldRequestID is the request heldBroker refuses the first ask over, and heldRefusal the broker's
@@ -130,8 +128,8 @@ func TestAUseCommandRefusedOverAPendingRequestWaitsForItAndAsksNoMore(t *testing
 			name: "--wait 0s", refusal: heldRefusal, wait: "0s", exit: exitPending,
 			calls: []string{ask, read},
 			says: []string{
-				"request " + heldRequestID + " to ", " holds one or more of these secrets and is waiting for approval",
-				"is still waiting for approval; nothing was asked and nothing was run. Check it with: agent-secrets status " + heldRequestID + "\n",
+				"request " + heldRequestID + " to ", " holds one or more of these secrets, asks for other secrets, another --target or another --ttl, and is waiting for approval",
+				"is still waiting for approval; no new request was made and nothing was run. Check it with: agent-secrets status " + heldRequestID + "\n",
 			},
 		},
 		{
@@ -172,68 +170,6 @@ func TestAUseCommandRefusedOverAPendingRequestWaitsForItAndAsksNoMore(t *testing
 				t.Errorf("stderr = %q: a refusal the command waited out is said as a refusal", stderr)
 			}
 		})
-	}
-}
-
-// TestAPendingNoteBlocksAndServesAsTheBrokerJoins pins what a note of a pending request says of
-// an ask (pendingNote): a request that asked for names blocks every ask holding one of them, and
-// serves only an ask for exactly its names and target, as the broker joins an ask to it; a request
-// only an ask was refused over blocks every ask holding all of that ask's names, and serves none;
-// a note of the id alone, which an agent-secrets of an earlier release writes, blocks nothing.
-func TestAPendingNoteBlocksAndServesAsTheBrokerJoins(t *testing.T) {
-	t.Parallel()
-	asked := askedNote(noteSource{}, []string{"B", "A"}, nil)
-	targeted := askedNote(noteSource{}, []string{"GITHUB_X"}, []string{"example-org"})
-	refused := blockedNote(noteSource{}, []string{"C", "A"})
-	for _, row := range []struct {
-		name             string
-		note             pendingNote
-		names, locations []string
-		blocks, serves   bool
-	}{
-		{"its names, in another order", asked, []string{"A", "B"}, nil, true, true},
-		{"one of its names", asked, []string{"A"}, nil, true, false},
-		{"its names and one more", asked, []string{"A", "B", "C"}, nil, true, false},
-		{"none of its names", asked, []string{"C"}, nil, false, false},
-		{"its names for a target", asked, []string{"A", "B"}, []string{"example-org"}, true, false},
-		{"its name and target", targeted, []string{"GITHUB_X"}, []string{"example-org"}, true, true},
-		{"its name for another target", targeted, []string{"GITHUB_X"}, []string{"other-org"}, true, false},
-		{"its name for no target", targeted, []string{"GITHUB_X"}, nil, true, false},
-		{"the refused ask's names", refused, []string{"A", "C"}, nil, true, false},
-		{"the refused ask's names and one more", refused, []string{"A", "B", "C"}, nil, true, false},
-		{"one of the refused ask's names", refused, []string{"A"}, nil, false, false},
-		{"a note of the id alone", pendingNote{}, []string{"A"}, nil, false, false},
-	} {
-		if got := row.note.blocks(row.names); got != row.blocks {
-			t.Errorf("%s: %+v blocks %q = %t, want %t", row.name, row.note, row.names, got, row.blocks)
-		}
-		if got := row.note.serves(row.names, row.locations); got != row.serves {
-			t.Errorf("%s: %+v serves %q %q = %t, want %t", row.name, row.note, row.names, row.locations, got, row.serves)
-		}
-	}
-}
-
-// TestANoteNamesTheEnrollmentAndBrokerItWasAskedAt pins sourceOf, which a command compares with
-// each note's source before it reads the note: two enrollments, as a person's new sign-in makes,
-// and two broker addresses, as a broker's move to another public URL makes, each give another
-// source, and the broker's address is in it only as its SHA-256, never as text.
-func TestANoteNamesTheEnrollmentAndBrokerItWasAskedAt(t *testing.T) {
-	t.Parallel()
-	broker := newClient(cipheraddr.New("https://broker.example"))
-	moved := newClient(cipheraddr.New("https://broker-moved.example"))
-	first, next := &fileSigner{enrollmentID: "enr-first"}, &fileSigner{enrollmentID: "enr-next"}
-	source := sourceOf(broker, first)
-	if again := sourceOf(broker, &fileSigner{enrollmentID: "enr-first"}); again != source {
-		t.Errorf("one enrollment at one broker gives %+v, then %+v; want one source", source, again)
-	}
-	if other := sourceOf(broker, next); other == source || other.Broker != source.Broker {
-		t.Errorf("another enrollment at the same broker gives %+v beside %+v; want another enrollment and the same broker", other, source)
-	}
-	if other := sourceOf(moved, first); other == source || other.Enrollment != source.Enrollment {
-		t.Errorf("the same enrollment at another broker address gives %+v beside %+v; want the same enrollment and another broker", other, source)
-	}
-	if source.Enrollment != "enr-first" || len(source.Broker) != 64 || strings.Contains(source.Broker, "broker.example") {
-		t.Errorf("source = %+v; want the enrollment and the address's SHA-256 in hex alone", source)
 	}
 }
 

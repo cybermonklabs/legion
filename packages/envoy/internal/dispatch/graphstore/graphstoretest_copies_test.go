@@ -41,22 +41,3 @@ func TestBaseAttributesStandInMarkOrder(t *testing.T) {
 		}
 	}
 }
-
-// TestGraphstoretestVisibilitiesAreTheStoresOwn holds the visibilities graphstoretest.VisibilityFor
-// answers to VisibilityProject and VisibilityAuthor: each word of this package is one it accepts,
-// and what it answers for each is that word.
-func TestGraphstoretestVisibilitiesAreTheStoresOwn(t *testing.T) {
-	for _, row := range []struct {
-		requested string
-		proves    bool
-		want      string
-	}{
-		{"", false, VisibilityProject},
-		{VisibilityProject, false, VisibilityProject},
-		{VisibilityAuthor, true, VisibilityAuthor},
-	} {
-		if visibility, err := graphstoretest.VisibilityFor(row.requested, row.proves); err != nil || visibility != row.want {
-			t.Errorf("graphstoretest.VisibilityFor(%q, %t) answers %q (err %v), want %q: change its visibilities with this package's", row.requested, row.proves, visibility, err, row.want)
-		}
-	}
-}

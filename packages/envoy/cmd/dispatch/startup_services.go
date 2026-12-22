@@ -217,6 +217,7 @@ func (startup *startupState) configureRuntime() {
 	// the outbox's counter at zero. The API adds the gauges of the mention sends it holds behind
 	// an earlier event to it (api.Deps.Metrics), and the outbox those of its fallback copies.
 	met := metrics.New()
+	database.Pool.RegisterGitHubGraphQLMetrics(met)
 	registerStreamMetric(met, startup.presence)
 	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_entries", "Number of cached (document, version) entries in the question-blocks cache", func() int64 {
 		entries, _ := refs.DefaultQuestionBlocksCache().Stats()
@@ -385,6 +386,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.IssueCreateScope = boot.IssueCreateScope
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
+	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
 	// main starts the search items worker (startStoreLoops, api.RunSearchItemsWorker) before it
 	// serves, in every process, so no search drains the queue itself (api.Deps.SearchItemsWorkerRuns).

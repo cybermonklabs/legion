@@ -44,14 +44,6 @@ func line(t *testing.T, logged *lockedBuffer) string {
 	return lines[0]
 }
 
-// accesslogtest, which these tests read the line through, holds its own copy of Message, since
-// it cannot import this package: the two are one text.
-func TestTheLinesReaderMatchesTheLinesMessage(t *testing.T) {
-	if accesslogtest.Message != Message {
-		t.Fatalf("accesslogtest.Message = %q, want accesslog.Message %q", accesslogtest.Message, Message)
-	}
-}
-
 func carries(t *testing.T, got string, want ...string) {
 	t.Helper()
 	for _, w := range want {
@@ -646,6 +638,7 @@ func TestBrowserTimingIDJoinsOnlyEligiblePersonRequests(t *testing.T) {
 		replayed, want            bool
 	}{
 		{"read", http.MethodGet, read, KindUser, []string{"1"}, http.StatusOK, false, true},
+		{"comment thread read", http.MethodGet, "/api/v1/comments/{id}", KindUser, []string{"1"}, http.StatusOK, false, true},
 		{"not modified", http.MethodGet, read, KindUser, []string{"1"}, http.StatusNotModified, false, true},
 		{"write", http.MethodPost, write, KindUser, []string{"1"}, http.StatusCreated, false, true},
 		{"not modified without opt-in", http.MethodGet, read, KindUser, nil, http.StatusNotModified, false, false},

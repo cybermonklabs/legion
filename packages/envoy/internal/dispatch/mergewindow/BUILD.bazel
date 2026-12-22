@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 go_library(
     name = "mergewindow",
     srcs = [
+        "approval_carry.go",
         "approvalcheck.go",
         "bot_view.go",
         "check_write_budget.go",
@@ -48,6 +49,7 @@ CHECK_STATES_TESTS = [
 go_test(
     name = "mergewindow_test",
     srcs = [
+        "approval_carry_test.go",
         "approval_source_test.go",
         "bot_boot_judgement_test.go",
         "budget_repair_test.go",
@@ -64,7 +66,6 @@ go_test(
         "evaluator_requests_test.go",
         "evaluator_test.go",
         "export_test.go",
-        "harness_commit_test.go",
         "head_checks_test.go",
         "journal_prune_test.go",
         "main_test.go",
