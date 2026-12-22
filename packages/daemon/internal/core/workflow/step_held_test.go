@@ -449,6 +449,59 @@ func TestAHeldIssueFinalTakeKeepsItsWitness(t *testing.T) {
 	}
 }
 
+func TestS5AttestedOpenPullPassAcceptsReturnAfterLosingAncestry(t *testing.T) {
+	t.Parallel()
+	open := heldPullRequest("h2")
+	for _, attests := range []bool{false, true} {
+		start := held()
+		start.Attests = attests
+		a := &start.Tasks[0]
+		a.Line = append(a.Line[:2:2], a.Line[5])
+		a.AttestationTargets = []string{}
+		a.PassedHead, a.PassedHeadOnMain = "h0", true
+		a.PullRepo, a.PullNumber, a.PullState, a.PullHead = open.Repo, open.Number, open.State, open.Head
+		a.DepartingPull.Known = true
+		if !onMain(*a) || !implements(*a) {
+			t.Fatal("the probe must start with an implementing task whose old passed head is on main")
+		}
+
+		atMerge, effects := Step(start, pullRequestAt(300, open, true))
+		if a := atMerge.Tasks[0]; a.At != 3 || a.State != TaskRunning || a.Wait != "" || onMain(a) == attests {
+			t.Fatalf("attests=%t: held pass did not reach its merge with the expected ancestry: task=%+v effects=%v",
+				attests, a, effectKinds(effects))
+		}
+		if a := atMerge.Tasks[0]; attests && (a.PassedHead != "h2" || a.PassedHeadOnMain || a.TakenMerge.Number != 0) {
+			t.Fatalf("attesting pass did not lose only the old head's ancestry: %+v", a)
+		}
+		back, effects := Step(atMerge, NewBackward(400, Backward{Task: "a", Role: Merger,
+			To: Implementing, ReturnTo: 2, By: cMerger, Reason: "redo"}))
+		if !attests {
+			if a := back.Tasks[0]; a.At != 3 || a.Pass != start.Tasks[0].Pass || len(effects) != 1 ||
+				effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != "BACKWARD_REFUSED" {
+				t.Fatalf("non-attesting control allowed a return despite retaining ancestry: task=%+v effects=%+v", a, effects)
+			}
+			continue
+		}
+		if a := back.Tasks[0]; a.At != 2 || a.Pass != start.Tasks[0].Pass+1 {
+			t.Fatalf("attesting task did not return: task=%+v effects=%+v", a, effects)
+		}
+
+		run, _ := entryRun(back.Runs, "a", 2, Implementer)
+		report := implementerReport()
+		report.Key, report.Entry = "new-open-pull-pass-after-return", run.Entry
+		ready, effects := Step(back, NewReport(500, report))
+		if a := ready.Tasks[0]; a.At != 3 || a.Wait != "" || onMain(a) {
+			t.Fatalf("new implementation did not stand at the merge off main: task=%+v effects=%+v", a, effects)
+		}
+		merged := open
+		merged.State = PullRequestMerged
+		final, effects := Step(ready, NewPullRequest(600, PullRequestEvent{Task: "a", Cause: CauseMergeEntry, PullRequest: merged}))
+		if a := final.Tasks[0]; !isDone(a) || !onMain(a) || a.Pass != start.Tasks[0].Pass+1 {
+			t.Fatalf("handed merge did not restore on-main evidence after the return: task=%+v effects=%+v", a, effects)
+		}
+	}
+}
+
 // heldPullRequest is task a's pull request #42, open at head on the issue's own branch, whose
 // working copy is the issue's.
 func heldPullRequest(head string) PullRequest {
