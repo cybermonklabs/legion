@@ -47,8 +47,6 @@ bazel_dep(name = "rules_oci", version = "2.3.5")
 
 oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
 
-# The pgvector-textsearch row: testpg.Image, which //packages/envoy/internal/testpg:testpg_test
-# starts.
 oci.pull(
     name = "ci_pgvector_textsearch",
     digest = "sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442",
