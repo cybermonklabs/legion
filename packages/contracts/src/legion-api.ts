@@ -962,15 +962,15 @@ const legionWakeWaiting = z.object({
  * daemon adds must be read rather than refuse the whole state. The daemon always writes
  * `experiment`, `variant` and `mode`; the reader takes them as optional, since no plugin code reads
  * them (LEGION_ANSWER_READS). `plan` (contract 220) is the group the arm set at the draw, `owner`
- * or `default`, which the issue runs on for its whole life whatever the settings say later; it is
- * absent where the arm named none, and a string rather than an enum, so a group a later daemon
- * carries out is read rather than refuse the state. */
+ * or `default`, and is absent where the arm named none. `ownerPlanSelected` marks a default draw
+ * whose first step selected an owner's plan in any generation. It does not change the draw. */
 const legionAssignment = z.object({
   experiment: nonEmptyString.optional(),
   variant: z.string().optional(),
   mode: z.string().optional(),
   drawnAt: timestamp.optional(),
   plan: nonEmptyString.optional(),
+  ownerPlanSelected: z.boolean().optional(),
 });
 
 /** `api.PodHoldView` — the standing hold of an issue's pod (contract 246): why the daemon's idle
