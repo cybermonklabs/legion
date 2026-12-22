@@ -1,0 +1,3932 @@
+{
+  "schema": 1,
+  "run_id": "fanout-table-scan-kill",
+  "status": "complete",
+  "failures": [],
+  "attempt": {
+    "pod_uid": "fanout-table-scan-kill",
+    "started_at": "2026-12-21T12:00:00Z",
+    "ended_at": "2026-12-21T12:24:00Z",
+    "deadline_at": "2026-12-21T16:00:00Z"
+  },
+  "job": {
+    "namespace": "builds",
+    "name": "envoy-harness-fanout-table-scan-kill",
+    "uid": "fanout-table-scan-kill",
+    "pod_name": "envoy-harness-fanout-table-scan-kill-0"
+  },
+  "run": {
+    "file": "runs/native/scan/kill-delivering-replica-p2-s20903.yaml",
+    "file_sha256": "4b2b225d34580aeb4533f0ab784e9363983b10bb5fa6909855ab968b2bf2866c",
+    "checks": [
+      "fanout-v-bench-run"
+    ],
+    "variant": "normal",
+    "effective": {
+      "audit": null,
+      "builds": [
+        {
+          "before_counters": false,
+          "commit": "benchmark",
+          "controls": [],
+          "digest": "",
+          "flags": {},
+          "ldflags": [],
+          "program": "fanoutproto",
+          "relay_log_setting": "",
+          "settings": {
+            "ENVOY_FANOUT_BATCH": "256"
+          },
+          "tags": []
+        },
+        {
+          "before_counters": false,
+          "commit": "",
+          "controls": [],
+          "digest": "",
+          "flags": {},
+          "ldflags": [],
+          "program": "nats-server",
+          "relay_log_setting": "",
+          "settings": {},
+          "tags": [],
+          "version": "2.15.4"
+        }
+      ],
+      "checks": [
+        "fanout-v-bench-run"
+      ],
+      "corpus": null,
+      "dispatch": "",
+      "driver": "native",
+      "executor": "load",
+      "expect_fail": [],
+      "external_test": null,
+      "harness": {
+        "commit": "",
+        "controls": []
+      },
+      "knobs": {},
+      "must_pass": false,
+      "native": {
+        "deciding": true,
+        "layout": "scan",
+        "partitions": 2,
+        "stopped_replicas": 0
+      },
+      "nats": {
+        "memory": "",
+        "sized_from": null
+      },
+      "observer_server": "",
+      "observers": [],
+      "phases": [
+        {
+          "axes": {},
+          "decision_trace": "off",
+          "duration": "15m0s",
+          "events": [
+            {
+              "at": "9m0s",
+              "event": "kill_delivering_replica",
+              "messages_after_move": 200
+            }
+          ],
+          "fault": null,
+          "name": "kill-delivering-replica",
+          "profile": "",
+          "ramp": "2m0s",
+          "replay_rate_per_s": null,
+          "scale": "10",
+          "step_duration": "",
+          "steps": []
+        }
+      ],
+      "programs": [
+        {
+          "edge": false,
+          "generations": [],
+          "machine_id": "",
+          "mode": "",
+          "program": "fanoutproto"
+        }
+      ],
+      "results_folder": "",
+      "rule_overrides": [],
+      "seed": 20903,
+      "session_assignment": [],
+      "settle": {
+        "bound": "2m"
+      },
+      "variant": ""
+    },
+    "observers": [
+      "core"
+    ],
+    "observers_override": null,
+    "expect_fail": [],
+    "must_pass": true,
+    "knobs": {}
+  },
+  "harness": {
+    "commit": "0000000000000000000000000000000000000000",
+    "controls": [],
+    "loadgen_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "go_version": "go1.26"
+  },
+  "builds": [],
+  "execution": {
+    "executor": "load"
+  },
+  "load_offered": true,
+  "cluster": {
+    "accounts": [
+      {
+        "jetstream": true,
+        "name": "NOTIFICATIONS"
+      }
+    ],
+    "chart_archive": {
+      "path": "infra/internal/natschart/nats-2.15.1.tgz",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "config_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "fanout_max_unsettled": {
+      "0": 256,
+      "1": 256
+    },
+    "fanout_requests": {
+      "layout": "scan",
+      "artifact": "fanout-table-trace-scan-kill.jsonl.gz",
+      "requests": 790,
+      "admission_requests": 0
+    },
+    "native_setup": {
+      "changes": [],
+      "fanout_grant": {
+        "publish": [],
+        "subscribe": []
+      },
+      "layout": "scan",
+      "partitions": 2,
+      "stream_limits": {
+        "Mailboxes": 1000000000,
+        "Notifications": 2000000000,
+        "Control": 397410304
+      },
+      "streams": {
+        "ENVOY_CONTROL": {
+          "name": "ENVOY_CONTROL",
+          "subjects": [
+            "notifications.envoy.control.\u003e"
+          ],
+          "retention": "limits",
+          "max_consumers": 0,
+          "max_msgs": 0,
+          "max_bytes": 397410304,
+          "discard": "new",
+          "max_age": 172800000000000,
+          "max_msgs_per_subject": 0,
+          "storage": "file",
+          "num_replicas": 3,
+          "duplicate_window": 120000000000,
+          "deny_delete": true,
+          "deny_purge": true,
+          "compression": "none",
+          "allow_direct": false,
+          "mirror_direct": false,
+          "consumer_limits": {},
+          "metadata": {
+            "envoy_stream_id": "control"
+          },
+          "allow_msg_ttl": false
+        },
+        "ENVOY_MAILBOXES": {
+          "name": "ENVOY_MAILBOXES",
+          "subjects": [
+            "notifications.envoy.mailbox.\u003e"
+          ],
+          "retention": "limits",
+          "max_consumers": 0,
+          "max_msgs": 0,
+          "max_bytes": 0,
+          "discard": "new",
+          "max_age": 0,
+          "max_msgs_per_subject": 0,
+          "storage": "file",
+          "num_replicas": 3,
+          "duplicate_window": 259200000000000,
+          "deny_purge": true,
+          "compression": "none",
+          "republish": {
+            "src": "notifications.envoy.mailbox.session.\u003e",
+            "dest": "envoy.live.session.\u003e"
+          },
+          "allow_direct": false,
+          "mirror_direct": false,
+          "consumer_limits": {},
+          "allow_msg_ttl": true
+        },
+        "ENVOY_NOTIFICATIONS": {
+          "name": "ENVOY_NOTIFICATIONS",
+          "subjects": [
+            "notifications.agent.\u003e",
+            "notifications.dispatch.\u003e",
+            "notifications.github.\u003e",
+            "notifications.slack.\u003e",
+            "notifications.legion.\u003e",
+            "notifications.ghostwispr.\u003e",
+            "notifications.whatsapp.\u003e",
+            "notifications.team.\u003e",
+            "notifications.envoy.exceptions.notifications.agent.\u003e",
+            "notifications.envoy.exceptions.notifications.team.\u003e",
+            "notifications.envoy.kept.\u003e",
+            "notifications.envoy.resume.\u003e",
+            "notifications.envoy.takeover.\u003e",
+            "notifications.envoy.fanout.owner.\u003e",
+            "notifications.envoy.context.\u003e",
+            "notifications.envoy.retire.\u003e",
+            "notifications.envoy.authority.repository.\u003e",
+            "notifications.envoy.authority.pass",
+            "notifications.envoy.authority.index",
+            "notifications.envoy.deadletter.\u003e",
+            "notifications.envoy.agentinput.cut",
+            "private.*.notifications.legion.*.wake",
+            "notifications.load.\u003e"
+          ],
+          "retention": "limits",
+          "max_consumers": 0,
+          "max_msgs": 0,
+          "max_bytes": 2000000000,
+          "discard": "new",
+          "max_age": 259200000000000,
+          "max_msgs_per_subject": 0,
+          "storage": "file",
+          "num_replicas": 3,
+          "duplicate_window": 259200000000000,
+          "deny_delete": true,
+          "deny_purge": true,
+          "compression": "none",
+          "allow_direct": false,
+          "mirror_direct": false,
+          "consumer_limits": {},
+          "metadata": {
+            "envoy_stream_id": "notifications"
+          },
+          "allow_msg_ttl": false
+        }
+      }
+    },
+    "nats_server_version": "2.15.4",
+    "servers": [
+      {
+        "client_port": 4222,
+        "monitor_port": 8222,
+        "name": "nats-0",
+        "prof_port": 6060,
+        "server_id": "NFANOUTTABLE0"
+      },
+      {
+        "client_port": 4223,
+        "monitor_port": 8223,
+        "name": "nats-1",
+        "prof_port": 6061,
+        "server_id": "NFANOUTTABLE1"
+      },
+      {
+        "client_port": 4224,
+        "monitor_port": 8224,
+        "name": "nats-2",
+        "prof_port": 6062,
+        "server_id": "NFANOUTTABLE2"
+      }
+    ],
+    "streams": []
+  },
+  "programs": [],
+  "programs_not_run": [],
+  "routes": [],
+  "not_run": [],
+  "phases": [
+    {
+      "answers": {
+        "send_direct": {
+          "count": 200,
+          "p50_ms": 6,
+          "p99_ms": 24,
+          "max_ms": 54,
+          "by_status": {
+            "ok": 200
+          }
+        },
+        "send_role": {
+          "count": 0,
+          "p50_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "by_status": {}
+        },
+        "publish": {
+          "count": 10000,
+          "p50_ms": 4,
+          "p99_ms": 16,
+          "max_ms": 36,
+          "by_status": {
+            "ok": 10000
+          }
+        },
+        "webhook": {
+          "count": 0,
+          "p50_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "by_status": {}
+        }
+      },
+      "comparison_cut_at": "2026-12-21T12:23:00Z",
+      "copy_lag": {
+        "count": 30000,
+        "p50_ms": 55,
+        "p99_ms": 400,
+        "max_ms": 1500
+      },
+      "counts": {
+        "stored": 10000,
+        "eligible": 40000,
+        "delivered": 40000,
+        "delivered_twice": 0,
+        "lost": 0,
+        "withheld": 0,
+        "absent": 0,
+        "gaps": 0,
+        "storage_to_receipt": {
+          "count": 40000,
+          "p50_ms": 18,
+          "p99_ms": 140,
+          "max_ms": 400
+        }
+      },
+      "decision_trace": {
+        "intended": "off",
+        "observed": "off"
+      },
+      "ended_at": "2026-12-21T12:22:00Z",
+      "events": [
+        "kill_delivering_replica"
+      ],
+      "fanout_streams": {
+        "ENVOY_CONTROL": {
+          "bytes": 698720,
+          "messages": 352,
+          "max_bytes": 1000000000,
+          "read_at": "2026-12-21T12:23:00Z"
+        },
+        "ENVOY_MAILBOXES": {
+          "bytes": 59971560,
+          "messages": 33902,
+          "max_bytes": 1000000000,
+          "read_at": "2026-12-21T12:23:00Z"
+        },
+        "ENVOY_NOTIFICATIONS": {
+          "bytes": 12023980,
+          "messages": 10077,
+          "max_bytes": 1000000000,
+          "read_at": "2026-12-21T12:23:00Z"
+        }
+      },
+      "fault": null,
+      "jetstream_api_requests": {
+        "from": "2026-12-21T12:07:00Z",
+        "to": "2026-12-21T12:22:00Z",
+        "requests": 900000,
+        "per_s": 1000,
+        "by_family": {
+          "DIRECT.GET": 600000,
+          "STREAM.INFO": 300000
+        }
+      },
+      "kv_writes_per_s": {
+        "envoy_fanout": 4,
+        "envoy_session_positions": 30
+      },
+      "lost_copies": {
+        "stored": 0,
+        "absent": 0,
+        "unreadable": 0
+      },
+      "lost_deliveries": [],
+      "name": "kill-delivering-replica",
+      "offered": {
+        "live_sessions": 400,
+        "session_starts_and_ends_per_min": {
+          "starts": 0,
+          "ends": 0
+        },
+        "stored_per_s_by_family": {
+          "topic": 4
+        },
+        "recipients_per_message_by_kind": {
+          "session": 4
+        },
+        "registrations_per_s": 0,
+        "topics_per_session": 3,
+        "roles_held": 0,
+        "role_sends_per_s": 0,
+        "webhook_deliveries_per_s": {},
+        "burst": 0,
+        "question_map_per_s": 0,
+        "keep_alives_per_s": 0
+      },
+      "prepared_at": "2026-12-21T12:04:30Z",
+      "profile": {
+        "axes": {},
+        "provisional": false,
+        "scale": "10",
+        "seed": 20903,
+        "steps": null,
+        "version": "measured-synthetic"
+      },
+      "ramp_end_at": "2026-12-21T12:07:00Z",
+      "replay_rate_per_s": null,
+      "settled_at": "2026-12-21T12:23:00Z",
+      "started_at": "2026-12-21T12:05:00Z",
+      "step": 0,
+      "stored_kinds": {
+        "full_store_from": null,
+        "stores": [
+          {
+            "stream": "ENVOY_MAILBOXES",
+            "filter": null,
+            "last_seq": 33909,
+            "read": 33902,
+            "started_at": "2026-12-21T12:23:00Z",
+            "ended_at": "2026-12-21T12:23:01Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "KV_envoy_fanout",
+            "filter": null,
+            "last_seq": 623,
+            "read": 616,
+            "started_at": "2026-12-21T12:23:01Z",
+            "ended_at": "2026-12-21T12:23:02Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "KV_envoy_fanout_liveness",
+            "filter": null,
+            "last_seq": 29,
+            "read": 22,
+            "started_at": "2026-12-21T12:23:02Z",
+            "ended_at": "2026-12-21T12:23:03Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "KV_envoy_session_positions",
+            "filter": null,
+            "last_seq": 447,
+            "read": 440,
+            "started_at": "2026-12-21T12:23:03Z",
+            "ended_at": "2026-12-21T12:23:04Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "KV_envoy_presence",
+            "filter": null,
+            "last_seq": 227,
+            "read": 220,
+            "started_at": "2026-12-21T12:23:04Z",
+            "ended_at": "2026-12-21T12:23:05Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "ENVOY_CONTROL",
+            "filter": null,
+            "last_seq": 359,
+            "read": 352,
+            "started_at": "2026-12-21T12:23:05Z",
+            "ended_at": "2026-12-21T12:23:06Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "ENVOY_NOTIFICATIONS",
+            "filter": [
+              "notifications.envoy.authority.index",
+              "notifications.envoy.authority.pass",
+              "notifications.envoy.authority.repository.*.*",
+              "notifications.envoy.fanout.owner.*",
+              "notifications.envoy.retire.*",
+              "notifications.legion.*.wake",
+              "private.*.notifications.legion.*.wake"
+            ],
+            "last_seq": 84,
+            "read": 77,
+            "started_at": "2026-12-21T12:23:06Z",
+            "ended_at": "2026-12-21T12:23:07Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              }
+            },
+            "no_kind_subjects": []
+          }
+        ],
+        "kinds": [
+          {
+            "store": "KV_envoy_fanout",
+            "form": "owner.\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 22,
+              "bytes": 8360,
+              "largest": 570
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "checkpoint.\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 22,
+              "bytes": 8360,
+              "largest": 570
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "context.\u003cpartition\u003e.\u003csid\u003e.\u003cctx\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 440,
+              "bytes": 167200,
+              "largest": 570
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "authority.\u003cpartition\u003e.\u003cproject\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "nonce.\u003cpartition\u003e.\u003ccopy id\u003e",
+            "kind": "nonce key",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 44,
+              "bytes": 16720,
+              "largest": 570
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "nonce.\u003cpartition\u003e.\u003ccopy id\u003e",
+            "kind": "purge marker",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 88,
+              "bytes": 33440,
+              "largest": 570
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "owner.router",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "checkpoint.router",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "routing.router.\u003csid\u003e.\u003cctx\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "KV_envoy_fanout_liveness",
+            "form": "\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 22,
+              "bytes": 2112,
+              "largest": 144
+            }
+          },
+          {
+            "store": "KV_envoy_fanout_liveness",
+            "form": "router",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.fanout.owner.\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 22,
+              "bytes": 8360,
+              "largest": 570
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.fanout.owner.router",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.fence.\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 22,
+              "bytes": 8360,
+              "largest": 570
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "context_unknown",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "rebuild_complete",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "registration",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 440,
+              "bytes": 167200,
+              "largest": 570
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "repository_withheld",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "retention",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "stream_replaced",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "term",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 440,
+              "bytes": 396000,
+              "largest": 1350
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "copy",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 33000,
+              "bytes": 59400000,
+              "largest": 2700
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "burst copy",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "late copy",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.authority.repository.\u003cowner\u003e.\u003crepo\u003e",
+            "kind": "record",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 4180,
+              "largest": 570
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.authority.repository.\u003cowner\u003e.\u003crepo\u003e",
+            "kind": "validation record",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 1540,
+              "largest": 210
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.authority.pass",
+            "kind": "record",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 4180,
+              "largest": 570
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.authority.pass",
+            "kind": "validation record",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 1540,
+              "largest": 210
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.authority.index",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 4180,
+              "largest": 570
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.retire.\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "ENVOY_CONTROL",
+            "form": "notifications.envoy.control.fanout.fence.0",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 4180,
+              "largest": 570
+            }
+          },
+          {
+            "store": "ENVOY_CONTROL",
+            "form": "notifications.envoy.control.fanout.pass",
+            "kind": "pass copy",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 330,
+              "bytes": 693000,
+              "largest": 3150
+            }
+          },
+          {
+            "store": "ENVOY_CONTROL",
+            "form": "notifications.envoy.control.fanout.pass",
+            "kind": "validation record",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 1540,
+              "largest": 210
+            }
+          },
+          {
+            "store": "KV_envoy_session_positions",
+            "form": "n.\u003cpkey\u003e",
+            "kind": "receipt",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 440,
+              "bytes": 92400,
+              "largest": 315
+            }
+          },
+          {
+            "store": "KV_envoy_presence",
+            "form": "\u003csid\u003e.\u003cinstance\u003e",
+            "kind": "presence",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 220,
+              "bytes": 92400,
+              "largest": 630
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.legion.\u003ctoken\u003e.wake",
+            "kind": "wake",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "private.\u003cproject\u003e.notifications.legion.\u003ctoken\u003e.wake",
+            "kind": "wake",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "readiness",
+            "kind": "readiness report",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          }
+        ]
+      },
+      "stream_bytes_per_delivered": 1900,
+      "stream_bytes_read": 76000000
+    }
+  ],
+  "steps": [
+    {
+      "phase": "kill-delivering-replica",
+      "index": 0,
+      "load_factor": 10,
+      "started_at": "2026-12-21T12:05:00Z",
+      "ended_at": "2026-12-21T12:22:00Z",
+      "collection": {
+        "earliest_start": "2026-12-21T12:23:00Z",
+        "latest_completion": "2026-12-21T12:23:03Z",
+        "span_s": 3,
+        "within_5s": true
+      },
+      "servers": [
+        {
+          "server": "nats-0",
+          "heap_profile": {
+            "started_at": "2026-12-21T12:23:00Z",
+            "completed_at": "2026-12-21T12:23:01Z",
+            "object": {
+              "object": "steps/kill-delivering-replica-0/nats-0/heap",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "heap_debug1": {
+            "started_at": "2026-12-21T12:23:00Z",
+            "completed_at": "2026-12-21T12:23:01Z",
+            "object": {
+              "object": "steps/kill-delivering-replica-0/nats-0/heap-debug1",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "varz": {
+            "started_at": "2026-12-21T12:23:00Z",
+            "completed_at": "2026-12-21T12:23:01Z",
+            "object": {
+              "object": "steps/kill-delivering-replica-0/nats-0/varz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "jsz_pages": [
+            {
+              "started_at": "2026-12-21T12:23:00Z",
+              "completed_at": "2026-12-21T12:23:01Z",
+              "object": {
+                "object": "steps/kill-delivering-replica-0/nats-0/jsz-0",
+                "bytes": 64,
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "object_generation": "1"
+              },
+              "error": null
+            }
+          ],
+          "raftz": {
+            "started_at": "2026-12-21T12:23:00Z",
+            "completed_at": "2026-12-21T12:23:01Z",
+            "object": {
+              "object": "steps/kill-delivering-replica-0/nats-0/raftz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current": {
+            "started_at": "2026-12-21T12:23:00Z",
+            "completed_at": "2026-12-21T12:23:01Z",
+            "object": {
+              "object": "steps/kill-delivering-replica-0/nats-0/memory.current",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_stat": {
+            "started_at": "2026-12-21T12:23:00Z",
+            "completed_at": "2026-12-21T12:23:01Z",
+            "object": {
+              "object": "steps/kill-delivering-replica-0/nats-0/memory.stat",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current_bytes": 6442450944,
+          "memory_stat_values": {
+            "anon": 3221225472
+          },
+          "memstats": null,
+          "memstats_sum_holds": null
+        },
+        {
+          "server": "nats-1",
+          "heap_profile": {
+            "started_at": "2026-12-21T12:23:01Z",
+            "completed_at": "2026-12-21T12:23:02Z",
+            "object": {
+              "object": "steps/kill-delivering-replica-0/nats-1/heap",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "heap_debug1": {
+            "started_at": "2026-12-21T12:23:01Z",
+            "completed_at": "2026-12-21T12:23:02Z",
+            "object": {
+              "object": "steps/kill-delivering-replica-0/nats-1/heap-debug1",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "varz": {
+            "started_at": "2026-12-21T12:23:01Z",
+            "completed_at": "2026-12-21T12:23:02Z",
+            "object": {
+              "object": "steps/kill-delivering-replica-0/nats-1/varz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "jsz_pages": [
+            {
+              "started_at": "2026-12-21T12:23:01Z",
+              "completed_at": "2026-12-21T12:23:02Z",
+              "object": {
+                "object": "steps/kill-delivering-replica-0/nats-1/jsz-0",
+                "bytes": 64,
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "object_generation": "1"
+              },
+              "error": null
+            }
+          ],
+          "raftz": {
+            "started_at": "2026-12-21T12:23:01Z",
+            "completed_at": "2026-12-21T12:23:02Z",
+            "object": {
+              "object": "steps/kill-delivering-replica-0/nats-1/raftz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current": {
+            "started_at": "2026-12-21T12:23:01Z",
+            "completed_at": "2026-12-21T12:23:02Z",
+            "object": {
+              "object": "steps/kill-delivering-replica-0/nats-1/memory.current",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_stat": {
+            "started_at": "2026-12-21T12:23:01Z",
+            "completed_at": "2026-12-21T12:23:02Z",
+            "object": {
+              "object": "steps/kill-delivering-replica-0/nats-1/memory.stat",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current_bytes": 6442450944,
+          "memory_stat_values": {
+            "anon": 3221225472
+          },
+          "memstats": null,
+          "memstats_sum_holds": null
+        },
+        {
+          "server": "nats-2",
+          "heap_profile": {
+            "started_at": "2026-12-21T12:23:02Z",
+            "completed_at": "2026-12-21T12:23:03Z",
+            "object": {
+              "object": "steps/kill-delivering-replica-0/nats-2/heap",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "heap_debug1": {
+            "started_at": "2026-12-21T12:23:02Z",
+            "completed_at": "2026-12-21T12:23:03Z",
+            "object": {
+              "object": "steps/kill-delivering-replica-0/nats-2/heap-debug1",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "varz": {
+            "started_at": "2026-12-21T12:23:02Z",
+            "completed_at": "2026-12-21T12:23:03Z",
+            "object": {
+              "object": "steps/kill-delivering-replica-0/nats-2/varz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "jsz_pages": [
+            {
+              "started_at": "2026-12-21T12:23:02Z",
+              "completed_at": "2026-12-21T12:23:03Z",
+              "object": {
+                "object": "steps/kill-delivering-replica-0/nats-2/jsz-0",
+                "bytes": 64,
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "object_generation": "1"
+              },
+              "error": null
+            }
+          ],
+          "raftz": {
+            "started_at": "2026-12-21T12:23:02Z",
+            "completed_at": "2026-12-21T12:23:03Z",
+            "object": {
+              "object": "steps/kill-delivering-replica-0/nats-2/raftz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current": {
+            "started_at": "2026-12-21T12:23:02Z",
+            "completed_at": "2026-12-21T12:23:03Z",
+            "object": {
+              "object": "steps/kill-delivering-replica-0/nats-2/memory.current",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_stat": {
+            "started_at": "2026-12-21T12:23:02Z",
+            "completed_at": "2026-12-21T12:23:03Z",
+            "object": {
+              "object": "steps/kill-delivering-replica-0/nats-2/memory.stat",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current_bytes": 6442450944,
+          "memory_stat_values": {
+            "anon": 3221225472
+          },
+          "memstats": null,
+          "memstats_sum_holds": null
+        }
+      ],
+      "publish_ack": {
+        "count": 0,
+        "p50_ms": null,
+        "p99_ms": null,
+        "max_ms": null
+      },
+      "fetch": {
+        "count": 0,
+        "p50_ms": null,
+        "p99_ms": null,
+        "max_ms": null
+      },
+      "including_audit_advisories": false,
+      "failures": []
+    }
+  ],
+  "consumer_reads": {
+    "interval_s": 10,
+    "reads": 0,
+    "missed": 0,
+    "first_at": null,
+    "last_at": null,
+    "max_gap_s": 0
+  },
+  "processes": [
+    {
+      "name": "fanoutproto-0",
+      "kind": "program",
+      "instance_id": "fanoutproto-0",
+      "memory_source": "cgroup",
+      "replica_container": {
+        "read_at": "2026-12-21T12:24:00Z",
+        "memory_current": 943718400,
+        "memory_max": "8589934592",
+        "memory_events": {
+          "oom": 0
+        },
+        "cpu_max": {
+          "quota_usec": 200000,
+          "period_usec": 100000
+        },
+        "lost_at": null,
+        "windows": [
+          {
+            "phase": "kill-delivering-replica",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:07:00Z",
+            "to": "2026-12-21T12:22:00Z",
+            "samples": 90,
+            "peak_memory_bytes": 2147483648,
+            "peak_cpu_cores": 0.6,
+            "mean_cpu_cores": 0.4
+          }
+        ]
+      },
+      "peak_memory_bytes": 2147483648,
+      "end_memory_bytes": 943718400,
+      "peak_cpu_cores": 1.1,
+      "end_cpu_cores": 0.2,
+      "cpu_seconds": 1500
+    },
+    {
+      "name": "fanoutproto-1",
+      "kind": "program",
+      "instance_id": "fanoutproto-1",
+      "memory_source": "cgroup",
+      "replica_container": {
+        "read_at": "2026-12-21T12:24:00Z",
+        "memory_current": 943718400,
+        "memory_max": "8589934592",
+        "memory_events": {
+          "oom": 0
+        },
+        "cpu_max": {
+          "quota_usec": 200000,
+          "period_usec": 100000
+        },
+        "lost_at": null,
+        "windows": [
+          {
+            "phase": "kill-delivering-replica",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:07:00Z",
+            "to": "2026-12-21T12:22:00Z",
+            "samples": 90,
+            "peak_memory_bytes": 2147483648,
+            "peak_cpu_cores": 0.6,
+            "mean_cpu_cores": 0.4
+          }
+        ]
+      },
+      "peak_memory_bytes": 2147483648,
+      "end_memory_bytes": 943718400,
+      "peak_cpu_cores": 1.1,
+      "end_cpu_cores": 0.2,
+      "cpu_seconds": 1500
+    },
+    {
+      "name": "nats-0",
+      "kind": "nats_server",
+      "instance_id": null,
+      "memory_source": "cgroup",
+      "container": {
+        "read_at": "2026-12-21T12:24:00Z",
+        "memory_current": 3221225472,
+        "memory_max": "10737418240",
+        "memory_events": {
+          "oom": 0,
+          "oom_kill": 0
+        },
+        "cpu_max": {
+          "quota_usec": 400000,
+          "period_usec": 100000
+        },
+        "cpu_usage_usec": 5400000000,
+        "gomemlimit": "",
+        "lost_at": null,
+        "windows": [
+          {
+            "phase": "kill-delivering-replica",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:07:00Z",
+            "to": "2026-12-21T12:22:00Z",
+            "samples": 90,
+            "peak_memory_bytes": 6442450944,
+            "peak_cpu_cores": 2.5,
+            "mean_cpu_cores": 1.75
+          }
+        ]
+      },
+      "peak_memory_bytes": 6442450944,
+      "end_memory_bytes": 3221225472,
+      "peak_cpu_cores": 9.5,
+      "end_cpu_cores": 0.5,
+      "cpu_seconds": 5400
+    },
+    {
+      "name": "nats-1",
+      "kind": "nats_server",
+      "instance_id": null,
+      "memory_source": "cgroup",
+      "container": {
+        "read_at": "2026-12-21T12:24:00Z",
+        "memory_current": 3221225472,
+        "memory_max": "10737418240",
+        "memory_events": {
+          "oom": 0,
+          "oom_kill": 0
+        },
+        "cpu_max": {
+          "quota_usec": 400000,
+          "period_usec": 100000
+        },
+        "cpu_usage_usec": 5400000000,
+        "gomemlimit": "",
+        "lost_at": null,
+        "windows": [
+          {
+            "phase": "kill-delivering-replica",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:07:00Z",
+            "to": "2026-12-21T12:22:00Z",
+            "samples": 90,
+            "peak_memory_bytes": 6442450944,
+            "peak_cpu_cores": 2.75,
+            "mean_cpu_cores": 2
+          }
+        ]
+      },
+      "peak_memory_bytes": 6442450944,
+      "end_memory_bytes": 3221225472,
+      "peak_cpu_cores": 9.5,
+      "end_cpu_cores": 0.5,
+      "cpu_seconds": 5400
+    },
+    {
+      "name": "nats-2",
+      "kind": "nats_server",
+      "instance_id": null,
+      "memory_source": "cgroup",
+      "container": {
+        "read_at": "2026-12-21T12:24:00Z",
+        "memory_current": 3221225472,
+        "memory_max": "10737418240",
+        "memory_events": {
+          "oom": 0,
+          "oom_kill": 0
+        },
+        "cpu_max": {
+          "quota_usec": 400000,
+          "period_usec": 100000
+        },
+        "cpu_usage_usec": 5400000000,
+        "gomemlimit": "",
+        "lost_at": null,
+        "windows": [
+          {
+            "phase": "kill-delivering-replica",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:07:00Z",
+            "to": "2026-12-21T12:22:00Z",
+            "samples": 90,
+            "peak_memory_bytes": 6442450944,
+            "peak_cpu_cores": 3,
+            "mean_cpu_cores": 2.25
+          }
+        ]
+      },
+      "peak_memory_bytes": 6442450944,
+      "end_memory_bytes": 3221225472,
+      "peak_cpu_cores": 9.5,
+      "end_cpu_cores": 0.5,
+      "cpu_seconds": 5400
+    }
+  ],
+  "events": {
+    "kill_delivering_replica": [
+      {
+        "at_s": 540,
+        "ended_at": "2026-12-21T12:14:20Z",
+        "error": null,
+        "evidence": [],
+        "held_other_role": false,
+        "instance_id": "fanoutproto-1",
+        "killed_at": "2026-12-21T12:14:00Z",
+        "killed_keys": [
+          {
+            "key": "1",
+            "renewed_at": "2026-12-21T12:13:58Z",
+            "renewed_by": "fanoutproto-1",
+            "found_gone": [
+              {
+                "replica": "fanoutproto-0",
+                "read_at": "2026-12-21T12:14:08.15Z",
+                "reply_at": "2026-12-21T12:14:08.421Z"
+              }
+            ],
+            "takeover_started_at": "2026-12-21T12:14:08.3Z",
+            "taken_by": "fanoutproto-0"
+          }
+        ],
+        "machine_id": "fanoutproto-1",
+        "messages_after_move": 200,
+        "moved_sessions": 6,
+        "next_delivery": {
+          "count": 6,
+          "p50_ms": 12500,
+          "p99_ms": 13500,
+          "max_ms": 13500
+        },
+        "no_delivery": 0,
+        "not_run_route": null,
+        "outcome": "made",
+        "owner": "partitions",
+        "owners_after": {
+          "owner.0": "fanoutproto-0",
+          "owner.1": "fanoutproto-0"
+        },
+        "owners_before": {
+          "owner.0": "fanoutproto-0",
+          "owner.1": "fanoutproto-1"
+        },
+        "params": {
+          "messages_after_move": 200
+        },
+        "partition_takeover_max_ms": 14000,
+        "partition_takeovers": [
+          {
+            "partition": 1,
+            "waits_for": [
+              "1"
+            ],
+            "renewed_at": "2026-12-21T12:13:58Z",
+            "renewed_by": "fanoutproto-1",
+            "first_copy_at": "2026-12-21T12:14:12Z",
+            "ms": 14000
+          }
+        ],
+        "partitions": [
+          1
+        ],
+        "partitions_resumed_ms": {
+          "1": 12500
+        },
+        "phase": "kill-delivering-replica",
+        "sessions": [
+          "load-session-00000003",
+          "load-session-00000007",
+          "load-session-00000009",
+          "load-session-00000012",
+          "load-session-00000013",
+          "load-session-00000015"
+        ],
+        "started_at": "2026-12-21T12:13:59.98Z",
+        "takeover_requests": [
+          {
+            "replica": "fanoutproto-0",
+            "requests": [
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:00.05Z",
+                "reply_at": "2026-12-21T12:14:00.051Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:00.065Z",
+                "reply_at": null
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:00.08Z",
+                "reply_at": "2026-12-21T12:14:00.082Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:00.11Z",
+                "reply_at": "2026-12-21T12:14:00.113Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:00.14Z",
+                "reply_at": "2026-12-21T12:14:00.144Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:00.17Z",
+                "reply_at": "2026-12-21T12:14:00.175Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:00.2Z",
+                "reply_at": "2026-12-21T12:14:00.206Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:00.23Z",
+                "reply_at": "2026-12-21T12:14:00.237Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:00.26Z",
+                "reply_at": "2026-12-21T12:14:00.268Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:00.29Z",
+                "reply_at": "2026-12-21T12:14:00.299Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:00.32Z",
+                "reply_at": "2026-12-21T12:14:00.33Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:00.35Z",
+                "reply_at": "2026-12-21T12:14:00.361Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:00.38Z",
+                "reply_at": "2026-12-21T12:14:00.392Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:00.41Z",
+                "reply_at": "2026-12-21T12:14:00.423Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:00.44Z",
+                "reply_at": "2026-12-21T12:14:00.454Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:00.47Z",
+                "reply_at": "2026-12-21T12:14:00.485Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:00.5Z",
+                "reply_at": "2026-12-21T12:14:00.516Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:00.53Z",
+                "reply_at": "2026-12-21T12:14:00.547Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:00.56Z",
+                "reply_at": "2026-12-21T12:14:00.578Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:00.59Z",
+                "reply_at": "2026-12-21T12:14:00.609Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:00.62Z",
+                "reply_at": "2026-12-21T12:14:00.64Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:00.65Z",
+                "reply_at": "2026-12-21T12:14:00.671Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:00.68Z",
+                "reply_at": "2026-12-21T12:14:00.702Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:00.71Z",
+                "reply_at": "2026-12-21T12:14:00.733Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:00.74Z",
+                "reply_at": "2026-12-21T12:14:00.764Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:00.77Z",
+                "reply_at": "2026-12-21T12:14:00.795Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:00.8Z",
+                "reply_at": "2026-12-21T12:14:00.826Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:00.83Z",
+                "reply_at": "2026-12-21T12:14:00.857Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:00.86Z",
+                "reply_at": "2026-12-21T12:14:00.888Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:00.89Z",
+                "reply_at": "2026-12-21T12:14:00.919Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:00.92Z",
+                "reply_at": "2026-12-21T12:14:00.95Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:00.95Z",
+                "reply_at": "2026-12-21T12:14:00.981Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:00.98Z",
+                "reply_at": "2026-12-21T12:14:01.012Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:01.01Z",
+                "reply_at": "2026-12-21T12:14:01.043Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:01.04Z",
+                "reply_at": "2026-12-21T12:14:01.074Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:01.07Z",
+                "reply_at": "2026-12-21T12:14:01.105Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:01.1Z",
+                "reply_at": "2026-12-21T12:14:01.136Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:01.13Z",
+                "reply_at": "2026-12-21T12:14:01.167Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:01.16Z",
+                "reply_at": "2026-12-21T12:14:01.198Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:01.19Z",
+                "reply_at": "2026-12-21T12:14:01.229Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:01.22Z",
+                "reply_at": "2026-12-21T12:14:01.26Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:01.25Z",
+                "reply_at": "2026-12-21T12:14:01.291Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:01.28Z",
+                "reply_at": "2026-12-21T12:14:01.322Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:01.31Z",
+                "reply_at": "2026-12-21T12:14:01.353Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:01.34Z",
+                "reply_at": "2026-12-21T12:14:01.384Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:01.37Z",
+                "reply_at": "2026-12-21T12:14:01.415Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:01.4Z",
+                "reply_at": "2026-12-21T12:14:01.446Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:01.43Z",
+                "reply_at": "2026-12-21T12:14:01.477Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:01.46Z",
+                "reply_at": "2026-12-21T12:14:01.508Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:01.49Z",
+                "reply_at": "2026-12-21T12:14:01.539Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:01.52Z",
+                "reply_at": "2026-12-21T12:14:01.57Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:01.55Z",
+                "reply_at": "2026-12-21T12:14:01.601Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:01.58Z",
+                "reply_at": "2026-12-21T12:14:01.632Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:01.61Z",
+                "reply_at": "2026-12-21T12:14:01.663Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:01.64Z",
+                "reply_at": "2026-12-21T12:14:01.694Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:01.67Z",
+                "reply_at": "2026-12-21T12:14:01.725Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:01.7Z",
+                "reply_at": "2026-12-21T12:14:01.756Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:01.73Z",
+                "reply_at": "2026-12-21T12:14:01.787Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:01.76Z",
+                "reply_at": "2026-12-21T12:14:01.818Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:01.765Z",
+                "reply_at": null
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:01.79Z",
+                "reply_at": "2026-12-21T12:14:01.849Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:01.82Z",
+                "reply_at": "2026-12-21T12:14:01.88Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:01.85Z",
+                "reply_at": "2026-12-21T12:14:01.911Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:01.88Z",
+                "reply_at": "2026-12-21T12:14:01.942Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:01.91Z",
+                "reply_at": "2026-12-21T12:14:01.973Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:01.94Z",
+                "reply_at": "2026-12-21T12:14:02.004Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:01.97Z",
+                "reply_at": "2026-12-21T12:14:02.035Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:02Z",
+                "reply_at": "2026-12-21T12:14:02.066Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:02.03Z",
+                "reply_at": "2026-12-21T12:14:02.097Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:02.06Z",
+                "reply_at": "2026-12-21T12:14:02.128Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:02.09Z",
+                "reply_at": "2026-12-21T12:14:02.159Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:02.12Z",
+                "reply_at": "2026-12-21T12:14:02.19Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:02.15Z",
+                "reply_at": "2026-12-21T12:14:02.221Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:02.18Z",
+                "reply_at": "2026-12-21T12:14:02.252Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:02.21Z",
+                "reply_at": "2026-12-21T12:14:02.283Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:02.24Z",
+                "reply_at": "2026-12-21T12:14:02.314Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:02.27Z",
+                "reply_at": "2026-12-21T12:14:02.345Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:02.3Z",
+                "reply_at": "2026-12-21T12:14:02.376Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:02.33Z",
+                "reply_at": "2026-12-21T12:14:02.407Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:02.36Z",
+                "reply_at": "2026-12-21T12:14:02.438Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:02.39Z",
+                "reply_at": "2026-12-21T12:14:02.469Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:02.42Z",
+                "reply_at": "2026-12-21T12:14:02.5Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:02.45Z",
+                "reply_at": "2026-12-21T12:14:02.531Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:02.48Z",
+                "reply_at": "2026-12-21T12:14:02.562Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:02.51Z",
+                "reply_at": "2026-12-21T12:14:02.593Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:02.54Z",
+                "reply_at": "2026-12-21T12:14:02.624Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:02.57Z",
+                "reply_at": "2026-12-21T12:14:02.655Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:02.6Z",
+                "reply_at": "2026-12-21T12:14:02.686Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:02.63Z",
+                "reply_at": "2026-12-21T12:14:02.717Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:02.66Z",
+                "reply_at": "2026-12-21T12:14:02.748Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:02.69Z",
+                "reply_at": "2026-12-21T12:14:02.779Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:02.72Z",
+                "reply_at": "2026-12-21T12:14:02.81Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:02.75Z",
+                "reply_at": "2026-12-21T12:14:02.841Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:02.78Z",
+                "reply_at": "2026-12-21T12:14:02.872Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:02.81Z",
+                "reply_at": "2026-12-21T12:14:02.903Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:02.84Z",
+                "reply_at": "2026-12-21T12:14:02.934Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:02.87Z",
+                "reply_at": "2026-12-21T12:14:02.965Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:02.9Z",
+                "reply_at": "2026-12-21T12:14:02.996Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:02.93Z",
+                "reply_at": "2026-12-21T12:14:03.027Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:02.96Z",
+                "reply_at": "2026-12-21T12:14:03.058Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:02.99Z",
+                "reply_at": "2026-12-21T12:14:03.089Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:03.02Z",
+                "reply_at": "2026-12-21T12:14:03.12Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:03.05Z",
+                "reply_at": "2026-12-21T12:14:03.151Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:03.08Z",
+                "reply_at": "2026-12-21T12:14:03.182Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:03.11Z",
+                "reply_at": "2026-12-21T12:14:03.213Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:03.14Z",
+                "reply_at": "2026-12-21T12:14:03.244Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:03.17Z",
+                "reply_at": "2026-12-21T12:14:03.275Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:03.2Z",
+                "reply_at": "2026-12-21T12:14:03.306Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:03.23Z",
+                "reply_at": "2026-12-21T12:14:03.337Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:03.26Z",
+                "reply_at": "2026-12-21T12:14:03.368Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:03.29Z",
+                "reply_at": "2026-12-21T12:14:03.399Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:03.32Z",
+                "reply_at": "2026-12-21T12:14:03.43Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:03.35Z",
+                "reply_at": "2026-12-21T12:14:03.461Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:03.38Z",
+                "reply_at": "2026-12-21T12:14:03.492Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:03.41Z",
+                "reply_at": "2026-12-21T12:14:03.523Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:03.44Z",
+                "reply_at": "2026-12-21T12:14:03.554Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:03.465Z",
+                "reply_at": null
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:03.47Z",
+                "reply_at": "2026-12-21T12:14:03.585Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:03.5Z",
+                "reply_at": "2026-12-21T12:14:03.616Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:03.53Z",
+                "reply_at": "2026-12-21T12:14:03.647Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:03.56Z",
+                "reply_at": "2026-12-21T12:14:03.678Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:03.59Z",
+                "reply_at": "2026-12-21T12:14:03.709Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:03.62Z",
+                "reply_at": "2026-12-21T12:14:03.74Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:03.65Z",
+                "reply_at": "2026-12-21T12:14:03.771Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:03.68Z",
+                "reply_at": "2026-12-21T12:14:03.802Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:03.71Z",
+                "reply_at": "2026-12-21T12:14:03.833Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:03.74Z",
+                "reply_at": "2026-12-21T12:14:03.864Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:03.77Z",
+                "reply_at": "2026-12-21T12:14:03.895Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:03.8Z",
+                "reply_at": "2026-12-21T12:14:03.926Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:03.83Z",
+                "reply_at": "2026-12-21T12:14:03.957Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:03.86Z",
+                "reply_at": "2026-12-21T12:14:03.988Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:03.89Z",
+                "reply_at": "2026-12-21T12:14:04.019Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:03.92Z",
+                "reply_at": "2026-12-21T12:14:04.05Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:03.95Z",
+                "reply_at": "2026-12-21T12:14:04.081Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:03.98Z",
+                "reply_at": "2026-12-21T12:14:04.112Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:04.01Z",
+                "reply_at": "2026-12-21T12:14:04.143Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:04.04Z",
+                "reply_at": "2026-12-21T12:14:04.174Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:04.07Z",
+                "reply_at": "2026-12-21T12:14:04.205Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:04.1Z",
+                "reply_at": "2026-12-21T12:14:04.236Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:04.13Z",
+                "reply_at": "2026-12-21T12:14:04.267Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:04.16Z",
+                "reply_at": "2026-12-21T12:14:04.298Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:04.19Z",
+                "reply_at": "2026-12-21T12:14:04.329Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:04.22Z",
+                "reply_at": "2026-12-21T12:14:04.36Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:04.25Z",
+                "reply_at": "2026-12-21T12:14:04.391Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:04.28Z",
+                "reply_at": "2026-12-21T12:14:04.422Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:04.31Z",
+                "reply_at": "2026-12-21T12:14:04.453Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:04.34Z",
+                "reply_at": "2026-12-21T12:14:04.484Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:04.37Z",
+                "reply_at": "2026-12-21T12:14:04.515Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:04.4Z",
+                "reply_at": "2026-12-21T12:14:04.546Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:04.43Z",
+                "reply_at": "2026-12-21T12:14:04.577Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:04.46Z",
+                "reply_at": "2026-12-21T12:14:04.608Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:04.49Z",
+                "reply_at": "2026-12-21T12:14:04.639Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:04.52Z",
+                "reply_at": "2026-12-21T12:14:04.67Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:04.55Z",
+                "reply_at": "2026-12-21T12:14:04.701Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:04.58Z",
+                "reply_at": "2026-12-21T12:14:04.732Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:04.61Z",
+                "reply_at": "2026-12-21T12:14:04.763Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:04.64Z",
+                "reply_at": "2026-12-21T12:14:04.794Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:04.67Z",
+                "reply_at": "2026-12-21T12:14:04.825Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:04.7Z",
+                "reply_at": "2026-12-21T12:14:04.856Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:04.73Z",
+                "reply_at": "2026-12-21T12:14:04.887Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:04.76Z",
+                "reply_at": "2026-12-21T12:14:04.918Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:04.79Z",
+                "reply_at": "2026-12-21T12:14:04.949Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:04.82Z",
+                "reply_at": "2026-12-21T12:14:04.98Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:04.85Z",
+                "reply_at": "2026-12-21T12:14:05.011Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:04.88Z",
+                "reply_at": "2026-12-21T12:14:05.042Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:04.91Z",
+                "reply_at": "2026-12-21T12:14:05.073Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:04.94Z",
+                "reply_at": "2026-12-21T12:14:05.104Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:04.97Z",
+                "reply_at": "2026-12-21T12:14:05.135Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:05Z",
+                "reply_at": "2026-12-21T12:14:05.166Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:05.03Z",
+                "reply_at": "2026-12-21T12:14:05.197Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:05.06Z",
+                "reply_at": "2026-12-21T12:14:05.228Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:05.09Z",
+                "reply_at": "2026-12-21T12:14:05.259Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:05.12Z",
+                "reply_at": "2026-12-21T12:14:05.29Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:05.15Z",
+                "reply_at": "2026-12-21T12:14:05.321Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:05.165Z",
+                "reply_at": null
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:05.18Z",
+                "reply_at": "2026-12-21T12:14:05.352Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:05.21Z",
+                "reply_at": "2026-12-21T12:14:05.383Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:05.24Z",
+                "reply_at": "2026-12-21T12:14:05.414Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:05.27Z",
+                "reply_at": "2026-12-21T12:14:05.445Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:05.3Z",
+                "reply_at": "2026-12-21T12:14:05.476Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:05.33Z",
+                "reply_at": "2026-12-21T12:14:05.507Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:05.36Z",
+                "reply_at": "2026-12-21T12:14:05.538Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:05.39Z",
+                "reply_at": "2026-12-21T12:14:05.569Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:05.42Z",
+                "reply_at": "2026-12-21T12:14:05.6Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:05.45Z",
+                "reply_at": "2026-12-21T12:14:05.631Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:05.48Z",
+                "reply_at": "2026-12-21T12:14:05.662Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:05.51Z",
+                "reply_at": "2026-12-21T12:14:05.693Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:05.54Z",
+                "reply_at": "2026-12-21T12:14:05.724Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:05.57Z",
+                "reply_at": "2026-12-21T12:14:05.755Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:05.6Z",
+                "reply_at": "2026-12-21T12:14:05.786Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:05.63Z",
+                "reply_at": "2026-12-21T12:14:05.817Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:05.66Z",
+                "reply_at": "2026-12-21T12:14:05.848Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:05.69Z",
+                "reply_at": "2026-12-21T12:14:05.879Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:05.72Z",
+                "reply_at": "2026-12-21T12:14:05.91Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:05.75Z",
+                "reply_at": "2026-12-21T12:14:05.941Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:05.78Z",
+                "reply_at": "2026-12-21T12:14:05.972Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:05.81Z",
+                "reply_at": "2026-12-21T12:14:06.003Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:05.84Z",
+                "reply_at": "2026-12-21T12:14:06.034Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:05.87Z",
+                "reply_at": "2026-12-21T12:14:06.065Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:05.9Z",
+                "reply_at": "2026-12-21T12:14:06.096Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:05.93Z",
+                "reply_at": "2026-12-21T12:14:06.127Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:05.96Z",
+                "reply_at": "2026-12-21T12:14:06.158Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:05.99Z",
+                "reply_at": "2026-12-21T12:14:06.189Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:06.02Z",
+                "reply_at": "2026-12-21T12:14:06.22Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:06.05Z",
+                "reply_at": "2026-12-21T12:14:06.251Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:06.08Z",
+                "reply_at": "2026-12-21T12:14:06.282Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:06.11Z",
+                "reply_at": "2026-12-21T12:14:06.313Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:06.14Z",
+                "reply_at": "2026-12-21T12:14:06.344Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:06.17Z",
+                "reply_at": "2026-12-21T12:14:06.375Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:06.2Z",
+                "reply_at": "2026-12-21T12:14:06.406Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:06.23Z",
+                "reply_at": "2026-12-21T12:14:06.437Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:06.26Z",
+                "reply_at": "2026-12-21T12:14:06.468Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:06.29Z",
+                "reply_at": "2026-12-21T12:14:06.499Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:06.32Z",
+                "reply_at": "2026-12-21T12:14:06.53Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:06.35Z",
+                "reply_at": "2026-12-21T12:14:06.561Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:06.38Z",
+                "reply_at": "2026-12-21T12:14:06.592Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:06.41Z",
+                "reply_at": "2026-12-21T12:14:06.623Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:06.44Z",
+                "reply_at": "2026-12-21T12:14:06.654Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:06.47Z",
+                "reply_at": "2026-12-21T12:14:06.685Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:06.5Z",
+                "reply_at": "2026-12-21T12:14:06.716Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:06.53Z",
+                "reply_at": "2026-12-21T12:14:06.747Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:06.56Z",
+                "reply_at": "2026-12-21T12:14:06.778Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:06.59Z",
+                "reply_at": "2026-12-21T12:14:06.809Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:06.62Z",
+                "reply_at": "2026-12-21T12:14:06.84Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:06.65Z",
+                "reply_at": "2026-12-21T12:14:06.871Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:06.68Z",
+                "reply_at": "2026-12-21T12:14:06.902Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:06.71Z",
+                "reply_at": "2026-12-21T12:14:06.933Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:06.74Z",
+                "reply_at": "2026-12-21T12:14:06.964Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:06.77Z",
+                "reply_at": "2026-12-21T12:14:06.995Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:06.8Z",
+                "reply_at": "2026-12-21T12:14:07.026Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:06.83Z",
+                "reply_at": "2026-12-21T12:14:07.057Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:06.86Z",
+                "reply_at": "2026-12-21T12:14:07.088Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:06.865Z",
+                "reply_at": null
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:06.89Z",
+                "reply_at": "2026-12-21T12:14:07.119Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:06.92Z",
+                "reply_at": "2026-12-21T12:14:07.15Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:06.95Z",
+                "reply_at": "2026-12-21T12:14:07.181Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:06.98Z",
+                "reply_at": "2026-12-21T12:14:07.212Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:07.01Z",
+                "reply_at": "2026-12-21T12:14:07.243Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:07.04Z",
+                "reply_at": "2026-12-21T12:14:07.274Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:07.07Z",
+                "reply_at": "2026-12-21T12:14:07.305Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:07.1Z",
+                "reply_at": "2026-12-21T12:14:07.336Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:07.13Z",
+                "reply_at": "2026-12-21T12:14:07.367Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:07.16Z",
+                "reply_at": "2026-12-21T12:14:07.398Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:07.19Z",
+                "reply_at": "2026-12-21T12:14:07.429Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:07.22Z",
+                "reply_at": "2026-12-21T12:14:07.46Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:07.25Z",
+                "reply_at": "2026-12-21T12:14:07.491Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:07.28Z",
+                "reply_at": "2026-12-21T12:14:07.522Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:07.31Z",
+                "reply_at": "2026-12-21T12:14:07.553Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:07.34Z",
+                "reply_at": "2026-12-21T12:14:07.584Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:07.37Z",
+                "reply_at": "2026-12-21T12:14:07.615Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:07.4Z",
+                "reply_at": "2026-12-21T12:14:07.646Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:07.43Z",
+                "reply_at": "2026-12-21T12:14:07.677Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:07.46Z",
+                "reply_at": "2026-12-21T12:14:07.708Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:07.49Z",
+                "reply_at": "2026-12-21T12:14:07.739Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:07.52Z",
+                "reply_at": "2026-12-21T12:14:07.77Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:07.55Z",
+                "reply_at": "2026-12-21T12:14:07.801Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:07.58Z",
+                "reply_at": "2026-12-21T12:14:07.832Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:07.61Z",
+                "reply_at": "2026-12-21T12:14:07.863Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:07.64Z",
+                "reply_at": "2026-12-21T12:14:07.894Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:07.67Z",
+                "reply_at": "2026-12-21T12:14:07.925Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:07.7Z",
+                "reply_at": "2026-12-21T12:14:07.956Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:07.73Z",
+                "reply_at": "2026-12-21T12:14:07.987Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:07.76Z",
+                "reply_at": "2026-12-21T12:14:08.018Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:07.79Z",
+                "reply_at": "2026-12-21T12:14:08.049Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:07.82Z",
+                "reply_at": "2026-12-21T12:14:08.08Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:07.85Z",
+                "reply_at": "2026-12-21T12:14:08.111Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:07.88Z",
+                "reply_at": "2026-12-21T12:14:08.142Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:07.91Z",
+                "reply_at": "2026-12-21T12:14:08.173Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:07.94Z",
+                "reply_at": "2026-12-21T12:14:08.204Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:07.97Z",
+                "reply_at": "2026-12-21T12:14:08.235Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:08Z",
+                "reply_at": "2026-12-21T12:14:08.266Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:08.03Z",
+                "reply_at": "2026-12-21T12:14:08.297Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:08.06Z",
+                "reply_at": "2026-12-21T12:14:08.328Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:08.09Z",
+                "reply_at": "2026-12-21T12:14:08.359Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:08.12Z",
+                "reply_at": "2026-12-21T12:14:08.39Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "$JS.API.DIRECT.GET.KV_envoy_fanout_liveness.$KV.envoy_fanout_liveness.1",
+                "read_at": "2026-12-21T12:14:08.15Z",
+                "reply_at": "2026-12-21T12:14:08.421Z",
+                "reply_status": "404"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:08.18Z",
+                "reply_at": "2026-12-21T12:14:08.452Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:08.21Z",
+                "reply_at": "2026-12-21T12:14:08.483Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:08.24Z",
+                "reply_at": "2026-12-21T12:14:08.514Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:08.27Z",
+                "reply_at": "2026-12-21T12:14:08.545Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.owner.1",
+                "read_at": "2026-12-21T12:14:08.3Z",
+                "reply_at": "2026-12-21T12:14:08.576Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:08.33Z",
+                "reply_at": "2026-12-21T12:14:08.607Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:08.36Z",
+                "reply_at": "2026-12-21T12:14:08.638Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:08.39Z",
+                "reply_at": "2026-12-21T12:14:08.669Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:08.42Z",
+                "reply_at": "2026-12-21T12:14:08.7Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:08.45Z",
+                "reply_at": "2026-12-21T12:14:08.731Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:08.48Z",
+                "reply_at": "2026-12-21T12:14:08.762Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:08.51Z",
+                "reply_at": "2026-12-21T12:14:08.793Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:08.54Z",
+                "reply_at": "2026-12-21T12:14:08.824Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:08.565Z",
+                "reply_at": null
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:08.57Z",
+                "reply_at": "2026-12-21T12:14:08.855Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:08.6Z",
+                "reply_at": "2026-12-21T12:14:08.886Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:08.63Z",
+                "reply_at": "2026-12-21T12:14:08.917Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:08.66Z",
+                "reply_at": "2026-12-21T12:14:08.948Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:08.69Z",
+                "reply_at": "2026-12-21T12:14:08.979Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:08.72Z",
+                "reply_at": "2026-12-21T12:14:09.01Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:08.75Z",
+                "reply_at": "2026-12-21T12:14:09.041Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:08.78Z",
+                "reply_at": "2026-12-21T12:14:09.072Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:08.81Z",
+                "reply_at": "2026-12-21T12:14:09.103Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:08.84Z",
+                "reply_at": "2026-12-21T12:14:09.134Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:08.87Z",
+                "reply_at": "2026-12-21T12:14:09.165Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:08.9Z",
+                "reply_at": "2026-12-21T12:14:09.196Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:08.93Z",
+                "reply_at": "2026-12-21T12:14:09.227Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:08.96Z",
+                "reply_at": "2026-12-21T12:14:09.258Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:08.99Z",
+                "reply_at": "2026-12-21T12:14:09.289Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:09.02Z",
+                "reply_at": "2026-12-21T12:14:09.32Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout",
+                "subjects_filter": "$KV.envoy_fanout.context.1.\u003e",
+                "read_at": "2026-12-21T12:14:09.05Z",
+                "reply_at": "2026-12-21T12:14:09.351Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout",
+                "subjects_filter": "$KV.envoy_fanout.authority.1.\u003e",
+                "read_at": "2026-12-21T12:14:09.08Z",
+                "reply_at": "2026-12-21T12:14:09.382Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout",
+                "subjects_filter": "$KV.envoy_fanout.nonce.1.\u003e",
+                "read_at": "2026-12-21T12:14:09.11Z",
+                "reply_at": "2026-12-21T12:14:09.413Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "$JS.API.DIRECT.GET.KV_envoy_fanout",
+                "multi_last": "$KV.envoy_fanout.checkpoint.1",
+                "read_at": "2026-12-21T12:14:09.14Z",
+                "reply_at": "2026-12-21T12:14:09.444Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "$JS.API.DIRECT.GET.KV_envoy_fanout",
+                "multi_last": "$KV.envoy_fanout.checkpoint.1",
+                "read_at": "2026-12-21T12:14:09.17Z",
+                "reply_at": "2026-12-21T12:14:09.475Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:09.2Z",
+                "reply_at": "2026-12-21T12:14:09.506Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:09.23Z",
+                "reply_at": "2026-12-21T12:14:09.537Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:09.26Z",
+                "reply_at": "2026-12-21T12:14:09.568Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:09.29Z",
+                "reply_at": "2026-12-21T12:14:09.599Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:09.32Z",
+                "reply_at": "2026-12-21T12:14:09.63Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:09.35Z",
+                "reply_at": "2026-12-21T12:14:09.661Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:09.38Z",
+                "reply_at": "2026-12-21T12:14:09.692Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:09.41Z",
+                "reply_at": "2026-12-21T12:14:09.723Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:09.44Z",
+                "reply_at": "2026-12-21T12:14:09.754Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:09.47Z",
+                "reply_at": "2026-12-21T12:14:09.785Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:09.5Z",
+                "reply_at": "2026-12-21T12:14:09.816Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:09.53Z",
+                "reply_at": "2026-12-21T12:14:09.847Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:09.56Z",
+                "reply_at": "2026-12-21T12:14:09.878Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:09.59Z",
+                "reply_at": "2026-12-21T12:14:09.909Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:09.62Z",
+                "reply_at": "2026-12-21T12:14:09.94Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:09.65Z",
+                "reply_at": "2026-12-21T12:14:09.971Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:09.68Z",
+                "reply_at": "2026-12-21T12:14:10.002Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:09.71Z",
+                "reply_at": "2026-12-21T12:14:10.033Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:09.74Z",
+                "reply_at": "2026-12-21T12:14:10.064Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:09.77Z",
+                "reply_at": "2026-12-21T12:14:10.095Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:09.8Z",
+                "reply_at": "2026-12-21T12:14:10.126Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:09.83Z",
+                "reply_at": "2026-12-21T12:14:10.157Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:09.86Z",
+                "reply_at": "2026-12-21T12:14:10.188Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:09.89Z",
+                "reply_at": "2026-12-21T12:14:10.219Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:09.92Z",
+                "reply_at": "2026-12-21T12:14:10.25Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:09.95Z",
+                "reply_at": "2026-12-21T12:14:10.281Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:09.98Z",
+                "reply_at": "2026-12-21T12:14:10.312Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:10.01Z",
+                "reply_at": "2026-12-21T12:14:10.343Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:10.04Z",
+                "reply_at": "2026-12-21T12:14:10.374Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:10.07Z",
+                "reply_at": "2026-12-21T12:14:10.405Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:10.1Z",
+                "reply_at": "2026-12-21T12:14:10.436Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:10.13Z",
+                "reply_at": "2026-12-21T12:14:10.467Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:10.16Z",
+                "reply_at": "2026-12-21T12:14:10.498Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:10.19Z",
+                "reply_at": "2026-12-21T12:14:10.529Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:10.22Z",
+                "reply_at": "2026-12-21T12:14:10.56Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:10.25Z",
+                "reply_at": "2026-12-21T12:14:10.591Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:10.28Z",
+                "reply_at": "2026-12-21T12:14:10.622Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:10.31Z",
+                "reply_at": "2026-12-21T12:14:10.653Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:10.34Z",
+                "reply_at": "2026-12-21T12:14:10.684Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:10.37Z",
+                "reply_at": "2026-12-21T12:14:10.715Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:10.4Z",
+                "reply_at": "2026-12-21T12:14:10.746Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:10.43Z",
+                "reply_at": "2026-12-21T12:14:10.777Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "$KV.envoy_fanout.checkpoint.0",
+                "read_at": "2026-12-21T12:14:10.46Z",
+                "reply_at": "2026-12-21T12:14:10.808Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:10.49Z",
+                "reply_at": "2026-12-21T12:14:10.839Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:14:10.52Z",
+                "reply_at": "2026-12-21T12:14:10.87Z"
+              }
+            ]
+          }
+        ],
+        "target_role": "partitions"
+      }
+    ]
+  },
+  "faults": {},
+  "drives": {},
+  "replay": null,
+  "evaluator": null,
+  "audit": null,
+  "event_parts": [],
+  "process_output": [],
+  "finalization": {
+    "workload_cut_at": "2026-12-21T12:24:00Z",
+    "stop_started_at": "2026-12-21T12:24:00Z",
+    "bound_s": 120,
+    "completed_at": "2026-12-21T12:24:10Z",
+    "timed_out": false,
+    "order": [
+      {
+        "step": "stop",
+        "at": "2026-12-21T12:24:00Z"
+      }
+    ]
+  },
+  "finalizers": []
+}

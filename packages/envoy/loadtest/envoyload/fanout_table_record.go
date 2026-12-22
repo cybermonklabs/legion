@@ -1,23 +1,27 @@
 package envoyload
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
 
-// The records that envoy-judge fanout-table -make-record makes, one for each arm: a deciding run
-// of the arm's seed-20903 load file at 2 partitions, built from the harness's own section types,
-// with its one-times, ten-times and full-store phases, the decision trace off in the measured
-// phases and on from the full-store phase's start, and a full-store phase whose drain finished.
-// Each case of fanout_table_test.go is a stated edit of one of them.
+// The runs that envoy-judge fanout-table -make-record makes, two for each arm, each built from the
+// harness's own section types with its trace: a deciding run of the arm's seed-20903 load file at
+// 2 partitions, with its one-times, ten-times and full-store phases, the decision trace off in the
+// measured phases and on from the full-store phase's start, and a full-store phase whose drain
+// finished; and a deciding run of the arm's worst kill at ten times, as its kill file runs it.
+// Each case of fanout_table_test.go is a stated edit of them.
 
 // fanoutMadeT0 is the made records' start.
 var fanoutMadeT0 = time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
@@ -30,11 +34,20 @@ const (
 	fanoutMadeSeed       = 20903
 )
 
+// The phases of each arm's worst kill, named as its kill file names them: on the scanning arm the
+// kill of the larger partition share, on the read-once arm the kill of the router's replica.
+const (
+	fanoutKillScanPhase   = "kill-delivering-replica"
+	fanoutKillRouterPhase = "kill-router-owner"
+)
+
 // fanoutMadeReplicaMemory and fanoutMadeNATSMemory are each phase's peak memory of a replica's
 // steady window and each NATS server's memory.current at its step reads, in the made records.
 var (
-	fanoutMadeReplicaMemory = map[string]uint64{"one-times": 900 << 20, "ten-times": 2 << 30, fanoutFullStorePhase: 1 << 30}
-	fanoutMadeNATSMemory    = map[string]uint64{"one-times": 3 << 30, "ten-times": 6 << 30, fanoutFullStorePhase: 4 << 30}
+	fanoutMadeReplicaMemory = map[string]uint64{"one-times": 900 << 20, "ten-times": 2 << 30, fanoutFullStorePhase: 1 << 30,
+		fanoutKillScanPhase: 2 << 30, fanoutKillRouterPhase: 2 << 30}
+	fanoutMadeNATSMemory = map[string]uint64{"one-times": 3 << 30, "ten-times": 6 << 30, fanoutFullStorePhase: 4 << 30,
+		fanoutKillScanPhase: 6 << 30, fanoutKillRouterPhase: 6 << 30}
 )
 
 // fanoutMadePhase is one phase of a made run: its name, scale, ramp and duration, its decision
@@ -146,36 +159,58 @@ func fanoutMadeKinds(phase fanoutMadePhase, layout string, read time.Time, from 
 	return kinds
 }
 
-// fanoutTableMadeRecord is arm's made record.
-func fanoutTableMadeRecord(arm string) (*EndRecord, error) {
+// fanoutMadeKillSuffix names an arm's made kill run beside its made load run, which the arm names.
+const fanoutMadeKillSuffix = "-kill"
+
+// fanoutMadeRunNames is arm's made runs: its load run and its kill run.
+func fanoutMadeRunNames(arm string) []string { return []string{arm, arm + fanoutMadeKillSuffix} }
+
+// fanoutTableMadeRun is the made record of run, an arm's load run or kill run
+// (fanoutMadeRunNames), and its trace's lines.
+func fanoutTableMadeRun(run string) (*EndRecord, []TracedRequest, error) {
+	arm, kill := strings.CutSuffix(run, fanoutMadeKillSuffix)
 	if arm != NativeLayoutScan && arm != NativeLayoutRouter {
-		return nil, fmt.Errorf("-make-record names arm %q: an arm is %s or %s", arm, NativeLayoutScan, NativeLayoutRouter)
+		return nil, nil, fmt.Errorf("-make-record names arm %q: an arm is %s or %s", arm, NativeLayoutScan, NativeLayoutRouter)
 	}
-	runID := "fanout-table-" + arm
+	runID := "fanout-table-" + run
 	at := func(d time.Duration) time.Time { return fanoutMadeT0.Add(d) }
-	file := fmt.Sprintf("runs/native/%s/load-p%d-s%d.yaml", arm, fanoutMadePartitions, fanoutMadeSeed)
+	madePhases, fileName, stopped := fanoutMadePhases, "load", 1
+	killParams := map[string]any{"messages_after_move": 200}
+	if kill {
+		fileName, stopped = fanoutKillScanPhase, 0
+		if arm == NativeLayoutRouter {
+			fileName, killParams["owner"] = fanoutKillRouterPhase, killOwnerRouter
+		}
+		phase := fanoutMadePhases[1]
+		phase.name = fileName
+		madePhases = []fanoutMadePhase{phase}
+	}
+	file := fmt.Sprintf("runs/native/%s/%s-p%d-s%d.yaml", arm, fileName, fanoutMadePartitions, fanoutMadeSeed)
 	rf := RunFile{
 		Checks: []string{"fanout-v-bench-run"}, Driver: DriverNative, Executor: ExecutorLoad, Seed: fanoutMadeSeed,
-		Native: &RunNative{NativeSetup: NativeSetup{Layout: arm, Partitions: fanoutMadePartitions}, StoppedReplicas: 1, Deciding: true},
+		Native: &RunNative{NativeSetup: NativeSetup{Layout: arm, Partitions: fanoutMadePartitions}, StoppedReplicas: stopped, Deciding: true},
 		Builds: []RunBuild{{Program: programFanout, Commit: "benchmark", Settings: map[string]string{fanoutBatchSetting: fmt.Sprint(fanoutMadeBatch)}},
 			{Program: programNATSServer, Version: "2.15.4"}},
 		Programs: []RunProgram{{Program: programFanout}},
 		Settle:   RunSettle{Bound: "2m"},
 	}
-	for _, p := range fanoutMadePhases {
+	for _, p := range madePhases {
 		phase := RunPhase{Name: p.name, Scale: p.scale, Ramp: p.ramp.String(), Duration: p.duration.String(), DecisionTrace: p.trace}
-		if p.name == fanoutFullStorePhase {
+		switch {
+		case p.name == fanoutFullStorePhase:
 			phase.Events = []PhaseEvent{{Event: fillMailboxes, At: "0s", Params: map[string]any{"hold": "1m", "drain_bound": "10m"}}}
+		case kill:
+			phase.Events = []PhaseEvent{{Event: "kill_delivering_replica", At: fanoutMadeKillAt.String(), Params: killParams}}
 		}
 		rf.Phases = append(rf.Phases, phase)
 	}
 	data, err := yaml.Marshal(rf)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	meta, err := (&EffectiveRun{Run: rf, Observers: []string{ObserverCore}}).Meta(file, data)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	meta.Variant = VariantNormal
 	meta.MustPass = true
@@ -186,10 +221,12 @@ func fanoutTableMadeRecord(arm string) (*EndRecord, error) {
 	replicas := []string{fanoutInstanceID(0), fanoutInstanceID(1)}
 	windows, natsWindows = make([][]ReplicaWindow, len(replicas)), make([][]ReplicaWindow, len(jobServers))
 	var fill *FullStoreRecord
-	var fillRecord EventRecord
+	var fillRecord, killRecord EventRecord
 	var from *time.Time
+	var trace []TracedRequest
+	var deleteSeq uint64
 	start := 5 * time.Minute
-	for _, p := range fanoutMadePhases {
+	for _, p := range madePhases {
 		started, rampEnd, ended := at(start), at(start+p.ramp), at(start+p.ramp+p.duration)
 		settled := ended.Add(time.Minute)
 		if p.name == fanoutFullStorePhase {
@@ -221,8 +258,11 @@ func fanoutTableMadeRecord(arm string) (*EndRecord, error) {
 			streams[stream] = FanoutStreamRead{Bytes: new(bytes), Messages: new(messages), MaxBytes: new(int64(1e9)), ReadAt: settled}
 		}
 		events := []string{}
-		if p.name == fanoutFullStorePhase {
+		switch {
+		case p.name == fanoutFullStorePhase:
 			events = []string{fillMailboxes}
+		case kill:
+			events = []string{"kill_delivering_replica"}
 		}
 		bytesRead := uint64(counts.Delivered) * 1900
 		scale := map[string]float64{"1": 1, "10": 10}[p.scale]
@@ -265,8 +305,16 @@ func fanoutTableMadeRecord(arm string) (*EndRecord, error) {
 			natsWindows[i] = append(natsWindows[i], ReplicaWindow{Phase: p.name, Kind: replicaWindowSteady, From: rampEnd, To: ended, Samples: int(p.duration / (10 * time.Second)),
 				PeakMemoryBytes: new(fanoutMadeNATSMemory[p.name]), PeakCPUCores: new(p.peakCPU + float64(i)/4), MeanCPUCores: new(p.meanCPU + float64(i)/4)})
 		}
-		if p.name == fanoutFullStorePhase {
+		trace = append(trace, fanoutMadePhaseTrace(p, started, kill, replicas, &deleteSeq)...)
+		switch {
+		case p.name == fanoutFullStorePhase:
 			fill, fillRecord = fanoutMadeFill(arm, started, settled)
+		case kill:
+			var takeover []ProxyRequest
+			killRecord, takeover = fanoutMadeKill(arm, p.name, started)
+			for _, q := range takeover {
+				trace = append(trace, TracedRequest{Replica: fanoutInstanceID(0), ProxyRequest: q})
+			}
 		}
 		start += p.ramp + p.duration + 2*time.Minute
 	}
@@ -287,7 +335,12 @@ func fanoutTableMadeRecord(arm string) (*EndRecord, error) {
 			ProcessResourceSummary: ProcessResourceSummary{PeakMemoryBytes: new(fanoutMadeNATSMemory["ten-times"]), EndMemoryBytes: new(fanoutMadeNATSMemory["one-times"]),
 				PeakCPUCores: new(9.5), EndCPUCores: new(0.5), CPUSeconds: new(5400.0)}})
 	}
-	setFullStoreFields(&fillRecord, *fill)
+	eventRecords := map[string]any{"kill_delivering_replica": []EventRecord{killRecord}}
+	if fill != nil {
+		setFullStoreFields(&fillRecord, *fill)
+		eventRecords = map[string]any{fillMailboxes: []EventRecord{fillRecord}}
+	}
+	slices.SortStableFunc(trace, func(a, b TracedRequest) int { return a.ReadAt.Compare(b.ReadAt) })
 	var clusterServers []any
 	for i, name := range jobServers {
 		clusterServers = append(clusterServers, map[string]any{"name": name, "server_id": fmt.Sprintf("NFANOUTTABLE%d", i), "client_port": 4222 + i,
@@ -309,17 +362,18 @@ func fanoutTableMadeRecord(arm string) (*EndRecord, error) {
 			"native_setup": map[string]any{"layout": arm, "partitions": fanoutMadePartitions, "stream_limits": limits, "changes": []any{}, "streams": streams,
 				"fanout_grant": nativeGrant{Publish: []string{}, Subscribe: []string{}}},
 			"fanout_max_unsettled": map[string]float64{"0": fanoutMadeBatch, "1": fanoutMadeBatch},
+			"fanout_requests":      FanoutRequestTrace{Layout: arm, Artifact: fanoutTableTraceFile(run), Requests: len(trace)},
 		}},
 		{&sections.Programs, []any{}}, {&sections.ProgramsNotRun, []any{}}, {&sections.Routes, []any{}}, {&sections.NotRun, []any{}},
 		{&sections.Phases, phases}, {&sections.Steps, steps},
 		{&sections.ConsumerReads, R3ConsumerReads{IntervalS: 10, Reads: 0, FirstAt: nil, LastAt: nil, MaxGapS: new(0.0)}},
 		{&sections.Processes, processes},
-		{&sections.Events, map[string]any{fillMailboxes: []EventRecord{fillRecord}}},
+		{&sections.Events, eventRecords},
 		{&sections.Faults, map[string]any{}}, {&sections.Drives, map[string]any{}},
 		{&sections.Replay, nil}, {&sections.Evaluator, nil}, {&sections.Audit, nil},
 	} {
 		if *s.to, err = json.Marshal(s.v); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	return &EndRecord{
@@ -334,7 +388,7 @@ func fanoutTableMadeRecord(arm string) (*EndRecord, error) {
 		Finalization: &FinalizationRecord{WorkloadCutAt: new(end), StopStartedAt: new(end), BoundS: 120, CompletedAt: new(end.Add(10 * time.Second)),
 			Order: []FinalizationStep{{Step: "stop", At: end}}},
 		Finalizers: []FinalizerResult{},
-	}, nil
+	}, trace, nil
 }
 
 // fanoutMadeFill is a made run's fill_mailboxes event, its phase begun at started and settled at
@@ -374,15 +428,176 @@ func fanoutMadeFill(arm string, started, settled time.Time) (*FullStoreRecord, E
 	return fill, record
 }
 
-// fanoutTableRecordJSON is arm's made record as its committed file holds it.
-func fanoutTableRecordJSON(arm string) ([]byte, error) {
-	rec, err := fanoutTableMadeRecord(arm)
-	if err != nil {
-		return nil, err
+// fanoutMadeKillAt is when a made kill run's kill comes, after its phase's start.
+const fanoutMadeKillAt = 9 * time.Minute
+
+// fanoutMadeTraced is n requests on subject of a made trace, the k-th of them, from 1, read k
+// seconds after from by replicas in turn and answered after answer(k), or never where answer is
+// nil. Each mailbox-fence delete names the sequence after seq's.
+func fanoutMadeTraced(subject string, n int, from time.Time, replicas []string, seq *uint64, answer func(k int) time.Duration) []TracedRequest {
+	traced := make([]TracedRequest, 0, n)
+	for k := 1; k <= n; k++ {
+		q := ProxyRequest{Server: jobServers[0], Subject: subject, ReadAt: from.Add(time.Duration(k) * time.Second)}
+		if subject == fanoutMailboxFenceDelete {
+			*seq++
+			q.Seq = *seq
+		}
+		if answer != nil {
+			q.ReplyAt = new(q.ReadAt.Add(answer(k)))
+		}
+		traced = append(traced, TracedRequest{Replica: replicas[k%len(replicas)], ProxyRequest: q})
 	}
-	data, err := json.MarshalIndent(rec, "", "  ")
-	if err != nil {
-		return nil, err
+	return traced
+}
+
+// fanoutMadePhaseTrace is a made trace's requests around made phase p, begun at started, beside a
+// kill's takeover: in a phase at scale "1", 40 mailbox-fence deletes, each answered after 20
+// seconds, or after 30 in the full-store phase; in a phase at scale "10", 20 deletes just before its
+// start, each answered after 25 seconds, and in it 350 deletes, the k-th answered after k
+// milliseconds, or after 350 more in a kill run, 60 checkpoint writes, each answered after 9
+// seconds, and 4 deletes no answer came for, all before a kill run's kill.
+func fanoutMadePhaseTrace(p fanoutMadePhase, started time.Time, kill bool, replicas []string, seq *uint64) []TracedRequest {
+	after := func(d time.Duration) func(int) time.Duration { return func(int) time.Duration { return d } }
+	switch {
+	case p.name == fanoutFullStorePhase:
+		return fanoutMadeTraced(fanoutMailboxFenceDelete, 40, started.Add(2*time.Minute), replicas, seq, after(30*time.Second))
+	case p.scale != "10":
+		return fanoutMadeTraced(fanoutMailboxFenceDelete, 40, started.Add(3*time.Minute), replicas, seq, after(20*time.Second))
 	}
-	return append(data, '\n'), nil
+	base := 0
+	if kill {
+		base = 350
+	}
+	return slices.Concat(
+		fanoutMadeTraced(fanoutMailboxFenceDelete, 20, started.Add(-50*time.Second), replicas, seq, after(25*time.Second)),
+		fanoutMadeTraced(fanoutMailboxFenceDelete, 350, started.Add(time.Minute), replicas, seq, func(k int) time.Duration { return time.Duration(base+k) * time.Millisecond }),
+		fanoutMadeTraced(fanoutStateSubject(store.CheckpointKey(0)), 60, started.Add(7*time.Minute), replicas, seq, after(9*time.Second)),
+		fanoutMadeTraced(fanoutMailboxFenceDelete, 4, started.Add(8*time.Minute), replicas, seq, nil))
+}
+
+// fanoutMadeKill is a made kill run's kill_delivering_replica event, fanoutMadeKillAt into its
+// phase begun at started, and the survivor's requests it keeps from the kill on. On the
+// scanning arm the kill takes partition 1's owner; on the read-once arm it takes the router's
+// replica, which owns partition 1 too, so partition 0's first copy waits for the router alone. The
+// survivor sends 350 requests, answered after 1 to 350 milliseconds in turn, among them a read
+// that finds each killed liveness key gone, a write of each killed slot's owner key and each
+// killed slot's state read: partition 1's three subjects filters and two multi_last chunks, the
+// router's routing filter and its multi_last chunk; and 6 copies no answer came for.
+func fanoutMadeKill(arm, phase string, started time.Time) (EventRecord, []ProxyRequest) {
+	target, survivor := fanoutInstanceID(1), fanoutInstanceID(0)
+	killed := started.Add(fanoutMadeKillAt)
+	owner, slots, affected := killOwnerPartitions, []uint32{1}, []uint32{1}
+	owners := map[string]string{store.OwnerKey(0): survivor, store.OwnerKey(1): target}
+	renewals := map[uint32]partitionRenewal{1: {at: killed.Add(-2 * time.Second), holder: target}}
+	takeovers := []PartitionTakeover{{Partition: 1, WaitsFor: []string{store.LivenessKey(1)}, RenewedAt: new(killed.Add(-2 * time.Second)), RenewedBy: target,
+		FirstCopyAt: new(killed.Add(12 * time.Second)), MS: new(14000.0)}}
+	if arm == NativeLayoutRouter {
+		owner, slots, affected = killOwnerRouter, []uint32{1, store.RouterSlot}, []uint32{0, 1}
+		owners[store.OwnerKey(store.RouterSlot)] = target
+		renewals[store.RouterSlot] = partitionRenewal{at: killed.Add(-time.Second), holder: target}
+		takeovers = []PartitionTakeover{
+			{Partition: 0, WaitsFor: []string{store.LivenessKey(store.RouterSlot)}, RenewedAt: new(killed.Add(-time.Second)), RenewedBy: target,
+				FirstCopyAt: new(killed.Add(11 * time.Second)), MS: new(12000.0)},
+			{Partition: 1, WaitsFor: []string{store.LivenessKey(1), store.LivenessKey(store.RouterSlot)}, RenewedAt: new(killed.Add(-time.Second)), RenewedBy: target,
+				FirstCopyAt: new(killed.Add(13 * time.Second)), MS: new(14000.0)},
+		}
+	}
+	var sessions []string
+	copySession := ""
+	for n := range 16 {
+		sid := scheduleSessionID(n)
+		p := native.FanoutPartition(sid, fanoutMadePartitions)
+		if slices.Contains(affected, p) {
+			sessions = append(sessions, sid)
+		}
+		if p == 0 && copySession == "" {
+			copySession = sid
+		}
+	}
+	stateInfo, stateGet := "$JS.API.STREAM.INFO.KV_"+topology.FanoutStateBucket, "$JS.API.DIRECT.GET.KV_"+topology.FanoutStateBucket
+	special := map[int]ProxyRequest{
+		300: {Subject: stateInfo, SubjectsFilter: fanoutStateSubject(store.ContextPrefix(1)) + ">"},
+		301: {Subject: stateInfo, SubjectsFilter: fanoutStateSubject("authority.1.") + ">"},
+		302: {Subject: stateInfo, SubjectsFilter: fanoutStateSubject("nonce.1.") + ">"},
+		303: {Subject: stateGet, MultiLast: fanoutStateSubject(store.CheckpointKey(1))},
+		304: {Subject: stateGet, MultiLast: fanoutStateSubject(store.CheckpointKey(1))},
+	}
+	if arm == NativeLayoutRouter {
+		special[280] = ProxyRequest{Subject: stateInfo, SubjectsFilter: fanoutStateSubject(store.RoutingPrefix) + ">"}
+		special[281] = ProxyRequest{Subject: stateGet, MultiLast: fanoutStateSubject(store.CheckpointKey(store.RouterSlot))}
+	}
+	for j, slot := range slots {
+		special[270+j] = ProxyRequest{Subject: "$JS.API.DIRECT.GET." + fanoutLivenessStream + "." + livenessSubject(slot), ReplyStatus: "404"}
+		special[275+j] = ProxyRequest{Subject: fanoutStateSubject(store.OwnerKey(slot))}
+	}
+	copySubject := native.SessionMailboxPrefix + copySession + ".ctx"
+	var requests []ProxyRequest
+	for i := range 350 {
+		q := special[i]
+		if q.Subject == "" {
+			q.Subject = copySubject
+			if i%3 == 2 {
+				q.Subject = fanoutStateSubject(store.CheckpointKey(0))
+			}
+		}
+		q.Server, q.ReadAt = jobServers[i%len(jobServers)], killed.Add(50*time.Millisecond+time.Duration(i)*30*time.Millisecond)
+		q.ReplyAt = new(q.ReadAt.Add(time.Duration(i+1) * time.Millisecond))
+		requests = append(requests, q)
+	}
+	for j := range 6 {
+		requests = append(requests, ProxyRequest{Server: jobServers[0], Subject: copySubject, ReadAt: killed.Add(65*time.Millisecond + time.Duration(j)*1700*time.Millisecond)})
+	}
+	slices.SortStableFunc(requests, func(a, b ProxyRequest) int { return a.ReadAt.Compare(b.ReadAt) })
+	takeover := []takeoverRequests{{Replica: survivor, Requests: requests}}
+	after, resumed := map[string]string{}, map[string]*float64{}
+	for key := range owners {
+		after[key] = survivor
+	}
+	for _, t := range takeovers {
+		resumed[fmt.Sprint(t.Partition)] = new(float64(t.FirstCopyAt.Add(500*time.Millisecond).Sub(killed)) / float64(time.Millisecond))
+	}
+	params := map[string]any{"messages_after_move": 200}
+	if owner == killOwnerRouter {
+		params["owner"] = owner
+	}
+	at := fanoutMadeKillAt.Seconds()
+	record := EventRecord{Name: "kill_delivering_replica", Phase: &phase, AtS: &at, StartedAt: killed.Add(-20 * time.Millisecond), EndedAt: new(killed.Add(20 * time.Second)),
+		Params: params, Outcome: "made", Evidence: []EventEvidence{}, Fields: map[string]any{
+			"owner": owner, "owners_before": owners, "target_role": owner, "held_other_role": false, "instance_id": target,
+			"partitions": affected, "sessions": sessions, "killed_at": killed, "no_delivery": 0,
+			"next_delivery":         LatencySummary{Count: len(sessions), P50MS: new(12500.0), P99MS: new(13500.0), MaxMS: new(13500.0)},
+			"partitions_resumed_ms": resumed, "partition_takeovers": takeovers, "partition_takeover_max_ms": 14000.0,
+			"takeover_requests": takeover, "killed_keys": killedKeys(slots, renewals, takeover, killed), "owners_after": after,
+			// The results schema requires these of every kill_delivering_replica record.
+			"machine_id": target, "moved_sessions": len(sessions), "messages_after_move": 200,
+		}}
+	return record, requests
+}
+
+// fanoutStateSubject is key's subject in topology.FanoutStateBucket.
+func fanoutStateSubject(key string) string { return "$KV." + topology.FanoutStateBucket + "." + key }
+
+// fanoutTableRecordFile and fanoutTableTraceFile are the files of a made run's record and of its
+// trace, which artifacts/ beside the record holds.
+func fanoutTableRecordFile(run string) string { return "fanout-table-record-" + run + ".json" }
+func fanoutTableTraceFile(run string) string  { return "fanout-table-trace-" + run + ".jsonl.gz" }
+
+// fanoutTableMadeFiles is made run's record as its committed file holds it, and its trace's lines,
+// one JSON TracedRequest each, which its committed file holds gzip-compressed.
+func fanoutTableMadeFiles(run string) (record, trace []byte, err error) {
+	rec, lines, err := fanoutTableMadeRun(run)
+	if err != nil {
+		return nil, nil, err
+	}
+	if record, err = json.MarshalIndent(rec, "", "  "); err != nil {
+		return nil, nil, err
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	for _, line := range lines {
+		if err := enc.Encode(line); err != nil {
+			return nil, nil, err
+		}
+	}
+	return append(record, '\n'), buf.Bytes(), nil
 }

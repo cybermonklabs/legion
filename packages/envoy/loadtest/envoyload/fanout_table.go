@@ -1,6 +1,8 @@
 package envoyload
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -27,6 +29,18 @@ const fanoutFullStorePhase = "full-store"
 // fanoutMaxPartitions is FANOUT_MAX_PARTITIONS, the largest partition count fan-out declares: the
 // selection chooses no count above it.
 const fanoutMaxPartitions = 256
+
+// fanoutMailboxFenceDelete is the subject of fan-out's delete of a mailbox-fence version, the only
+// message of ENVOY_MAILBOXES it deletes.
+const fanoutMailboxFenceDelete = natsDeletePrefix + native.MailboxStream
+
+// FanoutRun is one run the table reads: its record, and the opener of its trace, every request
+// each fan-out replica sent through its delay proxies (cluster.fanout_requests), one JSON
+// TracedRequest a line.
+type FanoutRun struct {
+	Record *EndRecord
+	Trace  func() (io.ReadCloser, error)
+}
 
 // FanoutTable is the fan-out benchmark's results table: one row for each record read, of one arm,
 // partition count and seed, with the raw value of each criterion and no mark applied.
@@ -274,16 +288,17 @@ func (r *fanoutTableRecord) refusal() error {
 	return errors.Join(errs...)
 }
 
-// FanoutBenchTable is the table of records, one row each, in their order. It refuses every
-// record the table cannot read (fanoutTableRecord.refusal), naming each record and why, and then
-// answers no table.
-func FanoutBenchTable(records []*EndRecord) (FanoutTable, error) {
+// FanoutBenchTable is the table of runs, one row each, in their order. It refuses every run whose
+// record the table cannot read (fanoutTableRecord.refusal) or whose trace does not read whole,
+// naming each run and why, and then answers no table.
+func FanoutBenchTable(runs []FanoutRun) (FanoutTable, error) {
 	table := FanoutTable{Rows: []FanoutTableRow{}}
 	var errs []error
-	for _, rec := range records {
+	for _, run := range runs {
+		rec := run.Record
 		r, err := readFanoutTableRecord(rec)
 		if err == nil {
-			err = r.refusal()
+			err = errors.Join(r.refusal(), readFanoutTrace(run.Trace, func(TracedRequest) {}))
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("the fan-out table refuses run %s: %w", rec.RunID, err))
@@ -295,6 +310,31 @@ func FanoutBenchTable(records []*EndRecord) (FanoutTable, error) {
 		return FanoutTable{}, err
 	}
 	return table, nil
+}
+
+// readFanoutTrace hands each request of the trace open opens to each, in its order, and fails
+// where the trace does not open or does not read whole.
+func readFanoutTrace(open func() (io.ReadCloser, error), each func(TracedRequest)) error {
+	file, err := open()
+	if err != nil {
+		return fmt.Errorf("its trace does not open: %w", err)
+	}
+	dec := json.NewDecoder(file)
+	for {
+		var line TracedRequest
+		err := dec.Decode(&line)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return errors.Join(fmt.Errorf("its trace does not read: %w", err), file.Close())
+		}
+		each(line)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("its trace does not read: %w", err)
+	}
+	return nil
 }
 
 // row is r's row of the table.
@@ -523,13 +563,13 @@ const fanoutTableUsage = `usage: loadgen envoy-judge fanout-table <results.json>
   or: loadgen envoy-judge fanout-table -select <verdicts.json>`
 
 // runFanoutTableCommand is `loadgen envoy-judge fanout-table`: it writes the table of each
-// results.json it names (FanoutBenchTable) as JSON, and fails naming each record it refuses.
-// -make-record writes the made record of an arm and reads nothing; -select writes an arm's
-// selection (SelectFanoutCount) from a JSON object of each count read so far and whether it
-// passes.
+// results.json it names (FanoutBenchTable), each read with its trace from artifacts/ beside it
+// (readFanoutRun), as JSON, and fails naming each record it refuses. -make-record writes the made
+// runs of an arm and reads nothing; -select writes an arm's selection (SelectFanoutCount) from a
+// JSON object of each count read so far and whether it passes.
 func runFanoutTableCommand(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("envoy-judge fanout-table", flag.ContinueOnError)
-	makeRecord := fs.String("make-record", "", "write the made record of this arm, scan or router, into -out-dir, and read nothing")
+	makeRecord := fs.String("make-record", "", "write the made runs of this arm, scan or router, into -out-dir, and read nothing")
 	outDir := fs.String("out-dir", APIAuditControlRecordDir, "the directory -make-record writes into")
 	selectFile := fs.String("select", "", "write the selection of the arm whose verdicts this JSON file holds, by count")
 	if err := fs.Parse(args); err != nil {
@@ -547,11 +587,11 @@ func runFanoutTableCommand(args []string, out io.Writer) error {
 	case *makeRecord != "" && (*selectFile != "" || fs.NArg() > 0), *selectFile != "" && fs.NArg() > 0:
 		return fmt.Errorf("-make-record, -select and a list of records are each refused beside another\n%s", fanoutTableUsage)
 	case *makeRecord != "":
-		file, err := MakeFanoutTableRecord(*outDir, *makeRecord)
+		files, err := MakeFanoutTableRecord(*outDir, *makeRecord)
 		if err != nil {
 			return err
 		}
-		_, err = fmt.Fprintln(out, file)
+		_, err = fmt.Fprintln(out, strings.Join(files, "\n"))
 		return err
 	case *selectFile != "":
 		data, err := os.ReadFile(*selectFile)
@@ -574,35 +614,92 @@ func runFanoutTableCommand(args []string, out io.Writer) error {
 	case fs.NArg() == 0:
 		return fmt.Errorf("name a results.json to read\n%s", fanoutTableUsage)
 	}
-	var records []*EndRecord
+	var runs []FanoutRun
 	for _, name := range fs.Args() {
-		data, err := os.ReadFile(name)
+		run, err := readFanoutRun(name)
 		if err != nil {
 			return err
 		}
-		var rec EndRecord
-		if err := json.Unmarshal(data, &rec); err != nil {
-			return fmt.Errorf("%s: %w", name, err)
-		}
-		records = append(records, &rec)
+		runs = append(runs, run)
 	}
-	table, err := FanoutBenchTable(records)
+	table, err := FanoutBenchTable(runs)
 	if err != nil {
 		return err
 	}
 	return write(table)
 }
 
-// fanoutTableRecordFile is the file of arm's made record.
-func fanoutTableRecordFile(arm string) string { return "fanout-table-record-" + arm + ".json" }
-
-// MakeFanoutTableRecord writes arm's made record into dir and answers its path (`loadgen
-// envoy-judge fanout-table -make-record`).
-func MakeFanoutTableRecord(dir, arm string) (string, error) {
-	data, err := fanoutTableRecordJSON(arm)
+// readFanoutRun is the run of the results.json at file, whose trace it opens, when the table
+// reads it, from artifacts/ beside file, as the artifact its cluster.fanout_requests names.
+func readFanoutRun(file string) (FanoutRun, error) {
+	data, err := os.ReadFile(file)
 	if err != nil {
-		return "", err
+		return FanoutRun{}, err
 	}
-	file := filepath.Join(dir, fanoutTableRecordFile(arm))
-	return file, os.WriteFile(file, data, 0o644)
+	var rec EndRecord
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return FanoutRun{}, fmt.Errorf("%s: %w", file, err)
+	}
+	var cluster struct {
+		Trace *FanoutRequestTrace `json:"fanout_requests"`
+	}
+	if rec.LoadSections != nil && presentJSON(rec.Cluster) {
+		if err := json.Unmarshal(rec.Cluster, &cluster); err != nil {
+			return FanoutRun{}, fmt.Errorf("%s: its cluster does not read: %w", file, err)
+		}
+	}
+	open := func() (io.ReadCloser, error) {
+		if cluster.Trace == nil {
+			return nil, errors.New("it names no trace (cluster.fanout_requests)")
+		}
+		path := filepath.Join(filepath.Dir(file), "artifacts", cluster.Trace.Artifact)
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		unzipped, err := gzip.NewReader(f)
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("%s: %w", path, err), f.Close())
+		}
+		return gzipFile{unzipped, f}, nil
+	}
+	return FanoutRun{Record: &rec, Trace: open}, nil
+}
+
+// gzipFile is a gzip file read through its reader, which Close closes with the file.
+type gzipFile struct {
+	*gzip.Reader
+	file *os.File
+}
+
+func (f gzipFile) Close() error { return errors.Join(f.Reader.Close(), f.file.Close()) }
+
+// MakeFanoutTableRecord writes arm's made runs into dir, each record with its trace in
+// dir/artifacts, gzip-compressed, and answers their paths (`loadgen envoy-judge fanout-table
+// -make-record`).
+func MakeFanoutTableRecord(dir, arm string) ([]string, error) {
+	var files []string
+	for _, run := range fanoutMadeRunNames(arm) {
+		record, trace, err := fanoutTableMadeFiles(run)
+		if err != nil {
+			return nil, err
+		}
+		var zipped bytes.Buffer
+		zip := gzip.NewWriter(&zipped)
+		if _, err := zip.Write(trace); err != nil {
+			return nil, err
+		}
+		if err := zip.Close(); err != nil {
+			return nil, err
+		}
+		recordFile, traceFile := filepath.Join(dir, fanoutTableRecordFile(run)), filepath.Join(dir, "artifacts", fanoutTableTraceFile(run))
+		if err := os.MkdirAll(filepath.Dir(traceFile), 0o755); err != nil {
+			return nil, err
+		}
+		if err := errors.Join(os.WriteFile(recordFile, record, 0o644), os.WriteFile(traceFile, zipped.Bytes(), 0o644)); err != nil {
+			return nil, err
+		}
+		files = append(files, recordFile, traceFile)
+	}
+	return files, nil
 }

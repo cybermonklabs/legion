@@ -2,7 +2,9 @@ package envoyload
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,10 +18,10 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// fanoutMade is the made record of arm as an editable JSON object.
-func fanoutMade(t *testing.T, arm string) jobj {
+// fanoutMade is the made record of run, an arm's load run or kill run, as an editable JSON object.
+func fanoutMade(t *testing.T, run string) jobj {
 	t.Helper()
-	data, err := fanoutTableRecordJSON(arm)
+	data, _, err := fanoutTableMadeFiles(run)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,13 +32,61 @@ func fanoutMade(t *testing.T, arm string) jobj {
 	return m
 }
 
-// fanoutTableOf is the table of records, each first validated against results-v1.schema.json.
+// fanoutTestRun is a record the table reads, with its trace's requests.
+type fanoutTestRun struct {
+	record jobj
+	trace  []TracedRequest
+}
+
+// fanoutMadeRun is made run's record with its made trace.
+func fanoutMadeRun(t *testing.T, run string) fanoutTestRun {
+	t.Helper()
+	_, trace, err := fanoutTableMadeFiles(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fanoutTestRun{fanoutMade(t, run), fanoutTraceLines(t, trace)}
+}
+
+// fanoutTraceLines is the requests of a trace's lines.
+func fanoutTraceLines(t *testing.T, data []byte) []TracedRequest {
+	t.Helper()
+	var lines []TracedRequest
+	for dec := json.NewDecoder(bytes.NewReader(data)); dec.More(); {
+		var line TracedRequest
+		if err := dec.Decode(&line); err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+// fanoutTableOf is the table of records, each with the made trace whose artifact its
+// cluster.fanout_requests names.
 func fanoutTableOf(t *testing.T, records ...jobj) (FanoutTable, error) {
 	t.Helper()
-	schema := resultsSchema(t, "")
-	var recs []*EndRecord
+	made := slices.Concat(fanoutMadeRunNames(NativeLayoutScan), fanoutMadeRunNames(NativeLayoutRouter))
+	var runs []fanoutTestRun
 	for _, m := range records {
-		data, err := json.Marshal(m)
+		artifact := m["cluster"].(jobj)["fanout_requests"].(jobj)["artifact"]
+		i := slices.IndexFunc(made, func(run string) bool { return fanoutTableTraceFile(run) == artifact })
+		if i < 0 {
+			t.Fatalf("the record %v names no made trace: %v", m["run_id"], artifact)
+		}
+		runs = append(runs, fanoutTestRun{m, fanoutMadeRun(t, made[i]).trace})
+	}
+	return fanoutTableOfRuns(t, runs...)
+}
+
+// fanoutTableOfRuns is the table of runs, each record first validated against
+// results-v1.schema.json.
+func fanoutTableOfRuns(t *testing.T, runs ...fanoutTestRun) (FanoutTable, error) {
+	t.Helper()
+	schema := resultsSchema(t, "")
+	var read []FanoutRun
+	for _, run := range runs {
+		data, err := json.Marshal(run.record)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -45,15 +95,21 @@ func fanoutTableOf(t *testing.T, records ...jobj) (FanoutTable, error) {
 			t.Fatal(err)
 		}
 		if err := schema.Validate(doc); err != nil {
-			t.Fatalf("the record %v violates results-v1.schema.json: %v", m["run_id"], err)
+			t.Fatalf("the record %v violates results-v1.schema.json: %v", run.record["run_id"], err)
 		}
 		var rec EndRecord
 		if err := json.Unmarshal(data, &rec); err != nil {
 			t.Fatal(err)
 		}
-		recs = append(recs, &rec)
+		var trace bytes.Buffer
+		for _, line := range run.trace {
+			if err := json.NewEncoder(&trace).Encode(line); err != nil {
+				t.Fatal(err)
+			}
+		}
+		read = append(read, FanoutRun{Record: &rec, Trace: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(trace.Bytes())), nil }})
 	}
-	return FanoutBenchTable(recs)
+	return FanoutBenchTable(read)
 }
 
 // fanoutPhaseOf is the record's phase named name.
@@ -127,8 +183,9 @@ func fanoutAt(m, s int) time.Time { return time.Date(2026, 12, 21, 12, m, s, 0, 
 // results-v1.schema.json before the table reads it. The table refuses a record whose drain
 // finished with sources still above the checkpoints, one with a stored message of no kind in or
 // outside the phase, one whose ENVOY_CONTROL, as the native setup read it back, allows deletes,
-// and one without the deciding mark. Both made records are what envoy-judge fanout-table
-// -make-record writes.
+// and one without the deciding mark. Each made run, its record and its trace, is what envoy-judge
+// fanout-table -make-record writes, and the command reads each record with its trace from
+// artifacts/ beside it, refusing a run whose trace does not open or does not read whole.
 func TestTheFanoutTableReadsEachCriterionFromItsPhase(t *testing.T) {
 	t.Parallel()
 	t.Run("each measured phase from its own record", func(t *testing.T) {
@@ -316,28 +373,89 @@ func TestTheFanoutTableReadsEachCriterionFromItsPhase(t *testing.T) {
 			}
 		}
 	})
-	t.Run("the committed made records are the command's", func(t *testing.T) {
+	t.Run("the committed made runs are the command's", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
 		for _, arm := range []string{NativeLayoutScan, NativeLayoutRouter} {
-			var out bytes.Buffer
-			if err := runJudgeCommand(t.Context(), []string{"fanout-table", "-make-record", arm, "-out-dir", dir}, &out); err != nil {
+			if err := runJudgeCommand(t.Context(), []string{"fanout-table", "-make-record", arm, "-out-dir", dir}, io.Discard); err != nil {
 				t.Fatalf("envoy-judge fanout-table -make-record %s: %v", arm, err)
 			}
-			file := fanoutTableRecordFile(arm)
-			made, err := os.ReadFile(filepath.Join(dir, file))
-			if err != nil {
-				t.Fatal(err)
-			}
-			committed, err := os.ReadFile(filepath.Join("testdata", file))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !bytes.Equal(committed, made) {
-				t.Errorf("testdata/%s is not what -make-record makes: run `go run ./loadtest envoy-judge fanout-table -make-record %s` in packages/envoy", file, arm)
+			for _, run := range fanoutMadeRunNames(arm) {
+				if _, err := fanoutTableOf(t, fanoutMade(t, run)); err != nil {
+					t.Errorf("the table refuses the made run %s: %v", run, err)
+				}
+				// A trace is held by what it holds, not by its compressed bytes, which another
+				// release of compress/flate may write otherwise.
+				for _, file := range []struct {
+					name string
+					read func(*testing.T, string) []byte
+				}{
+					{fanoutTableRecordFile(run), fanoutReadFile},
+					{filepath.Join("artifacts", fanoutTableTraceFile(run)), fanoutGunzip},
+				} {
+					if !bytes.Equal(file.read(t, filepath.Join("testdata", file.name)), file.read(t, filepath.Join(dir, file.name))) {
+						t.Errorf("testdata/%s is not what -make-record makes: run `go run ./loadtest envoy-judge fanout-table -make-record %s` in packages/envoy", file.name, arm)
+					}
+				}
 			}
 		}
 	})
+	t.Run("the command reads each record with its trace from artifacts/ beside it", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		if err := runJudgeCommand(t.Context(), []string{"fanout-table", "-make-record", NativeLayoutScan, "-out-dir", dir}, io.Discard); err != nil {
+			t.Fatalf("envoy-judge fanout-table -make-record %s: %v", NativeLayoutScan, err)
+		}
+		kill := NativeLayoutScan + fanoutMadeKillSuffix
+		args := []string{"fanout-table", filepath.Join(dir, fanoutTableRecordFile(NativeLayoutScan)), filepath.Join(dir, fanoutTableRecordFile(kill))}
+		var out bytes.Buffer
+		if err := runJudgeCommand(t.Context(), args, &out); err != nil {
+			t.Fatalf("envoy-judge %s: %v", strings.Join(args, " "), err)
+		}
+		var table FanoutTable
+		if err := json.Unmarshal(out.Bytes(), &table); err != nil || len(table.Rows) != 2 || table.Rows[0].RunID != "fanout-table-scan" || table.Rows[1].RunID != "fanout-table-scan-kill" {
+			t.Errorf("the command writes %s (%v), want the rows of fanout-table-scan and fanout-table-scan-kill", out.Bytes(), err)
+		}
+		trace := filepath.Join(dir, "artifacts", fanoutTableTraceFile(kill))
+		data := fanoutReadFile(t, trace)
+		if err := os.WriteFile(trace, data[:len(data)/2], 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := runJudgeCommand(t.Context(), args, io.Discard); err == nil || !strings.Contains(err.Error(), "the fan-out table refuses run fanout-table-scan-kill: its trace does not read") {
+			t.Errorf("with the kill run's trace cut short the command answers %v, want its run refused for a trace that does not read", err)
+		}
+		if err := os.Remove(trace); err != nil {
+			t.Fatal(err)
+		}
+		if err := runJudgeCommand(t.Context(), args, io.Discard); err == nil || !strings.Contains(err.Error(), "the fan-out table refuses run fanout-table-scan-kill: its trace does not open") ||
+			!strings.Contains(err.Error(), trace) {
+			t.Errorf("with the kill run's trace gone the command answers %v, want its run refused naming %s", err, trace)
+		}
+	})
+}
+
+// fanoutReadFile is the bytes of file.
+func fanoutReadFile(t *testing.T, file string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// fanoutGunzip is what the gzip file file holds.
+func fanoutGunzip(t *testing.T, file string) []byte {
+	t.Helper()
+	zipped, err := gzip.NewReader(bytes.NewReader(fanoutReadFile(t, file)))
+	if err != nil {
+		t.Fatalf("%s: %v", file, err)
+	}
+	data, err := io.ReadAll(zipped)
+	if err != nil {
+		t.Fatalf("%s: %v", file, err)
+	}
+	return data
 }
 
 // The table refuses a deciding record whose decision trace a replica's own lines show on, or not

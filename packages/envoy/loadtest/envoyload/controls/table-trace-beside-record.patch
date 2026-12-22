@@ -1,0 +1,15 @@
+Control table-trace-beside-record of the fan-out table: the command opens each run's trace beside
+its results.json, not in artifacts/ beside it, where the run's stored artifacts are.
+It must fail the command row of TestTheFanoutTableReadsEachCriterionFromItsPhase:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTableReadsEachCriterionFromItsPhase$/command' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -653,5 +653,6 @@
+ 			return nil, errors.New("it names no trace (cluster.fanout_requests)")
+ 		}
+-		path := filepath.Join(filepath.Dir(file), "artifacts", cluster.Trace.Artifact)
++		// Control table-trace-beside-record: the trace is opened beside the record.
++		path := filepath.Join(filepath.Dir(file), cluster.Trace.Artifact)
+ 		f, err := os.Open(path)
+ 		if err != nil {

@@ -1,0 +1,16 @@
+Control table-reads-part-of-a-trace of the fan-out table: a trace that does not read whole is read
+up to where it stops, and its run is not refused.
+It must fail the command row of TestTheFanoutTableReadsEachCriterionFromItsPhase:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTableReadsEachCriterionFromItsPhase$/command' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -328,6 +328,7 @@
+ 		}
+ 		if err != nil {
+-			return errors.Join(fmt.Errorf("its trace does not read: %w", err), file.Close())
++			// Control table-reads-part-of-a-trace: a trace is read up to where it stops.
++			return nil
+ 		}
+ 		each(line)
+ 	}

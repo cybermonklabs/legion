@@ -1,0 +1,15 @@
+Control table-made-run-without-trace of the fan-out table: -make-record writes each made run's
+record without its trace.
+It must fail the committed made runs row of TestTheFanoutTableReadsEachCriterionFromItsPhase:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTableReadsEachCriterionFromItsPhase$/committed' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -698,5 +698,6 @@
+ 		}
+-		if err := errors.Join(os.WriteFile(recordFile, record, 0o644), os.WriteFile(traceFile, zipped.Bytes(), 0o644)); err != nil {
++		// Control table-made-run-without-trace: each made record is written without its trace.
++		if err := os.WriteFile(recordFile, record, 0o644); err != nil {
+ 			return nil, err
+ 		}
+ 		files = append(files, recordFile, traceFile)
