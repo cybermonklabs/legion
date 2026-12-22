@@ -2,8 +2,11 @@ package mergebot
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -56,6 +59,130 @@ func TestRunCauseProjectionPreservesMetadataAndNeverMutatesInputs(t *testing.T) 
 			}
 			if !bytes.Equal(beforeMetadata, afterMetadata) || !bytes.Equal(beforeCause, afterCause) {
 				t.Fatal("projection mutated caller metadata or the cause")
+			}
+		})
+	}
+}
+
+const (
+	bazelBuildFailureStart = `{"id":{"started":{}},"started":{"uuid":"invocation-1","command":"build"}}
+`
+	// Bazel omits success when false, as in the captured TargetCompleted in tools/bazelci/bep.
+	bazelFailedCompletion = `{"id":{"targetCompleted":{"label":"//:uses_bad","configuration":{"id":"k8"}}},"children":[{"actionCompleted":{"label":"//:bad","primaryOutput":"bad.out"}}],"completed":{"failureDetail":{"message":"compile failed","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":1}}}}
+`
+	bazelBuildFailureFinish = `{"id":{"buildFinished":{}},"children":[{"buildMetrics":{}}],"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}
+`
+	bazelLastEvent = `{"id":{"buildMetrics":{}},"buildMetrics":{},"lastMessage":true}
+`
+)
+
+func TestFailedTargetsFromBEPBuildFailure(t *testing.T) {
+	t.Parallel()
+	const otherEvents = `{"id":{"actionCompleted":{"label":"//:bad","primaryOutput":"bad.out"}},"action":{"exitCode":1}}
+{"id":{"targetConfigured":{"label":"//:configured"}},"configured":{"targetKind":"genrule rule"}}
+{"id":{"targetCompleted":{"label":"//:no_payload","configuration":{"id":"k8"}}}}
+{"id":{"targetCompleted":{"label":"//:aspect_only","aspect":"validation","configuration":{"id":"k8"}}},"completed":{"success":false}}
+{"id":{"targetCompleted":{"label":"//:skipped","configuration":{"id":"k8"}}},"aborted":{"reason":"SKIPPED"}}
+{"id":{"targetCompleted":{"label":"//:passed","configuration":{"id":"k8"}}},"completed":{"success":true}}
+{"id":{"targetCompleted":{"label":"//:uses_bad","configuration":{"id":"other"}}},"completed":{"success":true}}
+`
+	const end = bazelBuildFailureFinish + bazelLastEvent
+	testStart := strings.Replace(bazelBuildFailureStart, `"build"`, `"test"`, 1)
+	for _, tc := range []struct {
+		name, stream string
+		wantLabel    bool
+		wantCut      bool
+	}{
+		{name: "build", stream: bazelBuildFailureStart + bazelFailedCompletion + otherEvents + end, wantLabel: true},
+		{name: "test without summaries", stream: testStart + bazelFailedCompletion + otherEvents + end, wantLabel: true},
+		{name: "no failed target completion", stream: bazelBuildFailureStart + otherEvents + end},
+		{name: "aborted target only", stream: bazelBuildFailureStart + `{"id":{"targetCompleted":{"label":"//:uses_bad"}},"aborted":{"reason":"ANALYSIS_FAILURE"}}` + "\n" + end},
+		{name: "aborted work does not erase a known failure", stream: bazelBuildFailureStart + bazelFailedCompletion + `{"id":{"targetCompleted":{"label":"//:unfinished"}},"aborted":{"reason":"INCOMPLETE"}}` + "\n" + end, wantLabel: true},
+		{name: "different command", stream: strings.Replace(testStart, `"test"`, `"run"`, 1) + bazelFailedCompletion + end},
+		{name: "finished interruption", stream: bazelBuildFailureStart + bazelFailedCompletion + `{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"INTERRUPTED","code":8}},"lastMessage":true}`},
+		{name: "cut before last event", stream: testStart + bazelFailedCompletion + bazelBuildFailureFinish, wantCut: true},
+		{name: "cut inside completion", stream: testStart + strings.TrimSuffix(bazelFailedCompletion, "}}\n"), wantCut: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file, err := FailedTargetsFromBEP(strings.NewReader(tc.stream))
+			if tc.wantCut {
+				if !errors.Is(err, ErrIncompleteBazelBEP) || file != nil {
+					t.Fatalf("cut stream returned file=%+v, error=%v; want incomplete stream with no file", file, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want *FailedTargetsFile
+			if tc.wantLabel {
+				want = &FailedTargetsFile{Version: FailedTargetsVersion, TargetsOnly: true, Targets: []FailedTarget{{Label: "//:uses_bad", Status: "FAILED_TO_BUILD"}}}
+			}
+			if !reflect.DeepEqual(file, want) {
+				t.Fatalf("failed-target file = %+v; want %+v", file, want)
+			}
+		})
+	}
+}
+
+type bazelRunFailures struct {
+	GitHubReads
+	failures RunFailures
+}
+
+func (r bazelRunFailures) FailedTargets(context.Context, string, GroupRun) (RunFailures, error) {
+	return r.failures, nil
+}
+
+func TestBazelBuildFailureRunCauseMatchesStaging(t *testing.T) {
+	t.Parallel()
+	const stream = bazelBuildFailureStart + bazelFailedCompletion + bazelBuildFailureFinish
+	for _, tc := range []struct {
+		name, stream string
+		verdict      string
+		targets      []CauseTarget
+		tests        []string
+	}{
+		{name: "complete", stream: stream + bazelLastEvent, verdict: "splits", targets: []CauseTarget{{Label: "//:uses_bad", Status: "FAILED_TO_BUILD"}}, tests: []string{"//:uses_bad"}},
+		{name: "cut after finish", stream: stream, verdict: "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file, err := FailedTargetsFromBEP(strings.NewReader(tc.stream))
+			if tc.verdict == "unknown" {
+				if !errors.Is(err, ErrIncompleteBazelBEP) || file != nil {
+					t.Fatalf("cut stream returned file=%+v, error=%v; want incomplete stream with no file", file, err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			// The GitHub artifact adapter supplies no file when the stream is cut. A file
+			// without inputs must not cause either route to call Changes on this reader.
+			reads := bazelRunFailures{failures: RunFailures{Jobs: []FailedJob{{
+				Name: CICheck, Evidence: FailedTargetEvidence{File: file},
+			}}}}
+			b := Bot{GitHub: reads}
+			state := outcomeState{failures: map[runKey]RunFailures{}, budget: outcomeReadBudget{left: 1}}
+			run := GroupRun{ID: 42, Attempt: 1}
+			members := []QueueEntry{{Number: 1, Head: "head"}}
+			queued, err := b.cause(t.Context(), "acme/widgets", run, members, &state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			staged, err := stagingCauseOf(t.Context(), reads, "acme/widgets", run, members, &causeCache{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, cause := range []Cause{queued, staged} {
+				if (cause.Unknown != "") != (tc.verdict == "unknown") || !reflect.DeepEqual(cause.Targets, tc.targets) {
+					t.Fatalf("cause = %+v; want %s with targets %+v", cause, tc.verdict, tc.targets)
+				}
+				if tc.verdict != "unknown" && cause.Complete {
+					t.Fatalf("cause = %+v; labels without source inputs are incomplete", cause)
+				}
+				record, decision := runCauseOf(RunCause{}, cause)
+				if decision != CauseSplits || record.Verdict != tc.verdict || len(record.Named) != 0 || !reflect.DeepEqual(record.Tests, tc.tests) || record.Cancelled {
+					t.Fatalf("cause record = %+v (decision %q); want %s, tests %v, no named members or cancellation and no retry", record, decision, tc.verdict, tc.tests)
+				}
 			}
 		})
 	}

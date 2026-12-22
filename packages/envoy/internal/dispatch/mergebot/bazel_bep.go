@@ -82,23 +82,29 @@ type bazelTestEvent struct {
 	ID struct {
 		Summary *struct{ Label string } `json:"testSummary"`
 	}
-	Summary *struct{ OverallStatus string } `json:"testSummary"`
+	Summary *bazelTestSummary `json:"testSummary"`
+}
+
+type bazelTestSummary struct{ OverallStatus string }
+
+func (s *bazelTestSummary) record(id *struct{ Label string }, summaries map[string]string) {
+	if s == nil || id == nil {
+		return
+	}
+	label := strings.TrimPrefix(id.Label, "@@")
+	if _, valid := bazelLabelPackage(label); valid {
+		// An additional configuration's pass cannot erase an observed failure.
+		if prior, seen := summaries[label]; !seen || prior == "PASSED" {
+			summaries[label] = s.OverallStatus
+		}
+	}
 }
 
 // ReadBazelBEP reads one invocation without keeping its command-line, output paths or other events.
 func ReadBazelBEP(r io.Reader) (BazelRun, error) {
 	summaries := map[string]string{}
 	run, err := scanBazelBEP[bazelTestEvent](r, func(event *bazelTestEvent) error {
-		if event.Summary != nil && event.ID.Summary != nil {
-			label := strings.TrimPrefix(event.ID.Summary.Label, "@@")
-			_, valid := bazelLabelPackage(label)
-			if valid {
-				// An additional configuration's pass cannot erase an observed failure.
-				if prior, seen := summaries[label]; !seen || prior == "PASSED" {
-					summaries[label] = event.Summary.OverallStatus
-				}
-			}
-		}
+		event.Summary.record(event.ID.Summary, summaries)
 		return nil
 	})
 	if err != nil {
@@ -158,21 +164,59 @@ func scanBazelBEP[T any, P interface {
 	return out, nil
 }
 
-// FailedTargetsFromBEP records failed tests for the operator. Without their input files, a
-// matching label cannot identify whether a member's change broke the test.
+type bazelFailedTargetEvent struct {
+	bazelBEPFrame
+	ID struct {
+		Summary   *struct{ Label string }         `json:"testSummary"`
+		Completed *struct{ Label, Aspect string } `json:"targetCompleted"`
+	}
+	Summary   *bazelTestSummary `json:"testSummary"`
+	Completed *struct{ Success bool }
+	Aborted   *struct{}
+}
+
+// FailedTargetsFromBEP keeps labels for failed tests or failed target builds.
+// Without source inputs, the labels cannot name a member or clear the group.
 func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
-	run, err := ReadBazelBEP(r)
+	summaries := map[string]string{}
+	var failedBuilds map[string]struct{}
+	var buildFailure bool
+	run, err := scanBazelBEP[bazelFailedTargetEvent](r, func(event *bazelFailedTargetEvent) error {
+		event.Summary.record(event.ID.Summary, summaries)
+		if event.Finished != nil {
+			buildFailure = event.Finished.ExitCode.Name == "BUILD_FAILURE"
+		}
+		// Bazel omits success when false. Require the actual completion payload,
+		// not an aspect, a failed action, or the ID of an unfinished target.
+		if id := event.ID.Completed; id != nil && id.Aspect == "" && event.Aborted == nil && event.Completed != nil && !event.Completed.Success {
+			label := strings.TrimPrefix(id.Label, "@@")
+			if _, valid := bazelLabelPackage(label); valid {
+				if failedBuilds == nil {
+					failedBuilds = map[string]struct{}{}
+				}
+				failedBuilds[label] = struct{}{}
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if run.Command != "test" || run.ExitCode != 3 {
-		return nil, nil
+	if !run.Complete {
+		return nil, ErrIncompleteBazelBEP
 	}
 	file := &FailedTargetsFile{Version: FailedTargetsVersion, TargetsOnly: true}
-	for label, status := range run.Summaries {
-		switch status {
-		case "FAILED", "FLAKY", "TIMEOUT":
-			file.Targets = append(file.Targets, FailedTarget{Label: label, Status: status})
+	switch {
+	case run.Command == "test" && run.ExitCode == 3:
+		for label, status := range summaries {
+			switch status {
+			case "FAILED", "FLAKY", "TIMEOUT":
+				file.Targets = append(file.Targets, FailedTarget{Label: label, Status: status})
+			}
+		}
+	case (run.Command == "test" || run.Command == "build") && run.ExitCode == 1 && buildFailure:
+		for label := range failedBuilds {
+			file.Targets = append(file.Targets, FailedTarget{Label: label, Status: "FAILED_TO_BUILD"})
 		}
 	}
 	if len(file.Targets) == 0 {
