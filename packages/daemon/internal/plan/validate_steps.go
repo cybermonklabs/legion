@@ -57,6 +57,19 @@ func StepAttests(step Step, typ Type) bool {
 // of its steps, takes for each step the type its role has (RolesOf).
 type StepTypes map[string][]Type
 
+func lastDeclaredImplementation(task Task, roles map[string]RoleDef) int {
+	for i := len(task.Steps) - 1; i >= 0; i-- {
+		if roles[task.Steps[i].Role].Type == TypeImplementation {
+			return i
+		}
+	}
+	return -1
+}
+
+func implementsWithDefaults(task Task, last int) bool {
+	return last >= 0 || !task.NamesSteps() && task.Owner == ""
+}
+
 // unattestedTask is a task of a plan whose work no step attests: at is its index in the plan's
 // tasks, and last the index of its last step of the type implementation.
 type unattestedTask struct{ at, last int }
@@ -112,7 +125,7 @@ func unattestedTasks(p Plan, roles map[string]RoleDef, kept StepTypes) []unattes
 				lastAt[i] = n
 			}
 		}
-		implements[i] = lastAt[i] >= 0 || !task.NamesSteps() && task.Owner == ""
+		implements[i] = implementsWithDefaults(task, lastAt[i])
 	}
 	reached := make([]bool, len(p.Tasks)) // each task the search read: an implementing task read is attested
 	var reading []int

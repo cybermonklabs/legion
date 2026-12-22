@@ -10,6 +10,7 @@ go_library(
         "slug.go",
         "validate.go",
         "validate_steps.go",
+        "validate_waits.go",
         "words.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/plan",

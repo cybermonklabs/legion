@@ -161,8 +161,7 @@ type Task struct {
 	// version's fact (intake.PlanGiven.Held), and a later version is compared with that read
 	// (sameParent), so a running task's parent does not change.
 	ParentRef string
-	// IssueRef is the canonical issue reference a declaration binds to, kept as qualified source
-	// information, not a stored execution handle. Supported refuses it until selection is built.
+	// IssueRef names the child issue whose plan and execution records are canonical.
 	IssueRef string
 	// MissingParent is the id the block's `parent` names (ParentOf) where no block of the version
 	// holds that id, as FromBlocks leaves it: a block of the plan's document that the version lacks,
@@ -182,9 +181,8 @@ type Task struct {
 // NamesSteps says whether t's block names a step at all.
 func (t Task) NamesSteps() bool { return len(t.Steps) > 0 }
 
-// Sinks returns the sorted IDs of tasks that no task needs. A need is a task ID (FromBlocks).
-// Use Merging to find which tasks merge. A needed task that says it merges is in Merging but not
-// in Sinks. A part that no task needs is in Sinks but not in Merging unless it says it merges.
+// Sinks returns the sorted top-level task IDs that no task needs. Use Merging for
+// work that merges by explicit request, including parts that merge by themselves.
 func Sinks(tasks []Task) []string {
 	needed := neededIDs(tasks)
 	var sinks []string
@@ -197,10 +195,13 @@ func Sinks(tasks []Task) []string {
 	return sinks
 }
 
-// neededIDs returns the set of task IDs that any task needs.
+// Parts cannot become the issue's sink just because no task names them in needs.
 func neededIDs(tasks []Task) map[string]bool {
 	needed := map[string]bool{}
 	for _, task := range tasks {
+		if task.PartOf != "" {
+			needed[task.ID] = true
+		}
 		for _, id := range task.Needs {
 			needed[id] = true
 		}

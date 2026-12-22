@@ -186,6 +186,74 @@ func TestATaskThatNeedsItselfIsRefused(t *testing.T) {
 	}
 }
 
+// The control checks only needs, which have no cycle in these rows. The cycles require
+// the start wait of a part, the finish wait of its task, or a step's attestation.
+func TestWaitsOfPartsAndAttestersAreCheckedForCycles(t *testing.T) {
+	t.Parallel()
+	f := under("f", "", "architect")
+	part := func(id, steps string, needs ...string) Block {
+		return withParent(stepsNeeding(id, steps, needs...), "f")
+	}
+	mergingPart := func(id string) Block {
+		block := part(id, "implementer acceptance:owner")
+		block.Attributes["merges"] = "true"
+		return block
+	}
+	fNeedsPart := under("f", "", "architect")
+	fNeedsPart.Attributes["needs"] = needWord("f1")
+	fNeedsA := under("f", "", "architect")
+	fNeedsA.Attributes["needs"] = needWord("a")
+	attestation := []Block{f, mergingPart("f1"), part("f2", "implementer reviewer", "f1"), part("ft", "tester", "f1", "f2")}
+	topAttestation := []Block{stepsNeeding("f1", "implementer acceptance:owner"),
+		stepsNeeding("f2", "implementer reviewer", "f1"), stepsNeeding("ft", "tester acceptance:owner", "f1", "f2")}
+	topAttestation[0].Attributes["merges"] = "true"
+	inherited := []Block{stepsNeeding("a", "implementer"), fNeedsA, mergingPart("f1"),
+		stepsNeeding("x", "implementer", "f1"), stepsNeeding("t", "tester acceptance:owner", "a", "x")}
+	for _, tc := range []struct {
+		name  string
+		plan  []Block
+		task  string
+		links []string
+	}{
+		{"a part needs its own task", []Block{f, part("f1", "implementer reviewer", "f")}, "f",
+			[]string{"task f last-step pass waits for task f1 finish", "task f1 start waits for task f last-step pass"}},
+		{"a task needs its own part", []Block{fNeedsPart, part("f1", "implementer reviewer")}, "f",
+			[]string{"task f start waits for task f1 last-step pass", "task f1 start waits for task f start"}},
+		{"a part needs a task that needs its own task", []Block{f, part("f1", "implementer reviewer", "x"), taskNeeding("x", "f")}, "f",
+			[]string{"task f last-step pass waits for task f1 finish", "task f1 start waits for task x last-step pass", "task x start waits for task f last-step pass"}},
+		{"two parts create one set of waits", []Block{f, part("f1", "implementer reviewer", "f"), part("f2", "implementer reviewer", "f")}, "f",
+			[]string{"task f last-step pass waits for task f1 finish", "task f1 start waits for task f last-step pass"}},
+		{"an attester also needs work blocked on the merge", attestation, "f1",
+			[]string{"task f1 finish waits for task ft step 1 (tester) report", "task ft start waits for task f2 last-step pass", "task f2 start waits for task f1 merge"}},
+		{"the same attestation cycle in top-level tasks", topAttestation, "f1",
+			[]string{"task f1 finish waits for task ft step 1 (tester) report", "task ft start waits for task f2 last-step pass", "task f2 start waits for task f1 merge"}},
+		{"a merging part inherits a wait for its task's input to be attested", inherited, "f1",
+			[]string{"task f1 finish waits for task t step 1 (tester) report", "task t start waits for task x last-step pass", "task x start waits for task f1 merge"}},
+		{"attestation can report before the merge it gates",
+			[]Block{f, mergingPart("f1"), part("f2", "implementer reviewer"), attestation[3]}, "", nil},
+		{"an inherited attestation can report before the merge it gates",
+			[]Block{inherited[0], inherited[1], inherited[2], stepsNeeding("x", "implementer"), inherited[4]}, "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Validate(planOf(t, 1, tc.plan...), builtin)
+			if tc.task == "" {
+				if len(got) != 0 {
+					t.Fatalf("Validate = %+v, want no refusal", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].Task != tc.task || !strings.Contains(got[0].Reason, "cycle of waits") {
+				t.Fatalf("Validate = %+v, want one cycle of waits for task %s", got, tc.task)
+			}
+			for _, link := range tc.links {
+				if !strings.Contains(got[0].Reason, link) {
+					t.Errorf("Validate = %+v, want the wait %q", got, link)
+				}
+			}
+		})
+	}
+}
+
 // This release refuses a plan with more than one task that no task needs, naming them in id
 // order. That refusal is separate from the one for more than one task merging. The control is
 // Supported without the sink refusal, whose answer to a and b lacks the first reason. A plan

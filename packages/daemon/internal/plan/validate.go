@@ -102,9 +102,9 @@ type cause int
 const (
 	manySinks cause = iota
 	manyMerges
-	taskOwner
-	taskPartOf
-	taskIssue
+	stepsAndOwner
+	issueWithoutOwner
+	boundPart
 	acceptanceNoKey
 	stepKey
 	roleTwice
@@ -132,6 +132,7 @@ const (
 	longKey
 	joinKey
 	needsItself
+	waitCycle
 	unattested
 	causes // how many kinds there are
 )
@@ -140,9 +141,9 @@ const (
 var causeWords = [causes]string{
 	manySinks:              "plans of more than one task that no task needs",
 	manyMerges:             "plans in which more than one task merges",
-	taskOwner:              "tasks that name owner",
-	taskPartOf:             "tasks that are a part of another task",
-	taskIssue:              "tasks that bind another issue's workflow",
+	stepsAndOwner:          "tasks that name both steps and owner",
+	issueWithoutOwner:      "tasks that bind another issue's workflow without an owner",
+	boundPart:              "inline parts of tasks that bind another issue's workflow",
 	acceptanceNoKey:        "steps that name acceptance with no key",
 	stepKey:                "steps that name a key this release does not take",
 	roleTwice:              "roles a task names at two steps",
@@ -170,6 +171,7 @@ var causeWords = [causes]string{
 	longKey:                "keys longer than an agent's name",
 	joinKey:                "keys that two steps of one join name",
 	needsItself:            "sets of tasks that need each other",
+	waitCycle:              "sets of workflow events that wait for each other",
 	unattested:             "tasks with a step of the type implementation that no step attests",
 }
 
@@ -242,17 +244,9 @@ func (r *reasons) refusals() []Refusal {
 // element (Task.ElementNeeds), then each `needs` word that names no task of the plan
 // (Task.Unresolved), then each `needs` word that is a reference into another issue
 // (Task.OutsideIssue), naming that issue, each in the block's order, as FromBlocks fills them, then
-// each step whose key is longer than MostKeyBytes and each step that names a role neither d nor the
-// plan defines, refused once for each role at the first step of each task that names it, then each
-// key that two or more steps of one join name (joinKeyReasons); then one cycle of each set of tasks
-// that need each other (cycles), named by its first task in id order with the chain from that
-// task. A type no list holds, and a role with no type or no model, are taken. It refuses a plan for
-// no step the plan lacks: an implementation task that no step attests is the workflow's to judge
-// against the plan in force (Unattested, UnattestedSince). It holds a role's prompt to no bound of its own.
-// The key of a join is judged here although Supported refuses every public join in this release,
-// so that no release takes such a key. The other refusals of a plan no release carries out need an
-// attribute or a block that Supported refuses in this release, so the release that lifts that
-// refusal adds them here. Its reasons are bounded as reasons bounds each kind.
+// each owner and step role neither the deployment nor the plan defines, each key longer than
+// MostKeyBytes and each key named twice in a join; then one cycle of waits per strongly
+// connected set. Its reasons are bounded as reasons bounds each kind.
 func Validate(p Plan, d Deployment) []Refusal {
 	var found reasons
 	if len(p.Tasks) == 0 {
@@ -311,6 +305,11 @@ func Validate(p Plan, d Deployment) []Refusal {
 					"a task can need only a task of this plan, and an issue waits for another issue by a blocked_by link between the two, which dispatch issue blocker add makes.", task.ID, quoted(word), quoted(issueOf(word)))
 			})
 		}
+		if _, defined := roles[task.Owner]; task.Owner != "" && !defined && !claim.IsBuiltin(claim.Role(task.Owner)) {
+			found.add(undefinedRole, task.ID, func() string {
+				return fmt.Sprintf("task %s names %s as its owner, a role that neither the deployment nor the plan defines.", task.ID, quoted(task.Owner))
+			})
+		}
 		refused := map[string]bool{}
 		for i, step := range task.Steps {
 			if len(step.Key) > MostKeyBytes {
@@ -329,12 +328,7 @@ func Validate(p Plan, d Deployment) []Refusal {
 		}
 		joinKeyReasons(task, &found)
 	}
-	sets := cycles(p.Tasks)
-	for _, cycle := range sets {
-		found.add(needsItself, cycle[0], func() string {
-			return fmt.Sprintf("task %s needs itself: %s.", cycle[0], chainOf(cycle))
-		})
-	}
+	waitCycleReasons(p.Tasks, roles, false, &found)
 	return found.refusals()
 }
 
@@ -730,13 +724,52 @@ func cycles(tasks []Task) (found [][]string) {
 		}
 		found = append(found, cycle)
 	}
-	slices.SortFunc(found, slices.Compare)
+	sortNeedCycles(found)
 	return found
 }
 
-// components numbers the strongly connected components of the graph in which task i needs each
-// task of needs[i], by Tarjan's algorithm kept on explicit stacks, so a chain of 10,000 needs
-// costs no call stack: component[i] is task i's component, of count in all.
+// Task IDs have a bounded byte length. Sorting by byte keeps the order of need-cycle
+// reasons without a comparison sort over a plan of independent cycles.
+func sortNeedCycles(cycles [][]string) {
+	if len(cycles) < 2 {
+		return
+	}
+	width := 0
+	for _, cycle := range cycles {
+		width = max(width, len(cycle[0]))
+	}
+	scratch := make([][]string, len(cycles))
+	from, to := cycles, scratch
+	digit := func(cycle []string, place int) int {
+		if place >= len(cycle[0]) {
+			return 0
+		}
+		return 1 + int(cycle[0][place])
+	}
+	for place := width - 1; place >= 0; place-- {
+		var offsets [257]int
+		for _, cycle := range from {
+			offsets[digit(cycle, place)]++
+		}
+		next := 0
+		for d, size := range offsets {
+			offsets[d], next = next, next+size
+		}
+		for _, cycle := range from {
+			d := digit(cycle, place)
+			to[offsets[d]] = cycle
+			offsets[d]++
+		}
+		from, to = to, from
+	}
+	if width%2 != 0 {
+		copy(cycles, from)
+	}
+}
+
+// components uses Tarjan's algorithm on explicit stacks, so a long wait chain costs no
+// call stack. component[i] is vertex i's strongly connected component, of count in all.
+// An edge between components goes from a higher component number to a lower one.
 func components(needs [][]int) (component []int, count int) {
 	const unvisited = -1
 	// order is the order each task was first reached in, and low the earliest order reached from
@@ -802,11 +835,8 @@ func components(needs [][]int) (component []int, count int) {
 	return component, count
 }
 
-// cycleFrom is the shortest cycle from task back to task inside its component: the tasks from
-// task to the last before it again, each needing the next, found breadth first with each task's
-// needs in the order its block writes them. parent holds -1 for each task of the component;
-// cycleFrom marks the tasks it reaches there, and no later call reads those marks, since each
-// component is searched once.
+// cycleFrom finds a shortest cycle back to its starting vertex. Each component is
+// searched at most once, so parent can keep the visited marks from earlier components.
 func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 	parent[task] = task
 	queue := []int{task}
@@ -828,19 +858,10 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 			}
 		}
 	}
-	// A component of more than one task leads from each of its tasks back to it, and one of one
-	// task holds a cycle only when that task needs itself: the search finds that need in its first
-	// round, among the task's own needs, whichever place the block writes it at.
-	panic(fmt.Sprintf("plan: task %d leads back to itself by no need inside its component", task))
+	panic(fmt.Sprintf("plan: vertex %d has no cycle in its component", task))
 }
 
-// Supported refuses multiple sinks (Sinks), multiple merging tasks (Merging), task owners, parts
-// and bindings to another issue's workflow (Task.IssueRef), invalid owner keys, repeated roles
-// within a task, missing implementers and steps that read a pull request before their
-// implementer. It also refuses an implementation-type step after the implementer, whose agent
-// does that task's retro, and every public join of steps (Step.Together), with another reason for
-// a join that holds a role outside runsTogether. Types come from RolesOf, including roles the
-// plan defines.
+// Supported checks the task attributes and step arrangements the running workflow can carry.
 //
 // Several tasks and their needs are supported: independent tasks run concurrently, and dependent
 // tasks start after their inputs pass their own steps, before attestation. A dependent task with
@@ -863,23 +884,34 @@ func Supported(p Plan, d Deployment) []Refusal {
 		})
 	}
 	roles := RolesOf(p, d)
+	bound := map[string]string{}
 	for _, task := range p.Tasks {
-		taskReasons(task, roles, &found)
+		if task.IssueRef != "" {
+			bound[task.ID] = task.IssueRef
+		}
+	}
+	for _, task := range p.Tasks {
+		taskReasons(task, bound[task.PartOf], roles, &found)
 	}
 	return found.refusals()
 }
 
-// taskReasons adds Supported's causes in one task to found: its attributes first, then its steps
-// (stepReasons), each step's role as roles (RolesOf) answers it.
-func taskReasons(t Task, roles map[string]RoleDef, found *reasons) {
-	if t.Owner != "" {
-		found.yet(taskOwner, t.ID, func() string { return fmt.Sprintf("task %s names owner.", t.ID) })
+func taskReasons(t Task, parentIssue string, roles map[string]RoleDef, found *reasons) {
+	if t.Owner != "" && t.NamesSteps() {
+		found.add(stepsAndOwner, t.ID, func() string {
+			return fmt.Sprintf("task %s names both steps and owner; a task with a sub-owner has no steps.", t.ID)
+		})
 	}
-	if t.PartOf != "" {
-		found.yet(taskPartOf, t.ID, func() string { return fmt.Sprintf("task %s is a part of task %s.", t.ID, t.PartOf) })
+	if t.IssueRef != "" && t.Owner == "" {
+		found.add(issueWithoutOwner, t.ID, func() string {
+			return fmt.Sprintf("task %s binds workflow %s but names no owner; a bound workflow needs a sub-owner.", t.ID, quoted(t.IssueRef))
+		})
 	}
-	if t.IssueRef != "" {
-		found.yet(taskIssue, t.ID, func() string { return fmt.Sprintf("task %s binds workflow %s.", t.ID, quoted(t.IssueRef)) })
+	if parentIssue != "" {
+		found.add(boundPart, t.ID, func() string {
+			return fmt.Sprintf("task %s is an inline part of task %s, which binds workflow %s; the bound workflow defines its own parts.",
+				t.ID, t.PartOf, quoted(parentIssue))
+		})
 	}
 	if t.NamesSteps() {
 		stepReasons(t, roles, found)

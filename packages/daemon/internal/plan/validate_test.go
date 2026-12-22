@@ -273,7 +273,7 @@ func TestAOneTaskPlanThatSaysWhetherItMergesIsTaken(t *testing.T) {
 func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 	t.Parallel()
 	implementer, _ := ParseSteps("implementer")
-	withTask := func(task Task) Plan { return Plan{Tasks: []Task{task}} }
+
 	for _, tc := range []struct {
 		name string
 		plan Plan
@@ -315,10 +315,9 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 		}}, want: []Refusal{
 			{Task: "", Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue." + yet},
 		}},
-		{name: "owner", plan: withTask(Task{ID: "f", Owner: "architect"}),
-			want: []Refusal{{Task: "f", Reason: "task f names owner." + yet}}},
-		{name: "a part of a task", plan: withTask(Task{ID: "f1", PartOf: "f", Steps: implementer}),
-			want: []Refusal{{Task: "f1", Reason: "task f1 is a part of task f." + yet}}},
+		{name: "a merging task with a sub-owner and no steps", plan: planOf(t, 1, under("f", "", "architect"))},
+		{name: "two independent parts of a task", plan: planOf(t, 1, under("f", "", "architect"),
+			under("f1", "f", ""), under("f2", "f", ""))},
 		{name: "two causes in one task", plan: oneTask("a", "reviewer implementer reviewer"), want: []Refusal{
 			{Task: "a", Reason: "task a names the role reviewer at steps 1 and 3." + yet},
 			{Task: "a", Reason: "step 1 of task a names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none." + yet},
@@ -348,6 +347,39 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("two tasks and prober =\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+// The control keeps the blanket owner refusal, which does not tell the author to remove steps or owner.
+func TestSubOwnerTaskWithStepsIsRefused(t *testing.T) {
+	t.Parallel()
+	f := under("f", "", "architect")
+	f.Attributes["steps"] = "implementer reviewer acceptance:owner"
+	p := planOf(t, 1, f)
+	want := []Refusal{{Task: "f", Reason: "task f names both steps and owner; a task with a sub-owner has no steps."}}
+	if got := Refusals(p, builtin); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Refusals = %+v, want %+v", got, want)
+	}
+}
+
+// The control omits the owner role lookup, so Validate takes a task whose owner cannot start.
+func TestSubOwnerRoleMustBeDefined(t *testing.T) {
+	t.Parallel()
+	f := under("f", "", "coordinator")
+	p := planOf(t, 1, f)
+	want := []Refusal{{Task: "f", Reason: "task f names coordinator as its owner, a role that neither the deployment nor the plan defines."}}
+	if got := Validate(p, builtin); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Validate with an undefined owner = %+v, want %+v", got, want)
+	}
+
+	deployed := Deployment{Roles: BuiltinRoles()}
+	deployed.Roles["coordinator"] = RoleDef{Name: "coordinator", Type: TypePlanning}
+	if got := Refusals(p, deployed); len(got) != 0 {
+		t.Fatalf("Refusals with a deployment role as owner = %+v, want none", got)
+	}
+	withRole := planOf(t, 1, f, Block{ID: "coordinator", Type: RoleBlockType, Text: "Coordinate the work."})
+	if got := Refusals(withRole, builtin); len(got) != 0 {
+		t.Fatalf("Refusals with a plan role as owner = %+v, want none", got)
 	}
 }
 

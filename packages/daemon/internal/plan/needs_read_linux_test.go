@@ -218,6 +218,34 @@ func TestTheCheckOfCyclesTakesTimeLinearInThePlan(t *testing.T) {
 	}
 }
 
+// The needs-only control misses the cycle: the last part needs f, but only f's
+// last-step pass waits back. Searching for a witness from every event in this
+// connected set would traverse the same chain repeatedly.
+func TestTheCheckOfWaitCyclesTakesTimeLinearInThePlan(t *testing.T) {
+	t.Parallel()
+	tasks := make([]Task, 40_001)
+	tasks[0] = Task{ID: "f", Owner: "architect"}
+	for i := 1; i < len(tasks); i++ {
+		tasks[i] = Task{ID: fmt.Sprintf("p%05d", i), PartOf: "f"}
+		if i > 1 {
+			tasks[i-1].Needs = []string{tasks[i].ID}
+		}
+	}
+	tasks[len(tasks)-1].Needs = []string{"f"}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	before := threadCPU(t)
+	got := Validate(Plan{Tasks: tasks}, builtin)
+	spent := threadCPU(t) - before
+	if len(got) != 1 || got[0].Task != "f" || !strings.Contains(got[0].Reason, "cycle of waits") {
+		t.Fatalf("Validate = %+v, want one cycle of waits for task f", got)
+	}
+	if spent > cyclesBound {
+		t.Fatalf("Validate spent %v of its thread's CPU, want at most %v", spent, cyclesBound)
+	}
+	t.Logf("Validate spent %v of its thread's CPU", spent)
+}
+
 // firstOther names the first cycle found that differs from the one wanted at its place, each by
 // its first five tasks and its length, so a failure of a 40,000-task ring stays readable.
 func firstOther(found, want [][]string) string {

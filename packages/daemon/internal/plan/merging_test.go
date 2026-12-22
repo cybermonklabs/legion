@@ -53,3 +53,35 @@ func TestATaskMergesWhenItSaysSoAndWhenNoTaskNeedsIt(t *testing.T) {
 		})
 	}
 }
+
+// The control counts unused parts as sinks, even when the part merges only by explicit request.
+func TestPartsAreNotSinks(t *testing.T) {
+	t.Parallel()
+	tasks := []Task{{ID: "f", Owner: "architect"}, {ID: "f1", PartOf: "f"}, {ID: "f2", PartOf: "f", Merges: true}, {ID: "h", Needs: []string{"f"}}}
+	if got := Sinks(tasks); !slices.Equal(got, []string{"h"}) {
+		t.Errorf("Sinks = %q, want [h]", got)
+	}
+	if got := Merging(tasks); !slices.Equal(got, []string{"f2", "h"}) {
+		t.Errorf("Merging = %q, want [f2 h]", got)
+	}
+}
+
+// The control ignores the merge context and gives the child's unneeded top-level task a merge.
+func TestABoundChildInPartsOnlyModeMergesOnlyByRequest(t *testing.T) {
+	t.Parallel()
+	tasks := []Task{
+		{ID: "f", Owner: "architect"},
+		{ID: "f1", PartOf: "f", Merges: true},
+		{ID: "f2", PartOf: "f"},
+	}
+	if got := MergingIn(tasks, true); !slices.Equal(got, []string{"f1"}) {
+		t.Errorf("MergingIn(parts only) = %q, want [f1]", got)
+	}
+	if got := MergingIn(tasks, false); !slices.Equal(got, []string{"f", "f1"}) {
+		t.Errorf("MergingIn(ordinary) = %q, want [f f1]", got)
+	}
+	tasks[1].Merges = false
+	if got := MergingIn(tasks, true); len(got) != 0 {
+		t.Errorf("MergingIn(parts only, no explicit merges) = %q, want none", got)
+	}
+}
