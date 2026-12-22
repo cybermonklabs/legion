@@ -69,6 +69,9 @@ CONTAINER_PARTS = {
         "TestTheReferencePageListsEveryColumn",
         "TestTheSchemaLoginHoldsNoSettingsProfileGrant",
     ],
+    "telemetry_containers_7_test": [
+        "TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst",
+    ],
 }
 
 CONTAINERS = [test for tests in CONTAINER_PARTS.values() for test in tests]
@@ -76,9 +79,11 @@ CONTAINERS = [test for tests in CONTAINER_PARTS.values() for test in tests]
 go_test(
     name = "telemetry_test",
     srcs = [
+        "design_gate_golden_test.go",
         "export_test.go",
         "github_rate_example_test.go",
         "github_rate_test.go",
+        "github_use_instant_test.go",
         "github_use_test.go",
         "store_schema_test.go",
         "store_test.go",
@@ -90,7 +95,11 @@ go_test(
         anchored(CONTAINERS),
     ],  # keep
     # TestTheReferencePageListsEveryColumn reads the page, a top-level document test_files leaves out.
-    data = ["REFERENCE.md"],  # keep
+    # TestTheDesignGateCaseIsWhatTheDaemonsStateLanePublishes reads the daemon's state lane golden.
+    data = [
+        "REFERENCE.md",
+        "//packages/contracts:fixtures/daemon-api/state-events.json",
+    ],  # keep
     embed = [":telemetry"],
     deps = [
         "//packages/envoy/internal/clock",

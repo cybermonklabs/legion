@@ -36,14 +36,10 @@ interface IssueBefore {
 }
 
 /**
- * What a status change's options may move, as it stood before the call: the issue the call names
- * and its children, which the read of that issue holds. Where an option moves the open issues
- * deeper under it (include_children), every issue of its project, since a parent is always in its
- * child's project. Where an option moves only the issues above it (include_parent), each of them,
- * read one parent at a time up to the root, which Dispatch keeps at most 32 levels above. The
- * route's answer names the status and the parent each issue has after the call, so this read is
- * what each line's "before" comes from. It is made before anything is written, so a read that
- * fails sends nothing.
+ * The route returns the final status and parent, so read the prior state before sending any write.
+ * The issue read includes direct children. The project listing adds deeper descendants in the
+ * same project without requiring a deployment-wide read. A change not in these reads is printed
+ * with its final status only.
  */
 export async function issuesBeforeStatusChange(
   client: DispatchClient,
@@ -56,21 +52,14 @@ export async function issuesBeforeStatusChange(
   for (const child of before.children ?? []) {
     issues.set(child.key, { status: child.status, parent: before.key });
   }
-  try {
-    if (options.includes("include_children")) {
+  if (options.includes("include_children")) {
+    try {
       for (const row of await client.listAllIssues({ project: before.project })) {
         issues.set(row.key, { status: row.status, parent: row.parent ?? null });
       }
-    } else if (options.includes("include_parent")) {
-      let parent = before.parent ?? null;
-      while (parent !== null && !issues.has(parent)) {
-        const above = await client.getIssue(parent);
-        issues.set(above.key, { status: above.status, parent: above.parent ?? null });
-        parent = above.parent ?? null;
-      }
+    } catch (error) {
+      throw refusalWithCode(error);
     }
-  } catch (error) {
-    throw refusalWithCode(error);
   }
   return issues;
 }
@@ -85,7 +74,6 @@ function statusChangeInput(
     status: stringArg(args, "status"),
     ...(options.includes("include_children") ? { include_children: true } : {}),
     ...(options.includes("unlink_children") ? { unlink_children: true } : {}),
-    ...(options.includes("include_parent") ? { include_parent: true } : {}),
     // The caller's own read of the issue, as on the PATCH (`issueUpdateCommand`).
     ...defined("expected_sequence", optionalNumber(args, "expected_sequence")),
     actor,
