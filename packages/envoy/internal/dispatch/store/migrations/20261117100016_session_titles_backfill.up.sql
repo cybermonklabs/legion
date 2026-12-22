@@ -4,8 +4,8 @@
 --
 -- The fill of 20261117100008's session_titles for the events stored before 20261117100015's
 -- trigger, as one row: the fill is owed while the row is there, and the row holds how far it has
--- got. This migration writes no session_titles row and reads no other table, so it takes no lock
--- that grows with any table and commits in milliseconds.
+-- got. This migration writes no session_titles row and reads no other table, so it locks only the
+-- table it creates, takes no lock that grows with any table and commits in milliseconds.
 --
 -- The fill itself is store.FillSessionTitles, which the boot runs in committed batches after the
 -- migrations and before the server serves (cmd/dispatch/startup_database.go), as it runs
@@ -28,6 +28,7 @@
 --
 -- Boot runs `store.FillSessionTitles` after `store.FillDocumentSearch`.
 -- replaces: 20261117100016_session_titles_backfill.up.sql sha256:359e4c142db455a1cc4b1fc5879018f6210f68a39c787ac69f424a18687d3fea
+-- replaces: 20261117100016_session_titles_backfill.up.sql sha256:107e1c15b5c4ad8dd9ff0a36e3d07948142d5c4459ba0bf1f58c8f5d5c99e7c8
 --
 -- Production used two replicas under `strategy: RollingUpdate` for this release. A new pod listens
 -- only after migrating and filling, so the old pods serve during that work. The old build read
