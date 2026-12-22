@@ -81,61 +81,61 @@ func TestASlotOfARoleOfAPlanHoldsTheAppOfItsType(t *testing.T) {
 	held("after a refresh of the stale slots")
 }
 
-// A role of the deployment acts as one App on every issue whose plan does not define its name, so
-// one tick builds no bundle of its own for it however many issue pods hold its slot: the walk's
-// memo holds each bundle under the App a role acts as and the repository (Options.GitHubBundles,
-// appauth.Bundles), and the checker, of the implement App, shares the implement App's one build
-// with the implementer's slots of the pods of two issues of one repository.
-func TestATickBuildsARoleOfTheDeploymentOnceForEveryIssuePod(t *testing.T) {
+// A role of an issue's plan acts as the App of its type, so one tick builds no bundle of its own
+// for its slot: the walk's memo holds each bundle under the App a role acts as and the repository
+// (Options.GitHubBundles, appauth.Bundles), and coder, of the type implementation on the rig's
+// issue, shares the implement App's one build with the implementer's slots of the pods of two
+// issues of one repository.
+func TestATickBuildsARoleOfAPlanWithTheRolesOfItsApp(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
 	var built []claim.Role
-	g := newRig(t, nil, withOptions(func(o *Options) {
-		o.RoleApps.Deployed = appauth.DeploymentApps{"checker": appauth.Implement}
+	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"coder": "coder"}), withOptions(func(o *Options) {
+		o.RoleApps.Plan = planOfTheRigsIssue
 		o.GitHubBundles = appauth.BundlesOver(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 			mu.Lock()
 			built = append(built, role)
 			mu.Unlock()
-			if role == "checker" {
+			if role == "coder" {
 				return staticCredential(ctx, issue, claim.RoleImplementer, repo)
 			}
 			return staticCredential(ctx, issue, role, repo)
 		}, o.RoleApps)
 	}))
-	names := []string{
-		g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree)).Sandbox.Name,
-		g.spawn(testSpec(t, childToken, claim.RoleImplementer, "LEGION-209")).Sandbox.Name,
+	name := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree)).Sandbox.Name
+	g.spawn(testSpec(t, childToken, claim.RoleImplementer, "LEGION-209"))
+	coder, err := claim.AgentToken(testProject, testTree, "coder")
+	if err != nil {
+		t.Fatal(err)
 	}
+	g.store.mu.Lock()
+	g.store.claims = append(g.store.claims, supervise.Claim{Token: coder, Project: testProject, Issue: testTree, Role: "coder", Generation: 1})
+	g.store.mu.Unlock()
 	secrets := g.kube.CoreV1().Secrets(testNamespace)
-	for _, name := range names {
-		secret := g.secret(roleSecretName(name, "checker"))
-		if secret == nil {
-			t.Fatalf("the pod %s has no checker Secret", name)
-		}
-		owner := string(secret.Data[GitHubDefaultKey])
-		secret.Data[GitHubHostsKey(owner)] = []byte(ghconfig.Render("ghs_stale", "stale", staticCredentialExpiry).Hosts)
-		if _, err := secrets.Update(g.ctx, secret, metav1.UpdateOptions{}); err != nil {
-			t.Fatal(err)
-		}
+	secret := g.secret(roleSecretName(name, "coder"))
+	if secret == nil {
+		t.Fatalf("the pod %s has no coder Secret", name)
+	}
+	owner := string(secret.Data[GitHubDefaultKey])
+	secret.Data[GitHubHostsKey(owner)] = []byte(ghconfig.Render("ghs_stale", "stale", staticCredentialExpiry).Hosts)
+	if _, err := secrets.Update(g.ctx, secret, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
 	}
 	mu.Lock()
 	built = nil
 	mu.Unlock()
 
 	g.r.refreshGitHubCredentials(g.ctx)
-	for _, name := range names {
-		secret := g.secret(roleSecretName(name, "checker"))
-		owner := string(secret.Data[GitHubDefaultKey])
-		if token, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(owner)]); err != nil || token != staticCredentialToken(claim.RoleImplementer) {
-			t.Errorf("the checker Secret of %s holds %q (%v), want the implement App credential", name, token, err)
-		}
+	secret = g.secret(roleSecretName(name, "coder"))
+	if token, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(owner)]); err != nil || token != staticCredentialToken(claim.RoleImplementer) {
+		t.Errorf("the coder Secret of %s holds %q (%v), want the implement App credential", name, token, err)
 	}
 
 	mu.Lock()
 	defer mu.Unlock()
-	implement := slices.DeleteFunc(slices.Clone(built), func(role claim.Role) bool { return role != "checker" && appOf(t, role) != appauth.Implement })
+	implement := slices.DeleteFunc(slices.Clone(built), func(role claim.Role) bool { return role != "coder" && appOf(t, role) != appauth.Implement })
 	if len(implement) != 1 {
-		t.Errorf("the tick built the implement App's bundle for the roles %q, want one build for the checker's and the implementer's slots of both pods of the repository", implement)
+		t.Errorf("the tick built the implement App's bundle for the roles %q, want one build for the coder's and the implementer's slots of both pods of the repository", implement)
 	}
 }
 

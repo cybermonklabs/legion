@@ -38,8 +38,8 @@ no input shows (outside the sandbox, on the network, on a server the job's tests
 external, whose result its inputs do not decide) makes it so. Only a target whose outcome is FAIL
 with a failed status goes in, and only when its files all read; every other target is left out,
 as a reason. A target whose own build failed keeps the verdict's failure class, log line and the
-spawn's exit, and whether its class is infrastructure (every class but the action's own error,
-ownFailureClasses), from which the reader names no member, as from a spawn a signal ended. The
+spawn's exit and whether its class is infrastructure, from which the reader names no member,
+as from a spawn a signal ended. The
 out-of-memory kill counts the ordinary run recorded (--oom-kills, ci-leg.sh's oom-kills.json) go
 in as oom_kills, null for a count it could not read; a rise in either marks the file.
 The file is compact JSON within the reader's FailedTargetsLimit; past it the targets whose entries
@@ -88,28 +88,9 @@ type legTarget struct {
 func (t legTarget) failedTarget(inputs []string) mergebot.FailedTarget {
 	target := mergebot.FailedTarget{Label: t.Label, Status: t.Status, Inputs: inputs}
 	if f := t.Failure; f != nil {
-		target.Class, target.Log, target.Exit, target.Infrastructure = f.Class, f.Log, f.Exit, infrastructureClass(f.Class)
+		target.Class, target.Log, target.Exit, target.Infrastructure = f.Class, f.Log, f.Exit, mergebot.InfrastructureBuildFailureClass(f.Class)
 	}
 	return target
-}
-
-// ownFailureClasses are the classes of a failed build (the verdict's failure class: Bazel's failure
-// detail category and code) that come from the target's own action exiting with an error:
-// spawn.NON_ZERO_EXIT, a process that ran on its inputs and exited nonzero, as a compile error does.
-// Every other class is infrastructure (infrastructureClass), and FindCause names no member from it:
-// a remote, cache, file-system, sandbox, worker, out-of-memory, timeout or lost-input failure, an
-// internal error, and a class that Bazel 8.9.0's src/main/protobuf/failure_details.proto does not
-// hold, whose meaning no list can know. Of Bazel's codes, many that are no action's own error still
-// end a build with exit 1 (worker.NO_RESPONSE, execution.ACTION_INPUT_LOST, sandbox's Docker
-// failures), so the exit code cannot draw the line. A class read as infrastructure that was a
-// member's fault splits a group whose member could have left alone; a class read as the member's
-// that was infrastructure would remove a member that broke nothing.
-var ownFailureClasses = []string{"spawn.NON_ZERO_EXIT"}
-
-// infrastructureClass says a failed build's class is infrastructure: a class, and none of
-// ownFailureClasses. A failure with no class is neither, and the reader names no member from it.
-func infrastructureClass(class string) bool {
-	return class != "" && !slices.Contains(ownFailureClasses, class)
 }
 
 type failedTargetsInput struct {
@@ -262,40 +243,16 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 	var oom oomReading
 	if in.oomKills != "" {
 		oom = readOOMReading(in.oomKills)
-		file.OOMKills = &mergebot.OOMKills{Machine: oom.VMStat.rise(), Cgroup: oom.Cgroup.rise()}
+		file.OOMKills = oom.Kills()
 		file.OOMControl = oom.Control
 	}
 	file.Infrastructure = legInfrastructure(verdict, oom)
 	return file
 }
 
-// oomReading is ci-leg.sh's oom-kills.json: each count of the kernel's out-of-memory kills before
-// and after the ordinary run, the machine's (/proc/vmstat) and the job cgroup's (memory.events),
-// nil where the step could not read it, and control, what the planted kill that shows each count
-// can see one did: `ran`, or `not_run (exit N)` where it could not run and the counts are used as
-// read, unproven. A file that cannot be read gives every count nil. given says the writer was told
-// where the counts are (--oom-kills), so a count with no reading is missing evidence, not a writer
-// that reads none.
 type oomReading struct {
-	VMStat  oomCounts `json:"vmstat"`
-	Cgroup  oomCounts `json:"cgroup"`
-	Control string    `json:"control"`
-	given   bool
-}
-
-type oomCounts struct {
-	Before *int `json:"before"`
-	After  *int `json:"after"`
-}
-
-// rise is how much the count rose over the run, nil where it was not read on both sides of it, or
-// fell, which no count of the kernel's does: a reading that cannot be trusted is no reading.
-func (c oomCounts) rise() *int {
-	if c.Before == nil || c.After == nil || *c.After < *c.Before {
-		return nil
-	}
-	n := *c.After - *c.Before
-	return &n
+	mergebot.OOMReading
+	given bool
 }
 
 func readOOMReading(name string) oomReading {
@@ -325,10 +282,10 @@ func legInfrastructure(verdict legVerdict, oom oomReading) string {
 	}
 	if slices.ContainsFunc(verdict.Targets, func(t legTarget) bool { return t.Status == "FAILED_TO_BUILD" }) {
 		for _, count := range []struct {
-			counts oomCounts
+			counts mergebot.OOMCounter
 			source string
 		}{{oom.VMStat, "/proc/vmstat oom_kill"}, {oom.Cgroup, "the job cgroup's memory.events oom_kill"}} {
-			if n := count.counts.rise(); n != nil && *n > 0 {
+			if n := count.counts.Rise(); n != nil && *n > 0 {
 				noun := "processes"
 				if *n == 1 {
 					noun = "process"
@@ -338,7 +295,7 @@ func legInfrastructure(verdict legVerdict, oom oomReading) string {
 		}
 		// Missing evidence is an unknown cause: with neither count read on both sides of the run, a
 		// kill during it cannot be ruled out. One count that reads is enough to rule it out.
-		if oom.given && oom.VMStat.rise() == nil && oom.Cgroup.rise() == nil {
+		if oom.given && oom.VMStat.Rise() == nil && oom.Cgroup.Rise() == nil {
 			return "the kernel's out-of-memory kill counts did not read before and after the run, so a kill during it cannot be ruled out"
 		}
 	}

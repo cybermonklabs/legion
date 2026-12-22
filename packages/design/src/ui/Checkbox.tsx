@@ -1,6 +1,6 @@
 import { Checkbox as BaseCheckbox } from "@base-ui/react/checkbox";
 import { useId } from "react";
-import { CHOICE } from "./control-size";
+import { CHOICE, CONTROL_TARGET } from "./control-size";
 import { passSendKey } from "./send-key";
 
 export type CheckboxProps = Omit<
@@ -10,15 +10,18 @@ export type CheckboxProps = Omit<
   readonly label: string;
 };
 
-/** The mark and its label are one control: a press on either changes it. */
+/** The label is separate so the button's click on its backing input cannot activate it again. */
 export function Checkbox({ label, id, onKeyDown, ...props }: CheckboxProps) {
   const ownId = useId();
   const controlId = id ?? ownId;
   return (
-    <label className={CHOICE} htmlFor={controlId}>
+    <span className="relative inline-grid shrink-0 items-center" data-checkbox="">
+      <label className={`${CHOICE} col-start-1 row-start-1 ps-6`} htmlFor={controlId}>
+        {label}
+      </label>
       <BaseCheckbox.Root
         {...props}
-        className="inline-flex size-4 shrink-0 items-center justify-center rounded-xs border border-border-choice bg-bg text-on-primary data-[checked]:border-primary data-[checked]:bg-primary"
+        className={`${CONTROL_TARGET} col-start-1 row-start-1 inline-flex size-4 shrink-0 items-center justify-center justify-self-start rounded-xs border border-border-choice bg-bg text-on-primary data-[checked]:border-primary data-[checked]:bg-primary`}
         data-design-focus=""
         id={controlId}
         nativeButton
@@ -40,7 +43,6 @@ export function Checkbox({ label, id, onKeyDown, ...props }: CheckboxProps) {
           </svg>
         </BaseCheckbox.Indicator>
       </BaseCheckbox.Root>
-      {label}
-    </label>
+    </span>
   );
 }

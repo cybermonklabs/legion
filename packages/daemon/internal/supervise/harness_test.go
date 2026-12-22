@@ -276,6 +276,30 @@ type memStore struct {
 	// holds is the claim each name of a session is held for, as the store's claim_sessions table
 	// keeps it (HoldSessions); every claim of a harness is of one project.
 	holds map[Hold]claim.Token
+	// stopIn names one store call the daemon's own stop cuts short (harness.stopIn): the first
+	// such call runs stop, the harness's shutdown, as it begins, and answers its context's error,
+	// as a query of Postgres does whose context the stop cancelled while it ran. Empty cuts none.
+	// The calls that honour it are HoldSessions, PutClaim, PutClaimAndDelivery (named "PutClaim")
+	// and ReadClaim (stopIfNamed).
+	stopIn string
+	stop   func()
+}
+
+// stopIfNamed stops the daemon and answers ctx's error, the stop's cancellation for a context the
+// stop ends, where method is the call stopIn names (memStore.stopIn); it answers nil for any other
+// call.
+func (s *memStore) stopIfNamed(ctx context.Context, method string) error {
+	s.mu.Lock()
+	cut, stop := s.stopIn != "" && s.stopIn == method, s.stop
+	if cut {
+		s.stopIn = ""
+	}
+	s.mu.Unlock()
+	if !cut {
+		return nil
+	}
+	stop()
+	return ctx.Err()
 }
 
 func newMemStore() *memStore {
@@ -293,6 +317,9 @@ func newMemStore() *memStore {
 // answer about a name never changes after. Every claim of a harness is of one project. A call on a
 // context already cancelled answers its error and holds nothing, as a query of Postgres does.
 func (s *memStore) HoldSessions(ctx context.Context, _ string, token claim.Token, holds []Hold) ([]claim.Token, error) {
+	if err := s.stopIfNamed(ctx, "HoldSessions"); err != nil {
+		return nil, err
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -408,7 +435,10 @@ func (s *memStore) holdOf(h Hold) (claim.Token, bool) {
 // sessionID is the hold of a session id.
 func sessionID(id string) Hold { return Hold{Kind: HoldSessionID, Name: id} }
 
-func (s *memStore) PutClaim(_ context.Context, c Claim) error {
+func (s *memStore) PutClaim(ctx context.Context, c Claim) error {
+	if err := s.stopIfNamed(ctx, "PutClaim"); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.failures["PutClaim"]; err != nil {
@@ -558,6 +588,9 @@ func (s *memStore) PutDelivery(_ context.Context, token claim.Token, d Delivery)
 // PutClaimAndDelivery is the store's one transaction: a failure injected on either write leaves
 // both unwritten, which is what the machine relies on.
 func (s *memStore) PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {
+	if err := s.stopIfNamed(ctx, "PutClaim"); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	for _, method := range []string{"PutClaim", "PutDelivery"} {
 		if err := s.failures[method]; err != nil {
@@ -771,7 +804,10 @@ func (s *memStore) loadLocked(token claim.Token) Claim {
 
 // ReadClaim is the store's read of one claim (Store.ReadClaim): the row and its delivery, as load
 // reads them, false for a token no row holds, and the error a test injected (fail("ReadClaim")).
-func (s *memStore) ReadClaim(_ context.Context, token claim.Token) (Claim, bool, error) {
+func (s *memStore) ReadClaim(ctx context.Context, token claim.Token) (Claim, bool, error) {
+	if err := s.stopIfNamed(ctx, "ReadClaim"); err != nil {
+		return Claim{}, false, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.failures["ReadClaim"]; err != nil {
@@ -818,20 +854,23 @@ func (s *memStore) history() []Claim {
 
 // testSpecs answers every launch with the same environment, or with the error it was told to,
 // names the repository it was told every launch works (none, until names), gives a reviewer the
-// head it was told (runtime.SpawnSpec.ReviewHead, none until setReviewHead), and records the claim
-// each launch was built for.
+// head it was told (runtime.SpawnSpec.ReviewHead, none until setReviewHead), names the model and
+// the plan role it was told every launch runs under (none, until runsPlanRole), and records the
+// claim each launch was built for.
 type testSpecs struct {
 	err        error
 	mu         sync.Mutex
 	claims     []Claim
 	repository ghrepo.Repository
 	reviewHead string
+	model      string
+	planRole   bool
 }
 
 func (s *testSpecs) SpawnSpec(_ context.Context, c Claim) (runtime.SpawnSpec, error) {
 	s.mu.Lock()
 	s.claims = append(s.claims, copyClaim(c))
-	repository, head := s.repository, s.reviewHead
+	repository, head, model, planRole := s.repository, s.reviewHead, s.model, s.planRole
 	s.mu.Unlock()
 	if s.err != nil {
 		return runtime.SpawnSpec{}, s.err
@@ -840,7 +879,18 @@ func (s *testSpecs) SpawnSpec(_ context.Context, c Claim) (runtime.SpawnSpec, er
 		Env:        map[string]string{"LEGION_ISSUE": c.Issue},
 		Repository: repository,
 		ReviewHead: head,
+		Model:      model,
+		PlanRole:   planRole,
 	}, nil
+}
+
+// runsPlanRole is the launch of a role an issue's plan defines: it runs the model that definition
+// gives it (runtime.SpawnSpec.Model, internal/daemon's specs.workerSpawnSpec), and takes none of
+// the deployment's settings keyed by its name (runtime.SpawnSpec.PlanRole).
+func (s *testSpecs) runsPlanRole(model string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.model, s.planRole = model, true
 }
 
 // names is a correction of the issue's repository: every launch built from here on names
@@ -1160,6 +1210,34 @@ func newBareHarness(t *testing.T) *harness {
 // m.ctx), so a timer that fires after shutdown sees it already canceled, exactly as the real
 // daemon's stop does.
 func (h *harness) shutdown() { h.cancel() }
+
+// stopIn has the daemon's own stop cut the next store call method short (memStore.stopIn): the
+// stop comes while the call runs, as it does for a call a stopping daemon's decision made, so what
+// the decision did before the call ran with the daemon up.
+func (h *harness) stopIn(method string) {
+	h.store.mu.Lock()
+	defer h.store.mu.Unlock()
+	h.store.stopIn, h.store.stop = method, h.shutdown
+}
+
+// wantStoreFailureLine fails t unless the failure of a store call was logged once under lines:
+// under failed at level where the daemon ran, or under stopped at Info where the daemon's own stop
+// cut the call short (storeFailureLine), and never under the other line.
+func wantStoreFailureLine(t *testing.T, h *harness, lines storeFailureLines, level slog.Level, stopped bool) {
+	t.Helper()
+	want, other := lines.failed, lines.stopped
+	if stopped {
+		want, other, level = lines.stopped, lines.failed, slog.LevelInfo
+	}
+	if got := h.records.of(want); len(got) != 1 || got[0].level != level {
+		t.Fatalf("lines %q = %+v, want one at %s; log:\n%s", want, got, level, h.logs.String())
+	}
+	if other != want {
+		if got := h.records.of(other); len(got) != 0 {
+			t.Fatalf("the failure was also logged under %q: %+v", other, got)
+		}
+	}
+}
 
 // start builds the machine over c, as a daemon does for a claim it created or loaded.
 func (h *harness) start(c Claim) {
@@ -1509,20 +1587,32 @@ type gatedConn struct {
 	*fake.Conn
 	entered chan string
 	release chan struct{}
+	mu      sync.Mutex
+	sends   []runtime.Send
 }
 
 func newGatedConn() *gatedConn {
 	return &gatedConn{Conn: fake.NewConn(), entered: make(chan string, 8), release: make(chan struct{}, 8)}
 }
 
-func (g *gatedConn) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
-	g.entered <- deliveryID
+func (g *gatedConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
+	g.mu.Lock()
+	g.sends = append(g.sends, send)
+	g.mu.Unlock()
+	g.entered <- send.Delivery
 	select {
 	case <-g.release:
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return ctx.Err()
 	}
-	return g.Conn.Prompt(ctx, deliveryID, message)
+	return g.Conn.Prompt(ctx, send, message)
+}
+
+// lastSend is the send that entered the gate last.
+func (g *gatedConn) lastSend() runtime.Send {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.sends[len(g.sends)-1]
 }
 
 // gatedRuntime holds Suspend until the test lets it through.

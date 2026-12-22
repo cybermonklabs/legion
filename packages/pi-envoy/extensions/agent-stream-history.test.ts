@@ -10,7 +10,7 @@ import {
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { AGENT_STREAM_BRANCH_ENTRY } from "../src/transcript-messages";
+import { AGENT_STREAM_BRANCH_ENTRY } from "../src/transcript-branch";
 import { replayAnswer } from "../test/agent-stream-harness";
 import type { EnvoyModule } from "../test/envoy-module";
 import { createPi, sessionContext, settle, useExtensionHarness } from "../test/extension-harness";

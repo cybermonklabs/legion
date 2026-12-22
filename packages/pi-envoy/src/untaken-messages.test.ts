@@ -6,6 +6,7 @@ import {
   messageTaken,
   NO_TAKES,
   newInputMessages,
+  readTakesAhead,
   sessionTakes,
 } from "./untaken-messages";
 
@@ -106,6 +107,71 @@ test("a typed turn's tag, a card's details, a skill prompt's tag and a recorded 
   expect(takes.taken).toEqual(new Set(["m-typed", "m-card", "m-skill", "m-text", "m-btw"]));
   expect([...takes.byMessage]).toEqual([[messageKey(text), new Set(["m-text"])]]);
   expect([...sessionTakes(entries, "ses_parent").taken]).toContain("m-parent");
+});
+
+/** A card as Oh My Pi keeps an older entry: its details are read back from the session store on
+ *  each access (a cold entry), and `reads` counts those reads. */
+function coldCard(id: string, messageId: string, reads: { count: number }, cost = 0): object {
+  const entry = { type: "custom_message", id, customType: card.customType, content: card.content };
+  Object.defineProperty(entry, "details", {
+    enumerable: true,
+    get: () => {
+      reads.count += 1;
+      const until = performance.now() + cost;
+      while (performance.now() < until) {}
+      return { dispatchMessageId: messageId };
+    },
+  });
+  return entry;
+}
+
+test("a card's details are read once per process: a later request over the same entries and a prepared read take no second read", async () => {
+  const reads = { count: 0 };
+  const older = [coldCard("c1", "m-1", reads), coldCard("c2", "m-2", reads)];
+  expect(sessionTakes(older, "ses_a").taken).toEqual(new Set(["m-1", "m-2"]));
+  expect(sessionTakes([...older], "ses_a").taken).toEqual(new Set(["m-1", "m-2"]));
+  expect(reads.count).toBe(2);
+
+  const newer = [coldCard("c3", "m-3", reads)];
+  await readTakesAhead([...older, ...newer]);
+  expect(reads.count).toBe(3);
+  expect(sessionTakes([...older, ...newer], "ses_a").taken).toEqual(new Set(["m-1", "m-2", "m-3"]));
+  expect(reads.count).toBe(3);
+});
+
+test("a prepared read of many costly cards leaves the event loop free between its slices", async () => {
+  const reads = { count: 0 };
+  const entries = Array.from({ length: 200 }, (_, index) =>
+    coldCard(`c${index}`, `m-${index}`, reads, 1)
+  );
+  let readsWhenATimerRan: number | undefined;
+  setTimeout(() => {
+    readsWhenATimerRan = reads.count;
+  }, 0);
+  await readTakesAhead(entries);
+  expect(reads.count).toBe(200);
+  expect(readsWhenATimerRan).toBeLessThan(200);
+});
+
+test("a prepared read of a session that grew walks only the entries it gained since the last one", async () => {
+  const reads = { count: 0 };
+  const entries = Array.from({ length: 300 }, (_, index) =>
+    coldCard(`g${index}`, `m-g${index}`, reads)
+  );
+  await readTakesAhead(entries);
+  expect(reads.count).toBe(300);
+  // Each request hands a new array of the same entries and those it gained; count what it reads.
+  const touched = new Set<number>();
+  const grown = new Proxy([...entries, coldCard("g300", "m-g300", reads)], {
+    get(target, key, receiver) {
+      if (typeof key === "string" && /^\d+$/.test(key)) touched.add(Number(key));
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  await readTakesAhead(grown);
+  expect([...touched].filter((index) => index > 0 && index < 299)).toEqual([]);
+  expect(reads.count).toBe(301);
+  expect(sessionTakes(grown, "ses_a").taken.has("m-g300")).toBe(true);
 });
 
 test("the request's new input is what follows its last reply: each message a typed turn's tag or a card's details name, and each recorded `pi.sendUserMessage` turn", () => {

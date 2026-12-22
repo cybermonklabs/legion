@@ -25,7 +25,7 @@ package api
 // `stepRole` either. A claim of such a role that registers from a plugin below this entry's number,
 // where no relaunch can move the process onto a newer plugin, is answered `409` before its machine
 // records the registration, with a refusal that names both numbers and the remedy (claims.go's
-// refusedDeploymentRole).
+// refusedPlanRole).
 //
 // It is one band, which follows strip, though it takes values as well as keys, where a value strip
 // follows restore (fieldArrivals.heldBack). The two numbers are one below the entry's number: a

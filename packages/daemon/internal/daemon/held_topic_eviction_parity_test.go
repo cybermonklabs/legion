@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -73,13 +74,17 @@ func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string
 	publisher := &holderPublisher{}
 	publisher.holdBy(func() string { return "ses-listener" })
 	runner := &outbox{supervisor: sup, project: "legion", log: log, notices: publisher}
+	// Start from a captured publish to isolate the held-topic gate on both attempts.
+	row := record.OutboxRow{FirstPublish: &record.FirstPublish{
+		Message: "message", Payload: `"payload"`, DedupeKey: "dedupe",
+	}}
 	topic := notify.RoleTopicPrefix + string(token)
 	message := ""
 	for attempt := range 2 {
 		if operation == "publish" {
-			_, err = runner.publishTo(ctx, topic, "message", "payload", "dedupe")
+			_, err = runner.publishTo(ctx, row, topic, "message", "payload", "dedupe")
 		} else {
-			_, err = runner.publishKept(ctx, topic, "message", "payload", "dedupe")
+			_, err = runner.publishKept(ctx, row, topic, "message", "payload", "dedupe")
 		}
 		current := ""
 		if err != nil {

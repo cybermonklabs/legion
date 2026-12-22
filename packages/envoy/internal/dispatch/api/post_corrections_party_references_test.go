@@ -175,6 +175,50 @@ func TestACommentEditThatKeepsAPartyReferenceStillNamesItAndSendsNothing(t *test
 	}
 }
 
+// An edit whose body adds a party reference that is no delivery target - one the reference
+// grammar reads, whose route model.ParseRoute cannot take - stores it and delivers nothing. An
+// edit refuses nothing for the parties its body names, as it never has: R4's two refusals are
+// the create's (TestCommentBodyTargetOfNoRouteFormIsRefused), and this change adds only that the
+// edit commits an intent for each delivery target it adds (R1). So the reference is stored as
+// text, no mention row and no attempt is written for it, no delivery intent is committed, and
+// nothing is sent. The edit that adds a target a delivery route does take commits its attempt
+// and its intent, which TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction holds.
+func TestACommentEditThatAddsAReferenceThatIsNoDeliveryTargetStoresItAndSendsNothing(t *testing.T) {
+	t.Parallel()
+	listener, sends := partyListener(t)
+	defer listener.Close()
+	handler, database := newTargetedMessageHandler(t, listener.URL)
+	issue := createInteractionIssue(t, handler, "TEST", "An edit adds a reference that is no target", "before")
+	created := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
+		"body": "Text before the edit.",
+	}))
+	before := readMentionLedger(t, database, created.ID)
+
+	// The row the browser suite draws over this one (packages/dispatch/e2e/bare-references.e2e.ts):
+	// a session reference whose id holds balanced parentheses, which no delivery route takes.
+	body := "Ask [w](dispatch://agent/a(b)c)tail to re-run it."
+	if _, err := commentPartiesOf(commentInput{}, text.ExtractAt(body, testOrigins)); err == nil {
+		t.Fatalf("the body %q names only parties a delivery route takes; this row needs one no route takes", body)
+	}
+	edited := editMentionedComment(t, handler, created.ID, body)
+
+	if edited.Body != body {
+		t.Fatalf("the stored body = %q, want the text the edit sent: %q", edited.Body, body)
+	}
+	if len(edited.Mentions) != 0 || len(edited.Deliveries) != 0 {
+		t.Fatalf("the edit's ledger = %#v / %#v, want no mention and no attempt", edited.Mentions, edited.Deliveries)
+	}
+	if after := readMentionLedger(t, database, created.ID); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the ledger after the edit = %#v, want it as the create left it: %#v", after, before)
+	}
+	if intents := intentsOf(t, database, created.ID); len(intents) != 0 {
+		t.Fatalf("the edit committed %d delivery intents, want none: %#v", len(intents), intents)
+	}
+	if len(sends()) != 0 {
+		t.Fatalf("sends after the edit = %#v, want none: the body names no delivery target", sends())
+	}
+}
+
 // An edit that takes the party reference out of the body, and the record reference beside it:
 // the edited body names nobody, the edit sends nothing new, the ledger stands as the create left
 // it, and the record's edge is gone from both ends of the graph and from the document's

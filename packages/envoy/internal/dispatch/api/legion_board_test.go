@@ -386,7 +386,7 @@ func TestAMergedIssueWaitingForItsChecksStandsInTheVerifyingColumn(t *testing.T)
 	}
 }
 
-// TestAnIssueAtAStepIsOnTheStepColumn: an issue at `step`, where a role the deployment defines
+// TestAnIssueAtAStepIsOnTheStepColumn: an issue at `step`, where a role the issue's plan defines
 // works a step of its task, is on one card, in the Step column between Reviewing and Accepting. No
 // column of Legion's own phases is its: such a step is of any type the deployment names, so
 // neither Testing nor Reviewing says what it is, and a phase the board placed in no column would

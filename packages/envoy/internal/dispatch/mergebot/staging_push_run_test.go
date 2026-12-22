@@ -237,7 +237,7 @@ func (unreadablePushRunFailures) FailedTargets(context.Context, string, mergebot
 func requirePushRunUnknownSplit(t *testing.T, r *stagingRig) {
 	t.Helper()
 	s := r.first(t)
-	if s.Verdict != mergebot.StagingSplits || len(s.Pushes) != 1 || len(s.Pushes[0].Retry) != 0 || len(s.Retried) != 0 || len(s.Cancels) != 0 || !reflect.DeepEqual(s.Halves, [][]int{{1, 2}, {3, 4}}) || len(recoveryLeft(t, r)) != 0 {
+	if s.Verdict != mergebot.StagingSplits || len(s.Pushes) != 1 || s.Pushes[0].HasRetry || len(s.Retried) != 0 || len(s.Cancels) != 0 || !reflect.DeepEqual(s.Halves, [][]int{{1, 2}, {3, 4}}) || len(recoveryLeft(t, r)) != 0 {
 		t.Fatalf("the push run did not split without retry or attribution: %+v; %s", s, r.logs.String())
 	}
 	var verdict string

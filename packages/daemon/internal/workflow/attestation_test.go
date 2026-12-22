@@ -1754,9 +1754,6 @@ func TestAnImplementationTypeStepBeforeTheImplementerPassesWithNoCommit(t *testi
 	t.Parallel()
 	pool := attestationPool(t)
 	engine := returnEngine()
-	coder := deploymentRoles()
-	coder.Roles["coder"] = plan.RoleDef{Name: "coder", Type: plan.TypeImplementation}
-	engine.cfg.Deployment = coder
 	// stepRoot's pull request #42 would give the coder's pass a head; this root has none yet.
 	root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 		Project: "LEGION", Title: "root", Phase: phase.Step, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}

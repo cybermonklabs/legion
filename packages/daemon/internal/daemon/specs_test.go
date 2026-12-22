@@ -115,7 +115,7 @@ func TestARoleOfAPlanLaunchesWithThePlansPromptAndModel(t *testing.T) {
 		issue string
 		role  claim.Role
 	}{{"LEGION-43", "ghost"}, {"LEGION-44", "prober"}} {
-		want := "neither the deployment nor the plan of " + tc.issue + " defines the role " + string(tc.role)
+		want := "the plan of " + tc.issue + " does not define the role " + string(tc.role)
 		if _, err := launch(tc.issue, tc.role); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("the spawn spec of %s on %s = %v, want the refusal %q", tc.role, tc.issue, err, want)
 		}
@@ -182,109 +182,6 @@ func TestACutShortCopyOfAPlanRolesPromptIsWrittenAgainBeforeALaunch(t *testing.T
 		}
 		if info, err := os.Stat(copied); err != nil || info.Mode().Perm() != 0o600 {
 			t.Errorf("the copy written again = %v, %v; want a file of mode 0600", info, err)
-		}
-	}
-}
-
-// The launch resolves a role's harness for a claim of an issue (resolveClaimRole), and the
-// stale-plugin rule reads it from roleBackends (noPluginInstall); both answer the same. The
-// deployment defines prober on Claude Code, and the plan in force of LEGION-43 defines a prober of
-// its own. LEGION-43's prober launches on Oh My Pi, the harness of every role of a plan, and an
-// install can move it; LEGION-44's prober is the deployment's, launches on Claude Code and is the
-// claim no install moves under Kubernetes.
-//
-// The control is roleBackends reading worker_backends alone, run by hand: noPluginInstall then
-// finds LEGION-43's prober a claim no install moves, and its check fails.
-func TestARoleOfAPlanShadowedByADeploymentRoleOnClaudeCodeRunsOnOhMyPi(t *testing.T) {
-	t.Parallel()
-	composer, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	prompt := filepath.Join(t.TempDir(), "prober.md")
-	if err := os.WriteFile(prompt, []byte("You are the deployment's prober.\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg := config.Config{Runtime: config.Runtime{Name: "kubernetes"},
-		Roles:          []config.Role{{Name: "prober", Type: "testing", PromptFile: prompt, GitHubApp: config.RoleAppReview}},
-		WorkerBackends: map[claim.Role]runtime.Backend{"prober": runtime.BackendClaude}}
-	planRole := planRoleOn("LEGION-43", record.PlanRole{Role: "prober", Type: "testing", Model: "m-one", Prompt: "# Prober\n\nProbe the change."})
-	backends := roleBackends(cfg.BackendFor, planRole)
-	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, roleOf: cfg.RoleOf, planRole: planRole, backendFor: cfg.BackendFor, appOwners: noAppOwners}
-	for _, tc := range []struct {
-		issue     string
-		want      runtime.Backend
-		noInstall bool
-	}{{"LEGION-43", runtime.BackendOmp, false}, {"LEGION-44", runtime.BackendClaude, true}} {
-		token, err := claim.NewToken("s1", tc.issue, "prober")
-		if err != nil {
-			t.Fatal(err)
-		}
-		c := supervise.Claim{Token: token, Issue: tc.issue, Tree: "LEGION-42", Role: "prober"}
-		spec, err := s.SpawnSpec(context.Background(), c)
-		if err != nil {
-			t.Fatalf("the prober's spawn spec on %s: %v", tc.issue, err)
-		}
-		if spec.Backend != tc.want {
-			t.Errorf("the prober on %s launches on %q, want %q", tc.issue, spec.Backend, tc.want)
-		}
-		if got, err := noPluginInstall(context.Background(), cfg, backends, c); err != nil || got != tc.noInstall {
-			t.Errorf("noPluginInstall of the prober on %s = %t, %v; want %t", tc.issue, got, err, tc.noInstall)
-		}
-	}
-}
-
-// A claim the cheap terms of the stale-plugin rule settle never asks whether its launch installs
-// a plugin, which under Kubernetes can read the plan of the claim's issue from the store
-// (noPluginInstall over roleBackends). A claim on this daemon's contract, one in an update round
-// and one on a daemon that can relaunch onto no plugin are each answered with no read of the plan.
-// The plan is read only where a role of the plan can change the answer: a role worker_backends
-// puts on Claude Code. The prober, which worker_backends puts there and the plan of LEGION-43
-// defines, reads it once on an older contract, under the context of the call that asks, and is
-// refused, since a role of a plan runs on Oh My Pi. The checker, on Oh My Pi, reads no plan on an
-// older contract and is refused all the same: no role of a plan can move it off Oh My Pi.
-func TestTheStalePluginRuleReadsThePlanOnlyForAClaimItsContractFindsStale(t *testing.T) {
-	t.Parallel()
-	cfg := config.Config{Runtime: config.Runtime{Name: "kubernetes"},
-		Roles:          []config.Role{{Name: "prober", Type: "testing", GitHubApp: config.RoleAppReview}, {Name: "checker", Type: "testing", GitHubApp: config.RoleAppReview}},
-		WorkerBackends: map[claim.Role]runtime.Backend{"prober": runtime.BackendClaude}}
-	type callKey struct{}
-	call := context.WithValue(context.Background(), callKey{}, "the call's")
-	var reads []string
-	planRole := func(ctx context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
-		reads = append(reads, issue)
-		if ctx.Value(callKey{}) != "the call's" {
-			t.Errorf("the plan of %s was read under a context other than the call's", issue)
-		}
-		return record.PlanRole{Issue: issue, Role: string(role), Type: "testing", Prompt: "# Prober"}, issue == "LEGION-43" && role == "prober", nil
-	}
-	backends := roleBackends(cfg.BackendFor, planRole)
-	noInstall := func(ctx context.Context, c supervise.Claim) (bool, error) {
-		return noPluginInstall(ctx, cfg, backends, c)
-	}
-	older := api.DaemonAPIVersion() - 1
-	claimOf := func(role claim.Role, contract int, round string) supervise.Claim {
-		return supervise.Claim{Issue: "LEGION-43", Role: role, PluginContract: contract, UpdateRound: round}
-	}
-	for _, tc := range []struct {
-		name         string
-		claim        supervise.Claim
-		relaunchable bool
-		refused      bool
-		reads        int
-	}{
-		{"the prober on this daemon's contract", claimOf("prober", api.DaemonAPIVersion(), ""), true, false, 0},
-		{"the prober in an update round", claimOf("prober", older, "round-1"), true, false, 0},
-		{"the prober on a daemon that relaunches onto no plugin", claimOf("prober", older, ""), false, false, 0},
-		{"the prober on an older contract", claimOf("prober", older, ""), true, true, 1},
-		{"the checker on an older contract", claimOf("checker", older, ""), true, true, 0},
-	} {
-		reads = nil
-		if got, err := supervise.StaleRefusesCalls(call, tc.claim, api.DaemonAPIVersion(), tc.relaunchable, noInstall); err != nil || got != tc.refused {
-			t.Errorf("%s: refused = %t, %v; want %t", tc.name, got, err, tc.refused)
-		}
-		if len(reads) != tc.reads {
-			t.Errorf("%s read the plan %d times, want %d", tc.name, len(reads), tc.reads)
 		}
 	}
 }
@@ -827,7 +724,7 @@ func TestAWorkerLaunchIsOnItsIssuesRecordedRepository(t *testing.T) {
 // controller's through the controller's own read. A file whose mode is replace keeps, of Legion's
 // role text, only its Working with Legion section, a configured job text's place taken too. A
 // repository holding no file adds nothing. A read that fails, which the reader answers only when
-// it holds no earlier copy, fails the launch naming the claim. A deployment-defined role and
+// it holds no earlier copy, fails the launch naming the claim. A role the issue's plan defines and
 // the sub-owner read nothing.
 func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 	t.Parallel()
@@ -845,15 +742,13 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 		claim.RoleTester:    {Text: "the tester's file\n"},
 		claim.RoleArchitect: {Text: "the architect's file\n"},
 		claim.RoleReviewer:  {Mode: prompts.Replace, Text: "the reviewer's file\n"},
+		"designer":          {Text: "the designer's file\n"},
 	}
 	controllerFile := prompts.RepositoryRole{Text: "the controller's file\n"}
 	specsOf := func(t *testing.T) specs {
 		return specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
 			repository: func(context.Context, string) (launchRepository, error) {
 				return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "release/v7.1"}, nil
-			},
-			roleOf: func(name claim.Role) (config.Role, bool) {
-				return config.Role{Name: name, Type: "testing", GitHubApp: config.RoleAppReview}, name == "designer"
 			},
 			roleFile: func(_ context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error) {
 				reads = append(reads, repositoryRoleRead{repo.String(), branch, role})
@@ -984,11 +879,13 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 		}
 		composed(t, spec, "the controller's file")
 	})
-	t.Run("a role the deployment defines reads nothing", func(t *testing.T) {
+	t.Run("a role the issue's plan defines reads nothing", func(t *testing.T) {
 		reads = nil
-		_, spec, err := launch(t, specsOf(t), "S1-2", "designer")
-		if err != nil || spec.Prompt.RepositoryRole != "" {
-			t.Fatalf("the designer: repository role %q, %v; want none", spec.Prompt.RepositoryRole, err)
+		s := specsOf(t)
+		s.planRole = planRoleOn("S1-2", record.PlanRole{Role: "designer", Type: "testing", Prompt: "# Designer"})
+		_, spec, err := launch(t, s, "S1-2", "designer")
+		if err != nil || !spec.PlanRole || spec.Prompt.RepositoryRole != "" {
+			t.Fatalf("the plan's designer: plan role %t, repository role %q, %v; want the plan's role with none", spec.PlanRole, spec.Prompt.RepositoryRole, err)
 		}
 		if len(reads) != 0 {
 			t.Fatalf("read %+v, want no read", reads)

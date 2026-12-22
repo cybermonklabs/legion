@@ -51,13 +51,14 @@ func TestRunCauseKeepsVerdictMembersTestsAndCancellation(t *testing.T) {
 	for _, row := range []struct {
 		name, path, verdict                       string
 		shared, cancelled, truncated, unexplained bool
-		missing                                   bool
+		missing, labelsOnly                       bool
 		named                                     []int
 	}{
 		{name: "own failure", path: "a/a.go", verdict: "leaves", named: []int{1}},
 		{name: "shared failure", path: "a/a.go", shared: true, verdict: "splits", named: []int{1, 2}},
 		{name: "unrelated failure", path: "b/b.go", verdict: "lands"},
 		{name: "cancelled sibling", path: "b/b.go", cancelled: true, verdict: "runs_again"},
+		{name: "labels only with refused changes", path: "a/a.go", labelsOnly: true, verdict: "splits"},
 		{name: "truncated changes", path: "a/a.go", truncated: true, verdict: "unknown"},
 		{name: "unexplained job", path: "a/a.go", unexplained: true, verdict: "unknown"},
 		{name: "missing members", missing: true, verdict: "unknown"},
@@ -83,10 +84,13 @@ func TestRunCauseKeepsVerdictMembersTestsAndCancellation(t *testing.T) {
 			queueRead(t, pool, botRepo, botPassAt.Add(-time.Hour), group("g", 1, members...))
 			gh.runs["g"] = []mergebot.GroupRun{{ID: 21, Attempt: 1, Completed: true, Conclusion: "failure", CompletedAt: botPassAt.Add(-time.Minute)}}
 			gh.files[21] = [][]byte{failedTargets(t, true, aTest)}
+			if row.labelsOnly {
+				gh.files[21] = [][]byte{[]byte(`{"version":2,"targets_only":true,"oom_kills":{"machine":0},"targets":[{"label":"//a:a_test","status":"FAILED"}]}`)}
+			}
 			if row.unexplained {
 				gh.files[21] = append(gh.files[21], nil)
 			}
-			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: causeReads{GitHubReads: gh, cancelled: row.cancelled}, Now: func() time.Time { return botPassAt }}
+			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: causeReads{GitHubReads: gh, cancelled: row.cancelled, unread: row.labelsOnly}, Now: func() time.Time { return botPassAt }}
 			evaluate(t, pool, bot)
 			bot.Step(t.Context())
 			got, err := s.RunCausesBetween(t.Context(), botRepo, botPassAt.Add(-time.Hour), botPassAt)

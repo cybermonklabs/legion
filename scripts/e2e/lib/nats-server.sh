@@ -1,34 +1,17 @@
 # shellcheck shell=bash
 # Sourced, never executed.
 
-# .github/scripts/fetch-ci-tool.sh of this checkout, named when this file is sourced: a caller may
-# build from the envoy module of an older tree, which has none.
-nats_server_fetch=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/.github/scripts/fetch-ci-tool.sh
-
-# fetch_nats_release <version> <out>: puts at <out> the nats-server release the nats-server row of
-# .github/ci-tools.yaml pins for this machine (fetch-ci-tool.sh, which holds the tarball to the
-# row's sha256 and reads no module proxy), and refuses it, leaving nothing at <out>, where that
-# release does not answer `nats-server --version` with <version>.
-fetch_nats_release() {
-  local version=$1 out=$2 got
-  "$nats_server_fetch" nats-server "$out" || return 1
-  got=$("$out" --version 2>/dev/null) || got=''
-  if [ "$got" != "nats-server: $version" ]; then
-    rm -f -- "$out"
-    echo "the nats-server row of .github/ci-tools.yaml gives ${got:-a nats-server that prints no version}, and this run asks for $version" >&2
-    return 1
-  fi
-}
-
 # build_nats_server <envoy module dir> <version> <out>: builds into <out> the nats-server that
-# module's go.mod pins, refused where that pin is not <version>. It is `go build` of
-# github.com/nats-io/nats-server/v2 in that module with no workspace, at the version its require
-# names and from the checksums its go.sum holds, so it reads no list of versions from the module
-# proxy, where `go install <package>@<version>` loads the newest release's go.mod and fails while
-# a release is on the proxy and not yet in the checksum database. It builds a tree whose go.sum
-# holds the sums of nats-server's own packages, as packages/envoy's does (its go.mod names
-# nats-server as a tool), and refuses any other with Go's own "missing go.sum entry". The
-# caller's CGO_ENABLED, GOOS and GOARCH reach the build.
+# module's go.mod links, refused where the version it requires is not <version>. It is `go build`
+# of github.com/nats-io/nats-server/v2 in that module with no workspace, at the version its require
+# names, or, where its go.mod replaces nats-server, at the module version the replace names (the
+# nats-server fork's release, whose VERSION is still the required one), and from the checksums its
+# go.sum holds, so it reads no list of versions from the module proxy, where `go install
+# <package>@<version>` loads the newest release's go.mod and fails while a release is on the proxy
+# and not yet in the checksum database. It builds a tree whose go.sum holds the sums of
+# nats-server's own packages, as packages/envoy's does (its go.mod names nats-server as a tool),
+# and refuses any other with Go's own "missing go.sum entry". The caller's CGO_ENABLED, GOOS and
+# GOARCH reach the build.
 build_nats_server() {
   local envoy=$1 version=$2 out=$3 goroot pinned
   # The toolchain's own go, under its own GOROOT: an activated mise shell exports mise's Go's
@@ -41,4 +24,22 @@ build_nats_server() {
   fi
   case $out in /*) ;; *) out=$PWD/$out ;; esac
   GOWORK=off GOFLAGS=-mod=readonly GOROOT=$goroot "$goroot/bin/go" -C "$envoy" build -o "$out" github.com/nats-io/nats-server/v2
+}
+
+# require_nats_server is the nats-server's part of a run's prerequisites: it sets the caller's
+# nats_bin to LEGION_E2E_NATS_BIN, or, when that names none, to the nats-server nats_envoy's go.mod
+# links, built into the run's own $work/bin (build_nats_server), refused where that module requires
+# another version than nats_version. It fails (exit 1) through the caller's fail when it can put
+# none in place or nats_bin names no executable, and notes the server's version through the
+# caller's note. It reads the caller's work, nats_envoy and nats_version.
+require_nats_server() {
+  nats_bin=${LEGION_E2E_NATS_BIN:-}
+  if [ -z "$nats_bin" ]; then
+    note "LEGION_E2E_NATS_BIN names none; building nats-server $nats_version into $work/bin"
+    nats_bin=$work/bin/nats-server
+    build_nats_server "$nats_envoy" "$nats_version" "$nats_bin" ||
+      fail "could not build nats-server $nats_version; name a binary in LEGION_E2E_NATS_BIN instead"
+  fi
+  [ -x "$nats_bin" ] || fail "no executable nats-server at $nats_bin"
+  note "nats-server $("$nats_bin" --version)"
 }

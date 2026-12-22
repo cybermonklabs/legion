@@ -28,7 +28,6 @@ var deletedTests = []deletedTest{
 	{"internal/dispatch/api/api_codes_test.go", "TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters", "errorbody"},
 	{"internal/dispatch/api/approval_reader_inventory_test.go", "TestEveryEnvoyReviewHolderIsInTheApprovalInventory", "approvalreaders"},
 	{"internal/dispatch/api/approval_reader_inventory_test.go", "TestEveryEnvoyReviewSelectIsInTheApprovalInventory", "approvalreaders"},
-	{"internal/dispatch/api/comment_mention_lock_sites_test.go", "TestTheLockSiteListNamesTheSendersLocks", "senderlocks"},
 	{"internal/dispatch/api/copy_lock_order_test.go", "TestCopyLockComesBeforeEveryPendingRowAndEvent", "copylockorder"},
 	{"internal/dispatch/api/copy_lock_order_test.go", "TestCopyLockOrderGuardFollowsTheLockTakers", "copylockorder"},
 	{"internal/dispatch/api/decision_block_route_guard_test.go", "TestEveryRouteThatTakesABodyRefusesADecisionBlock", "decisionblock"},

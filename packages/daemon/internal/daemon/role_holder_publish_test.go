@@ -209,12 +209,12 @@ func TestTheExecutorPublishesTheHeldSetAtRunTime(t *testing.T) {
 	}
 }
 
-// A live claim of a role the deployment defines is published beside Legion's six: the checker's
+// A live claim of a role outside Legion's six is published beside Legion's six: the checker's
 // session is in the set the daemon sends, with the tester's, in the order of the claims' roles.
-// The control is a retired claim of another role of the deployment, the linter's, which leaves the
+// The control is a retired claim of another role outside Legion's six, the linter's, which leaves the
 // set as a retired claim of one of Legion's roles does: the set is the live claims, whatever their
 // role.
-func TestTheExecutorPublishesTheSessionOfARoleTheDeploymentDefines(t *testing.T) {
+func TestTheExecutorPublishesTheSessionOfARoleOutsideLegionsSix(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
 	r := newRoleHoldersRig(t)

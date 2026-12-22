@@ -26,7 +26,8 @@
         "whatsapp",
         "ghostwispr",
         "dispatch",
-        "dispatch-repair"
+        "dispatch-repair",
+        "legion-daemon"
       ]
     },
     "source_event_id": { "type": "string", "minLength": 1 },

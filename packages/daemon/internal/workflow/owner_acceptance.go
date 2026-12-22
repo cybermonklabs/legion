@@ -73,7 +73,13 @@ func ownersAcceptance(s TaskScope) (standing, bool) {
 // step would get, composed from where the work stands (standingPart), with pull, the pull request
 // of s's task as the start has it (taskPull). An issue that stands at no acceptance of the owner's
 // tells nothing.
-func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScope, pull taskPull, told func(Standing) string) error {
+//
+// Where the start is a move back into accepting (movedBack), the move the transition kept for the
+// task (record.RememberSendBack) is bound to that owner-step's run (record.BindOwnerSendBack): no
+// worker starts at the owner's acceptance, so the owner-step carries the task, and the daemon's
+// record of the listener's acceptance of it takes the move as the send_back, hashed over the task
+// it sent. A forward entry binds nothing.
+func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScope, pull taskPull, movedBack bool, told func(Standing) string) error {
 	issue := s.issue
 	step, ok := ownersAcceptance(s)
 	if !ok {
@@ -87,7 +93,13 @@ func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScop
 	if err != nil {
 		return err
 	}
-	return e.tellOwner(ctx, tx, issue, step, latest.Ref.Starts(), told(at))
+	if err := e.tellOwner(ctx, tx, issue, step, latest.Ref.Starts(), told(at)); err != nil {
+		return err
+	}
+	if !movedBack {
+		return nil
+	}
+	return record.BindOwnerSendBack(ctx, tx, issue, s.pullRequestTask(), claim.Role(step.role), step.place.Notice(latest.Ref.Starts()))
 }
 
 // tellOwner queues the one notice owner-step of step, the owner's acceptance of issue, to the

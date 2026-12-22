@@ -147,7 +147,7 @@ func requireDelivered(t *testing.T, listener *listenerProcess, event, delivery s
 }
 
 // streamMessages are the messages stream holds, oldest first, read as js's user.
-func streamMessages(t *testing.T, js natsgo.JetStreamContext, stream string) []*natsgo.RawStreamMsg {
+func streamMessages(t testing.TB, js natsgo.JetStreamContext, stream string) []*natsgo.RawStreamMsg {
 	t.Helper()
 	info, err := js.StreamInfo(stream, testnats.MaxWait(t))
 	if err != nil {

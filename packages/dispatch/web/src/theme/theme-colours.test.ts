@@ -1,12 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+  COLOR_FAMILIES,
+  classStringsOf,
+  type ThemeTokenDeclaration,
+  themeTokenDeclarations,
+} from "@legion/design/checks";
 
 import { stripComments } from "../__tests__/strip-comments";
-import { type ThemeTokenDeclaration, themeTokenDeclarations } from "./built-css-tokens";
 import * as classes from "./classes";
-import { classStringsOf, SHELL_CLASS_FUNCTION_BRANCHES } from "./classes-in-build-css";
-import { COLOR_FAMILIES } from "./raw-color-pattern";
+import { SHELL_CLASS_FUNCTION_BRANCHES } from "./classes-in-build-css";
 import * as shellClasses from "./shell-classes";
 
 /**

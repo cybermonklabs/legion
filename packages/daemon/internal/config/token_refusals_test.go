@@ -81,13 +81,13 @@ func holdsNoPiece(t *testing.T, err error, token string) {
 // hold no such run, so the grammar check is the only guard against them: a `ghp_` token of 36
 // base62 characters, a 40-character base64 token, an `sk-ant-api03-` token and a `glpat-` token,
 // each of mixed case, and a 40-hex token, which is longer than the grammar's 32 characters. Every
-// reader of a role's name or a type is tried: the three role-keyed settings, a role `roles`
-// defines, a role's type, `role_types`, a hook's `roles`, a project's `default_steps`, an
-// experiment's `roles`, and a project's `production_check`, which takes the tester's name or `off`
-// and names another word only when it has a key's shape (keyShape). A `default_steps` entry is
-// judged before it is parsed as a step, so an entry no step's grammar takes (a 32-hex key that
-// starts with a digit, or a role and a token in one entry) is named by its number too. The control
-// is a role of the grammar that no token is (`ghost`), named as written by the check across keys.
+// reader of a role's name or a type is tried: the three role-keyed settings, `role_types`, a
+// hook's `roles`, a project's `default_steps`, an experiment's `roles`, and a project's
+// `production_check`, which takes the tester's name or `off` and names another word only when it
+// has a key's shape (keyShape). A `default_steps` entry is judged before it is parsed as a step,
+// so an entry no step's grammar takes (a 32-hex key that starts with a digit, or a role and a
+// token in one entry) is named by its number too. The control is a role of the grammar that no
+// token is (`ghost`), named as written by the check across keys.
 //
 // It reads the refusal's text for each 8-character piece of the token, not whether a guard ran or
 // which error was returned. The leak this test exists for was a guard that ran, on a path the
@@ -111,8 +111,6 @@ func TestATokenThatFitsTheRoleGrammarIsNeverPrinted(t *testing.T) {
 			"worker_backends":             {minimalFile + "worker_backends: {" + token.text + ": omp}\n", " at line 18 "},
 			"role_config_files":           {minimalFile + "role_config_files: {" + token.text + ": [/etc/a.yml]}\n", " at line 18 "},
 			"worker_stall_backstop_hours": {minimalFile + "worker_stall_backstop_hours: {" + token.text + ": 6}\n", " at line 18 "},
-			"roles":                       {minimalFile + "roles: {" + token.text + ": {type: testing, prompt_file: checker.md}}\n", " at line 18 "},
-			"a role's type":               {minimalFile + "roles: {checker: {type: " + token.text + ", prompt_file: checker.md}}\n", "roles.checker.type "},
 			"role_types":                  {minimalFile + "role_types: [security, " + token.text + "]\n", "role_types entry 2 "},
 			"a hook's roles":              {minimalFile + hookOf(token.text), "hooks[0].roles entry 1 "},
 			"default_steps":               {stepsOf(token.text), "projects.DEMO.default_steps entry 2 "},
@@ -149,7 +147,7 @@ func TestATokenThatFitsTheRoleGrammarIsNeverPrinted(t *testing.T) {
 		})
 	}
 	want := `worker_backends names "ghost", which is not an issue role (architect, planner, implementer, tester, reviewer, merger)`
-	if _, err := Load(rolesFile(t, "worker_backends: {ghost: omp}\n"), noEnv); err == nil || err.Error() != want {
+	if _, err := Load(writeConfigFile(t, minimalFile+"worker_backends: {ghost: omp}\n"), noEnv); err == nil || err.Error() != want {
 		t.Fatalf("Load of a role of the grammar = %v, want it named as written: %q", err, want)
 	}
 }
@@ -157,8 +155,8 @@ func TestATokenThatFitsTheRoleGrammarIsNeverPrinted(t *testing.T) {
 // A token pasted where any other word, name or path goes is named by its line, its place or its
 // field, never as written, as TestATokenThatFitsTheRoleGrammarIsNeverPrinted holds for a role's
 // name: a word of a few a key takes (a hook's `on`, a backend, an experiment's `mode`, `unit` and a
-// variant's `plan`, a role's `github_app`, `controller`, `runtime.tmux.take_over`, dispatch_url's
-// scheme, a watched workflow's event), named as written only where it has a key's shape
+// variant's `plan`, `controller`, `runtime.tmux.take_over`, dispatch_url's scheme, a watched
+// workflow's event), named as written only where it has a key's shape
 // (shapelessWord); a word the reader holds to a pattern a token misses or fits (`project`, a Slack
 // channel, a canary issue, a repository, the leak check's digest, a variant's name, a bucket, a
 // ServiceAccount, a claim, a metadata member), named only where it has a key's shape; a
@@ -274,10 +272,6 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 		}{
 			"a hook's moves": {body: hooks("{name: nudge, on: work_back, every: 1, roles: [implementer], moves: [" + token.text + "], prompt: Look again.}"),
 				place: "hooks[0].moves entry 1 "},
-			"a role's github_app": {body: minimalFile + "roles: {checker: {type: testing, prompt_file: checker.md, github_app: " + token.text + "}}\n",
-				place: "roles.checker.github_app at line 18 "},
-			"a role's model": {body: minimalFile + "roles: {checker: {type: testing, prompt_file: checker.md, model: -" + token.text + "}}\n",
-				place: "roles.checker.model begins with a hyphen or holds white space, a control character or a format character"},
 			"a hook's name twice": {body: hooks("{name: " + token.text + ", on: work_back, every: 1, roles: [implementer], prompt: A.}, {name: " + token.text + ", on: work_back, every: 1, roles: [tester], prompt: B.}"),
 				place: "hooks[1].name is the name hooks[0] already carries"},
 			"a hook's on": {body: hooks("{name: nudge, on: " + token.text + ", every: 1, roles: [implementer], prompt: A.}"),
@@ -599,8 +593,8 @@ func TestADigitFreeAccessKeyIdWhereAProviderVariableGoesIsNeverPrinted(t *testin
 }
 
 // A token pasted where a file boot reads goes, `instructions` (the daemon's and the controller's),
-// `plan_guidance`, a hook's `prompt_file`, a role's `prompt_file`, or the `instructions` of a
-// project's memory block or of a variant, loads, since the loader reads none of those files, and
+// `plan_guidance`, a hook's `prompt_file`, or the `instructions` of a project's memory block or of
+// a variant, loads, since the loader reads none of those files, and
 // the read is refused naming the key, never the path nor the read's error, which repeats it; a
 // token pasted where a hook's name goes is named by the hook's place, while the path beside it,
 // written in a path's shape, is named; and a token an experiment and its variant take as their
@@ -659,10 +653,6 @@ func TestATokenWhereABootReadFileGoesIsNeverPrinted(t *testing.T) {
 				_, err := ReadHookPrompt(0, loadedConfig(t, hook("nudge", token.text)).Hooks[0])
 				return err
 			}, place: "hook nudge prompt_file names a file that could not be read: it does not exist"},
-			"a role's prompt_file": {read: func(t *testing.T) error {
-				_, err := ReadRolePrompt(loadedConfig(t, minimalFile+"roles: {checker: {type: testing, prompt_file: "+token.text+"}}\n").Roles[0])
-				return err
-			}, place: "roles.checker.prompt_file names a file that could not be read: it does not exist"},
 			"a hook's name": {read: func(t *testing.T) error {
 				_, err := ReadHookPrompt(0, loadedConfig(t, hook(token.text, "missing.md")).Hooks[0])
 				return err

@@ -240,7 +240,7 @@ func TestTheIssuesPhaseIsComputedFromItsStepRuns(t *testing.T) {
 	})
 	t.Run("the observed step role", func(t *testing.T) {
 		t.Parallel()
-		pool, engine := migratedPool(t), withDeployment(stepEngine(nil))
+		pool, engine := migratedPool(t), stepEngine(nil)
 		root := stepRoot(t, pool, phase.Implementing)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker")
 		execSQL(t, pool, `update plan_steps set type = 'testing' where issue = $1 and task = 'a' and role = 'checker'`, root.Key)

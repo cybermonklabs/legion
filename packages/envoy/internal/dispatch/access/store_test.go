@@ -191,11 +191,11 @@ func TestAccessWritesRefuseWhatTheRuleCannotHold(t *testing.T) {
 		{"an owner who is a restricted member", func(tx pgx.Tx) error {
 			_, _, err := SetOwner(ctx, tx, broker, "PRIV", bob, by)
 			return err
-		}, ErrOwnerNotAllowed, bob},
+		}, ErrOwnerNotAllowed, "the new owner is not one"},
 		{"an owner nobody has signed in as", func(tx pgx.Tx) error {
 			_, _, err := SetOwner(ctx, tx, broker, "PRIV", newbie, by)
 			return err
-		}, ErrOwnerNotAllowed, newbie},
+		}, ErrOwnerNotAllowed, "the new owner is not one"},
 		{"an unknown project", func(tx pgx.Tx) error {
 			_, _, err := AddPrincipal(ctx, tx, broker, "NOPE", PrincipalPerson, alice, by)
 			return err
@@ -245,6 +245,10 @@ func TestAccessWritesRefuseWhatTheRuleCannotHold(t *testing.T) {
 			err := inTx(t, database, refused.write)
 			if !errors.Is(err, refused.want) || !strings.Contains(err.Error(), refused.names) {
 				t.Fatalf("write = %v, want %v naming %q", err, refused.want, refused.names)
+			}
+			// An owner refusal reaches the caller, who named the person: it names nobody.
+			if errors.Is(err, ErrOwnerNotAllowed) && (strings.Contains(err.Error(), bob) || strings.Contains(err.Error(), newbie)) {
+				t.Fatalf("the owner refusal %q names the person", err)
 			}
 			if after := countEvents(t, database); after != before {
 				t.Fatalf("events moved from %d to %d under a refused write", before, after)

@@ -1022,8 +1022,9 @@ dispatch_cli() {
 # make_issue SESSION TITLE creates the run's project when Dispatch does not hold it yet and one
 # issue in it, and prints the issue's key. Every project names the person its unowned work lands
 # on, and the agent token acts for nobody, so Dispatch refuses its create naming no
-# default_assignee (400 INVALID_PROJECT) or naming somebody who has not signed in (400
-# ASSIGNEE_NOT_ALLOWED), both before it reads the key, so before an existing project's 409 too.
+# default_assignee (400 INVALID_PROJECT, before it reads the key); a key a project already holds is
+# 409 PROJECT_EXISTS before the default it names is read, and only on a free key is a default that
+# is no full member who has signed in refused (400 ASSIGNEE_NOT_ALLOWED).
 # The project names dispatch_person_login, whose own read of whoami first is their sign-in: the
 # trusted identity header records every person it names in `people` (identity.HeaderIdentity).
 # The create itself stays the session's.

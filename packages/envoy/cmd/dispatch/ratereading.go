@@ -42,26 +42,31 @@ const rateReadingCaller = "rate_reading"
 // GET /rate_limit. A 404 evicts the remembered repository. A response without a usable
 // repository can still supply the core headers, even for a refusal or malformed listing.
 // Each installation costs one charged core request after the repository is cached, and one
-// additional call when a listing finds a repository. The probes bypass the shared primary
-// hold (Client.ReadPastHold); a returned limit still updates the ledger. They stop on a
-// secondary hold this process observed (Client.SecondaryUntil, githubrate.Counter), which
-// lasts the full wait githubrate.LimitWait reads from GitHub's answer.
+// additional call when a listing finds a repository. The probes bypass the shared hold of a REST
+// primary limit (Client.ReadPastHold); a returned limit still updates the ledger. They stop on a
+// hold the ledger keeps on every transport, and on a secondary hold this process observed
+// (Client.SecondaryUntil, githubrate.Counter), which lasts the full wait githubrate.LimitWait
+// reads from GitHub's answer.
 //
 // Each pass logs its readings with githubrate.Write. Every process with the App private key
-// reads without a lease. githubrate.Counter describes what the process counts.
-func runRateReading(ctx context.Context, client *githubapp.Client, log *slog.Logger, beforeReset time.Duration) {
-	readRates(ctx, client, log, nil, beforeReset)
+// reads without a lease. githubrate.Counter describes what the process counts. The installations
+// each answered list holds are also handed to scopes, the process's github_rate set
+// (githubRateScopes.listed), so its messages need no list of their own; a nil scopes takes none.
+func runRateReading(ctx context.Context, client *githubapp.Client, log *slog.Logger, beforeReset time.Duration, scopes *githubRateScopes) {
+	readRates(ctx, client, log, nil, beforeReset, scopes)
 }
 
 // readRates is runRateReading on clk, which says what time it is and waits for the next pass
 // (clock.Real() where it is nil). The reading's own resets and GitHub's answers are compared on
 // it, so a test that moves it runs a pass due at a reset's last minute at once.
-func readRates(ctx context.Context, client *githubapp.Client, log *slog.Logger, clk clock.Clock, beforeReset time.Duration) {
+func readRates(ctx context.Context, client *githubapp.Client, log *slog.Logger, clk clock.Clock, beforeReset time.Duration, scopes *githubRateScopes) {
 	process, err := os.Hostname()
 	if err != nil {
 		slog.Warn("dispatch: the GitHub rate reading names no process: the host name could not be read", "error", err)
 	}
-	newRateReading(client, log, process, clk, beforeReset).run(ctx)
+	reading := newRateReading(client, log, process, clk, beforeReset)
+	reading.scopes = scopes
+	reading.run(ctx)
 }
 
 // rateReading is what one process's reading keeps from pass to pass: the App's numeric id and
@@ -81,6 +86,8 @@ type rateReading struct {
 	installations map[int64]readingHeld
 	listed        int
 	suspended     map[int64]struct{}
+	// scopes takes the installations of each answered list (githubRateScopes.listed); nil takes none.
+	scopes *githubRateScopes
 }
 
 // readingHeld is what the reading holds of one installation the App's last answered list held:
@@ -177,6 +184,8 @@ func (r *rateReading) pass(ctx context.Context) []time.Time {
 		return r.untriedResets()
 	}
 	line.Installations = len(installations)
+	appID, _ := strconv.ParseInt(r.appID, 10, 64)
+	r.scopes.listed(installations, appID)
 	start := r.clock.Now()
 	slices.SortStableFunc(installations, func(a, b githubapp.Installation) int {
 		return lastMinuteFirst(r.inLastMinute(start, a.ID), r.inLastMinute(start, b.ID))
@@ -355,10 +364,11 @@ func (r *rateReading) app(ctx context.Context, installations []githubapp.Install
 // GraphQL from GET /rate_limit, then this process's own calls on each and the GraphQL points they
 // measured and bounded, which it puts on reading, read last so the reading's own calls are among
 // them. A counter whose reset passed before that snapshot is an error rather than an old reading
-// paired with the new hour's own calls. Every read is sent past the shared ledger's hold on the
-// installation (githubapp.Client.ReadPastHold): the installation the ledger holds is one that spent
-// its budget, and its reading is the one that says so. A secondary limit GitHub answered the
-// installation's token with is the one hold the reading obeys (held).
+// paired with the new hour's own calls. Every read is sent past the shared ledger's hold of a REST
+// primary limit on the installation (githubapp.Client.ReadPastHold): the installation the ledger
+// holds is one that spent its budget, and its reading is the one that says so. The reading obeys
+// two holds: a secondary limit GitHub answered the installation's token with in this process
+// (held), and any hold the ledger keeps on every transport of the installation (ReadPastHold).
 func (r *rateReading) read(ctx context.Context, installation int64, reading *githubrate.Reading) (core, graphql githubrate.Bucket, err error) {
 	if err := r.held(installation); err != nil {
 		return core, graphql, err
@@ -399,9 +409,9 @@ func (r *rateReading) read(ctx context.Context, installation int64, reading *git
 // and nil when none does. GitHub asks a client to send nothing while a secondary limit holds, and
 // warns that it may ban an integration that goes on. The limit is the one the process's Counter
 // noted from GitHub's own answer to one of the installation's tokens, whichever client of the
-// process sent it (githubapp.Client.SecondaryUntil), so a secondary limit another process met is
-// not seen here. A primary limit is not one: its refusal still names the spent counter, which is
-// what the reading reads.
+// process sent it (githubapp.Client.SecondaryUntil); one another process met holds each read in
+// ReadPastHold, through the shared ledger. A primary limit is not one: its refusal still names the
+// spent counter, which is what the reading reads.
 func (r *rateReading) held(installation int64) error {
 	if until := r.client.SecondaryUntil(installation); until.After(r.clock.Now()) {
 		return fmt.Errorf("a GitHub secondary rate limit holds installation %d until %s, as GitHub answered this process; nothing was sent", installation, until.UTC().Format(time.RFC3339))

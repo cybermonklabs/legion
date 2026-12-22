@@ -181,9 +181,9 @@ describe("exportJjSessionAttribution", () => {
     );
   });
 
-  // A role of the deployment, `checker`, is a claim's role as Legion's six are, and its commits
-  // carry it as theirs do.
-  it("writes Legion-Role: checker for a role of the deployment", async () => {
+  // A role an issue's plan defines, `checker`, is a claim's role as Legion's six are, and its
+  // commits carry it as theirs do.
+  it("writes Legion-Role: checker for a role of the issue's plan", async () => {
     const dir = await stateDir();
     await exportJjSessionAttribution(ROOT_ID, dir, {
       ...paneAttributionOptions({ LEGION_ROLE: "checker" }),

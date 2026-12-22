@@ -781,8 +781,8 @@ func TestTwoRenderedInstallsSerialiseOnTheSharedBunCache(t *testing.T) {
 }
 
 // queuedInstalls and installBudget are what the wait must be big enough for, from the feature
-// rather than from the derivation: the last of the six roles of a pod whose deployment defines
-// none of its own queues behind the five installs before it, and a cold install of the plugin pair
+// rather than from the derivation: the last of the six roles of a pod queues behind the five
+// installs before it, and a cold install of the plugin pair
 // measured 505 milliseconds in an issue pod of this cluster, so a second each is a generous
 // budget. They are the lower bound the derivation exists to leave room for, and nothing in
 // installLockWait computes them.

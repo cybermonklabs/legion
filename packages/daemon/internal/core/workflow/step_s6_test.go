@@ -216,8 +216,8 @@ func TestStepBackwardOutOfTheMergeCarriesTheDefectsFirst(t *testing.T) {
 }
 
 // ownerLine is the steps of deployment_step_test.go's TestABackwardMoveNamesItsPlaceWithReturnTo,
-// `implementer checker linter acceptance:owner`, each role the deployment defines a step that runs
-// as step, with the checker's step keyed k where keyed: `implementer checker:k linter
+// `implementer checker linter acceptance:owner`, with each plan-defined role running as step
+// and the checker's step keyed k where keyed: `implementer checker:k linter
 // acceptance:owner` (the copy's S6Cases.ownerLine).
 func ownerLine(keyed bool) []LineStep {
 	checker := LineStep{Phase: StepPhase, Role: "checker", Claim: "c"}

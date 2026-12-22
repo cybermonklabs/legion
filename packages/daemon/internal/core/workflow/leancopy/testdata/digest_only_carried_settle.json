@@ -271,7 +271,6 @@
   "Applied": null,
   "Owed": null,
   "LastEffect": 0,
-  "PlanRoles": null,
   "OutOfWorkflow": false,
   "OwnArchitect": "legion-legion-legion-208-architect",
   "ChildrenWait": {

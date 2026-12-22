@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -188,7 +189,7 @@ func TestAHoldRecordedInGitHubRateLimitsIsServedFromTheKeptAnswer(t *testing.T) 
 	const heldFor = 24 * time.Hour
 	ctx := testwait.Context(t)
 	scope := githubapp.InstallationScope(11)
-	if err := ratelimit.New(storetest.SecondProcess(t, database).Pool).Record(ctx, scope, heldFor); err != nil {
+	if _, err := ratelimit.New(storetest.SecondProcess(t, database).Pool).Record(ctx, scope, heldFor, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatalf("record a hold under %s: %v", scope, err)
 	}
 	now = now.Add(40 * time.Second)

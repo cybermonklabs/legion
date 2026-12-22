@@ -134,8 +134,9 @@ export function onHookClock<T>(run: () => T): T {
 
 /**
  * `Bun.spawnSync(command, options)` for `wait`: the process is killed at `wait.boundMs`, or where
- * the clock it runs on leaves it less, and then the row or hook fails naming `wait.part`. With no
- * clock and no bound of its own, nothing here stops the process.
+ * the clock it runs on leaves it less, and then the row or hook fails naming `wait.part`, with the
+ * tail of what the process wrote on standard error before the kill (stderrTail). With no clock and
+ * no bound of its own, nothing here stops the process.
  */
 export function spawnWithin(
   wait: Wait,
@@ -156,14 +157,14 @@ export function spawnWithin(
     ...(Number.isFinite(timeout) ? { timeout, killSignal: "SIGKILL" as const } : {}),
   });
   if (!result.exitedDueToTimeout) return result;
-  throw timedOut(wait, running, timeout);
+  throw timedOut(wait, running, timeout, result.stderr);
 }
 
 /**
  * spawnWithin's form that holds no event loop: `Bun.spawn(command, options)`, awaited, killed at
- * the same bound on the same clock, answering the process's exit code and its stderr. The clock
- * is read when it is called, so a caller on onHookClock's clock keeps that clock for the whole
- * wait.
+ * the same bound on the same clock, answering the process's exit code and its stderr, and failing
+ * as spawnWithin does, with the tail of that stderr. The clock is read when it is called, so a
+ * caller on onHookClock's clock keeps that clock for the whole wait.
  */
 export async function spawnWithinAsync(
   wait: Wait,
@@ -188,13 +189,20 @@ export async function spawnWithinAsync(
         child.kill("SIGKILL");
       }, timeout)
     : undefined;
+  let exitCode: number | null;
+  let stderr: Uint8Array;
   try {
-    const [exitCode, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
-    if (!killed) return { exitCode, stderr };
+    let buffer: ArrayBuffer;
+    [exitCode, buffer] = await Promise.all([
+      child.exited,
+      new Response(child.stderr).arrayBuffer(),
+    ]);
+    stderr = new Uint8Array(buffer);
   } finally {
     clearTimeout(timer);
   }
-  throw timedOut(wait, running, timeout);
+  if (!killed) return { exitCode, stderr: new TextDecoder().decode(stderr) };
+  throw timedOut(wait, running, timeout, stderr);
 }
 
 /** How long a process for `wait` may run on the clock `running`: its bound, or less where the
@@ -207,15 +215,42 @@ function timeoutOf(wait: Wait, running: Clock | undefined): number {
   return Math.max(1, Math.min(wait.boundMs, left));
 }
 
-/** The failure of a process for `wait` that was killed at `timeout` on the clock `running`. */
-function timedOut(wait: Wait, running: Clock | undefined, timeout: number): Error {
+/**
+ * The failure of a process for `wait` that was killed at `timeout` on the clock `running`, with
+ * the tail of what it wrote on standard error before the kill (stderrTail).
+ */
+function timedOut(
+  wait: Wait,
+  running: Clock | undefined,
+  timeout: number,
+  stderr: Uint8Array
+): Error {
+  const tail = stderrTail(stderr);
+  const written = tail === "" ? "" : `; its standard error before the kill:\n${tail}`;
   if (running === undefined || timeout === wait.boundMs) {
-    return new Error(`${wait.part} did not end within its bound of ${wait.boundMs} ms`);
+    return new Error(`${wait.part} did not end within its bound of ${wait.boundMs} ms${written}`);
   }
   // A part with a bound of its own that the clock cut short names the limit that left it out; a
   // part with none had only the clock, so the clock alone is what it did not end within.
   const why = Number.isFinite(wait.boundMs)
     ? ": the limit counts less than the parts the row waits for"
     : "";
-  return new Error(`${wait.part} did not end within the ${timeout} ms ${running.of} left it${why}`);
+  return new Error(
+    `${wait.part} did not end within the ${timeout} ms ${running.of} left it${why}${written}`
+  );
+}
+
+/** The most of a killed process's standard error its failure carries: the last 64 KiB. */
+const STDERR_TAIL_BYTES = 65_536;
+
+/**
+ * The last STDERR_TAIL_BYTES bytes of `stderr`, after a line that counts the bytes before them
+ * when there were any. A process killed in a stall often names what it waited on last, so the
+ * tail is the part of its output that says why it did not end.
+ */
+function stderrTail(stderr: Uint8Array): string {
+  const left = stderr.byteLength - STDERR_TAIL_BYTES;
+  if (left <= 0) return new TextDecoder().decode(stderr);
+  const tail = new TextDecoder().decode(stderr.subarray(left));
+  return `(${left} bytes of standard error before this tail are left out)\n${tail}`;
 }

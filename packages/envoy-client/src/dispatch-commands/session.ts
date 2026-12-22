@@ -188,6 +188,16 @@ export async function limitsCommand(context: SessionContext): Promise<DispatchTo
       `One block of a body - a paragraph, list, quote, table or code block: ${count(limits.block_units)} characters (UTF-16 units).`,
       `Blocks in one body: ${count(limits.item_blocks)}.`,
       `An ask's question and its options together: ${count(limits.ask_units)} characters (UTF-16 units).`,
+      ...(limits.ask_question_units === undefined
+        ? []
+        : [
+            `An ask question when opened through the API: ${count(limits.ask_question_units)} characters (UTF-16 units).`,
+          ]),
+      ...(limits.approval_summary_units === undefined
+        ? []
+        : [
+            `An approval request's summary: ${count(limits.approval_summary_units)} characters (UTF-16 units).`,
+          ]),
       `Options on one ask: ${count(limits.ask_options)}.`,
       `The body an event carries whole: ${count(limits.event_body_units)} characters (UTF-16 units); a longer body reaches a reader cut, and the item itself holds the rest.`,
       `One request: ${count(limits.request_bytes)} bytes.`,

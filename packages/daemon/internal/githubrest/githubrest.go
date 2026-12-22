@@ -142,12 +142,26 @@ func (c Client) GetHeaders(ctx context.Context, path string, into any) (http.Hea
 // keyed by URL alone and a raw answer is not the JSON one of the same URL. An answer other than
 // 2xx is an *Answer.
 func (c Client) GetRaw(ctx context.Context, path string) (string, error) {
+	return c.getRaw(ctx, path, 0)
+}
+
+// ErrRawTooLarge means a successful raw response exceeded the requested size.
+var ErrRawTooLarge = errors.New("GitHub's raw response exceeds the byte limit")
+
+// GetRawBounded is GetRaw with a maximum successful body size. It reads at most maxBytes+1
+// bytes of that body to distinguish an exact fit from overflow, which returns ErrRawTooLarge.
+// GitHub's error responses remain *Answer values with their original bodies.
+func (c Client) GetRawBounded(ctx context.Context, path string, maxBytes int64) (string, error) {
+	return c.getRaw(ctx, path, maxBytes+1)
+}
+
+func (c Client) getRaw(ctx context.Context, path string, readLimit int64) (string, error) {
 	c.ETags = nil
-	var body rawBody
+	body := rawBody{readLimit: readLimit}
 	if _, _, _, _, err := c.exchange(ctx, HTTPClient(), http.MethodGet, c.API+path, nil, &body, rawAccept); err != nil {
 		return "", err
 	}
-	return string(body), nil
+	return string(body.data), nil
 }
 
 // Post sends body, as JSON, to path under the client's API, and reads GitHub's answer into into
@@ -369,22 +383,22 @@ func sameOrigin(target, base *url.URL) bool {
 	return target.Scheme == base.Scheme && strings.EqualFold(target.Host, base.Host)
 }
 
-// restAccept is the media type every REST call asks for but GetRaw.
+// restAccept is the media type for non-raw REST calls.
 const restAccept = "application/vnd.github+json"
 
-// rawAccept is the media type GetRaw asks for: GitHub's raw media type, under which the contents
-// API answers a file's own bytes.
+// rawAccept is GitHub's raw media type, under which the contents API answers a file's own bytes.
 const rawAccept = "application/vnd.github.raw+json"
 
-// rawBody is the answer GetRaw reads: decode keeps GitHub's body whole in it rather than decoding
-// JSON.
-type rawBody []byte
+type rawBody struct {
+	data      []byte
+	readLimit int64
+}
 
 // decode reads body, an answer GitHub sent, into into: whole into a *rawBody (GetRaw), and as
 // JSON into anything else.
 func decode(body []byte, into any) error {
 	if raw, ok := into.(*rawBody); ok {
-		*raw = body
+		raw.data = body
 		return nil
 	}
 	return json.Unmarshal(body, into)
@@ -456,7 +470,16 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 		}
 		return 0, "", resolved.String(), response.Header, nil
 	}
-	answer, err := io.ReadAll(response.Body)
+	var source io.Reader = response.Body
+	var readLimit int64
+	if raw, ok := into.(*rawBody); ok && raw.readLimit > 0 && response.StatusCode >= 200 && response.StatusCode <= 299 {
+		readLimit = raw.readLimit
+		source = io.LimitReader(source, readLimit)
+	}
+	answer, err := io.ReadAll(source)
+	if readLimit > 0 && int64(len(answer)) == readLimit {
+		return 0, "", "", response.Header, ErrRawTooLarge
+	}
 	if retainAnswer != nil {
 		retainAnswer(answer, err == nil)
 	}

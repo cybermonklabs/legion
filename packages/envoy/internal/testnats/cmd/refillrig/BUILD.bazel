@@ -46,6 +46,7 @@ go_binary(
 
 go_test(
     name = "refillrig_test",
+    size = "medium",
     srcs = [
         "fixture_test.go",
         "judge_reread_test.go",

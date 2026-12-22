@@ -2527,7 +2527,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         why: "procs_naming builds NAME=run-directory grep patterns (process-tree.sh:893); the reader carries those command words through naming and naming_files (:907-909) into /proc/PID paths and pids (:961-967). The shared p also labels the glob-listed /proc/PID/environ path and its /proc/PID prefix (:873-881), not their contents. The anchored regex at :920-924 captures only a numeric PID from grep's Permission denied complaint; unread_pids merges that capture into the same local pid at :1023. The reader's fixed point carries both origins through proc_start (:67-80, :969), exec_state (:717-735, :980, :997) and names_dir (:317-324, :996). Their stat reads carry PID-derived state, start time and numeric memory bounds, not environment values; exec_state's printf -v writes at :733 and :735 carry those bounds. naming_may_carry (:1078-1082, called at :1012 and :1024) passes the PID through run_descendant (:649) or unread_may_carry (:615) to parents_may_carry (:670-693), whose stat fields supply parent PIDs, start times and ancestry comparisons. Where the reader cannot place an argument by its position, in a function that shifts its arguments (parents_may_carry, :673) or past a call's \"$@\" (held_names_dir's call of names_dir, :385), it reads the function's arguments together, so it also labels names_dir's run-directory test (:320) and parents_may_carry's fixed older-parent helper name (:687). These are process-metadata arguments, not secret-named settings or caller-supplied programs; ps -o FIELD= names a stat field. No refused value here is environment content or arbitrary diagnostic text.",
         refused: [
           'scripts/e2e/lib/process-tree.sh:320: "$dir": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
-          ...[324, 693, 968, 969, 974, 980, 996, 997, 1012, 1024].map(
+          ...[324, 693, 968, 969, 974, 980, 996, 997, 1012, 1024, 1036, 1092].map(
             (line) =>
               "scripts/e2e/lib/process-tree.sh:" +
               line +
@@ -2537,6 +2537,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/lib/process-tree.sh:909: "$naming": an array whose words come at run time, from "$name=$dir"',
           'scripts/e2e/lib/process-tree.sh:879: "$p": an array whose words come at run time, from "$name=$dir"',
           'scripts/e2e/lib/process-tree.sh:881: "${p%/environ}": an array whose words come at run time, from "$name=$dir"',
+          'scripts/e2e/lib/process-tree.sh:939: "${p%/environ}": an array whose words come at run time, from "$name=$dir"',
           'scripts/e2e/lib/process-tree.sh:922: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name',
           ...[970, 980, 997].map(
             (line) =>
@@ -2694,6 +2695,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/plan-pointer-drive.sh:554: "${kept[@]}": an array whose words come at run time, from $kept',
         ],
       },
+      {
+        why: "read_to runs one read of the run's own, named at each of its calls in capture: dispatch_get, daemon_state, claims_list, dispatch_events, dispatch_steps and pull.",
+        refused: [
+          'scripts/e2e/workflow-production.sh:328: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+        ],
+      },
     ];
     expect(exceptions.every(({ why }) => why.length > 0)).toBe(true);
     expect(withoutLines(unreadableStarts().map(withOriginsSorted))).toEqual(
@@ -2709,14 +2716,14 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // dispatch-spec-job-container.sh is the Job's `bash -c` body, run from the checked-out tree's root.
   // Its relative ci-tools.sh path belongs to that working directory, with no script file of its own
   // there to name that path by.
-  // multi-task-release.sh's scenario runs the one check function each of its calls names, after
-  // `--`; every call names a function of that script, and none names `source` or `.`.
+  // tmux-proof.sh's scenario runs the one check function each of its callers' calls names, after
+  // `--`; every call names a function of the calling script, and none names `source` or `.`.
   test("every library a script of scripts/e2e sources can be read, but for the sources named here", () => {
     expect(withoutLines(unreadable())).toEqual(
       withoutLines([
         "scripts/e2e/lib/dispatch-spec-job-container.sh:110: . .github/scripts/ci-tools.sh: a relative path reads the working directory",
         'scripts/e2e/lib/host-tools.sh:40: "$program" which "${candidate##*/}" 2>/dev/null: its name may be `source`: a command substitution this scan does not run',
-        'scripts/e2e/multi-task-release.sh:694: "$@": its name may be `source`: the arguments here are not known',
+        'scripts/e2e/lib/tmux-proof.sh:501: "$@": its name may be `source`: the arguments here are not known',
         'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this scan does not parse, which may source a library',
       ])
     );

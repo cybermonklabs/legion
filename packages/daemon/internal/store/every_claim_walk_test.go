@@ -655,7 +655,7 @@ func releaseRecordRetellsSecondClaimsWake(t *testing.T) {
 			return err
 		}},
 		{name: "the give-up's settle of a release whose record failed", end: func(ctx context.Context, st *Store) error {
-			recorded, err := st.SettleUnrecordedRelease(ctx, "legion", rootIssue, 0, time.Now().UTC(), retold)
+			recorded, _, err := st.SettleUnrecordedRelease(ctx, PodRelease{Project: "legion", Issue: rootIssue, At: time.Now().UTC(), WakeTask: retold})
 			if err == nil && recorded {
 				return errors.New("the settle read a record of the release, so it settled nothing")
 			}

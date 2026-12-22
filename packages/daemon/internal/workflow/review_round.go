@@ -13,58 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// namingTheReviewRound is task as role is given it, standing in phase at with row its phases row
-// and stored the plan in force of the issue's run, nil for a run with no plan rows, which gives the
-// step row runs its type (stepTypeOf). For the reviewer it is task followed by the daemon's
-// sentence of the review round (reviewround.RoundSentence), always its last, in each phase. In
-// reviewing, which is where a review step of a join stands for this (the start of the reviewer of
-// tester+reviewer on its own view of the step, stepView, and RoundTask read it so while the join's
-// review step runs), it names this task's last reviewed commit (PhaseRow.ReviewedHead), or `none`
-// for the first round. Outside reviewing it names `none`: a wake queued there is no task of the
-// round, and the outbox can deliver it after the issue is back in reviewing, since a wake names no
-// phase (wakeRow). For any other role it is task as it is, but for a review step of a role the
-// deployment or the issue's plan defines (below).
+// namingTheReviewRound leaves the review context at the end of the task so news can go
+// before it. The reviewer gets `none` outside reviewing or before its first credited
+// review. A plan-defined review step uses its own agent's range on this task and role;
+// another agent's head is only context and does not narrow the range.
 //
-// The sentence is the task's last whatever the row holds, so no text of the task can stand where
-// the daemon's sentence stands: a retry's reason or a title that ends with the words ` Last
-// reviewed commit: <sha>.` is followed by the daemon's own sentence, `none` where the row holds no
-// commit. A `none` changes nothing a review can move: the commit moves only for a review of the
-// reviewer's own submitted while its claim served the entry its run stands at
-// (reviewedCommitStays), which reads the run and the review's record, never the task.
-//
-// It is one of the two places the sentence enters a task, and its two callers are the places every
-// reviewer's task this release composes passes: the queue, for every task it queues (queuedRow,
-// through RoundTask, which the daemon's start of a role queued for news alone reads too),
-// and the raise of an entry, which stores its task through it (enter). The other is the claim's
-// send of a task no such queue named (supervise's Delivery.message), which names `none`. So the
-// reviewer reads the difference from the commit to the head, or the whole change for `none`.
-//
-// The sentence is in a task once because of a fact the start carries, never a reading of its
-// text: the stored task of an entry (enter), which already holds it, is sent marked so
-// (record.SuperviseRequest.RoundNamed), and the queue hands it none. It is then sent as stored,
-// naming the commit it was stored with, or `none`, though the row's commit has moved since, so
-// the record holds exactly what the worker is sent.
-//
-// A role the deployment or the issue's plan defines whose step at step is of the type review gets
-// one sentence (reviewround.CommitSentence), ` Last reviewed commit: <sha>.`, naming the commit
-// its row holds (record.PhaseRow.ReviewedHead, written when the workflow core takes a review
-// step's report): a deployment role's row holds the commit its step's newest run read
-// (keepsOneCommit), and a plan role's row holds its own agent's newest review on the same task
-// and role, kept in the review history of the row's agent (recordReview). It gets that sentence
-// only where the commit is spelled as a head (reviewround.IsHead), and none where its row holds no
-// head, as in the step's first run of a generation. Where its row holds no commit, other is the
-// newest head another agent reviewed on that task and role (record.AnotherAgentsReview), the same
-// place included, named where it is spelled as a head in a sentence of its own, ` Commit another
-// agent's review read: <sha>.` (reviewround.AnotherAgentsSentence); an agent with no review of its
-// own reads the whole change. Such a step reports with its verdict and submits no review of
-// GitHub's. The commit sentence is the task's last, as the reviewer's is, and the daemon's render
-// of a task that carries news of the approved design reads it back (reviewround.Split) to put that
-// news before it. A step of any other type gets
-// neither sentence, though its row keeps what earlier review steps wrote: changing back to review
-// restores a deployment role's one commit, or a plan role's agent its own history, and only a new
-// generation clears it. The type is the one stored, the plan in force, gives the row's step
-// (stepTypeOf), never a type the row was written under; a row the plan gives no step, the row of
-// no step that stands for a step's row until its entry moves it there, is named by its head alone.
+// Stored tasks carry RoundNamed, so a resend preserves the original head even if a review
+// later moved it.
 func namingTheReviewRound(task string, role claim.Role, at phase.Phase, stored *record.StoredPlan, row record.PhaseRow, other string) string {
 	if role != claim.RoleReviewer {
 		typ := stepTypeOf(stored, row)
@@ -114,7 +69,7 @@ func reviewHistoryRow(ctx context.Context, tx pgx.Tx, store record.Store, issue 
 	}
 	head := row.ReviewedHead
 	row.ReviewedHead = ""
-	if !claim.IsDeploymentRole(row.Role) {
+	if !claim.IsPlanRoleName(row.Role) {
 		return row, nil
 	}
 	matches := func(run record.Run) bool {
@@ -223,20 +178,12 @@ func (e *Engine) PrepareCarriedReviewHistory(ctx context.Context, tx pgx.Tx, iss
 	if !slices.ContainsFunc(rows, func(row record.PhaseRow) bool { return len(row.Reviews) == 0 && row.ReviewedHead != "" }) {
 		return nil
 	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return err
-	}
-	var roles []record.PlanRole
-	if stored != nil {
-		roles = stored.Roles
-	}
 	runs, err := e.store.EntryRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return err
 	}
 	for i, row := range rows {
-		if row.StepTask == "" || len(row.Reviews) != 0 || row.ReviewedHead == "" || keepsOneReviewCommit(roles, row.Role) {
+		if row.StepTask == "" || len(row.Reviews) != 0 || row.ReviewedHead == "" {
 			continue
 		}
 		prepared, err := reviewHistoryRow(ctx, tx, e.store, issue, row.StepTask, row, runs)
@@ -253,7 +200,7 @@ func (e *Engine) PrepareCarriedReviewHistory(ctx context.Context, tx pgx.Tx, iss
 		rows[i] = row
 	}
 	for _, row := range rows {
-		if row.StepTask != "" || row.StepPlace != 0 || len(row.Reviews) != 0 || row.ReviewedHead == "" || keepsOneReviewCommit(roles, row.Role) {
+		if row.StepTask != "" || row.StepPlace != 0 || len(row.Reviews) != 0 || row.ReviewedHead == "" {
 			continue
 		}
 		project, err := claim.ProjectToken(issue.Project)
@@ -347,7 +294,7 @@ func otherReviewForRound(ctx context.Context, tx pgx.Tx, store record.Store, iss
 		row.ReviewedHead != "" || row.StepTask == "" {
 		return "", nil
 	}
-	if stored == nil || keepsOneReviewCommit(stored.Roles, row.Role) {
+	if stored == nil {
 		return "", nil
 	}
 	project, err := claim.ProjectToken(issue.Project)
@@ -385,24 +332,13 @@ func recordReview(ctx context.Context, tx pgx.Tx, store record.Store, issue reco
 	return nil
 }
 
-// A custom role absent from the stored plan belongs to the deployment, even if the current
-// configuration no longer defines it. Stored plan roles take precedence over deployment names.
-func keepsOneReviewCommit(roles []record.PlanRole, role claim.Role) bool {
-	planned := slices.ContainsFunc(roles, func(defined record.PlanRole) bool { return defined.Role == string(role) })
-	return plan.SourceOf(string(role), planned, true) == plan.SourceDeployment
-}
-
-func (e *Engine) keepsOneCommit(w Walk, role claim.Role) bool {
-	return keepsOneReviewCommit(w.Roles, role)
-}
-
 // stepTypeNamesTheRound says whether the type of the step a task of role runs decides the sentences
-// namingTheReviewRound adds to it while its issue stands in phase at: a role the deployment or the
-// issue's plan defines, at step, whose step of the type review is named its commit. The reviewer's
+// namingTheReviewRound adds to it while its issue stands in phase at: a role outside Legion's six,
+// at step, whose step of the type review is named its commit. The reviewer's
 // sentences, and the task of every other role and phase, read no type, so RoundTask reads the plan
 // in force only where this holds.
 func stepTypeNamesTheRound(role claim.Role, at phase.Phase) bool {
-	return at == phase.Step && claim.IsDeploymentRole(role)
+	return at == phase.Step && claim.IsPlanRoleName(role)
 }
 
 // stepTypeOf is the type stored, the plan in force of an issue's run, gives the step row runs
@@ -420,10 +356,10 @@ func stepTypeOf(stored *record.StoredPlan, row record.PhaseRow) plan.Type {
 }
 
 // NamesTheRound says whether namingTheReviewRound can add a sentence to a task of role: the
-// reviewer's, and a role the deployment or the issue's plan defines, whose review step names its
+// reviewer's, and a role of the issue's plan, whose review step names its
 // commit. So a stored task of such a role is marked as named (record.SuperviseRequest.RoundNamed),
 // the queue names the others (queuedRow), and the daemon's start executor names such a start queued
 // for news alone (its newsForStart).
 func NamesTheRound(role claim.Role) bool {
-	return role == claim.RoleReviewer || claim.IsDeploymentRole(role)
+	return role == claim.RoleReviewer || claim.IsPlanRoleName(role)
 }
