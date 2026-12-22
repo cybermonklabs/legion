@@ -29,7 +29,7 @@ func TestTheSeedLeavesLegionCurrentAsTheIntakeWould(t *testing.T) {
 	database := storetest.Open(t)
 	spec := Spec{
 		Project: "LEGION", Trees: 6, Now: time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC),
-		Queued: true, InBacklogOrIcebox: true, AwaitingChildren: true, Verifying: true, DeploymentStep: true,
+		Queued: true, InBacklogOrIcebox: true, AwaitingChildren: true, DeploymentStep: true,
 	}
 	type field struct{ issue, name string }
 	type row struct {
