@@ -285,9 +285,10 @@ type Sweeper struct {
 
 // gateWarnAfter is how long the running loop's sweeps must have found the gate closed, from the
 // first of them, before a sweep it stops logs at WARN. A rollout of Dispatch closes the gate for
-// about half a minute: the hand-back's drain, then up to cmd/dispatch's gateTakeRetry before the
-// next process takes the lease and opens the gate (gateDrain, gateTakeRetry). Five minutes, two and
-// a half sweep intervals, is no rollout: no Dispatch of this release holds the lease, and the sweep
+// about half a minute: the hand-back's drain, at most about 28 seconds after the gate's last write
+// (GateState.LastStrikeBy and cmd/dispatch's gateDrainMargin), then up to cmd/dispatch's
+// gateTakeRetry before the next process takes the lease and opens the gate. Five minutes, two and a
+// half sweep intervals, is no rollout: no Dispatch of this release holds the lease, and the sweep
 // asks GitHub for nothing until one takes it.
 const gateWarnAfter = 5 * time.Minute
 

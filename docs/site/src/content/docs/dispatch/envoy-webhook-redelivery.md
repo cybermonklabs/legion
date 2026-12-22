@@ -46,23 +46,24 @@ The listener's NATS user must hold the bucket's KV calls, its create and update 
 
 A Dispatch before the release that moved the sweep to this listener ran the same sweep itself, so the two must never run at once, in either direction of a rollout.
 The listener's sweep therefore sends GitHub nothing unless a Dispatch of this release holds the gate open for it.
-Each Dispatch process of this release tries every 5 seconds for the lease every earlier Dispatch sweep ran under (`webhook-redelivery`, a Postgres session advisory lock); the one that gets it keeps it for its life, logs `dispatch: webhook redelivery gate: holding the earlier sweep's lease; its passes are fenced`, and sets every `duty_passes` row of that lease to 9999-12-31, so an earlier Dispatch that takes the lease later skips every sweep.
-It then carries the earlier sweep's rate limits into the bucket's `hold` and writes the bucket's `gate` (`<hook>.gate` for a named hook: `until`, `holder` and `epoch`) open for 45 seconds, again every 10 seconds after it has checked that it still holds the lease (`dispatch: webhook redelivery gate open`).
-The sweep reads the gate before every request it sends, and sends only while `until` is more than 25 seconds ahead.
+Each Dispatch process of this release tries every 5 seconds, once it is admitted to serve, for the lease every earlier Dispatch sweep ran under (`webhook-redelivery`, a Postgres session advisory lock); the one that gets it keeps it for its life, logs `dispatch: webhook redelivery gate: holding the earlier sweep's lease; its passes are fenced`, and sets every `duty_passes` row of that lease to 9999-12-31, so an earlier Dispatch that takes the lease later skips every sweep.
+It then carries the earlier sweep's rate limits into the bucket's `hold` and writes the bucket's `gate` (`<hook>.gate` for a named hook: `until`, `last_until`, `holder` and `epoch`, the database's clock when the process took the lease) open for 29 seconds, again every 2 seconds after it has checked that it still holds the lease (`dispatch: webhook redelivery gate open`).
+A holder that writes no gate for 5 renewals in a row, for example because it cannot open the bucket, gives the lease up with the fence left standing and tries again 15 seconds later, so another process can take it.
+The sweep reads the hold and then the gate, from the bucket stream's leader, before every request it sends, and sends only while `until` is more than 25 seconds ahead.
 
 What stops the sweep:
 
 - No Dispatch of this release holds the lease: none is deployed, every one was killed, or each lost its database connection.
-  The sweep stops about 20 seconds after the gate's last renewal, once `until` is 25 seconds or less ahead.
+  The sweep stops about 4 seconds after the gate's last renewal, once `until` is 25 seconds or less ahead.
 - A hand-back closes the gate (below).
 - `DISPATCH_REDELIVERY_HOOK` differs from the listener's `ENVOY_WEBHOOK_REDELIVERY_HOOK`: Dispatch then opens another hook's gate, and the listener's stays closed.
 
 Each sweep the gate stops logs `webhook redelivery gate closed: …` at INFO, counts under `result="gated"` in `envoy_webhook_redelivery_sweeps_total`, and its summary line carries `gated=true` and `gated_since`, the start of the first of the sweeps it stopped in a row; once that is more than 5 minutes back the summary line is a WARN, since a rollout of Dispatch closes the gate for about half a minute at most.
 
-At SIGTERM the Dispatch that holds the lease hands it back: it closes the gate, waits 22 seconds for a request the listener sent under it, carries the listener's `hold` into the GitHub rate limits the earlier sweep reads, lowers the fence to the end of that hold or to now, and only then gives the lease back (`dispatch: webhook redelivery gate: handed the earlier sweep back its lease`).
+At SIGTERM the Dispatch that holds the lease hands it back: it closes the gate, waits until every request the listener could have started under the gate has ended and its strike has landed or been given up (the gate's latest `until` less 25 seconds, plus the 20-second request timeout, 3 seconds for the strike and 1 second of clock offset: at most about 28 seconds after the gate's last write), carries the listener's `hold` into the GitHub rate limits the earlier sweep reads, lowers the fence to the end of that hold or to now, and only then gives the lease back (`dispatch: webhook redelivery gate: handed the earlier sweep back its lease`).
 Another Dispatch of this release takes the lease within about 5 seconds and opens the gate again, so a rollout of Dispatch pauses the sweep for about half a minute; a rollout and a rollback need no order between Dispatch and the listener.
 
-A Dispatch that is killed hands nothing back: the fence stays up, and the sweep stops about 20 seconds after the gate's last renewal.
+A Dispatch that is killed hands nothing back: the fence stays up, and the sweep stops about 4 seconds after the gate's last renewal.
 While another Dispatch of this release runs, it takes the lease and opens the gate again on its own.
 When none is left, as after a rollback to an earlier Dispatch, no sweep runs at all, neither the listener's (the gate is closed) nor the earlier Dispatch's (its passes are fenced), until `envoy-dispatch redelivery-handoff`, run from this release's image with Dispatch's `DATABASE_URL`, `DISPATCH_REDELIVERY_HOOK` and NATS settings, makes the same hand-back by hand.
 The command waits `--wait` (30 seconds) for the lease and refuses, naming the session, while another one holds it; `--read` prints the lease's holder, the fence, the gate, the listener's hold and the rate limits, and changes nothing.
