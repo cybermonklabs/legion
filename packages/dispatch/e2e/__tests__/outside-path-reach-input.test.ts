@@ -1,13 +1,15 @@
 /** What `e2e/acceptance/outside-path-reach.sh` decides before any probe: the inputs it refuses
  *  (the origin, the target list and its lines, the shell, the tools on PATH), the origin's answers
- *  to its two HTTP reads, and its classifier, driven through the script's classify hook. No row
- *  here reaches the probes, so none needs a network beyond the loopback fake Dispatch most of
- *  them stand up. `outside-path-reach-fixtures.ts` holds the fixtures and says how they work.
+ *  to its two HTTP reads, and its classifier, driven through the script's classify hook; and which
+ *  curl's probe of the origin asks for its count of TCP connects. The one row here that reaches
+ *  the probes answers every call of curl and sleep with stand-ins, so no row needs a network
+ *  beyond the loopback fake Dispatch most of them stand up, and none waits out a round.
+ *  `outside-path-reach-fixtures.ts` holds the fixtures and says how they work.
  */
 
 import { describe, expect } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { hostTool } from "@legion/test-fixtures/host-tools";
@@ -17,7 +19,9 @@ import {
   closedPort,
   fakeDispatch,
   holdingTarget,
+  lineFor,
   locales,
+  originProbe,
   reachFixtures,
   row,
   verdict,
@@ -280,7 +284,7 @@ describe.concurrent("outside-path-reach.sh", () => {
       const refusals = [
         ["", "UNKNOWN: OUTSIDE_PATH_CLASSIFY is set but empty"],
         ["   ", "UNKNOWN: OUTSIDE_PATH_CLASSIFY is set but empty"],
-        ["28 0.1 0.0 7", "UNKNOWN: OUTSIDE_PATH_CLASSIFY is neither"],
+        ["28 0.1 0.0 7 1", "UNKNOWN: OUTSIDE_PATH_CLASSIFY is neither"],
         ["7 0.1 0.0; 7 0.1 0.0", "UNKNOWN: OUTSIDE_PATH_CLASSIFY is neither"],
         ["7 0.1 0.0; 7 0.1 0.0; 7 0.1 0.0", "UNKNOWN: OUTSIDE_PATH_CLASSIFY is neither"],
         [Array(6).fill("7 0.1 0.0").join("; "), "UNKNOWN: OUTSIDE_PATH_CLASSIFY is neither"],
@@ -333,6 +337,101 @@ describe.concurrent("outside-path-reach.sh", () => {
           code: runs[refusals.length + n]?.code,
         }))
       ).toEqual(classes.map(([triple, want]) => ({ triple, class: want, code: 4 })));
+    }
+  );
+
+  // An https origin whose TLS handshake was still running when the probe's connect bound ended:
+  // TCP connected, and curl 7.88 and later print time_connect 0.000000 for it, but count the
+  // connect in num_connects.
+  row(withoutTools)(
+    "reads a recorded count of TCP connects: one or more is REACHED though time_connect is zero, and none or no count reads by the times alone",
+    async () => {
+      const path = pathOf("bash");
+      const stalled = "28 0.000010 0.000000 1";
+      const cases = [
+        [stalled, "REACHED"],
+        ["28 0.000010 0.000000 0", "unreachable"],
+        ["28 0.000010 0.000000", "unreachable"],
+        [
+          "28 0.000010 0.000000 1.0",
+          "UNKNOWN (curl exit 28, time_namelookup 0.000010, time_connect 0.000000, num_connects 1.0)",
+        ],
+        [
+          Array(5).fill(stalled).join("; "),
+          `REACHED; curl exit 28, time_namelookup 0.000010, time_connect 0.000000, num_connects 1; probes: ${Array(5).fill("REACHED").join(", ")}`,
+        ],
+      ] as const;
+      const runs = await driveEach(
+        cases.map(([recorded]) => ({ OUTSIDE_PATH_CLASSIFY: recorded })),
+        { path }
+      );
+      expect(
+        runs.map((run, n) => ({
+          recorded: cases[n]?.[0],
+          class: run.stdout.trimEnd(),
+          code: run.code,
+        }))
+      ).toEqual(cases.map(([recorded, want]) => ({ recorded, class: want, code: 4 })));
+    }
+  );
+
+  // The same stalled handshake in a run: this row's curl prints time_connect 0.000000 for the
+  // origin's probe, with the count of one TCP connect after it only where the probe asks for the
+  // count, and answers every other call itself, as its sleep does at once, so no run reaches a
+  // network or waits out a round. A curl older than 7.70 counts a connect when it starts, so the
+  // probe must not ask it, and the origin then reads unreachable.
+  row(withoutTools)(
+    "asks the origin's probe for its count of TCP connects from curl 7.70 on, and reads a counted connect REACHED",
+    async () => {
+      const origin = "https://dispatch-outside.example";
+      const path = pathWithCurl(
+        [
+          'case "$*" in',
+          '  *--version*) echo "curl $STAND_IN_VERSION (a stand-in) libcurl/$STAND_IN_VERSION"; exit 0 ;;',
+          `  *'%{num_connects} ${origin}/healthz') printf '0.000010 0.000000 1'; exit 28 ;;`,
+          `  ${originProbe(origin)}) printf '0.000010 0.000000'; exit 28 ;;`,
+          `  *' ${origin}/healthz') printf 200; exit 0 ;;`,
+          `  *' ${origin}/api/v1/projects') printf '%s401' '{"code":"NO_IDENTITY"}'; exit 0 ;;`,
+          "  *' telnet://'*) printf '0.000010 0.000000'; exit 7 ;;",
+          "  *) exit 70 ;;",
+          "esac",
+        ].join("\n")
+      );
+      const sleep = join(path, "sleep");
+      unlinkSync(sleep); // the host's sleep by a symlink, which a write would follow
+      writeFileSync(sleep, `#!${bash}\nexit 0\n`, { mode: 0o755 });
+      const where = await list();
+      const unreached = Array(5).fill("unreachable").join(", ");
+      const sides = [
+        {
+          version: "7.69.1",
+          origin: `control origin dispatch-outside.example:443 unreachable; curl exit 28, time_namelookup 0.000010, time_connect 0.000000; probes: ${unreached}`,
+          verdict: "UNKNOWN: the probe could not connect to the origin itself",
+          code: 2,
+        },
+        {
+          version: "7.70.0",
+          origin: `control origin dispatch-outside.example:443 REACHED; curl exit 28, time_namelookup 0.000010, time_connect 0.000000, num_connects 1; probes: ${Array(5).fill("REACHED").join(", ")}`,
+          verdict: `PASS: every target is unreachable from this device, and ${origin} answered as Dispatch`,
+          code: 0,
+        },
+      ];
+      const runs = await driveEach(
+        sides.map(({ version }) => ({
+          OUTSIDE_ORIGIN: origin,
+          OUTSIDE_PATH_TARGETS: where,
+          STAND_IN_VERSION: version,
+        })),
+        { path }
+      );
+      expect(
+        runs.map((run, n) => ({
+          version: sides[n]?.version,
+          origin: lineFor(run, "origin"),
+          verdict: verdict(run),
+          code: run.code,
+        }))
+      ).toEqual(sides);
     }
   );
   for (const shell of ["dash", "zsh"]) {

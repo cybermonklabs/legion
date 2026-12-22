@@ -940,6 +940,10 @@ Dispatch's own `NO_IDENTITY` refusal), then probes the origin and every target i
 started 6 s apart (0, 6, 12, 18 and 24 s), every host of a round at once. The origin's probe is
 another read of `/healthz`, which ends when the answer comes, where a TCP connect to an HTTP server
 is held until curl's `--max-time`; a target's probe is a TCP connect to its host and port. The
+origin's connect bound covers TLS too, and curl 7.88 and later print no `time_connect` for a TCP
+connect whose handshake was still running when that bound ended, so a curl of 7.70 or later is
+also asked for `num_connects`, the TCP connects the probe completed (before 7.70 curl counts a
+connect as it starts; the script's `count_connects` names curl's source). The
 rounds are 6 s apart because a tunnel whose first handshake packet was lost stays down until
 WireGuard sends it again, after its `RekeyTimeout` of 5 s plus up to 334 ms; probes started
 together would all fall inside that.
@@ -951,7 +955,7 @@ the client:
 
 | curl's answer | Class |
 |---|---|
-| a completed connect (`time_connect` above zero), whatever the exit | `REACHED` |
+| a completed connect (`time_connect` above zero, or a `num_connects` of 1 or more), whatever the exit | `REACHED` |
 | no connect, in a round in which the origin did not connect either | `uncounted` |
 | exit 7, refused | `unreachable` |
 | exit 28, timed out, with no lookup completed | `unresolved (lookup timed out)` |
@@ -972,14 +976,15 @@ in 240. Heavier or longer loss can still miss all five. `PASS` (exit 0) needs Di
 answers, a connect to the origin itself in every round and every target unreachable; `FAIL`
 (exit 1) names each target reached, or an origin that served a read with no credential; every
 run that proved nothing is `UNKNOWN` (exit 2), never a pass. Its classify mode,
-`OUTSIDE_PATH_CLASSIFY="<exit> <namelookup> <connect>"`, classifies one recorded probe, and five
-of them separated by `;` are judged as one target's rounds in order; that mode exits 4, never
-`PASS`'s 0. The script's own header has every rule. A path that puts a sign-in of its own in front
-of Dispatch, such as an identity-aware proxy, answers a request with no credential with that
-sign-in, not Dispatch's, so the run reads `UNKNOWN` there.
+`OUTSIDE_PATH_CLASSIFY="<exit> <namelookup> <connect> [<connects>]"`, classifies one recorded
+probe, and five of them separated by `;` are judged as one target's rounds in order; that mode
+exits 4, never `PASS`'s 0. The script's own header has every rule. A path that puts a sign-in of
+its own in front of Dispatch, such as an identity-aware proxy, answers a request with no credential
+with that sign-in, not Dispatch's, so the run reads `UNKNOWN` there.
 `cd packages/dispatch && bun test e2e/__tests__/outside-path-reach` drives it against real
 listeners, from four files: `outside-path-reach-input.test.ts` for what it decides before any
-probe (the inputs it refuses, the origin's two answers and its classifier),
+probe (the inputs it refuses, the origin's two answers and its classifier) and which curl's probe
+of the origin asks for `num_connects`, a row whose curl and sleep are stand-ins that answer at once,
 `outside-path-reach.test.ts` for the runs that probe, `outside-path-reach-blackhole.test.ts` for
 the two runs that need a network dropping TEST-NET-1, which skip with the reason printed where the
 network refuses that address at once, and `outside-path-reach-tmout.test.ts` for a list on a pipe,

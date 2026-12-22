@@ -2,7 +2,8 @@
  *  `c-outside-path-reach`, which measures which of our listed addresses a machine reaches over the
  *  path we give a person from outside.
  *  Four files use them: `outside-path-reach-input.test.ts` (the inputs the script refuses, the
- *  origin's two answers and its classifier, none of which reaches a probe),
+ *  origin's two answers, its classifier and which curl's probe of the origin asks for its count of
+ *  TCP connects, none of which reaches a network or waits out a round),
  *  `outside-path-reach.test.ts` (runs that probe), `outside-path-reach-blackhole.test.ts` (the
  *  two runs that need a network dropping TEST-NET-1) and `outside-path-reach-tmout.test.ts` (a
  *  list on a pipe under an inherited TMOUT). The tests of the sibling HTTPS check
@@ -72,10 +73,11 @@ const hostEnv = hostTool("env") ?? "env";
 export const CURL_VERSION_LINE =
   "curl 7.40.0 (a stand-in for the curl of this host) libcurl/7.40.0";
 
-/** The timeout of a row that stops before the probes. It only stops a run that hangs: each such row
- *  is decided by the verdicts and exit codes its runs print, and its work is counted (one runner
- *  per row, 16 for the byte row; 56 `Bun.spawn` calls in one run of the input file, 55 where zsh
- *  is absent, each row's fake Dispatch host included).
+/** The timeout of a row that stops before the probes, or whose curl and sleep are stand-ins that
+ *  answer at once. It only stops a run that hangs: each such row is decided by the verdicts and
+ *  exit codes its runs print, and its work is counted (one runner per row, 16 for the byte row; 58
+ *  `Bun.spawn` calls in one run of the input file, 57 where zsh is absent, each row's fake Dispatch
+ *  host included).
  *  A hang guard is at least twice the longest correct run, read on the machines that run it. The
  *  slowest such row measured, the byte row (then 64 runners of 12 runs of the script), took 54.5 s
  *  on two CPUs shared with eight busy loops and five other runs of the file (378 row results, none
@@ -86,7 +88,7 @@ export const CURL_VERSION_LINE =
  *  1.4 to 1.5 s. */
 const rowTimeout = 109_000;
 
-/** One row that stops before the probes: `test.skipIf(skip)` with `rowTimeout`. */
+/** One row of `rowTimeout`'s kind: `test.skipIf(skip)` with `rowTimeout`. */
 export function row(skip: boolean) {
   return (name: string, body: () => Promise<void>) => test.skipIf(skip)(name, body, rowTimeout);
 }
@@ -119,10 +121,13 @@ export function probingRow(skip: boolean) {
 const originSeconds = String((2 * probingRowTimeout) / 1000);
 
 /** A bash `case` pattern for the script's probe of `origin` (as `OUTSIDE_ORIGIN` names it, with no
- *  trailing slash), a read of `/healthz`, and for neither of its two reads, which print the status
- *  where the probe prints its lookup and connect times. */
+ *  trailing slash), a read of `/healthz` whose `-w` asks for the lookup and connect times and,
+ *  where the run's curl is 7.70 or later, the count of TCP connects after them; and for neither of
+ *  its two reads, whose `-w` asks for the status alone. An arm that answers the read of `/healthz`
+ *  by its URL alone, as `*http://<host:port>/healthz` does, matches the probe too: only an order
+ *  that puts this pattern's arm first keeps the probe out of it. */
 export function originProbe(origin: string): string {
-  return `*'%{time_connect} ${origin}/healthz'`;
+  return `*'%{time_connect}'*' ${origin}/healthz'`;
 }
 
 /** A bash loop that waits until `file` exists, with no limit but this test process's life: once

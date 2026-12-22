@@ -40,10 +40,10 @@
 #                         device, and a name that resolves elsewhere there, or nowhere, says nothing
 #                         of the address behind it. A list of names alone draws a warning.
 # OUTSIDE_PATH_ALLOW_HTTP=1 lets an http origin through, and only http://127.0.0.1, for this
-# script's own tests. OUTSIDE_PATH_CLASSIFY="<exit> <namelookup> <connect>" runs the classifier
-# alone on one recorded probe and prints its class; five of them separated by `;` are judged as
-# one target's five rounds, in order, and the target's class is printed. Either way it exits 4,
-# never PASS's 0, and refuses an empty value with exit 2.
+# script's own tests. OUTSIDE_PATH_CLASSIFY="<exit> <namelookup> <connect> [<connects>]" runs the
+# classifier alone on one recorded probe and prints its class; five of them separated by `;` are
+# judged as one target's five rounds, in order, and the target's class is printed. Either way it
+# exits 4, never PASS's 0, and refuses an empty value with exit 2.
 # OUTSIDE_PATH_ORIGIN_CONNECT_SECONDS and OUTSIDE_PATH_ORIGIN_READ_SECONDS bound each read of the
 # origin, its probe in each round included, as curl's --connect-timeout and --max-time: 3 and 10 s
 # when unset or empty. Each must be a whole number of seconds from 2 to 999999, in digits; any
@@ -72,7 +72,10 @@
 # --max-time with exit 28, the same exit a blackholed address gives. The origin's probe is a read
 # of its /healthz, which ends when the answer comes, so the origin's two bounds wait only for a
 # connect or an answer that never comes; under a connect bound past 3 s, it may connect after that
-# round's target probes have ended, and still counts for that round. A target's round counts only
+# round's target probes have ended, and still counts for that round. Its connect bound covers TLS
+# too, and curl 7.88 and later print no time_connect for a TCP connect whose handshake was still
+# running when that bound ended, so the probe of the origin also asks a curl of 7.70 or later how
+# many TCP connects it made (`count_connects` says why from 7.70). A target's round counts only
 # when the probe connected to the origin in that same round: a round in which the device reached
 # not even the origin proves nothing of a target, which reads `uncounted` there unless it
 # connected. A target is REACHED when any of its rounds connected, unreachable only when all five
@@ -199,13 +202,17 @@ address() {
   esac
 }
 
-# classify EXIT NAMELOOKUP CONNECT: prints the class of one probe, from curl's exit code and its
-# time_namelookup and time_connect, each 0.000000 when that step never completed. A target's
-# connect timeout, 3 s, covers the lookup and the connect together; of the origin's probe, which
-# takes the origin's connect bound, only whether it is REACHED decides anything. Bash has no
-# floating point, so a time is non-zero when it holds a digit 1 to 9, and a second or more when its
-# whole part does; LC_ALL=C on the probe keeps the decimal point a point. In this order:
-#   REACHED                        time_connect non-zero, whatever the exit code;
+# classify EXIT NAMELOOKUP CONNECT [CONNECTS]: prints the class of one probe, from curl's exit code,
+# its time_namelookup and time_connect, each 0.000000 when that step never completed, and its
+# num_connects, the TCP connects it completed, where the probe asked curl for that count (only the
+# origin's does, and only of some curls: see `count_connects`); an absent or empty count is read as
+# none asked. A target's connect timeout, 3 s, covers the lookup and the connect together; of the
+# origin's probe, which takes the origin's connect bound, only whether it is REACHED decides
+# anything. Bash has no floating point, so a time is non-zero when it holds a digit 1 to 9, and a
+# second or more when its whole part does; LC_ALL=C on the probe keeps the decimal point a point.
+# In this order:
+#   REACHED                        time_connect non-zero, or a count of 1 or more, whatever the
+#                                  exit code;
 #   unreachable                    exit 7 (refused);
 #   unresolved (lookup timed out)  exit 28 with both times zero: the name lookup never answered;
 #   unreachable                    exit 28 with a lookup of under a second, leaving the connect two
@@ -213,11 +220,13 @@ address() {
 #   UNKNOWN (the lookup took ...)  exit 28 with a lookup of a second or more: the connect had too
 #                                  little time to show the target does not answer;
 #   unresolved                     exit 6: the name does not resolve on this network;
-#   UNKNOWN (curl exit ...)        anything else, an empty or malformed value included.
+#   UNKNOWN (curl exit ...)        anything else, an empty or malformed exit code or time included,
+#                                  and a count that is not digits alone.
 classify() {
-  local code=${1-} lookup=${2-} connect=${3-}
-  if is_count "$code" && is_seconds "$lookup" && is_seconds "$connect"; then
-    case $connect in *[1-9]*)
+  local code=${1-} lookup=${2-} connect=${3-} connects=${4-}
+  if is_count "$code" && is_seconds "$lookup" && is_seconds "$connect" &&
+    { [ -z "$connects" ] || is_count "$connects"; }; then
+    case "$connect $connects" in *[1-9]*)
       echo REACHED
       return
       ;;
@@ -249,22 +258,24 @@ classify() {
         ;;
     esac
   fi
-  printf 'UNKNOWN (curl exit %s, time_namelookup %s, time_connect %s)\n' "$code" "$lookup" "$connect"
+  printf 'UNKNOWN (curl exit %s, time_namelookup %s, time_connect %s%s)\n' "$code" "$lookup" \
+    "$connect" "${connects:+, num_connects $connects}"
 }
 
-# judge EXIT NAMELOOKUP CONNECT (once per round, one target's rounds in order): sets `class` to
-# the target's class and `detail` to what its line says after the address. Once `gated` is set, a
-# round in which the origin did not connect counts for nothing but a connect: it reads `uncounted`
-# unless the target connected in it. REACHED when any round connected, unreachable only when all
-# of them were, and otherwise the class of the first round that was neither; `detail` gives curl's
-# answer in the round that decided, then every round's class in order.
+# judge EXIT NAMELOOKUP CONNECT CONNECTS (once per round, one target's rounds in order, CONNECTS
+# empty where the probe printed no count): sets `class` to the target's class and `detail` to what
+# its line says after the address. Once `gated` is set, a round in which the origin did not
+# connect counts for nothing but a connect: it reads `uncounted` unless the target connected in
+# it. REACHED when any round connected, unreachable only when all of them were, and otherwise the
+# class of the first round that was neither; `detail` gives curl's answer in the round that
+# decided, then every round's class in order.
 judge() {
-  local round=0 each code lookup connect decided='' seen='' f1 f2 f3
+  local round=0 each code lookup connect connects decided='' seen='' f1 f2 f3 f4
   class=''
   while [ "$round" -lt "$rounds" ]; do
-    code=$1 lookup=$2 connect=$3
-    shift 3
-    each=$(classify "$code" "$lookup" "$connect")
+    code=$1 lookup=$2 connect=$3 connects=$4
+    shift 4
+    each=$(classify "$code" "$lookup" "$connect" "$connects")
     if [ -n "$gated" ] && [ "$each" != REACHED ] && [ -z "${origin_connected[round]-}" ]; then
       each="uncounted (round $((round + 1)) of $rounds: the probe could not connect to the origin in that round, so it proves nothing of this target)"
     fi
@@ -272,17 +283,17 @@ judge() {
     if [ "$each" = REACHED ]; then
       [ "$class" = REACHED ] || {
         class=REACHED
-        decided="$code $lookup $connect"
+        decided="$code $lookup $connect $connects"
       }
     elif [ "$each" != unreachable ]; then
       case $class in '' | unreachable)
         class=$each
-        decided="$code $lookup $connect"
+        decided="$code $lookup $connect $connects"
         ;;
       esac
     elif [ -z "$class" ]; then
       class=$each
-      decided="$code $lookup $connect"
+      decided="$code $lookup $connect $connects"
     fi
     round=$((round + 1))
   done
@@ -290,34 +301,34 @@ judge() {
     UNKNOWN*) detail="$class; probes: ${seen#, }" ;;
     *)
       fields "$decided"
-      detail="$class; curl exit $f1, time_namelookup $f2, time_connect $f3; probes: ${seen#, }"
+      detail="$class; curl exit $f1, time_namelookup $f2, time_connect $f3${f4:+, num_connects $f4}; probes: ${seen#, }"
       ;;
   esac
 }
 
-# fields TEXT: sets f1, f2 and f3 to the fields of one recorded probe; fails on more than three.
+# fields TEXT: sets f1 to f4 to the fields of one recorded probe; fails on more than four.
 fields() {
   set -f
   # shellcheck disable=SC2086 # split on purpose: the fields of one recorded probe
   set -- $1
   set +f
-  [ "$#" -le 3 ] || return 1
-  f1=${1-} f2=${2-} f3=${3-}
+  [ "$#" -le 4 ] || return 1
+  f1=${1-} f2=${2-} f3=${3-} f4=${4-}
 }
 
 if [ -n "${OUTSIDE_PATH_CLASSIFY+set}" ]; then
   recorded=$OUTSIDE_PATH_CLASSIFY
   case $recorded in *[![:space:]]*) ;; *)
-    unknown "OUTSIDE_PATH_CLASSIFY is set but empty: give it '<exit> <namelookup> <connect>', or $rounds of them separated by ';'"
+    unknown "OUTSIDE_PATH_CLASSIFY is set but empty: give it '<exit> <namelookup> <connect> [<connects>]', or $rounds of them separated by ';'"
     ;;
   esac
-  malformed="OUTSIDE_PATH_CLASSIFY is neither '<exit> <namelookup> <connect>' nor $rounds of them separated by ';': $recorded"
+  malformed="OUTSIDE_PATH_CLASSIFY is neither '<exit> <namelookup> <connect> [<connects>]' nor $rounds of them separated by ';': $recorded"
   rest=$recorded
   parts=0
   set --
   while :; do
     fields "${rest%%;*}" || unknown "$malformed"
-    set -- "$@" "$f1" "$f2" "$f3"
+    set -- "$@" "$f1" "$f2" "$f3" "$f4"
     parts=$((parts + 1))
     case $rest in
       *';'*) rest=${rest#*;} ;;
@@ -325,7 +336,7 @@ if [ -n "${OUTSIDE_PATH_CLASSIFY+set}" ]; then
     esac
   done
   if [ "$parts" -eq 1 ]; then
-    classify "$1" "$2" "$3"
+    classify "$1" "$2" "$3" "$4"
   elif [ "$parts" -eq "$rounds" ]; then
     judge "$@"
     printf '%s\n' "$detail"
@@ -520,6 +531,18 @@ if ! { is_count "$major" && is_count "$minor" && [ $((10#$major * 1000 + 10#$min
   unknown "curl missing or too old: this curl is '${version}'; install curl 7.40 or later"
 fi
 
+# count_connects: what the origin's probe adds to its -w where this curl counts only TCP connects
+# that completed. curl's --connect-timeout bounds TLS as well as TCP, and from 7.88 curl reports
+# time_connect only once the whole connect chain, TLS included, is done, so an https origin whose
+# handshake is still running at that bound prints 0.000000 there though TCP connected (read from
+# curl's source; measured on 8.14.1 alone). num_connects counts a connection once its TCP connect
+# completed from 7.70 on (lib/connect.c: post_SOCKS, 7.70 :809 and 7.86 :852; post_connect, 7.87
+# :780; the happy-eyeballs winner once connected, 7.88 :909), but before 7.70 as soon as the
+# connect starts (Curl_connecthost, 7.40 :1159 and 7.69 :1351), where a SYN never answered would
+# count and read REACHED. Below 7.88 time_connect alone shows the TCP connect.
+count_connects=''
+[ $((10#$major * 1000 + 10#$minor)) -lt 7070 ] || count_connects=' %{num_connects}'
+
 now=''
 if command -v date >/dev/null 2>&1; then
   now=$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null)
@@ -561,17 +584,21 @@ printf 'dispatch: GET /healthz %s, GET /api/v1/projects with no credential %s, c
   unknown "$origin did not answer as Dispatch; reached nothing, so proved nothing"
 
 # probe INDEX ATTEMPT: one probe of row INDEX, printed as `INDEX ATTEMPT EXIT NAMELOOKUP CONNECT`
-# on one line. Row 0's is a read of the origin's /healthz under the origin's two bounds: a telnet
-# connect to an HTTP server is held until --max-time, so a bound long enough to wait out a slow
-# connect would hold every probe that connected as long.
+# on one line, then CONNECTS where row 0's probe asked for it (`count_connects`). Row 0's is a read
+# of the origin's /healthz under the origin's two bounds: a telnet connect to an HTTP server is
+# held until --max-time, so a bound long enough to wait out a slow connect would hold every probe
+# that connected as long.
 probe() {
-  local times code url connect=3 total=5
-  url=telnet://$(address "${hosts[$1]}" "${ports[$1]}")
+  local times code url connect total format
   if [ "$1" -eq 0 ]; then
     url=$origin/healthz connect=$origin_connect total=$origin_read
+    format="%{time_namelookup} %{time_connect}$count_connects"
+  else
+    url=telnet://$(address "${hosts[$1]}" "${ports[$1]}") connect=3 total=5
+    format='%{time_namelookup} %{time_connect}'
   fi
   times=$(LC_ALL=C curl -q --noproxy '*' -g -sS -o /dev/null --connect-timeout "$connect" \
-    --max-time "$total" -w '%{time_namelookup} %{time_connect}' "$url" </dev/null 2>/dev/null)
+    --max-time "$total" -w "$format" "$url" </dev/null 2>/dev/null)
   code=$?
   printf '%s %s %s %s\n' "$1" "$2" "$code" "$times"
 }
@@ -601,7 +628,7 @@ while [ -n "$rest" ]; do
   pop
   [ "$line" != 'rounds not spread' ] || spread=no
   set -f
-  # shellcheck disable=SC2086 # split on purpose: `INDEX ATTEMPT EXIT NAMELOOKUP CONNECT`
+  # shellcheck disable=SC2086 # split on purpose: `INDEX ATTEMPT EXIT NAMELOOKUP CONNECT [CONNECTS]`
   set -- $line
   set +f
   is_count "${1-}" && is_count "${2-}" && [ "$2" -lt "$rounds" ] || continue
@@ -609,6 +636,7 @@ while [ -n "$rest" ]; do
   codes[key]=${3-}
   lookups[key]=${4-}
   connects[key]=${5-}
+  num_connects[key]=${6-}
 done
 
 # report LABEL INDEX: judges row INDEX from its rounds, prints its line and sets `class`.
@@ -617,7 +645,7 @@ report() {
   shift 2
   while [ "$round" -lt "$rounds" ]; do
     key=$((row * rounds + round))
-    set -- "$@" "${codes[key]-}" "${lookups[key]-}" "${connects[key]-}"
+    set -- "$@" "${codes[key]-}" "${lookups[key]-}" "${connects[key]-}" "${num_connects[key]-}"
     round=$((round + 1))
   done
   judge "$@"
@@ -629,7 +657,7 @@ control=$class
 # The rounds in which the origin connected: only they count for a target that did not connect.
 missed='' missed_count=0 round=0
 while [ "$round" -lt "$rounds" ]; do
-  if [ "$(classify "${codes[round]-}" "${lookups[round]-}" "${connects[round]-}")" = REACHED ]; then
+  if [ "$(classify "${codes[round]-}" "${lookups[round]-}" "${connects[round]-}" "${num_connects[round]-}")" = REACHED ]; then
     origin_connected[round]=1
   else
     missed="${missed:+$missed, }$((round + 1))"
