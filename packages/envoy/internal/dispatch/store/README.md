@@ -152,7 +152,7 @@ order by l.granted desc, l.locktype, l.relation::regclass::text, l.mode;
 The concurrent mode avoids holding off the table's ordinary writes during a build.
 Use a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, named, in the shape [`20261102233630`](migrations/20261102233630_embeddings_window_owner.up.sql) uses.
 The loader also admits one `DROP INDEX CONCURRENTLY IF EXISTS` with `RESTRICT`, the default, in a marked migration.
-`graph_tuples` and `graph_nodes` are unpartitioned; an index on either can use this mode without a table-size exemption.
+PostgreSQL builds no index concurrently on a partitioned table, and `graph_tuples` and `graph_nodes` are unpartitioned, so an index on either can use this mode.
 The headers of [`20261116172615`](migrations/20261116172615_graph_nodes_proposed_index.up.sql), [`20261122230407`](migrations/20261122230407_graph_nodes_interaction_live_index.up.sql), [`20261217112820`](migrations/20261217112820_issues_rank_order.up.sql) and [`20261217112821`](migrations/20261217112821_issues_project_rank_order.up.sql) describe their targets, and each migration has a `.down.sql` beside it.
 Each `.down.sql` is an operator-run rollback script, not a migration boot applies.
 Nothing depends on those indexes, so rolling back past one needs only an image rollback.
@@ -237,7 +237,7 @@ Under such a context `Pool` binds each statement before it sends it (`asof.Bind`
 PostgreSQL resolves the table's name to that member before the table, so the statement reads the table as it stood at the cut.
 So a read at a cut runs the filters, the joins, the order and the pages of the read at the present.
 A shadow answers the columns of its table at the cut (`asof.ShadowedTables`, `TestEveryShadowAnswersEveryColumnOfItsTable`).
-It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
+It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, and the present rows of the tables that its definition names (the `shadows` array in [`asof/shadows.go`](../asof/shadows.go)).
 It keeps a present row only where the row existed at the cut, and takes the row's values at the cut from the events where they record them.
 The cut is a `timestamptz` literal in each shadow, written from the parsed time and never from the text of a request.
 Each base table in a shadow is named with the schema `public`, so no shadow reads another shadow.
@@ -260,14 +260,15 @@ The machinery tables are read as they stand now.
 For a `CutReadTables` entry, content must be restricted to the cut.
 Access predicates use current grants so an earlier cut cannot restore access the caller has lost.
 
-**Thirteen indexes on `events` serve the reads at a cut.**
+**The reads at a cut have indexes of their own on `events`.**
 Each index is a migration of its own, marked `-- pgmigrate:non-transactional`, holding one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`.
 The build takes `SHARE UPDATE EXCLUSIVE` on `events`, which no ordinary read or write of `events` waits on.
-Each header names the read that it serves and the size of the index on a copy of production's event log; the headers of `events_issue_parent` and `events_issue_blocked_by` give instead the size and the build time of the index on the database `cmd/dispatch-seed` writes at `--scale 1`, since neither was measured on production.
+Each header names the read that it serves.
+Most give the size of the index on a copy of production's event log; the headers of `events_issue_parent` and `events_issue_blocked_by` give instead the size and the build time of the index on the database `cmd/dispatch-seed` writes at `--scale 1`, since neither was measured on production.
 The predicate of each partial index that serves a shadow matches the shadow's list of types because the planner uses a partial index only when the read's condition implies its predicate.
 `asof.TestEachEventIndexNamesTheTypesItsShadowReads` compares the type list of each index whose predicate is `type in (…)` or `type not in (…)` with its shadow's list.
 `events_created_at` has no predicate, and the predicates of `events_artifact_renamed` and `events_repo_project` each name one type.
-`asof.TestTheShadowsUseTheirIndexes` checks that each of the thirteen indexes appears in the plan of the read it serves.
+`asof.TestTheShadowsUseTheirIndexes` checks that each index that serves a read appears in the plan of that read.
 A build that fails leaves an invalid index, which the planner does not use, and the next boot drops it and builds it again.
 Reads at a cut stay correct until then, and slower.
 
@@ -278,6 +279,8 @@ Reads at a cut stay correct until then, and slower.
 - [`20261205233001_events_issue_blocked_by`](migrations/20261205233001_events_issue_blocked_by.up.sql): candidates for the issues an issue blocks at a cut.
 
 - [`20261120004316_events_ask_state`](migrations/20261120004316_events_ask_state.up.sql): ask state and ask-event reads at a cut.
+
+- [`20261208205451_events_approval_documents`](migrations/20261208205451_events_approval_documents.up.sql): the asks whose state events at the cut name a document under approval, candidates that the caller then reads through the `asks` shadow (`asof.ApprovalAsksNamingDocuments`).
 
 - `20261120004317_events_created_at`, `(created_at, id)`: the largest id of the events at the cut, at which a page of `GET /api/v1/events/log` at the cut ends (`asof.NewestEventIDStatement`).
 
@@ -309,9 +312,12 @@ A pass walks the source kinds that hold stored texts one after another, includin
 A batch reads its rows by keyset over the primary key's index, past the last key the batch before it stored; no time index covers all rows the pass reads, so a batch chosen by time would scan those rows.
 The finding source can still build the full set of findings from lenses and their `part_of` tuples and probe each finding on every batch, even when the cursor is past most findings; its limit bounds the rows returned, not that work.
 The pass's row of `text_tree_rebuild` keeps the kind it walks and the last key it stored (`kind`, `after_owner` and `after_id`, migration `20261210035042`).
-After each batch the pass rests as long as the batch ran, so it works at most half of its time and holds a connection of the database for at most half of it at each of its two workers, and a batch the database is slow to answer is followed by a rest as slow.
+After each batch the pass rests as long as the batch ran, so it works at most half of its time, and holds at most one connection of the database for each of its workers (`fillWorkers`) for at most half of it.
+A batch the database is slow to answer is followed by a rest as slow.
 Each of its statements runs under a `statement_timeout` of one minute (`store.TextTreeStatementTimeout`): a batch's statement past it fails the pass, which logs the error, and the next tick takes the batch up again past the last key stored.
-The count of the rows left that a pass makes as it begins is the one exception: a count that fails, past the timeout or otherwise, is logged as a warning (`dispatch: display tree fill could not count the rows left`), and the pass goes on without it, its lines then giving no `rows_left` and no `left_seconds`.
+The count of the rows left that a pass makes as it begins is the one exception.
+A count that fails while the pass's context still runs, past the timeout or otherwise, is logged as a warning (`dispatch: display tree fill could not count the rows left`), and the pass goes on without it, its lines then giving no `rows_left` and no `left_seconds`.
+A count that fails because the pass's context ended ends the pass with no line.
 A pass logs `dispatch: display tree fill began` with its version, its bound, its kind and the rows left past its key (`rows_left`, one count of each kind's rows, a read whose cost grows with the source tables), then `dispatch: display tree fill progress` at most every 30 s with the rows and texts it stored, its batches, its seconds, its rate over them, rests included (`rows_per_second`), the rows left and the seconds that rate leaves them (`left_seconds`), and at its end `dispatch: display tree fill`.
 Only once this build's fill has finished does the same pass drop trees: those below this build's version and the most recently started other build recorded in `text_tree_builds`, so never this build's version or a newer one (`retainBoundQuery`).
 Every process records its stamped build commit, display version and latest start at boot, including when its fill is off; an unstamped build records the empty commit.
@@ -323,21 +329,32 @@ So after a rollback to such a release the next deploy keeps the version it reads
 Retention keeps the two newest versions too while a process of a build with no recorded version is in the fleet, even one that started before the most recently started other build.
 Retention also keeps the two newest versions while the newest `server_build_announcements` row of another build names a build with no recorded version.
 A rollback to that build writes no new announcement if the latest already names it, even when a newer build booted but never served fleet-wide; this build's own announcement does not end the fallback, but a later build's retention can end it once this build is announced.
-`text_trees` is partitioned by range of version (migrations `20261221081300`, `20261221081301` and `20261221081302`, dispatch://INFRA-9244): `text_trees_legacy`, the table as it stood, holds every version below the bound its validated `text_trees_legacy_versions` check names (11 on production), and each later version N has a partition of its own, `text_trees_v<N>` for N to N+1.
-Right after its migrations the boot checks `text_trees` (`store.CheckTextTreesPartitioned`): a plain table while `schema_migrations` records the three partitioning migrations is the state a rollback of INFRA-9244 leaves, in which no partition can be attached, so the boot refuses to start with an error naming the state and printing `store.TextTreesRecoveryCommand`, the command after which its next boot partitions the table again.
+`text_trees` is partitioned by range of version (migrations `20261221081300`, `20261221081301` and `20261221081302`): `text_trees_legacy`, the plain table that `20261221081302` renames and attaches, holds every version below the bound its validated `text_trees_legacy_versions` check names (11 on production), and each later version N has a partition of its own, `text_trees_v<N>` for N to N+1.
+Right after its migrations the boot checks `text_trees` (`store.CheckTextTreesPartitioned`): a plain table while `schema_migrations` records the three partitioning migrations is the state that undoing the partitioning leaves, by a revert's forward migration or by down files run by hand without the delete of their versions.
+In that state no partition can be attached, so the boot refuses to start with an error naming the state and printing `store.TextTreesRecoveryCommand`, the command after which its next boot partitions the table again.
 The boot then makes the partition of its version right after it records its build, repairing it where it is detach-pending (below), trying again after a lock timeout, or while another process holds the partition key for a repair, for a minute and then logging `dispatch: make the display tree partition of this build's version; the first store at it makes a missing one, and the display tree fill repairs a pending one` and serving; a store at a version its pool has not made a partition of makes it first, and one whose insert finds none (23514) makes it again and stores once more (`store.EnsureTextTreePartition`, `store.InsertTextTrees`).
-An ensure first reads the partitions from the catalog, and returns at once where an attached one covers its version. Otherwise it takes an advisory key, reads them again under it, and makes the table with `create table ... (like public.text_trees including all)` and attaches it, the two in one pipelined batch so that the transaction's xid window holds that batch and its COMMIT, as the routes' xid-window tests require of a request-path ensure, and on a keyed request whose handler still runs one statement more, the request's commit step (`store.WithBeforeCommit`), which the detached store's context keeps; the attach takes SHARE UPDATE EXCLUSIVE on `text_trees`, conflicting with no read or write; it drops a standalone table of the partition's name, a cache, before it makes the partition again.
+An ensure first reads the partitions from the catalog, and returns at once where an attached one covers its version.
+Otherwise it takes an advisory key, reads them again under it, and makes the table with `create table ... (like public.text_trees including all)` and attaches it, the two in one pipelined batch so that the transaction's xid window holds that batch and its COMMIT, as the routes' xid-window tests require of a request-path ensure, and on a keyed request whose handler still runs one statement more, the request's commit step (`store.WithBeforeCommit`), which the detached store's context keeps; the attach takes SHARE UPDATE EXCLUSIVE on `text_trees`, conflicting with no read or write; it drops a standalone table of the partition's name, a cache, before it makes the partition again.
 Where only a partition whose detach is pending covers its version - a newer build's retention was interrupted detaching it, and a rollback brought back a build at that version - a store never repairs it: `store.InsertTextTrees`, which serves the request path's stores and the fill's, returns at once with an error that names the partition and says the boot or the fill finishes it, since FINALIZE waits for every older snapshot in the database and would hold a connection of the shared pool for as long.
 The repair - FINALIZE, then an attach of the same table for its bound, with its rows - runs only where the work is already single and off the request path: the boot's ensure, the fill pass's ensure before its first store, and retention.
-A repair holds the partition key at session level (`pg_try_advisory_lock`) on its one connection across the FINALIZE and the attach, so one process repairs at a time; a process that does not get the key skips the repair with `store.ErrTextTreePartitionRepairBusy`, and its caller tries again on its next boot attempt or pass (the fill logs that skip at INFO, `dispatch: display tree fill skipped its pass: …`, and every other failure of its ensure at ERROR).
-`store.EnsureTextTreePartition` is the stores' plain ensure with the repair on top: it runs the plain ensure, repairs where that answers the version's partition pending, and runs it again, at most three repairs, after which it answers the plain ensure's last error. Each plain ensure makes up to three tries, dropping a standalone table of the partition's name between them.
+A repair holds the partition key at session level (`pg_try_advisory_lock`) on its one connection across the FINALIZE and the attach, so one process repairs at a time.
+A process that does not get the key skips the repair with `store.ErrTextTreePartitionRepairBusy`, and its caller tries again on its next boot attempt or pass.
+The fill logs that skip at INFO (`dispatch: display tree fill skipped its pass: …`) and every other failure of its ensure at ERROR, and logs neither where its context has ended.
+`store.EnsureTextTreePartition` is the stores' plain ensure with the repair on top: it runs the plain ensure, repairs where that answers the version's partition pending, and runs it again, at most three repairs, after which it answers the plain ensure's last error.
+Each plain ensure makes up to three tries, dropping a standalone table of the partition's name between them.
 Retention drops every partition whose upper bound is at or below its bound and reads none of its rows (`store.DropTextTreePartitionsBelow`): first every standalone `text_trees_legacy` or `text_trees_v<N>` below the bound that a pass ending between a detach and its DROP left behind, then a partition whose detach is pending, finished with `detach partition ... finalize` under the partition key, then each partition to drop, detached with `detach partition ... concurrently`.
-A finished pending partition the bound keeps - its detach was interrupted, and a rollback brought back a build that reads its version - is attached again with its rows: FINALIZE leaves a CHECK constraint matching its bound, so that ATTACH reads no row. A pending partition whose key another process holds is left for the next pass, and the pass ends there: Postgres refuses to detach another partition while one is pending (55000, "already pending detach").
+A finished pending partition the bound keeps - its detach was interrupted, and a rollback brought back a build that reads its version - is attached again with its rows: FINALIZE leaves a CHECK constraint matching its bound, so that ATTACH reads no row.
+A pending partition whose key another process holds is left for the next pass, and the pass ends there: Postgres refuses to detach another partition while one is pending (55000, "already pending detach").
 The detach and the FINALIZE run under a session `lock_timeout` of 14 s and `statement_timeout` of 55 s, set and reset on one connection, since neither runs in a transaction block; the lock timeout is set explicitly so a pool's own `lock_timeout` cannot cut a wait shorter.
 Every wait of theirs is a lock wait, and the lock timeout bounds each one on its own: a lock on `text_trees` or the partition, and the wait for older transactions, a `ShareLock` on each one's `virtualxid` (FINALIZE behind an old snapshot waits as `Lock/virtualxid` on PostgreSQL 18.6).
 Each single wait ends at the 14 s lock timeout with 55P03, which is retried: the boot tries its repair's FINALIZE again within its window (the boot runs no detach), and the fill and retention try either on their next pass.
-Besides their waits the two statements do catalog work only, so the statement timeout is long, 55 s, under the boot's 60 s window: it ends a statement stuck in its own catalog work, or a rare chain of four or more lock waits, each ending just under 14 s, that together pass 55 s, with 57014, which no caller tries again, since a statement timeout can be a genuinely slow statement; the next fill pass repairs a partition left pending that way. At 15 s the statement timeout ended a FINALIZE that had waited 2 s for `text_trees` during its wait for an old transaction, and the boot gave up.
-No read or store waits on them: the read of the partitions an ensure makes (`store.TextTreePartitions`) writes each bound with `pg_get_expr(relpartbound, 0)`, which opens no partition, so it does not queue behind FINALIZE's ACCESS EXCLUSIVE on the pending partition (with `pg_get_expr(relpartbound, <partition oid>)` it did, for as long as the FINALIZE waited). An ensure that meanwhile needs the partition key or text_trees' SHARE UPDATE EXCLUSIVE times out at 500 ms and is tried again, by the boot for a minute. One that reaches either bound ends the pass with its error and leaves the partition pending for the next.
+Besides their waits the two statements do catalog work only, so the statement timeout is long, 55 s, under the boot's 60 s window: it ends a statement stuck in its own catalog work, or a rare chain of four or more lock waits, each ending just under 14 s, that together pass 55 s, with 57014, which no caller tries again, since a statement timeout can be a genuinely slow statement; the next fill pass repairs a partition left pending that way.
+The statement timeout counts every lock wait of the statement, and a FINALIZE can wait for `text_trees` while it waits for an old transaction.
+A statement timeout close to the 14 s lock timeout would end such a FINALIZE with 57014 though no single wait reached the lock timeout, and the boot, which does not try 57014 again, would give up with most of its window left.
+No read or store waits on them: the read of the partitions an ensure makes (`store.TextTreePartitions`) writes each bound with `pg_get_expr(relpartbound, 0)`, which opens no partition, so it does not queue behind FINALIZE's ACCESS EXCLUSIVE on the pending partition.
+Given the partition's oid in place of 0, `pg_get_expr` opens the partition in ACCESS SHARE, and so waits for as long as the FINALIZE does.
+An ensure that meanwhile needs the partition key or text_trees' SHARE UPDATE EXCLUSIVE times out at 500 ms and is tried again, by the boot for a minute.
+A detach or FINALIZE that reaches its lock timeout or its statement timeout fails with its error, which ends the fill or retention pass that ran it, and leaves the partition pending for the next pass or boot attempt to finish.
 Every DROP is guarded, in one transaction under a 1 s lock timeout and a 10 min statement timeout: it locks the table ACCESS EXCLUSIVE and drops it only if `pg_inherits` does not hold it, so it never drops a table an ensure attached again; a guard that times out on its lock skips the table for the next pass.
 The DROP itself then waits up to 10 s for the table's TOAST relation and indexes, which no reader reaches any more but an autovacuum of the detached table can hold: Postgres cancels a routine autovacuum for the waiter after `deadlock_timeout` (1 s), and never an anti-wraparound one, behind which the DROP is a skip too.
 Then it deletes the cursors of the versions below its bound.
@@ -348,7 +365,7 @@ A process started later with the setting `on`, or unset, takes the pass up past 
 A read never waits on the fill, on or off: a text with no tree at the version the reading build runs at is read from its markdown on the request, answered, and its tree stored after the answer.
 Each of the three partitioning migrations has a `.down.sql` that restores the schema from before its own up file, so a rollback runs them in the order `20261221081302`, `20261221081301`, `20261221081300`: the first takes `text_trees` back to the plain table with `text_trees_legacy_versions` validated, the second makes that check `NOT VALID` again, reading no row, and the third drops it.
 None deletes a row of `schema_migrations`.
-A revert of INFRA-9244 keeps the three up files, since the edit check refuses a head that drops a landed version, and ships one forward migration, above every other, whose text is the three down files in that order (not one migration per file, which could stop part-way or run out of order); `20261221081302`'s header gives what it does in each state of `text_trees`.
+A release that reverts the partitioning keeps the three up files, since the edit check refuses a head that drops a landed version, and ships one forward migration, above every other, whose text is the three down files in that order (not one migration per file, which could stop part-way or run out of order); `20261221081302`'s header gives what it does in each state of `text_trees`.
 A rollback that ran M3's file and not M1's leaves `text_trees` plain with the check: validated after M3's file alone, `NOT VALID` after M3's and M2's; M2's and M1's files alone change nothing on the partitioned table.
 The boot's refusal prints the recovery (`store.TextTreesRecoveryCommand`), which runs the three files and the delete of the three versions in one transaction and serves whichever of them already ran.
 The recovery, with its delete, is only for when a build that holds the three migrations is the deployment's target, which is when its boot refuses and prints it, though pods of the revert may still serve while it rolls out; never while a revert build is the target: that build keeps the three up files, so after the delete its next boot runs them again and partitions the table under a build that cannot make a partition for a new version.
@@ -412,7 +429,7 @@ The reach is the latest time T such that every event whose `created_at` is at or
 This includes an event that a transaction still open will commit.
 `ComputeTextVersionsReach` computes the reach in a READ COMMITTED transaction, one statement at a time, in this order:
 
-1. T0, `clock_timestamp()`, and whether the cursor is at most 5,000 events behind the newest event and not past it.
+1. T0, `clock_timestamp()`, and whether the cursor is at most 5,000 ids behind the newest event and not past it.
    When it is not, no value is computed and no later step runs.
 
 2. A, the oldest `xact_start` of another client backend of this database that can write an event.
@@ -429,7 +446,7 @@ The margin covers the moment between the start of a transaction and its report o
 It is a parameter of `ComputeTextVersionsReach`: zero is 1 s, which every serving process uses.
 A test may pass a shorter one, through `Store.TextVersionsReachMargin` and the fill's own field, so its waits on the database's clock pass it sooner; no deployment sets either.
 No value is computed, and the stored reach stands, while a backend that can write an event is in a transaction whose start this role cannot read.
-The same is true while the cursor is more than 5,000 events behind the newest event, and while it is past the newest event after a reset of the log that the fill has not found yet.
+The same is true while the cursor is more than 5,000 ids behind the newest event, and while it is past the newest event after a reset of the log that the fill has not found yet.
 The fill stores the reach in each batch's transaction and never lowers it, and a reset of the event log sets it to null.
 `Store.TextVersionsReach` computes the reach again and answers the later of the computed reach and the stored reach.
 So a database whose fill is caught up and quiet is not refused a cut that the fill has reached.
@@ -463,7 +480,7 @@ Rolled back past the release that added them, the triggers stay and write marks 
 
 **The search indexes are built after the migrations, not by one.**
 The eleven indexes a search of the present reads on `search_items`, the nine `bm25` indexes, the GIN index `search_items_search` and the btree index `search_items_kind_written_at`, are a list in Go (`search_indexes.go`, `searchIndexes`), each with its `create index concurrently if not exists` statement, and `store.BuildSearchIndexes` builds them.
-Built by the migration runner they held the boot:
+Built by the migration runner they would hold the boot:
 at production's volume, 3.84 GB of text in 696,000 rows, through `store.Migrate` with its 1 GB `maintenance_work_mem` and no parallel maintenance worker, the ten builds of the `bm25` and GIN indexes took 18 min 22 s on a fast host (the `bm25` index over every kind 498.6 s, the documents' 350.0 s, the comments' 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest seconds), past the 10 minutes pulumi-kubernetes waits for the app Deployment's rollout.
 And pg_textsearch 1.5.1 builds a `bm25` index serially under one LWLock it holds for the whole scan of the table (`src/access/build.c`), so Postgres holds every interrupt until the scan ends:
 `pg_cancel_backend` and `pg_terminate_backend` stop it only once the scan is over, when the backend aborts and leaves the index `INVALID`.
@@ -493,14 +510,20 @@ A build is still lost, its index left `INVALID` for the next try to drop and bui
 The lock is held on the builds' own connection, so it outlives the process: the backend finishes the index, then ends and frees the lock, and every other process's try finds it held until then.
 The background task logs `dispatch: another session holds the search index build's advisory lock` at INFO for such a try, or the error of a try that failed at ERROR, waits a minute (`api.SearchIndexBuildRetry`), reads whether another process built every index meanwhile, and tries again.
 Once the backend has ended, the next try finds that index built.
-The task stops with the server, or once every index is valid, logging `dispatch: built the search indexes in the background; a search of the present now reads them`.
+The task stops with the server, or once every index is valid.
+Where a try of its own ends with every index valid, it logs `dispatch: built the search indexes in the background; a search of the present now reads them`.
+Where its read between tries finds every index valid, built by another process meanwhile, it logs `dispatch: another process built the search indexes; this one builds none`.
 A boot on a small table that finds the lock held waits for it, polling, since there the holder is another process building the same small table.
 
 The search index build's lock watch, which reads what a build waits for from 12 s into its statement, and a holder's diagnosis after a lock timeout borrow a second connection of the shared pool (`pgmigrate.Locking.WatchConn`), close it and release it, so the pool drops it and a build holds no connection outside `store.ConnectionsPerProcess` however long it waits (`TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool`).
 A migration's own lock watch, given no such connection, still dials one of its own, outside every pool.
 Where the shared pool gives the search index build's watch no connection within `pgmigrate.LockTimeout` ([operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)), the watch counts that reading as failed and tries again at its next, and the build goes on (`searchIndexWatchConn`).
-`pgmigrate` restores the session settings of a concurrent build or drop that fails, of every search index build, and of every build or drop under a nonzero `pgmigrate.Locking.Deadline` (only a test sets one) with the caller's cancellation removed, under `diagnosisCleanupTimeout` (1 s) or that deadline, and Dispatch's `closeAndDrop` closes the connection under `pgmigrate.LockTimeout`.
-Only a migration or a retired index's drop (`pgmigrate.Locking.ExecIndexDrop`) that succeeds with the zero `Deadline`, as in every deployment, restores them with no timer, on its caller's context: in a server, the boot's for a migration, as the version record after it does, so a slow restore delays the start instead of failing a migration that applied, and the index retirement task's for a drop (`api.RunIndexRetirement`).
+`pgmigrate` restores the session settings of a concurrent build or drop under a bound, with the caller's cancellation removed, in three cases: the build or drop fails, the build outlives its caller's context as every search index build does, or a nonzero `pgmigrate.Locking.Deadline` is set, which only a test does.
+The bound is that `Deadline` where it is set, and `diagnosisCleanupTimeout` (1 s) otherwise.
+Dispatch's `closeAndDrop` then closes the connection under `pgmigrate.LockTimeout`.
+A migration or a retired index's drop (`pgmigrate.Locking.ExecIndexDrop`) that succeeds with the zero `Deadline`, as in every deployment, is the one case in which the restore has no timer: it runs on the caller's context.
+In a server that context is the boot's for a migration, as it is for the version record after the migration, so a slow restore delays the start instead of failing a migration that applied.
+For a drop it is the context of the index retirement task (`api.RunIndexRetirement`).
 
 A build holds `SHARE UPDATE EXCLUSIVE` on `search_items`, which no read or write waits on and which holds up an autovacuum, an `ANALYZE` and DDL of the table.
 
@@ -509,13 +532,14 @@ Open's template of `storetest` and the store package's own head template are bui
 The local database script refuses a server with `pg_textsearch.compress_segments` on.
 
 **The bm25 indexes' configuration.**
-The index builder resolves `search_items_bm25_config()` into a schema-qualified literal for each build of a bm25 index, and only the builder does; the reloption must continue to name the index's metapage configuration.
+The index builder, and only it, resolves `search_items_bm25_config()` into a schema-qualified literal for the `text_config` reloption of each bm25 index it builds (`store.searchBM25ConfigLiteralSQL`).
+An index keeps the literal it was built with, so a change to `search_items_bm25_config()` reaches only an index the builder builds after the change.
 After changing the parser, configuration or dictionaries, rebuild the BM25 indexes.
-Migration 20261217064910 dropped `search_items_bm25_counts`, the word counts of each long text, and the fill that wrote them: the read that was to score from them never shipped, so every write of a long item paid to tokenize its text for a table nobody read.
+Migration `20261217064910` drops `search_items_bm25_counts`, the BM25 word counts of each long text, with its fill and its triggers, since nothing reads the counts.
 
 ## Retired indexes
 
-An index that no statement of a release reads any longer is dropped by a later release, never by a migration.
+Once no statement of a release reads an index, a later release can retire it: the store drops it in the background, not a migration.
 The release that stops reading it ships first and keeps the index valid and maintained, since a process of the build before it may still serve beside it and read it.
 The retiring release lists the index in the store's retired-index list (`store.RetiredIndexes`, [`retired_indexes.go`](retired_indexes.go)), and each of its processes drops the index once it serves (`api.RunIndexRetirement`, `store.RetireIndexes`).
 
@@ -527,7 +551,7 @@ A drop that a stop of the process, a lock timeout in its later waits, a restart 
 A process killed outright does not cut it short: no cancel is sent, and the session reads nothing from its client (`client_connection_check_interval` at 0), so the backend finishes the drop, then ends and frees the retirement's key.
 
 The removal also drops each verified leftover of a concurrent rebuild of the retired index, such as REINDEX CONCURRENTLY leaves under the names `<index>_ccnew` and `<index>_ccold`: an index of the same table whose definition is the retired index's under its own name (`pg_get_indexdef`), and which is not valid, ready and live.
-A name alone identifies no leftover, and a valid index is never dropped.
+A name alone identifies no leftover, and no valid index is dropped as a leftover.
 The retired index itself is dropped by its name: the release retires that name, so whatever index of the table holds it is what the release no longer reads.
 Each drop is picked from a read of the catalog made just before it, the retired index first and then its leftovers, so a leftover a rebuild finished meanwhile is left alone and one left meanwhile is dropped in the same attempt; a name that stands again after its drop is left for the next attempt.
 Each drop's last check runs on the drop's own session once it is set up, just before the drop is sent: while an index build of the table (`pg_stat_progress_create_index`) is in progress it sends no drop at all, the retired index's own included, and tries again a minute later; where the index is no longer owed a drop, it skips it and reads the catalog again.
@@ -583,11 +607,13 @@ Run each statement on its own, such as one `psql -c` each: psql runs a `-c` stri
 1. Confirm that `user_threads_unread_covering` and `user_threads_dismissed_covering` are valid, ready and live in `pg_index`.
    Use the process-exit evidence above to confirm every build that needs a narrow index has stopped.
    No controller template or rollback target may name one of those builds.
+
 2. In the retiring release, add `public.user_threads_unread` and `public.user_threads_dismissed` to `retiredIndexes` in [`retired_indexes.go`](retired_indexes.go).
    Use each narrow index's catalog definition with `%I` in place of the index name, and its build clause from the migration that created it.
    Leave those migrations unchanged.
    Remove the narrow-index allowances from the Mark all read and filtered restore plan tests, and remove the narrow dismissed index from the restore test's index-drop control.
    Update the covering indexes' [unread](migrations/20261221100612_user_threads_unread_covering.down.sql) and [dismissed](migrations/20261221120305_user_threads_dismissed_covering.down.sql) rollback scripts so they no longer say the narrow indexes are available.
+
 3. Let the retiring release drop the narrow indexes in the background, not in a drop migration.
    Check that both narrow indexes are absent and both covering indexes remain valid, ready and live.
 
@@ -651,17 +677,20 @@ No search reads this table yet.
 
 A partition's HNSW graph keeps the entry of every row version it was given until a VACUUM index pass removes it; deleting or replacing the table row does not.
 The delete trigger's removal of a deleted source's copy (a soft-deleted comment or message removes its windows' source rows, and the trigger takes their copies from the partition the rows' `project_key` names), an owner repair's move, and a re-embed's replacement of an older vector each leave the old entry in the graph.
-INFRA-8789's planned maintenance sets `vacuum_index_cleanup = off` on these partitions, so an entry then stays until the next rebuild of its graph.
+The partition pass makes each partition with index cleanup on (`TestMeaningVectorPartitionMovesDefaultRowsAndIsIdempotent`).
+Once the planned index maintenance sets `vacuum_index_cleanup = off` on these partitions, an entry stays until the next rebuild of its graph.
 PostgreSQL returns no dead row from the index scan, but the walk still visits each stale entry, and each takes one of the walk's candidate places.
 A moved row also stays live in its old partition until repair.
 The final review's probe showed the effect: with `hnsw.ef_search = 10` and the iterative scan off, a walk returned 10 rows, then 0 once the 10 nearest rows were deleted, and 10 again after VACUUM.
 
-Before the search arm (#9339) counts, ranks or re-ranks a graph hit, it must check the hit against its live table row: the row's owner's current `project_key` (`meaning_vectors_owner`) must be the walked partition's key, its source `embeddings` row must have `embedded_hash = content_hash`, and the arm's existing access and delete rules must admit it.
+Before a search arm that reads these graphs counts, ranks or re-ranks a graph hit, it must check the hit against its live table row: the row's owner's current `project_key` (`meaning_vectors_owner`) must be the walked partition's key, its source `embeddings` row must have `embedded_hash = content_hash`, and the arm's existing access and delete rules must admit it.
 These checks bound only what the arm returns: no row the reader may not read comes back.
 They do not stop a stale entry, such as a soft-deleted row's, a row moved to a project the reader cannot read, or a re-embedded row's older vector, from taking a candidate place in the walk and so changing which rows a reader sees and in what order.
-INFRA-6722's spec (v4, R5) requires that a hidden row change no count and no rank a reader sees.
-So #9339 must also keep walking past the entries its checks drop, so that a dropped entry takes no candidate place (pgvector's iterative index scan, `hnsw.iterative_scan`, with the checks inside the scan, is one way), and prove it with a test in which stale or hidden entries are nearest the query and the reader's results equal those without them; or bring the case to Sami for a ruling.
-Whether the walk's path through those entries alone changes which readable rows it finds is for that test to show; this pull request does not.
+A row hidden from a reader must change no count and no rank that reader sees.
+So the arm must also keep walking past the entries its checks drop, so that a dropped entry takes no candidate place (pgvector's iterative index scan, `hnsw.iterative_scan`, with the checks inside the scan, is one way).
+A test must prove it: with stale or hidden entries nearest the query, the reader's results equal those without them.
+An arm that cannot meet this rule needs a person's ruling on the case first.
+Whether the walk's path through those entries alone changes which readable rows it finds is for that test to show.
 
 The default partition can hold multiple projects and has no HNSW index; a search routed there must use an exact project-filtered scan.
 The searchable document, comment, message and ask block kinds are registered as resolved kinds in `refs/visibility.go`; `graphstore/author.go`'s `CheckVisibilityAdmitted` does not admit author-only visibility for them.
@@ -703,7 +732,7 @@ When an observed entry has waited ten minutes, it logs a prepared transaction bl
 A busy source lock alone does not produce this warning.
 This relies on the convention that the Dispatch login writes vectors; an operator's manual vector write under another login is not waited for.
 
-The source triggers fire only on writes that can change a copy.
+The source triggers do their work only on writes that can change a copy.
 Per row: an insert of a row of one of the five kinds whose `embedding` is non-null, a write that sets or changes a vector (`embedding` and `model` both non-null afterwards), and a change of its key or `project_key` value.
 Per statement, over the statement's transition tables: a delete, and an update that leaves rows without a vector (embedded before, `embedding` or `model` null after), such as the coverage pass's removal of another model's vectors.
 PostgreSQL allows no column list on a trigger with transition tables, so the clear trigger runs after every update of `embeddings` and returns at once when the statement cleared no vector.
@@ -725,7 +754,7 @@ To run the first fill:
 1. Read `select done, paused, requires_backup, backup_ref, kind, id from meaning_vectors_fill;`.
 
 2. Take a backup after the deployment, and note its identifier and time.
-   Before resuming the production fill, confirm the server log shows the shared index-maintenance pass line with a gauge reading.
+   Before resuming the production fill, confirm that the shared index maintenance planned for these partitions is in place; Dispatch logs no line that shows it.
 
 3. Record the backup and start the fill in one statement: `update meaning_vectors_fill set backup_ref = '<backup identifier and time>', paused = false;`.
    The table refuses an unpause when it requires a backup and no backup is recorded.
