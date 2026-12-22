@@ -1,4 +1,4 @@
-// Package stores declares the receiver's provisioned delivery stream, route durables
+// Package stores checks the receiver's provisioned delivery stream, route durables
 // and body store. Startup reads them without creating or changing topology.
 // Missing stores refuse startup; differing settings are logged at ERROR and counted.
 package stores
@@ -16,36 +16,18 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // ErrAbsent is wrapped by Check's refusal for each store or durable the program uses that the
 // account does not hold. A store Check could not read is refused with the read's error instead.
 var ErrAbsent = errors.New("absent")
 
-// Copies is the copy count of every store in production and on the three-server clusters of the
-// proof and the harness, the one both programs pass to Declared. Only a test on a one-server NATS
-// passes 1.
-const Copies = 3
-
-// The limits of the spec's table, each ⌈input ÷ 0.7⌉ so the use at ten times stays at most 70%.
 const (
-	// DeliveriesBytes and DeliveriesMessages are the delivery stream's byte and message limits.
-	DeliveriesBytes    = 27 << 30
-	DeliveriesMessages = 1_600_000
-	// LargestMessage is the delivery stream's maximum message size, the most a stored delivery's
-	// message takes (delivery.Message refuses a larger one).
-	LargestMessage = delivery.LargestMessage
-	// DuplicateWindow bounds stream-level deduplication.
-	DuplicateWindow = 2 * time.Minute
-	// The route durables' bounds and acknowledgement wait.
-	GitHubUnacknowledged = 1000
-	SlackUnacknowledged  = 100
-	AckWait              = 30 * time.Second
-	// BodiesBytes is the body store's byte limit.
-	BodiesBytes = 3181 << 20
+	Copies          = topology.IntakeCopies
+	DeliveriesBytes = topology.IntakeDeliveriesBytes
+	BodiesBytes     = topology.IntakeBodiesBytes
 )
 
 // Store is one store of the declaration: a stream with its durables, a key-value bucket or an
@@ -62,46 +44,29 @@ type Store struct {
 	Object *nats.ObjectStoreConfig
 }
 
-// Declared returns the receiver's stores and the processor's two route durables,
-// with the requested replica count. Provisioning, not the receiver, creates them.
+// Declared adapts the canonical intake rows for receiver startup and test provisioning.
 func Declared(copies int) []Store {
-	durable := func(name, filter string, unacknowledged int) nats.ConsumerConfig {
-		return nats.ConsumerConfig{
-			Durable:       name,
-			FilterSubject: filter,
-			AckPolicy:     nats.AckExplicitPolicy,
-			DeliverPolicy: nats.DeliverAllPolicy,
-			MaxDeliver:    -1,
-			AckWait:       AckWait,
-			MaxAckPending: unacknowledged,
-			Replicas:      copies,
+	rows := topology.Intake(copies)
+	stores := make([]Store, len(rows))
+	for i, row := range rows {
+		store := Store{Stream: row.Stream, KeyValue: row.Bucket, Object: row.Object}
+		switch {
+		case row.Object != nil:
+			store.Name = row.Object.Bucket
+		case row.Bucket != nil:
+			store.Name = row.Bucket.Bucket
+		default:
+			store.Name = row.Stream.Name
 		}
+		if len(row.Consumers) > 0 {
+			store.Consumers = make([]nats.ConsumerConfig, len(row.Consumers))
+			for j, consumer := range row.Consumers {
+				store.Consumers[j] = consumer.Config
+			}
+		}
+		stores[i] = store
 	}
-	return []Store{
-		{
-			Name: bus.IntakeDeliveriesStream,
-			Stream: &nats.StreamConfig{
-				Name:       bus.IntakeDeliveriesStream,
-				Subjects:   []string{delivery.Filter(delivery.GitHub), delivery.Filter(delivery.Slack), bus.IntakeDeliveryFenceSubject},
-				Retention:  nats.InterestPolicy,
-				Storage:    nats.FileStorage,
-				Replicas:   copies,
-				Discard:    nats.DiscardNew,
-				MaxBytes:   DeliveriesBytes,
-				MaxMsgs:    DeliveriesMessages,
-				MaxMsgSize: LargestMessage,
-				Duplicates: DuplicateWindow,
-			},
-			Consumers: []nats.ConsumerConfig{
-				durable(delivery.Durable(delivery.GitHub), delivery.Filter(delivery.GitHub), GitHubUnacknowledged),
-				durable(delivery.Durable(delivery.Slack), delivery.Filter(delivery.Slack), SlackUnacknowledged),
-			},
-		},
-		{
-			Name:   bus.IntakeBodiesBucket,
-			Object: &nats.ObjectStoreConfig{Bucket: bus.IntakeBodiesBucket, Storage: nats.FileStorage, Replicas: copies, MaxBytes: BodiesBytes},
-		},
-	}
+	return stores
 }
 
 // Program identifies the program whose startup is checked.

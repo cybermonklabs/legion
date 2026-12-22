@@ -50,9 +50,9 @@ func TestAMessageWhoseHandlerAlwaysFailsIsGivenUpAfterItsCountAndItsHour(t *test
 	// window the machine can outrun lets the machine decide a gap. consumerSpec's 200 ms is of the
 	// size of this consumer's own work outside the progress keeper: the redelivery note's
 	// transaction and the keeper's first tick before its first report, and the failure record's
-	// transaction after the keeper stops. So the window is what is left of the test binary's
-	// deadline (testwait.Remaining), and only the nak makes the message due again. The handler
-	// limit stays the one the 200 ms window derives, so no other bound of this test grows.
+	// transaction after the keeper stops. So the window is testwait.Remaining, and only the nak
+	// makes the message due again. The handler limit stays the one the 200 ms window derives, so no
+	// other bound of this test grows.
 	spec.HandlerLimit, _ = HandlerLimitFor(spec.AckWait)
 	spec.AckWait = testwait.Remaining(t)
 	var mu sync.Mutex
@@ -336,7 +336,7 @@ func TestAGivenUpMessageMovesTheFloorAndTheMessagesBehindItApply(t *testing.T) {
 // that a client takes after the stop and never handles, as a stopping one can. After the restart
 // the handler runs once for each delivery the bound has left.
 func TestTheCountAndTheFirstFailureSurviveARestartOfTheConsumers(t *testing.T) {
-	// Not parallel: it stops and restarts its consumers mid-test and counts the handler's runs, work a broker may repeat, exactly at consumerSpec's 200 ms acknowledgement window; the margin such a count rests on (docs/testing.md, "A test asserts no count of work a broker may repeat") closes under the load of tests beside it.
+	// Not parallel: it stops and restarts its consumers mid-test and counts the handler's runs, work a broker may repeat, exactly at consumerSpec's 200 ms acknowledgement window; the margin such a count rests on (docs/testing/a-test-asserts-no-count-of-work-a-broker-may-repeat.md, "A test asserts no count of work a broker may repeat") closes under the load of tests beside it.
 	for _, row := range []struct {
 		name string
 		// taken is how many deliveries a client takes after the stop and never handles.

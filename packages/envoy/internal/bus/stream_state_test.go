@@ -53,7 +53,7 @@ func lostStreamRead(t *testing.T) (*SessionConsumers, *testnats.UnansweredRelay)
 		_, err := consumers.StreamID(ctx)
 		answered <- err
 	}()
-	awaitRelaySent(t, relay, 1, "the session consumers' read of the stream", answered)
+	testnats.AwaitSent(t, relay, 1, "the session consumers' read of the stream", answered)
 	return consumers, relay
 }
 

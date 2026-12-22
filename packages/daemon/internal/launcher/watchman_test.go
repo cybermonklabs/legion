@@ -173,7 +173,7 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(cleanupBeforeDeadline(t)):
+		case <-time.After(cleanupBound(t)):
 			t.Errorf("the pod's watchman did not end with the launcher's context; the log:\n%s", log.String())
 		}
 	})
@@ -185,7 +185,7 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 	const snapshotKept = "; jj in the workspace now reads only what watchman says changed"
 	primed := func(times int) {
 		t.Helper()
-		if !testwait.Holds(beforeDeadline(t), testwait.Poll, func() bool {
+		if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
 			lines := log.String()
 			return strings.Count(lines, "launcher: watchman: serving at "+sock) >= times && strings.Count(lines, snapshotKept) >= times
 		}) {
@@ -281,7 +281,7 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 		t.Fatal(err)
 	}
 	var listed []byte
-	if !testwait.Holds(beforeDeadline(t), testwait.Poll, func() bool {
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
 		listed, err = os.ReadFile(saw)
 		return err == nil
 	}) {
@@ -300,7 +300,7 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 	// one serves there is no socket, and an edit planted meanwhile is read by a role's jj walking the
 	// tree, then by the next watchman's jj.
 	client("", "shutdown-server")
-	if !testwait.Holds(beforeDeadline(t), testwait.Poll, func() bool {
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
 		lines := log.String()
 		return strings.Contains(lines, "launcher: watchman: watchman ended (exit status 0)") && strings.Contains(lines, "launcher: watchman: its init ended")
 	}) {
@@ -339,7 +339,7 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(beforeDeadline(t)):
+	case <-time.After(waitBound(t)):
 		t.Fatalf("the pod's watchman did not end with the launcher's context; the log:\n%s", log.String())
 	}
 	// Each of the two inits made a home of its own under its TMPDIR, and removed it as it ended.

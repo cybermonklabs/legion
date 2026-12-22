@@ -140,7 +140,7 @@ func forwardCountEvidence(t *testing.T) string {
 }
 
 // acme drives the three issues of ACME: a merger's return for its own defect, a merger's return
-// for a failed required check, and a retro's return on a task that ran the implementer alone.
+// for a failed required check, and a retro's return on a task of the implementer and the reviewer.
 func (l *forwardCountLive) acme() {
 	p := l.project(forwardCountACME, []forwardCountIssue{
 		{title: "The widgets report their merge", spec: "The widgets report their merge once it reaches main.\n"},
@@ -162,9 +162,9 @@ func (l *forwardCountLive) acme() {
 		forwardCountJob, map[bool]string{true: "passing", false: "failing"}[l.control == "no-failure"], stepRecordsHead)
 
 	p.on("ACME-3")
-	l.walk(p, "ACME-3", "implementer")
+	l.walk(p, "ACME-3", "implementer", "reviewer")
 	l.returns(p, claim.RoleImplementer, acmeThreeReason)
-	l.note("ACME-3: the retro of a task that ran the implementer alone returned it for an unmet requirement")
+	l.note("ACME-3: the retro of a task of the implementer and the reviewer returned it for an unmet requirement")
 }
 
 // decoy drives the five issues of DECOY, each a merger's return whose reason states a block, and

@@ -15,7 +15,7 @@
 // awaited it (firstRelayCursor, internal/dispatch/api/event_stream_relay.go), an event the feed
 // sends live, a horizon persisted above the log's newest event - is therefore as late as the
 // longest such write, which a loaded machine can keep open for seconds. No fixed deadline bounds
-// that (docs/testing.md, "A test that waits for the event feed's first frame"): a deadline raised
+// that (docs/testing/a-test-that-waits-for-the-event-feeds-first-frame.md, "A test that waits for the event feed's first frame"): a deadline raised
 // to fit the worst run anyone has seen is the same flake on the day a write is held for a minute.
 //
 // So a wait on a Dispatch process (Wait, NewWatch) keys on the horizon's own account of itself, the
@@ -30,8 +30,8 @@
 // A wait on a server of the test's own process (WaitInProcess, PollInProcess, AwaitPersisted and
 // NewWatchInProcess) reads no warning, and silence never ends it. Such a server's horizon logs to
 // slog.Default, which every test of the process shares, and a test that changes the default logger
-// cannot run beside the others (docs/testing.md, "A test in internal/dispatch/api runs beside the
-// others"). And beside seven other tests a correct server can be slower than Base with nothing
+// cannot run beside the others (docs/testing/a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others.md).
+// And beside seven other tests a correct server can be slower than Base with nothing
 // holding its horizon, so a bound on silence fails a row for the machine's speed.
 // Such a wait reads the database's oldest event writer itself, through the server's own
 // pool, and ends only when its result arrives, on a hold of the test's own database past
