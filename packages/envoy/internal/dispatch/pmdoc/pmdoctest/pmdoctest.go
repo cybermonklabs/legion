@@ -68,23 +68,20 @@ func BlockPointerSchema(claimAttributes pmdoc.BlockAttributes) pmdoc.BlockSchema
 	return schema
 }
 
-// WaitingCopySchema is the block schema in use with a type of the given name, a copy of the one
-// type that schema makes wait on a person (ask, in the shipped one), waiting on a person in its
-// place, and the copied type waiting on nobody. A code path that finds the blocks that wait on a
-// person by a type name it holds, rather than through the installed manifest (pmdoc.WaitingTypes,
-// pmdoc.TypeWaitsOnPerson), finds the wrong block under it.
+// WaitingCopySchema is pmdoc.WaitingCopySchemaForTest(name), panicking on its error.
 func WaitingCopySchema(name string) pmdoc.BlockSchema {
-	var schema pmdoc.BlockSchema
-	if err := json.Unmarshal(pmdoc.SchemaJSON(), &schema); err != nil {
-		panic("pmdoctest: decode the block schema: " + err.Error())
+	schema, err := pmdoc.WaitingCopySchemaForTest(name)
+	if err != nil {
+		panic("pmdoctest: " + err.Error())
 	}
-	at := slices.IndexFunc(schema.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.WaitsOnPerson })
-	if at < 0 || slices.ContainsFunc(schema.Types[at+1:], func(typ pmdoc.BlockTypeSchema) bool { return typ.WaitsOnPerson }) {
-		panic("pmdoctest: the block schema in use does not make exactly one type wait on a person")
+	return schema
+}
+
+// BothWaitingSchema is pmdoc.BothWaitingSchemaForTest(name), panicking on its error.
+func BothWaitingSchema(name string) pmdoc.BlockSchema {
+	schema, err := pmdoc.BothWaitingSchemaForTest(name)
+	if err != nil {
+		panic("pmdoctest: " + err.Error())
 	}
-	waiting := schema.Types[at]
-	waiting.Name, waiting.WaitsOnPerson = name, true
-	schema.Types[at].WaitsOnPerson = false
-	schema.Types = append(schema.Types, waiting)
 	return schema
 }

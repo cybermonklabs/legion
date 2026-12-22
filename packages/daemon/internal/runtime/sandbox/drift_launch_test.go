@@ -447,8 +447,8 @@ func TestARoleStartedInAKeptDriftedPodIsStartedAsItsPodWasBuilt(t *testing.T) {
 func TestARoleStartedInAKeptPodWhoseSandboxMovedIsStartedAsItsPodWasBuilt(t *testing.T) {
 	t.Parallel()
 	// Each start's credential wait follows the runtime's boot timeout (below), so the case runs
-	// under the rig's own, what is left of the binary's deadline, and under a fixed one above an
-	// hour, which no -timeout the binary runs under changes.
+	// under the rig's own (withWaitsToTheirSpan) and under a fixed one above an hour, which no
+	// -timeout the binary runs under changes.
 	for name, options := range map[string][]rigOption{
 		"under the rig's boot timeout":       nil,
 		"under a boot timeout above an hour": {withOptions(func(o *Options) { o.BootTimeout = 2 * time.Hour })},
@@ -491,9 +491,8 @@ func TestARoleStartedInAKeptPodWhoseSandboxMovedIsStartedAsItsPodWasBuilt(t *tes
 			// timeout after it last saw it (launcherDeadline). Both moments come before the start is
 			// built, and the start bound is never below the boot timeout (startBound), so the wait is
 			// at most the start bound. A fixed span such as an hour bounds nothing of the launch's:
-			// the rig's boot timeout is what is left of the binary's deadline
-			// (withWaitsToTheDeadline), above an hour under a longer -timeout and a day under
-			// -timeout 0, and the row with a fixed boot timeout puts it at two hours at every run.
+			// the boot timeout is the rig's (withWaitsToTheirSpan) in one row and two hours at
+			// every run in the other.
 			for _, sent := range []struct {
 				start *shimwire.LauncherStart
 				bound time.Duration

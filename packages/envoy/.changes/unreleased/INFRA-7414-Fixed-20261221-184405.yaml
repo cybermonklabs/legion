@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The airlock can authenticate and redact compact proxy passwords without changing which passwords it issues. The continuous integration results client accepts a separate proxy password and keeps it out of job logs.
+time: 2026-12-21T18:44:05Z
+custom:
+    Issue: INFRA-7414

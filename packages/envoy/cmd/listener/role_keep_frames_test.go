@@ -220,8 +220,11 @@ func TestATakeoverCopyKeepsTheKeepTimeOfTheMessageItCopies(t *testing.T) {
 }
 
 // checkKeepFrameLateRetry makes either the late settlement's copy or the withdrawal mark win.
-// It then repeats the publish after the lane walk passes the winner, or keeps the retry so
-// the walk itself reaches the withdrawal. Both retries ask for a different keep time.
+// Where the mark wins, the send goes on past its withdrawn frame and, with no holder, keeps the
+// message, so the claim's drain forwards the kept copy past the withdrawal under the message's
+// keep; a retry kept beside it (drainRetry) is answered with that first copy. Where the copy wins,
+// the publish is repeated after the lane walk passes it. Both retries ask for a different keep
+// time.
 func checkKeepFrameLateRetry(t *testing.T, mark, drainRetry bool) {
 	t.Helper()
 	rig := newCrashRig(t)
@@ -245,8 +248,11 @@ func checkKeepFrameLateRetry(t *testing.T, mark, drainRetry bool) {
 	release()
 	first := testwait.Receive(t, "the answer to the late forward", answered)
 	if mark {
-		if first.Code != http.StatusGatewayTimeout {
-			t.Fatalf("late forward = %d %s, want 504", first.Code, first.Body.String())
+		// The send withdrew its late frame and went on past it; no session holds the role, so it
+		// kept the message for the role's next holder (answeredLateForward).
+		var kept listenerwire.PublishResponse
+		if err := json.Unmarshal(first.Body.Bytes(), &kept); err != nil || first.Code != http.StatusAccepted || !kept.Kept {
+			t.Fatalf("late forward = %d %s, want 202 kept", first.Code, first.Body.String())
 		}
 	} else if first.Code != http.StatusServiceUnavailable {
 		t.Fatalf("late forward = %d %s, want 503", first.Code, first.Body.String())
@@ -281,13 +287,15 @@ func checkKeepFrameLateRetry(t *testing.T, mark, drainRetry bool) {
 	if err := json.Unmarshal(storedCursor.Data, &cursor); err != nil || cursor.Kept < copy.seq {
 		t.Fatalf("cursor = %+v (%v), want it past %d", cursor, err, copy.seq)
 	}
-	if drainRetry {
+	if mark {
 		stored := rig.stored(agent)
 		if len(stored) != 2 || stored[1].item.EventID != frame.item.EventID {
 			t.Fatalf("after the kept lane forwarded past the withdrawal, %s holds %v, want two copies of %s", agent, stored, frame.item.EventID)
 		}
 		requireKeepFrame(t, rig.harness.client, agent, stored[1].seq, "publish.late")
-		return
+		if drainRetry {
+			return
+		}
 	}
 	before := len(rig.stored(agent))
 	// A new route record forces a read of the stream instead of the listener's confirmation cache.
@@ -296,14 +304,8 @@ func checkKeepFrameLateRetry(t *testing.T, mark, drainRetry bool) {
 	if retry.EventID != frame.item.EventID {
 		t.Fatalf("retry answered %s, want event %s", retry.EventID, frame.item.EventID)
 	}
-	stored := rig.stored(agent)
-	if mark {
-		if len(stored) != before+1 {
-			t.Fatalf("retry after a withdrawal stored %d frames, want one", len(stored)-before)
-		}
-		requireKeepFrame(t, rig.harness.client, agent, stored[len(stored)-1].seq, "publish.late")
-	} else if len(stored) != before {
-		t.Fatalf("retry after a takeover copied the frame stored %d additional frames, want none", len(stored)-before)
+	if stored := rig.stored(agent); len(stored) != before {
+		t.Fatalf("retry after the frame was copied or forwarded past stored %d additional frames, want none", len(stored)-before)
 	}
 }
 

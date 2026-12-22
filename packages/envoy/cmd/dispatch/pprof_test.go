@@ -66,8 +66,9 @@ func TestPprofInvalidPortRefusesStartup(t *testing.T) {
 // process's shutdown context ends. It binds port 0, so the kernel chooses a port no other program
 // holds, and the address startPprof reports is the one it bound; the address DISPATCH_PPROF_PORT
 // builds is TestPprofAddressIsLoopbackOnly's.
+//
+//nolint:paralleltest // it registers a handler on http.DefaultServeMux.
 func TestPprofServesTheIndexOnLoopbackAndStopsWithTheContext(t *testing.T) {
-	// Not parallel: it registers a handler on http.DefaultServeMux.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	bound, err := startPprof(ctx, "127.0.0.1:0")

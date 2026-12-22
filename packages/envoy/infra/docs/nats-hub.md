@@ -182,12 +182,22 @@ It refuses:
   entries and that delete, for its project.
 
   The set holds nothing of the task bucket `legion_tasks`.
+- `clickHouse: true`: the user of the event store's NATS reader, Redpanda Connect, granted
+  `ClickHousePermissions()` (see [Permission sets](../README.md#permission-sets)): the info, pull
+  and acknowledgements of ClickHouse's durables, `clickhouse-notifications` on
+  `ENVOY_NOTIFICATIONS` and `clickhouse-ci` on `ENVOY_CI_EVENTS`, and every reply inbox,
+  `_INBOX.>`, the same grant the auth service answers the reader's broker-minted credential with.
+  Its seed belongs only to the reader. The set holds no consumer create, so the reader binds only
+  durables that exist: a listener whose user holds the session consumers' calls (`listener` or a
+  `listenerMachineId` user) creates `clickhouse-notifications` at its start, and
+  `envoy-infra topology apply`, or the webhook listener before it, creates `clickhouse-ci`.
 - `permissions`: `{publish, subscribe}`, each a `nats:Rules`, an `allow` list and an optional
   `deny` list of subject patterns, for any other client.
 
-`daemon: false` and `githubWebhook: false` select no permission set. `nats:Rules` is the one
-rules type every NATS component takes, whatever its cloud, and `nkey` is named as
-`aws:NatsService`'s users name it, so the two components spell a user's key and rules alike.
+`daemon: false`, `clickHouse: false` and `githubWebhook: false` select no permission set.
+`nats:Rules` is the one rules type every NATS component takes, whatever its cloud, and `nkey` is
+named as `aws:NatsService`'s users name it, so the two components spell a user's key and rules
+alike.
 
 The topology identity, which runs `envoy-infra topology apply` and `check` to make and check the
 stores of the public `topology` table, is no kind of `users`. On a hub with `authCallout` it is a
@@ -266,10 +276,10 @@ A `listener` opens a second door, port 9020, with or without a session user, and
 more ([The hub's listener](#the-hubs-listener)).
 
 A user is refused when it names more than one of `machineId`, `listenerMachineId`,
-`dispatchMachineId`, `daemon: true` and `permissions`, or none, or when its `nkey` is empty, named
-by its index alone, as `users[1]: nkey is required`, since these come before the authorization has
-checked the names. `githubWebhook: true` beside any kind but `listenerMachineId` is refused,
-naming it, as
+`dispatchMachineId`, `daemon: true`, `clickHouse: true` and `permissions`, or none, or when its
+`nkey` is empty, named by its index alone, as `users[1]: nkey is required`, since these come before
+the authorization has checked the names. `githubWebhook: true` beside any kind but
+`listenerMachineId` is refused, naming it, as
 `users[0].githubWebhook is set beside machineId; it names the listener that receives GitHub's webhook, so only a listenerMachineId user takes it`.
 A `machineId`, `listenerMachineId` or `dispatchMachineId` names the durable consumer
 `listener-<id>` and queue group `envoy-listener-<id>`, spelled as the listener spells them: an
@@ -381,7 +391,7 @@ clientNamespaces serves /v1 with no credential (ENVOY_API_ALLOW_UNAUTHENTICATED)
 listener given `natsAudience` that requires every caller's token is taken; with an
 `authCallout.serviceUser` that names an entry of `users` other than a `permissions` entry
 (`privateProjects: authCallout.serviceUser "<name>" names users[<i>], a
-<machineId|listenerMachineId|dispatchMachineId|daemon> user, whose seed its client stores; the auth
+<machineId|listenerMachineId|dispatchMachineId|daemon|clickHouse> user, whose seed its client stores; the auth
 service connects as a permissions user of its own`); and with a service user granted more than
 the auth service's own grant, which subscribes `$SYS.REQ.USER.AUTH`, alone or with a queue group,
 and publishes only its replies, under `$SYS._INBOX.` (`privateProjects: callout.serviceUser
@@ -972,6 +982,8 @@ upgrading such a hub to it replaces its VM once, with the outage below, and a hu
 keeps its VM. A clustered hub reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)). Its host listener then starts only
 where the notification stream and the buckets it opens already exist.
+The release that adds the `clickHouse` kind changes no rendered user of a hub that names none, so
+such a hub keeps its VM; adding a `clickHouse` user is a change to the hub's users like any other.
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
