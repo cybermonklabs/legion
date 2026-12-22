@@ -101,7 +101,7 @@ func TestTheCloseReadNamesEachPassedHeadNoMergedHeadHolds(t *testing.T) {
 				return err
 			}
 			return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 13, Branch: "b",
-				Base: "main", HeadSHA: hb, MergeSHA: hb, State: record.PullRequestMerged, MergedAt: since, Failing: []string{}})
+				Base: "main", HeadSHA: hb, MergeSHA: hb, State: record.PullRequestMerged, MergedAt: since, Failing: []string{}}, record.PullRequestWritePut)
 		}); err != nil {
 			t.Fatalf("store the plan and merges of %s: %v", issue.Key, err)
 		}
@@ -175,11 +175,11 @@ func TestTheCloseReadNamesAHeldCommitNoMergedHeadHolds(t *testing.T) {
 			}
 			// An earlier numbered pull request on the same branch is not the task's own merge.
 			if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 13, Branch: branch,
-				Base: "release", HeadSHA: hm, State: record.PullRequestOpen, Failing: []string{}}); err != nil {
+				Base: "release", HeadSHA: hm, State: record.PullRequestOpen, Failing: []string{}}, record.PullRequestWritePut); err != nil {
 				return err
 			}
 			return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 14, Branch: branch,
-				Base: "main", HeadSHA: hm, MergeSHA: hm, State: record.PullRequestMerged, MergedAt: since, MergedAsOwn: true, Failing: []string{}})
+				Base: "main", HeadSHA: hm, MergeSHA: hm, State: record.PullRequestMerged, MergedAt: since, MergedAsOwn: true, Failing: []string{}}, record.PullRequestWritePut)
 		}); err != nil {
 			t.Fatalf("store the plan, the implementer's completion and the merge of %s: %v", issue.Key, err)
 		}
@@ -274,7 +274,7 @@ func TestTheCloseReadJoinsEachTaskToItsOwnPullRequestByID(t *testing.T) {
 					}
 					if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: numbers[id],
 						Branch: branch, Base: "main", HeadSHA: merged[id], MergeSHA: merged[id], State: record.PullRequestMerged,
-						MergedAt: since, MergedAsOwn: true, Failing: []string{}}); err != nil {
+						MergedAt: since, MergedAsOwn: true, Failing: []string{}}, record.PullRequestWritePut); err != nil {
 						return err
 					}
 				}
@@ -358,7 +358,7 @@ func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 					return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen,
 						Issue: issue.Key, Repo: issue.Repo, Number: number, Branch: claim.IssueBranch(issue.Key),
-						Base: "main", HeadSHA: head, Failing: []string{}})
+						Base: "main", HeadSHA: head, Failing: []string{}}, record.PullRequestWritePut)
 				}); err != nil {
 					t.Fatal(err)
 				}

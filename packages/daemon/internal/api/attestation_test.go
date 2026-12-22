@@ -319,7 +319,7 @@ func TestAnUncountedRunsCompletionIsTakenWhileItsClaimServesTheEntryBefore(t *te
 			return err
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 50, Branch: branch,
-			HeadSHA: "joined-head", State: record.PullRequestOpen, Failing: []string{}}); err != nil {
+			HeadSHA: "joined-head", State: record.PullRequestOpen, Failing: []string{}}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		// The fixture's run of c's step raised entry 1, the entry the claim serves; it ends, and

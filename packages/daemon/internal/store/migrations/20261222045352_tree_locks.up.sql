@@ -13,7 +13,8 @@
 -- and its own project in that order, then legion.apply_fact, and still sets no fence.
 --
 -- Keep the trigger classes and validated delete cascades from 20261222035058_tree_fence, except
--- that production_checks follows the current issue tree and listener_reports has no trigger.
+-- that production_checks follows the current issue tree and listener_reports has no row trigger.
+-- TRUNCATE requires an unfenced transaction: a project barrier cannot cover a whole table.
 -- A change to a design gate's basis or resting issues needs the keys of its old and new ancestors
 -- (or their project barriers in exclusive mode). A shared write may insert its own project's
 -- memory-guard-kill controller notice; updates, deletes, and other notices have no such exception.

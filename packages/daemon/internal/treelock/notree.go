@@ -110,10 +110,7 @@ func NoTree(ctx context.Context) bool {
 // before the take, which resolves the scope under the barrier: a pull request recorded between the
 // two is in no key the take holds, and the handler's own read in the transaction finds it
 // (ErrConditionFailed). A pull request counts as recorded as legion_tree_scope resolves one: its
-// row, the repository compared without case, joined to its issue. Each is read by its repository
-// and number, one statement apiece, so the read binds one pull request's row, as the read fence's
-// walk requires of a read of tree state (record's TestEveryProjectReadOfTreeStateRefusesUnderATreeScope);
-// a scope names one (ForPullRequestIfRecorded).
+// row, the repository compared without case, joined to its issue.
 func recordedPullRequests(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, error) {
 	if len(scope.OptionalPullRequests) == 0 {
 		return scope, nil

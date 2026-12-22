@@ -120,7 +120,7 @@ func twoTasksOfOneClaim(t *testing.T, role claim.Role, reentered bool) (*harness
 					return err
 				}
 				if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets",
-					Number: own.number, Branch: branch, Base: "main", HeadSHA: headSHA}); err != nil {
+					Number: own.number, Branch: branch, Base: "main", HeadSHA: headSHA}, record.PullRequestWritePut); err != nil {
 					return err
 				}
 			}

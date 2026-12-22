@@ -607,10 +607,14 @@ func TestProjectReleaseHoldsADeliveryANoticeAndABackstopUntilTheNextBoot(t *test
 
 	t.Run("a backstop", func(t *testing.T) {
 		w, pool, _ := wakeRuntime(t)
+		const key = "LEGION-208"
+		putOutboxIssue(t, pool, record.NewStore(), record.Issue{Key: key, Tree: key, Project: "LEGION",
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
 		ctx := context.Background()
 		due := time.Now().UTC().Add(-time.Minute)
-		if err := w.idleStore.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: "legion", Issue: "LEGION-208",
-			Claim: mustClaimToken(t, "LEGION-208", claim.RoleImplementer), Role: claim.RoleImplementer, ArmedAt: due.Add(-10 * time.Minute), DueAt: due}); err != nil {
+		if err := w.idleStore.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: "legion", Issue: key,
+			Claim: mustClaimToken(t, key, claim.RoleImplementer), Role: claim.RoleImplementer, ArmedAt: due.Add(-10 * time.Minute), DueAt: due}); err != nil {
 			t.Fatalf("arm the backstop: %v", err)
 		}
 		records, err := w.idleStore.PodRecordsOf("legion")

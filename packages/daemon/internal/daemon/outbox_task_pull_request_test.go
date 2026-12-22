@@ -203,7 +203,7 @@ func TestLinkedMergeTakesTheMergeOfATaskWithoutItsOwnPullRequest(t *testing.T) {
 					own = record.PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: pull.Number,
 						Branch: pull.Head, Base: pull.Base, HeadSHA: head, State: record.PullRequestOpen}
 					if !tc.lateOwn {
-						if err := rig.records.PutPullRequest(ctx, tx, own); err != nil {
+						if err := rig.records.PutPullRequest(ctx, tx, own, record.PullRequestWritePut); err != nil {
 							return err
 						}
 					}
@@ -212,7 +212,7 @@ func TestLinkedMergeTakesTheMergeOfATaskWithoutItsOwnPullRequest(t *testing.T) {
 					return err
 				}
 				if err := rig.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: linkedNumber,
-					Branch: "fix/linked", Base: "main", HeadSHA: "linked-head", State: record.PullRequestOpen}); err != nil {
+					Branch: "fix/linked", Base: "main", HeadSHA: "linked-head", State: record.PullRequestOpen}, record.PullRequestWritePut); err != nil {
 					return err
 				}
 				place := record.TaskPlace{Kind: record.PlaceMerge}
@@ -239,7 +239,7 @@ func TestLinkedMergeTakesTheMergeOfATaskWithoutItsOwnPullRequest(t *testing.T) {
 					if _, _, err := rig.records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 						return err
 					}
-					if err := rig.records.PutPullRequest(ctx, tx, own); err != nil {
+					if err := rig.records.PutPullRequest(ctx, tx, own, record.PullRequestWritePut); err != nil {
 						return err
 					}
 				}

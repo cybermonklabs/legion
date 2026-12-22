@@ -9,10 +9,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 var (
@@ -39,6 +43,61 @@ func seedProjectClaim(t *testing.T, st *Store, project, issue string, role claim
 		t.Fatalf("seed the claim %s: %v", token, err)
 	}
 	return token
+}
+
+func TestProjectReleaseClaimReadsRequireExclusive(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	const project = "legion"
+	live := seedProjectClaim(t, st, project, "LEGION-208", claim.RoleImplementer, supervise.StateWorking, "")
+	suspended := seedProjectClaim(t, st, project, "LEGION-209", claim.RoleReviewer, supervise.StateSuspended, supervise.SuspendedByProjectRelease)
+	for _, tc := range []struct {
+		name string
+		want claim.Token
+		read func(context.Context, pgx.Tx) ([]claim.Token, error)
+	}{
+		{"project release stop set", live, func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
+			claims, err := projectReleaseStopSet(ctx, tx, project)
+			var tokens []claim.Token
+			for _, c := range claims {
+				tokens = append(tokens, c.Token)
+			}
+			return tokens, err
+		}},
+		{"suspended claims", suspended, func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
+			claims, err := record.NewStore().SuspendedClaims(ctx, tx, project, supervise.SuspendedByProjectRelease)
+			var tokens []claim.Token
+			for _, c := range claims {
+				tokens = append(tokens, c.Token)
+			}
+			return tokens, err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, scope := range []treelock.Scope{treelock.ForTrees("LEGION-208"), treelock.Exclusive()} {
+				ctx := heldForTest(t, t.Context())
+				tx, err := st.Pool().BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := treelock.Take(ctx, tx, scope); err != nil {
+					_ = tx.Rollback(ctx)
+					t.Fatal(err)
+				}
+				tokens, err := tc.read(ctx, tx)
+				if rollback := tx.Rollback(ctx); rollback != nil {
+					t.Fatal(rollback)
+				}
+				if scope.Kind == treelock.KindExclusive {
+					if err != nil || !slices.Equal(tokens, []claim.Token{tc.want}) {
+						t.Errorf("exclusive read = %v, %v; want exactly %s", tokens, err, tc.want)
+					}
+				} else if !errors.Is(err, treelock.ErrNeedsExclusive) || len(tokens) != 0 {
+					t.Errorf("shared read = %v, %v; want no claims and ErrNeedsExclusive", tokens, err)
+				}
+			}
+		})
+	}
 }
 
 func queueReleaseRow(t *testing.T, st *Store, issue, kind, payload string) int64 {

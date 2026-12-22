@@ -225,6 +225,34 @@ func TestTruncatingAFencedTableNeedsTheExclusiveBarrier(t *testing.T) {
 	}
 }
 
+func TestTruncatingAFencedTableRefusesUnderAProjectExclusiveBarrier(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	pool := st.Pool()
+	testpg.ForProject(pool)
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, fenceSeed+`;
+		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ('OTHER-1', 'OTHER-1', 'OTHER', 'other', 'implementing', 1, 'in_progress', 'A', 1);
+		insert into issue_holds (issue, held_at) values ('A-1', now()), ('OTHER-1', now())`); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	err := store.TransactScoped(ctx, pool, "truncate under one project's exclusive barrier", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		var fence string
+		if err := tx.QueryRow(ctx, `select current_setting('legion.fence', true)`).Scan(&fence); err != nil {
+			return err
+		}
+		if want := "exclusive:" + testpg.Project; fence != want {
+			return fmt.Errorf("held fence %q, want %q", fence, want)
+		}
+		_, err := tx.Exec(ctx, `truncate issue_holds`)
+		return err
+	})
+	if verdict := fenceVerdict(err, false); verdict != "" {
+		t.Fatal(verdict)
+	}
+}
+
 func TestCoreRowsFollowTheirIssueAndProjectTablesStayOpen(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

@@ -16,21 +16,8 @@ const TestSchema = "legion_tree_audit"
 
 // baseStateLog is the test schema's log of each write of a pull request's base or state that the
 // database could not count as the engine's write path's, which a trigger on pull_requests writes.
-// The trigger reads the kind of the write, which record's PutPullRequest names for its own upsert
-// alone in the setting legion.pull_request_write (record.PullRequestWrite), at the row:
 //
-//   - "move", the engine's one write path (workflow's putPullRequest), and "put", a test's own
-//     fixture, write what they like;
-//   - "back", a caller that writes back a row it read, may leave the base and the state as they
-//     stand and no more: a write under it that inserts a row or moves either column is logged;
-//   - no kind at all is a second writer, whatever it writes: every insert, and every update that
-//     names either column, is logged. A SQL function, a trigger of another table, COPY, a statement
-//     a test sends and any statement of the transaction after PutPullRequest returned all reach the
-//     row this way, since the kind is of the transaction for one statement and not of a text.
-//
-// Which function of the daemon's source may pass which kind, and that only PutPullRequest names
-// one, is record's TestOnlyTheEngineWritePathCallsPutPullRequest and
-// TestOnlyPutPullRequestNamesAPullRequestWrite. A shared fact may read the open pull requests on a
+// A shared fact may read the open pull requests on a
 // base across trees (treelock.ProjectReadOfBase) because the engine's write path asks a
 // merge-state read of a base it moves: a second writer would move a pull request onto a base, or
 // reopen it there, without that read.
