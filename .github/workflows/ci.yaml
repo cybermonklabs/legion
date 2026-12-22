@@ -130,23 +130,62 @@ jobs:
             --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion)
           export TESTLOGS
           python3 - <<'PY'
+          import hashlib
+          import http.client
           import json
           import os
+          import re
           import shutil
           from pathlib import Path
 
           dest = Path(os.environ['BEP_DIR'])
           testlogs = Path(os.environ['TESTLOGS']).resolve()
+          reports = ('test.log', 'test.xml')
+          cache_uri = re.compile(r'bytestream://127\.0\.0\.1:9092/blobs/([0-9a-f]{64})/([0-9]+)')
+
+          def copy_cached_report(uri, report):
+              match = cache_uri.fullmatch(uri)
+              if not match:
+                  return False
+              digest, size = match.groups()
+              cache = http.client.HTTPConnection('127.0.0.1', 9093, timeout=30)
+              report.parent.mkdir(parents=True, exist_ok=True)
+              partial = report.with_suffix('.part')
+              try:
+                  cache.request('GET', f'/cas/{digest}')
+                  with cache.getresponse() as response:
+                      if response.status != 200:
+                          print(f'::warning::Failed test report {report.name} unavailable: HTTP {response.status}')
+                          return False
+                      with partial.open('wb') as output:
+                          shutil.copyfileobj(response, output)
+                  with partial.open('rb') as output:
+                      actual = hashlib.file_digest(output, 'sha256').hexdigest()
+                  if partial.stat().st_size != int(size) or actual != digest:
+                      raise ValueError(f'Bazel cache returned the wrong bytes for {report.name}')
+                  partial.replace(report)
+                  return True
+              finally:
+                  cache.close()
+                  partial.unlink(missing_ok=True)
+
           failed = set()
+          cached = {}
           with (dest / 'bep.json').open() as events:
               for line in events:
                   event = json.loads(line)
                   summary = event.get('testSummary')
                   if summary and summary.get('overallStatus') != 'PASSED':
                       failed.add(event['id']['testSummary']['label'])
+                  result = event.get('testResult')
+                  if result and result.get('status') != 'PASSED':
+                      label = event['id']['testResult']['label']
+                      for output in result.get('testActionOutput', []):
+                          if output.get('name') in reports:
+                              cached.setdefault(label, {})[output['name']] = output.get('uri', '')
 
-          # A locally executed failure can still have bytestream: URIs in BEP. Take its files
-          # from Bazel's local testlogs instead of fetching outputs from the remote cache.
+          # Prefer the reports already on disk. A separate XML generation action can leave only
+          # a bytestream URI, even when the failed test itself ran locally.
           for label in sorted(failed):
               package, sep, target = label.removeprefix('//').partition(':')
               if not label.startswith('//') or not sep:
@@ -154,7 +193,8 @@ jobs:
               logs = (testlogs / package / target).resolve()
               if not logs.is_relative_to(testlogs):
                   continue
-              for name in ('test.log', 'test.xml'):
+              for name in reports:
+                  found = False
                   for candidate in logs.rglob(name):
                       source = candidate.resolve()
                       if not source.is_relative_to(testlogs) or not source.is_file():
@@ -162,6 +202,10 @@ jobs:
                       report = dest / 'failed-tests' / candidate.relative_to(testlogs)
                       report.parent.mkdir(parents=True, exist_ok=True)
                       shutil.copyfile(source, report)
+                      found = True
+                  if not found and name in cached.get(label, {}):
+                      report = dest / 'failed-tests' / logs.relative_to(testlogs) / name
+                      copy_cached_report(cached[label][name], report)
           PY
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
