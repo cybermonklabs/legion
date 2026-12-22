@@ -378,9 +378,10 @@ func TestAnOpenLinkedPullRequestThatHoldsTheCloseIsToldOnce(t *testing.T) {
 		read         intake.PullRequestLinkReadDone
 	}{
 		{"unserved", "Remove its link, or install on acme/deploy the App that is missing there.",
-			intake.PullRequestLinkReadDone{Repo: deployLink.Repo, Number: deployLink.Number, Unserved: "the implement App is not installed on acme"}},
+			intake.PullRequestLinkReadDone{PullRequestObservation: intake.PullRequestObservation{Repo: deployLink.Repo, Number: deployLink.Number},
+				Unserved: "the implement App is not installed on acme"}},
 		{"unreadable", "Remove its link, or make the pull request readable to Legion's Apps.",
-			intake.PullRequestLinkReadDone{Repo: deployLink.Repo, Number: deployLink.Number, NotFound: true}},
+			intake.PullRequestLinkReadDone{PullRequestObservation: intake.PullRequestObservation{Repo: deployLink.Repo, Number: deployLink.Number, NotFound: true}}},
 	} {
 		t.Run("a link held "+refused.name, func(t *testing.T) {
 			t.Parallel()
@@ -414,8 +415,8 @@ func TestAnOpenLinkedPullRequestThatHoldsTheCloseIsToldOnce(t *testing.T) {
 		merged := linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestMerged, "fix/deploy")
 		mustSpend(t, "the link of "+linkedPR, apply("linked", linkEvent(t, pool, root.Key, "", 2, deployLink)))
 		mustSpend(t, "the read of "+linkedPR+", merged", apply("read-merged", merged))
-		mustSpend(t, "the read GitHub answers 404", apply("read-404",
-			intake.PullRequestLinkReadDone{Issue: root.Key, Repo: deployLink.Repo, Number: deployLink.Number, NotFound: true}))
+		mustSpend(t, "the read GitHub answers 404", apply("read-404", intake.PullRequestLinkReadDone{Issue: root.Key,
+			PullRequestObservation: intake.PullRequestObservation{Repo: deployLink.Repo, Number: deployLink.Number, NotFound: true}}))
 		mustSpend(t, "the merge of #42", apply("merged-42", ownMergedFact()))
 		stillOpen(t, pool, root.Key, phase.Merging, "the merge of #42")
 		holdToldOnce(t, pool, root.Key, linkedPR, "the merge of #42")

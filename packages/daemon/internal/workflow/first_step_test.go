@@ -118,9 +118,9 @@ func TestAnExistingPullRequestIsReadBeforeItsFirstStep(t *testing.T) {
 			if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 0 {
 				t.Fatalf("reviewer started before GitHub answered: %+v", starts)
 			}
-			read := linkRead(root.Key, payload.Repo, 41, record.PullRequestState(name), "deps/widgets")
-			apply("binding-answer", intake.TaskPullRequestReadDone{PullRequestLinkReadDone: read, Generation: payload.Generation,
-				Task: payload.Task, PlanVersion: payload.PlanVersion})
+			read := pullRequestObservation(payload.Repo, 41, record.PullRequestState(name), "deps/widgets")
+			apply("binding-answer", intake.TaskPullRequestReadDone{Issue: root.Key, PullRequestObservation: read,
+				Generation: payload.Generation, Task: payload.Task, PlanVersion: payload.PlanVersion})
 			noBranchWrites()
 			stored := planStandingOf(t, pool, engine, root.Key, root.Generation).task(t)
 			starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer)
@@ -213,8 +213,8 @@ func TestAnExistingPullRequestCanRunOnlyOwnerAcceptanceAndMerge(t *testing.T) {
 	apply := applyFactsRaw(t, pool, engine)
 	mustTake(t, "the owner's plan", apply("owner-plan", ownersPlan(t, root.Key, root.Generation, 1, task)))
 	firstStepRaw(t, pool, engine, root.Key)
-	read := linkRead(root.Key, pr.Repo.String(), int(pr.Number), record.PullRequestOpen, "deps/widgets")
-	apply("binding-answer", intake.TaskPullRequestReadDone{PullRequestLinkReadDone: read, Generation: root.Generation, Task: task.ID, PlanVersion: 1})
+	read := pullRequestObservation(pr.Repo.String(), int(pr.Number), record.PullRequestOpen, "deps/widgets")
+	apply("binding-answer", intake.TaskPullRequestReadDone{Issue: root.Key, PullRequestObservation: read, Generation: root.Generation, Task: task.ID, PlanVersion: 1})
 	stillOpen(t, pool, root.Key, phase.Accepting, "the binding")
 	mustSpend(t, "owner acceptance", apply("owner-acceptance", rootsSignOff(t, pool, engine, root.Key)))
 	stillOpen(t, pool, root.Key, phase.Merging, "the owner's sign-off")

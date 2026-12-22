@@ -338,9 +338,9 @@ func TestALinkReadCloseFollowedByItsWebhookQueuesOneBranchRead(t *testing.T) {
 	seedLinks(t, rig.pool, "CAPTURE-1", []record.PullRequestLink{{Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 86}})
 	// The issue links its own pull request, so a read of the link applies the close it found
 	// through linkReadOf: GitHub's closed_at T, and an updated_at T+10s from after the close.
-	applyFact(t, rig.pool, "github", "link-close", intake.PullRequestLinkReadDone{Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 86,
-		State: record.PullRequestClosed, HeadSHA: "code", HeadRepo: "acme/widgets", BaseRepo: "acme/widgets", Branch: "legion/CAPTURE-1",
-		Base: "main", UpdatedAt: closedAt.Add(10 * time.Second), ClosedAt: closedAt}, rig.w.handlers...)
+	applyFact(t, rig.pool, "github", "link-close", intake.PullRequestLinkReadDone{Issue: "CAPTURE-1", PullRequestObservation: intake.PullRequestObservation{
+		Repo: "acme/widgets", Number: 86, State: record.PullRequestClosed, HeadSHA: "code", HeadRepo: "acme/widgets", BaseRepo: "acme/widgets",
+		Branch: "legion/CAPTURE-1", Base: "main", UpdatedAt: closedAt.Add(10 * time.Second), ClosedAt: closedAt}}, rig.w.handlers...)
 	if at, pr := capturePhase(t, rig.pool); at != phase.Merging || pr == nil || pr.State != record.PullRequestClosed {
 		t.Fatalf("after the link read's close: phase %s, pull request %+v; want merging, closed", at, pr)
 	}

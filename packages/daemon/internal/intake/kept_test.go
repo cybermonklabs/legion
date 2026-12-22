@@ -114,7 +114,7 @@ func TestEveryRecorderNamesItsPullRequests(t *testing.T) {
 	at := func(seq uint64) StreamPoint { return StreamPoint{Created: created, Seq: seq} }
 	pr := func(repo string, number int) PullRequestLink { return PullRequestLink{Repo: repo, Number: number} }
 	read := func(repo string, number int, seq uint64) PullRequestLinkReadDone {
-		return PullRequestLinkReadDone{Repo: repo, Number: number, StreamAt: at(seq)}
+		return PullRequestLinkReadDone{PullRequestObservation: PullRequestObservation{Repo: repo, Number: number, StreamAt: at(seq)}}
 	}
 	for _, tc := range []struct {
 		name   string
@@ -124,7 +124,8 @@ func TestEveryRecorderNamesItsPullRequests(t *testing.T) {
 	}{
 		{name: "an opened", fact: PullRequestOpened{Repo: "sjawhar/legion", Number: 42, StreamAt: at(1)}, want: []int{42},
 			points: map[PullRequestLink]StreamPoint{pr("sjawhar/legion", 42): at(1)}},
-		{name: "a link read", fact: PullRequestLinkReadDone{Issue: "CAPTURE-1", Repo: "sjawhar/legion", Number: 43, StreamAt: at(2)}, want: []int{43},
+		{name: "a link read", fact: PullRequestLinkReadDone{Issue: "CAPTURE-1", PullRequestObservation: PullRequestObservation{
+			Repo: "sjawhar/legion", Number: 43, StreamAt: at(2)}}, want: []int{43},
 			points: map[PullRequestLink]StreamPoint{pr("sjawhar/legion", 43): at(2)}},
 		{name: "a branch read", fact: PullRequestBranchReadDone{Issue: "CAPTURE-1", Open: []PullRequestOpened{{Repo: "sjawhar/legion", Number: 44},
 			{Repo: "sjawhar/legion", Number: 45}}, StreamAt: at(3)},
@@ -134,7 +135,8 @@ func TestEveryRecorderNamesItsPullRequests(t *testing.T) {
 		{name: "the boot's reads of one number in two repositories", fact: DaemonBooted{Links: &BootLinks{Reads: []PullRequestLinkReadDone{read("Acme/Widgets", 86, 11),
 			read("acme/gadgets", 86, 20)}}},
 			want: []int{86, 86}, points: map[PullRequestLink]StreamPoint{pr("acme/widgets", 86): at(11), pr("acme/gadgets", 86): at(20)}},
-		{name: "a recorder read at no known point", fact: PullRequestLinkReadDone{Issue: "CAPTURE-1", Repo: "sjawhar/legion", Number: 49}, want: []int{49},
+		{name: "a recorder read at no known point", fact: PullRequestLinkReadDone{Issue: "CAPTURE-1", PullRequestObservation: PullRequestObservation{
+			Repo: "sjawhar/legion", Number: 49}}, want: []int{49},
 			points: map[PullRequestLink]StreamPoint{}},
 		{name: "a kept kind, which keeps its own", fact: PullRequestClosed{Repo: "sjawhar/legion", Number: 47}, want: []int{47}, points: map[PullRequestLink]StreamPoint{}},
 		{name: "a fact of no pull request", fact: DispatchIssue{Key: "CAPTURE-1"}, points: map[PullRequestLink]StreamPoint{}},

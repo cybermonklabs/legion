@@ -36,7 +36,7 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		pull := githubrest.PullRequest{Number: second.Number, State: "open", Draft: draftRead, UpdatedAt: linkedAt}
 		pull.Head.Ref, pull.Head.SHA, pull.Head.Repo = "fix/later", secondHead, &githubrest.Repo{FullName: second.Repo}
 		pull.Base.Ref, pull.Base.Repo = "main", &githubrest.Repo{FullName: second.Repo}
-		read, id := intake.LinkRead("LEGION", root.Key, second.Repo, pull)
+		read, id := intake.LinkRead("LEGION", root.Key, intake.ObservePullRequest(second.Repo, &pull))
 		mustSpend(t, "the read of the second link", apply(id, read))
 		mustSpend(t, "L1's concluded checks", apply("checks-linked", intake.PullRequestChecks{Repo: deployLink.Repo, Number: deployLink.Number,
 			HeadSHA: reviewLinkedHead, Generation: 1, Snapshot: "linked-checks", CheckRuns: []record.AttemptRun{{Name: "tests", ID: 1, Head: reviewLinkedHead}},

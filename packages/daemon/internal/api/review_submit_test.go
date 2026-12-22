@@ -629,9 +629,9 @@ func TestAKeptSubmittedReviewDecidesOnceItsSidePullRequestIsRecorded(t *testing.
 	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		return records.ReplacePullRequestLinks(ctx, tx, "LEGION-208", []record.PullRequestLink{{Repo: "acme/widgets", Number: 77}})
 	})
-	opened := intake.PullRequestLinkReadDone{Issue: "LEGION-208", Repo: "acme/widgets", Number: 77, State: record.PullRequestOpen,
-		HeadSHA: assignedSideHead, Branch: "fix/side", Base: "main", HeadRepo: "acme/widgets", BaseRepo: "acme/widgets",
-		StreamAt: intake.StreamPoint{Created: stream.Created, Seq: 11}}
+	opened := intake.PullRequestLinkReadDone{Issue: "LEGION-208", PullRequestObservation: intake.PullRequestObservation{
+		Repo: "acme/widgets", Number: 77, State: record.PullRequestOpen, HeadSHA: assignedSideHead, Branch: "fix/side", Base: "main",
+		HeadRepo: "acme/widgets", BaseRepo: "acme/widgets", StreamAt: intake.StreamPoint{Created: stream.Created, Seq: 11}}}
 	if _, err := intake.ApplyFact(t.Context(), h.store.Pool(), "test", "record-side-pull-request", opened, engine); err != nil {
 		t.Fatal(err)
 	}

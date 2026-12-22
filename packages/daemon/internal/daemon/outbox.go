@@ -196,7 +196,7 @@ type outbox struct {
 	// (pullRequestLinkRead). Set by attach after newOutbox; a test that builds the outbox by hand
 	// leaves them nil, and the row then fails with an error that names the missing read.
 	readLinkedPullRequest func(ctx context.Context, issue, repo string, number int) (linkRead, error)
-	readTaskPullRequest   func(ctx context.Context, issue, repo string, number int) (linkRead, error)
+	readTaskPullRequest   func(ctx context.Context, repo string, number int) (intake.PullRequestObservation, error)
 	linkHead              func(repo string, number int, answered, branch string)
 	// openPullRequestsOn is the list of the open pull requests of a repository on a branch, with
 	// the implement App (workflowRuntime.openPullRequestsOn), and heardSpelling the spelling GitHub

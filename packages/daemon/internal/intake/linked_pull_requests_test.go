@@ -34,8 +34,8 @@ func TestBindingReadPreparesAnEarlierKeptReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := &holdDeliveryHandler{}
-	read := TaskPullRequestReadDone{PullRequestLinkReadDone: PullRequestLinkReadDone{
-		Issue: "CAPTURE-1", Repo: repo, Number: number, StreamAt: StreamPoint{Created: stream, Seq: 2},
+	read := TaskPullRequestReadDone{Issue: "CAPTURE-1", PullRequestObservation: PullRequestObservation{
+		Repo: repo, Number: number, StreamAt: StreamPoint{Created: stream, Seq: 2},
 	}, Generation: 1, Task: "a"}
 	if _, err := ApplyFact(t.Context(), countedFixturePool(pool), "outbox", "bind", read, handler); err != nil {
 		t.Fatal(err)
@@ -429,38 +429,39 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 		for _, tc := range []struct {
 			name, state, baseRepo, headRepo string
 			merged, draft                   bool
-			want                            PullRequestLinkReadDone
+			want                            PullRequestObservation
 		}{
 			// GitHub's merge_commit_sha of an open pull request is its test merge, no merge.
-			{name: "open", state: "open", baseRepo: "acme/deploy", headRepo: "acme/deploy", want: PullRequestLinkReadDone{Issue: linkedIssue, Repo: "acme/deploy", Number: 6990,
-				State: record.PullRequestOpen, HeadSHA: "head-6990", HeadRepo: "acme/deploy", BaseRepo: "acme/deploy", Branch: linkedHead, Base: "main",
-				URL: "https://github.com/acme/deploy/pull/6990", UpdatedAt: updatedAt}},
-			{name: "draft", state: "open", draft: true, baseRepo: "acme/deploy", headRepo: "acme/deploy", want: PullRequestLinkReadDone{Issue: linkedIssue, Repo: "acme/deploy", Number: 6990,
-				State: record.PullRequestOpen, HeadSHA: "head-6990", HeadRepo: "acme/deploy", BaseRepo: "acme/deploy", Branch: linkedHead, Base: "main", Draft: true,
-				URL: "https://github.com/acme/deploy/pull/6990", UpdatedAt: updatedAt}},
-			{name: "merged", state: "closed", merged: true, baseRepo: "acme/deploy", headRepo: "acme/deploy", want: PullRequestLinkReadDone{Issue: linkedIssue, Repo: "acme/deploy",
-				Number: 6990, State: record.PullRequestMerged, HeadSHA: "head-6990", HeadRepo: "acme/deploy", BaseRepo: "acme/deploy", Branch: linkedHead, Base: "main",
-				MergeSHA: "merge-6990", URL: "https://github.com/acme/deploy/pull/6990", UpdatedAt: updatedAt}},
-			{name: "closed unmerged", state: "closed", baseRepo: "acme/deploy", headRepo: "acme/deploy", want: PullRequestLinkReadDone{Issue: linkedIssue, Repo: "acme/deploy",
-				Number: 6990, State: record.PullRequestClosed, HeadSHA: "head-6990", HeadRepo: "acme/deploy", BaseRepo: "acme/deploy", Branch: linkedHead, Base: "main",
-				URL: "https://github.com/acme/deploy/pull/6990", UpdatedAt: updatedAt}},
+			{name: "open", state: "open", baseRepo: "acme/deploy", headRepo: "acme/deploy", want: PullRequestObservation{
+				Repo: "acme/deploy", Number: 6990, State: record.PullRequestOpen, HeadSHA: "head-6990", HeadRepo: "acme/deploy", BaseRepo: "acme/deploy",
+				Branch: linkedHead, Base: "main", URL: "https://github.com/acme/deploy/pull/6990", UpdatedAt: updatedAt}},
+			{name: "draft", state: "open", draft: true, baseRepo: "acme/deploy", headRepo: "acme/deploy", want: PullRequestObservation{
+				Repo: "acme/deploy", Number: 6990, State: record.PullRequestOpen, HeadSHA: "head-6990", HeadRepo: "acme/deploy", BaseRepo: "acme/deploy",
+				Branch: linkedHead, Base: "main", Draft: true, URL: "https://github.com/acme/deploy/pull/6990", UpdatedAt: updatedAt}},
+			{name: "merged", state: "closed", merged: true, baseRepo: "acme/deploy", headRepo: "acme/deploy", want: PullRequestObservation{
+				Repo: "acme/deploy", Number: 6990, State: record.PullRequestMerged, HeadSHA: "head-6990", HeadRepo: "acme/deploy", BaseRepo: "acme/deploy",
+				Branch: linkedHead, Base: "main", MergeSHA: "merge-6990", URL: "https://github.com/acme/deploy/pull/6990", UpdatedAt: updatedAt}},
+			{name: "closed unmerged", state: "closed", baseRepo: "acme/deploy", headRepo: "acme/deploy", want: PullRequestObservation{
+				Repo: "acme/deploy", Number: 6990, State: record.PullRequestClosed, HeadSHA: "head-6990", HeadRepo: "acme/deploy", BaseRepo: "acme/deploy",
+				Branch: linkedHead, Base: "main", URL: "https://github.com/acme/deploy/pull/6990", UpdatedAt: updatedAt}},
 			// The head of a fork, which the workflow refuses the link for (record.LinkRefusedFork).
-			{name: "a fork's", state: "open", baseRepo: "acme/deploy", headRepo: "stranger/deploy", want: PullRequestLinkReadDone{Issue: linkedIssue, Repo: "acme/deploy", Number: 6990,
-				State: record.PullRequestOpen, HeadSHA: "head-6990", HeadRepo: "stranger/deploy", BaseRepo: "acme/deploy", Branch: linkedHead, Base: "main",
-				URL: "https://github.com/acme/deploy/pull/6990", UpdatedAt: updatedAt}},
+			{name: "a fork's", state: "open", baseRepo: "acme/deploy", headRepo: "stranger/deploy", want: PullRequestObservation{
+				Repo: "acme/deploy", Number: 6990, State: record.PullRequestOpen, HeadSHA: "head-6990", HeadRepo: "stranger/deploy", BaseRepo: "acme/deploy",
+				Branch: linkedHead, Base: "main", URL: "https://github.com/acme/deploy/pull/6990", UpdatedAt: updatedAt}},
 			// A repository GitHub renamed from acme/deploy to acme/deployments, which no configured
 			// rename names: GitHub answers the read asked under the name the link carries with the
 			// repository under its new name, as the base and the head, and the fact keeps the link's
 			// name beside them, so the workflow's fork test compares the head with the base.
-			{name: "a repository GitHub renamed", state: "open", baseRepo: "acme/deployments", headRepo: "acme/deployments", want: PullRequestLinkReadDone{Issue: linkedIssue,
+			{name: "a repository GitHub renamed", state: "open", baseRepo: "acme/deployments", headRepo: "acme/deployments", want: PullRequestObservation{
 				Repo: "acme/deploy", Number: 6990, State: record.PullRequestOpen, HeadSHA: "head-6990", HeadRepo: "acme/deployments", BaseRepo: "acme/deployments",
 				Branch: linkedHead, Base: "main", URL: "https://github.com/acme/deploy/pull/6990", UpdatedAt: updatedAt}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				pull := read(t, fmt.Sprintf(answer, tc.state, tc.merged, tc.draft, tc.baseRepo, tc.headRepo))
-				fact, id := LinkRead("ACME", linkedIssue, "acme/deploy", pull)
-				if !reflect.DeepEqual(fact, tc.want) {
-					t.Fatalf("the read's fact = %#v, want %#v", fact, tc.want)
+				fact, id := LinkRead("ACME", linkedIssue, ObservePullRequest("acme/deploy", &pull))
+				want := PullRequestLinkReadDone{Issue: linkedIssue, PullRequestObservation: tc.want}
+				if !reflect.DeepEqual(fact, want) {
+					t.Fatalf("the read's fact = %#v, want %#v", fact, want)
 				}
 				if tc.name == "open" || tc.name == "draft" {
 					wantID := "link-read:ACME:ACME-5768:acme/deploy#6990:open:head-6990:2026-11-25T03:50:00Z"
@@ -471,12 +472,12 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 						t.Fatalf("the %s read's id = %q, want %q", tc.name, id, wantID)
 					}
 				}
-				if again, sameID := LinkRead("ACME", linkedIssue, "acme/deploy", pull); !reflect.DeepEqual(again, fact) || sameID != id {
+				if again, sameID := LinkRead("ACME", linkedIssue, ObservePullRequest("acme/deploy", &pull)); !reflect.DeepEqual(again, fact) || sameID != id {
 					t.Fatalf("the same answer read again is %#v under %q, want the same fact under %q", again, sameID, id)
 				}
 				moved := pull
 				moved.Head.SHA, moved.UpdatedAt = "head-6990-moved", pull.UpdatedAt.Add(time.Minute)
-				if _, movedID := LinkRead("ACME", linkedIssue, "acme/deploy", moved); movedID == id {
+				if _, movedID := LinkRead("ACME", linkedIssue, ObservePullRequest("acme/deploy", &moved)); movedID == id {
 					t.Fatalf("a read of a moved head is applied under %q, the id of the earlier read; want a new fact", movedID)
 				}
 			})

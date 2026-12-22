@@ -1876,42 +1876,11 @@ type ConflictConfirmDone struct {
 
 func (f ConflictConfirmDone) namedIssue() (string, bool) { return f.Issue, true }
 
-// PullRequestLinkReadDone is the daemon's read of a pull request that Issue links in Dispatch
-// (record.PullRequestLinkRead) ending: never decoded from an event. Repo and Number are the link,
-// the repository as the link names it (PullRequestLink), which need not be the issue's. A read
-// GitHub answered gives the pull request as GitHub shows it (LinkRead): State, open, merged or
-// closed unmerged; its head commit (HeadSHA); the repository its head lives in (HeadRepo, GitHub's
-// head.repo.full_name, "" once GitHub no longer has a fork); the repository it merges into
-// (BaseRepo, GitHub's base.repo.full_name), the pull request's own repository under the name GitHub
-// holds it under now, which a link that names a repository by a name GitHub renamed spells
-// otherwise, and which the decoder's index of the links takes as a name of the pull request's
-// events as soon as the read has it, before the fact applies (Consumers.SetLinkRepository); a
-// HeadRepo another than BaseRepo is a fork's head (record.LinkRefusedFork); its head
-// branch (Branch), which the decoder's index of the links takes at the read's commit
-// (Consumers.SetLinkHead); its base; its merge commit (MergeSHA) and GitHub's merge time
-// (MergedAt, its merged_at), only where it merged; GitHub's close time (ClosedAt, its closed_at),
-// only where it closed unmerged; its page (URL); and GitHub's updated_at.
-// NotFound is a read GitHub answered 404 (record.LinkRefusedUnreadable). Unserved is why the
-// daemon read nothing: Repo fails the checks the daemon makes of a recorded repository
-// (record.LinkRefusedUnserved), and it names the App that is not installed on it, as the
-// architect is told. Each of the two leaves GitHub's fields empty. Cleared marks the read a clear
-// of the issue's generation queued (record.PullRequestLinkRead.Cleared), which records the pull
-// request only where GitHub shows it open: a merge or a close the clear deleted belongs to the
-// earlier run. The outbox's executor sets it from its row, and every other read leaves it false and
-// records what GitHub shows, save two. A read of a link marked read with nothing recorded
-// (record.PullRequestLink.ClearedRead) records the pull request only where GitHub shows it open
-// too. A read of a pull request that GitHub merged or closed before the issue's run began records
-// nothing of it unless the record holds it open as the own pull request of a task standing at its
-// merge, whose merge or close is that task's whatever its date (workflow's earlierRunCause):
-// MergedAt or ClosedAt says when, and where the fact carries neither, UpdatedAt,
-// which no merge or close is later than, says it only where it is before the run began. The
-// workflow's handler applies it (workflow's pullRequestLinkRead): it records the linked pull
-// request, or holds the link refused, and moves no phase of its own. The outbox's executor of
-// record.PullRequestLinkRead applies it for a link read after the link came, and the boot's fact
-// carries the reads the boot made (DaemonBooted.Links). Like every fact, it applies under the one
-// fact lock (ApplyFact, SerializeFacts).
-type PullRequestLinkReadDone struct {
-	Issue     string
+// PullRequestObservation is the answer to a GitHub read, independent of who asked. Repo is
+// the requested repository; Number is GitHub's number, or the requested number on a 404.
+// HeadRepo is empty if GitHub no longer has the fork; BaseRepo is GitHub's current spelling
+// of the repository that owns the pull request, which may differ from Repo after a rename.
+type PullRequestObservation struct {
 	Repo      string
 	Number    int
 	State     record.PullRequestState
@@ -1927,28 +1896,40 @@ type PullRequestLinkReadDone struct {
 	UpdatedAt time.Time
 	Draft     bool
 	NotFound  bool
-	Unserved  string
-	Cleared   bool
-	// StreamAt is the notification stream's position read just before the read of GitHub began,
-	// the point at which the read records its pull request (kept.go).
+	// StreamAt precedes the GitHub read, so kept facts replay from the recording point.
+	// A 404 records no pull request and carries no point.
 	StreamAt StreamPoint
+}
+
+// PullRequestLinkReadDone is the answer to the outbox's or boot's read of a Dispatch link.
+// Unserved says why the daemon read nothing: the requested repository did not pass its
+// service checks. Cleared marks a read queued by a generation clear: it can record an open
+// pull request, but a merge or close deleted by the clear belongs to the earlier run.
+type PullRequestLinkReadDone struct {
+	Issue string
+	PullRequestObservation
+	Unserved string
+	Cleared  bool
 }
 
 func (f PullRequestLinkReadDone) namedIssue() (string, bool) { return f.Issue, true }
 
-// LinkRead is the PullRequestLinkReadDone a read of GitHub that found pull, the pull request
-// issue links in repo, stands for, and the event id it is applied under: the project, the issue,
-// the repository and number, and what the read observed, the state, the head and GitHub's
-// updated_at. The id holds no read time and no boot, so the same answer read twice is one fact
-// (ApplyFact answers the second Duplicate), whichever reader applies it, while a pull request that
-// changed since makes a new one. GitHub's state is closed for a merged pull request, so the merge
-// decides first (githubrest.PullRequest.IsMerged). The merge commit and the merge time are kept
-// only for a merge: GitHub's merge_commit_sha of an open pull request names its test merge, which
-// is no merge. The merge time is GitHub's merged_at, which a merge event carries too
-// (PullRequestMerged.MergedAt), so the read records it as the merge's event would. The close time,
-// GitHub's closed_at, is kept only for a pull request closed unmerged, the one change whose time
-// it is: a merge's is its merged_at.
-func LinkRead(project, issue, repo string, pull githubrest.PullRequest) (PullRequestLinkReadDone, string) {
+// TaskPullRequestReadDone is the outbox's answer to a plan task's binding read. The workflow
+// only takes it for the generation, task and plan version that requested the read.
+type TaskPullRequestReadDone struct {
+	Issue string
+	PullRequestObservation
+	Generation  uint64
+	Task        string
+	PlanVersion int
+}
+
+func (f TaskPullRequestReadDone) namedIssue() (string, bool) { return f.Issue, true }
+
+// ObservePullRequest maps a successful GitHub answer. GitHub calls a merged pull request
+// closed, and sends merge_commit_sha for an open pull request's test merge. Only a real merge
+// carries the merge commit and time; only a close without a merge carries the close time.
+func ObservePullRequest(repo string, pull *githubrest.PullRequest) PullRequestObservation {
 	state := record.PullRequestClosed
 	switch {
 	case pull.IsMerged():
@@ -1956,38 +1937,45 @@ func LinkRead(project, issue, repo string, pull githubrest.PullRequest) (PullReq
 	case pull.State == "open":
 		state = record.PullRequestOpen
 	}
-	fact := PullRequestLinkReadDone{Issue: issue, Repo: repo, Number: pull.Number, State: state, HeadSHA: pull.Head.SHA, HeadRepo: pull.HeadRepository(),
+	read := PullRequestObservation{Repo: repo, Number: pull.Number, State: state, HeadSHA: pull.Head.SHA, HeadRepo: pull.HeadRepository(),
 		BaseRepo: pull.BaseRepository(), Branch: pull.Head.Ref, Base: pull.Base.Ref, URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Draft: pull.Draft}
 	switch {
 	case state == record.PullRequestMerged:
-		fact.MergeSHA = pull.MergeCommitSHA
+		read.MergeSHA = pull.MergeCommitSHA
 		if pull.MergedAt != nil {
-			fact.MergedAt = pull.MergedAt.UTC()
+			read.MergedAt = pull.MergedAt.UTC()
 		}
 	case state == record.PullRequestClosed && pull.ClosedAt != nil:
-		fact.ClosedAt = pull.ClosedAt.UTC()
+		read.ClosedAt = pull.ClosedAt.UTC()
 	}
-	id := fmt.Sprintf("link-read:%s:%s:%s#%d:%s:%s:%s", project, issue, repo, pull.Number, state, pull.Head.SHA, pull.UpdatedAt.UTC().Format(time.RFC3339Nano))
-	if pull.Draft {
-		// Replaying an answer processed before draft tracking must not hide its flag;
-		// ready answers retain their existing identity.
-		id += ":draft"
-	}
-	return fact, id
+	return read
 }
 
-// LinkUnserved is the PullRequestLinkReadDone of the link of issue to pull request number of repo,
-// a repository the daemon does not serve (detail says why, in the notice's clause), and its event
-// id; LinkNotFound is the one of a link GitHub answered 404 for. Like LinkRead's, neither id holds
-// a read time or a boot, so the same answer read twice is one fact.
+// PullRequestReadEventID uses what GitHub observed, not when the daemon read it, so
+// rereading the same answer for the same caller deduplicates. The caller owns the prefix.
+func PullRequestReadEventID(prefix, project, issue string, read *PullRequestObservation) string {
+	if read.NotFound {
+		return fmt.Sprintf("%s:%s:%s:%s#%d:not-found", prefix, project, issue, read.Repo, read.Number)
+	}
+	suffix := ""
+	if read.Draft {
+		// A replay of an answer processed without draft tracking must not hide its flag.
+		suffix = ":draft"
+	}
+	return fmt.Sprintf("%s:%s:%s:%s#%d:%s:%s:%s%s", prefix, project, issue, read.Repo, read.Number,
+		read.State, read.HeadSHA, read.UpdatedAt.UTC().Format(time.RFC3339Nano), suffix)
+}
+
+// LinkRead is the fact and event ID for GitHub's answer to a link read, including a 404.
+func LinkRead(project, issue string, read PullRequestObservation) (PullRequestLinkReadDone, string) {
+	return PullRequestLinkReadDone{Issue: issue, PullRequestObservation: read}, PullRequestReadEventID("link-read", project, issue, &read)
+}
+
+// LinkUnserved is the fact and event ID for a link to a repository the daemon does not serve.
+// Detail names the failed service check in the clause sent to the architect.
 func LinkUnserved(project, issue, repo string, number int, detail string) (PullRequestLinkReadDone, string) {
-	return PullRequestLinkReadDone{Issue: issue, Repo: repo, Number: number, Unserved: detail},
+	return PullRequestLinkReadDone{Issue: issue, PullRequestObservation: PullRequestObservation{Repo: repo, Number: number}, Unserved: detail},
 		fmt.Sprintf("link-read:%s:%s:%s#%d:unserved", project, issue, repo, number)
-}
-
-func LinkNotFound(project, issue, repo string, number int) (PullRequestLinkReadDone, string) {
-	return PullRequestLinkReadDone{Issue: issue, Repo: repo, Number: number, NotFound: true},
-		fmt.Sprintf("link-read:%s:%s:%s#%d:not-found", project, issue, repo, number)
 }
 
 // PullRequestBranchReadDone is the daemon's read of the branches of Issue's tasks

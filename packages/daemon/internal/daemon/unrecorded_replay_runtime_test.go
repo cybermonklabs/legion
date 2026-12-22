@@ -38,9 +38,9 @@ func (r *replayRig) linkRead(read, branch, head string, point intake.StreamPoint
 		on conflict do nothing`); err != nil {
 		return err
 	}
-	fact := intake.PullRequestLinkReadDone{Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 86, State: record.PullRequestOpen, HeadSHA: head,
-		HeadRepo: "acme/widgets", BaseRepo: "acme/widgets", Branch: branch, Base: "main", URL: "https://github.com/acme/widgets/pull/86",
-		StreamAt: point}
+	fact := intake.PullRequestLinkReadDone{Issue: "CAPTURE-1", PullRequestObservation: intake.PullRequestObservation{
+		Repo: "acme/widgets", Number: 86, State: record.PullRequestOpen, HeadSHA: head, HeadRepo: "acme/widgets", BaseRepo: "acme/widgets",
+		Branch: branch, Base: "main", URL: "https://github.com/acme/widgets/pull/86", StreamAt: point}}
 	_, err := intake.ApplyFact(context.Background(), r.w.pool, "outbox", "link-read:CAPTURE-1:86:"+read, fact, r.w.handlers...)
 	return err
 }

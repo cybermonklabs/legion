@@ -19,13 +19,6 @@ type LinkedPullRequest struct {
 	Branch string
 }
 
-type TaskPullRequestReadDone struct {
-	PullRequestLinkReadDone
-	Generation  uint64
-	Task        string
-	PlanVersion int
-}
-
 // linkIndex is the decoder's index of the pull requests the issues link (decision 17 of the plan
 // of dispatch://INFRA-5910), held in memory beside the repositories GitHub intake hears: each
 // linked pull request by its repository and number, with the issue that links it and its head

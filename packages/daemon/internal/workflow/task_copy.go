@@ -62,17 +62,18 @@ func (e *Engine) taskPullRequestRead(ctx context.Context, tx pgx.Tx, fact intake
 		return err
 	}
 	task, ok := stored.TaskOf(fact.Task)
+	read := &fact.PullRequestObservation
 	if !ok || task.State != record.TaskWaiting || task.Branch != "" || task.PlanVersion != fact.PlanVersion ||
-		task.PullRequest.IsZero() || task.PullRequest.Number != int64(fact.Number) || !e.sameRepository(task.PullRequest.Repo.String(), fact.Repo) {
+		task.PullRequest.IsZero() || task.PullRequest.Number != int64(read.Number) || !e.sameRepository(task.PullRequest.Repo.String(), read.Repo) {
 		return nil
 	}
-	if fact.NotFound {
+	if read.NotFound {
 		return fmt.Errorf("GitHub did not find %s", task.PullRequest)
 	}
-	if !e.sameRepository(issue.GitHubRepo, fact.BaseRepo) || fact.HeadSHA == "" || fact.Branch == "" {
+	if !e.sameRepository(issue.GitHubRepo, read.BaseRepo) || read.HeadSHA == "" || read.Branch == "" {
 		return fmt.Errorf("GitHub did not name a base in %s and a head for %s", issue.GitHubRepo, task.PullRequest)
 	}
-	pr, err := e.replacedPullRequest(ctx, tx, fact.Repo, fact.Number)
+	pr, err := e.replacedPullRequest(ctx, tx, read.Repo, read.Number)
 	if err != nil {
 		return err
 	}
@@ -81,11 +82,11 @@ func (e *Engine) taskPullRequestRead(ctx context.Context, tx pgx.Tx, fact intake
 			Reason: fmt.Sprintf("Task %s is waiting: %s is recorded for %s.", task.Task, task.PullRequest, pr.Issue)})
 	}
 	if pr == nil {
-		pr = &record.PullRequest{Issue: issue.Key, Repo: fact.BaseRepo, Number: fact.Number, Failing: []string{}}
+		pr = &record.PullRequest{Issue: issue.Key, Repo: read.BaseRepo, Number: read.Number, Failing: []string{}}
 	}
-	if pr.State != record.PullRequestMerged && !pr.HeadUpdatedAt.After(fact.UpdatedAt) {
-		pr.Branch, pr.Base, pr.HeadSHA, pr.HeadUpdatedAt, pr.State = fact.Branch, fact.Base, fact.HeadSHA, fact.UpdatedAt, fact.State
-		pr.MergeSHA, pr.MergedAt = fact.MergeSHA, fact.MergedAt
+	if pr.State != record.PullRequestMerged && !pr.HeadUpdatedAt.After(read.UpdatedAt) {
+		pr.Branch, pr.Base, pr.HeadSHA, pr.HeadUpdatedAt, pr.State = read.Branch, read.Base, read.HeadSHA, read.UpdatedAt, read.State
+		pr.MergeSHA, pr.MergedAt = read.MergeSHA, read.MergedAt
 		if pr.State == record.PullRequestMerged {
 			base, err := e.OtherIssueBase(ctx, tx, issue.DefaultBranch, pr)
 			if err != nil {
@@ -100,7 +101,7 @@ func (e *Engine) taskPullRequestRead(ctx context.Context, tx pgx.Tx, fact intake
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return err
 	}
-	if _, err := e.recordDraft(ctx, tx, pr.Repo, pr.Number, fact.Draft, fact.UpdatedAt, nil); err != nil {
+	if _, err := e.recordDraft(ctx, tx, pr.Repo, pr.Number, read.Draft, read.UpdatedAt, nil); err != nil {
 		return err
 	}
 	e.bindPullRequest(ctx, pr.Repo, pr.Number, pr.Branch)

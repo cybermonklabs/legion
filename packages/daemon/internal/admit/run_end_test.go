@@ -415,8 +415,8 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 			}}},
 		"TaskPullRequestReadDone": {{name: "a binding answer leaves an ordinary task running", arrange: none,
 			source: "outbox", fact: intake.TaskPullRequestReadDone{
-				PullRequestLinkReadDone: intake.PullRequestLinkReadDone{Issue: planning, Repo: "acme/widgets", Number: 5},
-				Generation:              1, Task: "default", PlanVersion: 1,
+				Issue: planning, PullRequestObservation: intake.PullRequestObservation{Repo: "acme/widgets", Number: 5},
+				Generation: 1, Task: "default", PlanVersion: 1,
 			}, keeps: planning}},
 		// A check's state at a head is held in the record and moves nothing (workflow's
 		// checkState), so the child that stands in testing keeps its step and its run.

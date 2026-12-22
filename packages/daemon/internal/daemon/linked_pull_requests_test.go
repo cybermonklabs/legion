@@ -54,19 +54,26 @@ func TestTaskPullRequestReadUsesTheReviewAppAndTheRequestedNumber(t *testing.T) 
 			_ = json.NewEncoder(w).Encode((&linkedGitHub{}).pullAnswer(fixture))
 		case "/repos/acme/widgets/pulls/42":
 			http.NotFound(w, r)
+		case "/repos/acme/widgets/pulls/43":
+			_ = json.NewEncoder(w).Encode((&linkedGitHub{}).pullAnswer(fixture))
 		default:
 			t.Errorf("unexpected request path: %s", r.URL.Path)
 			http.NotFound(w, r)
 		}
 	}})
-	runtime := workflowRuntime{dispatchProject: "CAPTURE", repositories: newRepositories("CAPTURE", ghrepo.Renames{}), tokens: roleTokens{}, githubAPI: api}
-	read, err := runtime.readTaskPullRequest(t.Context(), "CAPTURE-1", fixture.repo, 41)
-	if err != nil || read.fact.Branch != fixture.branch || read.fact.HeadSHA != fixture.head || read.fact.Number != 41 || read.fact.State != record.PullRequestOpen {
+	runtime := workflowRuntime{repositories: newRepositories("CAPTURE", ghrepo.Renames{}), tokens: roleTokens{}, githubAPI: api}
+	read, err := runtime.readTaskPullRequest(t.Context(), fixture.repo, 41)
+	if err != nil || read.Repo != fixture.repo || read.Branch != fixture.branch || read.HeadSHA != fixture.head ||
+		read.Number != 41 || read.State != record.PullRequestOpen || read.StreamAt != testStreamPoint {
 		t.Fatalf("open pull request read = %+v, %v", read, err)
 	}
-	missing, err := runtime.readTaskPullRequest(t.Context(), "CAPTURE-1", fixture.repo, 42)
-	if err != nil || !missing.fact.NotFound || missing.fact.Number != 42 {
+	missing, err := runtime.readTaskPullRequest(t.Context(), fixture.repo, 42)
+	if err != nil || !missing.NotFound || missing.Repo != fixture.repo || missing.Number != 42 ||
+		missing.State != "" || missing.StreamAt != (intake.StreamPoint{}) {
 		t.Fatalf("missing pull request read = %+v, %v; want GitHub's 404 for #42", missing, err)
+	}
+	if _, err := runtime.readTaskPullRequest(t.Context(), fixture.repo, 43); err == nil || !strings.Contains(err.Error(), "acme/widgets#43: GitHub answered #41") {
+		t.Fatalf("mismatched pull request read = %v; want rejection of GitHub's #41 for #43", err)
 	}
 }
 
@@ -585,6 +592,22 @@ func TestTheDaemonReadsEachPullRequestInItsOwnRepository(t *testing.T) {
 		read, err := rig.w.readLinkedPullRequest(context.Background(), "CAPTURE-1", linkedDeploy, 86)
 		if err != nil || read.fact.State != record.PullRequestOpen || read.fact.HeadSHA != "linked-head" || read.fact.HeadRepo != linkedDeploy {
 			t.Fatalf("the link read = %+v, %v; want acme/deploy#86 open at linked-head", read.fact, err)
+		}
+		notInWidgets(t, github, "the link read")
+	})
+
+	t.Run("the link read of a missing pull request", func(t *testing.T) {
+		t.Parallel()
+		github := newLinkedGitHub(t, pulls()...)
+		rig := seed(t, github)
+		read, err := rig.w.readLinkedPullRequest(t.Context(), "CAPTURE-1", linkedDeploy, 87)
+		if err != nil || !read.fact.NotFound || read.fact.Repo != linkedDeploy || read.fact.Number != 87 ||
+			read.fact.State != "" || read.fact.StreamAt != (intake.StreamPoint{}) {
+			t.Fatalf("the link read = %+v, %v; want only a 404 observation of acme/deploy#87", read.fact, err)
+		}
+		const wantID = "link-read:CAPTURE:CAPTURE-1:acme/deploy#87:not-found"
+		if read.eventID != wantID {
+			t.Fatalf("the link read's event ID = %q; want %q", read.eventID, wantID)
 		}
 		notInWidgets(t, github, "the link read")
 	})

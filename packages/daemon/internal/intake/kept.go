@@ -4,10 +4,8 @@ package intake
 // synchronize, a close, a merge, a dequeue, a review or a checks settlement of such a pull request,
 // delivered by a durable consumer, is kept in kept_pull_request_facts in place of being dropped,
 // with its message's stream position (StreamPoint), and with no read of GitHub. The path that
-// records the pull request - an opened from the stream, or the opened, branch read or link read that
-// stands for a read of GitHub (PullRequestOpened.StreamAt, PullRequestBranchReadDone.StreamAt,
-// PullRequestLinkReadDone.StreamAt, the boot's link reads) - records it at a recording point: its
-// message's stream position, or the stream's last sequence read just before its read of GitHub. In
+// records the pull request does so at the message's stream position for a delivered fact, or
+// at the position read just before asking GitHub for a link, branch or task read. In
 // the recorder's own transaction, after its handlers, the kept facts apply in stream order
 // (replayRecorded), so no later fact of the pull request comes between:
 //
@@ -327,18 +325,22 @@ type recordable struct {
 	at   StreamPoint
 }
 
+func readRecordingPoint(read *PullRequestObservation) recordable {
+	return recordable{link: PullRequestLink{Repo: read.Repo, Number: read.Number}, at: read.StreamAt}
+}
+
 // recordedPullRequests is each pull request a recorder fact can record, with its point: an
-// opened's, a link read's, each pull request a branch read found open, and each pull request the
-// boot's link reads read. Every other fact records none. It is the one list of the recorders: the
-// identity keys (pullRequestNumbers) and the recording points (recordingPoints) both read it.
+// opened's, a link or task read's, each pull request a branch read found open, and each pull
+// request the boot's link reads read. Every other fact records none. The identity locks
+// (pullRequestNumbers) and recording points (recordingPoints) both use this list.
 func recordedPullRequests(fact Fact) []recordable {
 	switch f := fact.(type) {
 	case PullRequestOpened:
 		return []recordable{{link: PullRequestLink{Repo: f.Repo, Number: f.Number}, at: f.StreamAt}}
 	case PullRequestLinkReadDone:
-		return []recordable{{link: PullRequestLink{Repo: f.Repo, Number: f.Number}, at: f.StreamAt}}
+		return []recordable{readRecordingPoint(&f.PullRequestObservation)}
 	case TaskPullRequestReadDone:
-		return []recordable{{link: PullRequestLink{Repo: f.Repo, Number: f.Number}, at: f.StreamAt}}
+		return []recordable{readRecordingPoint(&f.PullRequestObservation)}
 	case PullRequestBranchReadDone:
 		prs := make([]recordable, 0, len(f.Open))
 		for _, opened := range f.Open {
@@ -350,8 +352,8 @@ func recordedPullRequests(fact Fact) []recordable {
 			return nil
 		}
 		prs := make([]recordable, 0, len(f.Links.Reads))
-		for _, read := range f.Links.Reads {
-			prs = append(prs, recordable{link: PullRequestLink{Repo: read.Repo, Number: read.Number}, at: read.StreamAt})
+		for i := range f.Links.Reads {
+			prs = append(prs, readRecordingPoint(&f.Links.Reads[i].PullRequestObservation))
 		}
 		return prs
 	}
