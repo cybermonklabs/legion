@@ -438,7 +438,10 @@ func ensureTextTreePartition(ctx context.Context, pool *Pool, version int) error
 // again.
 func tryTextTreePartition(ctx context.Context, pool *Pool, version int) error {
 	err := ensureTextTreePartitionTry(ctx, pool, version, textTreePartitionName(version), false)
-	if errors.Is(err, errTextTreeNameHeld) || errors.Is(err, errTextTreeKeyHeld) || IsLockNotAvailable(err) {
+	if errors.Is(err, errTextTreeNameHeld) {
+		return ensureTextTreePartition(ctx, pool, version)
+	}
+	if errors.Is(err, errTextTreeKeyHeld) || IsLockNotAvailable(err) {
 		return fmt.Errorf("make the partition of display tree version %d: %w: %w", version, err, ErrTextTreeStoreSkipped)
 	}
 	return ensuredTextTreePartition(pool, version, err)
