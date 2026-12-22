@@ -194,7 +194,10 @@ func (rig *privateDocumentRig) hiddenStatementFaults(t *testing.T, trace *hidden
 				}
 			}
 		}
-		if ran == 0 {
+		if ran == 0 && route.Sight != sightPath {
+			// A route the sight gate holds on the document's row answers the private document as
+			// it answers a missing one before any handler (holdToSight), which hiddenReached !=
+			// missingReached above holds; on every other route a request must reach it.
 			faults = append(faults, name+": no request of the private project's document reached its handler, so the walk heard nothing of it")
 		}
 	}
@@ -206,14 +209,14 @@ func (rig *privateDocumentRig) hiddenStatementFaults(t *testing.T, trace *hidden
 // does not read the project (deniedCallers, credentialCallers), its id in each spelling Postgres
 // reads as that id, with each of the walk's bodies (hiddenStatementFaults), reaches its handler,
 // marked (markPathIDHidden), exactly where the same request of a document that does not exist
-// reaches it, and on each route at least one request does; and no statement sent on that request's
-// context names the document, by its id in any spelling or by its address
-// (hiddenDocumentStatements): every read of the document the handler makes goes through the read by
-// id that answers the marked id as missing (loadArtifactRowByID). The removal and the restore send
-// no statement at all on it: no lock, no write, no event and no read. The controls: a chain that
-// hands no request to the handler fails every route for it; a handler that reads the document's row
-// by its id past that read is heard naming it on the same chain, and the same read for the owner,
-// whose request carries no mark, is not heard.
+// reaches it, and on each route the sight gate does not hold on the document's row at least one
+// request does; and no statement sent on that request's context names the document, by its id in
+// any spelling or by its address (hiddenDocumentStatements): every read of the document the handler
+// makes goes through the read by id that answers the marked id as missing (loadArtifactRowByID).
+// The removal and the restore send no statement at all on it: no lock, no write, no event and no
+// read. The controls: a chain that hands no request to the handler fails every route for it; a
+// handler that reads the document's row by its id past that read is heard naming it on the same
+// chain, and the same read for the owner, whose request carries no mark, is not heard.
 func TestAHiddenDocumentsHandlerReadsNothingOfIt(t *testing.T) {
 	t.Parallel()
 	trace := &hiddenDocumentStatements{}
@@ -246,19 +249,29 @@ func TestAHiddenDocumentsHandlerReadsNothingOfIt(t *testing.T) {
 		refused, refusedRoutes, _, _ := rig.hiddenStatementFaults(t, trace, "refused", callers[:1], silent, func(apiRoute) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) })
 		})
-		unreached := 0
+		// The fault is written for every route the sight gate does not hold on the document's row
+		// (hiddenStatementFaults); the gate answers the others before any handler.
+		unreached, gateless := 0, 0
 		for _, fault := range refused {
 			if strings.HasSuffix(fault, ": no request of the private project's document reached its handler, so the walk heard nothing of it") {
 				unreached++
 			}
 		}
-		if refusedRoutes != routes || unreached != routes {
-			t.Fatalf("the walk of a chain that reaches no handler took %d routes and faulted %d as reached by no request, want all %d", refusedRoutes, unreached, routes)
+		for _, route := range rig.served.routes() {
+			if namesADocument(route) && targetWildcard(route) == "id" && route.Sight != sightPath {
+				gateless++
+			}
+		}
+		if refusedRoutes != routes || gateless == 0 || unreached != gateless {
+			t.Fatalf("the walk of a chain that reaches no handler took %d routes and faulted %d as reached by no request, want all %d the gate does not hold",
+				refusedRoutes, unreached, gateless)
 		}
 	})
 
 	t.Run("control: a read of the document past the read by id is heard", func(t *testing.T) {
-		route := tableRoute(t, "POST /api/v2/artifacts/{id}/restores")
+		// A route the sight gate admits every full member to, so the document check behind it
+		// hands the unlisted person's request to the handler marked (withinSeenDocument).
+		route := tableRoute(t, "GET /api/v1/me/documents/{id}/read")
 		route.Handler = func(w http.ResponseWriter, r *http.Request) {
 			var address string
 			if err := rig.database.Pool.QueryRow(r.Context(), `select ref_key from artifacts where id = $1`, r.PathValue("id")).Scan(&address); err != nil {

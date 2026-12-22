@@ -2,12 +2,6 @@ package workflow
 
 import "fmt"
 
-// The scale of a retro's rating of the plan, as steprecord.RatingLeast and RatingMost hold it.
-const (
-	RatingLeast = 1
-	RatingMost  = 5
-)
-
 // StaleEntryInstruction is what a HANDOFF_STALE_ENTRY refusal tells the worker after the clause that
 // names the entries: the one text the plugins' STALE_ENTRY_INSTRUCTION holds.
 const StaleEntryInstruction = "End this turn without completing. The daemon has queued the task of the entry the phase is on to this claim, and it comes as your next prompt. That task is work of its own: do what it asks at the head it names and complete it with a report of its own, never this completion's report, commit or verdict"
@@ -137,19 +131,6 @@ func reportRequiredWords(role string, reported Phase, issue, word string) string
 func reportUnexpectedWords(role string, reported Phase, issue string) string {
 	return fmt.Sprintf("the %s's completion of phase %s of %s carries a report, and only the completion of a phase that ends with a handoff record, by the role that writes it, carries one; send it again without report; nothing was recorded",
 		role, reported, issue)
-}
-
-func completionOfWords(reported Phase, issue string) string {
-	return fmt.Sprintf("this completion of phase %s of %s", reported, issue)
-}
-
-func ratingRequiredWords(what string) string {
-	return fmt.Sprintf("%s carries no rating of the plan, and the completion that ends the retro rates it: rate the plan the issue ran from %d (the plan cost the work) to %d (the plan fit the work) in planRating, say why in planReason, and send it again; nothing was recorded",
-		what, RatingLeast, RatingMost)
-}
-
-func ratingUnexpectedWords(what string) string {
-	return fmt.Sprintf("%s names planRating or planReason, and only the completion that ends the retro rates the plan; send it again without both, and nothing was recorded", what)
 }
 
 func invalidReturnToWords(returnTo int64) string {
