@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 // nextBranch is the issue branch of every StartAtBranch test.
@@ -109,13 +108,13 @@ func (f *branchFixture) advanceMain() string {
 }
 
 // start is StartAtBranch of the issue's branch in the fixture's workspace (startAt).
-func (f *branchFixture) start() (runtime.StartedAt, error) {
+func (f *branchFixture) start() (StartedAt, error) {
 	f.t.Helper()
 	return f.startAt(nextBranch)
 }
 
 // startAt is StartAtBranch of bookmark in the fixture's workspace, as the shim runs it (runner).
-func (f *branchFixture) startAt(bookmark string) (runtime.StartedAt, error) {
+func (f *branchFixture) startAt(bookmark string) (StartedAt, error) {
 	f.t.Helper()
 	return StartAtBranch(f.runner(), f.jj, f.ws, bookmark, "main", f.mergedHead)
 }
@@ -197,7 +196,7 @@ func assertStartAtBranchMovesToTheMovedBranch(t *testing.T, format string) {
 	if err != nil {
 		t.Fatalf("StartAtBranch: %v", err)
 	}
-	if want := (runtime.StartedAt{Moved: true, From: old, At: merged}); started != want {
+	if want := (StartedAt{Moved: true, From: old, At: merged}); started != want {
 		t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
 	}
 	if got := f.read("parents(@)"); got != merged {
@@ -229,7 +228,7 @@ func TestStartAtBranchMovesUnderJJsDefaultForUnreachableCommits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartAtBranch: %v", err)
 	}
-	if want := (runtime.StartedAt{Moved: true, From: old, At: merged}); started != want {
+	if want := (StartedAt{Moved: true, From: old, At: merged}); started != want {
 		t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
 	}
 	if got := f.inWorkspace("log", "-r", "parents(@)", "--no-graph", "-T", "commit_id"); got != merged {
@@ -260,7 +259,7 @@ func TestStartAtBranchStartsAtTheBranchsCommitNotARefNamedWithItsID(t *testing.T
 			if err != nil {
 				t.Fatalf("StartAtBranch: %v", err)
 			}
-			if want := (runtime.StartedAt{Moved: true, From: old, At: merged}); started != want {
+			if want := (StartedAt{Moved: true, From: old, At: merged}); started != want {
 				t.Errorf("StartAtBranch = %+v, want %+v", started, want)
 			}
 			if got := f.read("parents(@)"); got != merged {
@@ -511,7 +510,7 @@ func TestStartAtBranchChangesNothingWhereTheWorkspaceIsAtTheBranch(t *testing.T)
 	if err != nil {
 		t.Fatalf("the second StartAtBranch: %v", err)
 	}
-	if want := (runtime.StartedAt{From: at, At: merged}); started != want {
+	if want := (StartedAt{From: at, At: merged}); started != want {
 		t.Fatalf("the second StartAtBranch = %+v, want %+v", started, want)
 	}
 	if got := f.workingCopy(); got != at {
@@ -583,7 +582,7 @@ func TestStartAtBranchSnapshotsOnlyToReadTheWorkingCopyAndToMoveIt(t *testing.T)
 // on (0 for every one) runs with a file in the working copy that no snapshot has read, and how
 // many snapshots of the working copy those commands took: jj records an operation for each
 // snapshot that reads a change, so each such command that snapshots records one.
-func (f *branchFixture) snapshotsOfStart(first int) (runtime.StartedAt, int, error) {
+func (f *branchFixture) snapshotsOfStart(first int) (StartedAt, int, error) {
 	f.t.Helper()
 	run, ran := f.runner(), 0
 	edited := func(args ...string) (string, error) {
@@ -777,7 +776,7 @@ func TestStartAtBranchMovesPastAnotherWorkspacesWorkingCopy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartAtBranch: %v", err)
 	}
-	if want := (runtime.StartedAt{Moved: true, From: old, At: merged}); started != want {
+	if want := (StartedAt{Moved: true, From: old, At: merged}); started != want {
 		t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
 	}
 	if got := f.read("parents(@)"); got != merged {
@@ -814,7 +813,7 @@ func TestStartAtBranchMovesAfterAFetchLeftTheMergedHeadHeldByNothing(t *testing.
 	if err != nil {
 		t.Fatalf("the second StartAtBranch: %v", err)
 	}
-	if want := (runtime.StartedAt{Moved: true, From: old, At: merged}); started != want {
+	if want := (StartedAt{Moved: true, From: old, At: merged}); started != want {
 		t.Fatalf("the second StartAtBranch = %+v, want %+v", started, want)
 	}
 	if got := f.read("parents(@)"); got != merged {
@@ -838,7 +837,7 @@ func TestStartAtBranchMovesWhenTheBranchWasDeletedThenRecreated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartAtBranch: %v", err)
 	}
-	if want := (runtime.StartedAt{Moved: true, From: old, At: recreated}); started != want {
+	if want := (StartedAt{Moved: true, From: old, At: recreated}); started != want {
 		t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
 	}
 	if got := f.read("parents(@)"); got != recreated {
@@ -866,8 +865,8 @@ func (f *branchFixture) recreateBranch() string {
 
 // An empty merged head is refused before the start fetches or runs any jj command: without the
 // merged pull request's final head the start cannot tell that pull request's commits from work only
-// this workspace holds. The working copy does not move, and no bookmark is created or moved. The
-// wire refuses an empty mergedHead too (shimwire.StartAtBranch.Validate).
+// this workspace holds. The working copy does not move, and no bookmark is created or moved.
+// `legion working-copy` refuses --base without --merged-head too, before it runs anything.
 func TestStartAtBranchRefusesWithoutAMergedHead(t *testing.T) {
 	t.Parallel()
 	f := newBranchFixture(t)
@@ -911,7 +910,7 @@ func TestStartAtBranchMovesWhenTheCloneLacksTheMergedHead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartAtBranch: %v", err)
 	}
-	if want := (runtime.StartedAt{Moved: true, From: old, At: merged}); started != want {
+	if want := (StartedAt{Moved: true, From: old, At: merged}); started != want {
 		t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
 	}
 }
