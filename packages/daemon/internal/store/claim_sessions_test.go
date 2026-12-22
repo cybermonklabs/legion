@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // claimSessionsVersion is the version of the migration that made claim_sessions, so a test can
@@ -118,7 +119,7 @@ func TestTheFirstClaimHoldsASessionId(t *testing.T) {
 				}()
 			}
 			close(start)
-			wg.Wait()
+			testwait.Returns(t, "the two racing holds to end", wg.Wait)
 			if errs[0] != nil || errs[1] != nil {
 				t.Fatalf("race %d: the holds failed: %v, %v", race, errs[0], errs[1])
 			}

@@ -40,6 +40,10 @@ func (p *heldRoutePublisher) PublishEachWithin(_ context.Context, item contracts
 	return nil
 }
 
+func (*heldRoutePublisher) MaxPayload(context.Context) (int64, bool) {
+	return 0, false
+}
+
 func (p *heldRoutePublisher) count() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()

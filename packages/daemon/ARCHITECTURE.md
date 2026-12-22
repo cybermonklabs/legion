@@ -110,6 +110,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
   A task that needs others joins their work before its first step starts.
   An input's pass of its own last step lets that start happen but does not make the input done: in a task with no implementer, each testing or review step except acceptance records the input commits it read, and a failed attestation sends back only the inputs it names, then joins their corrected work again; in a task with an implementer, those steps attest only that task's own work.
+  A failure of an input already reworking the head the attester read does not restart the input.
+  The worker of its last implementation step gets the report in an Envoy message, and the report stays with that step's task text for the same head even if the input moves back again.
 
 - A task's branch is given under a lock on its generation's task rows: the first task to start takes the issue's branch, and each other task a branch named for its slug.
   GitHub keeps a branch and its commits whatever becomes of its task, so a generation never gives one name twice.
@@ -155,10 +157,12 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A claim keeps its session across restarts.
   A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
 
-- A phase worker may declare a wait, only on its own current run, for one minute to 24 hours from when the daemon records it; the daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.
+- A phase worker may declare a wait, only on its own current run, up to 24 hours from when the daemon records it; a wake time that has passed is due at once.
+  The daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.
   While the wait stands, the daemon's owed answer names it, so the session's phase reminder sends no ordinary reminder (`packages/pi-shared/ARCHITECTURE.md`), and the daemon sends no silence repair or backstop wake.
   The wait survives a restart of the same session, an idle release and a pod update.
-  News that reaches the session, by its own report or by a delivery, message, followed topic or CI result that wakes its released pod, new work, its wake time, a later declaration or a fresh session ends it, and so does whatever ends the step it waits in: the run's end or completion, a hold or stop of its task, a new generation, the issue leaving the workflow or its tree closing.
+  News that reaches the session, by its own report or by a delivery, message, followed topic or CI result that wakes its released pod, new work, its wake time, a later declaration or a fresh session ends it, and so does whatever ends the phase step it waits in: the run's end or completion, a hold or stop of its task, a new generation, the issue leaving the workflow or its tree closing.
+  The wait of an open retro of no phase of the issue's current run, beside the merge or after the close, belongs to its own retro run: that run's end, a new generation or a fresh session ends it, never the merge, the close, its tree's linger or a hold of its task at the merge, and it holds neither the merge nor the close.
   A pod-update message is no news.
   Each delayed end checks the declaration's id, so it never ends a later declaration.
   The lifecycle outbox delivers the time wake under tmux and Kubernetes alike.

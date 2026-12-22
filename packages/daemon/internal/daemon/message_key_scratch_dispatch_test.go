@@ -249,7 +249,7 @@ func TestAKeyInFlightAnswerIsTriedAgainWithTheSameKey(t *testing.T) {
 	if err := tx.Commit(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-done; err != nil {
+	if err := testwait.Receive(t, "the first request's answer", done); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(time.Hour)

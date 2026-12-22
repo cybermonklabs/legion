@@ -372,6 +372,7 @@ var wantLockSites = []string{
 	"internal/store/idle.go Store.ReleaseIdleIssue TransactScoped(treelock.Exclusive())",
 	"internal/store/idle.go Store.declinePodDelete TransactScoped(treelock.Exclusive())",
 	"internal/store/idle.go releaseIdleIssueTx treelock.Ensure(treelock.Ensure)",
+	"internal/store/issue_release.go NoteConfirmedIssueReleaseTx treelock.Ensure(treelock.Ensure)",
 	"internal/store/issue_release.go Store.issueRelease transactScoped(treelock.Exclusive())",
 	"internal/store/issue_suspend.go Store.IssueSuspension ReadScoped(treelock.Exclusive())",
 	"internal/store/pause.go Store.Pause TransactScoped(treelock.Exclusive())",
