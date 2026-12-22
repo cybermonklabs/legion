@@ -1,0 +1,12 @@
+# freshness-by-landing-time: a pass decides for a repository source by the epoch it landed in, not the epoch of the newest record it covered, so a pass that covered only older records decides for a source in its landing epoch, which violates latePassDecidesNothing.
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -337,7 +337,7 @@
+   // P as read before the source that covered a record of the source's epoch; else, when no pass
+   // before it covered one, the first pass after it, which covered the source or a later record.
+   def freshness(i: int): str =
+-    val inWindow = 1.to(i - 1).filter(j => src(j).kind == "pass" and src(j).covered == src(i).at)
++    val inWindow = 1.to(i - 1).filter(j => src(j).kind == "pass" and src(j).at == src(i).at)
+     val later = (i + 1).to(stream.length()).filter(j => src(j).kind == "pass")
+     val first = later.fold(NEVER, (m, j) => min2(m, j))
+     if (inWindow.exists(j => src(j).ok)) "fresh"

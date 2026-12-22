@@ -63,6 +63,7 @@ This model specifies the delivery promise of Envoy's native delivery: fan-out's 
 - Absence: the partition owner retires the context of a session away for the retention period, under the copy fence and the rule in force; the session's next tail check registers it again with a `context_retired` gap.
 
 - Repository authority: the owner writes pass records under the copy fence, a repository source waits for the pass that decides its project's freshness, and a stale project withholds the source with a `repository_withheld` marker.
+  A pass's freshness is its covered time, the stored time of ENVOY_NOTIFICATIONS' newest record when the pass read its names, not the time it landed, so a pass that lands late decides nothing for a source that record is stale for.
 
 ## Profiles
 
@@ -102,7 +103,7 @@ Every row's module takes each property's body from `promise` and imports no othe
 
 | Row | Module | Profile | Witnesses | Planted faults |
 | --- | --- | --- | --- | --- |
-| `delivery-promise` | `deliveryPromise` | `window`, `takeover`, `move`, `authority`, `absence` | `deliveredSeen`, `retentionGapSeen`, `contextRetiredGapSeen`, `repositoryWithheldGapSeen`, `quietFollowAfterTakeoverSeen`, `mergedViewSeen` | the first eight of the table below and `watermark-of-registration-alone` |
+| `delivery-promise` | `deliveryPromise` | `window`, `takeover`, `move`, `authority`, `absence` | `deliveredSeen`, `retentionGapSeen`, `contextRetiredGapSeen`, `repositoryWithheldGapSeen`, `quietFollowAfterTakeoverSeen`, `mergedViewSeen` | the first eight of the table below, `watermark-of-registration-alone` and `freshness-by-landing-time` |
 | `delivery-promise-restore-streams-direct-unregistered` | `restoreStreamsDirectUnregisteredRow` | `restoreStreamsDirectUnregistered` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `floor-under-old-stream-id`, `rebuild-from-newer-checkpoint`, `rebuild-stores-held-copy` |
 | `delivery-promise-restore-streams-direct-registered` | `restoreStreamsDirectRegisteredRow` | `restoreStreamsDirectRegistered` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `rebuild-from-newer-checkpoint`, `activation-at-kept-marker`, `rebuild-stores-held-copy` |
 | `delivery-promise-restore-streams-topic` | `restoreStreamsTopicRow` | `restoreStreamsTopic` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `rebuild-from-newer-checkpoint`, `rebuild-stores-held-copy` |
@@ -132,7 +133,7 @@ It also breaks the forced restart after a restore of `envoy_fanout` that puts an
 `fanout-rebuild-from-newer-position` changes the restore of `envoy_fanout`, which only `delivery-promise-restore-fanout` takes.
 `rebuild-stores-held-copy` changes the rebuild that follows every restore, so every split row lists it but the two `copy-kept-k0` rows: their restore keeps no mailbox message, so the rebuild finds no copy that the mailbox stream holds.
 
-Every row checks the nine hold properties; `delivery-promise` also runs `tracesDecode` and the scenario tests.
+Every row checks the nine hold properties; `delivery-promise` also checks `latePassDecidesNothing`, since only its `authority` profile publishes a repository source, and runs `tracesDecode` and the scenario tests.
 Every split row other than the `envoy_fanout` ones also sees `deliveredSeen`, `retentionGapSeen` and `storeLossGapSeen`; a restore of `envoy_fanout` loses no record, so `delivery-promise-restore-fanout` and the two `restart-fanout-restore` rows reach no `store_loss` gap.
 
 ## Properties
@@ -150,6 +151,7 @@ Each property is a non-temporal invariant with no `stage`, so `simulate` samples
 | `sourceOrder` | hold | Each session's copies and source markers appear in its mailboxes in source order, apart from the repeats fan-out stores once an earlier copy expired. |
 | `copiesOnce` | hold | No mailbox holds two unexpired messages of one kind for one source: the mailbox stream drops a write whose id its duplicate window holds, across a restore too, so fan-out stores again only a copy that expired. |
 | `rolledBackOwnerStoresNothing` | hold | An owner that activated, by takeover or by a restart, after the point to which a restore returns `envoy_fanout` or ENVOY_NOTIFICATIONS stores no copy or marker from that restore on until it activates again. |
+| `latePassDecidesNothing` | hold | Fan-out copies a repository source only once a pass naming P as read covered a record of the source's epoch or a later one, and withholds it only once a pass covered such a record, whatever epoch the pass landed in. |
 | `deliveredSeen` and the four `...GapSeen` | witness | A settled state with a delivered message, or with a gap of each kind. |
 | `quietFollowAfterTakeoverSeen` | witness | The new owner copied a message that only the quiet follow admits, and s1 holds it. |
 | `mergedViewSeen` | witness | N delivered, through its merged view, a copy only O's mailbox holds and O never handled. |
@@ -167,14 +169,17 @@ A copy stored before the last tick may expire.
 A read spans no tick, standing for the margins D and 2S of the watermark rule, and a read whose watermark is older than the clock reports a `retention` gap that covers each expired copy it passes.
 A new context takes the older watermark of its registration's and O's, and none when O's position names an old stream; a new `mailbox_stream_id` voids a context's watermark.
 Only the epochs that freshness and expiry read are kept: a repository source's and a pass record's, and a copy's; every other record and every marker carries epoch 0.
+A pass's covered epoch is the epoch of the stream's newest record; the profiles that take a pass, `takeover` and `authority`, hold no record of another kind stored after a tick, so that epoch is the record's own.
 
 Message ids: a copy's id is its mailbox, its kind and its source, and the mailbox stream drops a write whose id its duplicate window holds, an unexpired message of the same mailbox, kind and source; normal copying and the rebuild after a restore follow this one rule, so each stores again a copy that expired, which the window no longer holds.
 The duplicate window holds across a restore through a snapshot (`TestTheDuplicateWindowHoldsAcrossASnapshotRestore` in [`packages/envoy/internal/testnats`](../../../packages/envoy/internal/testnats/duplicate_window_live_test.go) pins it on three replicas of nats-server 2.15.4), so the rebuild after a restore also drops a copy that the stream holds unexpired, and stores again only a copy that the restore lost or that expired.
 Each session's digest record is keyed by the source, so a copy handled through another mailbox, or a copy that expired and that fan-out stored again, is a repeat.
 The records fan-out stores carry no message id; the fences condition them instead.
 
-Repository authority: an epoch of the clock is the 60 seconds of the freshness rule, so a pass in the source's epoch before it was stored at most 60 seconds before the source.
+Repository authority: an epoch of the clock is the 60 seconds of the freshness rule, so a pass whose covered record is of the source's epoch read its names at most 60 seconds before the source, and one whose covered record is of an older epoch more than 60 seconds before it, whenever it landed.
+The model takes a pass's read of its names and its landing in one step, so a pass lands late where the clock ticked after the newest record it covered.
 The set in force maps the repository to project P, which R's scope sees.
+The pass that put it in force was stored an epoch before the run's first record (`BEFORE_RUN`), as the replay's setup stores it, so a pass that covers no record of the run decides for none of its sources.
 
 ## What it leaves out
 
@@ -227,6 +232,7 @@ Each patch under [`faults/`](faults/) applies with `-p1` and gives a counterexam
 | `registration-not-landed-again` | `deliveredOrGap` | After a restore of ENVOY_NOTIFICATIONS alone, the source does not land a lost context record again, so fan-out never applies a registration committed before the restore and copies nothing to its context. |
 | `affected-by-replacing-registration` | `deliveredOrGap` | Fan-out judges a context affected by the revision of the registration it applies rather than by whether its head held a value at the restore. Its counterexample is the path of `replacedRegistrationTest`: the restore loses N's registration and a B message that only N accepts, the library registers N again before the source lands N's records, and fan-out applies only the replacement, whose revision is above `context_records_through`, so B gets no gap. |
 | `watermark-of-registration-alone` | `deliveredOrGap` | At a change of scope, N's first watermark is its registration's alone rather than the older of its registration's and O's, so N's merged view passes a copy of O's that expired unread with no `retention` gap. |
+| `freshness-by-landing-time` | `latePassDecidesNothing` | A pass decides for a repository source by the epoch it landed in rather than by the epoch of the newest record it covered, so a pass that read its names more than 60 seconds before the source decides for it. Its counterexample is the path of `latePassTest`: the run's first pass, which covers only the set in force's pass, decides for G2 in its own epoch. |
 | `rebuild-stores-held-copy` | `copiesOnce` | The rebuild after a restore stores again a copy whose id the restored mailbox stream still holds within its duplicate window, which nats-server drops as a duplicate. |
 
 The `ci` simulation searches each patched model for the counterexample of its named property.

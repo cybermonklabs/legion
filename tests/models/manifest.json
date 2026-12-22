@@ -342,6 +342,7 @@
         { "name": "sourceOrder", "kind": "hold" },
         { "name": "copiesOnce", "kind": "hold" },
         { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "latePassDecidesNothing", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "contextRetiredGapSeen", "kind": "witness" },
@@ -427,6 +428,11 @@
           "name": "watermark-of-registration-alone",
           "patch": "tests/models/delivery-promise/faults/watermark-of-registration-alone.patch",
           "violates": "deliveredOrGap"
+        },
+        {
+          "name": "freshness-by-landing-time",
+          "patch": "tests/models/delivery-promise/faults/freshness-by-landing-time.patch",
+          "violates": "latePassDecidesNothing"
         }
       ],
       "depths": {

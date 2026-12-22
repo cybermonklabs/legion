@@ -27,6 +27,9 @@ module promise {
   // The restored_through of a mailbox stream identity that no restore created: catch-up's tail
   // answer names none for it.
   pure val NO_RESTORE = -1
+  // The epoch of the records a run starts after, which its stream leaves out: an epoch before its
+  // first record, as the authority profile's set in force comes from a pass stored then.
+  pure val BEFORE_RUN = -1
 
   // ------------------------------------------------------------------ state
 
@@ -37,9 +40,11 @@ module promise {
   // is a repository-authority pass record, ok when it names project P as read. term is the
   // fan-out term that wrote it under the copy fence, 0 for a record the catch-up service stores.
   // at is the retention-clock epoch a repository source or a pass record was stored in, which
-  // freshness reads, and 0 on any other record. lost marks a record a restore of the stream
-  // lost: it keeps its position, which names the publication, and no reader finds it.
-  type Src = { kind: str, ctx: str, topic: str, topics: Set[str], rev: int, named: int, ok: bool, term: int, at: int, lost: bool }
+  // freshness and a later pass's covered epoch read, and 0 on any other record. covered is a
+  // pass's covered epoch: the at of ENVOY_NOTIFICATIONS' newest record, which the pass reads before
+  // its reads of Cipher (newestAt); 0 on any other record. lost marks a record a restore of the
+  // stream lost: it keeps its position, which names the publication, and no reader finds it.
+  type Src = { kind: str, ctx: str, topic: str, topics: Set[str], rev: int, named: int, ok: bool, term: int, at: int, covered: int, lost: bool }
   // One message of ENVOY_MAILBOXES at a mailbox sequence, its list index plus one: a "copy" of
   // the source at src, or a marker: "register" (the registration record at src),
   // "repository_withheld" (the withheld source at src), "stream_replaced" (cover holds the
@@ -117,7 +122,7 @@ module promise {
 
   // ------------------------------------------------------------------ constructors
 
-  pure val NO_SRC: Src = { kind: "", ctx: "", topic: "", topics: Set(), rev: 0, named: 0, ok: false, term: 0, at: 0, lost: false }
+  pure val NO_SRC: Src = { kind: "", ctx: "", topic: "", topics: Set(), rev: 0, named: 0, ok: false, term: 0, at: 0, covered: 0, lost: false }
   pure def msg(topic: str): Src = { ...NO_SRC, kind: "msg", topic: topic }
   pure def follow(c: str, topic: str): Src = { ...NO_SRC, kind: "follow", ctx: c, topic: topic }
   pure def newItem(c: str, kind: str, i: int, cover: Set[int], term: int, at: int): Item =
@@ -327,10 +332,12 @@ module promise {
 
   // ------------------------------------------------------------------ repository authority
 
-  // P's freshness for the repository source at i: a pass naming P as read in the source's epoch
-  // before it; else, when no pass at all is in that epoch before it, the first pass after it.
+  // P's freshness for the repository source at i, by the epoch each pass covered, not the one it
+  // landed in, so a pass that lands late decides nothing where its reads are stale: a pass naming
+  // P as read before the source that covered a record of the source's epoch; else, when no pass
+  // before it covered one, the first pass after it, which covered the source or a later record.
   def freshness(i: int): str =
-    val inWindow = 1.to(i - 1).filter(j => src(j).kind == "pass" and src(j).at == src(i).at)
+    val inWindow = 1.to(i - 1).filter(j => src(j).kind == "pass" and src(j).covered == src(i).at)
     val later = (i + 1).to(stream.length()).filter(j => src(j).kind == "pass")
     val first = later.fold(NEVER, (m, j) => min2(m, j))
     if (inWindow.exists(j => src(j).ok)) "fresh"
@@ -343,6 +350,10 @@ module promise {
 
   // A pass is required while a repository source waits for one.
   def passRequired: bool = everything.exists(i => held(i))
+
+  // The epoch a pass covers: that of ENVOY_NOTIFICATIONS' newest record, which it reads before its
+  // reads of Cipher.
+  def newestAt: int = if (stream.length() == 0) BEFORE_RUN else src(stream.length()).at
 
   // ------------------------------------------------------------------ fan-out
 
@@ -579,12 +590,14 @@ module promise {
       env' = env, stream' = stream, fate' = fate,
     }
 
-  // The repository-authority writer's pass record, under the copy fence.
+  // The repository-authority writer's pass record, under the copy fence. The model takes the
+  // pass's read of its names and its landing in one step, so a pass lands late where the clock
+  // ticked after the newest record it covered.
   action writerPass(t: int, ok: bool): bool = all {
     proc(t).role == "active",
     passRequired or allowed("pass"),
     if (copyFence.term == t) all {
-      stream' = stream.append({ ...NO_SRC, kind: "pass", ok: ok, term: t, at: now }),
+      stream' = stream.append({ ...NO_SRC, kind: "pass", ok: ok, term: t, at: now, covered: newestAt }),
       env' = if (passRequired) env else spend("pass"),
       fanout' = fanout,
     } else all {
@@ -1227,18 +1240,29 @@ module promise {
   def copiesOnceHolds: bool = items.indices().forall(a => items.indices().forall(b =>
     (a < b and items[a].src > 0 and items[a].ctx == items[b].ctx and items[a].kind == items[b].kind and
       items[a].src == items[b].src) implies items[a].expired))
+
+  // No late pass decides: fan-out copies a repository source only once a pass naming P as read
+  // covered a record of the source's epoch or a later one, and withholds it only once a pass
+  // covered such a record. A pass that covered only records of an older epoch read its names more
+  // than 60 seconds before the source, whenever it landed.
+  def latePassDecidesNothingHolds: bool = items.indices().forall(a =>
+    if (items[a].kind != "copy" and items[a].kind != "repository_withheld") true
+    else if (src(items[a].src).topic != "G") true
+    else everything.exists(j => src(j).kind == "pass" and src(j).covered >= src(items[a].src).at and
+      (src(j).ok or items[a].kind == "repository_withheld")))
 }
 
 // The model of the manifest's row delivery-promise: its initial states over the profiles without
 // a restore, its step, its properties and the scenario tests. Each other row below checks these
-// properties over the profiles of one restore form (README.md, "Rows").
+// properties but latePassDecidesNothing over the profiles of one restore form (README.md, "Rows").
 module deliveryPromise {
   import promise.*
 
   action init = nondet p = Set("window", "takeover", "move", "authority", "absence").oneOf() initProfile(p)
   action step = systemStep
 
-  // The nine hold properties, whose bodies module promise defines.
+  // The ten hold properties, whose bodies module promise defines. latePassDecidesNothing is this
+  // row's alone: only its authority profile publishes a repository source.
   invariant deliveredOrGap = deliveredOrGapHolds
   invariant othersUndelayed = othersUndelayedHolds
   invariant windowNoLoss = windowNoLossHolds
@@ -1248,6 +1272,7 @@ module deliveryPromise {
   invariant sourceOrder = sourceOrderHolds
   invariant copiesOnce = copiesOnceHolds
   invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant latePassDecidesNothing = latePassDecidesNothingHolds
 
   // Witnesses that each outcome, and the mechanisms the faults break, are reachable.
   observation deliveredSeen = settledWith("delivered")
@@ -1608,13 +1633,24 @@ module deliveryPromise {
     .then(copyStep(1)).then(commitStep(1))
     .expect(settled and promiseFor("s1") and proc(1).role == "stopped" and quietFollowApplies and formerOwnerRefused)
 
-  // A pass that names P as failed makes P stale for the next repository source, which R gets as
-  // a repository_withheld gap.
+  // A repository source waits for the first pass after it, which names P as failed: P is stale
+  // for the source, which R gets as a repository_withheld gap.
   run withheldTest = initProfile("authority")
-    .then(writerPass(1, false)).then(publish(msg("G")))
+    .then(publish(msg("G"))).then(writerPass(1, false))
     .then(copyStep(1)).then(commitStep(1)).then(copyStep(1)).then(commitStep(1))
     .then(handleLive("R"))
-    .expect(settled and promiseFor("s2") and fate.get(("s2", 2)) == "repository_withheld")
+    .expect(settled and promiseFor("s2") and fate.get(("s2", 1)) == "repository_withheld")
+
+  // The run's first pass covers the set in force's pass, an epoch before the run, so it decides
+  // nothing for G2 in its own epoch, and G2 waits for the next pass. That pass covers G2 but lands
+  // after the tick, in G4's epoch: it landed late, decides nothing for G4, and G4 waits again.
+  run latePassTest = initProfile("authority")
+    .then(writerPass(1, true)).then(publish(msg("G"))).then(copyStep(1)).then(commitStep(1))
+    .expect(held(2) and passRequired)
+    .then(tick).then(writerPass(1, true)).then(publish(msg("G")))
+    .expect(src(3).at == 1 and src(3).covered == 0 and not(held(2)) and held(4))
+    .then(copyStep(1)).then(commitStep(1)).then(copyStep(1)).then(commitStep(1))
+    .expect(proc(1).cur == 4 and not(copyEnabled(1)) and passRequired and latePassDecidesNothing)
 
   // O returns after the retention period: its expired copy gets a retention gap, and the source
   // published while its context was retired gets a context_retired gap.
@@ -1645,7 +1681,8 @@ module deliveryPromise {
     .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "retention" and copiesOnce)
 }
 
-// The rows of the restore profiles: each declares deliveryPromise's properties over one split
+// The rows of the restore profiles: each declares deliveryPromise's properties but
+// latePassDecidesNothing, since a restore profile publishes no repository source, over one split
 // profile (SPLITS), with the witnesses that split reaches, so that each row's TLC run fits the ci
 // limit on CI's legs. Each takes the bodies from module promise, as deliveryPromise does, and
 // imports no other row's module: `quint compile --target=tlaplus`, which TLC reads, fails to
