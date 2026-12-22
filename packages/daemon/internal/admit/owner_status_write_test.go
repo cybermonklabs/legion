@@ -490,12 +490,13 @@ func TestTheOwningArchitectsDoneOnAChildTakesItOutOfTheWorkflow(t *testing.T) {
 	}
 }
 
-// The owning architect's backlog, icebox or triage on a child takes it out of the workflow as a
-// person's does: each claim of the child is suspended with its session, for a later todo to
-// resume, its pod goes, and the architect above it hears child-status.
-func TestTheOwningArchitectsBacklogIceboxOrTriageOnAChildSuspendsItsClaims(t *testing.T) {
+// The owning architect's icebox or triage on a child takes it out of the workflow as a person's
+// does: each claim of the child is suspended with its session, for a later todo to resume, its pod
+// goes, and the architect above it hears child-status. Its backlog is no leave: Dispatch takes a
+// backlog only from a person or the controller, and a backlog stops the child in the workflow (R36).
+func TestTheOwningArchitectsIceboxOrTriageOnAChildSuspendsItsClaims(t *testing.T) {
 	t.Parallel()
-	for _, status := range []string{"backlog", "icebox", "triage"} {
+	for _, status := range []string{"icebox", "triage"} {
 		t.Run(status, func(t *testing.T) {
 			rig := seedOwnerTree(t, nil)
 			rig.write(ownerChild, status, rootArchitect)
@@ -690,7 +691,7 @@ func TestTheOwningArchitectsIceboxThenDoneEndsAtDone(t *testing.T) {
 // move.
 func TestTheOwningArchitectsMoveEndsTheWaitOfAMergedAncestor(t *testing.T) {
 	t.Parallel()
-	for _, status := range []string{record.DoneStatus, "backlog"} {
+	for _, status := range []string{record.DoneStatus, "icebox"} {
 		t.Run(status, func(t *testing.T) {
 			rig := seedOwnerTree(t, func(issues map[string]*record.Issue) {
 				child := issues[ownerChild]
@@ -873,7 +874,7 @@ func (r *ownerRig) outcome() moveOutcome {
 func TestTheOwningArchitectsMoveInALingeringTreeIsAPersonsMove(t *testing.T) {
 	t.Parallel()
 	until := fixedNow.Add(time.Hour)
-	for _, status := range []string{record.DoneStatus, "backlog"} {
+	for _, status := range []string{record.DoneStatus, "icebox"} {
 		t.Run(status, func(t *testing.T) {
 			move := func(session string) moveOutcome {
 				rig := seedOwnerTree(t, func(issues map[string]*record.Issue) {
