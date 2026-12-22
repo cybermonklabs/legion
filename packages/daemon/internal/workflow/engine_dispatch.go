@@ -455,8 +455,8 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 // environment or managing tree, is the owning architect's move of issue out of the workflow,
 // which sessionStatusWrite does not set back. Four conditions make it one:
 //   - The status is done, backlog, icebox or triage (record.OutOfWorkflow).
-//   - The issue is not the root of its environment tree, which leaves the workflow only by the
-//     architect's sign-off or close_root.
+//   - The issue is not the root of its environment tree, whose architect ends the workflow by
+//     sign-off or close_root, not by a status write.
 //   - A done is of a child whose current generation's work has not merged: a merged child closes
 //     by its checks or a person (closesByChecks), so its architect's done is set back, and it is
 //     told why.
@@ -486,10 +486,8 @@ func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue reco
 	return true, nil
 }
 
-// architectOwns says whether the architect of architect, an issue of issue's managing tree,
-// owns issue by the rule of the API's operations on a child (record.OwnsUnder). The managing
-// root's architect owns every issue that tree manages if its root still manages itself, and a
-// sub-architect is judged over the managing tree's records.
+// architectOwns uses the API's child ownership rule so a Dispatch status write gives no broader
+// authority than a daemon request on the same issue.
 func (e *Engine) architectOwns(ctx context.Context, tx pgx.Tx, issue record.Issue, architect string) (bool, error) {
 	tree, err := record.ReadManagingTree(ctx, e.store, tx, issue)
 	if err != nil {

@@ -15,10 +15,8 @@ const issueMoveRightsText = "An architect cannot detach or give away a Legion ch
 
 var issueMoveRefusal = apicode.Refusal{Condition: apicode.TreeMoveForbidden, Code: apicode.TreeMoveNotPermitted}
 
-// Membership follows the authority chain even across a project boundary so a
-// foreign tree still protects its children. An architect role grants nothing
-// past the first boundary.
-var moveScopeSQL = issueAuthorityScopeChain + treeScopeResult("")
+// A foreign Legion tree still protects its children, but a role grants nothing past the first project boundary.
+var moveScopeSQL = issueAuthorityScopeChain + treeScopeRootSQL("") + treeScopeResult
 
 func authorizeIssueMove(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, labels *[]string, knownController bool) (controller bool, err error) {
 	if !step.changesParent() || personOrStatusRepair(writer) || writer.provesProjectDaemon(step.project) {
@@ -73,13 +71,13 @@ func needsUnlistedStatusCheck(writer issueWriter, status string) bool {
 	}
 }
 
-func unlistedStatusChecked(writer issueWriter, project, status string) bool {
+func checksLegionStatusAcrossProjects(writer issueWriter, project, status string) bool {
 	return needsUnlistedStatusCheck(writer, status) && !writer.provesProjectDaemon(project)
 }
 
 func authorizeUnlistedLegionStatus(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, labels *[]string) (statusAuthorization, error) {
 	status := *step.statusAfter
-	if !unlistedStatusChecked(writer, step.project, status) {
+	if !checksLegionStatusAcrossProjects(writer, step.project, status) {
 		return statusAuthorization{}, nil
 	}
 	before, err := readChildStatusScope(ctx, q, step.key, step.parentBefore, nil, "")
@@ -93,7 +91,13 @@ func authorizeUnlistedLegionStatus(ctx context.Context, q queryer, writer issueW
 		}
 	}
 	if !before.managed() {
-		return statusAuthorization{}, nil
+		protected, err := inForeignLegionTree(ctx, q, step)
+		if err != nil {
+			return statusAuthorization{}, err
+		}
+		if !protected {
+			return statusAuthorization{}, nil
+		}
 	}
 	controller, err := readStatusController(ctx, q, writer, step.project)
 	if err != nil || controller {

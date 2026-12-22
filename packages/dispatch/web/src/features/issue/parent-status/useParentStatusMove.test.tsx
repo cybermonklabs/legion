@@ -335,6 +335,7 @@ const acme4WithOpenChild: Pick<IssueDetails, "children"> = {
   children: [
     {
       active_at: "2026-09-09T00:00:00Z",
+      blockers: [],
       external_links: [],
       key: "ACME-5",
       status: "todo",

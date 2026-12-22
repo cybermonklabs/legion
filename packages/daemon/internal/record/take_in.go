@@ -38,6 +38,30 @@ type TakeIn struct {
 	RefusalCode, RefusalMessage    string
 }
 
+func (t *TakeIn) MatchesTarget(issue, tree, parent string) bool {
+	return t.Issue == issue && t.Tree == tree && t.Parent == parent
+}
+
+func (t *TakeIn) MatchesRequest(issue, tree, parent, session, task string, includeChildren bool) bool {
+	return t.MatchesTarget(issue, tree, parent) && (t.State == TakeInAcknowledged ||
+		t.Session == session && t.Task == task && t.IncludeChildren == includeChildren)
+}
+
+func TakeoverPlanVersion(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (int, bool, error) {
+	var version int
+	err := tx.QueryRow(ctx, `select version from (
+		select version, source from issue_plans
+		where issue = $1 and generation = $2 order by version desc limit 1
+	) latest where source = 'owner'`, issue, int64(generation)).Scan(&version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("read the plans in force of %s: %w", issue, err)
+	}
+	return version, true, nil
+}
+
 func (s *Postgres) TakeIn(ctx context.Context, tx pgx.Tx, operation string) (*TakeIn, error) {
 	t := TakeIn{Operation: operation}
 	err := tx.QueryRow(ctx, `select issue, tree, coalesce(parent, ''), expected_parent, session, task, block_id, include_children, issues,
@@ -82,20 +106,15 @@ func (s *Postgres) PutTakeIn(ctx context.Context, tx pgx.Tx, t TakeIn) error {
 }
 
 func (s *Postgres) SettleTakeIn(ctx context.Context, tx pgx.Tx, t TakeIn, moved map[string]uint64) error {
-	var generation *uint64
-	if t.State == TakeInTaken {
-		g := moved[t.Issue]
-		generation = &g
-	}
 	if moved == nil {
 		moved = map[string]uint64{}
 	}
-	tag, err := tx.Exec(ctx, `update take_ins set state = $2, generation = $3, moved = $4,
-		refusal_code = $5, refusal_message = $6,
-		issues = case when $2 <> 'taken' then issues when kind = 'takeover' then $7::text[]
-			else array(select unnest(issues) union select jsonb_object_keys($4) order by 1) end
+	tag, err := tx.Exec(ctx, `update take_ins set state = $2, moved = $3,
+		refusal_code = $4, refusal_message = $5,
+		issues = case when $2 <> 'taken' then issues when kind = 'takeover' then $6::text[]
+			else array(select unnest(issues) union select jsonb_object_keys($3) order by 1) end
 		where operation = $1 and state = 'pending'`,
-		t.Operation, t.State, generation, moved, t.RefusalCode, t.RefusalMessage, t.Issues)
+		t.Operation, t.State, moved, t.RefusalCode, t.RefusalMessage, t.Issues)
 	noteRowsWritten(ctx, tag)
 	return err
 }

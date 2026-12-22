@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -99,6 +100,11 @@ func requireReopenedRuleParent(t *testing.T, rig ruleRig, parent string) {
 	}
 }
 
+// An agent's reopen of a closed child in a listed tree is refused through every door, and so is a
+// person's pod's: its token holds the person scope, but its agent acts for its person and is not
+// that person (model.Credential.IsPerson). The person's own credentials, a person-scoped broker
+// token, the pod's token's twin but for PersonPod, and a personal token holding person, reopen the
+// child in every tree.
 func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{parentStatusRuleProjects: []string{ruleProject}, documentClock: clocktest.Held()})
@@ -108,6 +114,33 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 		token := liveNamedToken(agent.jkt)
 		token.Projects = []string{project}
 		rig.broker.Says(project, token)
+	}
+	const podToken, personToken = "person-pod-token", "person-scoped-token"
+	pod := personScopedTokenAnswer(agent.jkt)
+	pod.PersonPod = true
+	rig.broker.Says(podToken, pod)
+	rig.broker.Says(personToken, personScopedTokenAnswer(agent.jkt))
+	personal := personalTokenHolding(t, rig.database, model.ScopePerson)
+	presenting := func(token func(project string) string) func(t *testing.T, method, path, project string, body map[string]any) *httptest.ResponseRecorder {
+		return func(t *testing.T, method, path, project string, body map[string]any) *httptest.ResponseRecorder {
+			return rig.serve(agent.presenting(t, method, path, token(project), body))
+		}
+	}
+	writers := []struct {
+		name string
+		// person is a writer the rule takes as the person: its reopen is taken in every tree.
+		person bool
+		// plainPatchOnly writes through the two plain PATCH doors alone.
+		plainPatchOnly bool
+		serve          func(t *testing.T, method, path, project string, body map[string]any) *httptest.ResponseRecorder
+	}{
+		{name: "agent", serve: presenting(func(project string) string { return project })},
+		{name: "person's pod", serve: presenting(func(string) string { return podToken })},
+		{name: "person-scoped token", person: true, serve: presenting(func(string) string { return personToken })},
+		{name: "personal token", person: true, plainPatchOnly: true, serve: func(t *testing.T, method, path, _ string, body map[string]any) *httptest.ResponseRecorder {
+			body["actor"] = map[string]any{"kind": "session", "id": "ses_reopen_personal"}
+			return rig.serve(brokerRequest(t, method, path, body, "Bearer "+personal, ""))
+		}},
 	}
 	issues := ruleRig{handler: rig.handler, database: rig.database}
 	for _, tree := range []struct {
@@ -120,51 +153,61 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 		{"entirely unlisted tree", ruleUnlistedProject, ruleUnlistedProject, "done", false},
 	} {
 		t.Run(tree.name, func(t *testing.T) {
-			for _, door := range []struct{ name, method, version, suffix string }{
-				{"v1 patch", http.MethodPatch, "v1", ""},
-				{"v2 patch", http.MethodPatch, "v2", ""},
-				{"v1 marked write", http.MethodPost, "v1", "/status-writes"},
-				{"v2 marked write", http.MethodPost, "v2", "/status-writes"},
-				{"v1 status change", http.MethodPost, "v1", "/status-change"},
-				{"v2 cascade", http.MethodPatch, "v2", ""},
+			for _, door := range []struct {
+				name, method, version, suffix string
+				// includeChildren asks the v2 PATCH to cascade the status to the children.
+				includeChildren bool
+			}{
+				{name: "v1 patch", method: http.MethodPatch, version: "v1"},
+				{name: "v2 patch", method: http.MethodPatch, version: "v2"},
+				{name: "v1 marked write", method: http.MethodPost, version: "v1", suffix: "/status-writes"},
+				{name: "v2 marked write", method: http.MethodPost, version: "v2", suffix: "/status-writes"},
+				{name: "v1 status change", method: http.MethodPost, version: "v1", suffix: "/status-change"},
+				{name: "v2 cascade", method: http.MethodPatch, version: "v2", includeChildren: true},
 			} {
-				t.Run(door.name, func(t *testing.T) {
-					label := door.name + " " + tree.name
-					parent := issues.fileIn(t, tree.parentProject, label+" parent", "in_progress", "")
-					under := parent
-					if tree.parentProject != tree.childProject {
-						under = issues.fileIn(t, tree.childProject, label+" middle", "in_progress", parent)
+				plainPatch := door.method == http.MethodPatch && door.suffix == "" && !door.includeChildren
+				for _, writer := range writers {
+					if writer.plainPatchOnly && !plainPatch {
+						continue
 					}
-					child := issues.fileIn(t, tree.childProject, label+" child", "done", under)
-					if under != parent {
-						setIssueStatus(t, rig.handler, under, "done")
-					}
-					if tree.parentStatus == "done" {
-						setIssueStatus(t, rig.handler, parent, "done")
-					}
-					body := map[string]any{"status": "todo"}
-					if door.suffix == "/status-writes" {
-						body["write_id"] = uuid.NewString()
-						body["expected_sequence"] = issueLastSeq(t, rig.database, child)
-					}
-					if door.name == "v2 cascade" {
-						body["include_children"] = true
-					}
-					path := "/api/" + door.version + "/issues/" + child + door.suffix
-					got := rig.serve(agent.presenting(t, door.method, path, tree.childProject, body))
-					want := "todo"
-					if tree.refused {
-						want = "done"
-						requireChildStatusRefusal(t, got, "STATUS_WRITE_NOT_PERMITTED", "closed child")
-					} else {
-						requireTaken(t, "reopen outside listed projects", got, http.StatusOK)
-					}
-					read := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+child, nil)
-					requireTaken(t, "read child status", read, http.StatusOK)
-					if status := decodeBody[model.Issue](t, read).Status; status != want {
-						t.Errorf("child after %s: %s, want %s", door.name, status, want)
-					}
-				})
+					t.Run(door.name+"/"+writer.name, func(t *testing.T) {
+						label := door.name + " " + writer.name + " " + tree.name
+						parent := issues.fileIn(t, tree.parentProject, label+" parent", "in_progress", "")
+						under := parent
+						if tree.parentProject != tree.childProject {
+							under = issues.fileIn(t, tree.childProject, label+" middle", "in_progress", parent)
+						}
+						child := issues.fileIn(t, tree.childProject, label+" child", "done", under)
+						if under != parent {
+							setIssueStatus(t, rig.handler, under, "done")
+						}
+						if tree.parentStatus == "done" {
+							setIssueStatus(t, rig.handler, parent, "done")
+						}
+						body := map[string]any{"status": "todo"}
+						if door.suffix == "/status-writes" {
+							body["write_id"] = uuid.NewString()
+							body["expected_sequence"] = issueLastSeq(t, rig.database, child)
+						}
+						if door.includeChildren {
+							body["include_children"] = true
+						}
+						path := "/api/" + door.version + "/issues/" + child + door.suffix
+						got := writer.serve(t, door.method, path, tree.childProject, body)
+						want := "todo"
+						if tree.refused && !writer.person {
+							want = "done"
+							requireChildStatusRefusal(t, got, "STATUS_WRITE_NOT_PERMITTED", "closed child")
+						} else {
+							requireTaken(t, "reopen by the "+writer.name, got, http.StatusOK)
+						}
+						read := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+child, nil)
+						requireTaken(t, "read child status", read, http.StatusOK)
+						if status := decodeBody[model.Issue](t, read).Status; status != want {
+							t.Errorf("child after %s by the %s: %s, want %s", door.name, writer.name, status, want)
+						}
+					})
+				}
 			}
 		})
 	}
@@ -177,11 +220,14 @@ func TestADaemonCanOnlyUndoItsOwnFencedAcceptanceClose(t *testing.T) {
 	daemon := liveDaemonToken(agent.jkt)
 	claimed := liveNamedToken(agent.jkt)
 	claimed.Session = daemon.Session
-	const ownDaemon, unscopedSession, otherDaemon, personAgent = "proven-daemon", "session-without-daemon-scope", "other-project-daemon", "person-scoped-token"
+	const ownDaemon, unscopedSession, otherDaemon, personAgent, personPod = "proven-daemon", "session-without-daemon-scope", "other-project-daemon", "person-scoped-token", "person-pod-token"
 	rig.broker.Says(ownDaemon, daemon)
 	rig.broker.Says(unscopedSession, claimed)
 	rig.broker.Says(otherDaemon, liveDaemonTokenOf(agent.jkt, ruleUnlistedProject))
 	rig.broker.Says(personAgent, personScopedTokenAnswer(agent.jkt))
+	pod := personScopedTokenAnswer(agent.jkt)
+	pod.PersonPod = true
+	rig.broker.Says(personPod, pod)
 	createTestProject(t, rig.handler, brokerTestProject, ruleUnlistedProject)
 	issues := ruleRig{handler: rig.handler, database: rig.database}
 	parent := issues.fileIn(t, brokerTestProject, "Tree containing closed issues", "in_progress", "")
@@ -276,12 +322,30 @@ func TestADaemonCanOnlyUndoItsOwnFencedAcceptanceClose(t *testing.T) {
 		setIssueStatus(t, rig.handler, key, "done")
 		refuse(t, key, ownDaemon, fenced(t, key, "in_progress"), "STATUS_WRITE_NOT_PERMITTED")
 	})
-	// A person's close of an ancestor after the acceptance close keeps the ancestor closed, whatever
-	// credential the person writes with: a cookie records a user actor, and both bearers record a
-	// session actor.
+	// A person's pod's token holds the person scope, but its agent acts for its person and is not
+	// that person (model.Credential.PersonPod): its close of an ancestor after the acceptance close
+	// is no person's close, so the daemon's undo is taken, and its reopen repairs the ancestor. The
+	// person-scoped broker token and the personal token below, which are the person's own, keep
+	// the undo as it stands.
+	t.Run("an-ancestor-closed-by-a-persons-pod", func(t *testing.T) {
+		ancestor := issues.fileIn(t, brokerTestProject, "Ancestor a person's pod closes", "in_progress", "")
+		key := issues.fileIn(t, brokerTestProject, "Acceptance below the pod's close", "in_progress", ancestor)
+		body := map[string]any{"status": "done", "expected_sequence": issueLastSeq(t, rig.database, key), "refuse_open_foreign_children": true}
+		requireTaken(t, "write the daemon's acceptance", write(t, key, ownDaemon, body), http.StatusOK)
+		requireTaken(t, "the pod's close of the ancestor", write(t, ancestor, personPod, map[string]any{"status": "done"}), http.StatusOK)
+		requireTaken(t, "the daemon's undo", write(t, key, ownDaemon, fenced(t, key, "in_progress")), http.StatusOK)
+		issues.requireIssue(t, key, "in_progress", ancestor)
+		issues.requireIssue(t, ancestor, "in_progress", "")
+	})
+	// A person's close of an ancestor after the acceptance close supersedes the daemon's undo,
+	// whatever credential the person writes with: a cookie records a user actor, and both bearers
+	// record a session actor that closed_by_person marks. The undo, through either PATCH version,
+	// is an accepted no-change: 200 with the child as it stands, done, and no event on the child or
+	// the ancestor, so nothing that reads them starts work again. A person's reopen of the child
+	// afterwards is a fresh reopen, which repairs the closed ancestor to in_progress.
 	t.Run("superseded-by-a-persons-later-close", func(t *testing.T) {
 		personal := personalTokenHolding(t, rig.database, model.ScopePerson)
-		for _, closer := range []struct {
+		closers := []struct {
 			name  string
 			close func(t *testing.T, key string) *httptest.ResponseRecorder
 		}{
@@ -295,17 +359,34 @@ func TestADaemonCanOnlyUndoItsOwnFencedAcceptanceClose(t *testing.T) {
 				body := map[string]any{"status": "done", "actor": map[string]any{"kind": "session", "id": "ses_undo_personal"}}
 				return rig.serve(brokerRequest(t, http.MethodPatch, "/api/v1/issues/"+key, body, "Bearer "+personal, ""))
 			}},
-		} {
-			t.Run(closer.name, func(t *testing.T) {
-				ancestor := issues.fileIn(t, brokerTestProject, "Ancestor a person closes, "+closer.name, "in_progress", "")
-				key := issues.fileIn(t, brokerTestProject, "Acceptance below it, "+closer.name, "in_progress", ancestor)
-				body := map[string]any{"status": "done", "expected_sequence": issueLastSeq(t, rig.database, key), "refuse_open_foreign_children": true}
-				requireTaken(t, "write the daemon's acceptance", write(t, key, ownDaemon, body), http.StatusOK)
-				requireTaken(t, "the person's close of the ancestor", closer.close(t, ancestor), http.StatusOK)
-				requireRefused(t, write(t, key, ownDaemon, fenced(t, key, "in_progress")), http.StatusConflict, "ACCEPTANCE_UNDO_SUPERSEDED")
-				issues.requireIssue(t, key, "done", ancestor)
-				issues.requireIssue(t, ancestor, "done", "")
-			})
+		}
+		for _, version := range []string{"v1", "v2"} {
+			for _, closer := range closers {
+				t.Run(version+"/"+closer.name, func(t *testing.T) {
+					ancestor := issues.fileIn(t, brokerTestProject, "Ancestor a person closes, "+version+", "+closer.name, "in_progress", "")
+					key := issues.fileIn(t, brokerTestProject, "Acceptance below it, "+version+", "+closer.name, "in_progress", ancestor)
+					body := map[string]any{"status": "done", "expected_sequence": issueLastSeq(t, rig.database, key), "refuse_open_foreign_children": true}
+					requireTaken(t, "write the daemon's acceptance", write(t, key, ownDaemon, body), http.StatusOK)
+					requireTaken(t, "the person's close of the ancestor", closer.close(t, ancestor), http.StatusOK)
+					before := issueLastSeqs(t, rig.database, key, ancestor)
+
+					undone := rig.serve(agent.presenting(t, http.MethodPatch, "/api/"+version+"/issues/"+key, ownDaemon, fenced(t, key, "in_progress")))
+					requireTaken(t, "the superseded undo", undone, http.StatusOK)
+					if answered := decodeBody[model.Issue](t, undone); answered.Status != "done" || answered.LastSeq != before[key] {
+						t.Errorf("the superseded undo answered %s at sequence %d, want the child as it stands: done at %d", answered.Status, answered.LastSeq, before[key])
+					}
+					if after := issueLastSeqs(t, rig.database, key, ancestor); !maps.Equal(after, before) {
+						t.Errorf("the superseded undo moved the sequences %v to %v, want no event on the child or the ancestor", before, after)
+					}
+					issues.requireIssue(t, key, "done", ancestor)
+					issues.requireIssue(t, ancestor, "done", "")
+
+					reopened := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/"+version+"/issues/"+key, map[string]string{"status": "todo"}, "alice")
+					requireTaken(t, "a person's fresh reopen of the child", reopened, http.StatusOK)
+					issues.requireIssue(t, key, "todo", ancestor)
+					issues.requireIssue(t, ancestor, "in_progress", "")
+				})
+			}
 		}
 	})
 }

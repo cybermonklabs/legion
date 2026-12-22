@@ -3337,6 +3337,7 @@ const issueWithOpenChild: IssueDetails = {
   children: [
     {
       active_at: "2026-09-09T00:00:00Z",
+      blockers: [],
       external_links: [],
       key: "CORE-2",
       status: "todo",
@@ -3474,6 +3475,7 @@ test("the header links the issue's pull request by its number and its state", as
       children: [
         {
           active_at: "2026-09-09T00:00:00Z",
+          blockers: [],
           external_links: null,
           key: "CORE-2",
           status: "done",

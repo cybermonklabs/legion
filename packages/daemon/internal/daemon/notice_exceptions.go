@@ -799,7 +799,12 @@ func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) 
 		if err != nil {
 			return err
 		}
-		routes := map[string]noticeRoute{}
+		routes := map[string]*noticeRoute{}
+		type issueRoute struct {
+			issue *record.Issue
+			route *noticeRoute
+		}
+		byIssue := map[string]issueRoute{}
 		for _, row := range waiting {
 			payload, err := record.DecodeOutboxPayload(row)
 			if err != nil {
@@ -809,14 +814,19 @@ func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) 
 			if !ok || notice.PacedAt.After(now) {
 				continue
 			}
-			issue, route, err := r.readNoticeRoute(ctx, tx, row.Issue, routes)
-			if errors.Is(err, errNoticeUnroutable) {
-				continue
+			resolved, ok := byIssue[row.Issue]
+			if !ok {
+				issue, route, err := r.readNoticeRoute(ctx, tx, row.Issue, routes)
+				if errors.Is(err, errNoticeUnroutable) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				resolved = issueRoute{issue: issue, route: route}
+				byIssue[row.Issue] = resolved
 			}
-			if err != nil {
-				return err
-			}
-			if owner, err := noticeArchitect(route.project, route.issues, issue, notice, r.holdsItsRole, route.managers); err == nil && slices.Contains(architects, owner) {
+			if owner, err := resolved.route.noticeArchitect(*resolved.issue, notice, r.holdsItsRole); err == nil && slices.Contains(architects, owner) {
 				released = append(released, row)
 			}
 		}

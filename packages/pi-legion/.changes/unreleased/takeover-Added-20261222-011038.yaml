@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  The `legion` tool's `take_in` operation can take over a running workflow without restarting its steps. A live managing architect uses `acknowledge_takeover` to agree to the exact terms before the transfer.
-  The bundled daemon client sends the acknowledgement terms and preserves the kind of transfer in the answer.
-time: 2026-12-22T01:10:38Z
-custom:
-  Issue: takeover

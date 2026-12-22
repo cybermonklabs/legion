@@ -24,7 +24,6 @@ func WithArchitectSession(ctx context.Context, architect claim.Token, session st
 	return context.WithValue(ctx, architectSessionKey{}, architectSession{claim: architect, session: session})
 }
 
-// A replacement architect can have the same claim token, issue generation and open step.
 func ArchitectSessionRefusal(ctx context.Context, records record.Store, tx pgx.Tx, architect claim.Token) (*Refusal, error) {
 	bound, ok := ctx.Value(architectSessionKey{}).(architectSession)
 	if !ok {

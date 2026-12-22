@@ -989,6 +989,17 @@ test.each([
   await expect(result).rejects.toMatchObject({ status, code, detail });
 });
 
+test("stop_task keeps the message of an accepted no-op", async () => {
+  const answer = daemonFixture("task-stop-awaiting-plan.json");
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: daemon(() => Response.json(answer)).fetch,
+  });
+  await expect(
+    client.taskStop({ grantId: "grant-208", issue: "LEGION-209", task: "default" })
+  ).resolves.toEqual(answer);
+});
+
 // The contract entry 20261204223640 (several-tasks): register_plan's answer names each task's
 // `needs` and the tasks its version `added`, and the client keeps both whole, so the `legion` tool
 // hands them to its agent. A reader that dropped either key would answer the plan without them.

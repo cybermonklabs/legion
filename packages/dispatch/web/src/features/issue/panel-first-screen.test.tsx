@@ -80,8 +80,10 @@ function issueWith(data: boolean): IssueDetails {
       ? [
           {
             active_at: "2026-09-10T00:00:00Z",
+            blockers: [],
             external_links: [],
             key: "CORE-2",
+            needs: [],
             status: "todo",
             subtree_done: 0,
             subtree_total: 1,

@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -138,5 +139,65 @@ func TestAnAdoptedHeldMemberRunsItsHeldTaskAgainWhereItStands(t *testing.T) {
 	}
 	if task := left.Tasks[0]; task.State != record.TaskRunning || task.Place != stepPlace(2) || task.HoldReason != "" {
 		t.Fatalf("task a of the run %s left is %s at %+v for %q, want it running at step 2 with no hold reason", member, task.State, task.Place, task.HoldReason)
+	}
+}
+
+type divergentAdoptionRead struct {
+	record.Store
+	tree, omit string
+	reads      int
+}
+
+func (s *divergentAdoptionRead) TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]record.Issue, error) {
+	issues, err := s.Store.TreeIssues(ctx, tx, tree)
+	if err == nil && tree == s.tree {
+		s.reads++
+		if s.reads > 1 {
+			issues = slices.DeleteFunc(issues, func(issue record.Issue) bool { return issue.Key == s.omit })
+		}
+	}
+	return issues, err
+}
+
+func TestTakeInWritesTheRecordsItPrepared(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := seedAdmittedTree(t, pool, 1)
+	source := record.Issue{Key: "LEGION-500", Repo: root.Repo, DefaultBranch: root.DefaultBranch, GitHubRepo: root.GitHubRepo,
+		Tree: "LEGION-500", Project: root.Project, Title: "Queued root", Phase: phase.Admitted, Generation: 2, Status: "todo", Rank: "W"}
+	member := record.Issue{Key: "LEGION-501", Repo: root.Repo, DefaultBranch: root.DefaultBranch, GitHubRepo: root.GitHubRepo,
+		Tree: source.Tree, Parent: &source.Key, Project: root.Project, Title: "Queued member", Phase: phase.Admitted, Generation: 5, Status: "todo", Rank: "X"}
+	seedIssue(t, pool, source)
+	seedIssue(t, pool, member)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutSlot(t.Context(), tx, record.Slot{Index: 1, Issue: member.Key})
+	})
+	seedOutboxRow(t, pool, member.Key, record.OrdinaryStatusWrite("in_progress", "todo", ""))
+	assertQueuedStatusWrites(t, pool, statusRow{member.Key, "in_progress", "todo"})
+
+	engine := stepEngine(nil)
+	reads := &divergentAdoptionRead{Store: engine.store, tree: source.Key, omit: member.Key}
+	engine.store = reads
+	var moved map[string]uint64
+	var released []string
+	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		moved, released, err = engine.AdoptTakenIn(ctx, tx, root, record.TakeIn{
+			Issue: source.Key, Parent: root.Key, Tree: root.Tree, Issues: []string{source.Key, member.Key},
+		}, nil)
+		return err
+	})
+	assertQueuedStatusWrites(t, pool)
+	if !slices.Equal(released, []string{member.Key}) {
+		t.Fatalf("take-in released %v, want the prepared member %s", released, member.Key)
+	}
+	for key, generation := range map[string]uint64{source.Key: 3, member.Key: 6} {
+		got := issueRecord(t, pool, key)
+		if got == nil || got.Tree != root.Tree || got.Generation != generation || moved[key] != generation {
+			t.Errorf("prepared issue %s: record %+v and receipt %v, want tree %s at generation %d in both", key, got, moved, root.Tree, generation)
+		}
+	}
+	if reads.reads != 1 {
+		t.Errorf("read the source tree %d times, want the one read used to prepare its members", reads.reads)
 	}
 }

@@ -618,7 +618,7 @@ func (r *composedTakeover) expectOneOwner(key, tree string) uint64 {
 	r.t.Helper()
 	gen := r.adopted(key, tree)
 	if r.count(`select count(*) from take_ins where issue = $1`, key) != 1 ||
-		r.count(`select count(*) from take_ins where issue = $1 and tree = $2 and generation = $3 and state = 'taken'`, key, tree, gen) != 1 {
+		r.count(`select count(*) from take_ins where issue = $1 and tree = $2 and (moved->>issue)::bigint = $3 and state = 'taken'`, key, tree, gen) != 1 {
 		r.t.Fatalf("exclusive ownership: %s does not have exactly one taken reservation in %s at generation %d", key, tree, gen)
 	}
 	if done := r.takeInEvents(key); len(done) != 1 {

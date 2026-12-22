@@ -16,22 +16,24 @@ import (
 )
 
 const childStatusRightsText = "In projects the parent-status rule lists, a status change on a child Legion runs " +
-	"needs a person, the child's proven project controller, or (while it is still unstarted and unpaused) " +
-	"a proven architect above it in its Legion tree setting it to todo. The daemon keeps lifecycle writes " +
-	"for children already in Todo or in flight, not moves to backlog, icebox or triage. A move of a Legion " +
-	"root to backlog also needs a person or its proven controller. " +
+	"needs a person (a person's own credential, not a person's pod token), the child's proven project controller, " +
+	"or (while it is still unstarted and unpaused) a proven architect above it in its Legion tree setting it to todo. " +
+	"The daemon keeps lifecycle writes for children already in Todo or in flight, not moves to backlog, icebox or " +
+	"triage. A move of a Legion root to backlog also needs a person or its proven controller. " +
 	"In other projects, proven agent sessions cannot move Legion work to done, triage, backlog or icebox. " +
 	"The proven project daemon, the proven controller and a person keep their authority there. " +
+	"In every project, the restriction on proven agents also covers open children in another project's Legion tree. " +
 	"A refusal is 403 STATUS_WRITE_NOT_PERMITTED. " +
 	"An event for an actual transition by a proven project status controller carries status_role: controller. "
 
 var legionStatusRefusal = apicode.Refusal{Condition: apicode.LegionStatusForbidden, Code: apicode.StatusWriteNotPermitted}
 
-const legionLabelRightsText = "Removing the legion label (case-insensitive) needs a person or the issue's proven " +
-	"project controller, or the entire patch is refused with 403 LEGION_LABEL_NOT_PERMITTED. "
+const legionLabelRightsText = "Removing the legion label (case-insensitive) needs a person (a person's own " +
+	"credential, not a person's pod token) or the issue's proven project controller, or the entire patch is " +
+	"refused with 403 LEGION_LABEL_NOT_PERMITTED. "
 
 func personOrStatusRepair(writer issueWriter) bool {
-	return writer.credential.Holds(model.ScopePerson) || writer.actor == parentStatusRuleActor
+	return writer.credential.IsPerson() || writer.actor == parentStatusRuleActor
 }
 
 func readStatusController(ctx context.Context, q queryer, writer issueWriter, project string) (bool, error) {
@@ -77,31 +79,33 @@ type statusAuthorization struct {
 var issueAuthorityScopeChain = `with subject as (
 	select i.key, coalesce(m.authority_parent, $2::text) as parent_key,
 		coalesce($3::text[], i.labels) as labels, i.project_key
-	from issues i left join issue_managers m on m.issue_key = i.key and $6::boolean
+	from issues i left join issue_managers m on m.issue_key = i.key and $4::boolean
 	where i.key = $1
 ), chain as (
-	select s.key, s.labels collate "C" as labels, 0::bigint as depth, true as in_project from subject s
+	select s.key, s.labels collate "C" as labels, 0 as depth, true as in_project, false as has_manager from subject s
 	union all
-	select p.key, p.labels collate "C", a.depth,
-		bool_and(p.project_key = s.project_key) over (order by a.depth rows unbounded preceding)
+	select a.key, a.labels collate "C", a.depth,
+		bool_and(a.project_key = s.project_key) over (order by a.depth rows unbounded preceding), a.has_manager
 	from subject s
-	cross join lateral unnest(` + refs.IssueAuthorityAncestorsTerm("s.parent_key", "") + `) with ordinality a(key, depth)
-	join issues p on p.key = a.key
+	cross join lateral ` + refs.IssueAuthorityAncestorRowsTerm("s.parent_key") + ` a
 )`
 
-func treeScopeResult(rootScope string) string {
+func treeScopeRootSQL(rootScope string) string {
 	return `, root as (
 	select c.key, c.depth from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + rootScope + `
 	order by c.depth desc limit 1
-)
-select coalesce((select key from root), ''), exists (
-	select from chain c join issue_role_session_holders h on h.issue_key = c.key
-	where c.depth between 1 and (select depth from root) and h.session = $4 and h.role = $5 and c.in_project
-		and not exists (select from issue_managers m where m.issue_key = c.key)
 )`
 }
 
-var childStatusScopeSQL = issueAuthorityScopeChain + treeScopeResult(" and c.in_project")
+const treeScopeResult = `
+select coalesce((select key from root), ''), exists (
+	select from chain c join issue_role_session_holders h on h.issue_key = c.key
+	where c.depth between 1 and (select depth from root) and h.session = $5 and h.role = $6 and c.in_project
+		and not c.has_manager
+)`
+
+var childStatusScopeSQL = issueAuthorityScopeChain + treeScopeRootSQL(" and c.in_project") + treeScopeResult
+var foreignStatusScopeSQL = issueAuthorityScopeChain + treeScopeRootSQL(" and not c.in_project") + ` select exists (select from root)`
 
 type childStatusScope struct {
 	root      string
@@ -118,10 +122,28 @@ func readChildStatusScope(ctx context.Context, q queryer, key string, parent *st
 
 func readIssueTreeScope(ctx context.Context, q queryer, statement, key string, parent *string, labels *[]string, session string, current bool) (childStatusScope, error) {
 	var scope childStatusScope
-	if err := q.QueryRow(ctx, statement, key, parent, labels, session, specWriterArchitectRole, current).Scan(&scope.root, &scope.architect); err != nil {
+	if err := q.QueryRow(ctx, statement, key, parent, labels, current, session, specWriterArchitectRole).Scan(&scope.root, &scope.architect); err != nil {
 		return childStatusScope{}, fmt.Errorf("read the Legion tree authority on %s: %w", key, err)
 	}
 	return scope, nil
+}
+
+func inForeignLegionTree(ctx context.Context, q queryer, step issueWriteStep) (bool, error) {
+	parents := [2]*string{step.parentBefore, step.parentAfter}
+	for i, parent := range parents {
+		current := i == 0
+		if !current && (!step.changesParent() || parent == nil) {
+			break
+		}
+		var managed bool
+		if err := q.QueryRow(ctx, foreignStatusScopeSQL, step.key, parent, nil, current).Scan(&managed); err != nil {
+			return false, fmt.Errorf("read whether %s is under a Legion tree in another project: %w", step.key, err)
+		}
+		if managed {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // The cascade preflights without locks on the controller row. The issue write keeps the issue
@@ -154,6 +176,12 @@ func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer iss
 	child := (before.managed() && (step.parentBefore != nil || before.root != step.key)) ||
 		(after.managed() && (parent != nil || after.root != step.key))
 	protected := child || (status == "backlog" && (before.managed() || after.managed()))
+	if !protected && checksLegionStatusAcrossProjects(writer, step.project, status) {
+		protected, err = inForeignLegionTree(ctx, q, step)
+		if err != nil {
+			return authorization, err
+		}
+	}
 	// A reopen of a closed child is the parent-status rule's reopen gate's to judge: its writer is
 	// named as the controller from that gate's own check (decidePatchReopen), not read here again.
 	reopensClosedChild := step.parentBefore != nil && step.statusBefore == "done"
@@ -227,7 +255,7 @@ func childTriageHold(ctx context.Context, q queryer, key, project string) (strin
 func (s *server) refuseUnauthorizedCloseBeforeSettlement(ctx context.Context, call issueWriteCall, parentProvided bool, parent *string, replacement *[]string, added []string) error {
 	if personOrStatusRepair(call.writer) ||
 		(!s.deps.ParentStatusRule.On() && replacement == nil && !parentProvided &&
-			!unlistedStatusChecked(call.writer, legionProjectOf(call.key), "done")) {
+			!checksLegionStatusAcrossProjects(call.writer, legionProjectOf(call.key), "done")) {
 		return nil
 	}
 	status := "done"

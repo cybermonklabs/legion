@@ -303,6 +303,15 @@ func recordedContractAtOrBelow(n int) int {
 func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 	var took tookOff
 	switch id {
+	case AnswerTaskStop:
+		answer, ok := body.(TaskStopResponse)
+		if !ok {
+			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
+		}
+		if strip < entryNumber(taskStopResultContract) {
+			answer.Message = ""
+		}
+		return answer, took
 	case AnswerOwed:
 		// The row of the step-run waits entry. The owed answer stands among the repository
 		// correction entry's identity answers, and this case, which shapeAnswer reads first, takes
@@ -2845,6 +2854,9 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 // claims (writeAnswerFrom).
 func placedByPod(id AnswerID, body any) bool {
 	switch id {
+	case AnswerTaskStop:
+		answer, ok := body.(TaskStopResponse)
+		return ok && answer.Message != ""
 	case AnswerReleaseRecords, AnswerOwed:
 		return true
 	case AnswerRefusal:

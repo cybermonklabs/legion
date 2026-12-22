@@ -71,8 +71,6 @@ func ReadManagingTree(ctx context.Context, store Store, tx pgx.Tx, issue Issue) 
 	return ManagingTree(issue, managers), err
 }
 
-// ReadManagement includes incoming issues so an owner walk can cross a taken-over parent
-// without giving that parent's architect authority in the managing tree.
 func ReadManagement(ctx context.Context, store Store, tx pgx.Tx, tree string) ([]Issue, map[string]Manager, error) {
 	members, err := store.TreeIssues(ctx, tx, tree)
 	if err != nil {

@@ -6,7 +6,6 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -17,7 +16,8 @@ const childReopenRuleText = "In a listed project or below an issue of a listed p
 // acceptanceUndoRuleText applies only to plain PATCH. An undo may not undo a person's later close.
 const acceptanceUndoRuleText = "The issue's proven Legion daemon can use a status-only PATCH with expected_sequence " +
 	"to restore the status that preceded its own current acceptance close. It cannot reopen other closes. " +
-	"When a person later closes an ancestor, the undo is refused with 409 ACCEPTANCE_UNDO_SUPERSEDED. "
+	"When a person has since closed an ancestor, the undo writes nothing and answers 200 with the issue as it stands, " +
+	"so the person's close stays. "
 
 // closedIssueFields is what a PATCH of a closed issue writes, by kind: its status, the sidecar a
 // closed issue still takes without a reopen (its board rank, its component attachment, its design
@@ -62,33 +62,41 @@ type patchReopenDecision uint8
 const (
 	reopenNoCheck patchReopenDecision = iota
 	reopenAsController
-	reopenAcceptanceUndo
+	reopenUndoKept
 )
 
 // decidePatchReopen judges who may reopen the closed issue before, while the write holds the
 // owner locks of the issue and of each issue above it (chain). It answers one of three decisions:
 //   - reopenNoCheck: the reopen needs no controller. Neither the issue's project nor the project of
 //     an issue above it is listed, the issue has no parent, or the writer is a person or
-//     Dispatch's start-up repair.
-//   - reopenAcceptanceUndo: the project's proven daemon restores, with a status-only PATCH fenced
-//     by expected_sequence, the status before its own current acceptance close
-//     (canUndoAcceptanceClose). That rollback asks for no new work, so it needs no controller
-//     binding; a person's later close of an ancestor refuses it.
+//     Dispatch's start-up repair. So does the project's proven daemon where it restores, with a
+//     status-only PATCH fenced by expected_sequence, the status before its own current acceptance
+//     close (canUndoAcceptanceClose): that rollback asks for no new work, so it needs no controller
+//     binding.
+//   - reopenUndoKept: that same undo, after a person closed an ancestor of the issue later than
+//     the daemon's close. The write keeps the issue as it stands and answers it with no event: the
+//     person's close stays, the daemon's undo is settled, and nothing that reads the issue or the
+//     ancestor starts work again.
 //   - reopenAsController: every other reopen of a closed child in a listed tree. The writer must be
 //     the project's published status controller (403 STATUS_WRITE_NOT_PERMITTED otherwise), and recheck holds
 //     that binding until the write commits.
+//
+// The undo is transitional: it goes once Dispatch alone decides the close, and the daemon takes
+// no undo of its own in its place.
 func (rule ParentStatusRule) decidePatchReopen(ctx context.Context, tx pgx.Tx, call issueWriteCall, before model.Issue, chain []string, fields closedIssueFields) (patchReopenDecision, error) {
 	if !rule.childReopenNeedsController(call.writer, before, chain) {
 		return reopenNoCheck, nil
 	}
 	// A status-change step or a marked write is not a plain fenced status rollback.
 	if fields == closedStatus && call.step == nil && call.writeID == "" && call.fields.ExpectedSeq != nil && call.writer.provesProjectDaemon(before.Project) {
-		undo, err := call.canUndoAcceptanceClose(ctx, tx, before, chain)
-		if err != nil {
+		undo, kept, err := call.canUndoAcceptanceClose(ctx, tx, before, chain)
+		switch {
+		case err != nil:
 			return reopenNoCheck, err
-		}
-		if undo {
-			return reopenAcceptanceUndo, nil
+		case kept:
+			return reopenUndoKept, nil
+		case undo:
+			return reopenNoCheck, nil
 		}
 	}
 	return reopenAsController, requireChildReopenController(projectStatusControllerMatches(ctx, tx, call.writer, before.Project))
@@ -110,13 +118,13 @@ func (call issueWriteCall) acceptancePreviousStatus(before, after model.Issue, c
 	return ""
 }
 
-// canUndoAcceptanceClose runs once the writer holds the child and all its ancestors. It checks the
-// child's current close and keeps any later close of an ancestor by a person: a cookie's close
-// records a user actor, and a bearer's close records a session actor and, when its credential holds
-// the person scope, closed_by_person.
-func (call issueWriteCall) canUndoAcceptanceClose(ctx context.Context, q queryer, before model.Issue, chain []string) (bool, error) {
-	var undo, superseded bool
-	err := q.QueryRow(ctx, `
+// canUndoAcceptanceClose runs once the writer holds the child and all its ancestors. undo says the
+// child's current close is the writer's own acceptance close, which recorded the status the write
+// asks for. kept says a person closed an ancestor after that close, which the undo keeps: a cookie's
+// close records a user actor, and a bearer's close records a session actor and, when its credential
+// holds the person scope and is no person's pod's token, closed_by_person.
+func (call issueWriteCall) canUndoAcceptanceClose(ctx context.Context, q queryer, before model.Issue, chain []string) (undo, kept bool, err error) {
+	err = q.QueryRow(ctx, `
 		with child_close as (
 			select id, payload->>'acceptance_previous_status' = $2 and actor->>'id' = $3
 				and (payload->>'closed_at')::timestamptz = $4 as matches
@@ -134,20 +142,19 @@ func (call issueWriteCall) canUndoAcceptanceClose(ctx context.Context, q queryer
 				where i.key = any($5) and i.closed_at is not null and closer.id > child_close.id
 					and (closer.actor->>'kind' = 'user' or (closer.payload->>'closed_by_person')::boolean is true)
 			)
-	`, before.Key, *call.fields.Status, call.writer.actor.ID, before.ClosedAt, chain).Scan(&undo, &superseded)
+	`, before.Key, *call.fields.Status, call.writer.actor.ID, before.ClosedAt, chain).Scan(&undo, &kept)
 	if err != nil {
-		return false, fmt.Errorf("read the current acceptance close of %s: %w", before.Key, err)
+		return false, false, fmt.Errorf("read the current acceptance close of %s: %w", before.Key, err)
 	}
-	if undo && superseded {
-		return false, errorf(apicode.AcceptanceUndoSuperseded, "a person closed an ancestor after the daemon closed this issue")
-	}
-	return undo, nil
+	return undo, kept, nil
 }
 
 // childReopenNeedsController covers a closed child in, or under an issue in, a listed project.
-// A person's own writes and Dispatch's startup repair do not use the published controller.
+// A person's own writes (model.Credential.IsPerson) and Dispatch's startup repair do not use the
+// published controller. A person's pod's token is no person, so its reopen needs the controller
+// as an agent's does.
 func (rule ParentStatusRule) childReopenNeedsController(writer issueWriter, issue model.Issue, ancestors []string) bool {
-	if !rule.On() || issue.Parent == nil || writer.actor == parentStatusRuleActor || writer.credential.Holds(model.ScopePerson) {
+	if !rule.On() || issue.Parent == nil || writer.actor == parentStatusRuleActor || writer.credential.IsPerson() {
 		return false
 	}
 	return rule.holds(issue.Project) || slices.ContainsFunc(ancestors, func(key string) bool {

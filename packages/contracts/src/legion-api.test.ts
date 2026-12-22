@@ -7,6 +7,7 @@ import {
   type ContractRecords,
   composeEntries,
   daemonApiRecords,
+  EntryFixture,
   entryFixtures,
 } from "./daemon-api-records";
 import { DISPATCH_HANDOFF_BODY_MAX } from "./dispatch-tools";
@@ -93,6 +94,7 @@ import {
   LegionTakeInRequest,
   LegionTakeInResponse,
   LegionTaskStopRequest,
+  LegionTaskStopResponse,
   LegionTurnOutcomeResponse,
   LegionWaitNewsResponse,
   LegionWaitResponse,
@@ -405,9 +407,10 @@ const schemas: Record<string, z.ZodType> = {
   "root-close.json": LegionEmptyResponse,
   "child-rerun.json": LegionEmptyResponse,
   "review-assign.json": LegionEmptyResponse,
-  // The owner's plan (contract 219): what register_plan took, and stop_task's empty answer.
+  // The owner's plan and the stop results with and without a message.
   "plan-register.json": LegionPlanRegisterResponse,
-  "task-stop.json": LegionEmptyResponse,
+  "task-stop.json": LegionTaskStopResponse,
+  "task-stop-awaiting-plan.json": LegionTaskStopResponse,
   // The project pause (contract 178), each written from what the route itself answers
   // (internal/api's TestPauseRouteGoldens): the pause a pause began, the pause a resume ended
   // with how many held rows it let out, and every refusal. A blank reason is the plain refusal;
@@ -570,6 +573,15 @@ const schemas: Record<string, z.ZodType> = {
   // can hold the `legion` tool's description for that code to the daemon's own text, word for word.
   "run-superseded.json": z.strictObject({
     code: z.literal("HANDOFF_RUN_SUPERSEDED"),
+    instruction: z.string().min(1),
+  }),
+  // Nor this one: the code of a completion of an issue held for its plan's tasks that no task
+  // needs and the words that refusal tells the worker to act on (`PlanSinksHeldInstruction` in
+  // `internal/record/record_holds.go`), written by `internal/api`'s
+  // TestPlanSinksHeldInstructionGolden so that `packages/pi-shared/src/legion-phase-ops.test.ts`
+  // can hold the `legion` tool's description for that code to the daemon's own text, word for word.
+  "plan-sinks-held.json": z.strictObject({
+    code: z.literal("PLAN_SINKS_HELD"),
     instruction: z.string().min(1),
   }),
   // Nor this one: the code of a completion that is not of its task's own current run at the place
@@ -886,6 +898,7 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "project-pause": [LegionProjectPauseResponse],
   "project-resume": [LegionProjectResumeResponse],
   "plan-register": [LegionPlanRegisterResponse],
+  "task-stop": [LegionTaskStopResponse],
   "intake-discard": [LegionIntakeDiscardResponse],
   "p0-bound": [LegionP0BoundResponse],
   "pod-update": [LegionPodUpdateResponse],
@@ -1215,6 +1228,43 @@ test("the example entry fixtures compose the one record expected of them", () =>
   expect(() => composeEntries(base, reversed)).toThrow(
     `entry ${reversed[0]?.name} (contract ${base.contract + 1}) removes the note answer, and the record before it holds no such answer`
   );
+});
+
+test("an entry can move an answer route without changing the frozen row", () => {
+  const route = "POST /legion/v1/tasks/stop";
+  const other = "POST /legion/v1/signoff";
+  const base: ContractRecords = {
+    contract: 275,
+    records: [],
+    requests: [],
+    answers: [{ id: "empty-object", routes: [route, other], since: 46, noBody: false }],
+    enumeratedFields: [],
+  };
+  const entry = {
+    name: "20261222003251_task-stop-result",
+    number: 276,
+    fixture: {
+      answers: [],
+      routes: [],
+      answerRows: [
+        { id: "task-stop", routes: [route], noBody: false },
+        { id: "empty-object", routes: [], removeRoutes: [route], noBody: false },
+      ],
+      enumeratedRows: [],
+    },
+  };
+  expect(() =>
+    composeEntries(base, [
+      { ...entry, fixture: { ...entry.fixture, answerRows: entry.fixture.answerRows.slice(0, 1) } },
+    ])
+  ).toThrow(`${route} belongs to both the empty-object and task-stop answers`);
+  expect(
+    composeEntries(base, [{ ...entry, fixture: EntryFixture.parse(entry.fixture) }]).at(-1)?.answers
+  ).toEqual([
+    { id: "empty-object", routes: [other], since: 46, noBody: false },
+    { id: "task-stop", routes: [route], since: 276, noBody: false },
+  ]);
+  expect(base.answers[0]?.routes).toEqual([route, other]);
 });
 
 // A row an entry adds to `enumerated-fields.json` names each of its values once. The daemon's gate
@@ -1610,12 +1660,7 @@ test("a move back may go to step and name the place it returns to", () => {
   expect(LegionPhaseBackwardRequest.safeParse({ ...move, returnTo: 0 }).success).toBeFalse();
 });
 
-// The held words are the daemon's `record.HeldReasons`, in its order: dispatch://INFRA-3320 added
-// `awaiting_children`, a parent waiting on its open children, between `root_awaiting_person` and
-// `design_gate`, contract 219 added `children_before_retro` and `task_stopped` after
-// `accepted_ancestor`, and the defect-calls entry added `close_waits`, a merged issue whose close
-// waits in verifying, after `task_stopped`.
-test("the held words are the daemon's, with awaiting_children before design_gate", () => {
+test("the held words include the older daemon's accepted_ancestor reason", () => {
   expect(LEGION_HELD_REASONS).toEqual([
     "taking_in",
     "awaiting_plan",
@@ -5766,6 +5811,34 @@ test("a state change carries the step role and a claim of a role the deployment 
       changeMessage({ field: "claim", role: "controller", old: null, new: "working" })
     ).success
   ).toBeFalse();
+});
+
+// A design gate's answer at one step moves as a change of `designGate`, which names the step, one
+// of the design gate's own, and goes between `open`, `closed` and `null`: the step's first
+// registration and the clear of its row. No other change names a step, and a value other than the
+// two answers is refused.
+test("a state change carries one step's design-gate answer and names that step", () => {
+  for (const change of [
+    { field: "designGate", step: "spec", old: null, new: "closed" },
+    { field: "designGate", step: "criteria", old: "closed", new: "open" },
+    { field: "designGate", step: "spec", old: "open", new: null },
+  ]) {
+    const message = changeMessage(change);
+    expect(legionStateMessage.safeParse(message).error?.issues ?? [], change.step).toEqual([]);
+    expect<unknown>(legionStateMessage.parse(message)).toEqual(message);
+  }
+  for (const change of [
+    { field: "designGate", old: "closed", new: "open" },
+    { field: "designGate", step: "decisions", old: "closed", new: "open" },
+    { field: "designGate", step: "spec", old: "closed", new: "approved" },
+    { field: "designGate", step: "spec", role: "architect", old: "closed", new: "open" },
+    { field: "phase", step: "spec", old: "planning", new: "implementing" },
+  ]) {
+    expect(
+      legionStateMessage.safeParse(changeMessage(change)).success,
+      JSON.stringify(change)
+    ).toBeFalse();
+  }
 });
 
 // A reader applies a message whose `firstSeq` follows the sequence it holds and reads a later one

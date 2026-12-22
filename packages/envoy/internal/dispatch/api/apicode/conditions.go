@@ -495,20 +495,19 @@ var (
 	ExternalLinkHeld       = Condition{"external link held by another issue"}
 	// IssueStatusInvalid is an issue status a patch or a search names that is none of the
 	// statuses.
-	IssueStatusInvalid             = Condition{"issue status invalid"}
-	ExternalURLInvalid             = Condition{"external url invalid"}
-	IssueSequenceMoved             = Condition{"issue sequence moved"}
-	ParentLockContended            = Condition{"parent lock contended"}
-	ParentStatusRuleBroken         = Condition{"parent status would be out of line with child status"}
-	AcceptanceUndoAfterPersonClose = Condition{"a person closed an ancestor after the acceptance close"}
-	StatusChangeOptionsInvalid     = Condition{"status change options or fields invalid"}
-	TreeMoveForbidden              = Condition{"Legion tree move exceeds the writer's authority"}
-	TakeInForbidden                = Condition{"the caller lacks the proved authority to take in the work, or it is outside the permitted composition"}
-	TakeInParentMoved              = Condition{"the issue parent or management revision changed since the take-in read"}
-	TakeInHasHolder                = Condition{"another claim, role holder, unacknowledged takeover architect or task reservation holds the work"}
-	TakeInHasChildren              = Condition{"take-in omitted include_children for open descendants"}
-	TakeInOperationChanged         = Condition{"the subset operation already records a different claim"}
-	LegionStatusForbidden          = Condition{"Legion status move exceeds the writer's authority"}
+	IssueStatusInvalid         = Condition{"issue status invalid"}
+	ExternalURLInvalid         = Condition{"external url invalid"}
+	IssueSequenceMoved         = Condition{"issue sequence moved"}
+	ParentLockContended        = Condition{"parent lock contended"}
+	ParentStatusRuleBroken     = Condition{"parent status would be out of line with child status"}
+	StatusChangeOptionsInvalid = Condition{"status change options or fields invalid"}
+	TreeMoveForbidden          = Condition{"Legion tree move exceeds the writer's authority"}
+	TakeInForbidden            = Condition{"the caller lacks the proved authority to take in the work, or it is outside the permitted composition"}
+	TakeInParentMoved          = Condition{"the issue parent or management revision changed since the take-in read"}
+	TakeInHasHolder            = Condition{"another claim, role holder, unacknowledged takeover architect or task reservation holds the work"}
+	TakeInHasChildren          = Condition{"take-in omitted include_children for open descendants"}
+	TakeInOperationChanged     = Condition{"the subset operation already records a different claim"}
+	LegionStatusForbidden      = Condition{"Legion status move exceeds the writer's authority"}
 	// StatusWriterNotPermitted is a status write the child-status rule refuses its writer: a move of
 	// a Legion child, or of a Legion root to backlog, or a reopen of a closed child in a listed tree.
 	StatusWriterNotPermitted = Condition{"status write by a writer the child status rule does not allow"}
@@ -842,6 +841,9 @@ var (
 	// DesignGateChangesDayInvalid is GET /api/v2/design-gate-changes's day that is missing or no
 	// UTC date, YYYY-MM-DD.
 	DesignGateChangesDayInvalid = Condition{"design gate changes day invalid"}
+	// WorkflowChangesDayInvalid is GET /api/v2/workflow-changes's day that is missing or no UTC
+	// date, YYYY-MM-DD.
+	WorkflowChangesDayInvalid = Condition{"workflow changes day invalid"}
 )
 
 // The conditions of what the caller's credential covers.

@@ -94,7 +94,7 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 			"head %q is no full commit ID: name the pull request's head as GitHub spells it, 40 lower-case hexadecimal characters; nothing was recorded", req.Head))
 		return
 	}
-	grant, issue, treeRun, ok := s.assigningArchitect(w, r, req.GrantID, req.Issue)
+	grant, issue, reviewerTreeRun, ok := s.assigningArchitect(w, r, req.GrantID, req.Issue)
 	if !ok {
 		return
 	}
@@ -111,7 +111,7 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	if !s.pullRequestAt(w, r, repository, req.PullRequest, req.Head) {
 		return
 	}
-	assigned := record.ReviewAssignment{Issue: issue.Key, Generation: issue.Generation, TreeGeneration: treeRun, Repo: repository.String(),
+	assigned := record.ReviewAssignment{Issue: issue.Key, Generation: issue.Generation, TreeGeneration: reviewerTreeRun, Repo: repository.String(),
 		Number: req.PullRequest, Head: req.Head, AssignedBy: string(grant.Claim), AssignedAt: time.Now().UTC()}
 	// The write reads the record again in its own transaction, so a record that landed while the
 	// route read GitHub refuses the assignment as one standing before would. One that lands after
@@ -160,7 +160,7 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, record.ErrReviewAssignmentStale):
 		s.writeFailure(w, r, http.StatusConflict, "REVIEW_ASSIGNMENT_STALE", fmt.Sprintf(
 			"%s left generation %d, or its tree left run %d, at which its architect was read, while the route read GitHub; nothing was recorded: assign it again",
-			issue.Key, issue.Generation, treeRun))
+			issue.Key, issue.Generation, reviewerTreeRun))
 		return
 	}
 	if err != nil {
@@ -179,19 +179,12 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, EmptyResponse{})
 }
 
-// assigningArchitect authorizes an architect's assignment of the reviewer of issue as
-// architectForIssue does (an architect of the issue's managing tree now, record.ArchitectOfTree,
-// answering its refusals the same way), and answers the issue's record and the run of its
-// environment tree, its root's record.Issue.TreeRun, read in one snapshot of the record with that
-// authority: the run the assignment is bound to is the one the architect's authority was read in
-// (record.ReviewAssignment.TreeGeneration). The assignment is fenced to the reviewer's run, not
-// the running tree of the architect who assigns it.
 func (s *server) assigningArchitect(w http.ResponseWriter, r *http.Request, grantID, issue string) (credential.Grant, record.Issue, uint64, bool) {
 	grant, ok := s.architectGrant(w, r, grantID)
 	if !ok {
 		return credential.Grant{}, record.Issue{}, 0, false
 	}
-	var recorded, root *record.Issue
+	var recorded, environmentRoot *record.Issue
 	owned := false
 	err := errors.New("record dependencies are unavailable")
 	if s.pool != nil && s.records != nil {
@@ -203,19 +196,19 @@ func (s *server) assigningArchitect(w http.ResponseWriter, r *http.Request, gran
 			if owned, err = record.ArchitectOfTree(ctx, s.records, tx, grant.Claim, *recorded); err != nil {
 				return err
 			}
-			root, err = s.records.Issue(ctx, tx, recorded.Tree)
+			environmentRoot, err = s.records.Issue(ctx, tx, recorded.Tree)
 			return err
 		})
 	}
 	if s.notOwned(w, r, recorded, owned, err) || s.notRecorded(w, r, recorded) {
 		return credential.Grant{}, record.Issue{}, 0, false
 	}
-	if root == nil {
+	if environmentRoot == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf(
 			"could not read %s, the root of %s's tree; nothing was recorded", recorded.Tree, recorded.Key))
 		return credential.Grant{}, record.Issue{}, 0, false
 	}
-	return grant, *recorded, root.TreeRun(), true
+	return grant, *recorded, environmentRoot.TreeRun(), true
 }
 
 // retryFailedReviewer retries the reviewer of issue where its claim failed on the refusal of a
