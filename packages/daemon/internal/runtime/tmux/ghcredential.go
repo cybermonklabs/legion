@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -91,6 +93,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 	if r.newGitHubBundles == nil {
 		return
 	}
+	ctx = githubrate.WithCaller(ctx, runtime.CredentialRefreshCaller)
 	bundles := r.newGitHubBundles()
 	for _, entry := range r.trackedProcesses() {
 		token := entry.locator.Claim

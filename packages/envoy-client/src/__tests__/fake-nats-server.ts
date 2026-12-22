@@ -150,6 +150,7 @@ export interface AuthHub {
   readonly url: string;
   /** Every CONNECT the hub answered, in order. */
   readonly answered: readonly AuthHubAnswer[];
+  connects(): number;
   /** Refuses every CONNECT from now on, and drops every connection it had admitted. */
   refuseAndDrop(): void;
   /** Admits every CONNECT from now on. */
@@ -171,11 +172,12 @@ interface AuthHubSocket {
  * own refusal, `-ERR 'Authorization Violation'`, and closes. It answers each later PING with PONG,
  * reads nothing else, and records each CONNECT it answered (`answered`).
  */
-export function startAuthHub(): AuthHub {
+export function startAuthHub(withNonce = true): AuthHub {
   let admitting = true;
   const answered: AuthHubAnswer[] = [];
   const admitted = new Set<Socket<AuthHubSocket>>();
   const tokens: string[] = [];
+  let connects = 0;
   const decoder = new TextDecoder();
   const server = Bun.listen<AuthHubSocket>({
     hostname: "127.0.0.1",
@@ -183,7 +185,9 @@ export function startAuthHub(): AuthHub {
     socket: {
       open(socket) {
         socket.data = { buffered: "", name: "", token: "", decided: false };
-        socket.write(infoLine(server.port, { nonce: randomBytes(12).toString("base64url") }));
+        socket.write(
+          infoLine(server.port, withNonce ? { nonce: randomBytes(12).toString("base64url") } : {})
+        );
       },
       data(socket, chunk) {
         const state = socket.data;
@@ -194,6 +198,7 @@ export function startAuthHub(): AuthHub {
           state.buffered = state.buffered.slice(end + 2);
           end = state.buffered.indexOf("\r\n");
           if (line.startsWith("CONNECT ")) {
+            connects += 1;
             const fields: unknown = JSON.parse(line.slice("CONNECT ".length));
             if (fields !== null && typeof fields === "object" && "name" in fields) {
               state.name = String(fields.name);
@@ -232,6 +237,7 @@ export function startAuthHub(): AuthHub {
   return {
     url: `nats://127.0.0.1:${server.port}`,
     answered,
+    connects: () => connects,
     refuseAndDrop() {
       admitting = false;
       for (const socket of admitted) socket.end();

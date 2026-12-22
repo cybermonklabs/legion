@@ -259,6 +259,14 @@ type workflowRuntime struct {
 	// the reading. Nil where release is off and in a test that builds the runtime by hand, which
 	// reads as no drift.
 	idleRepositoryDrifted func(ctx context.Context, issue string) bool
+	// releaseMark is the daemon's project release mark, set by attach: while it holds, the idle and
+	// unowned ticks decide no pod (idlePass) and the wakes fire nothing (wakePass). Nil, in a test
+	// that builds the runtime by hand, holds nothing.
+	releaseMark *projectRelease
+	// releaseStopped is the claims a boot found stopped by a project release whose sessions do not
+	// hold their roles yet, the set attach also gives the outbox: a claim's turn or failure takes
+	// it out (claimDurableState). Nil, in a test that builds the runtime by hand, holds no claim.
+	releaseStopped *releaseStoppedClaims
 	// now is the daemon's one clock (overrides.clock, the machines' clock, the wall clock in
 	// production), which the engine stamps its deadlines with (workflow.Config.Clock) and the
 	// idle, wake and stuck passes read their now from, so a test clock moves all of them
@@ -671,10 +679,18 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		return nil, err
 	}
 	w.oneApp = cfg.GitHubApps.OneAppForBothRoles
+	implementCredential := "private_key_command"
+	if cfg.GitHubApps.Implement.TokenCommand != "" {
+		implementCredential = "token_command"
+	}
 	log.Info("legion daemon: github apps", "project", cfg.Project, "one_app_for_both_roles", w.oneApp,
 		"implement_app_id", strings.TrimSpace(cfg.GitHubApps.Implement.AppID), "review_app_id", strings.TrimSpace(cfg.GitHubApps.Review.AppID),
-		"review_login", reviewAppLogin)
-	if err := proveAppKeys(ctx, tokens, installed, w.oneApp, waits, log); err != nil {
+		"review_login", reviewAppLogin, "implement_credential", implementCredential)
+	readOwners := tokens.InstalledOwners
+	if owned != nil {
+		readOwners = owned.BootInstalledOwners
+	}
+	if err := proveAppKeys(ctx, readOwners, installed, w.oneApp, waits, log); err != nil {
 		return nil, err
 	}
 	// The database is shared by every project's daemon: the workflow reads this project's issues.
