@@ -67,18 +67,15 @@ func (e *Engine) keepStart(ctx context.Context, tx pgx.Tx, s TaskScope, begun re
 
 // handOff is a start of a step the workflow core did not owe, which the fact's settle hands the core
 // (CoreEvents.Start), which decides it: the issue, its tree, the task, the place its step stands at,
-// the place of the first step of the join that holds it (Walk.joinOf, the step's own place where it
-// stands in no join), its role and the agents that step reserves, which the settle's log line of the
-// core's answer names, and the start whole: begun, which the core's wait keeps on the task's row
-// where the step's agent is busy, and the marks its caller gave and the pull request it selected,
-// which the start the core owes at once where that agent is free carries as they are
-// (StartHandedStep).
+// its role and the agents that step reserves, which the settle's log line of the core's answer
+// names, and the start whole: begun, which the core's wait keeps on the task's row where the step's
+// agent is busy, and the marks its caller gave and the pull request it selected, which the start
+// the core owes at once where that agent is free carries as they are (StartHandedStep).
 type handOff struct {
 	issue  string
 	tree   string
 	task   string
 	place  record.TaskPlace
-	join   record.TaskPlace
 	role   claim.Role
 	agents stepAgents
 	begun  record.WaitedStart
@@ -88,23 +85,16 @@ type handOff struct {
 
 // handOff holds begun, the start of s's step as role with marks and pull, for the fact's settle to
 // hand the core, in place of the start of the same task the fact held before; errOutsideFact where
-// no fact holds it. Where s's step is a step of the join its task stands at, the start the fact
-// holds of another step of that join stays beside it: a promotion starts each step of the join
-// that runs, each on its own start (StartPromotedWorker), and the settle hands the core those
-// starts together (giveStarts).
+// no fact holds it.
 func (e *Engine) handOff(ctx context.Context, s TaskScope, role claim.Role, begun record.WaitedStart, marks startMarks, pull taskPull) error {
 	runs, err := factRunsOf(ctx)
 	if err != nil {
 		return err
 	}
 	agents, _ := stepAgentsAt(s.walk)
-	h := handOff{issue: s.issue.Key, tree: s.issue.Tree, task: s.walk.Task, place: s.walk.Place, join: s.walk.joinOf(s.walk.Place), role: role,
-		agents: agents, begun: begun, marks: marks, pull: pull}
-	joined := s.join != "" || s.walk.joins()
-	runs.handOffs = slices.DeleteFunc(runs.handOffs, func(held handOff) bool {
-		return held.issue == h.issue && held.task == h.task && !(joined && held.join == h.join && held.place != h.place)
-	})
-	runs.handOffs = append(runs.handOffs, h)
+	dropHandOffs(ctx, s.issue.Key, s.walk.Task)
+	runs.handOffs = append(runs.handOffs, handOff{issue: s.issue.Key, tree: s.issue.Tree, task: s.walk.Task, place: s.walk.Place, role: role,
+		agents: agents, begun: begun, marks: marks, pull: pull})
 	return nil
 }
 

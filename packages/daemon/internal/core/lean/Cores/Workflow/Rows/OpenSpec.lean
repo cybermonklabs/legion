@@ -135,8 +135,8 @@ theorem opensRight_set (issue owner : String) (l : List Effect) (a : Nat) (x : E
 
 /-- Writing why the last start of a task failed changes neither the id, the kind, the open nor the task, place,
 role and entry of an effect, so it keeps `OpensRight`. -/
-theorem opensRight_oweFailedFrom (issue owner : String) (l : List Effect) (fr : Nat) (id : String) {place : Int64}
-    (why : FailedInput) (h : OpensRight issue owner l) : OpensRight issue owner (oweFailedFrom l fr id place why) := by
+theorem opensRight_oweFailedFrom (issue owner : String) (l : List Effect) (fr : Nat) (id : String)
+    (why : FailedInput) (h : OpensRight issue owner l) : OpensRight issue owner (oweFailedFrom l fr id why) := by
   unfold oweFailedFrom
   simp only [Id.run_bind]
   split
@@ -146,7 +146,7 @@ theorem opensRight_oweFailedFrom (issue owner : String) (l : List Effect) (fr : 
     rw [List.getD_eq_getElem?_getD, hy]
     exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/-- info: 'Workflow.Rows.opensRight_oweFailedFrom' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.Rows.opensRight_oweFailedFrom' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms opensRight_oweFailedFrom
 
 theorem opensRight_emit (issue owner : String) (st : Stepping) (e : Effect)
@@ -208,41 +208,12 @@ theorem opensIn_mootAgentTask {issue owner : String} (st : Stepping) (task : Str
     · show OpensIn issue owner (removeAgentWait (emit q.1 _).2 q.2)
       exact opensIn_emit _ _ (by simp [EffectMoot, EffectOweTask, EffectAwaitAgent]) hq
 
-theorem opensIn_mootAgentWaits {issue owner : String} (st : Stepping) (of : AgentWaiter → Bool)
-    (by_ : Core.Withdrawal) (h : OpensIn issue owner st) : OpensIn issue owner (mootAgentWaits st of by_) := by
-  unfold mootAgentWaits
-  simp only [Id.run_bind, Id.run_pure]
-  refine forIn_inv (β := Stepping × Nat) _ _ _ (fun q => OpensIn issue owner q.1) h ?_
-  intro _ q hq
-  split
-  · exact hq
-  · split
-    · exact hq
-    · show OpensIn issue owner (removeAgentWait (emit q.1 _).2 q.2)
-      exact opensIn_emit _ _ (by simp [EffectMoot, EffectOweTask, EffectAwaitAgent]) hq
-
-theorem opensIn_mootAgentMember {issue owner : String} (st : Stepping) (task : String) (place : Int64)
-    (by_ : Core.Withdrawal) (h : OpensIn issue owner st) : OpensIn issue owner (mootAgentMember st task place by_) :=
-  opensIn_mootAgentWaits st _ by_ h
-
 theorem opensIn_waitAgent {issue owner : String} (st : Stepping) (t : Task) (step : LineStep) (start : Owe)
     (since : Core.Time) (h : OpensIn issue owner st) : OpensIn issue owner (waitAgent st t step start since) := by
   have h1 := opensIn_mootAgentTask st t.id Core.EntrySuperseded h
   unfold waitAgent
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   generalize mootAgentTask st t.id Core.EntrySuperseded = q at h1 ⊢
-  obtain ⟨rfl, rfl, hr⟩ := h1
-  exact ⟨rfl, rfl, opensRight_append_open _ _ _ _ _ hr
-    ⟨rfl, rfl, rfl, rfl, fun hk => absurd hk (show EffectAwaitAgent ≠ EffectOweTask by decide),
-      fun _ => ⟨rfl, rfl, rfl⟩⟩⟩
-
-theorem opensIn_waitMember {issue owner : String} (st : Stepping) (t : Task) (place : Int64) (step : LineStep)
-    (start : Owe) (since : Core.Time) (h : OpensIn issue owner st) :
-    OpensIn issue owner (waitMember st t place step start since) := by
-  have h1 := opensIn_mootAgentMember st t.id place Core.EntrySuperseded h
-  unfold waitMember
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize mootAgentMember st t.id place Core.EntrySuperseded = q at h1 ⊢
   obtain ⟨rfl, rfl, hr⟩ := h1
   exact ⟨rfl, rfl, opensRight_append_open _ _ _ _ _ hr
     ⟨rfl, rfl, rfl, rfl, fun hk => absurd hk (show EffectAwaitAgent ≠ EffectOweTask by decide),
@@ -286,9 +257,7 @@ macro "opens_in" : tactic =>
     | with_reducible refine opensIn_owe _ _ ?_
     | with_reducible refine opensIn_mootOwed _ _ _ ?_
     | with_reducible refine opensIn_mootAgentTask _ _ _ ?_
-    | with_reducible refine opensIn_mootAgentMember _ _ _ _ ?_
     | with_reducible refine opensIn_waitAgent _ _ _ _ _ ?_
-    | with_reducible refine opensIn_waitMember _ _ _ _ _ _ ?_
     | with_reducible refine opensIn_remember _ _ _ _ ?_
     | with_reducible refine opensIn_rememberHeld _ _ ?_
     | dsimp only))
@@ -300,8 +269,8 @@ theorem opensIn_takeMerge {issue owner : String} (st : Stepping) (t : Task) (ste
   opens_in
 
 theorem opensIn_awaitChildren {issue owner : String} (st : Stepping) (ti : Nat) (t : Task) (mb : Bool)
-    (c : Handoff) (reason : String) (ended : Notice) (h : OpensIn issue owner st) :
-    OpensIn issue owner (awaitChildren st ti t mb c reason ended) := by
+    (c : Handoff) (ended : Notice) (h : OpensIn issue owner st) :
+    OpensIn issue owner (awaitChildren st ti t mb c ended) := by
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   opens_in
@@ -313,15 +282,14 @@ theorem opensIn_holdRetro {issue owner : String} (st : Stepping) (ti : Nat) (t :
   opens_in
 
 theorem opensIn_holdsStart {issue owner : String} (st : Stepping) (t : Task) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (h : OpensIn issue owner st) :
-    OpensIn issue owner (holdsStart st t mb c reason ended).2 := by
+    (ended : Notice) (h : OpensIn issue owner st) : OpensIn issue owner (holdsStart st t mb c ended).2 := by
   unfold holdsStart
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   repeat' split
   all_goals first
     | exact h
     | exact opensIn_holdRetro _ _ _ _ _ h
-    | exact opensIn_awaitChildren _ _ _ _ _ _ _ h
+    | exact opensIn_awaitChildren _ _ _ _ _ _ h
 
 theorem opensIn_enterReady {issue owner : String} (st : Stepping) (t : Task) (step : LineStep) (claim : String)
     (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput)
@@ -334,46 +302,19 @@ theorem opensIn_enterReady {issue owner : String} (st : Stepping) (t : Task) (st
     refine opensIn_takeMerge _ _ _ _ _ ?_
     opens_in
 
-theorem opensIn_enterMember {issue owner : String} (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff)
-    (reason : String) (told : Notice) (fa : Bool) (fd : FailedInput) (h : OpensIn issue owner st) :
-    OpensIn issue owner (enterMember st t p mb c reason told fa fd) := by
-  unfold enterMember
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
-  opens_in
-  all_goals
-    refine opensIn_enterReady _ _ _ _ _ _ _ _ _ _ ?_
-    opens_in
-
-theorem opensIn_enterMembers {issue owner : String} (t : Task) (mb : Bool) (c : Handoff) (reason : String) :
-    ∀ (ps : List Int64) (st : Stepping) (told : Notice), OpensIn issue owner st →
-      OpensIn issue owner (enterMembers st t mb c reason ps told)
-  | [], _, _, h => h
-  | p :: ps, st, told, h => by
-    simp only [enterMembers]
-    exact opensIn_enterMembers t mb c reason ps _ default
-      (opensIn_enterMember st t p mb c reason told false default h)
-
-theorem opensIn_enterGroup {issue owner : String} (st : Stepping) (t : Task) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (h : OpensIn issue owner st) :
-    OpensIn issue owner (enterGroup st t mb c reason ended) := by
-  unfold enterGroup
-  dsimp only
-  exact opensIn_enterMembers _ mb c reason _ _ _ (opensIn_mootAgentTask _ _ _ h)
-
 /-- Entering a task keeps the issue and its Owner, and keeps every `owe_task` and `await_agent` followed at once
 by its open as doc.go words it. -/
 theorem opensIn_enter {issue owner : String} (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
     (ended : Notice) (h : OpensIn issue owner st) : OpensIn issue owner (enter st t mb c reason ended) := by
-  have h1 := opensIn_holdsStart (forgetRunningAgent st t.id) t mb c reason ended (opensIn_forget _ _ h)
+  have h1 := opensIn_holdsStart (forgetRunningAgent st t.id) t mb c ended (opensIn_forget _ _ h)
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason ended = p at h1 ⊢
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = p at h1 ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at h1 ⊢
   opens_in
-  all_goals first
-    | ((with_reducible refine opensIn_enterGroup _ _ _ _ _ _ ?_); opens_in)
-    | ((with_reducible refine opensIn_enterReady _ _ _ _ _ _ _ _ _ _ ?_); opens_in)
+  refine opensIn_enterReady _ _ _ _ _ _ _ _ _ _ ?_
+  opens_in
 
 /-- Entering a task keeps every `owe_task` and `await_agent` followed at once by its open as doc.go words it. -/
 theorem opensRight_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)

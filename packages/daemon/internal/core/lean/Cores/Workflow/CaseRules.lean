@@ -822,9 +822,7 @@ def Placed (s : State) (t : Task) (r : Report) : Prop :=
   ¬ ActivePlace t t.id t.«at» ∨
     (ActivePlace t t.id (rolePlaceOf t r.role) ∧
       ((stepOf t (rolePlaceOf t r.role)).isSome = true →
-        RunsItsStep s t (rolePlaceOf t r.role) ((stepOf t (rolePlaceOf t r.role)).getD default).role ∧
-        s.agentWaiters.any (fun w => w.task == t.id && w.place == rolePlaceOf t r.role && invalidAgentWait s w == "") =
-          false) ∧
+        RunsItsStep s t (rolePlaceOf t r.role) ((stepOf t (rolePlaceOf t r.role)).getD default).role) ∧
       ∀ run, ownRun s r = some run → run.role = r.role → ActivePlace t run.task run.place)
 
 instance (s : State) (t : Task) (r : Report) : Decidable (Placed s t r) := by
@@ -834,16 +832,12 @@ instance (s : State) (t : Task) (r : Report) : Decidable (Placed s t r) := by
     exact decidable_of_iff (¬ (t.id = t.id ∧ 1 ≤ t.«at» ∧ t.«at» = t.«at») ∨
       ((t.id = t.id ∧ 1 ≤ rolePlaceOf t r.role ∧ rolePlaceOf t r.role = t.«at») ∧
         ((stepOf t (rolePlaceOf t r.role)).isSome = true →
-          RunsItsStep s t (rolePlaceOf t r.role) ((stepOf t (rolePlaceOf t r.role)).getD default).role ∧
-          s.agentWaiters.any (fun w => w.task == t.id && w.place == rolePlaceOf t r.role && invalidAgentWait s w == "") =
-            false))) (by simp)
+          RunsItsStep s t (rolePlaceOf t r.role) ((stepOf t (rolePlaceOf t r.role)).getD default).role))) (by simp)
   | some run =>
     exact decidable_of_iff (¬ (t.id = t.id ∧ 1 ≤ t.«at» ∧ t.«at» = t.«at») ∨
       ((t.id = t.id ∧ 1 ≤ rolePlaceOf t r.role ∧ rolePlaceOf t r.role = t.«at») ∧
         ((stepOf t (rolePlaceOf t r.role)).isSome = true →
-          RunsItsStep s t (rolePlaceOf t r.role) ((stepOf t (rolePlaceOf t r.role)).getD default).role ∧
-          s.agentWaiters.any (fun w => w.task == t.id && w.place == rolePlaceOf t r.role && invalidAgentWait s w == "") =
-            false) ∧
+          RunsItsStep s t (rolePlaceOf t r.role) ((stepOf t (rolePlaceOf t r.role)).getD default).role) ∧
         (run.role = r.role → run.task = t.id ∧ 1 ≤ run.place ∧ run.place = t.«at»))) (by simp)
 
 /-- `report`'s `reportPlaced` (Step.lean) is doc.go's rule 9a. -/
@@ -852,9 +846,8 @@ theorem reportPlaced_rule (s : State) (t : Task) (r : Report) :
   rw [Bool.eq_iff_iff, decide_eq_true_iff, rolePlace_rule]
   unfold reportPlaced activePlace Placed ActivePlace
   rw [reportedRun_rule, stepAt_rule, runsStep_rule]
-  have himp : ∀ (b a : Bool) (P : Prop) [Decidable P],
-      ((!b || (decide P && !a)) = true) ↔ (b = true → P ∧ a = false) := by
-    intro b a P _; cases b <;> cases a <;> simp
+  have himp : ∀ (b : Bool) (P : Prop) [Decidable P], ((!b || decide P) = true) ↔ (b = true → P) := by
+    intro b P _; cases b <;> simp
   cases ownRun s r with
   | none =>
     simp only [Bool.or_eq_true, decide_eq_true_iff, Bool.and_eq_true, beq_iff_eq, himp]; simp
@@ -874,7 +867,7 @@ theorem placed_runs_its_step (s : State) (t : Task) (r : Report)
   rw [stepAt_rule, rolePlace_rule] at hs ⊢
   rcases hp with hn | ⟨⟨-, -, hpl⟩, hrun, -⟩
   · exact absurd ⟨rfl, hat, rfl⟩ hn
-  · have hr := (hrun hs).1
+  · have hr := hrun hs
     refine ⟨hpl, ?_⟩
     rw [hpl] at hr ⊢
     exact hr

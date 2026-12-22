@@ -68,8 +68,7 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
     · obtain ⟨t, ht, -, hps, -⟩ := hbase
       exact (by decide +kernel : ∀ t ∈ heldAndOwed.tasks, t.pullState ≠ PullRequestMerged) t ht hps
     · rcases hoo with hoo | ⟨g, hg, hk, -⟩
-      · exact not_entered_after o hoo (C5Frames.entered_of_no_joins (by decide +kernel)
-          (hen (by unfold C5Frames.DistinctTasks; decide +kernel)))
+      · exact not_entered_after o hoo (hen (by unfold C5Frames.DistinctTasks; decide +kernel))
       · have hks : ∀ g ∈ (step heldAndOwed heldAgain).2, g.kind = EffectMoot := by decide +kernel
         rcases hk with hk | hk <;> rw [hks g hg] at hk <;> exact absurd hk (by decide)
   · exact absurd hb (by decide +kernel)

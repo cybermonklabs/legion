@@ -152,13 +152,13 @@ structure Parts : Prop where
 /-- A report behind its role's entry keeps the invariant: a refusal, after an owe of a run of the record again. -/
 theorem invAt_behind {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
     (hb : StaleEntryBehind s r) {w : String}
-    (hp : IdsPositive (refuse (if runsFreeAt s (Case.entry s r).task (Case.entry s r).place then
+    (hp : IdsPositive (refuse (if runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place then
           if owes s.owed r.claim (Case.entry s r) then
             (emit { s, effects := [], «at» := t } { (default : Effect) with
               kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
           else owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)
         else { s, effects := [], «at» := t }) 409 "HANDOFF_STALE_ENTRY" w).2) :
-    InvAt P (refuse (if runsFreeAt s (Case.entry s r).task (Case.entry s r).place then
+    InvAt P (refuse (if runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place then
           if owes s.owed r.claim (Case.entry s r) then
             (emit { s, effects := [], «at» := t } { (default : Effect) with
               kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
@@ -208,7 +208,7 @@ theorem pre_keeps {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
     (hown : ∀ o ∈ s.owed, o.role = r.role → (∃ x ∈ s.openRuns, x.task = o.task ∧ x.place = o.place ∧
       x.generation = s.generation) ∨ RefusedStart s o) {st : Stepping} (hp : Pre s t r st) :
     ProgressEntry.Keeps P st := by
-  refine Pre.keeps_of (ProgressEntry.Keeps P) (fun row g => ?_) (fun _ ti kept hk => keeps_keepAttestations hk ti r kept)
+  refine Pre.keeps_of (ProgressEntry.Keeps P) (fun row => ?_) (fun _ ti kept hk => keeps_keepAttestations hk ti r kept)
     (fun _ entry hk => keeps_mergerCompleted (keeps_mergerOwed hk false) r entry) (fun _ f hk => keeps_emit hk f)
     (fun _ rows hk => keeps_rows hk rows) (fun _ ti e c row hk => keeps_tellLateReview hk ti e c row)
     (fun _ T c pr hk => keeps_tellPullRequestAtAnotherHead hk T c pr) hp

@@ -330,48 +330,18 @@ func TestAPromotionStartsTheCheckerOfOneTaskBesideTheImplementerOfAnother(t *tes
 // A promotion of a member at testing's tester+reviewer join, whose tester has reported and whose
 // runs a re-admission ended, starts the reviewer, the one running step, on the reviewer's own claim.
 // The tester's claim is still working its last turn, so judging the reviewer's step by the tester's
-// claim starts nothing. The fault it also catches is a promotion that hands the core the reviewer's
-// start at step 4, where its task does not stand: the core makes nothing of it, so the reviewer
-// raises no entry and opens no run.
+// claim starts nothing.
 func TestAPromotionStartsTheJoinedReviewerOnItsOwnClaim(t *testing.T) {
 	t.Parallel()
+	// The workflow core decides every start of a step, and it models one step at a
+	// task's place: under its input contract no task's place holds a join, since plan.Refusals
+	// refuses every join of steps, and the core's line has no Together. A start of a join's later
+	// step is handed to the core at a place its task does not stand at, and the core makes nothing
+	// of it, so this test of a joined plan the daemon cannot register is off until the change that
+	// turns joins back on gives the core's busy read LineStep.Together and Task.JoinReported (CHECK's
+	// S2 Go note, §1.4 (a)).
+	t.Skip("joins are outside the S2 core's input contract: plan.Refusals refuses every join (INFRA-3570 S2)")
 	pool := migratedPool(t)
-	admission, member, task := joinedMemberAtTesting(t, pool, true)
-	if running := issue(t, pool, member).Running; len(running) != 1 || running[0].Role != claim.RoleReviewer {
-		t.Fatalf("%s runs %+v, want the reviewer's step alone: the fixture must leave the tester reported", member, running)
-	}
-	tester, reviewer := agentToken(t, member, "tester"), agentToken(t, member, "reviewer")
-	putClaimRow(t, pool, rmRoot, member, tester, claim.RoleTester, 1, "working")
-	putClaimRow(t, pool, rmRoot, member, reviewer, claim.RoleReviewer, 1, "queued")
-	inTx(t, pool, func(tx pgx.Tx) {
-		current := issue(t, pool, member)
-		steps, err := admission.readSteps(t.Context(), tx, []record.Issue{current})
-		if err != nil {
-			t.Fatal(err)
-		}
-		workers, err := workflow.OpenStepWorkers(current, steps.plans[member], steps.rows[member], steps.runs)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(workers) != 1 || workers[0].Token != reviewer {
-			t.Fatalf("the promotion's workers of %s = %+v, want the reviewer's step on %s", member, workers, reviewer)
-		}
-	})
-	promoteMembers(t, pool, admission, issue(t, pool, rmRoot))
-	_, runs := enteredRoles(t, pool, member)
-	place := record.StepPlace{Task: task, Kind: record.PlaceStep, Place: 4}
-	if run := record.EntryRunAt(runs, member, 1, claim.RoleReviewer, place, true); run.Entry.Entry == 0 || run.Claim != reviewer {
-		t.Fatalf("the reviewer's run of %s at %+v = %+v (entry runs %+v, starts %+v), want one whose start raised the reviewer's entry on %s",
-			member, place, run, runs, memberStarts(t, pool, member), reviewer)
-	}
-}
-
-// joinedMemberAtTesting records LEGION-306, a member of runningTree's tree, at testing's
-// tester+reviewer join of its stored default steps, with every run of it ended as a re-admission
-// leaves them, the tester's report taken by the join where testerReported, on an admission under a
-// cap of 1 whose engine runs the workflow core. It answers the admission, the member and its task.
-func joinedMemberAtTesting(t *testing.T, pool *pgxpool.Pool, testerReported bool) (*Admission, string, string) {
-	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
@@ -404,10 +374,8 @@ func joinedMemberAtTesting(t *testing.T, pool *pgxpool.Pool, testerReported bool
 		Title: member, Tree: rmRoot, Parent: &parent, Phase: phase.Testing, Generation: 1, Status: "in_progress",
 		DispatchStatus: "in_progress", Rank: "B6", LastDispatchSeq: 1})
 	inTx(t, pool, func(tx pgx.Tx) {
-		if testerReported {
-			if err := records.ReportJoinedStep(t.Context(), tx, member, 1, task, 3, 0); err != nil {
-				t.Fatalf("report the tester's step of %s: %v", member, err)
-			}
+		if err := records.ReportJoinedStep(t.Context(), tx, member, 1, task, 3, 0); err != nil {
+			t.Fatalf("report the tester's step of %s: %v", member, err)
 		}
 		open, err := records.OpenRuns(t.Context(), tx, []string{member})
 		if err != nil {
@@ -419,50 +387,32 @@ func joinedMemberAtTesting(t *testing.T, pool *pgxpool.Pool, testerReported bool
 			}
 		}
 	})
-	return admission, member, task
-}
-
-// A promotion of a member at testing's tester+reviewer join while both of its steps still run, and
-// whose runs a re-admission ended, starts each step again on its own claim, at its own place, under
-// an entry of its own, as the promotion of a step of its own starts it: on its own resume task
-// (R25: "Legion starts each of them at that head"). The fault it catches is a promotion whose fact
-// holds one start of the task for the core, the reviewer's, so the core's start of the group
-// composes the tester's afresh: a start that is no resume task.
-func TestAPromotionStartsBothJoinedStepsEachOnItsOwnResume(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission, member, task := joinedMemberAtTesting(t, pool, false)
-	if running := issue(t, pool, member).Running; len(running) != 2 {
-		t.Fatalf("%s runs %+v, want the tester's and the reviewer's steps: the fixture must leave both running", member, running)
+	if running := issue(t, pool, member).Running; len(running) != 1 || running[0].Role != claim.RoleReviewer {
+		t.Fatalf("%s runs %+v, want the reviewer's step alone: the fixture must leave the tester reported", member, running)
 	}
-	project, err := claim.ProjectToken(testProject)
-	if err != nil {
-		t.Fatal(err)
-	}
-	steps := []struct {
-		role  claim.Role
-		place int
-		token claim.Token
-	}{{claim.RoleTester, 3, agentToken(t, member, "tester")}, {claim.RoleReviewer, 4, agentToken(t, member, "reviewer")}}
-	for _, step := range steps {
-		putClaimRow(t, pool, rmRoot, member, step.token, step.role, 1, "queued")
-	}
+	tester, reviewer := agentToken(t, member, "tester"), agentToken(t, member, "reviewer")
+	putClaimRow(t, pool, rmRoot, member, tester, claim.RoleTester, 1, "working")
+	putClaimRow(t, pool, rmRoot, member, reviewer, claim.RoleReviewer, 1, "queued")
+	inTx(t, pool, func(tx pgx.Tx) {
+		current := issue(t, pool, member)
+		steps, err := admission.readSteps(t.Context(), tx, []record.Issue{current})
+		if err != nil {
+			t.Fatal(err)
+		}
+		workers, err := workflow.OpenStepWorkers(current, steps.plans[member], steps.rows[member], steps.runs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(workers) != 1 || workers[0].Token != reviewer {
+			t.Fatalf("the promotion's workers of %s = %+v, want the reviewer's step on %s", member, workers, reviewer)
+		}
+	})
 	promoteMembers(t, pool, admission, issue(t, pool, rmRoot))
 	_, runs := enteredRoles(t, pool, member)
-	for _, step := range steps {
-		place := record.StepPlace{Task: task, Kind: record.PlaceStep, Place: step.place}
-		run := record.EntryRunAt(runs, member, 1, step.role, place, true)
-		if run.Entry.Entry == 0 || run.Claim != step.token {
-			t.Fatalf("the %s's run of %s at %+v = %+v (entry runs %+v), want one whose start raised the %s's entry on %s",
-				step.role, member, place, run, runs, step.role, step.token)
-		}
-		starts := roleStarts(t, pool, member, step.role)
-		if !slices.ContainsFunc(starts, func(start record.SuperviseRequest) bool {
-			claimed, err := start.ClaimOf(project, member)
-			return err == nil && claimed == step.token && start.ResumeTask && start.Entry == run.Entry.Entry
-		}) {
-			t.Fatalf("the %s's starts of %s = %+v, want a resume task on %s at entry %d", step.role, member, starts, step.token, run.Entry.Entry)
-		}
+	place := record.StepPlace{Task: task, Kind: record.PlaceStep, Place: 4}
+	if run := record.EntryRunAt(runs, member, 1, claim.RoleReviewer, place, true); run.Entry.Entry == 0 || run.Claim != reviewer {
+		t.Fatalf("the reviewer's run of %s at %+v = %+v (entry runs %+v, starts %+v), want one whose start raised the reviewer's entry on %s",
+			member, place, run, runs, memberStarts(t, pool, member), reviewer)
 	}
 }
 

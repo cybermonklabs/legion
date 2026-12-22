@@ -47,13 +47,6 @@ The names are in namespace `Workflow.Progress`.
 -/
 
 namespace Workflow
-
-/-- Strictly before in the order the copy keeps its occupants in (`rememberRunningAgent`, `Step.lean:79-86`; Go's,
-`core/workflow/agent_wait.go:98-101`): by task, then place. -/
-def OccBefore (a b : AgentOccupant) : Prop := a.task < b.task ∨ a.task = b.task ∧ a.place < b.place
-
-instance (a b : AgentOccupant) : Decidable (OccBefore a b) := by unfold OccBefore; infer_instance
-
 namespace Progress
 
 /-! ## Reading a task -/
@@ -143,18 +136,11 @@ def GitHubWrite (s : State) (pr : PullRequest) (rows : List Row) (tasks : List T
       (t.pullState = PullRequestOpen ∨ t.pullState = PullRequestClosed →
         t'.pullState = PullRequestOpen ∨ t'.pullState = PullRequestClosed ∨ t'.pullState = PullRequestMerged))
 
-/-- The record's running steps (`pods.RunningColumn`): one occupant per task and place, in that order. Each occupant
-is at its task's own idle step or a standing member's place. `RunningSteps` drops the children-wait owner before
-the loader sets the occupant's hold flag (`TestRunningStepsOmitsTheChildrenWaitOwner`). -/
+/-- The record's running steps (`pods.RunningColumn`, read by `corerun/workflowcore/load.go:99-107`): one occupant per
+task, in task order, each of a task that runs at a step and waits for nothing. -/
 def SnapshotOf (s : State) (ra : List AgentOccupant) : Prop :=
-  ra.Pairwise OccBefore ∧
-    (∀ a ∈ ra, ∃ t ∈ s.tasks, t.id = a.task ∧
-      ((a.place = t.«at» ∧ Idle t ∧ (stepAt t t.«at»).2 = true) ∨ memberStanding t a.place = true)) ∧
-    (∀ a ∈ ra, a.childrenHeld = false)
-
-instance (s : State) (ra : List AgentOccupant) : Decidable (SnapshotOf s ra) := by
-  unfold SnapshotOf
-  infer_instance
+  ra.Pairwise (fun a b => a.task < b.task) ∧
+    ∀ a ∈ ra, ∃ t ∈ s.tasks, t.id = a.task ∧ Idle t ∧ (stepAt t t.«at»).2 = true
 
 /-- The starts a write leaves the fact to hand the core where it keeps the issue in the workflow (`wanted` with `out`
 false): each task of `s` that runs at a step and waits for nothing or for its agent (R36: "Returning the issue to

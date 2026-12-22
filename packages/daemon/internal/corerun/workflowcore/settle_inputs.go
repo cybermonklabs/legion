@@ -87,17 +87,14 @@ func (c Core) openRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, run 
 // the core's order (by Since, then task, then episode): each step of the issue's generation that
 // waits for its agent (record.Store.AgentWaiters) whose row's mark names a start obligation the
 // project's table holds open for that step (Episode, the mark), a row with no such mark being none
-// the core owns, and no waiter; and each other start obligation the table holds open for the issue.
-// Such an obligation is a joined step's own wait for its agent (the core's waitMember), which the
-// record keeps no row of: its waiter is the one the await_agent the runner keeps opens
-// (workflow.WaiterOfAwait), its place, moment and start whole. Where the runner keeps no such
-// await_agent, the obligation is a wait the core opened whose step moved, stopped, left the
-// generation or started elsewhere, which the core withdraws at its next agent_available
-// (invalidAgentWait), named as the await_agent that opened it (openedAs). A waiting step's claim and
-// agents are its line's at its place, Since the moment the record keeps its wait from, and its start
-// the step as the core names it, with the move back and the reason its row keeps.
+// the core owns, and no waiter; and each start obligation the table holds open for the issue whose
+// step no longer waits, a wait the core opened whose step moved, stopped, left the generation or
+// started elsewhere, which the core withdraws at its next agent_available
+// (invalidAgentWait), named as the await_agent that opened it (openedAs). A waiting step's claim and agents are its line's at
+// its place, Since the moment the record keeps its wait from, and its start the step as the core
+// names it, with the move back and the reason its row keeps.
 func (c Core) agentWaiters(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, lines []line,
-	s workflow.State, kept []workflow.Effect) ([]workflow.AgentWaiter, error) {
+	s workflow.State) ([]workflow.AgentWaiter, error) {
 	obligations, err := startObligations(ctx, tx, issue)
 	if err != nil {
 		return nil, err
@@ -105,12 +102,6 @@ func (c Core) agentWaiters(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	steps, err := c.store.AgentWaiters(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return nil, err
-	}
-	awaits := make(map[core.EffectID]workflow.Effect)
-	for _, f := range kept {
-		if f.Kind == workflow.EffectAwaitAgent {
-			awaits[f.ID] = f
-		}
 	}
 	var waiters []workflow.AgentWaiter
 	for _, step := range steps {
@@ -156,11 +147,6 @@ func (c Core) agentWaiters(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 		task, place, role, ok := agentWaitOf(issue.Key, o.subject)
 		if !ok {
 			return nil, fmt.Errorf("read the waits of %s for an agent: start obligation %s episode %d names no agent wait", issue.Key, o.subject, o.episode)
-		}
-		if f, ok := awaits[core.EffectID(o.episode)]; ok && f.Owe.Task == task && f.Owe.Place == place && f.Owe.Role == role &&
-			f.AgentWait.Generation == int64(o.generation) {
-			waiters = append(waiters, workflow.WaiterOfAwait(f))
-			continue
 		}
 		w := workflow.AgentWaiter{Generation: int64(o.generation), Task: task, Place: place, Role: role, Episode: core.EffectID(o.episode),
 			Start: workflow.Owe{Task: task, Place: place, Role: role}}

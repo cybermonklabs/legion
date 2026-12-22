@@ -322,9 +322,9 @@ func (runs *factRuns) handsOff(issue string) bool {
 	return slices.ContainsFunc(runs.handOffs, func(h handOff) bool { return h.issue == issue })
 }
 
-// handsOffTask says whether runs holds a start of task of issue for the workflow core.
-func (runs *factRuns) handsOffTask(issue, task string) bool {
-	return slices.ContainsFunc(runs.handOffs, func(h handOff) bool { return h.issue == issue && h.task == task })
+// handsOffAt says whether runs holds a start of task of issue at place for the workflow core.
+func (runs *factRuns) handsOffAt(issue, task string, place record.TaskPlace) bool {
+	return slices.ContainsFunc(runs.handOffs, func(h handOff) bool { return h.issue == issue && h.task == task && h.place == place })
 }
 
 // giveStarts hands the workflow core each start runs holds of issue, of every issue for "", in the
@@ -334,13 +334,11 @@ func (runs *factRuns) handsOffTask(issue, task string) bool {
 // the run of the start's place among them (settleStart), as the engine's own start did before it
 // wrote its run (startStep): so the core decides the start on a state that holds no run, and owes no
 // entry, the fact already left, which would otherwise stand as the start's own live start. The
-// hand-off rides on ctx to the start the core owes at once (givenStartKey, StartHandedStep). The
-// starts the fact holds of the steps of one join (a promotion's of each step of it that runs,
-// handOff) are handed together, each of their places settled first, so the core's start of the
-// group owes each of them its own start. A start that waits for its agent, and one the core made
-// nothing of, which is no start any more, each log a line naming the step and its agent. Once it
-// holds no start of an issue, the parts of its moves that read their starts run (afterStarts), in
-// the order the fact held them, and a start one of them makes is given in turn.
+// hand-off rides on ctx to the start the core owes at once (givenStartKey, StartHandedStep). A start
+// that waits for its agent, and one the core made nothing of, which is no start any more, each log
+// a line naming the step and its agent. Once it holds no start of an issue, the parts of its moves
+// that read their starts run (afterStarts), in the order the fact held them, and a start one of them
+// makes is given in turn.
 func (e *Engine) giveStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, issue string) error {
 	for {
 		i := slices.IndexFunc(runs.handOffs, func(h handOff) bool { return issue == "" || h.issue == issue })
@@ -357,38 +355,22 @@ func (e *Engine) giveStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, issu
 			continue
 		}
 		h := runs.handOffs[i]
-		var given []handOff
-		runs.handOffs = slices.DeleteFunc(runs.handOffs, func(held handOff) bool {
-			if held.issue != h.issue || held.task != h.task || held.join != h.join {
-				return false
-			}
-			given = append(given, held)
-			return true
-		})
-		places := make([]record.TaskPlace, len(given))
-		for j, g := range given {
-			if err := e.settleStart(ctx, tx, g.issue, g.task, g.place, 0, ""); err != nil {
-				return err
-			}
-			places[j] = g.place
+		runs.handOffs = slices.Delete(runs.handOffs, i, i+1)
+		if err := e.settleStart(ctx, tx, h.issue, h.task, h.place, 0, ""); err != nil {
+			return err
 		}
 		key := fmt.Sprintf("start:%s:%s:%s/%d", h.issue, h.task, h.place.Kind, h.place.Position)
-		answers, err := e.coreEvents.Start(context.WithValue(ctx, givenStartKey{}, given), tx, h.issue, key, h.task, places, h.begun.StartMovedBack,
+		answer, err := e.coreEvents.Start(context.WithValue(ctx, givenStartKey{}, h), tx, h.issue, key, h.task, h.place, h.begun.StartMovedBack,
 			h.begun.StartReason, h.begun)
 		if err != nil {
 			return err
 		}
-		if len(answers) != len(given) {
-			return fmt.Errorf("hand the starts of task %s of %s to the workflow core: it answered %d of %d starts", h.task, h.issue, len(answers), len(given))
-		}
-		for j, g := range given {
-			args := []any{"issue", g.issue, "tree", g.tree, "task", g.task, "place", placeWords(g.place), "role", g.role, "agent", g.agents.name()}
-			switch answers[j] {
-			case record.StartWaits:
-				e.logOnCommit(ctx, "workflow: a step waits for its agent", args...)
-			case record.StartNothing:
-				e.logOnCommit(ctx, handedStartRefusedLine, args...)
-			}
+		args := []any{"issue", h.issue, "tree", h.tree, "task", h.task, "place", placeWords(h.place), "role", h.role, "agent", h.agents.name()}
+		switch answer {
+		case record.StartWaits:
+			e.logOnCommit(ctx, "workflow: a step waits for its agent", args...)
+		case record.StartNothing:
+			e.logOnCommit(ctx, handedStartRefusedLine, args...)
 		}
 	}
 }
@@ -399,7 +381,7 @@ func (e *Engine) giveStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, issu
 // vanish (the copy's NoLostStart), so it is never silent.
 const handedStartRefusedLine = "workflow: the workflow core made nothing of a start handed to it"
 
-// givenStartKey is the context key of the hand-offs giveStarts gives the workflow core together.
+// givenStartKey is the context key of the hand-off giveStarts gives the workflow core.
 type givenStartKey struct{}
 
 // SlotOwedInFact reports whether the fact may owe a slot since admission last accounted for

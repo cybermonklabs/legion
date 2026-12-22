@@ -462,6 +462,11 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// may, is the workflow core's to judge (HANDOFF_REPORT_REQUIRED, HANDOFF_REPORT_UNEXPECTED); a
 	// report the daemon writes is held here to the form Dispatch stores (reportInvalid), before
 	// anything is written.
+	// MERGE-DECISION: api/handoff.go: main held the report rule in this route and made it
+	// join-aware (runsJoinedAt: a reviewer of tester+reviewer carries its report while its task
+	// stands in testing); the line moved the report rule into the workflow core, and the route checks
+	// only the report's form. The line's version is kept, runsJoinedAt goes with main's rule, and the
+	// core's report rule must take main's join case.
 	if of == "" {
 		of = stands
 	}

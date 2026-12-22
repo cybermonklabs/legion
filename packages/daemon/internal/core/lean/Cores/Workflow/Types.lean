@@ -203,22 +203,6 @@ structure LineStep where
   owner : Bool
   agent : String := ""
   claimAgent : String := ""
-  /-- This step is joined with the step immediately before it. -/
-  together : Bool := false
-  deriving DecidableEq, Repr, Inhabited
-
-/-- One member's report of the head on which the group started. -/
-structure GroupReport where
-  place : Int64
-  head : String
-  verdict : String
-  returnTo : Int64
-  report : String
-  role : String := ""
-  record : String := ""
-  version : Int64 := 0
-  session : String := ""
-  summary : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 structure Task where
@@ -264,13 +248,6 @@ structure Task where
   move into a merge decides from, and names, the moving task's own pull request, never the event's). -/
   pullRepo : String := ""
   pullNumber : Int64 := 0
-  /-- The place of each member of the group the task stands at whose report the group has taken, in place order
-  (`record.PlanTask.JoinReported`). A move or a stop clears it. -/
-  groupTaken : List Int64 := []
-  /-- The earliest step a taken failure of a member that is no reviewer returns the task to: the step it named, or for
-  one that named none the step such a failure returns to (`returnPlace`), 0 for none (`JoinReturnTo`). A move or a
-  stop clears it. -/
-  groupReturnTo : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
@@ -285,7 +262,6 @@ structure Run where
   phase : Phase
   reviewType : Bool
   beforeWait : Bool
-  startHead : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ReviewRead` (`review.go`). -/
@@ -371,7 +347,6 @@ structure Owe where
   failed : FailedInput
   resent : Bool
   fromAgentWait : Bool := false
-  groupReports : List GroupReport := []
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.AgentOccupant`: a task of the record's running-step snapshot, the place of the step it runs, and the

@@ -3,7 +3,6 @@ package workflowcore
 import (
 	"context"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -148,85 +147,52 @@ func (e Events) Delivered(ctx context.Context, tx pgx.Tx, issue string, id core.
 	return nil
 }
 
-// Start hands the core the starts of task's steps at places of issue that the engine made and the
-// core did not owe, busy or free, in the transaction of the engine's fact: the core decides
-// (workflow.NewAwaitAgent), and Start answers what it made of the start at each place, in the order
-// of places. Where a step's agent is free it owes the start at once, and the owe's carrier has the
-// engine make the start it handed, whole (Engine.StartHandedStep); where it is busy it takes the
-// start onto its one wait for that agent, opening that wait's start obligation where it holds none
-// for it yet, and the wait's carrier keeps begun, the start whole, on the task's row with the
-// wait's mark and moment (keepAgentWait), for the start after the wait. The start's claim, role and
-// phase are those of the step at the place the core takes it at on the task's line as the core reads
-// it, its move back and reason the start's. The event's source time is the engine's clock
-// (Engine.Now).
-//
-// The starts of the steps of the join the task stands at (a re-admitted tree's promotion of each
-// step of it that runs, Engine.StartPromotedWorker), each at its own place, are handed to the core
-// as one start of its group: the core takes a hand-off at the task's own place alone, the group's
-// first step, where it starts each step of the group that it has not started in this round of the
-// group (workflow's awaitAgent, handGroup), and a member's wait for its agent keeps no start on the
-// task's row. Each handed place stays the step's own, so the core's owe_task of each of those steps
-// carries the start the engine made of it, whole (handedOff, Engine.StartHandedStep).
-func (e Events) Start(ctx context.Context, tx pgx.Tx, issue, key, task string, places []record.TaskPlace, movedBack bool, reason string,
-	begun record.WaitedStart) ([]record.StartAnswer, error) {
-	if len(places) == 0 {
-		return nil, fmt.Errorf("hand the start of task %s of %s to the workflow core: it names no place", task, issue)
-	}
+// Start hands the core the start of task's step at place of issue that the engine made and the core
+// did not owe, busy or free, in the transaction of the engine's fact: the core decides
+// (workflow.NewAwaitAgent), and Start answers what it made of it. Where the step's agent is
+// free it owes the start at once, and the owe's carrier has the engine make the start it handed,
+// whole (Engine.StartHandedStep); where it is busy it takes the start onto its one wait for that
+// agent, opening that wait's start obligation where it holds none for it yet, and the wait's
+// carrier keeps begun, the start whole, on the task's row with the wait's mark and moment
+// (keepAgentWait), for the start after the wait. The start's claim, role and phase are those of the
+// step at place on the task's line as the core reads it, its move back and reason the start's. The
+// event's source time is the engine's clock (Engine.Now).
+func (e Events) Start(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, movedBack bool, reason string,
+	begun record.WaitedStart) (record.StartAnswer, error) {
 	stood, err := e.core.issue(ctx, tx, issue)
 	if err != nil {
-		return nil, err
+		return record.StartNothing, err
 	}
 	stored, err := e.core.store.Plan(ctx, tx, issue, stood.Generation)
 	if err != nil {
-		return nil, err
+		return record.StartNothing, err
 	}
 	l, ok := lineOf(linesOf(stored), task)
 	if !ok || !l.planned {
-		return nil, fmt.Errorf("hand the start of task %s of %s to the workflow core: its plan holds no such task", task, issue)
+		return record.StartNothing, fmt.Errorf("hand the start of task %s of %s to the workflow core: its plan holds no such task", task, issue)
 	}
-	ats := make([]int64, len(places))
-	for i, place := range places {
-		ats[i] = l.place(place)
-	}
-	group := ats[0]
-	if stands := l.at(stood); !slices.ContainsFunc(ats, func(at int64) bool {
-		return at != stands && !(stands < at && slices.Contains(l.groupPlaces(at), stands))
-	}) {
-		group = stands
-	}
-	start, err := e.core.agentStart(stood, l, group)
+	start, err := e.core.agentStart(stood, l, l.place(place))
 	if err != nil {
-		return nil, err
+		return record.StartNothing, err
 	}
 	start.MovedBack, start.Reason = movedBack, reason
-	ctx = context.WithValue(ctx, handOffKey{}, handOff{issue: issue, task: task, places: ats, begun: begun})
+	ctx = context.WithValue(ctx, handOffKey{}, handOff{issue: issue, task: task, place: start.Place, begun: begun})
 	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewAwaitAgent(TimeOf(e.core.flow.Now()), start)))
 	if err != nil {
-		return nil, fmt.Errorf("hand the start of task %s of %s to the workflow core: %w", task, issue, err)
+		return record.StartNothing, fmt.Errorf("hand the start of task %s of %s to the workflow core: %w", task, issue, err)
 	}
-	answers := make([]record.StartAnswer, len(ats))
-	for i, at := range ats {
-		answers[i] = startAnswerAt(result.Effects, task, at)
-	}
-	return answers, nil
-}
-
-// startAnswerAt is what the core made of the start of task's step at its place at, read from
-// effects, the effects of the event that handed it: owed at once, held on a wait for its agent, or
-// nothing.
-func startAnswerAt(effects []composed.WorkflowEffect, task string, at int64) record.StartAnswer {
-	for _, f := range effects {
-		if f.Workflow.Owe.Task != task || f.Workflow.Owe.Place != at {
+	for _, f := range result.Effects {
+		if f.Workflow.Owe.Task != task || f.Workflow.Owe.Place != start.Place {
 			continue
 		}
 		switch {
 		case f.Workflow.Kind == workflow.EffectOweTask && f.Workflow.Owe.FromAgentWait:
-			return record.StartOwed
+			return record.StartOwed, nil
 		case f.Workflow.Kind == workflow.EffectAwaitAgent:
-			return record.StartWaits
+			return record.StartWaits, nil
 		}
 	}
-	return record.StartNothing
+	return record.StartNothing, nil
 }
 
 // agentStart is the start of l's step at the core's place at as the core names it (workflow.Owe):
@@ -262,19 +228,18 @@ func claimAt(issue record.Issue, l line, step workflow.LineStep) (string, error)
 // handOffKey is the context key of the start a Start hands the core.
 type handOffKey struct{}
 
-// handOff is the starts a Start hands the core: its issue, task and the core's place of each, and
-// begun, the start whole, which the wait's carrier keeps on the task's row (keepAgentWait) for a
-// step of its own. An owe_task of one of them has the engine make the start it handed
-// (StartHandedStep).
+// handOff is the start a Start hands the core: its issue, task and the core's place, and begun, the
+// start whole, which the wait's carrier keeps on the task's row (keepAgentWait). An owe_task of it
+// has the engine make the start it handed (StartHandedStep).
 type handOff struct {
-	issue  string
-	task   string
-	places []int64
-	begun  record.WaitedStart
+	issue string
+	task  string
+	place int64
+	begun record.WaitedStart
 }
 
 // handedOff is the start ctx's Start hands the core for o's task and place of subject.
 func handedOff(ctx context.Context, subject string, o workflow.Owe) (handOff, bool) {
 	h, ok := ctx.Value(handOffKey{}).(handOff)
-	return h, ok && h.issue == subject && h.task == o.Task && slices.Contains(h.places, o.Place)
+	return h, ok && h.issue == subject && h.task == o.Task && h.place == o.Place
 }

@@ -534,9 +534,7 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 		}
 	}
 	// Retry each unreported step, or only the joined role the operator names.
-	// Only the reviewer's task includes the reason its round is stuck. A step of a join whose start
-	// the workflow core holds in its agent queue (Held) is left there: the core starts it when its
-	// agent is free, so a retry that started it would start its agent twice.
+	// Only the reviewer's task includes the reason its round is stuck.
 	for _, step := range s.stepsToStart() {
 		stepRole := role
 		if s.walk.joins() {
@@ -544,17 +542,6 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 		}
 		if only != "" && s.walk.joins() && stepRole != only {
 			continue
-		}
-		if s.walk.joins() {
-			held, err := e.coreEvents.Held(ctx, tx, step.issue.Key, step.walk.Task, step.walk.Place)
-			if err != nil {
-				return "", err
-			}
-			if held {
-				e.logOnCommit(ctx, "workflow: a joined step's start waits for its agent, and the retry leaves it to the core", "issue", step.issue.Key,
-					"task", step.walk.Task, "place", placeWords(step.walk.Place), "role", stepRole)
-				continue
-			}
 		}
 		why := reason
 		if stepRole == claim.RoleReviewer {

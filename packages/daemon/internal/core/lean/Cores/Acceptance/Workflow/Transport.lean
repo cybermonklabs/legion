@@ -106,9 +106,9 @@ theorem c5_of_report_state (b : State → Event → State × List Effect)
   · intro s e hk hg
     rw [H1 s e (by rw [hk]; decide)]
     exact stale_agent_available_is_quiet s e hk hg
-  · intro s e hmint hfresh w hw hep hmiss
+  · intro s e w hw hep hmiss
     rw [H2]
-    refine held_starts_kept s e hmint (by rw [← H2]; exact hfresh) w hw hep ?_
+    refine held_starts_kept s e w hw hep ?_
     rw [← H5, ← H2]
     exact hmiss
   · intro s e hk hp

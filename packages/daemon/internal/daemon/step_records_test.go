@@ -216,10 +216,8 @@ func TestOnlyTheSignOffAndTheMergeWaitForDispatch(t *testing.T) {
 // The daemon restarts in the middle of a step. It stops while the issue is in
 // testing, with the tester at work, and boots again on the same store and the same Dispatch; each
 // pane outlives the daemon, as a tmux pane does, and its shim connects to the new daemon with the
-// boot token it holds. On the default steps the reviewer starts with the tester (R25: Legion
-// starts each of them at that head), so its pane too was launched before the stop and connects
-// again. The tester answers again and completes, the walk ends at done, and the read holds exactly
-// one record of testing for that run, ended, under the id its start wrote.
+// boot token it holds. The tester answers again and completes, the walk ends at done, and the read
+// holds exactly one record of testing for that run, ended, under the id its start wrote.
 func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
@@ -227,12 +225,6 @@ func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
 	r.implement()
 	tester := r.worker(claim.RoleTester)
 	tester.take()
-	// On joined steps the reviewer is at work beside the tester when the daemon stops.
-	var reviewer *stepClaimant
-	if r.runsTogether() {
-		reviewer = r.worker(claim.RoleReviewer)
-		reviewer.take()
-	}
 	var started stepRecordsRead
 	r.waitSteps("the start of testing", func(got stepRecordsRead) error {
 		started = got
@@ -244,18 +236,8 @@ func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
 	r.restart()
 	// A restarted daemon knows no model until the agent answers again (supervise.StreamAnswered).
 	tester.ownTurn()
-	if reviewer != nil {
-		reviewer.ownTurn()
-	}
-	r.finish(tester, "test", testCompletion(stepRecordsHead), r.testedPhase())
-	if reviewer == nil {
-		r.review("APPROVED", phase.Accepting)
-	} else {
-		// The review the joined reviewer took before the stop, ended and approved as review does.
-		reviewer.endTurn()
-		r.approve(reviewer, r.number)
-		r.waitPhase(phase.Accepting)
-	}
+	r.finish(tester, "test", testCompletion(stepRecordsHead), phase.Reviewing)
+	r.review("APPROVED", phase.Accepting)
 	r.accept()
 	r.retro()
 	r.merge()

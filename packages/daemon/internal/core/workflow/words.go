@@ -37,14 +37,6 @@ func passedWords(task, issue string) string {
 	return fmt.Sprintf("Task %s of %s passed its own steps and waits for attestation. This completion changed nothing.", task, issue)
 }
 
-// lateMemberRefusedWords is the refusal of the report of a step of a group of joined steps sent after
-// its group decided (lateMember): the report serves no run, since its group's decision ended its
-// step's run, and the way on is to end the turn.
-func lateMemberRefusedWords(issue, task, role string) string {
-	return fmt.Sprintf("the %s's report on task %s of %s serves no run: the steps that run together with it already reported, and their group decided, which ended its step's run; nothing was recorded, and the group's decision stands. End this turn; the daemon sends your next task when there is one",
-		role, task, issue)
-}
-
 func notTheStepsWorkerWords(claim, role, issue, worker string) string {
 	return fmt.Sprintf("%s is a claim of the %s of %s, and %s works its step: only that claim's completion reports the step; this completion changed nothing", claim, role, issue, worker)
 }
@@ -138,8 +130,8 @@ func returnNotBeforeWords(n int64, role, task, issue, sent string) string {
 const failedTasksUnexpectedWords = "this completion attests no current inputs; nothing was recorded"
 
 func reportRequiredWords(role string, reported Phase, issue, word string) string {
-	return fmt.Sprintf("the %s's completion of phase %s of %s carries no report: phase %s of %s ends with its %s handoff, so the completion carries its %s handoff report as one JSON object in report; nothing was recorded",
-		role, reported, issue, reported, issue, word, word)
+	return fmt.Sprintf("the %s's completion of phase %s of %s carries no report, and the completion of that phase carries its %s handoff report as one JSON object in report; nothing was recorded",
+		role, reported, issue, word)
 }
 
 func reportUnexpectedWords(role string, reported Phase, issue string) string {

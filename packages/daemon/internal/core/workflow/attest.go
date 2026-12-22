@@ -856,67 +856,43 @@ func (st *stepping) waitAttestation(ti int) {
 // returnPlace, which enters the step the report names or runs the attester's own step again. A
 // failed input still at work holds the wait, which that input's own pass releases.
 func (st *stepping) returnAttested(ti int, carried Handoff) bool {
-	return st.returnAttestedAt(ti, st.s.Tasks[ti].At, carried)
-}
-
-// returnAttestedAt is returnAttested of the failure of the step of the task at index ti at place,
-// the task's own place or a member of the group of joined steps it stands at (returnGroup): the
-// inputs it failed are read at that step's place, its own run's entry and its own row.
-func (st *stepping) returnAttestedAt(ti int, place int64, carried Handoff) bool {
-	failed, row, held := st.holdAttestedAt(ti, place)
-	for _, id := range failed {
-		st.returnFailedInput(st.s.Tasks[ti].ID, place, id, row, carried)
-	}
-	return held
-}
-
-// holdAttestedAt is returnAttestedAt short of its returns: where the step of the task at ti at
-// place failed inputs it attests (of its run's entry), the task waits for attestation and each
-// failed input's head is told, and it answers those inputs, the step's row and true; else nothing
-// and false.
-func (st *stepping) holdAttestedAt(ti int, place int64) ([]string, Row, bool) {
 	t := st.s.Tasks[ti]
-	if !st.s.Attests || implements(t) || len(attestedInputs(st.s, t, place)) == 0 {
-		return nil, Row{}, false
+	if !st.s.Attests || implements(t) || len(attestedInputs(st.s, t, t.At)) == 0 {
+		return false
 	}
-	role := t.Line[place-1].Role
-	row := rowAt(st.s.Rows, t.ID, place, role)
-	entry, _ := entryRun(st.s.Runs, t.ID, place, role)
-	failed := failedInputs(st.s, t, place, entry.Entry)
+	role := t.Line[t.At-1].Role
+	row := rowAt(st.s.Rows, t.ID, t.At, role)
+	entry, _ := entryRun(st.s.Runs, t.ID, t.At, role)
+	failed := failedInputs(st.s, t, t.At, entry.Entry)
 	if len(failed) == 0 {
-		return nil, Row{}, false
+		return false
 	}
 	st.waitAttestation(ti)
 	for _, id := range failed {
 		if input, _ := taskOf(st.s.Tasks, id); onMain(input) {
 			continue
 		}
-		a, _ := evidenceOf(st.s.Evidence, id, t.ID, place)
+		a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
 		st.tellInputHead(id, a.SourceHead, "failed", a.ReadHead)
 	}
-	return failed, row, true
-}
-
-// returnFailedInput returns input id, which the step of task at place failed with row, to its last
-// implementation step (returnInput), carrying carried, where it can go back (revocable).
-func (st *stepping) returnFailedInput(task string, place int64, id string, row Row, carried Handoff) {
-	ii, _ := taskIndex(st.s.Tasks, id)
-	input := st.s.Tasks[ii]
-	at := lastImplementation(input)
-	if !revocable(input) || at == 0 {
-		return
+	for _, id := range failed {
+		ii, _ := taskIndex(st.s.Tasks, id)
+		input := st.s.Tasks[ii]
+		place := lastImplementation(input)
+		if !revocable(input) || place == 0 {
+			continue
+		}
+		why := FailedInput{Task: t.ID, Place: t.At, Input: id, Head: input.PassedHead, ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body}
+		st.returnInput(ii, place, why, carried)
 	}
-	why := FailedInput{Task: task, Place: place, Input: id, Head: input.PassedHead, ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body}
-	st.returnInput(ii, at, why, carried)
+	return true
 }
 
 // returnInput sends the task at index ii back to place, its last implementation step: running, its
-// Pass raised, entered moved back with carried, and the start its entry owes or holds there carrying
-// why. Where place is a member of a group of joined steps, the entry starts each member
-// (enterGroup), and why goes on the start at place, the implementation's, whichever member's
-// start the entry makes last. returnAttested returns each revocable failed input so, and the
-// settle's last pass (returnLacking) each task whose own head's read lacks an input. An input that
-// leaves its place for it leaves no start owed there: each is mooted, no longer wanted.
+// Pass raised, entered moved back with carried, and the start its entry owes or holds carrying why.
+// returnAttested returns each revocable failed input so, and the settle's last pass (returnLacking)
+// each task whose own head's read lacks an input. An input that leaves its place for it leaves no
+// start owed there: each is mooted, no longer wanted.
 func (st *stepping) returnInput(ii int, place int64, why FailedInput, carried Handoff) {
 	input := st.s.Tasks[ii]
 	if place != input.At {
@@ -927,11 +903,10 @@ func (st *stepping) returnInput(ii int, place int64, why FailedInput, carried Ha
 	owed := len(st.effects)
 	st.enter(input, true, carried, "", Notice{})
 	for i := len(st.effects) - 1; i >= owed; i-- {
-		f := &st.effects[i]
-		if (f.Kind == EffectOweTask || f.Kind == EffectAwaitAgent) && f.Owe.Task == input.ID && f.Owe.Place == place {
-			f.Owe.Failed = why
-			if f.Kind == EffectAwaitAgent {
-				st.setAgentWaitFailure(f.ID, why)
+		if (st.effects[i].Kind == EffectOweTask || st.effects[i].Kind == EffectAwaitAgent) && st.effects[i].Owe.Task == input.ID {
+			st.effects[i].Owe.Failed = why
+			if st.effects[i].Kind == EffectAwaitAgent {
+				st.setAgentWaitFailure(st.effects[i].ID, why)
 			}
 			break
 		}

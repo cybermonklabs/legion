@@ -109,16 +109,14 @@ theorem KeepsPast.nodup {a b : Stepping} (h : KeepsPast a b) : (b.s.tasks.map (�
   rw [h.ids]; exact h.1
 
 /-- A record update that keeps the tasks and the plan. -/
-theorem KeepsPast.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} {g : Option GroupTake}
-    {cy : List GroupReport} (h : KeepsPast a x) (ht : S.tasks = x.s.tasks) (hat : S.attests = x.s.attests) :
-    KeepsPast a { s := S, effects := E, «at» := t, group := g, carry := cy } :=
+theorem KeepsPast.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} (h : KeepsPast a x)
+    (ht : S.tasks = x.s.tasks) (hat : S.attests = x.s.attests) : KeepsPast a { s := S, effects := E, «at» := t } :=
   ⟨h.1, hat.trans h.2.1, by rw [ht]; exact h.2.2.1, fun i => by rw [ht]; exact h.task i⟩
 
 /-- A record update that writes one task `TaskPast` holds of, keeping the plan. -/
 theorem KeepsPast.put {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} {i : Nat} {T : Task}
-    {g : Option GroupTake} {cy : List GroupReport}
     (h : KeepsPast a x) (ht : S.tasks = putTask x.s.tasks i T) (hat : S.attests = x.s.attests)
-    (hT : TaskPast a.s i T) : KeepsPast a { s := S, effects := E, «at» := t, group := g, carry := cy } := by
+    (hT : TaskPast a.s i T) : KeepsPast a { s := S, effects := E, «at» := t } := by
   refine ⟨h.1, hat.trans h.2.1, by rw [ht, putTask, List.length_set]; exact h.2.2.1, fun j => ?_⟩
   rw [ht, putTask]
   by_cases hij : i = j
@@ -230,14 +228,14 @@ theorem KeepsPast.setAgentWaitFailure {a x : Stepping} {episode : Core.EffectID}
   · rw [he]; exact h
   · rw [he]; exact KeepsPast.mk h rfl rfl
 
-theorem KeepsPast.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {place : Int64} {why : FailedInput}
-    (h : KeepsPast a q) : KeepsPast a (markAgentWait q from_ id place why) := by
-  obtain ⟨ws, hws⟩ := markAgentWait_eq q from_ id (place := place) why
+theorem KeepsPast.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {why : FailedInput}
+    (h : KeepsPast a q) : KeepsPast a (markAgentWait q from_ id why) := by
+  obtain ⟨ws, hws⟩ := markAgentWait_eq q from_ id why
   rw [hws]
   exact KeepsPast.mk h rfl rfl
 
-theorem KeepsPast.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String} {place : Int64} {why : FailedInput}
-    (h : KeepsPast a x) : KeepsPast a { x with effects := oweFailedFrom x.effects «from» id place why } :=
+theorem KeepsPast.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String} {why : FailedInput}
+    (h : KeepsPast a x) : KeepsPast a { x with effects := oweFailedFrom x.effects «from» id why } :=
   KeepsPast.mk h rfl rfl
 
 /-! ### Through the copy's `do` blocks: `kd_step`'s combinators (`DoneOnlyWalk.lean`), for `KeepsPast` -/
@@ -603,14 +601,14 @@ theorem KeepsPast.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : Retro
     | exact TaskPast.notDone ht rfl (by dsimp only; decide)
     | (split <;> exact TaskPast.notDone ht rfl (by dsimp only; decide))
 
-theorem KeepsPast.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {r : String}
-    {n : Notice} (h : KeepsPast a x) (ht : TaskPast a.s ti t) : KeepsPast a (awaitChildren x ti t mb c r n) := by
+theorem KeepsPast.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
+    (h : KeepsPast a x) (ht : TaskPast a.s ti t) : KeepsPast a (awaitChildren x ti t mb c n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' kp_step
   all_goals exact TaskPast.notDone ht rfl (by dsimp only; decide)
 
-theorem KeepsPast.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {r : String} {n : Notice}
-    (h : KeepsPast a x) (ht : EnterPast a t) : KeepsPastP a (holdsStart x t mb c r n) := by
+theorem KeepsPast.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
+    (h : KeepsPast a x) (ht : EnterPast a t) : KeepsPastP a (holdsStart x t mb c n) := by
   have hti : TaskPast a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
   show KeepsPastP a _
   ok_unfold [Workflow.holdsStart]
@@ -640,63 +638,6 @@ theorem KeepsPast.enterReady {a x : Stepping} {t : Task} {step : LineStep} {clai
   repeat' kp_step
   all_goals exact ht
 
-theorem KeepsPast.mootAgentMember {a x : Stepping} {task : String} {place : Int64} {by_ : Core.Withdrawal}
-    (h : KeepsPast a x) : KeepsPast a (mootAgentMember x task place by_) := by
-  ok_unfold [Workflow.mootAgentMember, Workflow.mootAgentWaits]
-  repeat' kp_step
-
-/-- A member's wait writes no task: it stands where it stood (`waitMember`). -/
-theorem KeepsPast.waitMember {a x : Stepping} {t : Task} {place : Int64} {step : LineStep} {start : Owe}
-    {since : Core.Time} (h : KeepsPast a x) : KeepsPast a (waitMember x t place step start since) := by
-  ok_unfold [Workflow.waitMember]
-  repeat' kp_step
-
-/-- An entry at a step that is no merge writes no task: only the merge's take does (`takeMerge`). -/
-theorem KeepsPast.enterReady_step {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
-    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : KeepsPast a x)
-    (hm : step.phase ≠ Merging) :
-    KeepsPast a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
-  have hm' : (step.phase == Merging) = false := by simpa using hm
-  ok_unfold [Workflow.enterReady]
-  dsimp only
-  simp only [hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-  repeat' kp_step
-
-/-- A member's entry (`enterMember`), at a step that is no merge. -/
-theorem KeepsPast.enterMember {a x : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
-    {told : Notice} {fa : Bool} {fd : FailedInput} (h : KeepsPast a x) (hm : (stepAt t p).1.phase ≠ Merging) :
-    KeepsPast a (enterMember x t p mb c reason told fa fd) := by
-  ok_unfold [Workflow.enterMember]
-  dsimp only
-  split
-  · repeat' kp_step
-  · split
-    · repeat' kp_step
-    · exact KeepsPast.enterReady_step h hm
-
-theorem KeepsPast.enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
-    ∀ {ps : List Int64} {x : Stepping} {told : Notice}, KeepsPast a x →
-      (∀ p ∈ ps, (stepAt t p).1.phase ≠ Merging) → KeepsPast a (enterMembers x t mb c reason ps told)
-  | [], _, _, h, _ => h
-  | p :: _, _, _, h, hm => by
-    simp only [Workflow.enterMembers]
-    exact KeepsPast.enterMembers (KeepsPast.enterMember h (hm p List.mem_cons_self))
-      fun q hq => hm q (List.mem_cons_of_mem _ hq)
-
-/-- A group's entry, of a task that stands at a step place: its members are step places, none a merge
-(`mem_groupOf_isStepPlace`). -/
-theorem KeepsPast.enterGroup {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : KeepsPast a x) (ht : EnterPast a t) (hs : isStepPlace t t.«at» = true) :
-    KeepsPast a (enterGroup x t mb c reason n) := by
-  have hti : TaskPast a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
-  unfold Workflow.enterGroup
-  dsimp only
-  refine KeepsPast.enterMembers (KeepsPast.mootAgentTask (KeepsPast.put h rfl rfl (TaskPast.congr hti rfl rfl rfl)))
-    fun p hp => ?_
-  rw [groupOf_congr (u := { t with groupTaken := [], groupReturnTo := 0 }) (t := t) rfl rfl] at hp
-  rw [stepAt_congr (u := { t with groupTaken := [], groupReturnTo := 0 }) (t := t) rfl p]
-  exact (isStepPlace_eq_true (mem_groupOf_isStepPlace hs hp)).2.2
-
 theorem KeepsPast.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
     {ended : Notice} (h : KeepsPast a x) (ht : EnterPast a t) :
     KeepsPast a (enter x t movedBack carried reason ended) := by
@@ -705,8 +646,6 @@ theorem KeepsPast.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried 
   all_goals first
     | (guard_target =ₛ EnterPast a t; exact ht)
     | exact KeepsPast.fresh_id (KeepsPast.holdsStart (KeepsPast.forgetRunningAgent h) ht) t.id
-    | exact ((Bool.and_eq_true _ _).mp (by assumption)).2
-    | exact (by assumption : _ ∧ _).2
 
 /-- The settle's finish, on a plan that attests: it keeps the plan, the task count and the shapes
 (`KeepsDone.finishAttested` from its own stepping), and every task it makes done is of a plan that attests. -/
@@ -815,11 +754,11 @@ theorem KeepsPast.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : 
   show KeepsPast a (Workflow.returnAttested x ti c).2
   by_cases hg : (!x.s.attests || implements (x.s.tasks.getD ti default) ||
       (attestedInputs x.s (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).length == 0) = true
-  · unfold Workflow.returnAttested Workflow.returnAttestedAt
+  · unfold Workflow.returnAttested
     simp only [Id.run_pure, hg, ↓reduceIte]
     exact h
   by_cases hf : (failedFor x ti).length == 0
-  · unfold Workflow.returnAttested Workflow.returnAttestedAt
+  · unfold Workflow.returnAttested
     simp only [hg, Bool.false_eq_true, ↓reduceIte]
     simp only [failedFor] at hf
     simp only [hf, ↓reduceIte]

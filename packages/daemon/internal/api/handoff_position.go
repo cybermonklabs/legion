@@ -99,7 +99,7 @@ type completionPosition struct {
 
 // roleRow is the report row where role's task stands. Entries and workers come from runs.
 func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
-	return record.PhaseRowAt(p.rows, role, p.task, p.atRole(role), p.steps, p.merges, p.standsAt())
+	return record.PhaseRowAt(p.rows, role, p.task, p.at, p.steps, p.merges, p.standsAt())
 }
 
 // standsAt is the phase the completing task stands at as the rules of a role's row and run read it
@@ -120,22 +120,7 @@ func (p completionPosition) stepRole(role claim.Role) claim.Role {
 // runPlace is the place of role's run where the task stands (record.RunPlaceAt, by the rule of
 // roleRow), and whether the task gives role one.
 func (p completionPosition) runPlace(role claim.Role) (record.StepPlace, bool) {
-	return record.RunPlaceAt(role, p.task, p.atRole(role), p.steps, p.merges, p.standsAt())
-}
-
-// atRole projects a joined task onto the member handling the report. The owed route compares the
-// caller's run with that member, not with the first step's run.
-func (p completionPosition) atRole(role claim.Role) record.TaskPlace {
-	head := p.at.Position - 1
-	if p.taskState != record.TaskRunning || p.at.Kind != record.PlaceStep || head < 0 {
-		return p.at
-	}
-	for i := head; i < len(p.steps) && (i == head || p.steps[i].Together); i++ {
-		if p.steps[i].Role == string(role) {
-			return record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}
-		}
-	}
-	return p.at
+	return record.RunPlaceAt(role, p.task, p.at, p.steps, p.merges, p.standsAt())
 }
 
 // stands is the workflow core's reading of the completing claim's completion of its step
@@ -150,16 +135,15 @@ func (p completionPosition) atRole(role claim.Role) record.TaskPlace {
 //
 // Rule 9a: the claim's run is its task's own current run at the step the task stands at, where the
 // issue's running steps hold one of the task, the role and that place (a step that waits for its
-// join, its agent or its attestation is none, record.RunningOf). On a joined step the comparison
-// reads that member's step, even if the first member runs a different phase. Otherwise it reads
-// runs of the task's own phase; a run of another phase is the left-phase rule's:
+// join, its agent or its attestation is none, record.RunningOf). It is read for a run of the phase
+// the task stands in, of a plan's task standing at a step, the one position where rule 9a can
+// refuse a completion the rules before it admit: a run of another phase is the left-phase rule's;
 // the one task of an issue with no plan rows walks today's line, which gives each role one place
 // but the implementer, whose two are of two phases, and that task never waits for its agent (the
 // loader sets no wait off a plan, load.go's task); and at a retro or a merge the place's own role
 // alone works there, a merge reserving no agent. p holds an issue.
 func (p completionPosition) stands(role claim.Role, entry int64) bool {
-	roleAt := p.atRole(role)
-	place, ok := record.RunPlaceAt(role, p.task, roleAt, p.steps, p.merges, p.standsAt())
+	place, ok := p.runPlace(role)
 	at := place.TaskPlace()
 	var superseding int64
 	for _, r := range p.refused {
@@ -167,14 +151,14 @@ func (p completionPosition) stands(role claim.Role, entry int64) bool {
 			superseding = max(superseding, r.Entry)
 		}
 	}
-	if p.task == "" || !p.ran || (p.completion != p.phase && roleAt == p.at) || roleAt.Kind != record.PlaceStep {
+	if p.task == "" || !p.ran || p.completion != p.phase || p.at.Kind != record.PlaceStep {
 		return !coreworkflow.Superseded(superseding, entry)
 	}
 	runs := ok && slices.ContainsFunc(p.issue.Running, func(step record.RunningStep) bool {
 		return step.Task == p.task && step.Role == role && step.At == at
 	})
 	run := p.run.Ref.Place()
-	task := coreworkflow.Task{ID: p.task, At: int64(roleAt.Position)}
+	task := coreworkflow.Task{ID: p.task, At: int64(p.at.Position)}
 	return coreworkflow.StepStands(coreworkflow.ReportPlace{Task: task, Place: int64(place.Place), RunsStep: runs,
 		Own: p.run.Role == role, RunTask: run.Task, RunPlace: int64(run.Place)}, superseding, entry)
 }

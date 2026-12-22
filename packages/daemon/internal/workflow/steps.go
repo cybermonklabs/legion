@@ -912,12 +912,13 @@ func (e *Engine) runHead(ctx context.Context, tx pgx.Tx, ref record.StepRef) (st
 // that ends its old merge runs only at the fact's end, so the start goes on, and its own settle
 // (settleStart) ends that old run before it opens the new one. A member its plan holds starts no
 // step (standingStep): its stopped task runs again only when a later version of the plan starts
-// the task at its first step, and a parent held for its children has started no retro. A task whose
-// start the fact holds for the workflow core (a promotion's start of its phase worker,
-// StartPromotedWorker's hand-off) gets no run here: the core's entry opens that run, through the
-// carrier of the start it owes (StartHandedStep), and a run opened here first would be ended as over
-// by the settle before that start and leave the start two runs (the copy's HandOffUnopened). At a
-// join, the core decides the group's steps from that hand-off, so no step of the task opens a run here.
+// the task at its first step, and a parent held for its children has started no retro. The step at
+// the place of a task whose start the fact holds for the workflow core (a promotion's start of its
+// phase worker, StartPromotedWorker's hand-off) gets no run here: the core's entry opens that run,
+// through the carrier of the start it owes (StartHandedStep), and a run opened here first would be
+// ended as over by the settle before that start and leave the start two runs (the copy's
+// HandOffUnopened). The core's start opens the step at the task's place alone, so a later
+// step of a join the task stands at still starts here, as the run of a step no core start opens.
 // Each task is read on its own scope (scopes). A task that stands at a join starts each step of it
 // that has no open run (standingSteps), each later one on its own view (TaskScope.of) with that
 // step's run.
@@ -930,11 +931,11 @@ func (e *Engine) StartStepRecord(ctx context.Context, tx pgx.Tx, issue record.Is
 	var runs []record.Run
 	read := false
 	for _, s := range scopes {
-		if handed != nil && handed.handsOffTask(issue.Key, s.walk.Task) {
-			continue
-		}
 		for _, step := range standingSteps(s) {
 			view := s.of(claim.Role(step.role))
+			if handed != nil && handed.handsOffAt(issue.Key, s.walk.Task, view.walk.Place) {
+				continue
+			}
 			if view.walk.Place != s.walk.Place {
 				// A later step of the join runs a run of its own at its own place, which the
 				// scope of the task (scopes) does not hold: read it for the view.

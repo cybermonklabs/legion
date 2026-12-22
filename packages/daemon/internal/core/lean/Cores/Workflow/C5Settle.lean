@@ -72,9 +72,8 @@ no `end_step` or one whose result is a literal other than `stopped` or is known 
 macro "not_run_end" : tactic => `(tactic| exact not_runEnd (by not_run_end_moot) (by not_run_end_step))
 
 /-- A record update that keeps the owed tasks and the effects. -/
-theorem AddsOwes.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} {g : Option GroupTake}
-    {cy : List GroupReport} (h : AddsOwes a x) (he : E = x.effects) (ho : S.owed = x.s.owed) :
-    AddsOwes a { s := S, effects := E, «at» := t, group := g, carry := cy } :=
+theorem AddsOwes.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} (h : AddsOwes a x)
+    (he : E = x.effects) (ho : S.owed = x.s.owed) : AddsOwes a { s := S, effects := E, «at» := t } :=
   h.trans ⟨[], by rw [he, List.append_nil], by simp, fun o hoo => Or.inl (ho ▸ hoo)⟩
 
 theorem AddsOwes.emit {a x : Stepping} {f : Effect} (hf : ¬ RunEndEffect f) (h : AddsOwes a x) :
@@ -132,14 +131,6 @@ theorem AddsOwes.tellEnded {a x : Stepping} {n : Notice} (h : AddsOwes a x) : Ad
 theorem AddsOwes.mootAgentTask {a x : Stepping} {task : String} {by_ : Core.Withdrawal} (h : AddsOwes a x) :
     AddsOwes a (mootAgentTask x task by_) := by
   have hs := startMoots_mootAgentTask x task by_
-  obtain ⟨l, hl, hlk⟩ := hs.effects
-  refine h.trans ⟨l, hl, fun f hf => ?_, fun o ho => Or.inl (hs.owed ▸ ho)⟩
-  obtain ⟨hk, w, -, -, -, hm⟩ := hlk f hf
-  exact not_runEnd (Or.inr (Or.inl (by rw [hm]; dsimp only; decide))) (Or.inl (by rw [hk]; decide))
-
-theorem AddsOwes.mootAgentMember {a x : Stepping} {task : String} {place : Int64} {by_ : Core.Withdrawal}
-    (h : AddsOwes a x) : AddsOwes a (mootAgentMember x task place by_) := by
-  have hs := startMoots_mootAgentMember x task place by_
   obtain ⟨l, hl, hlk⟩ := hs.effects
   refine h.trans ⟨l, hl, fun f hf => ?_, fun o ho => Or.inl (hs.owed ▸ ho)⟩
   obtain ⟨hk, w, -, -, -, hm⟩ := hlk f hf
@@ -403,13 +394,13 @@ theorem AddsOwes.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroH
   ok_unfold [Workflow.holdRetro]
   repeat' adds_step
 
-theorem AddsOwes.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {r : String}
-    {n : Notice} (h : AddsOwes a x) : AddsOwes a (awaitChildren x ti t mb c r n) := by
+theorem AddsOwes.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
+    (h : AddsOwes a x) : AddsOwes a (awaitChildren x ti t mb c n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' adds_step
 
-theorem AddsOwes.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {r : String} {n : Notice}
-    (h : AddsOwes a x) : AddsP a (holdsStart x t mb c r n) := by
+theorem AddsOwes.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
+    (h : AddsOwes a x) : AddsP a (holdsStart x t mb c n) := by
   show AddsP a _
   ok_unfold [Workflow.holdsStart]
   repeat' adds_step
@@ -417,11 +408,6 @@ theorem AddsOwes.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff
 theorem AddsOwes.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
     (h : AddsOwes a x) : AddsOwes a (waitAgent x t step start since) := by
   ok_unfold [Workflow.waitAgent]
-  repeat' adds_step
-
-theorem AddsOwes.waitMember {a x : Stepping} {t : Task} {place : Int64} {step : LineStep} {start : Owe}
-    {since : Core.Time} (h : AddsOwes a x) : AddsOwes a (waitMember x t place step start since) := by
-  ok_unfold [Workflow.waitMember]
   repeat' adds_step
 
 theorem AddsOwes.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim : String} {n : Notice}
@@ -440,25 +426,6 @@ theorem AddsOwes.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim
     repeat' adds_step
   clear hpre
   repeat' adds_step
-
-theorem AddsOwes.enterMember {a x : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
-    {told : Notice} {fa : Bool} {fd : FailedInput} (h : AddsOwes a x) :
-    AddsOwes a (enterMember x t p mb c reason told fa fd) := by
-  ok_unfold [Workflow.enterMember]
-  repeat' adds_step
-
-theorem AddsOwes.enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
-    ∀ {ps : List Int64} {x : Stepping} {told : Notice}, AddsOwes a x →
-      AddsOwes a (enterMembers x t mb c reason ps told)
-  | [], _, _, h => h
-  | _ :: _, _, _, h => by
-    simp only [Workflow.enterMembers]
-    exact AddsOwes.enterMembers (AddsOwes.enterMember h)
-
-theorem AddsOwes.enterGroup {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : AddsOwes a x) : AddsOwes a (enterGroup x t mb c reason n) := by
-  unfold Workflow.enterGroup
-  exact AddsOwes.enterMembers (AddsOwes.mootAgentTask (AddsOwes.mk h rfl rfl))
 
 theorem AddsOwes.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
     {ended : Notice} (h : AddsOwes a x) : AddsOwes a (enter x t movedBack carried reason ended) := by
@@ -554,14 +521,13 @@ theorem AddsOwes.joinCarried {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (j
 
 /-- The return's rewrite of the failed input of an owe it emitted, at or after `n`: the owed tasks stay, and the
 rewritten effect is of the same kind and owes the same run. -/
-theorem AddsOwes.oweFailedFrom {a x : Stepping} {n : Nat} {id : String} {place : Int64} {why : FailedInput}
-    (h : AddsOwes a x) (hn : a.effects.length ≤ n) :
-    AddsOwes a { x with effects := Workflow.oweFailedFrom x.effects n id place why } := by
+theorem AddsOwes.oweFailedFrom {a x : Stepping} {n : Nat} {id : String} {why : FailedInput} (h : AddsOwes a x)
+    (hn : a.effects.length ≤ n) : AddsOwes a { x with effects := Workflow.oweFailedFrom x.effects n id why } := by
   obtain ⟨l, el, nl, ol⟩ := h
-  rcases oweFailedFrom_shape x.effects n id (place := place) why with he | ⟨i, hi, he⟩
-  · exact ⟨l, by show Workflow.oweFailedFrom x.effects n id place why = _; rw [he, el], nl, ol⟩
+  rcases oweFailedFrom_shape x.effects n id why with he | ⟨i, hi, he⟩
+  · exact ⟨l, by show Workflow.oweFailedFrom x.effects n id why = _; rw [he, el], nl, ol⟩
   have hai : a.effects.length ≤ i := Nat.le_trans hn hi
-  have hset : Workflow.oweFailedFrom x.effects n id place why =
+  have hset : Workflow.oweFailedFrom x.effects n id why =
       a.effects ++ l.set (i - a.effects.length) { x.effects.getD i default with owe.failed := why } := by
     rw [he, el, List.set_append_right _ _ hai]
   have hget : ∀ hk : i - a.effects.length < l.length, x.effects.getD i default = l[i - a.effects.length] := by
@@ -595,9 +561,9 @@ theorem AddsOwes.oweFailedFrom {a x : Stepping} {n : Nat} {id : String} {place :
         rw [List.getElem_set_ne (Ne.symm hji)]
 
 /-- The return's search for the start it owed changes only the held starts. -/
-theorem AddsOwes.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {place : Int64} {why : FailedInput}
-    (h : AddsOwes a q) : AddsOwes a (markAgentWait q from_ id place why) := by
-  obtain ⟨ws, hw⟩ := markAgentWait_eq q from_ id (place := place) why
+theorem AddsOwes.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {why : FailedInput}
+    (h : AddsOwes a q) : AddsOwes a (markAgentWait q from_ id why) := by
+  obtain ⟨ws, hw⟩ := markAgentWait_eq q from_ id why
   rw [hw]
   exact AddsOwes.mk h rfl rfl
 

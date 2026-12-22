@@ -67,7 +67,7 @@ theorem held_start_lost :
 /-- CLOSED: `broken` drops `a`'s held start, and none of its effects closes or moots that start. -/
 theorem refutes : ¬ HeldStartsKept broken :=
   not_heldStartsKept_of_empties (s := s0) (e := e0) (by simp only [broken, and_self, ↓reduceIte])
-    (by unfold EndsStart; decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by unfold EndsStart; decide +kernel)
 
 /-- The same move, but `a`'s held start keeps its episode and moves its `Since` back in the queue. -/
 def rewritesStart (s : State) (e : Event) : State × List Effect :=
@@ -98,7 +98,7 @@ theorem refutes_rewrite : ¬ HeldStartsKept rewritesStart := by
     unfold HeldAs EndsStart agentWaitSubject
     decide +kernel
   obtain ⟨w, hw, hep, hmiss, hno⟩ := hlost
-  obtain ⟨f, hf, hr⟩ := h s0 e0 (by decide +kernel) (by decide +kernel) w hw hep hmiss
+  obtain ⟨f, hf, hr⟩ := h s0 e0 w hw hep hmiss
   exact hno f hf hr
 
 /-! ## The axioms check -/

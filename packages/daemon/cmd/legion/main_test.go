@@ -1086,14 +1086,14 @@ const tmuxCapabilityGaps = "capability secrets is open: the tmux runtime enrolls
 // productionCheckTesterLine is the production-check line `legion config check` prints
 // for a project that names no `production_check` and so gets the tester, defaultStepsTodayLine
 // the default-steps line it prints for a project that names no `default_steps` and so runs
-// today's line, the tester and the reviewer joined (R25), projectLines the two together, and
-// deploysIgnoredLine the warning it prints, and boot logs, for one that still sets `deploys`.
+// today's serial line, projectLines the two together, and deploysIgnoredLine the warning it prints,
+// and boot logs, for one that still sets `deploys`.
 func productionCheckTesterLine(key string) string {
 	return "projects." + key + ".production_check: tester — a merge that closes one of its issues opens a production check the tester works\n"
 }
 
 func defaultStepsTodayLine(key string) string {
-	return "projects." + key + ".default_steps: [planner, implementer, tester+reviewer, acceptance:owner] — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's merge, with its retro beside it\n"
+	return "projects." + key + ".default_steps: [planner, implementer, tester, reviewer, acceptance:owner] — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's merge, with its retro beside it\n"
 }
 
 func projectLines(key string) string {
@@ -1343,10 +1343,8 @@ func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
 }
 
 // `legion config check` prints each project's `default_steps` beside its `production_check`, in
-// key order: the steps the file names, and today's line up to the owner's acceptance, the tester
-// and the reviewer joined, for the project that names none, each list as the file would write it.
-// A project whose `default_steps` joins two steps with `+` runs them together (R25: "Steps of one
-// task that the plan joins run together on one head"), and its line writes the join as the file does.
+// key order: the steps the file names, and today's serial line up to the owner's acceptance for
+// the project that names none, each list as the file would write it.
 func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)
@@ -1357,7 +1355,7 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 
 	const runs = " — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's merge, with its retro beside it\n"
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" +
-		productionCheckTesterLine("DEMO") + "projects.DEMO.default_steps: [planner, implementer, tester+reviewer, acceptance:owner]" + runs +
+		productionCheckTesterLine("DEMO") + "projects.DEMO.default_steps: [planner, implementer, tester, reviewer, acceptance:owner]" + runs +
 		productionCheckTesterLine("OTHER") + "projects.OTHER.default_steps: [implementer, reviewer, tester]" + runs +
 		modelsNoneLine + tmuxCapabilityGaps
 	if code != 0 || out.String() != want || errb.Len() != 0 {
@@ -1369,11 +1367,10 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 		out.Reset()
 		errb.Reset()
 		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-		want := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines +
-			productionCheckTesterLine("OTHER") + "projects.OTHER.default_steps: [implementer, " + joined + "]" + runs +
-			modelsNoneLine + tmuxCapabilityGaps
-		if code != 0 || out.String() != want || errb.Len() != 0 {
-			t.Fatalf("joined default_steps %s: exit code = %d, stdout %q, stderr %q; want 0 and %q",
+		want := "legion config check: projects.OTHER.default_steps: task default runs the steps " + joined +
+			" together, at steps 2 to 3. This release of Legion does not carry it out yet.\n"
+		if code != 1 || out.Len() != 0 || errb.String() != want {
+			t.Fatalf("joined default_steps %s: exit code = %d, stdout %q, stderr %q; want 1, no stdout and %q",
 				joined, code, out.String(), errb.String(), want)
 		}
 	}

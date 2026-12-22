@@ -62,13 +62,13 @@ theorem refutes : ¬ WaitersKeepOrder step := by
 
 /-- The fault keeps every held start as it was. -/
 theorem kept : HeldStartsKept step := by
-  intro s e hmint hfresh w hw hep hm
+  intro s e w hw hep hm
   by_cases h : s = queued ∧ e = delivered
   · obtain ⟨rfl, rfl⟩ := h
-    rw [at_input] at hm hfresh ⊢
-    exact held_starts_kept _ _ hmint hfresh w hw hep (fun x hx => hm x (List.mem_reverse.mpr hx))
-  · simp only [step, h, ↓reduceIte] at hm hfresh ⊢
-    exact held_starts_kept s e hmint hfresh w hw hep hm
+    rw [at_input] at hm ⊢
+    exact held_starts_kept _ _ w hw hep (fun x hx => hm x (List.mem_reverse.mpr hx))
+  · simp only [step, h, ↓reduceIte] at hm ⊢
+    exact held_starts_kept s e w hw hep hm
 
 theorem start_point : StartPointRule step := by
   intro s e hk hp

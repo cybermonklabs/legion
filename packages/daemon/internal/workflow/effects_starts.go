@@ -165,22 +165,13 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 	if pull, err = e.resolvedFirst(ctx, tx, s, pull); err != nil {
 		return err
 	}
-	// The workflow core owes each member of a group its own start (owedEffect), so a start it owes
-	// starts role's step alone, at that step's own place (TaskScope.of), under the role the core
-	// named; a start the core does not owe starts each step of the join that has not reported
-	// (stepsToStart), each under the role of its own step.
-	owed := marks.owedEffect != 0 && s.walk.joins()
-	steps := s.stepsToStart()
-	if owed {
-		steps = []TaskScope{s.of(role)}
-	}
-	for _, step := range steps {
+	for _, step := range s.stepsToStart() {
 		stepRole, told := role, begun
-		if step.join != "" && !owed {
-			// An unowed group start holds the first member's task; compose each later member's
-			// task at its own standing. An owed hand-off already holds that member's own task.
-			told.StartTask = ""
-			stepRole = step.walk.endingRole(step.walk.placePhase())
+		if step.join != "" {
+			// A later step of the join is told a task of its own, composed from begun's report and
+			// reason at its own standing, never the task begun holds as written, which is the
+			// first step's (ReturnFromChildren).
+			stepRole, told.StartTask = step.walk.endingRole(step.walk.placePhase()), ""
 		}
 		if err := e.startOne(ctx, tx, step, stepRole, told, marks, pull); err != nil {
 			return err
@@ -385,8 +376,7 @@ func (e *Engine) childArchitectStart(ctx context.Context, tx pgx.Tx, issue recor
 // (OpenStepWorkers' Scope), and the entry it raises, which the start ends, for the tester of a parent, with
 // the sentence that asks it to test the head merged with its base's tip (enter). Both are the
 // promotion's start here: the pass's return is the one the promotion would have made. Its start
-// names the plan task of the step (startRequest), as every start of a run with plan rows does. For a
-// later step of a join, s is that step's view: the core starts its group and owes this step this start.
+// names the plan task of the step (startRequest), as every start of a run with plan rows does.
 //
 // It raises the entry, where the promotion's other role starts raise none: the promotion is
 // handing that role its work again, and the re-admission cleared the task its entry named with

@@ -148,14 +148,8 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.MergeCannotLand, err = c.flow.MergeCannotLand(ctx, tx, *issue); err != nil {
 		return workflow.State{}, err
 	}
-	if s.AgentWaiters, err = c.agentWaiters(ctx, tx, *issue, stored, lines, s, kept.Effects); err != nil {
+	if s.AgentWaiters, err = c.agentWaiters(ctx, tx, *issue, stored, lines, s); err != nil {
 		return workflow.State{}, err
-	}
-	if err := episodesMinted(s); err != nil {
-		return workflow.State{}, fmt.Errorf("load the workflow state of %s: %w", subject, err)
-	}
-	if err := workflow.CheckMemberStarts(s); err != nil {
-		return workflow.State{}, fmt.Errorf("load the workflow state of %s: %w", subject, err)
 	}
 	switch e.Kind {
 	case workflow.EventReport:
@@ -189,23 +183,6 @@ func occupantClaimAgent(open []record.Run, issue record.Issue, step record.Runni
 		}
 	}
 	return step.RunsAsAgent
-}
-
-// episodesMinted refuses s where a wait for an agent holds an episode above the last effect id the
-// runner minted (LastEffect). An episode is the id of the await_agent that opened the wait, and the
-// runner mints every effect id above each one it minted (corerun's mintedInOrder), so no step of the
-// core wrote such a wait. The core's queue of held starts reads it: a new wait's id rises above
-// every stored episode, so the queue's order (by Since, task and episode) never finds a stored wait
-// equal to a new one and replaces it (the Lean copy's HeldStartsKept, under its premise that every
-// episode is at most lastEffect).
-func episodesMinted(s workflow.State) error {
-	for _, w := range s.AgentWaiters {
-		if w.Episode > s.LastEffect {
-			return fmt.Errorf("the wait of task %s at place %d for its agent holds episode %d, above the last effect id minted, %d: the runner mints every id above those it minted, so no step of the core wrote that wait",
-				w.Task, w.Place, w.Episode, s.LastEffect)
-		}
-	}
-	return nil
 }
 
 // mergeContract refuses tasks, the tasks of a loaded state, where one breaks a part of the core's
@@ -310,10 +287,6 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t.JoinedInputs, _, _ = LoadedRead(l.task.JoinedInputs, l.task.Task)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
 	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
-	for _, at := range slices.Sorted(slices.Values(l.task.JoinReported)) {
-		t.GroupTaken = append(t.GroupTaken, l.place(record.TaskPlace{Kind: record.PlaceStep, Position: at}))
-	}
-	t.GroupReturnTo = int64(l.task.JoinReturnTo)
 	if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {
 		queued, err := c.store.TaskBranchQueued(ctx, tx, issue.Key, issue.Generation, l.task.Task, l.task.JoinAttempt)
 		if err != nil {
@@ -726,27 +699,7 @@ func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.
 	return workflow.Run{Task: l.task.Task, Place: l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}),
 		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
 		Reviewed: c.flow.ProvenReview(run), Phase: workflow.Phase(ran), ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
-		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt),
-		StartHead:  groupStartHead(l, run)}, true
-}
-
-// groupStartHead is the head run started on (record.Run.StartCommit) where its place is a step of a
-// group of joined steps, whose members report on one head; "" for every other run, whose start
-// head the core does not read.
-func groupStartHead(l line, run record.Run) string {
-	place := record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}
-	if place.Kind != record.PlaceStep {
-		return ""
-	}
-	at := place.Position
-	joined := func(p int) bool {
-		step, ok := record.StepOfPlace(l.steps, record.TaskPlace{Kind: record.PlaceStep, Position: p})
-		return ok && step.Together
-	}
-	if joined(at) || joined(at+1) {
-		return run.StartCommit
-	}
-	return ""
+		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt)}, true
 }
 
 // pullRequestRow is the pull request of task as the engine's completion reads it: the one the

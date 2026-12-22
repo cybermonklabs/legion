@@ -219,10 +219,8 @@ def childrenHold (st : Stepping) (t : Task) («from» : Phase) : Bool :=
   s.openChildren.length > 0 && openChildHolds «from» && openChildHolds (stepAt t t.«at»).1.phase && !merged &&
     s.childrenWait.start == "" && s.tasks.length <= 1
 
-/-- Go's `awaitChildren` (`tree.go`): holds `t`'s start at its place on the issue's wait on its open children. The
-held start keeps the report, the reason and every report of a group (`Stepping.carry`) the move would start with. -/
-def awaitChildren (st : Stepping) (ti : Nat) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String)
-    (ended : Notice) : Stepping := Id.run do
+def awaitChildren (st : Stepping) (ti : Nat) (t : Task) (movedBack : Bool) (carried : Handoff) (ended : Notice) :
+    Stepping := Id.run do
   let s := st.s
   let mut st := st
   let step := (stepAt t t.«at»).1
@@ -244,7 +242,7 @@ def awaitChildren (st : Stepping) (ti : Nat) (t : Task) (movedBack : Bool) (carr
     kind := EffectAwaitChildren
     owe := { (default : Owe) with
       claim := claimOf st.s t t.«at», role := step.role, task := t.id, place := t.«at», phase := step.phase,
-      movedBack, report := carried, reason, groupReports := st.carry } }).2
+      movedBack, report := carried } }).2
   st := (emit st { (default : Effect) with
     kind := EffectNotice
     notice := { (default : Notice) with
@@ -253,17 +251,14 @@ def awaitChildren (st : Stepping) (ti : Nat) (t : Task) (movedBack : Bool) (carr
       why := awaitingChildrenWords s.issue t cause s.openChildren } }).2
   return st
 
-/-- Go's `holdsStart` (`tree.go`): whether the move that put `t` at its place holds the start there rather than
-entering it, and makes that hold; `carried` and `reason` are the report and the reason the move would start the step
-with, and `ended` is the move's notice of the step it ended. -/
-def holdsStart (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice) :
+def holdsStart (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (ended : Notice) :
     Bool × Stepping := Id.run do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (hold, ok) := retroHoldOf st.s t
   if ok then
     return (true, holdRetro st ti t hold ended)
   if childrenHold st t ended.phase then
-    return (true, awaitChildren st ti t movedBack carried reason ended)
+    return (true, awaitChildren st ti t movedBack carried ended)
   let mut st := st
   if (heldBefore t).2 && t.retroHeldTold != [] then
     st := { st with s.tasks := putTask st.s.tasks ti { t with retroHeldTold := [] } }

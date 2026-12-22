@@ -298,20 +298,18 @@
 //     left, the report's Summary and Verdict, Why), in place of the move's phase-finished. None opens
 //     an obligation.
 //   - await_agent: Owe names the start a step's busy agent holds (Claim, Role, Task, Place, Phase,
-//     MovedBack, Report, Reason, Failed and GroupReports, Entry 0), at a move's entry or at an
-//     AwaitAgent's hand-off. AgentWait keeps its Generation, Since, logical Agent and actual
-//     ClaimAgent even if the task row later disappears or clears its wait. The runner keeps the
-//     original start, including its pull selection and readmission, and the core opens a bounded
-//     start obligation. A later owe_task with FromAgentWait starts that same kept work, not a
-//     reconstruction of it.
+//     MovedBack, Report, Reason and Failed, Entry 0), at a move's entry or at an AwaitAgent's
+//     hand-off. AgentWait keeps its Generation, Since, logical Agent and actual ClaimAgent even if
+//     the task row later disappears or clears its wait. The runner keeps the original start,
+//     including its pull selection and readmission, and the core opens a bounded start obligation.
+//     A later owe_task with FromAgentWait starts that same kept work, not a reconstruction of it.
 //   - await_children: Owe names the start a wait on open children holds in place of owing it: Claim,
-//     Role, Task, Place, Phase, MovedBack, Report, Reason and GroupReports, Entry 0, since no entry
-//     is raised. The runner writes the issue's wait (record.Issue.SetChildrenWait) from
-//     ChildrenWait, with the task that start would give, composed from Owe as owe_task's is and
-//     undecorated, that start's pull request and the fact's re-admission; the issue's status where
-//     its tasks then put it; the cancel of the pod's backstops where the issue stands in
-//     awaiting_children; and the drop of the merge forward on the task's pull requests, telling the
-//     role it was asked of where it was the open ask.
+//     Role, Task, Place, Phase, MovedBack and Report, Entry 0, since no entry is raised. The runner
+//     writes the issue's wait (record.Issue.SetChildrenWait) from ChildrenWait, with the task that
+//     start would give, composed from Owe as owe_task's is and undecorated, that start's pull request
+//     and the fact's re-admission; the issue's status where its tasks then put it; the cancel of the
+//     pod's backstops where the issue stands in awaiting_children; and the drop of the merge forward
+//     on the task's pull requests, telling the role it was asked of where it was the open ask.
 //   - post: Message.Body is posted on the issue (record.MessagePost).
 //   - role_message: Message.Body is sent to the claim Message.To (record.RoleMessage).
 //   - round: asks for the obligation of a review round that answered nothing, sending nothing at
@@ -918,14 +916,15 @@
 // # Placed
 //
 // Rule 9a refuses, unspent, a report of the phase its task T stands at that is not Placed: of an
-// active place of T and of T's own current run there. A report of a standing member of a group
-// reads T at that member's place (memberView), so a different member's run does not serve it.
-// A T whose own place is off its line (place 0) is outside rule 9a. Otherwise r is Placed where
-// rolePlace(T, r.Role) is the selected place, T runs the step its line has there, if any, and
-// r's run, where it is of r.Role, is of T at that same place. A member whose valid start waits
-// in the agent queue has no current run there, even though its task waits for nothing.
-// The owed route reads ReportPlaced with rule 7a's Superseded through StepStands, so a claim
-// of a plan's task that either rule refuses owes nothing.
+// active place of T and of T's own current run there. T's active places are, today, its place on its
+// own line, never 0; a T whose own place is no active place (it stands at no place of its line) is
+// outside rule 9a, which leaves its report to the rules after it. r is Placed where rolePlace(T,
+// r.Role) is an active place, T runs the step its line has there, if any (runsStep at that place:
+// T waiting for its agent has no current run there), and r's run, where it is of r.Role, is at an
+// active place of T (ReportPlaced, which the owed route reads with rule 7a's Superseded through
+// StepStands, so a claim of a plan's task that either rule refuses owes nothing). Every place rule
+// 9a reads goes through ActivePlace(T, task, place), so a task that stands at several places at
+// once widens that one function; T's wait for its agent is the task's (Task.Wait), not its step's.
 // Rule 8 compares r's entry with that place's run of the highest entry only where both are above 0,
 // and lets a report behind it at the pull request's head
 // answer for it (8c). So neither phase alone nor another task running r.Role reads a report of T as

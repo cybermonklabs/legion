@@ -72,14 +72,12 @@ func agentRunning(s State, except string, identity agentIdentity) bool {
 	return false
 }
 
-// forgetRunningAgent forgets every agent task holds: a move leaves each place it ran at, the
-// members of a group among them.
 func (st *stepping) forgetRunningAgent(task string) {
 	if !st.s.RunningAgentsKnown {
 		return
 	}
-	if slices.ContainsFunc(st.s.RunningAgents, func(a AgentOccupant) bool { return a.Task == task }) {
-		st.s.RunningAgents = slices.DeleteFunc(slices.Clone(st.s.RunningAgents), func(a AgentOccupant) bool { return a.Task == task })
+	if i := slices.IndexFunc(st.s.RunningAgents, func(a AgentOccupant) bool { return a.Task == task }); i >= 0 {
+		st.s.RunningAgents = slices.Delete(slices.Clone(st.s.RunningAgents), i, i+1)
 		if len(st.s.RunningAgents) == 0 {
 			st.s.RunningAgents = nil
 		}
@@ -88,17 +86,14 @@ func (st *stepping) forgetRunningAgent(task string) {
 
 // rememberRunningAgent records that t occupies the agent its step runs as at its place
 // (startIdentity), so a run stored under an agent-named claim keeps that name in the snapshot the
-// step leaves, as the record's own next read gives it. A task holds one occupant at each place, so
-// each member of a group holds its own.
+// step leaves, as the record's own next read gives it.
 func (st *stepping) rememberRunningAgent(t Task, step LineStep, claim string) {
 	if !st.s.RunningAgentsKnown || t.ID == "" || claim == "" || step.Owner || step.Phase == Merging {
 		return
 	}
 	a := startIdentity(st.s, t, step, claim)
 	st.s.RunningAgents = put(st.s.RunningAgents, AgentOccupant{Task: t.ID, Place: t.At, Agent: a.planned, ClaimAgent: a.claim},
-		func(a, b AgentOccupant) int {
-			return cmp.Or(cmp.Compare(a.Task, b.Task), cmp.Compare(a.Place, b.Place))
-		})
+		func(a, b AgentOccupant) int { return cmp.Compare(a.Task, b.Task) })
 }
 
 // A parent held before its retro is read as occupying its last implementation agent even when the
@@ -132,7 +127,7 @@ func (st *stepping) waitAgent(t Task, step LineStep, start Owe, since core.Time)
 	st.mootAgentTask(t.ID, core.EntrySuperseded)
 	claim := start.Claim
 	o := Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase,
-		MovedBack: start.MovedBack, Report: start.Report, Reason: start.Reason, Failed: start.Failed, GroupReports: start.GroupReports}
+		MovedBack: start.MovedBack, Report: start.Report, Reason: start.Reason, Failed: start.Failed}
 	a := agentOfStep(step, claim)
 	identity := AgentWaitIdentity{Generation: st.s.Generation, Since: since, Agent: a.planned, ClaimAgent: a.claim}
 	id := st.emit(Effect{Kind: EffectAwaitAgent, Owe: o, AgentWait: identity})
@@ -159,9 +154,7 @@ func (st *stepping) setAgentWaitFailure(episode core.EffectID, failed FailedInpu
 }
 
 // invalidAgentWait distinguishes an obsolete owned wait from a still-held wait. A children-held
-// start stays in the queue until the tree's own return releases it. A wait of a member of a group
-// of joined steps (waitMember) holds while that member stands (memberStanding): the task itself
-// waits for nothing and stands at its group's first member, beside the other members' runs.
+// start stays in the queue until the tree's own return releases it.
 func invalidAgentWait(s State, w AgentWaiter) core.Withdrawal {
 	if w.Generation != s.Generation {
 		return core.RunEnd
@@ -171,7 +164,7 @@ func invalidAgentWait(s State, w AgentWaiter) core.Withdrawal {
 		return core.TaskWithdrawn
 	}
 	t := s.Tasks[ti]
-	if !memberStanding(t, w.Place) && (t.Wait != WaitAgent || t.At != w.Place) {
+	if t.Wait != WaitAgent || t.At != w.Place {
 		return core.EntrySuperseded
 	}
 	if t.State != TaskRunning && t.State != TaskAwaitingChildren && t.State != TaskHeldForChildren && t.State != TaskHeld {
@@ -206,21 +199,9 @@ func (st *stepping) removeAgentWait(i int) {
 }
 
 func (st *stepping) mootAgentTask(task string, by core.Withdrawal) {
-	st.mootAgentWaits(func(w AgentWaiter) bool { return w.Task == task }, by)
-}
-
-// mootAgentMember withdraws the waits of the member of task's group at place alone (waitMember):
-// a member's new entry or wait supersedes its own earlier wait and leaves the other members'.
-func (st *stepping) mootAgentMember(task string, place int64, by core.Withdrawal) {
-	st.mootAgentWaits(func(w AgentWaiter) bool { return w.Task == task && w.Place == place }, by)
-}
-
-// mootAgentWaits withdraws each wait of the queue that of names, by by, a wait of another
-// generation by run end; a wait no effect holds (Episode 0) is dropped with no withdrawal.
-func (st *stepping) mootAgentWaits(of func(AgentWaiter) bool, by core.Withdrawal) {
 	for i := 0; i < len(st.s.AgentWaiters); {
 		w := st.s.AgentWaiters[i]
-		if !of(w) {
+		if w.Task != task {
 			i++
 		} else if w.Episode == 0 {
 			st.removeAgentWait(i)
@@ -271,10 +252,6 @@ func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (
 		}
 		ti, _ := taskIndex(st.s.Tasks, w.Task)
 		t := st.s.Tasks[ti]
-		if memberStanding(t, w.Place) {
-			st.startMemberWait(ti, i)
-			continue
-		}
 		step, _ := stepAt(t, t.At)
 		st.emit(Effect{Kind: EffectClose, Close: core.Close{Kind: "start", Subject: agentWaitSubject(st.s.Issue, w),
 			Episode: int64(w.Episode), Outcome: core.Started}})
@@ -283,14 +260,12 @@ func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		// The re-entry runs the same entry checks as a direct entry: a child that opened while the
 		// start waited for its agent holds the retro and tells the owner, rather than entering it.
-		if st.holdsStart(t, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}) {
+		if st.holdsStart(t, w.Start.MovedBack, w.Start.Report, Notice{}) {
 			st.rememberHeldRetroAgent(t.ID)
 			continue
 		}
 		t = st.s.Tasks[ti]
-		st.carry = w.Start.GroupReports
 		st.enterReady(t, step, w.Claim, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}, true, w.Start.Failed)
-		st.carry = nil
 	}
 	return st.s, st.effects
 }
@@ -314,17 +289,11 @@ func agentWaitReady(s State, index int) bool {
 	if !ok || s.Tasks[ti].State != TaskRunning || w.ChildrenHeld || s.Tasks[ti].AgentHeldByChildren {
 		return false
 	}
-	task := s.Tasks[ti]
-	member := memberStanding(task, w.Place)
-	if member {
-		task = memberView(task, w.Place)
-	}
 	identity := agentIdentity{planned: w.Agent, claim: w.ClaimAgent}
-	if step, found := stepAt(task, w.Place); found {
-		identity = startIdentity(s, task, step, w.Claim)
+	if step, found := stepAt(s.Tasks[ti], w.Place); found {
+		identity = startIdentity(s, s.Tasks[ti], step, w.Claim)
 	}
-	// A member's agent is held, too, by another member of its group that has not reported.
-	if agentRunning(s, w.Task, identity) || member && groupAgentRunning(s, task, w.Place, identity) {
+	if agentRunning(s, w.Task, identity) {
 		return false
 	}
 	for _, earlier := range s.AgentWaiters[:index] {
@@ -380,19 +349,13 @@ func awaitAgent(s State, at core.Time, start Owe) (State, []Effect) {
 		}
 	}
 	st := &stepping{s: s, at: at}
-	if grouped(t) {
-		st.handGroup(ti, start)
-		return st.s, st.effects
-	}
 	if !startBusy(s, t, step, start.Claim) {
 		if slices.ContainsFunc(s.Owed, func(o Owed) bool {
 			return o.Task == t.ID && o.Place == t.At && o.Role == step.Role && o.Claim == start.Claim
 		}) {
 			return s, nil
 		}
-		st.carry = start.GroupReports
 		st.enterReady(t, step, start.Claim, start.MovedBack, start.Report, start.Reason, Notice{}, true, start.Failed)
-		st.carry = nil
 		return st.s, st.effects
 	}
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)

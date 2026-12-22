@@ -86,7 +86,7 @@ theorem held_starts_refutes : ¬ HeldStartsKept broken := by
       ¬ HeldAs (broken busyHeld e0).2 x (busyHeld.agentWaiters.getD 0 default) := by
     rw [differs.2.1]
     simp
-  obtain ⟨f, hf, hend⟩ := h busyHeld e0 (by decide +kernel) (by rw [differs.2.2]; decide +kernel) _ hw hep hgone
+  obtain ⟨f, hf, hend⟩ := h busyHeld e0 _ hw hep hgone
   rw [differs.2.2] at hf
   have hno : ∀ f ∈ (step busyHeld e0).2, ¬ EndsStart f busyHeld.issue (busyHeld.agentWaiters.getD 0 default) := by
     unfold EndsStart

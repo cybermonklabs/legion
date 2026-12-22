@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -220,19 +219,20 @@ const phaseStartRow = `kind = 'supervise'
 // by side, whatever agents work them, while the start of a task's later step takes the place of
 // its earlier step's, of another agent and another role as well. The one exception is the steps
 // that run together at a task's place (PlanStep.Together): their starts name one plan task, one
-// phase, the join's, and each its own role, and a role works at most one step of a task
-// (plan.Supported). A start leaves a pending start of the same plan task and the same phase alone
-// only where the two starts' roles differ and both are roles of the one join of that task's steps
-// that holds the start's role (startJoinRoles, which the statement takes as its roles), so the
-// starts of the steps of tester+reviewer, or of any other join, stand side by side. Every other
-// pending start of the same phase is taken out by the rules above: one of another step of the join
-// that names no plan task or a task the plan no longer holds, and one of a step outside the join,
-// such as a critic's start under a checker's, both of the phase step, run one after the other,
-// where the later step's start takes the earlier's place. Either start also takes out a pending
-// start of a task the plan of row's generation no longer holds (plan_tasks): a version that removes
-// a task deletes its rows before the start of the task that replaces it (workflow's writeVersion,
-// then afterVersion), so that start takes the removed task's place in the waiting line, and the
-// removed task's step never starts.
+// phase, the join's, and each its own role, and this release joins the steps of the tester and the
+// reviewer alone (plan.Supported), so the starts of a join are exactly a tester's and a reviewer's
+// start of one plan task at one phase. A start leaves a pending start of the same plan task and
+// the same phase alone only where the two starts' roles differ and both are roles that run
+// together (plan.RolesThatRunTogether, which the statement takes as joinRoles), so the tester's
+// and the reviewer's starts of tester+reviewer stand side by side. Every other pending start of
+// the same phase is taken out by the rules above: one of the other role of the pair that names no
+// plan task or a task the plan no longer holds, and one of any other pair of roles, such as a
+// critic's start under a checker's, both of the phase step, where the later step's start takes the
+// earlier's place. Either start also takes out a pending start of a task the plan of row's
+// generation no longer holds (plan_tasks): a version that removes a task deletes its rows before
+// the start of the task that replaces it (workflow's writeVersion, then afterVersion), so that
+// start takes the removed task's place in the waiting line, and the removed task's step never
+// starts.
 //
 // Two start rows of one issue the outbox cannot tell apart start that issue's worker twice for
 // one piece of work, and that is what this keeps to one row. The outbox's fences end a row that
@@ -353,10 +353,6 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 	// caller hands over rather than asked of the caller again: a payload that names no mark
 	// carries the mark's zero (SuperviseRequest.NeedsSlot is omitempty), which is a start that
 	// waits for no slot.
-	joined, err := startJoinRoles(ctx, tx, row)
-	if err != nil {
-		return err
-	}
 	if _, err := tx.Exec(ctx, `with owed as (
 			delete from outbox where id = (select id from outbox
 				where `+pendingPhaseStart+`
@@ -391,68 +387,10 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 			coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
 			coalesce(owed.created_at, now()), '', null
 		from (values (1)) as caller(one) left join owed on true`,
-		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError, joined); err != nil {
+		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError, joinRoles); err != nil {
 		return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
 	}
 	return nil
-}
-
-// startJoinRoles is the role of each step of the join of row's plan task that holds the role row
-// starts, at the generation row names, in step order: the steps a plan runs together with `+`
-// (plan_steps.together), whose starts stand side by side (EnqueueStart). It is empty for a start
-// of a step no other step is joined with, of a run with no plan rows, or of no step of a task.
-func startJoinRoles(ctx context.Context, tx pgx.Tx, row OutboxRow) ([]string, error) {
-	var start struct {
-		Role       string `json:"role"`
-		PlanTask   string `json:"planTask"`
-		Generation uint64 `json:"generation"`
-	}
-	if err := json.Unmarshal(row.Payload, &start); err != nil {
-		return nil, fmt.Errorf("enqueue the start of %s: read its payload: %w", row.Issue, err)
-	}
-	if start.PlanTask == "" || start.Role == "" {
-		return []string{}, nil
-	}
-	rows, err := tx.Query(ctx, `select role, together from plan_steps
-		where issue = $1 and generation = $2 and task = $3 order by position`, row.Issue, int64(start.Generation), start.PlanTask)
-	if err != nil {
-		return nil, fmt.Errorf("enqueue the start of %s: read the steps of task %s: %w", row.Issue, start.PlanTask, err)
-	}
-	defer rows.Close()
-	type step struct {
-		role     string
-		together bool
-	}
-	var steps []step
-	for rows.Next() {
-		var s step
-		if err := rows.Scan(&s.role, &s.together); err != nil {
-			return nil, fmt.Errorf("enqueue the start of %s: read a step of task %s: %w", row.Issue, start.PlanTask, err)
-		}
-		steps = append(steps, s)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("enqueue the start of %s: read the steps of task %s: %w", row.Issue, start.PlanTask, err)
-	}
-	at := slices.IndexFunc(steps, func(s step) bool { return s.role == start.Role })
-	if at < 0 {
-		return []string{}, nil
-	}
-	first, last := at, at
-	for first > 0 && steps[first].together {
-		first--
-	}
-	for last+1 < len(steps) && steps[last+1].together {
-		last++
-	}
-	if first == last {
-		return []string{}, nil
-	}
-	roles := make([]string, 0, last-first+1)
-	for _, s := range steps[first : last+1] {
-		roles = append(roles, s.role)
-	}
-	return roles, nil
 }
 
 // OwedStarts is every pending worker start of project's issues that waits for its issue's

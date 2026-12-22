@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -42,20 +40,6 @@ type keyedTask struct {
 // copy of where those rows put key last (standAsRows).
 func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...keyedTask) {
 	t.Helper()
-	seedTasks(t, pool, key, generation, keyedPlanTasks(key, generation, tasks)...)
-}
-
-// seedKeyedRows is seedKeyed's writes of the plan's rows alone (seedTaskRows), with no read of the
-// plan back: the seed of a database a release before left, whose plan_tasks lacks a column this
-// release reads. The issue's copy stays where its seed put it.
-func seedKeyedRows(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...keyedTask) {
-	t.Helper()
-	seedTaskRows(t, pool, key, generation, keyedPlanTasks(key, generation, tasks)...)
-}
-
-// keyedPlanTasks is tasks as seedTasks writes them, each step's agent named by record.NameAgents where
-// each key the steps name holds its own word as its name.
-func keyedPlanTasks(key string, generation uint64, tasks []keyedTask) []planTask {
 	var steps []record.PlanStep
 	var held []record.KeyName
 	for _, task := range tasks {
@@ -77,7 +61,8 @@ func keyedPlanTasks(key string, generation uint64, tasks []keyedTask) []planTask
 			}
 		}
 	}
-	return seeded
+	seedTasks(t, pool, key, generation, seeded...)
+	standAsRows(t, pool, key)
 }
 
 // assertSupportedPlan fails unless the plan of key at generation, as the store holds it, is one
@@ -1018,10 +1003,6 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 // cleared (clearHandoff). The review reaches #44 during the wait; then b passes and frees k, and
 // c's reviewer's step starts for k, raising entry 2 on the run it starts, its row as it stands
 // (stepRunRow).
-// The same holds where c is `implementer tester+reviewer:k`: c's implementer passes into a join
-// that waits for k, its reviewer's row cleared at that move, and the round of that join is open
-// while it waits (record.Issue.ReviewRoundOpen), though its reviewer's step neither runs nor has
-// reported, so the hand-on starts both steps of it.
 // (1) A late review-App review of entry 1, the reviewer's own (the daemon's record of its
 // submission names c's reviewer's claim k, headOne and entry 1), writes no refusal and no decision on c's
 // reviewer's row, and the round the hand-on starts holds none.
@@ -1034,14 +1015,7 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 // under which c's reviewer's row holds the refusal `it was submitted at 1111…, not the head head-c`
 // during the wait and in the round the hand-on starts, in (1)); a rule that drops a person's
 // review too (its control: `if wait == record.StepWaitAgent {` in place of that same line, under
-// which c's reviewer's row holds no decision, in (2)); a round of the join that is open only once
-// its reviewer's step has reported (its control: pods.JoinedReviewColumn with
-// `and s.position = any(t.join_reported)`, under which the joined (2) finds no decision during the
-// wait); and a start of the join whose walk already waits for its agent that clears its reviewer's
-// row (its control: `waited := false` in place of `waited := s.walk.Wait == record.StepWaitAgent` in
-// Engine.startWith in internal/workflow/effects.go, under which the tester-first join's person's
-// approval, the joined (2), finds no decision on c's reviewer's row during the wait, at
-// assertRound("during the wait", 1)).
+// which c's reviewer's row holds no decision, in (2)).
 func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T) {
 	t.Parallel()
 	raised := stepClock.Add(-time.Hour)
@@ -1050,12 +1024,8 @@ func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T
 		steps []string
 		// reviewer is the place of c's reviewer's step.
 		reviewer int
-		// joined says the reviewer's step runs together with the tester's, so its wait for k is
-		// its own, at its own place (the workflow core's waiter there), and c's task waits for nothing.
-		joined bool
 	}{
 		{name: "a step of its own", steps: []string{"implementer", "reviewer:k"}, reviewer: 2},
-		{name: "a tester-first join", steps: []string{"implementer", "tester", plan.JoinMark + "reviewer:k"}, reviewer: 3, joined: true},
 	} {
 		for _, tc := range []struct {
 			name   string
@@ -1103,45 +1073,8 @@ func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T
 					}
 				}
 
-				// assertWait checks that c's reviewer waits for k (waiting) or does not: a step of its own
-				// waits as c's task's wait at its place, and a step of a join waits at its own place while
-				// c's task, standing at its tester, waits for nothing (R25: "a step whose agent does
-				// another step starts at that head when its agent is free"). A joined step's wait is the
-				// workflow core's own: the state the core loads holds its waiter there, the one the
-				// await_agent the runner keeps opens (coreworkflow.WaiterOfAwait), so its place, its
-				// moment and its start, report included, survive the load.
-				assertWait := func(when string, waiting bool) {
-					t.Helper()
-					tasks := tasksOf(t, pool, engine, root.Key)
-					want := record.StepWaitNone
-					if waiting && !shape.joined {
-						want = record.StepWaitAgent
-					}
-					assertWaits(t, tasks, "c", stepPlace(2), want)
-					if !shape.joined {
-						return
-					}
-					s := committedCoreState(t, pool, engine, root.Key)
-					i := slices.IndexFunc(s.AgentWaiters, func(w coreworkflow.AgentWaiter) bool {
-						return w.Task == "c" && w.Place == int64(shape.reviewer) && w.Episode != 0
-					})
-					if (i >= 0) != waiting {
-						t.Fatalf("c's joined reviewer %s waits for k at its own place in the loaded state: %v, want %v (waiters %+v)", when, i >= 0, waiting, s.AgentWaiters)
-					}
-					if !waiting {
-						return
-					}
-					w := s.AgentWaiters[i]
-					f, kept := keptWorkflowEffect(t, pool, root.Key, w.Episode)
-					if !kept || f.Kind != coreworkflow.EffectAwaitAgent || !reflect.DeepEqual(coreworkflow.WaiterOfAwait(f), w) || w.Since == 0 ||
-						w.Start.Phase != coreworkflow.Reviewing {
-						t.Fatalf("c's joined reviewer's waiter %s, as loaded, = %+v; want the one the await_agent the runner keeps opens (kept %v: %+v), with its moment and its start whole",
-							when, w, kept, f)
-					}
-				}
-
 				taskMoves(t, pool, engine, root.Key, "c", TriggerImplementationReady, "")
-				assertWait("after c's implementer", true)
+				assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(2), record.StepWaitAgent)
 
 				review := tc.review
 				if review.Author == testReviewApp {
@@ -1150,13 +1083,13 @@ func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T
 					review.Submitted = submittedAt(k, headOne, 1)
 				}
 				mustTake(t, tc.name, applyFacts(t, pool, engine)("review-in-the-wait", review))
-				assertWait("after the review", true)
+				assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(2), record.StepWaitAgent)
 				assertRound("during the wait", 1)
 
 				taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 				tasks := tasksOf(t, pool, engine, root.Key)
 				assertTask(t, tasks, "b", record.TaskDone, stepPlace(1))
-				assertWait("once b freed k", false)
+				assertWaits(t, tasks, "c", stepPlace(2), record.StepWaitNone)
 				assertRound("in the round the hand-on started", 2)
 			})
 		}

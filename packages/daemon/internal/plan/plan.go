@@ -611,12 +611,11 @@ func ParseSteps(text string) ([]Step, error) {
 }
 
 // DefaultStepWords is `default_steps` for a project that names none, as the file would write it:
-// today's line up to the owner's acceptance, the tester and the reviewer running together on one
-// head. With the retro and the merge Legion runs after them, that is today's seven phases
-// (phase.Order). It is the one definition of the default steps: the configuration reads it for a
-// project that names none (config's RunsByDefault), and the record the roles of the task default
-// of a run with no plan rows (record.TodaysSteps), which walks them one after the other.
-var DefaultStepWords = []string{"planner", "implementer", "tester+reviewer", "acceptance:owner"}
+// today's line up to the owner's acceptance. With the retro and the merge Legion runs after them,
+// that is today's seven phases (phase.Order). It is the one definition of the default steps:
+// the configuration reads it for a project that names none (config's RunsByDefault), and the
+// record for the task default of a run with no plan rows (record.TodaysSteps).
+var DefaultStepWords = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
 
 // defaultSteps is DefaultStepWords read as steps, once.
 var defaultSteps = func() []Step {

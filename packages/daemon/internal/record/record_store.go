@@ -1215,10 +1215,6 @@ type Store interface {
 	// RetractJoinedReport takes back the report of the step at a place of the join at a running
 	// task's place, and writes the step the join returns to in place of the one it kept.
 	RetractJoinedReport(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int) error
-	// SetJoinReports writes the places of the steps of the join at a running task's place whose
-	// reports the join has taken, and the earliest step a taken failure returns the task to, as the
-	// workflow core decides them.
-	SetJoinReports(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reported []int, returnTo int) error
 	// KeepStartAtNoAct writes the reason and person's re-admission the next start of a task
 	// waiting at no act names, which that start reads from the task's row before moving it.
 	KeepStartAtNoAct(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, reason string, r *Readmission) error

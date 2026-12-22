@@ -596,23 +596,17 @@ func testCompletion(head string) api.HandoffCompleteRequest {
 	return api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass", Commit: head}
 }
 
-// test is one round of the tester, which passes, leaving the issue in testedPhase.
+// test is one round of the tester, which passes. On a stored walk whose steps run the tester and
+// reviewer together (runsTogether), the pass moves nothing until the review is in, so the issue
+// stays in testing. On serial steps, including this release's default and a run with no plan rows,
+// the pass moves it to reviewing.
 func (r *stepRecordsRig) test() {
 	r.t.Helper()
-	r.work(claim.RoleTester, "test", testCompletion(stepRecordsHead), r.testedPhase())
-}
-
-// testedPhase is the phase a tester's pass leaves the walk's issue in. Where its stored steps run
-// the tester and the reviewer together (runsTogether), as this release's default does, the pass
-// moves nothing until the review is in (R25: the task moves once, after every step reported), so
-// the issue stays in testing. On serial steps, a run with no plan rows among them, the pass moves
-// it to reviewing.
-func (r *stepRecordsRig) testedPhase() phase.Phase {
-	r.t.Helper()
+	next := phase.Reviewing
 	if r.runsTogether() {
-		return phase.Testing
+		next = phase.Testing
 	}
-	return phase.Reviewing
+	r.work(claim.RoleTester, "test", testCompletion(stepRecordsHead), next)
 }
 
 // runsTogether is runsTogetherOf the walk's issue.
@@ -622,10 +616,9 @@ func (r *stepRecordsRig) runsTogether() bool {
 }
 
 // runsTogetherOf says whether the stored steps of issue, an issue of the run, join a step to the
-// one before it (plan_steps.together). This release's default steps join the tester and the
-// reviewer. A store rolled back below the mark, or below the plan's tables, holds no join: each
-// step's row is read as a whole, so a store without the column answers false, and so does one
-// without the table.
+// one before it (plan_steps.together). This release's default steps are serial. A store rolled back
+// below the mark, or below the plan's tables, holds no join: each step's row is read as a whole, so
+// a store without the column answers false, and so does one without the table.
 func (r *stepRecordsRig) runsTogetherOf(issue string) bool {
 	r.t.Helper()
 	ctx := context.Background()

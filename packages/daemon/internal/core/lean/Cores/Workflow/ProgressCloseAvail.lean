@@ -118,13 +118,12 @@ theorem fields_update {x : Stepping} {issue tree owner : String} {mergerOwed : B
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {linked : List PullRequest} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
-    {treeWaits mergeCannotLand : Bool} {effects : List Effect} {at_ : Core.Time} {g : Option GroupTake}
-    {cy : List GroupReport} (h : Fields a x) :
+    {treeWaits mergeCannotLand : Bool} {effects : List Effect} {at_ : Core.Time} (h : Fields a x) :
     Fields a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, x.s.attests, x.s.evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, x.s.runs, rows, applied, owed, lastEffect, planRoles,
       x.s.outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, x.s.openChildren, x.s.beneath, x.s.resting, linked,
       x.s.closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩,
-      effects, at_, g, cy⟩ :=
+      effects, at_⟩ :=
   h
 
 theorem fields_update_runs {x : Stepping} {issue tree owner : String} {mergerOwed : Bool}
@@ -133,19 +132,18 @@ theorem fields_update_runs {x : Stepping} {issue tree owner : String} {mergerOwe
     {planRoles : List String} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {linked : List PullRequest} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
-    {treeWaits mergeCannotLand : Bool} {effects : List Effect} {at_ : Core.Time} {g : Option GroupTake}
-    {cy : List GroupReport} (hr : RunsHeld x.s.runs runs)
+    {treeWaits mergeCannotLand : Bool} {effects : List Effect} {at_ : Core.Time} (hr : RunsHeld x.s.runs runs)
     (h : Fields a x) :
     Fields a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, x.s.attests, x.s.evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles,
       x.s.outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, x.s.openChildren, x.s.beneath, x.s.resting, linked,
       x.s.closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩,
-      effects, at_, g, cy⟩ := by
+      effects, at_⟩ := by
   obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11⟩ := h
   exact ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11.trans hr⟩
 
-theorem fields_mk {x : Stepping} {effects : List Effect} {at_ : Core.Time} {g : Option GroupTake}
-    {cy : List GroupReport} (h : Fields a x) : Fields a ⟨x.s, effects, at_, g, cy⟩ := h
+theorem fields_mk {x : Stepping} {effects : List Effect} {at_ : Core.Time} (h : Fields a x) :
+    Fields a ⟨x.s, effects, at_⟩ := h
 
 theorem fields_bind {m : Id Stepping} {k : Stepping → Id Stepping} (hm : Fields a m)
     (hk : ∀ y, Fields a y → Fields a (k y)) : Fields a (m >>= k) := hk _ hm
@@ -365,14 +363,9 @@ theorem Fields.mootAgentWait {st : Stepping} {i : Nat} {by_ : Core.Withdrawal} (
     Fields a (mootAgentWait st i by_) :=
   Fields.removeAgentWait (fields_emit h)
 
-theorem Fields.mootAgentMember {st : Stepping} {task : String} {place : Int64} {by_ : Core.Withdrawal}
-    (h : Fields a st) : Fields a (mootAgentMember st task place by_) := by
-  fields_unfold [Workflow.mootAgentMember, Workflow.mootAgentWaits]
-  repeat' fields_step
-
-theorem Fields.markAgentWait {q : Stepping} {from_ : Nat} {id : String} {place : Int64} {why : FailedInput}
-    (h : Fields a q) : Fields a (markAgentWait q from_ id place why) := by
-  obtain ⟨ws, hw⟩ := markAgentWait_eq q from_ id (place := place) why
+theorem Fields.markAgentWait {q : Stepping} {from_ : Nat} {id : String} {why : FailedInput} (h : Fields a q) :
+    Fields a (markAgentWait q from_ id why) := by
+  obtain ⟨ws, hw⟩ := markAgentWait_eq q from_ id why
   rw [hw]; exact h
 
 theorem Fields.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
@@ -380,23 +373,18 @@ theorem Fields.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : O
   fields_unfold [Workflow.waitAgent]
   repeat' fields_step
 
-theorem Fields.waitMember {st : Stepping} {t : Task} {place : Int64} {step : LineStep} {start : Owe}
-    {since : Core.Time} (h : Fields a st) : Fields a (waitMember st t place step start since) := by
-  fields_unfold [Workflow.waitMember]
-  repeat' fields_step
-
 theorem Fields.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice} (h : Fields a st) :
     Fields a (holdRetro st ti t hold n) := by
   fields_unfold [Workflow.holdRetro]
   repeat' fields_step
 
-theorem Fields.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {r : String}
-    {n : Notice} (h : Fields a st) : Fields a (awaitChildren st ti t mb c r n) := by
+theorem Fields.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
+    (h : Fields a st) : Fields a (awaitChildren st ti t mb c n) := by
   fields_unfold [Workflow.awaitChildren]
   repeat' fields_step
 
-theorem Fields.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {r : String} {n : Notice}
-    (h : Fields a st) : Fields a (holdsStart st t mb c r n).2 := by
+theorem Fields.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : Fields a st) :
+    Fields a (holdsStart st t mb c n).2 := by
   show FieldsP a _
   fields_unfold [Workflow.holdsStart]
   repeat' fields_step
@@ -422,25 +410,6 @@ theorem Fields.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim re
     Fields a (enterReady st t step claim mb c reason n fromAgent failed) := by
   fields_unfold [Workflow.enterReady]
   repeat' fields_step
-
-theorem Fields.enterMember {st : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
-    {told : Notice} {fa : Bool} {fd : FailedInput} (h : Fields a st) :
-    Fields a (enterMember st t p mb c reason told fa fd) := by
-  fields_unfold [Workflow.enterMember]
-  repeat' fields_step
-
-theorem Fields.enterMembers {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
-    ∀ {ps : List Int64} {st : Stepping} {told : Notice}, Fields a st →
-      Fields a (enterMembers st t mb c reason ps told)
-  | [], _, _, h => h
-  | _ :: _, _, _, h => by
-    simp only [Workflow.enterMembers]
-    exact Fields.enterMembers (Fields.enterMember h)
-
-theorem Fields.enterGroup {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : Fields a st) : Fields a (enterGroup st t mb c reason n) := by
-  unfold Workflow.enterGroup
-  exact Fields.enterMembers (Fields.mootAgentTask (fields_update h))
 
 theorem Fields.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Fields a st) : Fields a (enter st t mb c reason n) := by
@@ -480,11 +449,11 @@ theorem returnLacking_keeps (st : Stepping) :
 
 /-- Where no hold stands, `holdsStart` holds nothing, and at most resets the record of the holds told
 (`ProgressSettle.holdsStart_free`). -/
-theorem holdsStart_free (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r : String) (n : Notice)
-    (hb : st.s.beneath = []) (hr : st.s.resting = []) (hc : st.s.openChildren = []) :
-    (holdsStart st t mb c r n).1 = false ∧
-      ((holdsStart st t mb c r n).2 = st ∨
-        (holdsStart st t mb c r n).2 =
+theorem holdsStart_free (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) (hb : st.s.beneath = [])
+    (hr : st.s.resting = []) (hc : st.s.openChildren = []) :
+    (holdsStart st t mb c n).1 = false ∧
+      ((holdsStart st t mb c n).2 = st ∨
+        (holdsStart st t mb c n).2 =
           { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with retroHeldTold := [] } }) := by
   have hrh : retroHoldOf st.s t = (default, false) := by
     unfold retroHoldOf
@@ -589,7 +558,7 @@ def released (st : Stepping) (i : Nat) : Stepping :=
 /-- The hold's read of the released start (`Step.lean:801`). -/
 abbrev heldHold (st : Stepping) (i : Nat) : Bool × Stepping :=
   holdsStart (released st i) { heldT st i with wait := "" } (heldW st i).start.movedBack (heldW st i).start.report
-    (heldW st i).start.reason default
+    default
 
 /-- The release where a hold holds the start (`Step.lean:803-805`). -/
 abbrev releaseHeld (st : Stepping) (i : Nat) : Stepping :=
@@ -678,7 +647,7 @@ theorem releaseFree_tasks {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr
   have hRids : (released st i).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
     rw [hRt]; exact SettleFrame.map_id_set rfl
   obtain ⟨-, hH⟩ := holdsStart_free (released st i) { heldT st i with wait := "" } (heldW st i).start.movedBack
-    (heldW st i).start.report (heldW st i).start.reason default hb hr hc
+    (heldW st i).start.report default hb hr hc
   have hHr : (heldHold st i).2.s.rows = st.s.rows := by
     rcases hH with h | h <;> rw [h] <;> rfl
   obtain ⟨r, hHt⟩ : ∃ r, (heldHold st i).2.s.tasks =
@@ -829,7 +798,7 @@ theorem start_loop {st0 : Stepping} (hb : st0.s.beneath = []) (hr : st0.s.restin
     have hc' : (released b.1 b.2).s.openChildren = [] := h0.1.2.2.2.2.2.1.trans hc
     split
     · rename_i hh
-      rw [(holdsStart_free _ _ _ _ _ _ hb' hr' hc').1] at hh
+      rw [(holdsStart_free _ _ _ _ _ hb' hr' hc').1] at hh
       exact absurd hh (by decide)
     · exact inv2_releaseFree hb hr hc h0 hg.1.1.2 hg.2
 

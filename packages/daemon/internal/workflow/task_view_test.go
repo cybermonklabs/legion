@@ -37,15 +37,6 @@ type planTask struct {
 // place, then updates the issue's copy from those rows (standAsRows). The issue must be recorded.
 func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...planTask) {
 	t.Helper()
-	seedTaskRows(t, pool, key, generation, tasks...)
-	standAsRows(t, pool, key)
-}
-
-// seedTaskRows is seedTasks' writes of the plan's rows alone, with no read of the plan back: a
-// database a release before left, whose plan_tasks lacks a column this release reads, takes these
-// writes, which name only the columns the plan's first release wrote, and no read of the store's.
-func seedTaskRows(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...planTask) {
-	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
 	roles := plan.BuiltinRoles()
@@ -79,6 +70,7 @@ func seedTaskRows(t *testing.T, pool *pgxpool.Pool, key string, generation uint6
 		}
 		return nil
 	})
+	standAsRows(t, pool, key)
 }
 
 // stepWord is one step word of a planTask or a keyedTask: its role, its agent key ("" for none),

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -30,18 +29,9 @@ func TestAmbiguousAttestationFailureRecordsNothingAndCorrectedReportApplies(t *t
 
 func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Options)) (*harness, *factRecorder, liveClaim, HandoffCompleteRequest) {
 	t.Helper()
-	return attestationHandoffFixtureWithJoin(t, role, adjust, false)
-}
-
-func attestationHandoffFixtureWithJoin(t *testing.T, role claim.Role, adjust func(*Options), joined bool) (*harness, *factRecorder, liveClaim, HandoffCompleteRequest) {
-	t.Helper()
 	at, stepType, word, verdict := phase.Testing, plan.TypeTesting, "test", "fail"
 	if role == claim.RoleReviewer {
 		at, stepType, word, verdict = phase.Reviewing, plan.TypeReview, "review", ""
-	}
-	position := 1
-	if joined {
-		at, position = phase.Testing, 2
 	}
 	// The workflow core decides the completion (Options.Completions), its failed inputs among it;
 	// facts records every fact the route applies.
@@ -64,10 +54,7 @@ func attestationHandoffFixtureWithJoin(t *testing.T, role claim.Role, adjust fun
 			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: id, Position: 1, Role: "implementer", Type: "implementation", Agent: claim.Agent("implementer-" + id)})
 		}
 		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "c", PlanVersion: 1, Needs: []string{"a", "b"}, State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
-		if joined {
-			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: 1, Role: "tester", Type: plan.TypeTesting, Agent: "tester"})
-		}
-		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: position, Role: string(role), Type: stepType, Agent: claim.Agent(role), Together: joined})
+		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: 1, Role: string(role), Type: stepType, Agent: claim.Agent(role)})
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
 		}
@@ -80,7 +67,7 @@ func attestationHandoffFixtureWithJoin(t *testing.T, role claim.Role, adjust fun
 			}
 		}
 		if role == claim.RoleReviewer {
-			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: role, StepTask: "c", StepPlace: position,
+			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: role, StepTask: "c", StepPlace: 1,
 				Decision: &record.ReviewDecision{State: "changes_requested", Head: "joined-head"}}); err != nil {
 				return err
 			}
@@ -120,7 +107,7 @@ func attestationHandoffFixtureWithJoin(t *testing.T, role claim.Role, adjust fun
 				return err
 			}
 		}
-		run, err = start("c", role, tester.token, position, "Attest the work of A and B.")
+		run, err = start("c", role, tester.token, 1, "Attest the work of A and B.")
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -201,143 +188,6 @@ func mergeTaskPullRequests(t *testing.T, h *harness, key string, tasks ...string
 	}); err != nil {
 		t.Fatal(err)
 	}
-}
-
-// A later joined member attests its own run's step, not the join's leading standing.
-func TestJoinedReviewerAttestationNamesItsOwnStep(t *testing.T) {
-	h, facts, reviewer, req := attestationHandoffFixtureWithJoin(t, claim.RoleReviewer, nil, true)
-	req.GrantID, req.FailedTasks = reviewer.grant(t), []string{"a"}
-	completion(t, h.complete(req))
-	recorded := facts.recorded()
-	if len(recorded) != 1 {
-		t.Fatalf("recorded %d facts, want one completion", len(recorded))
-	}
-	fact, ok := recorded[0].(intake.HandoffComplete)
-	if !ok || fact.AttestationRead == nil {
-		t.Fatalf("recorded fact = %#v, want a completion with attestation evidence", recorded[0])
-	}
-	proof := fact.AttestationRead
-	if proof.Task != "c" || proof.Position != 2 || proof.Entry != 1 || proof.Head != "joined-head" ||
-		proof.Inputs["a"] != "source-a" || proof.Inputs["b"] != "source-b" {
-		t.Fatalf("attestation = %+v, want task c's reviewer at step 2 with both inputs", proof)
-	}
-}
-
-// The reviewer of task c, joined with its tester, reports first, failing input a: the group takes
-// the report and returns nothing while the tester has not reported (R25: Legion returns the task
-// "once, after each of them reported on that head ... and the return carries every report"). The
-// tester's failure of a then returns a once, its implementer's start carrying both reports. A report
-// the tester sends again after the group's settle, changed, names the generation of the run the
-// settle ended (claimServes); c waits for its attestation, and the tester's step attests, so the
-// route refuses it ATTESTATION_WAITING before the core reads it, as it refuses any completion of an
-// attesting step whose task waits, leaving task c, its group's record, the tester's row and input a
-// as they were. A member that attests nothing reaches the core, which counts such a report nowhere
-// and tells its claim (the core's lateMember, TestAResentMemberReportOfAHeldGroupIsRefusedUnspent).
-// Its control is the tester's first report, before the settle, which the group took.
-//
-// The faults it catches are a return per failed member (each returning a with its own report
-// alone), under which a returns twice, and a late member report read as its member's, under which
-// the resend changes the tester's row and the group's record.
-func TestLateJoinedReviewerAttestationHandoffDuringInputWait(t *testing.T) {
-	const key = "LEGION-211"
-	h, _, reviewer, req := attestationHandoffFixtureWithJoin(t, claim.RoleReviewer, nil, true)
-	tester := joinedTesterOf(t, h, key)
-	req.GrantID, req.FailedTasks = reviewer.grant(t), []string{"a"}
-	completion(t, h.complete(req))
-	if a := planTaskOf(t, h, key, "a"); a.State != record.TaskPassed || a.Counts.Pass != 0 {
-		t.Fatalf("input a after the reviewer's report alone = %+v, want it passed and not returned: the tester has not reported", a)
-	}
-
-	failure := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "A fails its tests", Verdict: "fail", Commit: "joined-head",
-		Report: tester.report("test", 1), FailedTasks: []string{"a"}}
-	completion(t, h.complete(failure))
-	a := planTaskOf(t, h, key, "a")
-	if a.State != record.TaskRunning || a.Counts.Pass != 1 {
-		t.Fatalf("input a after both reports = %+v, want it running again, returned once", a)
-	}
-	_, start := queuedStart(t, h, key, claim.RoleImplementer)
-	for _, want := range []string{"--phase test --version 1", "Reviewer's verdict: changes_requested at head joined-head."} {
-		if start.PlanTask != "a" || !strings.Contains(start.Task, want) {
-			t.Fatalf("a's implementer start = task %s: %q, want a's carrying %q", start.PlanTask, start.Task, want)
-		}
-	}
-
-	c, row := planTaskOf(t, h, key, "c"), testerRowOf(t, h, key)
-	again := failure
-	again.GrantID, again.Verdict, again.FailedTasks, again.Summary = tester.grant(t), "pass", nil, "A passes after all"
-	refused(t, h.complete(again), http.StatusConflict, "ATTESTATION_WAITING")
-	if after := planTaskOf(t, h, key, "c"); after.State != c.State || after.Place != c.Place || !slices.Equal(after.JoinReported, c.JoinReported) ||
-		after.JoinReturnTo != c.JoinReturnTo {
-		t.Fatalf("the late report changed task c from %+v to %+v", c, after)
-	}
-	if after := testerRowOf(t, h, key); after.Verdict != row.Verdict || after.Summary != row.Summary || after.HandoffVersion != row.HandoffVersion {
-		t.Fatalf("the late report completed the tester's row again: %+v, was %+v", after, row)
-	}
-	if after := planTaskOf(t, h, key, "a"); after.State != a.State || after.Counts.Pass != a.Counts.Pass {
-		t.Fatalf("the late report changed input a from %+v to %+v", a, after)
-	}
-}
-
-// testerRowOf is the tester's row of task c's step 1 of key, as the record holds it now.
-func testerRowOf(t *testing.T, h *harness, key string) record.PhaseRow {
-	t.Helper()
-	var row record.PhaseRow
-	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := record.NewStore().Phases(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		row, _ = record.StepRowOf(rows, claim.RoleTester, "c", 1)
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return row
-}
-
-// joinedTesterOf starts the tester's step of task c of key, joined with the reviewer at place 1 of
-// attestationHandoffFixtureWithJoin, under a live tester claim whose worker took its task, as the
-// group's entry starts each member.
-func joinedTesterOf(t *testing.T, h *harness, key string) liveClaim {
-	t.Helper()
-	tester := newLiveClaim(t, h, key, claim.RoleTester)
-	records := record.NewStore()
-	var run record.Run
-	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		started := time.Now()
-		var err error
-		run, err = records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, "c"), record.TaskPlace{Kind: record.PlaceStep, Position: 1},
-			record.RunStart{Claim: tester.token, StartedAt: started, Entry: record.RunEntry{Entry: 1, Task: "Test the work of A and B."},
-				Record: func(ref record.StepRef) record.StepRecord {
-					return record.StepRecord{ID: workflow.StepID(key, ref.Generation(), ref.Place(), ref.Starts()),
-						Task: ref.Task().String(), Step: ref.Position(), Kind: ref.Kind(), Role: string(claim.RoleTester),
-						Agent: string(tester.token), Generation: ref.Generation(), StartedAt: &started}
-				},
-			})
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	tester.worksTask(t, supervise.RequestDeliver{ID: "outbox:" + run.Kept.ID, Task: run.Entry.Task, Phase: phase.Testing,
-		Generation: run.Ref.Generation(), Entry: run.Entry.Entry, Role: run.Role, PlanTask: run.Ref.Task().String()})
-	return tester
-}
-
-// planTaskOf is task id of key's plan at generation 1 as the store holds it now.
-func planTaskOf(t *testing.T, h *harness, key, id string) record.PlanTask {
-	t.Helper()
-	var task record.PlanTask
-	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		stored, err := record.NewStore().Plan(ctx, tx, key, 1)
-		if err != nil || stored == nil {
-			return err
-		}
-		task, _ = stored.TaskOf(id)
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return task
 }
 
 type attestationTokenCalls struct {

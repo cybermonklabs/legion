@@ -302,81 +302,26 @@ theorem waitsFor_open {s : State} {t u : Task} (h : WaitsFor s t u) : Finished u
   cases h <;> assumption
 
 /-- A wait for an agent that `invalidAgentWait` keeps is of the issue's generation and names a task of the state that
-waits for its agent at the wait's place, or of which the wait's place is an active member of the group of joined steps
-the task stands at (`memberStanding`): Go keeps a member's wait (`waitMember`) while that member stands
-(`packages/daemon/internal/core/workflow/agent_wait.go:174`, `!memberStanding(t, w.Place) && (...)`; the copy's
-`invalidAgentWait`, `Step.lean:118`). `MemberWaitKept.witness` is such a wait; `MemberWaitKept.control`, at a place no
-member of the task's group holds, keeps the wait only where its task waits for its agent there. -/
+waits for its agent at the wait's place. -/
 theorem invalidAgentWait_keeps {s : State} {w : AgentWaiter} (h : invalidAgentWait s w = "") :
     w.generation = s.generation ∧ (taskIndex s.tasks w.task).2 = true ∧
-      ((s.tasks.getD (taskIndex s.tasks w.task).1 default).wait = WaitAgent ∧
-        (s.tasks.getD (taskIndex s.tasks w.task).1 default).«at» = w.place ∨
-       memberStanding (s.tasks.getD (taskIndex s.tasks w.task).1 default) w.place = true) := by
+      (s.tasks.getD (taskIndex s.tasks w.task).1 default).wait = WaitAgent ∧
+      (s.tasks.getD (taskIndex s.tasks w.task).1 default).«at» = w.place := by
   unfold invalidAgentWait at h
-  rcases hti : taskIndex s.tasks w.task with ⟨ti, ok⟩
-  simp only [Id.run, hti] at h ⊢
+  simp only [Id.run] at h
   split at h
   · exact absurd h (by decide)
   · next hg =>
     split at h
     · exact absurd h (by decide)
-    · next hok =>
+    · next hf =>
       split at h
       · exact absurd h (by decide)
-      · next hc =>
-        refine ⟨by simpa using hg, by simpa using hok, ?_⟩
-        cases hm : memberStanding (s.tasks.getD ti default) w.place
-        · rw [hm] at hc
-          simp only [Bool.not_false, Bool.true_and, Bool.or_eq_true, bne_iff_ne, ne_eq, not_or,
-            Decidable.not_not] at hc
-          exact Or.inl hc
-        · exact Or.inr rfl
-
-namespace MemberWaitKept
-
-def checkStep : LineStep :=
-  { (default : LineStep) with phase := StepPhase, role := "checker", claim := "c", together := true }
-
-/-- Planning, then a group of a tester's step and a checker's step (places 2 and 3, joined). -/
-def line : List LineStep :=
-  [ { (default : LineStep) with phase := Planning, role := Planner, claim := "p" },
-    { (default : LineStep) with phase := Testing, role := Tester, claim := "t" },
-    checkStep ]
-
-/-- Task `a` at place 2 of its group, waiting for `wait`. -/
-def stateWith (wait : String) : State :=
-  { (default : State) with
-    issue := "L-7", generation := 3,
-    tasks := [{ (default : Task) with id := "a", line, «at» := 2, state := TaskRunning, wait }] }
-
-/-- A held start of task `a` at `place`, its fields those of the step `step`. -/
-def waitAt (place : Int64) (step : LineStep) : AgentWaiter :=
-  { (default : AgentWaiter) with
-    generation := 3, task := "a", place, role := step.role, claim := step.claim,
-    agent := (agentOfStep step step.claim).planned, claimAgent := (agentOfStep step step.claim).claim, episode := 5,
-    start := { (default : Owe) with task := "a", place, role := step.role, claim := step.claim, phase := step.phase } }
-
-/-- CHECK's counterexample to the earlier conclusion: the member at place 3 waits for its agent while task `a` waits
-for nothing at place 2; the wait is kept, though its task neither waits for its agent nor stands at its place. -/
-theorem witness :
-    invalidAgentWait (stateWith "") (waitAt 3 checkStep) = "" ∧
-    ((stateWith "").tasks.getD 0 default).wait ≠ WaitAgent ∧ ((stateWith "").tasks.getD 0 default).«at» ≠ 3 ∧
-    memberStanding ((stateWith "").tasks.getD 0 default) 3 = true := by
-  decide
-
-/-- The tester's step of the group's first member (place 2). -/
-def testStep : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "t" }
-
-/-- The control: at a place that is no member of the group (place 9), the same task waiting for nothing does not keep
-the wait; where it waits for its agent at the wait's own place (2), the wait is kept with the earlier conclusion, and
-no member stands. -/
-theorem control :
-    invalidAgentWait (stateWith "") (waitAt 9 checkStep) = Core.EntrySuperseded ∧
-    invalidAgentWait (stateWith WaitAgent) (waitAt 2 testStep) = "" ∧
-    memberStanding ((stateWith WaitAgent).tasks.getD 0 default) 2 = false := by
-  decide
-
-end MemberWaitKept
+      · next hw =>
+        simp only [bne_iff_ne, ne_eq, Decidable.not_not] at hg
+        simp only [Bool.not_eq_true', Bool.not_eq_false] at hf
+        simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not] at hw
+        exact ⟨hg, hf, hw.1, hw.2⟩
 
 /-! ## A task that waits for nothing and has started -/
 
@@ -455,21 +400,17 @@ theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Exc
       · exact idle_direct hI hC hR hu hidle (not_unstarted_of_step hstep)
       · exact NextMove.join hs' hw'
     · obtain ⟨hji, hg, hch, hinv, hf, hrun, -, -⟩ := hj
+      obtain ⟨-, -, hwait, hat⟩ := invalidAgentWait_keeps hinv
       obtain ⟨hb, hm, hid⟩ := C5Frames.taskIndex_found hf
       have : u = s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD j default).task).1 default :=
         eq_of_ids_nodup hN hu hm (hju.trans hid.symm)
       subst this
-      rcases (invalidAgentWait_keeps hinv).2.2 with ⟨hwait, hat⟩ | hmem
-      · have hjl : j < s.agentWaiters.length := Nat.lt_trans hji hh.1
-        have hep : (s.agentWaiters.getD j default).episode ≠ 0 := by
-          refine hI.1.2.2.2.2.2.1 _ ?_
-          simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hjl, Option.getD_some]
-          exact List.getElem_mem hjl
-        exact ih j hji _ hm hrun hwait ⟨hjl, hid.symm, hat.symm, hg, hep, hinv, hch⟩
-      · -- A member's held start: its task waits for nothing at the step its group stands at.
-        obtain ⟨-, hw0, hgr, -⟩ := memberStanding_parts hmem
-        exact idle_direct hI hC hR hm ⟨hrun, hw0⟩
-          (not_unstarted_of_step (isStepPlace_eq_true (isStepPlace_of_grouped hgr)).1)
+      have hjl : j < s.agentWaiters.length := Nat.lt_trans hji hh.1
+      have hep : (s.agentWaiters.getD j default).episode ≠ 0 := by
+        refine hI.1.2.2.2.2.2.1 _ ?_
+        simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hjl, Option.getD_some]
+        exact List.getElem_mem hjl
+      exact ih j hji _ hm hrun hwait ⟨hjl, hid.symm, hat.symm, hg, hep, hinv, hch⟩
 
 /-! ## A task that neither attests nor has yet to start -/
 
@@ -656,7 +597,7 @@ theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
     (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
     ∀ t ∈ s.tasks, Finished t = false → ByRank t → NextMove reaches s t := by
   obtain ⟨rank, hrank⟩ := hI.1.2.2.2.1
-  have hNK : ∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n := hI.1.base.2.2.2.2.2.2.2.2.2
+  have hNK : ∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n := hI.1.2.2.2.2.2.2.2.2.2
   have hM := hI.1.2.2.2.2.1
   suffices key : ∀ n, ∀ t ∈ s.tasks, rank t.id = n → Finished t = false → ByRank t → NextMove reaches s t from
     fun t ht hF hb => key _ t ht rfl hF hb
@@ -785,14 +726,6 @@ theorem progressing_of_settled (reaches : Notice → Prop) (s : State) (hI : Inv
 #guard_msgs in #print axioms byRank_next
 /-- info: 'Workflow.Progress.Close.attest_next' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms attest_next
-/--
-info: 'Workflow.Progress.Close.MemberWaitKept.witness' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms MemberWaitKept.witness
-/--
-info: 'Workflow.Progress.Close.MemberWaitKept.control' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms MemberWaitKept.control
 
 end Close
 end Progress

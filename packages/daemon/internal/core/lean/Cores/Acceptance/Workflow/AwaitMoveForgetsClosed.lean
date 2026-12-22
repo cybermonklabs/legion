@@ -61,7 +61,7 @@ theorem done_held_start_lost :
 /-- CLOSED: `doneForgets` drops `a`'s held start, and none of its effects closes or moots that start. -/
 theorem refutes_done : ¬ HeldStartsKept doneForgets :=
   not_heldStartsKept_of_empties (s := sDone) (e := e0) (by simp only [doneForgets, and_self, ↓reduceIte])
-    (by unfold EndsStart; decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by unfold EndsStart; decide +kernel)
 
 /-! ## 2. Into a held retro -/
 
@@ -98,7 +98,7 @@ theorem retro_held_start_lost :
 /-- CLOSED: `retroForgets` drops `a`'s held start, and none of its effects closes or moots that start. -/
 theorem refutes_retro : ¬ HeldStartsKept retroForgets :=
   not_heldStartsKept_of_empties (s := sRetro) (e := e0) (by simp only [retroForgets, and_self, ↓reduceIte])
-    (by unfold EndsStart; decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by unfold EndsStart; decide +kernel)
 
 /-! ## The axioms check -/
 

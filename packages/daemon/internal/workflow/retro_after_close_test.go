@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -55,21 +54,8 @@ func newRetroRig(t *testing.T) *retroRig {
 	clock := &checkClock{now: retroOpened}
 	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), Linger: time.Hour,
 		ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
-		DefaultSteps: serialDefaultSteps(t), Clock: clock.Now}, nil, testCore)
+		Clock: clock.Now}, nil, testCore)
 	return &retroRig{pool: pool, engine: engine, clock: clock, seq: 10, apply: applyFacts(t, pool, engine)}
-}
-
-// serialDefaultSteps is the project default steps the release before joins ran, the tester and the
-// reviewer one after the other: the retro rig walks an issue through reviewing as its own stand,
-// which the joined default (tester+reviewer, plan.DefaultStepWords) has not. The join tests cover
-// the joined default.
-func serialDefaultSteps(t *testing.T) []plan.Step {
-	t.Helper()
-	steps, err := plan.ParseSteps("planner implementer tester reviewer acceptance:owner")
-	if err != nil {
-		t.Fatalf("parse the serial default steps: %v", err)
-	}
-	return steps
 }
 
 // at moves the rig's clock to d past retroOpened.
