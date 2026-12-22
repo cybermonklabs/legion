@@ -10,13 +10,16 @@ import (
 )
 
 // solveRound chooses a round among set (Plan, step 3).
-func (p *planner) solveRound(set bitset) (bitset, []Part) {
+func (p *planner) solveRound(set, promoted bitset) (bitset, []Part) {
 	members := set.members()
 	prob := problem{adj: make([]bitset, len(members)), anc: make([]bitset, len(members)), class: make([]int, len(members))}
 	for li, i := range members {
 		prob.adj[li] = p.adj[i].restrict(members)
 		prob.anc[li] = p.anc[i].restrict(members)
 		prob.class[li] = p.cands[i].Priority
+		if promoted != nil && promoted.has(i) {
+			prob.class[li] = -1
+		}
 	}
 	got, parts := solve(prob, limits{exactSize: p.opts.ExactSize, exactNodes: p.opts.ExactNodes, swapSteps: p.opts.SwapSteps})
 	chosen := newBitset(p.n)
@@ -44,7 +47,7 @@ func (p *planner) firstRound(ctx context.Context, pool bitset) (roundOne, error)
 	for {
 		candidates := pool.clone()
 		candidates.andNot(out)
-		chosen, parts := p.solveRound(candidates)
+		chosen, parts := p.solveRound(candidates, nil)
 		chain, members, moved, err := p.check(ctx, p.landingOrder(chosen), moves)
 		if err != nil {
 			return roundOne{}, err
@@ -167,12 +170,13 @@ func (p *planner) repair(ctx context.Context, pool bitset, r *roundOne) error {
 		}
 		added := false
 		for k, i := range tries {
-			if !merges[k].Clean() {
-				continue
-			}
 			r.set.set(i)
 			order := p.landingOrder(r.set)
 			if order[len(order)-1] == i && slices.Equal(order[:len(order)-1], r.members) {
+				if !merges[k].Clean() {
+					r.set.clear(i)
+					continue
+				}
 				if err := p.extend(ctx, &r.chain, i, merges[k].Tree); err != nil {
 					return err
 				}

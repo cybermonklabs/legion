@@ -566,3 +566,186 @@ func TestAStackLayerDoesNotLoseItsResolutionWhenTheStackBaseConflicts(t *testing
 		t.Fatalf("status %+v; want refusal rather than replacing the upper's approved change in f", s)
 	}
 }
+
+func TestAnUpperLayerCanRevertEitherIndependentLowerHead(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	main := r.commit(map[string]*string{"a": new("a0\n"), "b": new("b0\n")})
+	a := r.commit(map[string]*string{"a": new("a1\n")}, main)
+	b := r.commit(map[string]*string{"b": new("b1\n")}, main)
+	both := r.commit(map[string]*string{"b": new("b1\n")}, a, b)
+	upper := r.commit(map[string]*string{"a": new("a0\n"), "b": new("b0\n"), "own": new("upper\n")}, both)
+	squashA := r.commit(map[string]*string{"a": new("a1\n")}, main)
+	squashB := r.commit(map[string]*string{"b": new("b1\n")}, squashA)
+	newMain := r.commit(map[string]*string{"fresh": new("main\n")}, main)
+	upperWithMain := r.commit(map[string]*string{"fresh": new("main\n")}, upper, newMain)
+	fresh := r.commit(map[string]*string{"fresh": new("independent edit\n")}, newMain)
+	for _, test := range []struct {
+		name  string
+		in    Input
+		want  []int
+		fresh string
+	}{
+		{"active", Input{Base: main, Main: main, Candidates: []Candidate{
+			{Number: 1, Head: a}, {Number: 2, Head: b}, {Number: 3, Head: upper},
+		}}, []int{1, 2, 3}, ""},
+		{"landed", Input{Base: squashB, Main: main, Landed: []Landed{{Number: 1, Head: a}, {Number: 2, Head: b}},
+			Candidates: []Candidate{{Number: 3, Head: upper}}},
+			[]int{3}, ""},
+		{"mixed", Input{Base: squashA, Main: main, Landed: []Landed{{Number: 1, Head: a}},
+			Candidates: []Candidate{{Number: 2, Head: b}, {Number: 3, Head: upper}}},
+			[]int{2, 3}, ""},
+		{"newer main", Input{Base: newMain, Main: newMain, Candidates: []Candidate{
+			{Number: 1, Head: a}, {Number: 2, Head: b}, {Number: 3, Head: upperWithMain},
+			{Number: 4, Head: fresh, Rank: -1},
+		}}, []int{4, 1, 2, 3}, "independent edit"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			r := &repo{t: t, dir: r.dir, env: r.env}
+			got, err := Plan(t.Context(), openRepo(t, r), test.in, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, test.want) {
+				t.Fatalf("rounds %v, want %v", roundMembers(got), test.want)
+			}
+			for file, want := range map[string]string{"a": "a0", "b": "b0", "own": "upper"} {
+				if content := r.git(nil, "", "cat-file", "-p", got.Chain.Tree+":"+file); content != want {
+					t.Errorf("%s: got %q, want approved content %q", file, content, want)
+				}
+			}
+			if test.fresh != "" {
+				if content := r.git(nil, "", "cat-file", "-p", got.Chain.Tree+":fresh"); content != test.fresh {
+					t.Errorf("fresh: got %q, want %q", content, test.fresh)
+				}
+			}
+		})
+	}
+}
+
+func TestALandedStackLayerUsesTheSyntheticForkBeforeAnUnrelatedSquash(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	main := r.commit(map[string]*string{"f": new("main\n")})
+	lo := r.commit(map[string]*string{"f": new("lower\n")}, main)
+	mid := r.commit(map[string]*string{"f": new("amended\n")}, lo)
+	c1 := r.commit(map[string]*string{"f": new("lower\n")}, main)
+	c2 := r.commit(map[string]*string{"f": new("amended\n")}, c1)
+	c3 := r.commit(map[string]*string{"other": new("keep me\n")}, c2)
+	upper := r.commit(map[string]*string{"f": new("upper\n")}, lo, c2)
+	got, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: c3, DefaultBranch: "main",
+		Landed:     []Landed{{Number: 1, Head: lo, HeadBranch: "lower"}, {Number: 2, Head: mid}},
+		Candidates: []Candidate{{Number: 3, Head: upper, BaseBranch: "lower"}},
+	}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := statusOf(t, got, 3); s.Class != ClassRound1 {
+		t.Fatalf("status %+v; want a clean merge over the synthetic fork", s)
+	}
+	for file, want := range map[string]string{"f": "upper", "other": "keep me"} {
+		if content := r.git(nil, "", "cat-file", "-p", got.Chain.Tree+":"+file); content != want {
+			t.Errorf("%s: got %q, want %q", file, content, want)
+		}
+	}
+}
+
+func TestProbeCanFetchMissingBlobsFromALocalPromisor(t *testing.T) {
+	t.Parallel()
+	origin := newRepo(t)
+	root := origin.commit(map[string]*string{"f": new(lines)})
+	main := origin.commit(map[string]*string{"f": new(strings.Replace(lines, "one", "MAIN", 1))}, root)
+	head := origin.commit(map[string]*string{"f": new(strings.Replace(lines, "ten", "HEAD", 1))}, root)
+	origin.git(nil, "", "update-ref", "refs/heads/main", main)
+	origin.git(nil, "", "update-ref", "refs/heads/candidate", head)
+	origin.git(nil, "", "config", "uploadpack.allowFilter", "true")
+	clone := &repo{t: t, dir: t.TempDir(), env: origin.env}
+	clone.git(nil, "", "clone", "--quiet", "--no-checkout", "--filter=blob:none", "file://"+origin.dir, ".")
+	blob := origin.git(nil, "", "rev-parse", root+":f")
+	cmd := exec.Command("git", "cat-file", "--batch-check")
+	cmd.Dir = clone.dir
+	cmd.Env = append(slices.Clone(clone.env), "GIT_NO_LAZY_FETCH=1")
+	cmd.Stdin = strings.NewReader(blob + "\n" + root + "\n")
+	out, err := cmd.Output()
+	if err != nil || !strings.HasPrefix(string(out), blob+" missing\n"+root+" commit ") {
+		t.Fatalf("blobless control returned %q, %v; want missing blob and present commit", out, err)
+	}
+	got, err := Plan(t.Context(), openRepo(t, clone), Input{Main: main, Base: main, Candidates: []Candidate{{Number: 1, Head: head}}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := statusOf(t, got, 1); s.Class != ClassRound1 {
+		t.Fatalf("status %+v; want the candidate to merge in the partial clone", s)
+	}
+	want := strings.TrimSpace(strings.NewReplacer("one", "MAIN", "ten", "HEAD").Replace(lines))
+	if content := clone.git(nil, "", "cat-file", "-p", got.Chain.Tree+":f"); content != want {
+		t.Errorf("merged file %q, want %q", content, want)
+	}
+}
+
+func TestRepairInsertsACandidateBeforeANewerMigrationEvenWhenAppendConflicts(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	main := r.commit(map[string]*string{"f": new("main\n")})
+	lower := r.commit(map[string]*string{"f": new("common\n")}, main)
+	const older = "migrations/20250101000001_independent.sql"
+	const newer = "migrations/20250101000002_upper.sql"
+	upper := r.commit(map[string]*string{"f": new("upper\n"), newer: new("newer\n")}, lower)
+	independent := r.commit(map[string]*string{"f": new("common\n"), older: new("older\n")}, main)
+	got, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: main, Candidates: []Candidate{
+		{Number: 1, Head: lower, Rank: 1}, {Number: 2, Head: upper, Rank: 2},
+		{Number: 3, Head: independent, Rank: 3, Priority: 1},
+	}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, []int{1, 3, 2}) {
+		t.Fatalf("rounds %v; want migration order [1 3 2]", roundMembers(got))
+	}
+	for file, want := range map[string]string{"f": "upper", older: "older", newer: "newer"} {
+		if content := r.git(nil, "", "cat-file", "-p", got.Chain.Tree+":"+file); content != want {
+			t.Errorf("%s: got %q, want %q", file, content, want)
+		}
+	}
+}
+
+func TestARequiredPredecessorInheritsTheUpperPriority(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	main := r.commit(map[string]*string{"dir/a": new("a\n"), "dir/b": new("b\n")})
+	a := r.commit(map[string]*string{"dir/a": nil, "new/a": new("a\n")}, main)
+	b := r.commit(map[string]*string{"dir/b": nil, "new/b": new("b\n")}, main)
+	c := r.commit(map[string]*string{"dir/c": new("c\n")}, main)
+	got, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: main, Candidates: []Candidate{
+		{Number: 1, Head: a, Rank: 1, Priority: 1},
+		{Number: 2, Head: b, Rank: 2, Priority: 1},
+		{Number: 3, Head: c, Rank: 3, After: []int{2}},
+	}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if round := got.Rounds[0].Members; len(round) < 2 || !slices.Equal(round[:2], []int{2, 3}) {
+		t.Fatalf("rounds %v; want P0 #3 and its dependency #2 first", roundMembers(got))
+	}
+}
+
+func TestAChainMoveTakesTheNextRoundOverAHigherRankLeftover(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	main := r.commit(map[string]*string{"dir/a": new("a\n"), "dir/b": new("b\n"), "shared": new(lines)})
+	a := r.commit(map[string]*string{"dir/a": nil, "new/a": new("a\n"), "shared": new(strings.Replace(lines, "one", "A", 1))}, main)
+	b := r.commit(map[string]*string{"dir/b": nil, "new/b": new("b\n"), "shared": new(strings.Replace(lines, "five", "B", 1))}, main)
+	c := r.commit(map[string]*string{"dir/c": new("c\n"), "shared": new(strings.Replace(lines, "ten", "C", 1))}, main)
+	d := r.commit(map[string]*string{"shared": new(strings.NewReplacer("one", "D one", "ten", "D ten").Replace(lines))}, main)
+	got, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: main, Candidates: []Candidate{
+		{Number: 11, Head: a, Rank: 1}, {Number: 12, Head: b, Rank: 2},
+		{Number: 13, Head: c, Rank: 4}, {Number: 14, Head: d, Rank: 3},
+	}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := [][]int{{11, 12}, {13}, {14}}; !slices.EqualFunc(roundMembers(got), want, slices.Equal) || len(got.Moved) != 1 || got.Moved[0].Number != 13 {
+		t.Fatalf("rounds %v, moved %+v; want %v with #13 moved", roundMembers(got), got.Moved, want)
+	}
+}

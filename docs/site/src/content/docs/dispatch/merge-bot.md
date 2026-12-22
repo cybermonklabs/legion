@@ -771,10 +771,11 @@ check approvals again at the new head before you retry.
   The path filter skips pairs without a shared file or file/directory overlap. Those pairs can
   still conflict if Git infers a directory rename.
 - Round 1 is checked as a chain of real merges. Dependencies land first, then migration stamps,
-  priority, rank and pull-request number. The planner removes members that conflict in the chain
-  and retries eligible leftovers in rank order. Two members with a pair edge can still ride
-  together if they merge cleanly in the chain. Only the first round is verified; later rounds
-  estimate what will be able to land.
+  priority, rank and pull-request number. A prerequisite takes the priority of the highest-priority
+  member that needs it. The planner removes members that conflict in the chain and retries eligible
+  leftovers in rank order. Two members with a pair edge can still ride together if they merge cleanly
+  in the chain. Only the first round is verified. The estimate for round 2 gives candidates moved from
+  round 1 first choice; later estimates use their original priorities.
 - `--migrations` sets the file pattern used for migration ordering. When dependencies force an
   older stamp to land after a newer one in the same directory, or the base already has a newer
   stamp, the plan lists the stamp to renumber.
@@ -783,16 +784,18 @@ check approvals again at the new head before you retry.
   available. Otherwise, it lists members that changed the conflicting files or their directory.
 
 While round 1 runs in continuous integration, round 2's owners merge its chain head and obtain
-approval at the new heads. Use the default branch's tip for `--main`, the first chain's head for
-`--base`, and list the pull requests squashed into that base with `--landed`. Their original
-heads are not ancestors of the squash commits, so the planner needs this list to recognize
-stacked layers and ignore open entries for those pull requests.
+approval at the new heads. Refresh the open pull request list and write only the candidates
+approved at their current heads to `round-2-candidates.json`. Use the default branch's tip for
+`--main` and the first chain's head for `--base`. Pass the pull requests squashed into that base
+with `--landed`. The planner needs their original heads to recognize stacked layers and ignore
+their entries in the open list because a squash commit does not include those heads in its history.
 
 ```sh
 jq '[.chain.links[] | {number, head, head_branch}]' plan.json > landed.json
+gh pr list -R cybermonklabs/legion --json number,headRefOid --limit 3000 > round-2-open.json
 go run ./cmd/merge-groups --repo <clone> --main <default-branch-tip> \
   --base "$(jq -r .chain.head plan.json)" --landed landed.json \
-  --candidates round-2-candidates.json --open open.json > round-2-plan.json
+  --candidates round-2-candidates.json --open round-2-open.json > round-2-plan.json
 ```
 
 If the base contains several planned chains, include their links in landing order.

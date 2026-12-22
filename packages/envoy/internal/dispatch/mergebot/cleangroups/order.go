@@ -1,6 +1,7 @@
 package cleangroups
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 )
@@ -10,7 +11,21 @@ import (
 // force a newer stamp to land first, in which case renumbers reports the older one.
 func (p *planner) landingOrder(set bitset) []int {
 	left := set.members()
-	// Candidates are already indexed by priority, rank and number.
+	priority := make([]int, p.n)
+	for _, i := range left {
+		priority[i] = p.cands[i].Priority
+	}
+	// Carry the earliest dependent's priority so an optional change does not get between it
+	// and its prerequisites just because they would otherwise have a lower priority.
+	for _, i := range left {
+		for _, a := range p.anc[i].members() {
+			priority[a] = min(priority[a], p.cands[i].Priority)
+		}
+	}
+	slices.SortFunc(left, func(i, j int) int {
+		return cmp.Or(cmp.Compare(priority[i], priority[j]), cmp.Compare(p.cands[i].Rank, p.cands[j].Rank),
+			cmp.Compare(p.cands[i].Number, p.cands[j].Number))
+	})
 	placed := newBitset(p.n)
 	order := make([]int, 0, len(left))
 	for len(left) > 0 {

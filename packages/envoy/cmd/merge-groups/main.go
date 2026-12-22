@@ -225,6 +225,9 @@ func parseCandidates(data []byte) ([]cleangroups.Candidate, error) {
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		return nil, errors.New("text follows the JSON array")
 	}
+	if rows == nil {
+		return nil, errors.New("expected a JSON array")
+	}
 	candidates := make([]cleangroups.Candidate, len(rows))
 	for k, row := range rows {
 		if !commitid.Valid(row.Head) {
@@ -248,6 +251,9 @@ func parseOpen(data []byte) (map[int]string, error) {
 	}
 	if err := json.Unmarshal(data, &rows); err != nil {
 		return nil, err
+	}
+	if rows == nil {
+		return nil, errors.New("expected a JSON array")
 	}
 	open := make(map[int]string, len(rows))
 	for _, row := range rows {

@@ -75,11 +75,68 @@ func OpenRepository(ctx context.Context, dir string) (*Repository, error) {
 	if _, err := runGit(ctx, probeDir, gitEnvironment, nil, "init", "--quiet", "--bare", "--template=", "--object-format="+format, "."); err != nil {
 		return nil, errors.Join(err, r.Close())
 	}
+	if err := r.copyPromisors(ctx); err != nil {
+		return nil, errors.Join(err, r.Close())
+	}
 	return r, nil
 }
 
 func (r *Repository) Close() error {
 	return os.RemoveAll(r.probeDir)
+}
+
+// Git reads promisor remotes from repository config, not the object store. Do not copy
+// unrelated remotes or any clone setting that can change a merge.
+func (r *Repository) copyPromisors(ctx context.Context) error {
+	out, err := runGit(ctx, r.dir, gitEnvironment, nil, "config", "--local", "--null", "--get-regexp",
+		`^(extensions\.partialclone|core\.repositoryformatversion|remote\..*\.(url|promisor|partialclonefilter))$`)
+	if exitOne(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read promisor configuration: %w", err)
+	}
+	entries := splitNull(out)
+	promisors := map[string]bool{}
+	for _, entry := range entries {
+		key, value, _ := strings.Cut(entry, "\n")
+		switch {
+		case key == "extensions.partialclone" && value != "":
+			promisors["remote."+value] = true
+		case strings.HasSuffix(key, ".promisor"):
+			enabled, err := runGit(ctx, r.dir, gitEnvironment, nil, "config", "--local", "--type=bool", "--get", "--", key)
+			if err != nil {
+				return fmt.Errorf("read whether %s is enabled: %w", key, err)
+			}
+			if strings.TrimSpace(string(enabled)) == "true" {
+				promisors[strings.TrimSuffix(key, ".promisor")] = true
+			}
+		}
+	}
+	if len(promisors) == 0 {
+		return nil
+	}
+	for _, entry := range entries {
+		key, value, hasValue := strings.Cut(entry, "\n")
+		write := "--replace-all"
+		if strings.HasPrefix(key, "remote.") {
+			remote := key[:strings.LastIndexByte(key, '.')]
+			if !promisors[remote] {
+				continue
+			}
+			write = "--add"
+			if !hasValue && strings.HasSuffix(key, ".promisor") {
+				value = "true"
+			}
+			if strings.HasSuffix(key, ".url") && value != "" && !filepath.IsAbs(value) && !strings.Contains(value, ":") {
+				value = filepath.Join(r.dir, value)
+			}
+		}
+		if _, err := runGit(ctx, r.probeDir, gitEnvironment, nil, "config", "--local", write, "--", key, value); err != nil {
+			return fmt.Errorf("configure %s in the probe repository: %w", key, err)
+		}
+	}
+	return nil
 }
 
 // Resolve answers the whole id of the commit rev names.

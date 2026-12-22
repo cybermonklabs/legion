@@ -282,8 +282,8 @@ type Status struct {
 //  1. Held candidates and candidates based on branches outside the train do not ride.
 //     For a candidate on the default branch, start with its unique fork point from Main.
 //     On a synthetic base, use a newer shared fork point that contains it, when there is one.
-//     For a stack layer, measure its change from the layer below, including any newer upstream
-//     commits it merged. A lower layer already squashed into Base is not a dependency.
+//     For a stack layer, measure its change from the combined lower layers and any newer
+//     upstream commits it merged. Lower layers already squashed into Base are not dependencies.
 //     Candidates with a base conflict or an unresolved dependency ride no round.
 //  2. Use changed paths to filter pairs. Probe pairs sharing a file or a file/directory
 //     prefix; use the stack merge base for immediate layers and omit more distant pairs in
@@ -291,14 +291,15 @@ type Status struct {
 //     pair conflict, but Git can infer directory renames that the path filter misses.
 //     Round 1's chain check catches those; later rounds are estimates.
 //  3. Choose the best set with no edges or unmet dependencies: maximize the highest priority
-//     class, then each lower class, with rank breaking ties. Apply the same search to the
-//     candidates left for later rounds. Large or cut-short searches can use a greedy result.
+//     class, then each lower class, with rank breaking ties. Apply the same search to later
+//     rounds, promoting chain-check moves for round 2 only. Large searches may use a greedy set.
 //  4. Verify round 1 by merging its members onto the base in landing order: dependencies
-//     first, then migration stamps, priority, rank and number. Move conflicts out and choose
-//     again without them. Retry every eligible leftover in rank and number order. If a
-//     candidate can join, rebuild in landing order when needed and retry on the changed chain.
+//     first, then migration stamps, priority, rank and number. A prerequisite takes the highest
+//     priority of any member that needs it. Move conflicts out and choose again without them.
+//     Retry eligible leftovers in rank and number order, rebuilding the chain in landing order
+//     when needed and retrying on the changed chain.
 //     Round 1 can include candidates with a pair edge if they merge cleanly in that chain.
-//  5. Check later candidates against the final chain head when their lower layer is available
+//  5. Check later candidates against the final chain head when their lower layers are available
 //     and report what their owners need to merge.
 //
 // The answer is the same for the same input and the same git answers, whatever the order of the

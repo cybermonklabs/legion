@@ -48,7 +48,7 @@ func (p *planner) readBranches() error {
 			p.baseOf[i] = j
 			p.after[i] = append(p.after[i], j)
 		case landed[c.BaseBranch].Number != 0:
-			p.baseOf[i], p.landedBelow[i] = onLanded, landed[c.BaseBranch]
+			p.baseOf[i], p.landedBelow[i] = onLanded, []Landed{landed[c.BaseBranch]}
 		default:
 			p.baseOf[i] = otherBase
 		}
@@ -116,17 +116,20 @@ func (p *planner) findStacks(riding []int, unique [][]string) {
 			owners[c.Head] = append(owners[c.Head], c.Number)
 		}
 	}
-	landedHeads := make(map[string]int, len(p.in.Landed))
-	for k, l := range p.in.Landed {
-		landedHeads[l.Head] = k
+	landedHeads := make(map[string]Landed, len(p.in.Landed))
+	for _, l := range p.in.Landed {
+		landedHeads[l.Head] = l
 	}
 	for _, i := range riding {
 		own := p.cands[i]
 		stacked, unlanded := map[int]bool{}, map[int]bool{}
-		landed := -1
+		explicit := 0
+		if p.baseOf[i] == onLanded {
+			explicit = p.landedBelow[i][0].Number
+		}
 		for _, commit := range unique[i] {
-			if k, ok := landedHeads[commit]; ok {
-				landed = max(landed, k)
+			if l, ok := landedHeads[commit]; ok && l.Number != explicit {
+				p.landedBelow[i] = append(p.landedBelow[i], l)
 			}
 			for _, number := range owners[commit] {
 				if number == own.Number {
@@ -140,9 +143,6 @@ func (p *planner) findStacks(riding []int, unique [][]string) {
 					unlanded[number] = true
 				}
 			}
-		}
-		if p.baseOf[i] == onDefault && landed >= 0 {
-			p.landedBelow[i] = p.in.Landed[landed]
 		}
 		p.stacked[i] = slices.Sorted(maps.Keys(stacked))
 		p.unlanded[i] = slices.Sorted(maps.Keys(unlanded))
@@ -172,13 +172,15 @@ func (p *planner) closeAfter() error {
 		for _, j := range p.stacked[i] {
 			stack.set(j)
 			stack.or(p.stackAnc[j])
+			p.depth[i] = max(p.depth[i], p.depth[j]+1)
 		}
 		switch b := p.baseOf[i]; {
 		case b >= 0:
 			p.below[i] = b
 			stack.set(b)
 			stack.or(p.stackAnc[b])
-		case b == onDefault:
+			p.depth[i] = max(p.depth[i], p.depth[b]+1)
+		default:
 			for _, j := range p.stacked[i] {
 				if below := p.below[i]; below < 0 || p.depth[j] > p.depth[below] {
 					p.below[i] = j
@@ -186,9 +188,6 @@ func (p *planner) closeAfter() error {
 			}
 		}
 		p.stackAnc[i] = stack
-		if b := p.below[i]; b >= 0 {
-			p.depth[i] = p.depth[b] + 1
-		}
 	}
 	for i := range p.n {
 		p.desc[i] = newBitset(p.n)
@@ -201,13 +200,9 @@ func (p *planner) closeAfter() error {
 	return nil
 }
 
-// mergeBase is the merge base of i's merge onto a chain that holds in: i's stack merge base where
-// in holds the layer below it, else i's fork point.
+// Use the stack merge base only on a chain that already represents all lower layers.
 func (p *planner) mergeBase(i int, in bitset) string {
-	if b := p.below[i]; b >= 0 && in.has(b) {
-		return p.stackBase[i]
-	}
-	if p.landedBelow[i].Number != 0 && p.below[i] < 0 {
+	if p.stackBase[i] != "" && p.stackAnc[i].subsetOf(in) {
 		return p.stackBase[i]
 	}
 	return p.forks[i][0]
@@ -291,33 +286,14 @@ func (p *planner) probePairs(ctx context.Context, pool bitset) (int, error) {
 		pairs = append(pairs, pair)
 	}
 
-	// The merged commit on the base of each candidate that another of a probed pair lands after.
-	onBase := map[int]string{}
-	for _, pair := range pairs {
-		if earlier, later, ok := p.ordered(pair); ok && p.below[later] == earlier {
-			onBase[earlier] = ""
-		}
-	}
-	earliers := slices.Sorted(maps.Keys(onBase))
-	commits := make([]string, len(earliers))
-	if err := p.each(ctx, len(earliers), func(ctx context.Context, k int) error {
-		var err error
-		commits[k], err = p.onBase(ctx, earliers[k])
-		return err
-	}); err != nil {
-		return 0, err
-	}
-	for k, i := range earliers {
-		onBase[i] = commits[k]
-	}
-
 	results := make([]Merge, len(pairs))
 	if err := p.each(ctx, len(pairs), func(ctx context.Context, k int) error {
 		pair := pairs[k]
 		var m Merge
 		var err error
 		if earlier, later, ok := p.ordered(pair); ok && p.below[later] == earlier {
-			m, err = p.git.Merge(ctx, onBase[earlier], p.cands[later].Head, p.stackBase[later])
+			// The base check already merged this upper over its lower layers.
+			m = p.merged[later]
 		} else {
 			m, err = p.git.MergeTrees(ctx, p.in.Base, p.merged[pair[0]].Tree, p.merged[pair[1]].Tree)
 		}

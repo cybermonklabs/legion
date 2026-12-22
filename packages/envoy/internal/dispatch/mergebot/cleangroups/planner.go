@@ -5,7 +5,9 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
+	"strings"
 	"sync"
 
 	"golang.org/x/sync/errgroup"
@@ -22,15 +24,15 @@ type planner struct {
 	baseOf      []int
 	depth       []int
 	landed      map[int]Landed
-	landedBelow []Landed
+	landedBelow [][]Landed
 
 	forks     [][]string // forks[i]: i's merge bases with what it is based on: Main, or baseOf's head
-	merged    []Merge    // each candidate merged onto the base, or onto baseOf's merge, over its fork point
+	merged    []Merge    // each candidate merged onto the base with its active lower layers
 	paths     [][]string // the paths each candidate merged onto the base changes
 	adds      [][]string // the paths it adds
 	stacked   [][]int    // stacked[i]: the candidates whose heads i's head holds
 	unlanded  [][]int    // unlanded[i]: the open pull requests, no candidates, whose heads i's head holds
-	stackBase []string   // stackBase[i]: i's merge base over the layer below it, where it has one
+	stackBase []string   // merge base including the lower layers
 
 	anc      []bitset
 	desc     []bitset
@@ -62,7 +64,7 @@ func newPlanner(git Git, in Input, opts Options) (*planner, error) {
 	p := &planner{
 		git: git, in: in, opts: opts, cands: cands, n: n, index: make(map[int]int, n), after: make([][]int, n),
 		baseOf: make([]int, n), depth: make([]int, n),
-		landed: make(map[int]Landed, len(in.Landed)), landedBelow: make([]Landed, n),
+		landed: make(map[int]Landed, len(in.Landed)), landedBelow: make([][]Landed, n),
 		forks: make([][]string, n), merged: make([]Merge, n), paths: make([][]string, n), adds: make([][]string, n),
 		stacked: make([][]int, n), unlanded: make([][]int, n), stackBase: make([]string, n),
 		anc: make([]bitset, n), desc: make([]bitset, n), stackAnc: make([]bitset, n), below: make([]int, n),
@@ -264,8 +266,13 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 	rest := pool.clone()
 	rest.andNot(first.set)
 	later := rest.members()
+	promoted := newBitset(p.n)
+	for _, m := range first.moved {
+		promoted.set(p.index[m.Number])
+	}
 	for !rest.empty() {
-		chosen, parts := p.solveRound(rest)
+		chosen, parts := p.solveRound(rest, promoted)
+		promoted = nil
 		order := p.landingOrder(chosen)
 		number := len(grouping.Rounds) + 1
 		for _, i := range order {
@@ -275,11 +282,10 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 		rest.andNot(chosen)
 	}
 
-	// A layer whose layer below is not in round 1 has no merge base on round 1's chain head: it
-	// waits for that layer.
+	// The chain head is a useful test of the upper layer only after it includes all active lowers.
 	var probe []int
 	for _, i := range later {
-		if b := p.below[i]; b < 0 || first.set.has(b) {
+		if p.stackAnc[i].subsetOf(first.set) {
 			probe = append(probe, i)
 		}
 	}
@@ -309,7 +315,7 @@ func (p *planner) probeHeads(ctx context.Context, riding []int) (bitset, error) 
 	}
 	tried, clean := newBitset(p.n), newBitset(p.n)
 	for _, layer := range layers {
-		layer = slices.DeleteFunc(layer, func(i int) bool { return p.below[i] >= 0 && !clean.has(p.below[i]) })
+		layer = slices.DeleteFunc(layer, func(i int) bool { return !p.stackAnc[i].subsetOf(clean) })
 		if err := p.each(ctx, len(layer), func(ctx context.Context, k int) error {
 			return p.probeHead(ctx, layer[k])
 		}); err != nil {
@@ -326,11 +332,21 @@ func (p *planner) probeHeads(ctx context.Context, riding []int) (bitset, error) 
 }
 
 func (p *planner) lower(i int) Landed {
-	if j := p.below[i]; j >= 0 {
-		c := p.cands[j]
-		return Landed{Number: c.Number, Head: c.Head, HeadBranch: c.HeadBranch}
+	if p.baseOf[i] == onLanded {
+		return p.landedBelow[i][0]
 	}
-	return p.landedBelow[i]
+	if j := p.below[i]; j >= 0 {
+		return p.activeLower(j)
+	}
+	if len(p.landedBelow[i]) != 0 {
+		return p.landedBelow[i][0]
+	}
+	return Landed{}
+}
+
+func (p *planner) activeLower(j int) Landed {
+	c := p.cands[j]
+	return Landed{Number: c.Number, Head: c.Head, HeadBranch: c.HeadBranch}
 }
 
 func (p *planner) probeHead(ctx context.Context, i int) error {
@@ -354,12 +370,7 @@ func (p *planner) probeHead(ctx context.Context, i int) error {
 		}
 		mergeBase = p.forks[i][0]
 	} else {
-		if b := p.below[i]; b >= 0 {
-			if onto, err = p.onBase(ctx, b); err != nil {
-				return err
-			}
-		}
-		m, err := p.stackMergeBase(ctx, i, mergeBase)
+		m, err := p.stackMergeBase(ctx, i, lower, mergeBase)
 		if err != nil {
 			return err
 		}
@@ -372,6 +383,15 @@ func (p *planner) probeHead(ctx context.Context, i int) error {
 			return nil
 		}
 		mergeBase, p.stackBase[i] = m.Tree, m.Tree
+		m, err = p.stackOnBase(ctx, i)
+		if err != nil {
+			return err
+		}
+		if !m.Clean() {
+			p.merged[i] = m
+			return nil
+		}
+		onto = m.Tree
 	}
 	if p.merged[i], err = p.git.Merge(ctx, onto, c.Head, mergeBase); err != nil {
 		return fmt.Errorf("merge #%d onto the base: %w", c.Number, err)
@@ -386,10 +406,10 @@ func (p *planner) probeHead(ctx context.Context, i int) error {
 	for _, change := range changes {
 		p.paths[i] = append(p.paths[i], change.Path)
 	}
-	if b := p.below[i]; b >= 0 {
-		changes, err = p.git.Changes(ctx, p.merged[b].Tree, p.merged[i].Tree)
+	if onto != p.in.Base {
+		changes, err = p.git.Changes(ctx, onto, p.merged[i].Tree)
 		if err != nil {
-			return fmt.Errorf("list the paths #%d changes over #%d: %w", c.Number, p.cands[b].Number, err)
+			return fmt.Errorf("list the paths #%d changes over its lower layers: %w", c.Number, err)
 		}
 	}
 	for _, change := range changes {
@@ -400,14 +420,26 @@ func (p *planner) probeHead(ctx context.Context, i int) error {
 	return nil
 }
 
-// onBase is the commit of i's merge onto the base: one commit on the base, as a chain starting
-// with i holds.
-func (p *planner) onBase(ctx context.Context, i int) (string, error) {
+func (p *planner) stackOnBase(ctx context.Context, i int) (Merge, error) {
 	chain := Chain{Head: p.in.Base}
-	if err := p.extend(ctx, &chain, i, p.merged[i].Tree); err != nil {
-		return "", err
+	b := p.below[i]
+	if p.stackAnc[i].empty() {
+		return Merge{Tree: chain.Head}, nil
 	}
-	return chain.Head, nil
+	if b >= 0 && p.stackAnc[i].count() == p.stackAnc[b].count()+1 {
+		if err := p.extend(ctx, &chain, b, p.merged[b].Tree); err != nil {
+			return Merge{}, err
+		}
+		return Merge{Tree: chain.Head}, nil
+	}
+	in := newBitset(p.n)
+	for _, j := range p.landingOrder(p.stackAnc[i]) {
+		m, err := p.link(ctx, &chain, in, j)
+		if err != nil || !m.Clean() {
+			return m, err
+		}
+	}
+	return Merge{Tree: chain.Head}, nil
 }
 
 func (p *planner) syntheticFork(ctx context.Context, c Candidate, mainFork string) (string, error) {
@@ -430,10 +462,9 @@ func (p *planner) syntheticFork(ctx context.Context, c Candidate, mainFork strin
 	return mainFork, nil
 }
 
-// If the upper layer merged newer upstream commits, include those in its merge base so the
-// upper layer does not appear to change those files again. If Git cannot compute that base
-// cleanly, a different base could silently discard an approved change.
-func (p *planner) stackMergeBase(ctx context.Context, i int, fork string) (Merge, error) {
+// Fold the lower fork points rather than crediting the upper with their changes. If that
+// cannot be done cleanly, a different base could silently discard an approved edit.
+func (p *planner) stackMergeBase(ctx context.Context, i int, lower Landed, fork string) (Merge, error) {
 	c := p.cands[i]
 	mainForks, err := p.git.ForkPoints(ctx, p.in.Main, c.Head)
 	if err != nil {
@@ -446,28 +477,171 @@ func (p *planner) stackMergeBase(ctx context.Context, i int, fork string) (Merge
 	if err != nil {
 		return Merge{}, err
 	}
-	// The entire synthetic base already represents a landed lower layer. Recreating that
-	// layer on top of this base would reintroduce changes the upper may have resolved.
-	if p.below[i] < 0 && upstream == p.in.Base && p.in.Base != p.in.Main {
-		return Merge{Tree: upstream}, nil
-	}
-	holds, err := p.git.Contains(ctx, fork, upstream)
+	tips, err := p.stackTips(ctx, i, lower, fork)
 	if err != nil {
-		return Merge{}, fmt.Errorf("check #%d's lower fork point: %w", c.Number, err)
+		return Merge{}, err
 	}
-	if holds {
-		return Merge{Tree: fork}, nil
+	if p.stackAnc[i].empty() && upstream != mainForks[0] {
+		stillLanded, err := p.sameLandedChanges(ctx, upstream, tips)
+		if err != nil {
+			return Merge{}, fmt.Errorf("check #%d's landed layers against the synthetic fork point: %w", c.Number, err)
+		}
+		if stillLanded {
+			return Merge{Tree: upstream}, nil
+		}
 	}
-	forkForks, err := p.git.ForkPoints(ctx, upstream, fork)
-	if err != nil {
-		return Merge{}, fmt.Errorf("find the upstream fork point of #%d's lower fork point: %w", c.Number, err)
+	if len(tips) == 1 {
+		holds, err := p.git.Contains(ctx, tips[0].Head, upstream)
+		if err != nil {
+			return Merge{}, fmt.Errorf("check #%d's lower fork point: %w", c.Number, err)
+		}
+		if holds {
+			return Merge{Tree: tips[0].Head}, nil
+		}
+		base, err := p.git.ForkPoints(ctx, upstream, tips[0].Head)
+		if err != nil {
+			return Merge{}, fmt.Errorf("find #%d's lower fork point from upstream: %w", c.Number, err)
+		}
+		if len(base) != 1 {
+			return Merge{}, nil
+		}
+		m, err := p.chainMerge(ctx, upstream, tips[0].Head, base[0])
+		if err != nil {
+			return Merge{}, fmt.Errorf("merge #%d's lower layer onto its upstream fork: %w", c.Number, err)
+		}
+		return m, nil
 	}
-	if len(forkForks) != 1 {
-		return Merge{}, nil
+	bases := make([]string, len(tips))
+	foldBase := ""
+	for k, tip := range tips {
+		points, err := p.git.ForkPoints(ctx, mainForks[0], tip.Head)
+		if err != nil {
+			return Merge{}, fmt.Errorf("find #%d's lower layer #%d fork point from main: %w", c.Number, tip.Number, err)
+		}
+		if len(points) != 1 {
+			return Merge{}, nil
+		}
+		bases[k] = points[0]
+		switch {
+		case foldBase == "":
+			foldBase = points[0]
+		case foldBase == points[0] || foldBase == mainForks[0]:
+		default:
+			holds, err := p.git.Contains(ctx, points[0], foldBase)
+			if err != nil {
+				return Merge{}, fmt.Errorf("order #%d's lower fork points: %w", c.Number, err)
+			}
+			if holds {
+				foldBase = points[0]
+			} else if holds, err := p.git.Contains(ctx, foldBase, points[0]); err != nil {
+				return Merge{}, fmt.Errorf("order #%d's lower fork points: %w", c.Number, err)
+			} else if !holds {
+				// The upper's main fork contains both sides of the default branch.
+				foldBase = mainForks[0]
+			}
+		}
 	}
-	m, err := p.git.Merge(ctx, upstream, fork, forkForks[0])
-	if err != nil {
-		return Merge{}, fmt.Errorf("merge #%d's lower fork point onto the upstream commits it merged: %w", c.Number, err)
+	onto := foldBase
+	var merged Merge
+	for k, tip := range tips {
+		merged, err = p.chainMerge(ctx, onto, tip.Head, bases[k])
+		if err != nil {
+			return Merge{}, fmt.Errorf("fold lower layer #%d into #%d's merge base: %w", tip.Number, c.Number, err)
+		}
+		if !merged.Clean() {
+			return merged, nil
+		}
+		if k+1 < len(tips) {
+			onto, err = p.git.Commit(ctx, onto, merged.Tree, tip.Number, tip.Head)
+			if err != nil {
+				return Merge{}, fmt.Errorf("commit lower layer #%d for #%d's merge base: %w", tip.Number, c.Number, err)
+			}
+		}
 	}
-	return m, nil
+	if foldBase != upstream {
+		merged, err = p.git.MergeTrees(ctx, foldBase, upstream, merged.Tree)
+		if err != nil {
+			return Merge{}, fmt.Errorf("normalize #%d's folded lower layers onto its upstream fork: %w", c.Number, err)
+		}
+	}
+	return merged, nil
+}
+
+func (p *planner) stackTips(ctx context.Context, i int, lower Landed, fork string) ([]Landed, error) {
+	lower.Head = fork
+	heads := []Landed{lower}
+	for _, j := range p.stacked[i] {
+		if p.cands[j].Number != lower.Number {
+			heads = append(heads, p.activeLower(j))
+		}
+	}
+	for _, l := range p.landedBelow[i] {
+		if l.Number != lower.Number {
+			heads = append(heads, l)
+		}
+	}
+	if len(heads) == 1 {
+		return heads, nil
+	}
+	slices.SortFunc(heads, func(a, b Landed) int { return cmp.Compare(a.Number, b.Number) })
+	tips := heads[:0]
+nextHead:
+	for _, head := range heads {
+		for k := 0; k < len(tips); {
+			other := tips[k]
+			if head.Head == other.Head {
+				continue nextHead
+			}
+			covered, err := p.git.Contains(ctx, other.Head, head.Head)
+			if err != nil {
+				return nil, fmt.Errorf("compare lower layers #%d and #%d: %w", other.Number, head.Number, err)
+			}
+			if covered {
+				continue nextHead
+			}
+			covers, err := p.git.Contains(ctx, head.Head, other.Head)
+			if err != nil {
+				return nil, fmt.Errorf("compare lower layers #%d and #%d: %w", head.Number, other.Number, err)
+			}
+			if covers {
+				tips = slices.Delete(tips, k, k+1)
+			} else {
+				k++
+			}
+		}
+		tips = append(tips, head)
+	}
+	return tips, nil
+}
+
+// A landed layer is represented by content, not ancestry. If the tree of the synthetic fork
+// and the current base agree around every lower change, the fork already represents those
+// changes, including any subsequent squash that amended them before the upper merged it.
+func (p *planner) sameLandedChanges(ctx context.Context, fork string, tips []Landed) (bool, error) {
+	if fork == p.in.Base {
+		return true, nil
+	}
+	advanced, err := p.git.Changes(ctx, fork, p.in.Base)
+	if err != nil || len(advanced) == 0 {
+		return err == nil, err
+	}
+	for _, tip := range tips {
+		points, err := p.git.ForkPoints(ctx, fork, tip.Head)
+		if err != nil || len(points) != 1 {
+			return false, err
+		}
+		lower, err := p.git.Changes(ctx, points[0], tip.Head)
+		if err != nil {
+			return false, err
+		}
+		for _, a := range advanced {
+			for _, b := range lower {
+				if a.Path == b.Path || strings.HasPrefix(a.Path, b.Path+"/") || strings.HasPrefix(b.Path, a.Path+"/") ||
+					(path.Dir(a.Path) != "." && path.Dir(a.Path) == path.Dir(b.Path)) {
+					return false, nil
+				}
+			}
+		}
+	}
+	return true, nil
 }
