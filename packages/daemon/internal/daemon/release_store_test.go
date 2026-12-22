@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
@@ -56,7 +57,7 @@ func storeOfReleaseOver(t *testing.T, tag string, head []migrations.Migration) (
 	t.Helper()
 	release := releaseMigrations(t, tag, head)
 	dsn := testdb.Database(t, "legion_release")
-	st, err := store.Open(context.Background(), dsn)
+	st, err := testpg.OpenStore(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("open the store %s leaves: %v", tag, err)
 	}

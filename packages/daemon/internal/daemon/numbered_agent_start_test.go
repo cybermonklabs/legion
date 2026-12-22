@@ -10,12 +10,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -214,7 +214,7 @@ func TestAKeyedAgentOfAnotherRoleStartsOnItsRolesOwnClaim(t *testing.T) {
 	r.restoreClaims()
 
 	// Enter the tester's step, as the promotion of a mid-phase member does, which queues its start.
-	if err := store.Transact(pg.InClass(r.ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(r.ctx, r.pool, "the promotion's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		fctx := r.engine.OpenFact(ctx)
 		issue := *readIssue(t, r.pool, crossRoleIssue)
 		scope, err := r.engine.PromotedScope(fctx, tx, issue, claim.RoleTester)

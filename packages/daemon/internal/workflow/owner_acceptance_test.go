@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // owedBound is the silence bound the owner's facts below carry (config.Config.WorkerSilence).
@@ -59,12 +60,12 @@ func ownerSilence(key string, generation uint64) intake.WorkerSilent {
 	return intake.WorkerSilent{Issue: key, Role: claim.RoleArchitect, Generation: generation, LastStep: owedIdleSince(), Bound: owedBound}
 }
 
-// applyOwned applies fact under id through engine on pool counted (countedFixturePool), failing the
+// applyOwned applies fact under id through engine on pool counted (testpg.ForProject), failing the
 // test on an error. A pool counted already is used as it is, so a store that writes on the same
 // pool joins the fact's transaction.
 func applyOwned(t *testing.T, pool store.TxPool, engine *Engine, id string, fact intake.Fact) intake.Result {
 	t.Helper()
-	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", id, fact, engine, admissionStub{})
+	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", id, fact, engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("apply %s: %v", id, err)
 	}
@@ -209,7 +210,7 @@ func TestAFinishBetweenTheOwedReadsTellsTheOwnerNothing(t *testing.T) {
 	seedIdleOwner(t, pool, root.Key, root.Key)
 	now := stepClock.Add(time.Hour)
 	engine := engineAt(now)
-	counted := countedFixturePool(pool)
+	counted := testpg.ForProject(pool)
 	engine.store = finishingStore{Store: engine.store, pool: counted, end: now.Add(-time.Minute)}
 
 	if result := applyOwned(t, counted, engine, "owner-silent:1", ownerSilence(root.Key, 1)); !result.Unspent {

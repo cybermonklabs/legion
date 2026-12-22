@@ -3,6 +3,7 @@ package workflow
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -11,26 +12,24 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // taskRecordsAt keeps the round tests' report snapshots, but obtains every run identity from a
 // real insert. Their phase-row entries describe the run to seed, not a second worker resolver. Its
-// transaction stands in for a fact's, so it is on a connection counted in facts (countedFixturePool,
-// pg.ClassFacts): a start the tests drive settles through the workflow core's runner, which takes
-// the fact lock on it.
+// transaction stands in for a fact's, and is opened as the daemon opens one (runnerTx): a start a
+// round test drives applies a workflow core event in it, which takes the project barrier
+// (workflowcore's LockComposition), and the core refuses one in a transaction the runner did not
+// open (treelock.ErrNotRunner).
 func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, rows []record.PhaseRow) taskRecords {
 	t.Helper()
 	rows = slices.Clone(rows)
 	slices.SortStableFunc(rows, func(a, b record.PhaseRow) int { return cmp.Compare(a.Entry, b.Entry) })
-	pool := migratedPool(t)
-	tx, err := countedFixturePool(pool).BeginTx(pg.InClass(t.Context(), pg.ClassFacts), pgx.TxOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	tx, scoped := runnerTx(t, testpg.ForProject(migratedPool(t)))
 	records := record.NewStore()
 	kept := issue
 	if kept.Tree == "" {
@@ -169,5 +168,44 @@ func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return taskRecords{Store: records, tx: tx, issue: &issue, plan: current, rows: rows}
+	return taskRecords{Store: records, tx: tx, scoped: scoped, issue: &issue, plan: current, rows: rows}
+}
+
+// errTestEnded rolls back the transaction runnerTx holds open once the test ends.
+var errTestEnded = errors.New("the test ended")
+
+// runnerTx opens a transaction of pool through the runner, as the daemon opens a fact's
+// (store.TransactScoped under treelock.Exclusive: the pool's fact gate held exclusive, the project
+// barrier taken exclusive), and holds it open until the test ends, when it rolls back: a round test
+// writes its records in one transaction across many calls. It answers the transaction and the
+// runner's context of it, which carries its commit scope and its held record. The runner's body
+// waits on its own goroutine while the test uses the transaction, so no two goroutines use it at
+// once.
+func runnerTx(t *testing.T, pool store.TxPool) (pgx.Tx, context.Context) {
+	t.Helper()
+	type opened struct {
+		ctx context.Context
+		tx  pgx.Tx
+	}
+	open, done, finished := make(chan opened, 1), make(chan struct{}), make(chan error, 1)
+	go func() {
+		finished <- store.TransactScoped(context.Background(), pool, "a round test's records", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			open <- opened{ctx: ctx, tx: tx}
+			<-done
+			return errTestEnded
+		})
+	}()
+	select {
+	case o := <-open:
+		t.Cleanup(func() {
+			close(done)
+			if err := <-finished; !errors.Is(err, errTestEnded) {
+				t.Errorf("the round test's records transaction ended with %v, want its rollback at the test's end", err)
+			}
+		})
+		return o.tx, o.ctx
+	case err := <-finished:
+		t.Fatalf("open the round test's records transaction through the runner: %v", err)
+		return nil, nil
+	}
 }
