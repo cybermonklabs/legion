@@ -18,6 +18,8 @@ import {
 } from "./dispatch-blocks";
 import { BUILD_ENVIRONMENT } from "./dispatch-blocks-environment";
 import {
+  ANCHOR_POSITION_GLUE,
+  anchorPositionGlue,
   COVERAGE_GLUE,
   coverageGlue,
   DOCUMENT_TEXT_GLUE,
@@ -1083,6 +1085,117 @@ test("the document-text glue selects buildable forms, detects handler refusal co
   const missing = runProbe(probedModule(documentTextModule(), [], "api"));
   expect(missing.exitCode).not.toBe(0);
   expect(missing.stderr).toContain("undefined: skillScenariosDocumentText");
+});
+
+/** anchorBlock as an api package each form of the anchor-position glue is for declares it, each
+ *  answering the block id its anchor names under a live context and that form's answer of a read
+ *  once its context has ended, and as one with a signature no form calls. */
+const ANCHOR_BLOCK_DECLARATIONS = {
+  error: [
+    "func (s *server) anchorBlock(ctx context.Context, anchor *model.Anchor) (model.AnchorPosition, error) {",
+    "\tif ctx.Err() != nil {",
+    "\t\treturn model.AnchorPosition{}, ctx.Err()",
+    "\t}",
+    '\treturn model.AnchorPosition{Block: "error " + anchor.BlockID}, nil',
+    "}",
+  ],
+  ended: [
+    "func (s *server) anchorBlock(ctx context.Context, anchor *model.Anchor) (position model.AnchorPosition, ended bool) {",
+    "\tif ctx.Err() != nil {",
+    "\t\treturn model.AnchorPosition{}, true",
+    "\t}",
+    '\treturn model.AnchorPosition{Block: "ended " + anchor.BlockID}, false',
+    "}",
+  ],
+  other: [
+    "func (s *server) anchorBlock(ctx context.Context, anchor *model.Anchor) model.AnchorPosition {",
+    '\treturn model.AnchorPosition{Block: "other " + anchor.BlockID}',
+    "}",
+  ],
+} as const;
+
+/** A planted module whose api package declares anchorBlock as `declaration` names, or declares
+ *  none, beside a probe that asks the anchor-position glue's form for anchor "b" under a live
+ *  context and under one that has ended. */
+function anchorBlockModule(declaration?: keyof typeof ANCHOR_BLOCK_DECLARATIONS): string {
+  const imports = `import (\n\t"context"\n\n\t"${DISPATCH}/model"\n)`;
+  return plantedModule({
+    "internal/dispatch/model/anchors.go": [
+      "package model",
+      "",
+      "type Anchor struct{ BlockID string }",
+      'type AnchorPosition struct{ Block string `json:"block"` }',
+    ],
+    "internal/dispatch/api/anchors.go": [
+      "package api",
+      ...(declaration === undefined ? [] : ["", imports]),
+      "",
+      "type server struct{}",
+      ...(declaration === undefined ? [] : ["", ...ANCHOR_BLOCK_DECLARATIONS[declaration]]),
+    ],
+    "internal/dispatch/api/probe.go": [
+      "package api",
+      "",
+      imports,
+      "",
+      "func Probe() []any {",
+      "\tended, end := context.WithCancel(context.Background())",
+      "\tend()",
+      "\tanswers := []any{}",
+      "\tfor _, ctx := range []context.Context{context.Background(), ended} {",
+      '\t\tposition, err := skillScenariosAnchorBlock(ctx, &server{}, &model.Anchor{BlockID: "b"})',
+      "\t\tanswers = append(answers, []any{position, text(err)})",
+      "\t}",
+      "\treturn answers",
+      "}",
+      "",
+      ...ERROR_TEXT_HELPER,
+    ],
+  });
+}
+
+// Catches: the anchor-position glue choosing a form by anything but anchorBlock's signature, this
+// checkout's declaration taking no form, the ended form answering a read whose context ended as a
+// position with no error, and a package that declares anchorBlock in neither way, or in a third
+// way, given a form. Negative control: the error form fails to build against the ended
+// declaration, whose second result is a bool where that form returns an error.
+test("the anchor-position glue selects the form anchorBlock's signature chooses, answers a read whose context ended as an error, and refuses another signature", () => {
+  const commit = "9".repeat(40);
+  const { error, ended } = ANCHOR_POSITION_GLUE.forms;
+  expect(anchorPositionGlue(ENVOY_MODULE, commit)).toBe(ended.source);
+  const erring = anchorBlockModule("error");
+  const ending = anchorBlockModule("ended");
+  expect([erring, ending].map((module) => anchorPositionGlue(module, commit))).toEqual([
+    error.source,
+    ended.source,
+  ]);
+  const refused = (module: string, declares: string) =>
+    `dispatch-blocks.go does not build against ${module} at ${commit}: no one form of its anchor-position glue matches what ${path.join(module, "internal", "dispatch", "api")} declares of server.anchorBlock: ${declares}`;
+  const other = anchorBlockModule("other");
+  expect(() => anchorPositionGlue(other, commit)).toThrow(
+    refused(other, ANCHOR_BLOCK_DECLARATIONS.other[0])
+  );
+  const none = anchorBlockModule();
+  expect(() => anchorPositionGlue(none, commit)).toThrow(refused(none, "it declares none"));
+  const probe = (module: string, source: string) =>
+    runProbe(probedModule(module, [[ANCHOR_POSITION_GLUE.placed, source]], "api"));
+  const erringProbe = probe(erring, anchorPositionGlue(erring, commit));
+  expect(erringProbe.exitCode, erringProbe.stderr).toBe(0);
+  expect(JSON.parse(erringProbe.stdout)).toEqual([
+    [{ block: "error b" }, ""],
+    [{ block: "" }, "context canceled"],
+  ]);
+  const endingProbe = probe(ending, anchorPositionGlue(ending, commit));
+  expect(endingProbe.exitCode, endingProbe.stderr).toBe(0);
+  expect(JSON.parse(endingProbe.stdout)).toEqual([
+    [{ block: "ended b" }, ""],
+    [{ block: "" }, "anchorBlock's read ended: context canceled"],
+  ]);
+  const mismatched = probe(anchorBlockModule("ended"), error.source);
+  expect(mismatched.exitCode).not.toBe(0);
+  expect(mismatched.stderr).toContain(
+    "cannot use 2nd function result (value of type bool) as error value in return statement"
+  );
 });
 
 // Catches: the anchor's fork judging its copy of the held tree against the empty fork, which

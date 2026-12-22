@@ -13,7 +13,7 @@
 // (SkillScenariosAskState), and answers the position a single comment read gives its anchor's
 // block through that read's own step (SkillScenariosAnchorPosition).
 //
-// Seven steps a commit's api package declares in more than one way are each a glue of its own,
+// Eight steps a commit's api package declares in more than one way are each a glue of its own,
 // whose form dispatch-blocks.ts adds beside this file as the checkout's declarations choose
 // (dispatch-blocks-glue.ts).
 // The role-name glue holds the refusal of a file or an image under a role document's name:
@@ -40,7 +40,11 @@
 // dispatch-blocks-api-with-document-text.go (documentTextRefusal) or
 // dispatch-blocks-api-without-document-text.go (none, for a commit whose handler refuses such text
 // by no function of its own); each defines skillScenariosDocumentText, which
-// SkillScenariosReadUpload calls.
+// SkillScenariosReadUpload calls. The anchor-position glue holds the call of anchorBlock, the step
+// a single comment read places its anchor's block by: dispatch-blocks-api-with-anchor-error.go
+// (anchorBlock answers a read that ended as its error) or dispatch-blocks-api-with-anchor-ended.go
+// (it answers ended, which that form answers as an error); each defines skillScenariosAnchorBlock,
+// which SkillScenariosAnchorPosition calls.
 
 package api
 
@@ -311,11 +315,11 @@ func (held skillScenariosHeldDocument) BlockPath(_ context.Context, _, blockID s
 }
 
 // SkillScenariosAnchorPosition is the position GET /api/v1/comments/{id} gives anchor's block in
-// live, the anchored document's live tree: anchorBlock's own answer, from a server whose document
-// service holds live (skillScenariosHeldDocument): no position for no anchor or an anchor naming no
-// block, none for a block live no longer holds, else the block's path, or the code anchorBlock
-// names an error of the read by. Its error is anchorBlock's, a request gone away, which a
-// background context never is.
+// live, the anchored document's live tree: anchorBlock's own answer, through the anchor-position
+// glue's form (skillScenariosAnchorBlock), from a server whose document service holds live
+// (skillScenariosHeldDocument): no position for no anchor or an anchor naming no block, none for a
+// block live no longer holds, else the block's path, or the code anchorBlock names an error of the
+// read by. Its error names a read whose request ended, which a background context never does.
 func SkillScenariosAnchorPosition(live *pmdoc.Node, anchor *model.Anchor) (model.AnchorPosition, error) {
-	return (&server{deps: Deps{Docs: skillScenariosHeldDocument{tree: live}}}).anchorBlock(context.Background(), anchor)
+	return skillScenariosAnchorBlock(context.Background(), &server{deps: Deps{Docs: skillScenariosHeldDocument{tree: live}}}, anchor)
 }

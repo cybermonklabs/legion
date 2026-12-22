@@ -25,9 +25,11 @@
 // dispatch-blocks-api-with-json-body.go or dispatch-blocks-api-without-json-body.go, the form of
 // the blank-upload glue its declarations of createRoleNameRefusal and
 // blankWriteToADocumentThatExists choose, dispatch-blocks-api-with-blank-refusals.go or
-// dispatch-blocks-api-without-blank-refusals.go, and the form of the document-text glue its
+// dispatch-blocks-api-without-blank-refusals.go, the form of the document-text glue its
 // declaration of documentTextRefusal chooses, dispatch-blocks-api-with-document-text.go or
-// dispatch-blocks-api-without-document-text.go; and the form of the schema glue the checkout's
+// dispatch-blocks-api-without-document-text.go, and the form of the anchor-position glue its
+// declaration of anchorBlock chooses, dispatch-blocks-api-with-anchor-error.go or
+// dispatch-blocks-api-with-anchor-ended.go; and the form of the schema glue the checkout's
 // pmdoc declaration of Install chooses, dispatch-blocks-pmdoc-with-install.go or
 // dispatch-blocks-pmdoc-without-install.go, the form of the block-id glue its declarations of
 // Attrs and of Node's ID and SetID choose, dispatch-blocks-pmdoc-with-attribute-map.go or
