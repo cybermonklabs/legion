@@ -12,7 +12,7 @@ import { until } from "@legion/test-fixtures/wait";
  * unfinished last line is withheld, and "gone" once it cannot be, where every line is selected so
  * that a fragment nothing will finish is parsed and throws rather than being passed over.
  */
-export function cardLines(text: string, writer: Writer): string[] {
+function cardLines(text: string, writer: Writer): string[] {
   return writtenLines(text, writer).filter(
     (line) => line.includes('"custom_message"') && line.includes('"envoy-message"')
   );
