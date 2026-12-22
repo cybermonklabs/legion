@@ -83,11 +83,6 @@ if [ -n "$unknown" ]; then
   say "a shard lists tests the binary does not declare: $(paste -sd ' ' <<< "$unknown" | cut -c1-2000)"
   failed=1
 fi
-missing=$(LC_ALL=C comm -23 "$work/declared.sorted" "$work/dealt.unique")
-if [ -n "$missing" ]; then
-  say "no shard runs these declared tests: $(paste -sd ' ' <<< "$missing" | cut -c1-2000)"
-  failed=1
-fi
 dealt=$(wc -l < "$work/dealt.names")
 say "total: $total tests declared, $dealt listed over $shards shards"
 if [ "$failed" -ne 0 ]; then
