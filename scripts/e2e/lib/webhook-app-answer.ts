@@ -66,8 +66,10 @@ const server = Bun.serve({
     }
     const headers = new Headers(request.headers);
     headers.delete("host");
-    // Dispatch then answers uncompressed, so its answer passes on with the headers it came with.
-    headers.delete("accept-encoding");
+    // Dispatch's answer passes on as Dispatch sent it, compressed only where the caller asked for
+    // that (the daemon's client asks for gzip and inflates it itself), with the headers that say
+    // so: fetch neither inflates it nor asks for an encoding the caller did not.
+    if (!headers.has("accept-encoding")) headers.set("accept-encoding", "identity");
     const body =
       request.method === "GET" || request.method === "HEAD"
         ? undefined
@@ -77,6 +79,7 @@ const server = Bun.serve({
       headers,
       body,
       redirect: "manual",
+      decompress: false,
     });
   },
 });
