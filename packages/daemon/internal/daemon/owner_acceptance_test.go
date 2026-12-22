@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -681,7 +682,7 @@ const ownerPlanSelectionMigration = 20261221115720
 func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Database(t, "legion_owner_told_upgrade"))
+	st, err := testpg.OpenStore(ctx, testdb.Database(t, "legion_owner_told_upgrade"))
 	if err != nil {
 		t.Fatalf("open the database of the release before: %v", err)
 	}
@@ -690,11 +691,12 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
+	// Boot must create step_sign_offs and the owner-plan selection table before installing their fence.
 	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
 		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
 			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||
 			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration ||
-			migration.Version == ownerPlanSelectionMigration
+			migration.Version == ownerPlanSelectionMigration || migration.Version == treeFenceMigration
 	}))
 	pool := st.Pool()
 	records := record.NewStore()

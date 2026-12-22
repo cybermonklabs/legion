@@ -1,81 +1,85 @@
 {
-  "description": "The ordered role catch-up (src/envoy-native-catchup.ts and native's catchup.go): requests on roleCatchupSubject (decodeRoleCatchupRequest, encodeRoleCatchupRequest) and their refusals, the catch-up frames of the first request in one chain, which buildServiceFrame makes, and answers to that request (decodeRoleCatchupAnswer, encodeRoleCatchupAnswer), each gap decoded with its gap digest, and their refusals. A sequence is a decimal string. A refusal's splice puts raw bytes, which a JSON string cannot hold, in place of the first of its at, and its reason, where it has one, ends each decoder's refusal.",
+  "description": "The ordered role catch-up (src/envoy-native-catchup.ts and native's catchup.go): requests on roleCatchupSubject, envoy.roles.v1.catchup.session.<sid>.<ctx> (decodeRoleCatchupRequest, encodeRoleCatchupRequest), each with both page bounds, max_frames and max_bytes, and their refusals; the catch-up frames of the first request in one chain, which buildServiceFrame makes; and answers to that request (decodeRoleCatchupAnswer, encodeRoleCatchupAnswer), each gap at or below the answer's last_seq and decoded with its gap digest, and their refusals. page_bounds holds requests at each end of both bounds' ranges, max_frames from 1 to STORED_READ_PAGE_MAX_ITEMS and max_bytes from ROLE_SERVICE_FRAME_MAX_BYTES to JSON_SEQUENCE_MAX, a refusal of each bound missing and of each one outside its range, and an answer to a request of max_frames frames whose last_seq names the last frame of that page of frames, below the tail. A sequence is a decimal string. A refusal's splice puts raw bytes, which a JSON string cannot hold, in place of the first of its at, and its reason, where it has one, ends each decoder's refusal.",
   "requests": [
     {
       "name": "a request from a context of the holder's session naming project INFRA and its role, at the requested position 20",
       "session": "ses_holder",
       "context": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
-      "subject": "envoy.catchup.v1.role.session.ses_holder.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "subject": "envoy.roles.v1.catchup.session.ses_holder.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
       "request": {
         "request": "8c7b6a5948372615f4e3d2c1b0a99887",
         "project": "INFRA",
         "role": "legion-infra-architect",
-        "position": "20"
+        "position": "20",
+        "max_frames": 100,
+        "max_bytes": 1048576
       },
-      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20}"
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"max_frames\":100,\"max_bytes\":1048576}"
     },
     {
       "name": "a request for a role of no project",
       "session": "ses_holder",
       "context": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
-      "subject": "envoy.catchup.v1.role.session.ses_holder.d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+      "subject": "envoy.roles.v1.catchup.session.ses_holder.d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
       "request": {
         "request": "1a2b3c4d5e6f708192a3b4c5d6e7f809",
         "project": "_",
         "role": "legion-reviewer",
-        "position": "0"
+        "position": "0",
+        "max_frames": 10,
+        "max_bytes": 262144
       },
-      "encoded": "{\"v\":1,\"request\":\"1a2b3c4d5e6f708192a3b4c5d6e7f809\",\"project\":\"_\",\"role\":\"legion-reviewer\",\"position\":0}"
+      "encoded": "{\"v\":1,\"request\":\"1a2b3c4d5e6f708192a3b4c5d6e7f809\",\"project\":\"_\",\"role\":\"legion-reviewer\",\"position\":0,\"max_frames\":10,\"max_bytes\":262144}"
     }
   ],
   "request_refusals": [
     {
       "name": "a request that lacks the project",
-      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"role\":\"legion-infra-architect\",\"position\":20}"
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"role\":\"legion-infra-architect\",\"position\":20,\"max_frames\":100,\"max_bytes\":1048576}"
     },
     {
       "name": "a request that lacks the role",
-      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"position\":20}"
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"position\":20,\"max_frames\":100,\"max_bytes\":1048576}"
     },
     {
       "name": "a request that holds the project and the role in one field",
-      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"role\":\"INFRA.legion-infra-architect\",\"position\":20}"
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"role\":\"INFRA.legion-infra-architect\",\"position\":20,\"max_frames\":100,\"max_bytes\":1048576}"
     },
     {
       "name": "a role of two subject tokens",
-      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"INFRA.legion-infra-architect\",\"position\":20}"
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"INFRA.legion-infra-architect\",\"position\":20,\"max_frames\":100,\"max_bytes\":1048576}"
     },
     {
       "name": "a project that is no project key",
-      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"infra\",\"role\":\"legion-infra-architect\",\"position\":20}"
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"infra\",\"role\":\"legion-infra-architect\",\"position\":20,\"max_frames\":100,\"max_bytes\":1048576}"
     },
     {
       "name": "an empty role",
-      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"\",\"position\":20}"
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"\",\"position\":20,\"max_frames\":100,\"max_bytes\":1048576}"
     },
     {
       "name": "a request that lacks the requested position",
-      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\"}"
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"max_frames\":100,\"max_bytes\":1048576}"
     },
     {
       "name": "a requested position written with a sign",
-      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":-1}"
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":-1,\"max_frames\":100,\"max_bytes\":1048576}"
     },
     {
       "name": "a request of another version",
-      "encoded": "{\"v\":2,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20}"
+      "encoded": "{\"v\":2,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"max_frames\":100,\"max_bytes\":1048576}"
     },
     {
       "name": "a request that lacks its id",
-      "encoded": "{\"v\":1,\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20}"
+      "encoded": "{\"v\":1,\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"max_frames\":100,\"max_bytes\":1048576}"
     },
     {
       "name": "a field the request does not name",
-      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"from\":null}"
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"max_frames\":100,\"max_bytes\":1048576,\"from\":null}"
     },
     {
       "name": "a role holding an encoded surrogate",
-      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architectSPLICE\",\"position\":20}",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architectSPLICE\",\"position\":20,\"max_frames\":100,\"max_bytes\":1048576}",
       "splice": { "at": "SPLICE", "bytes": [237, 160, 128] },
       "reason": "not UTF-8"
     }
@@ -209,7 +213,7 @@
         "kind": "catchup",
         "stored": {
           "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect",
-          "sequence": "27",
+          "sequence": "30",
           "stored_at_ns": "1765492620123456789",
           "headers": [
             ["Nats-TTL", "never"],
@@ -235,7 +239,7 @@
       "headers": [
         ["Nats-Stream", "ENVOY_MAILBOXES"],
         ["Nats-Subject", "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
-        ["Nats-Sequence", "27"],
+        ["Nats-Sequence", "30"],
         ["Nats-Time-Stamp", "2025-12-11T22:37:00.123456789Z"],
         ["Nats-Last-Sequence", "25"],
         ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
@@ -253,7 +257,7 @@
         "kind": "catchup",
         "mailbox": "role",
         "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect",
-        "sequence": "27",
+        "sequence": "30",
         "stored_at_ns": "1765492620123456789",
         "last_sequence": "25",
         "mailbox_stream_id": "0123456789abcdef0123456789abcdef",
@@ -273,11 +277,11 @@
   "answers": [
     {
       "name": "an answer naming its last frame's sequence, carrying an expired gap, a lost gap, a scalar retention gap, an expired gap at or below the requested position and the retention descriptor (10, 30]",
-      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":27,\"gaps\":[{\"kind\":\"expired\",\"covered_seq\":23},{\"kind\":\"lost\",\"covered_seq\":26},{\"kind\":\"retention\",\"covered_seq\":24},{\"kind\":\"expired\",\"covered_seq\":18},{\"kind\":\"retention\",\"from\":10,\"through\":30}]}",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":30,\"gaps\":[{\"kind\":\"expired\",\"covered_seq\":23},{\"kind\":\"lost\",\"covered_seq\":26},{\"kind\":\"retention\",\"covered_seq\":24},{\"kind\":\"expired\",\"covered_seq\":18},{\"kind\":\"retention\",\"from\":10,\"through\":30}]}",
       "answer": {
         "request": "8c7b6a5948372615f4e3d2c1b0a99887",
         "mailbox_stream_id": "0123456789abcdef0123456789abcdef",
-        "last_seq": "27",
+        "last_seq": "30",
         "gaps": [
           {
             "kind": "expired",
@@ -322,20 +326,59 @@
         "last_seq": "20",
         "gaps": []
       }
+    },
+    {
+      "name": "an answer of a read that sent no frame, naming the requested position, with a lost gap and the retention descriptor (10, 20] at or below it",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":20,\"gaps\":[{\"kind\":\"lost\",\"covered_seq\":19},{\"kind\":\"retention\",\"from\":10,\"through\":20}]}",
+      "answer": {
+        "request": "8c7b6a5948372615f4e3d2c1b0a99887",
+        "mailbox_stream_id": "0123456789abcdef0123456789abcdef",
+        "last_seq": "20",
+        "gaps": [
+          {
+            "kind": "lost",
+            "form": "scalar",
+            "covered_seq": "19",
+            "digest": "e1eaf07ae243f99a3609a52cc21f6497279ed2e213eb609d6b740dd4e0e0f1f4"
+          },
+          {
+            "kind": "retention",
+            "form": "range",
+            "from": "10",
+            "through": "20",
+            "digest": "94f6a79d73f2bd8592323e58e4a1b92f9092e26aa918f415554f9823d139fa3b"
+          }
+        ]
+      }
     }
   ],
   "answer_refusals": [
     {
       "name": "the descriptor (30, 30]",
-      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":27,\"gaps\":[{\"kind\":\"retention\",\"from\":30,\"through\":30}]}"
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":30,\"gaps\":[{\"kind\":\"retention\",\"from\":30,\"through\":30}]}"
     },
     {
       "name": "the reversed descriptor (35, 30]",
-      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":27,\"gaps\":[{\"kind\":\"retention\",\"from\":35,\"through\":30}]}"
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":30,\"gaps\":[{\"kind\":\"retention\",\"from\":35,\"through\":30}]}"
     },
     {
       "name": "an expired gap in the range form",
-      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":27,\"gaps\":[{\"kind\":\"expired\",\"from\":10,\"through\":30}]}"
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":30,\"gaps\":[{\"kind\":\"expired\",\"from\":10,\"through\":30}]}"
+    },
+    {
+      "name": "a scalar gap above the last frame's sequence",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":30,\"gaps\":[{\"kind\":\"lost\",\"covered_seq\":31}]}",
+      "reason": "covered_seq 31 is above last_seq 30"
+    },
+    {
+      "name": "a retention descriptor whose through is above the last frame's sequence",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":30,\"gaps\":[{\"kind\":\"retention\",\"from\":10,\"through\":31}]}",
+      "reason": "through 31 is above last_seq 30"
+    },
+    {
+      "name": "an answer of a read that sent no frame with a gap above the requested position",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":20,\"gaps\":[{\"kind\":\"expired\",\"covered_seq\":21}]}",
+      "reason": "covered_seq 21 is above last_seq 20"
     },
     {
       "name": "a range without its end",
@@ -343,7 +386,7 @@
     },
     {
       "name": "a gap naming both a covered sequence and a range",
-      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":27,\"gaps\":[{\"kind\":\"retention\",\"covered_seq\":24,\"from\":10,\"through\":30}]}"
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":30,\"gaps\":[{\"kind\":\"retention\",\"covered_seq\":24,\"from\":10,\"through\":30}]}"
     },
     {
       "name": "a scalar gap covering sequence 0",
@@ -387,5 +430,98 @@
       "splice": { "at": "SPLICE", "bytes": [255] },
       "reason": "not UTF-8"
     }
-  ]
+  ],
+  "page_bounds": {
+    "requests": [
+      {
+        "name": "a request with a frame bound of 1 and a byte bound at the largest role service frame",
+        "request": {
+          "request": "8c7b6a5948372615f4e3d2c1b0a99887",
+          "project": "INFRA",
+          "role": "legion-infra-architect",
+          "position": "20",
+          "max_frames": 1,
+          "max_bytes": 101821
+        },
+        "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"max_frames\":1,\"max_bytes\":101821}"
+      },
+      {
+        "name": "a request with a frame bound of 100 and a byte bound at JSON_SEQUENCE_MAX",
+        "request": {
+          "request": "8c7b6a5948372615f4e3d2c1b0a99887",
+          "project": "INFRA",
+          "role": "legion-infra-architect",
+          "position": "20",
+          "max_frames": 100,
+          "max_bytes": 9007199254740991
+        },
+        "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"max_frames\":100,\"max_bytes\":9007199254740991}"
+      }
+    ],
+    "request_refusals": [
+      {
+        "name": "a request without the frame bound",
+        "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"max_bytes\":101821}",
+        "reason": "missing field max_frames"
+      },
+      {
+        "name": "a request without the byte bound",
+        "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"max_frames\":1}",
+        "reason": "missing field max_bytes"
+      },
+      {
+        "name": "a frame bound of 0",
+        "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"max_frames\":0,\"max_bytes\":101821}",
+        "reason": "max_frames is not a whole number from 1 to 100"
+      },
+      {
+        "name": "a frame bound of 101",
+        "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"max_frames\":101,\"max_bytes\":101821}",
+        "reason": "max_frames is not a whole number from 1 to 100"
+      },
+      {
+        "name": "a byte bound one below the largest role service frame",
+        "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"max_frames\":1,\"max_bytes\":101820}",
+        "reason": "max_bytes is not a whole number from 101821 to 9007199254740991"
+      },
+      {
+        "name": "a byte bound one above JSON_SEQUENCE_MAX",
+        "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"max_frames\":100,\"max_bytes\":9007199254740992}",
+        "reason": "max_bytes is not a whole number from 101821 to 9007199254740991"
+      }
+    ],
+    "answers": [
+      {
+        "name": "an answer to the request of one frame, naming the last frame of that page, below the tail, with gap evidence at or below it",
+        "request": {
+          "request": "8c7b6a5948372615f4e3d2c1b0a99887",
+          "project": "INFRA",
+          "role": "legion-infra-architect",
+          "position": "20",
+          "max_frames": 1,
+          "max_bytes": 101821
+        },
+        "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":22,\"gaps\":[{\"kind\":\"expired\",\"covered_seq\":18},{\"kind\":\"retention\",\"covered_seq\":21}]}",
+        "answer": {
+          "request": "8c7b6a5948372615f4e3d2c1b0a99887",
+          "mailbox_stream_id": "0123456789abcdef0123456789abcdef",
+          "last_seq": "22",
+          "gaps": [
+            {
+              "kind": "expired",
+              "form": "scalar",
+              "covered_seq": "18",
+              "digest": "7ab31afdf8980f2a0d47138c0c473812a17136e216c0c978e17db051a382ce7e"
+            },
+            {
+              "kind": "retention",
+              "form": "scalar",
+              "covered_seq": "21",
+              "digest": "e9a67d01a36a03b7de7c2794d7ad2b46056f8602f29ad16e0884f5ba1158fa7a"
+            }
+          ]
+        }
+      }
+    ]
+  }
 }

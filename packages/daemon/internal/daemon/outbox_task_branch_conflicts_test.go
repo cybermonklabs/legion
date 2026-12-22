@@ -4,9 +4,9 @@ package daemon
 // holding no transaction, and then applies the end of the join as a fact, which the workflow
 // writes onto the task where the task's step waits for that join. Each test here opens that window
 // inside the row's own GitHub call, the merge of the need c, and makes there the store writes of a
-// fact that can land in it, under the lock every fact applies under (intake.SerializeFacts), as
-// that fact makes them. A plan of several tasks with needs, which register_plan takes, reaches the
-// window; these plans are the state the start of tasks leaves it in.
+// fact that can land in it, under the lock every fact applies under (the project barrier,
+// treelock), as that fact makes them. A plan of several tasks with needs, which register_plan
+// takes, reaches the window; these plans are the state the start of tasks leaves it in.
 
 import (
 	"context"
@@ -19,11 +19,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
-	"github.com/sjawhar/legion/daemon/internal/intake"
+
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // newWindowRig is newTaskBranchRig whose fake GitHub runs during once, outside any transaction of
@@ -53,11 +56,11 @@ func newWindowRig(t *testing.T, during func(rig *taskBranchRig), tasks ...planne
 }
 
 // asAFact runs write in a transaction of its own that first takes the lock every fact applies
-// under (serializedTx), as each fact whose store writes it makes does. It runs on the fake
+// under (store.TransactScoped), as each fact whose store writes it makes does. It runs on the fake
 // GitHub's goroutine, so a failure is reported, not fatal.
 func asAFact(t *testing.T, rig *taskBranchRig, what string, write func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
-	if err := serializedTx(context.Background(), rig.pool, "take the fact lock", write); err != nil {
+	if err := store.TransactScoped(context.Background(), rig.pool, "take the barrier", treelock.Exclusive(), write); err != nil {
 		t.Errorf("%s: %v", what, err)
 	}
 }
@@ -243,8 +246,8 @@ func TestTheJoinsConflictsAreJudgedUnderTheFactLock(t *testing.T) {
 			t.Errorf("begin the later version's fact: %v", err)
 			return
 		}
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			t.Errorf("take the fact lock: %v", err)
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			t.Errorf("take the project barrier: %v", err)
 		}
 		if err := laterVersionDropsC(ctx, rig, tx); err != nil {
 			t.Errorf("give the later version that drops c from d's needs: %v", err)
@@ -259,10 +262,13 @@ func TestTheJoinsConflictsAreJudgedUnderTheFactLock(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- rig.execute(row) }()
 	var fact pgx.Tx
+	giveUp := testwait.Context(t)
 	select {
 	case fact = <-held:
 	case err := <-done:
 		t.Fatalf("the row answered %v before the later version's fact held the lock", err)
+	case <-giveUp.Done():
+		t.Fatalf("neither the later version's fact held the lock nor the row answered by the end of testwait's span: %v", giveUp.Err())
 	}
 	testwait.Eventually(t, "the row's write to wait for the fact that holds the lock", func() bool {
 		var waiting int
@@ -276,7 +282,7 @@ func TestTheJoinsConflictsAreJudgedUnderTheFactLock(t *testing.T) {
 		t.Fatalf("commit the later version's fact: %v", err)
 	}
 
-	err = <-done
+	err = testwait.Receive(t, "the row's run after the fact committed", done)
 
 	holdsOnlyItsNeeds(t, rig)
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A suspension that arrives while the agent is in a turn waits for that turn to end (LEGION-283).
@@ -412,7 +413,7 @@ func TestAPromptRetirementWhileASuspensionIsHeldRunsTheHeldStop(t *testing.T) {
 	h.rt.FailSuspend(errBoom)
 
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 	h.wantState(StateWorking)
 	if c := h.claim(); !c.SuspensionHeld || c.Locator == nil {

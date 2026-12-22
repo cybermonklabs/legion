@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // stateReadPaths is every route the read authorization guards: the whole state, its observed view
@@ -293,7 +294,7 @@ func TestAControllerStateReadTakesNoControllerLock(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		close(held.release)
-		if code := <-minted; code != http.StatusOK {
+		if code := testwait.Receive(t, "the held mint's answer", minted); code != http.StatusOK {
 			t.Errorf("the held mint answered %d once released, want 200", code)
 		}
 	})

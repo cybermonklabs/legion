@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -19,7 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The idle view is one read per issue and it reads the four activity columns from the store, not
@@ -660,7 +661,7 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 //
 // The interleaving is driven, not hoped for: the park holds its transaction open with its row
 // already queued while the cancel runs, which is the whole window. Without
-// treelifecycle.Serialize at the head of the cancel's transaction the cancel runs straight
+// the project barrier at the head of the cancel's transaction the cancel runs straight
 // through it — nothing it reads or writes meets a row the park holds — and the close stops
 // acting; with it the cancel waits for the park's commit and reads the issue as one that left.
 // Both outcomes are read here rather than only the wait, so the failure the lock prevents is
@@ -679,7 +680,7 @@ func TestACancelRacingAParkLeavesNoResumeAboveTheClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = park.Rollback(ctx) }()
-	if err := treelifecycle.Serialize(ctx, park); err != nil {
+	if err := takeExclusiveForTest(ctx, park); err != nil {
 		t.Fatal(err)
 	}
 	// The park stands the root at done with its tree lingering (moveIssueTx, which ends its runs), in
@@ -728,7 +729,7 @@ func TestACancelRacingAParkLeavesNoResumeAboveTheClose(t *testing.T) {
 		t.Fatalf("commit the park: %v", err)
 	}
 	if !finished {
-		got = <-done
+		got = testwait.Receive(t, "the cancel to answer once the park committed", done)
 	}
 	if got.err != nil {
 		t.Fatalf("carry the cancel out: %v", got.err)
@@ -1759,7 +1760,7 @@ func TestAPendingStepRecordHoldsNoIdlePod(t *testing.T) {
 }
 
 // waitingOnTheSerializer is whether a backend of this test's database other than the reader waits
-// on an advisory lock: the shared serializer (treelifecycle.Serialize) is the only one the store
+// on an advisory lock: the project barrier (treelock) is the only one the store
 // takes by that name outside a migration, so a waiter here is a transaction held at its head. The
 // wait is read from pg_locks (lockwaittest.WaitingOn, whose package comment says why not from the
 // wait event).

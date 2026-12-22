@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // fakeWindows is the countingReader's window in a test: the watch asks for one window after
@@ -109,7 +112,7 @@ func TestTheCachesStreamEndsWhenItFallsBelowTheLowSpeedBound(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	windowsOf := newFakeWindows()
-	stream := &countingReader{reader: &stoppedSender{ctx: ctx, left: sent}, window: windowsOf.window}
+	stream := &countingReader{reader: &stoppedSender{ctx: ctx, bound: testwait.Context(t), left: sent}, window: windowsOf.window}
 	stream.watchStall(ctx, cancel)
 
 	if _, err := io.ReadFull(stream, make([]byte, sent)); err != nil {
@@ -133,16 +136,22 @@ func TestTheCachesStreamEndsWhenItFallsBelowTheLowSpeedBound(t *testing.T) {
 
 // stoppedSender is a cache that sends left bytes and then stops, as one whose pod is wedged or
 // whose connection is black-holed does: its Read blocks until the watch cancels the context the
-// body is read under, which is what an http body's own Read answers then.
+// body is read under, which is what an http body's own Read answers then. bound (testwait.Context)
+// ends a Read the watch never wakes, with an error that says so.
 type stoppedSender struct {
-	ctx  context.Context
-	left int
+	ctx   context.Context
+	bound context.Context
+	left  int
 }
 
 func (s *stoppedSender) Read(p []byte) (int, error) {
 	if s.left == 0 {
-		<-s.ctx.Done()
-		return 0, s.ctx.Err()
+		select {
+		case <-s.ctx.Done():
+			return 0, s.ctx.Err()
+		case <-s.bound.Done():
+			return 0, fmt.Errorf("the watch never cancelled the context the body is read under: %w", s.bound.Err())
+		}
 	}
 	n := min(len(p), s.left)
 	s.left -= n

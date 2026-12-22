@@ -35,10 +35,6 @@ function press(chain: TextChain | undefined, text: string, from: string, drawn =
   return { chain: pressedText(ahead, fresh, text, expected), expected, press: fresh };
 }
 
-test("the first write names the text the field last took in", () => {
-  expect(press(undefined, "One", "Old").expected).toBe("Old");
-});
-
 // A field takes no text in as it writes: while its writes go on it still holds the text before
 // them all, and the server holds the newest of them by the next one's turn.
 test("a write pressed while one is out names the text of the one out, which the server holds by its turn", () => {

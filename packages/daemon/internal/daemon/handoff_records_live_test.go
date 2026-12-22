@@ -848,7 +848,9 @@ func (s cliShell) run(extra []string, name string, args ...string) (cliOutput, i
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		s.t.Fatal(err)
 	}
-	command := exec.Command(name, args...)
+	bound := testwait.Context(s.t)
+	command := exec.CommandContext(bound, name, args...)
+	command.WaitDelay = time.Second
 	command.Dir = s.dir
 	command.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -868,6 +870,9 @@ func (s cliShell) run(extra []string, name string, args ...string) (cliOutput, i
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	err := command.Run()
+	if bound.Err() != nil {
+		s.t.Fatalf("run %s %s: gave up waiting for it to exit when its bound (testwait.Context) ended: %v", name, strings.Join(args, " "), err)
+	}
 	code := 0
 	if err != nil {
 		exit, ok := err.(*exec.ExitError)
@@ -1325,10 +1330,11 @@ func (d *handoffDispatch) do(request *http.Request) (int, []byte) {
 
 // handoffDispatchIssue is the part of a Dispatch issue the seed copies into the daemon's record.
 type handoffDispatchIssue struct {
-	Title   string `json:"title"`
-	Status  string `json:"status"`
-	Rank    string `json:"rank"`
-	LastSeq int64  `json:"last_seq"`
+	Title             string `json:"title"`
+	Status            string `json:"status"`
+	Rank              string `json:"rank"`
+	LastSeq           int64  `json:"last_seq"`
+	PrimaryArtifactID string `json:"primary_artifact_id"`
 }
 
 func (d *handoffDispatch) issue(key string) handoffDispatchIssue {
