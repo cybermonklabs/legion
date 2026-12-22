@@ -19,12 +19,15 @@ import { deliberateDeletes } from "./expectations";
 import type { WitnessRecord } from "./record";
 import { recordFiles } from "./report";
 
+/** A row's result: the same on both sides, its first difference, or why it is not compared. */
+export type ControlResult =
+  | { readonly kind: "same" }
+  | { readonly kind: "different"; readonly difference: string }
+  | { readonly kind: "not compared"; readonly why: string };
+
 export interface ControlComparison {
   readonly control: string;
-  /** null where it is the same or not compared; otherwise the first difference. */
-  readonly difference: string | null;
-  /** Where set, why the row is not compared. */
-  readonly notCompared?: string;
+  readonly result: ControlResult;
 }
 
 /** The first different byte/field, with its path. Object key order is not document content. */
@@ -81,7 +84,8 @@ export function compareControls(
 ): ControlComparison[] {
   const left = controls(head);
   const right = controls(base);
-  return [...new Set([...left.keys(), ...right.keys()])].sort().map((control) => {
+  const keys = [...new Set([...left.keys(), ...right.keys()])].sort();
+  return keys.map((control): ControlComparison => {
     const a = left.get(control);
     const b = right.get(control);
     let difference: string | null = null;
@@ -90,7 +94,7 @@ export function compareControls(
     } else if (a.errors.length > 0 || b.errors.length > 0) {
       difference = `record errors: head ${a.errors.join("; ")}; merge-base ${b.errors.join("; ")}`;
     } else if (b.expectation?.class === "not producible") {
-      return { control, difference: null, notCompared: "main cannot produce its step" };
+      return { control, result: { kind: "not compared", why: "main cannot produce its step" } };
     } else if (a.stored.final === null || b.stored.final === null) {
       difference = "stored.final: missing";
     } else {
@@ -113,7 +117,10 @@ export function compareControls(
       }
       if (Object.keys(a.markdown).length === 0) difference ??= "markdown: no surface recorded";
     }
-    return { control, difference };
+    return {
+      control,
+      result: difference === null ? { kind: "same" } : { kind: "different", difference },
+    };
   });
 }
 
@@ -130,18 +137,18 @@ if (import.meta.main) {
       .map((path) => JSON.parse(readFileSync(path, "utf8")) as WitnessRecord)
       .filter((record) => record.witness === 1);
   const compared = compareControls(read(head), read(base));
-  for (const { control, difference, notCompared } of compared) {
-    const result =
-      notCompared === undefined ? (difference ?? "same") : `not compared, ${notCompared}`;
-    console.log(`${control}: ${result}`);
+  for (const { control, result } of compared) {
+    if (result.kind === "same") console.log(`${control}: same`);
+    else if (result.kind === "different") console.log(`${control}: ${result.difference}`);
+    else console.log(`${control}: not compared, ${result.why}`);
   }
   if (compared.length === 0) {
     console.error("no control in either records directory");
     process.exit(3);
   }
-  if (compared.every(({ notCompared }) => notCompared !== undefined)) {
+  if (compared.every(({ result }) => result.kind === "not compared")) {
     console.error("no control in either records directory that main can produce");
     process.exit(3);
   }
-  process.exit(compared.every(({ difference }) => difference === null) ? 0 : 1);
+  process.exit(compared.some(({ result }) => result.kind === "different") ? 1 : 0);
 }

@@ -7,7 +7,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
 import { type OrderId, witnessCases, witnessControls } from "../witness/cases";
-import { compareControls } from "../witness/compare-controls";
+import { type ControlResult, compareControls } from "../witness/compare-controls";
 import { carriedIdFailures, keptRetypeIdFailures } from "../witness/control-ids";
 import { emptyRecord, type WitnessRecord } from "../witness/record";
 import type { StoredState } from "../witness/shadow";
@@ -64,10 +64,15 @@ function differentIds(tree: DocumentJSON): DocumentJSON {
   };
 }
 
+/** The result of a row whose first difference holds `text`. */
+function differs(text: string): ControlResult {
+  return { difference: expect.stringContaining(text), kind: "different" };
+}
+
 test("compare-controls: equal stored trees and Markdown bytes read same", () => {
   const control = record();
-  const differences = compareControls([control], [structuredClone(control)]);
-  expect(differences.map(({ difference }) => difference)).toEqual([null]);
+  const compared = compareControls([control], [structuredClone(control)]);
+  expect(compared.map(({ result }) => result)).toEqual([{ kind: "same" }]);
 });
 
 test("compare-controls: a masked block ID difference is ignored", () => {
@@ -75,7 +80,7 @@ test("compare-controls: a masked block ID difference is ignored", () => {
   const base = structuredClone(head);
   if (base.stored.final === null) throw new Error("no final tree");
   base.stored.final = { ...base.stored.final, tree: differentIds(base.stored.final.tree) };
-  expect(compareControls([head], [base])[0]?.difference).toBeNull();
+  expect(compareControls([head], [base])[0]?.result).toEqual({ kind: "same" });
 });
 
 test("compare-controls: one Markdown byte differs even when the rendered tree would not", () => {
@@ -85,7 +90,7 @@ test("compare-controls: one Markdown byte differs even when the rendered tree wo
     live: { status: 200, markdown: `${fixture("witness-K-bullet").markdown}\n` },
     newest: base.markdown.a?.newest ?? null,
   };
-  expect(compareControls([head], [base])[0]?.difference).toContain("markdown.a.live: byte");
+  expect(compareControls([head], [base])[0]?.result).toEqual(differs("markdown.a.live: byte"));
 });
 
 test("compare-controls: a kept retype ID differing from head's seed fails, not base's fresh IDs", () => {
@@ -93,18 +98,24 @@ test("compare-controls: a kept retype ID differing from head's seed fails, not b
   const base = structuredClone(head);
   if (base.stored.final === null || head.stored.final === null) throw new Error("no final tree");
   base.stored.final = { ...base.stored.final, tree: differentIds(base.stored.final.tree) };
-  expect(compareControls([head], [base])[0]?.difference).toBeNull();
+  expect(compareControls([head], [base])[0]?.result).toEqual({ kind: "same" });
   head.stored.final = { ...head.stored.final, tree: differentIds(head.stored.final.tree) };
-  expect(compareControls([head], [base])[0]?.difference).toContain("kept blockId");
+  expect(compareControls([head], [base])[0]?.result).toEqual(differs("kept blockId"));
 });
 
 test("compare-controls: controls missing from either side fail and a changed stored word fails", () => {
   const head = record();
-  expect(compareControls([head], [])[0]?.difference).toBe("missing from merge-base");
-  expect(compareControls([], [head])[0]?.difference).toBe("missing from head");
+  expect(compareControls([head], [])[0]?.result).toEqual({
+    difference: "missing from merge-base",
+    kind: "different",
+  });
+  expect(compareControls([], [head])[0]?.result).toEqual({
+    difference: "missing from head",
+    kind: "different",
+  });
   const base = structuredClone(head);
   base.stored.final = stored({ type: "doc", content: [] });
-  expect(compareControls([head], [base])[0]?.difference).toContain("stored.final.tree");
+  expect(compareControls([head], [base])[0]?.result).toEqual(differs("stored.final.tree"));
 });
 
 /** A two-writer row of case `id` in `order` whose stored trees and Markdown are its seed's. */
@@ -122,11 +133,14 @@ function caseRecord(id: string, order: OrderId): WitnessRecord {
 test("compare-controls: an ordinary case of two writers is compared with main, a structural case is not", () => {
   const head = caseRecord("K-api-move-paragraph", "api-while-held");
   expect(compareControls([head], [structuredClone(head)])).toEqual([
-    { control: expect.stringContaining("K-api-move-paragraph api-while-held"), difference: null },
+    {
+      control: expect.stringContaining("K-api-move-paragraph api-while-held"),
+      result: { kind: "same" },
+    },
   ]);
   const base = structuredClone(head);
   base.stored.final = stored({ type: "doc", content: [] });
-  expect(compareControls([head], [base])[0]?.difference).toContain("stored.final.tree");
+  expect(compareControls([head], [base])[0]?.result).toEqual(differs("stored.final.tree"));
   const structural = caseRecord("K-tab-api-word", "api-while-held");
   expect(compareControls([structural], [])).toEqual([]);
 });
@@ -140,11 +154,11 @@ test("compare-controls: each deliberate delete beside a typing page is compared 
   ] as const) {
     const head = caseRecord(id, order);
     expect(compareControls([head], [structuredClone(head)]), id).toEqual([
-      { control: expect.stringContaining(`${id} ${order}`), difference: null },
+      { control: expect.stringContaining(`${id} ${order}`), result: { kind: "same" } },
     ]);
     const base = structuredClone(head);
     base.stored.final = stored({ type: "doc", content: [] });
-    expect(compareControls([head], [base])[0]?.difference, id).toContain("stored.final.tree");
+    expect(compareControls([head], [base])[0]?.result, id).toEqual(differs("stored.final.tree"));
   }
 });
 
@@ -164,16 +178,21 @@ test("compare-controls: a row main cannot produce is not compared, neither same 
   expect(compareControls([head], [structuredClone(head)])).toEqual([
     {
       control: "control:C-programmatic:A-alone alone 1 process(es) @default",
-      difference: null,
-      notCompared: "main cannot produce its step",
+      result: { kind: "not compared", why: "main cannot produce its step" },
     },
   ]);
-  expect(compareControls([], [notProducible()])[0]?.difference).toBe("missing from head");
+  expect(compareControls([], [notProducible()])[0]?.result).toEqual({
+    difference: "missing from head",
+    kind: "different",
+  });
   const base = notProducible();
   base.expectation = { class: "recorded only", why: "a single-writer control" };
   base.stored = { final: stored({ type: "doc", content: [] }), seed: null };
   expect(compareControls([head], [base])).toEqual([
-    { control: expect.stringContaining("C-programmatic"), difference: "stored.final: missing" },
+    {
+      control: expect.stringContaining("C-programmatic"),
+      result: { difference: "stored.final: missing", kind: "different" },
+    },
   ]);
 });
 
