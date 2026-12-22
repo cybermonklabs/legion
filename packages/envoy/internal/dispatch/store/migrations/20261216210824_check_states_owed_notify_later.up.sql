@@ -18,8 +18,10 @@
 -- each notification costs it a read. Its own migration, so the transaction holds
 -- check_states_owed's SHARE ROW EXCLUSIVE alone, for its catalog write. While the create waits
 -- for that lock behind a writer, a mark's insert queues behind the create, for at most the
--- runner's lock timeout of each attempt (pgmigrate.LockTimeout, 5 s), after which the attempt
--- gives the lock up and the inserts go on.
+-- runner's lock timeout of each attempt (pgmigrate.LockTimeout, whose value the operating-limits
+-- reference gives: https://cybermonklabs.github.io/legion/dispatch/reference/limits/), after
+-- which the attempt gives the lock up and the inserts go on.
+-- replaces: 20261216210824_check_states_owed_notify_later.up.sql sha256:5861401311ccbe5c5f2f1bfb4c4e6a0828656d58e379bed37fca9c522806cbe4
 create function check_states_owed_notify_later() returns trigger language plpgsql as $$
 begin
   perform pg_notify('dispatch_check_states_owed', '');

@@ -46,13 +46,18 @@
 --
 -- The new table holds no row at this schema and the migration fills it from issue_role_holders,
 -- which it only reads, and the function and the trigger are catalogue writes: nothing existing is
--- refused or rewritten. The migration takes SHARE ROW EXCLUSIVE on
--- issue_role_holders first, then the create holds issues in SHARE ROW EXCLUSIVE through its foreign
--- key: the order a writer takes them, so the roll and an old server's write cannot deadlock. The
+-- refused or rewritten. The migration takes SHARE ROW EXCLUSIVE on issue_role_holders first, then
+-- the create holds issues in SHARE ROW EXCLUSIVE through its foreign key. A role-holder write
+-- (api/issue_role_holders.go, putIssueRoleHoldersFrom) reads issues before it writes
+-- issue_role_holders, but neither that read's ACCESS SHARE nor its foreign-key check's ROW SHARE
+-- on issues conflicts with SHARE ROW EXCLUSIVE. Of its locks that do, it takes issue_role_holders'
+-- ROW EXCLUSIVE first and issues' ROW EXCLUSIVE (its event's append) after, the migration's order,
+-- so the roll and an old server's write cannot deadlock. The
 -- fill reads one row of issue_role_holders for each role a daemon published. The identifier is the
 -- UTC moment this file was created, as every migration past the numbered series is named.
 -- replaces: 20261203183106_issue_role_holders_by_session.up.sql sha256:920ee6b55481804c2ea1d6951cc3814f20826c931d57b3452804d29a82d1cec0
 -- replaces: 20261203183106_issue_role_holders_by_session.up.sql sha256:0314a183e0c4439ef5dc0178c5d5fca227c6c84dcfb19c072fff3897e7d793a4
+-- replaces: 20261203183106_issue_role_holders_by_session.up.sql sha256:a3d240df37364a513b21ee77bdacb87ed8dada648f506c7598b01801e19f9fc1
 --
 -- `GET /api/v1/issues/{key}/role-holders`, `GET /api/v2/issues/{key}/role-holder-set` and the
 -- previous fold a publication's event names read issue_role_session_holders and fold it to one

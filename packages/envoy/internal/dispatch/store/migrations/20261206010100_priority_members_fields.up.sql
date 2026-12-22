@@ -16,7 +16,7 @@
 -- `claimed_by is not null`, the one thing of the claim the counts read. The title, the assignee and
 -- the claim's actor and time, which only a fault list's at most 50 rows show, stay in `issues`.
 --
--- `priority_members_recompute`, the table's one writer of rows, writes the seven with each row it
+-- `priority_members_recompute`, the table's one inserter of rows, writes the seven with each row it
 -- inserts, from the issue as it reads it under the table's advisory lock, so every row a trigger or
 -- a fill writes from now on carries them. A row written before this migration holds them null
 -- until the fill whose progress row 20261206010102 creates writes them, and the read reads them
@@ -29,12 +29,12 @@
 -- place or delete a deleted issue's rows and insert none; `priority_members_trigger_lock`, which
 -- each of them and the recompute take the lock through, after a refusal of any isolation but
 -- READ COMMITTED; and `priority_members_lock_shared`, the lock in shared mode unless the
--- transaction set `dispatch.priority_members_exclusive`, which the twins of 20261206010000 and
--- 20261206010101 set (priority_members_mark_exclusive, 20261206010000). Until 20261206010101
--- creates the triggers and makes `events_session_title` take the lock, the one function of this
--- migration a trigger calls is the recompute, which takes the lock exclusive as 20261203101732's
--- did, so no writer takes it shared. What each trigger writes, each writer's lock mode and why
--- no deadlock forms are owned by the lock commentary in
+-- transaction set `dispatch.priority_members_exclusive`, which the twins of 20261206010000,
+-- 20261206010001 and 20261206010101 set (priority_members_mark_exclusive, 20261206010000). Until
+-- 20261206010101 creates the triggers and makes `events_session_title` take the lock, the one
+-- function of this migration a trigger calls is the recompute, which takes the lock exclusive as
+-- 20261203101732's did, so no writer takes it shared. What each trigger writes, each writer's lock
+-- mode and why no deadlock forms are owned by the lock commentary in
 -- 20261206010101_priority_members_fields_trigger.up.sql.
 --
 -- The release before names its own columns of `priority_members` in every statement it sends, and
@@ -42,8 +42,9 @@
 -- writes still fire the triggers, which keep them.
 --
 -- Locks: `alter table` adds nullable columns with no default, writing only the catalog and
--- reading and rewriting no row; the remaining statements create functions. It holds `priority_members`
--- ACCESS EXCLUSIVE for the catalog write alone, under a 500ms `lock_timeout` shorter than
+-- reading and rewriting no row; the remaining statements are a `set` and the creation of
+-- functions. It holds `priority_members` ACCESS EXCLUSIVE for the catalog write alone, under a
+-- 500ms `lock_timeout` shorter than
 -- `deadlock_timeout`, and locks no other existing table: a write of `issues` or `priority_tuples`
 -- reaches `priority_members` only at its commit, after the locks of its own table, so a migration
 -- that also locked `issues` would wait for a writer that waits for it. The triggers are therefore
@@ -54,9 +55,11 @@
 -- Once both fills' records read `done`, the full read and the summary take the seven from the
 -- table (`priorityReadQuery`, `prioritySummaryQuery`), probing `events_issue_key_seq_key` for an
 -- issue whose stored pair does not name its event of `last_seq`, as the read over `issues` does;
--- until the fields' fill is done they send the read over `issues` that this release's predecessor
--- sends (`priorityReadIssuesQuery`, `prioritySummaryIssuesQuery`), and the three paths answer the
--- same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers`,
+-- once the membership's fill is done and until the fields' fill is, they send the read over
+-- `issues` that this release's predecessor sends (`priorityReadIssuesQuery`,
+-- `prioritySummaryIssuesQuery`); before the membership's fill is done, and at a cut, they send the
+-- walk (`priorityReadWalkQuery`, `prioritySummaryWalkQuery`). The three paths answer the same
+-- bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers`,
 -- `TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns`).
 -- `graphcensus.CensusPriorityMembers` compares the seven of each row with its issue's too,
 -- printing `census: priority_members fields_differing=N` and a bounded sample of differing rows
@@ -64,6 +67,7 @@
 -- A rollback leaves the columns, the functions and the triggers, which
 -- keep the rows right whichever build writes.
 -- replaces: 20261206010100_priority_members_fields.up.sql sha256:56d486d9f13e1738183bd1b236d9bb6d846a5b801d8ad041b03d112ac2c0659b
+-- replaces: 20261206010100_priority_members_fields.up.sql sha256:81283f86ed056e65f14a82d8bf8fe423b393989481162c046167b070f71f773f
 
 set local lock_timeout = '500ms';
 

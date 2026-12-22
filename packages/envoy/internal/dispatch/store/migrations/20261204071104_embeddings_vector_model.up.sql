@@ -26,9 +26,11 @@
 -- a read of every row of their kind instead
 -- (docs.TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey).
 --
--- Why it keys columns that change after insert. Rule 3 of section 4 of
--- dispatch://INFRA-4847/artifact/data-architecture-md says that a column that changes after insert
--- is not a key or a predicate of an index, so that an update of it stays HOT. No update of these
+-- Why it keys columns that change after insert. This index keys model and tests embedding, two
+-- columns that change after a row's insert. Rule 3 of section 4 of Dispatch's data-architecture
+-- document, which is outside this repository (dispatch://INFRA-4847/artifact/data-architecture-md),
+-- says that a column that changes after insert is not a key or a predicate of an index, so that an
+-- update of it stays HOT. No update of these
 -- columns is HOT today. Each write of model also writes embedding (the embed commit in
 -- embedqueue/queue.go writes the new vector, and dropForeignVectors drops it), which
 -- embeddings_cosine indexes, and model is already a key of embeddings_window_embedded_since
@@ -52,8 +54,11 @@
 -- This marked single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS runs outside the
 -- runner's transaction. The build takes SHARE UPDATE EXCLUSIVE on embeddings,
 -- which no ordinary read or write of the table waits on; what it costs instead is two passes
--- over the table and a wait for every older snapshot between them.
+-- over the table, each after a wait for every open transaction that has written the table, and
+-- after the second pass a wait for every snapshot older than it (PostgreSQL's CREATE INDEX
+-- documentation, "Building Indexes Concurrently").
 -- replaces: 20261204071104_embeddings_vector_model.up.sql sha256:d903aca00d24d15fffacf5dc8a53c80e11d03858dfc68735136432eaaad7b8cc
+-- replaces: 20261204071104_embeddings_vector_model.up.sql sha256:5ba31cbad8cd1ed68a177f01b1df08e1902ecc1346d8d042a2a5294e8ea06ecd
 --
 -- What a failed build leaves. CREATE INDEX CONCURRENTLY commits its catalog rows before it scans,
 -- so a build that fails, is cancelled or is killed leaves an index of this name marked invalid,

@@ -11,6 +11,13 @@
 -- serves during the roll: that release does not listen on the channel, so its own rooms behave as
 -- they did, but an issue it closes still closes this release's rooms. Postgres delivers the
 -- notification only when the writing transaction commits, and folds repeats of one key within it.
+--
+-- The body's comment "and the census answers 0" above the create trigger of issues_open_notify
+-- is out of date: Dispatch has no pre-deploy migration census. The runner's lock timeouts bound
+-- this migration's lock waits (internal/pgmigrate/doc.go, "Lock waits and retries"), and before
+-- merge pgmigrate.CheckEdits, which CI's edited_migrations test runs, refuses a change of its
+-- statements.
+-- replaces: 20261101181500_issue_open_notify.up.sql sha256:4f57363f1b9d056c9834c891408061ae2d97e63cb4150ea53fe6cc59273d780f
 create function issues_open_notify() returns trigger language plpgsql as $$
 begin
   perform pg_notify('dispatch_issue_open_changed', new.key);

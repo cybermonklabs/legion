@@ -47,8 +47,10 @@
 -- merge_bot_stagings in that order, each held to the commit while the next is waited for, so
 -- every write of a locked table waits behind this migration. Half a second makes the migration
 -- give up first (55P03, nothing applied) rather than hold those writes or close a deadlock with a
--- writer of two of them; the runner applies it again (pgmigrate.LockTimeoutAttempts), as
+-- writer of two of them; the runner applies it again within the run's retry budget
+-- (pgmigrate.RetryLockTimeouts, pgmigrate.LockTimeoutRetryBudget), as
 -- 20261101182522_search_term_queue_triggers.up.sql explains.
+-- replaces: 20261217165232_merge_window_events.up.sql sha256:b9cd9453a971b1a258dd7ebdbc7692053c05e074fadf127f33273df8e7177990
 set local lock_timeout = '500ms';
 
 create table merge_window_events (

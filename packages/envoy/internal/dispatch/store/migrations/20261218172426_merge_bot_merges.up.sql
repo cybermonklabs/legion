@@ -14,11 +14,12 @@
 -- the success went out. layers holds each layer bottom first, one for a pull request, each
 -- {"number", "head", "commit"}: the tested head, and the squash commit its merge made, '' until it
 -- merged. The first layer's commit has main_before as its parent, each later layer's the layer
--- below's. refused_reason is GitHub's refusal of the merge, or its failure of a stack merge;
--- stack_request the merge-async request of a stack's unit.
+-- below's. refused_reason holds the words of the unit's refusal, whose kinds mergebot.RefusalKinds
+-- lists; stack_request the merge-async request of a stack's unit.
 --
 -- Rollout: a new table that no released build reads or writes; production keeps the bot off or in
 -- print mode until the owner's cutover, and only land and drain write it.
+-- replaces: 20261218172426_merge_bot_merges.up.sql sha256:b7708dc1b434173bb175738be345b6f4e226b50ae2045416b4eddb2c76d12925
 create table merge_bot_merges (
     id bigint generated always as identity primary key,
     repo text not null,
