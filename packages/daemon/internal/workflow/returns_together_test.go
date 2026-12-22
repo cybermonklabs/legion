@@ -21,24 +21,20 @@ import (
 func TestAttestationReturnsTogether(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name       string
-		walk       func(*testing.T, bool)
-		vary       bool
-		needsRerun bool
+		name string
+		walk func(*testing.T, bool)
+		vary bool
 	}{
-		{"same_head_dependent_first", returnsAtOneHead, false, true},
-		{"same_head_own_tester_first", returnsAtOneHead, true, true},
-		{"queued_rerun_check_after_push", returnsOverRerun(false), false, true},
-		{"queued_rerun_check_before_push", returnsOverRerun(false), true, true},
-		{"working_rerun_check_after_push", returnsOverRerun(true), false, true},
-		{"working_rerun_check_before_push", returnsOverRerun(true), true, true},
-		{"shared_rework_rejection_first", returnsShareRework, false, false},
-		{"shared_rework_review_report_first", returnsShareRework, true, false},
+		{"same_head_dependent_first", returnsAtOneHead, false},
+		{"same_head_own_tester_first", returnsAtOneHead, true},
+		{"queued_rerun_check_after_push", returnsOverRerun(false), false},
+		{"queued_rerun_check_before_push", returnsOverRerun(false), true},
+		{"working_rerun_check_after_push", returnsOverRerun(true), false},
+		{"working_rerun_check_before_push", returnsOverRerun(true), true},
+		{"shared_rework_rejection_first", returnsShareRework, false},
+		{"shared_rework_review_report_first", returnsShareRework, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if row.needsRerun {
-				t.Skip("p-attest-rerun must queue the stale tester before this scenario can run")
-			}
 			row.walk(t, row.vary)
 		})
 	}
@@ -49,6 +45,11 @@ const (
 	returnsInput = "task-1"
 	returnsOwner = "task-2"
 	returnsCI    = "ci"
+)
+
+const (
+	returnsHead0 = "head-task-1"
+	returnsHead1 = "input-last-pass"
 )
 
 type returnWalk struct {
@@ -82,7 +83,7 @@ func (w *returnWalk) push(task, head string, checkFirst bool) {
 		w.check(head)
 	}
 	pr := w.pulls[task]
-	mustTake(w.t, task+" pushed "+head, w.apply("push-"+head, intake.PullRequestSynchronized{
+	mustTake(w.t, task+" pushed "+head, w.apply("push-"+task+"-"+head, intake.PullRequestSynchronized{
 		Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, Before: pr.HeadSHA, HeadSHA: head,
 	}))
 	pr.HeadSHA = head
@@ -179,7 +180,7 @@ func (w *returnWalk) onlyReturn(task string, place, returns int, reports ...stri
 	}
 }
 
-func openReturnPlan(t *testing.T, back, checkFirst bool) (*returnWalk, record.Run, record.Run) {
+func openReturnPlan(t *testing.T, sameHead, checkFirst bool) (*returnWalk, record.Run, record.Run) {
 	t.Helper()
 	// The engine fixture takes the model's stored plan, independently of plan registration's
 	// restriction on a role at two places. Task 0's acceptance is the merge gate's owner step.
@@ -194,24 +195,28 @@ func openReturnPlan(t *testing.T, back, checkFirst bool) (*returnWalk, record.Ru
 	w.pass(returnsInput, w.take(returnsInput, claim.RoleImplementer, 1), "first-implementation")
 	w.pass(returnsInput, w.take(returnsInput, claim.RoleTester, 2), "original-test-pass")
 	last := w.take(returnsInput, claim.RoleImplementer, 3)
-	if back {
-		mustTake(t, "second implementer returns to tester", w.apply("implementer-return", intake.BackwardMove{
-			Issue: w.issue.Key, Task: returnsInput, By: last.Claim, Requester: claim.RoleImplementer,
-			Generation: w.issue.Generation, PhaseEntry: last.Entry.Entry, To: phase.Testing, ReturnTo: 2, Reason: "Test the implementation again.",
-		}))
-		w.pass(returnsInput, w.take(returnsInput, claim.RoleTester, 2), "test-pass-after-implementer-return")
-		last = w.take(returnsInput, claim.RoleImplementer, 3)
+	joinedHead := returnsHead0
+	if sameHead {
+		joinedHead = returnsHead1
+		w.push(returnsInput, returnsHead1, checkFirst)
 	}
-	w.push(returnsInput, "input-last-pass", checkFirst)
 	w.pass(returnsInput, last, "last-implementation-pass")
-	if state := w.tasks()[returnsInput]; state.State != record.TaskPassed || state.PassedHead != "input-last-pass" {
-		t.Fatalf("task 1's last pass = %s at %q, want passed at input-last-pass", state.State, state.PassedHead)
+	if state := w.tasks()[returnsInput]; state.State != record.TaskPassed || state.PassedHead != joinedHead {
+		t.Fatalf("task 1's last pass = %s at %q, want passed at %s", state.State, state.PassedHead, joinedHead)
 	}
+	// Task 2 contributes no work; the join is at task 1's head.
+	w.push(returnsSink, joinedHead, false)
 	joinEnds(t, w.pool, w.engine, w.issue.Key, returnsSink)
 	sink := w.take(returnsSink, claim.RoleTester, 1)
+	if sink.StartCommit != joinedHead {
+		t.Fatalf("task 0's tester started at %q, want %s", sink.StartCommit, joinedHead)
+	}
+	if !sameHead {
+		w.push(returnsInput, returnsHead1, checkFirst)
+	}
 	stale := w.take(returnsInput, claim.RoleTester, 2)
-	if stale.StartCommit != "input-last-pass" {
-		t.Fatalf("the stale-pass tester started at %q, want input-last-pass", stale.StartCommit)
+	if stale.StartCommit != returnsHead1 {
+		t.Fatalf("the stale-pass tester started at %q, want %s", stale.StartCommit, returnsHead1)
 	}
 	return w, sink, stale
 }
@@ -251,7 +256,15 @@ func returnsAtOneHead(t *testing.T, ownFirst bool) {
 func returnsOverRerun(working bool) func(*testing.T, bool) {
 	return func(t *testing.T, checkFirst bool) {
 		w, sink, stale := openReturnPlan(t, false, checkFirst)
-		mustTake(t, "stale tester fails", w.report(returnsInput, stale, "input-last-pass", "fail", "own-first-rerun-fails", returnsInput))
+		beforeFirstFailure := w.tasks()[returnsInput].Counts.Pass
+		mustTake(t, "stale tester fails at H1", w.apply("own-first-rerun-fails", intake.HandoffComplete{
+			Issue: w.issue.Key, Generation: w.issue.Generation, Task: returnsInput, Role: stale.Role, Claim: stale.Claim, Entry: stale.Entry.Entry,
+			Commit: returnsHead1, Summary: "own-first-rerun-fails", Verdict: "fail", HandoffRecord: "own-first-rerun-fails",
+			HandoffVersion: 1, Report: `{"finding":"own-first-rerun-fails"}`, FailedTasks: []string{returnsInput},
+			AttestationRead: &intake.AttestationRead{Task: returnsInput, Position: 2, Entry: stale.Entry.Entry,
+				Head: returnsHead1, Inputs: map[string]string{returnsInput: returnsHead0}},
+		}))
+		w.onlyReturn(returnsInput, 1, beforeFirstFailure+1, "own-first-rerun-fails")
 		w.pass(returnsInput, w.take(returnsInput, claim.RoleImplementer, 1), "first-implementation-rerun")
 		w.pass(returnsInput, w.take(returnsInput, claim.RoleTester, 2), "prior-tester-pass")
 		last := w.take(returnsInput, claim.RoleImplementer, 3)
@@ -267,9 +280,12 @@ func returnsOverRerun(working bool) func(*testing.T, bool) {
 			queued = w.take(returnsInput, claim.RoleTester, 2)
 			session = w.working(returnsInput, phase.Testing, queued)
 		}
+		if source := w.tasks()[returnsSink].JoinedInputs[returnsInput]; source != returnsHead0 {
+			t.Fatalf("the delayed tester's join reads task 1 at %q, want H0 %s", source, returnsHead0)
+		}
 		before := w.tasks()[returnsInput].Counts.Pass
 		const dependent = "dependent-old-head-fails"
-		mustTake(t, dependent, w.report(returnsSink, sink, w.pulls[returnsSink].HeadSHA, "fail", dependent, returnsInput))
+		mustTake(t, dependent, w.report(returnsSink, sink, returnsHead0, "fail", dependent, returnsInput))
 		w.onlyReturn(returnsInput, 3, before+1, dependent)
 		if ended := w.run(returnsInput, 2); ended.Ref != queued.Ref || ended.Mark == record.RunOpen {
 			t.Errorf("the rerun on the displaced head did not end: %+v", ended)

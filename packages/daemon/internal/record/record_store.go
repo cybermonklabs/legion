@@ -1055,6 +1055,11 @@ type Store interface {
 	TakeSignOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (SignOffTaken, error)
 	// UnprovedSignOffs counts unfinished issues of project with an unproved sign-off.
 	UnprovedSignOffs(ctx context.Context, tx pgx.Tx, project string) (int64, error)
+	// QueueOpenAttestations queues the write onto Dispatch of each attestation an open issue of
+	// project holds at its current generation that names its step record and that no queued row
+	// already writes, and answers how many it queued (Postgres.QueueOpenAttestations): the boot's
+	// send again of what left the queue.
+	QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project string) (int, error)
 	// OpenStep is the open run of a step of issue at generation, of task where task is not "",
 	// whose start wrote the latest moment, of the several an issue can have open (Postgres.OpenStep),
 	// and the zero StepEntry where none is open.
@@ -1227,13 +1232,9 @@ type Store interface {
 	// KeepWaitedStart writes what the start of the step at a running task's place, which waits for
 	// its join or its agent, kept for the start after the wait.
 	KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error
-	// ReportJoinedStep writes the report of the step at a place of the join at a running task's
-	// place as taken, with the step a failed report named to return to where it is earlier than the
-	// one the join kept.
-	ReportJoinedStep(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int) error
-	// RetractJoinedReport takes back the report of the step at a place of the join at a running
-	// task's place, and writes the step the join returns to in place of the one it kept.
-	RetractJoinedReport(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int) error
+	// SetTaskReruns writes the places of the task's steps that run again in place at its merge
+	// (PlanTask.Reruns; INFRA-3570 S3), nil for none. The workflow core alone writes them.
+	SetTaskReruns(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reruns []int64) error
 	// KeepStartAtNoAct writes the reason and person's re-admission the next start of a task
 	// waiting at no act names, which that start reads from the task's row before moving it.
 	KeepStartAtNoAct(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, reason string, r *Readmission) error
@@ -1677,10 +1678,6 @@ type Store interface {
 	// and newest stream sequence, and the newest records, at most newest, without their headers
 	// and payload (intake_failures.go).
 	OpenIntakeGiveUps(ctx context.Context, tx pgx.Tx, project string, newest int) (IntakeGiveUps, error)
-	// GiveUpGoneKeptReview gives up, in the recording's transaction, a kept review GitHub reports
-	// gone, whole, as given up gone, counted as every give-up is (intake_failures.go); the daemon's
-	// records wake the controller notice's lane once it commits.
-	GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, id int64, lastError string, now time.Time) (IntakeFailure, bool, error)
 	// FinishOutbox ends the run of row id that leaseToken holds: it deletes the row, or frees it to
 	// run again at once where an enqueue queued it again during the run (Postgres's finishLease). A
 	// stale lease's finish is a no-op, so a worker whose lease expired never removes or frees the

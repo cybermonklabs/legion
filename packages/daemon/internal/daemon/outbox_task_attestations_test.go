@@ -32,13 +32,29 @@ import (
 func TestAttestingJoinUsesThePassedCommitNotAMovingBranch(t *testing.T) {
 	t.Parallel()
 	r := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "c", needs: []string{"a"}, stepType: stepplan.TypeReview})
+	r.run(t, "a")
 	old := r.github.Commit(t, r.branch(t, "a"), map[string]string{"a.txt": "passed\n"}, "A's passed implementation")
 	ctx := context.Background()
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true); err != nil {
 			return err
 		}
-		if err := r.records.MoveTask(ctx, tx, storedTaskID(t, tx, r.records, taskBranchIssue.Key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskPassed); err != nil {
+		key, place := taskBranchIssue.Key, record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+		// An opened fact settles the issue before C's join ends. A's pass needs its
+		// implementation run so that settle does not return an unreadable task to work.
+		run, found, err := r.records.LatestRun(ctx, tx, key, place.StepPlace("a"))
+		if err != nil {
+			return err
+		}
+		if !found {
+			return errors.New("A's implementation start left no run")
+		}
+		if _, ended, err := r.records.EndRun(ctx, tx, run.Ref, old); err != nil {
+			return err
+		} else if !ended {
+			return errors.New("A's implementation run did not end")
+		}
+		if err := r.records.MoveTask(ctx, tx, run.Ref.Task(), place, record.TaskPassed); err != nil {
 			return err
 		}
 		if err := r.records.SetPassedHead(ctx, tx, taskBranchIssue.Key, 1, "a", old); err != nil {

@@ -31,9 +31,7 @@ func TestANewPullRequestOfAnotherRepositoryWithTheBoundNumberEndsTheBinding(t *t
 		}
 	})
 	competing(t, pool, competitor)
-	approval := pwReview("APPROVED", "the change is right")
-	approval.Repo = own
-	pwApplied(t, pool, admission, "github", "approval-"+work, approval)
+	pwApplied(t, pool, admission, "api", "approval-"+work, approvingCompletion(t, pool, work))
 	standsIn(t, pool, work, phase.Accepting, "the approval of the own pull request moves it to acceptance")
 	assertLiveApproval(t, pool, work, record.SlotBinding{Tree: work, Generation: 1, Task: "default", PullRequest: 42, Head: "head-42",
 		ReviewEntry: 1, ApprovedAt: fixedNow})

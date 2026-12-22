@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -58,6 +59,52 @@ func stopsAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engine, root recor
 			root.Key, held.Phase, held.Hold, engine.now())
 	}
 	return held
+}
+
+func TestAStopOrReturnFromMergingDoesNotRestartAbandonedReruns(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	for _, stop := range []bool{true, false} {
+		name := "return from the merge"
+		if stop {
+			name = "stop and restart from the merge"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := approvedAtItsMerge(t, key)
+			moveHeadAtMerge(t, r)
+			stale := taskOf(t, r.pool, r.engine, key)
+			if stale.Place.Kind != record.PlaceMerge || len(stale.Reruns) != 1 || stale.Reruns[0] != 2 || reviewerRunAt(t, r, key, 2) != "open" {
+				t.Fatalf("before leaving the merge, task is at %+v with reruns %v, want the reviewer rerunning at step 2", stale.Place, stale.Reruns)
+			}
+			reviewStarts := len(startsIn(t, r.pool, key, claim.RoleReviewer, phase.Reviewing))
+
+			if stop {
+				mustTake(t, "the owner's stop", r.apply("stop", ownersStop(t, issueOf(t, r.pool, r.engine, key), "a")))
+				stopped := taskOf(t, r.pool, r.engine, key)
+				if stopped.State != record.TaskStopped || stopped.Place != stale.Place {
+					t.Fatalf("after the stop, task is %s at %+v, want stopped at the merge", stopped.State, stopped.Place)
+				}
+				if len(stopped.Reruns) != 0 {
+					t.Errorf("the stopped task still keeps reruns %v", stopped.Reruns)
+				}
+				restartsAtStepOne(t, r.pool, r.engine, key)
+			} else {
+				mustTake(t, "the merger's return to implementation", r.apply("return", intake.BackwardMove{Issue: key, Requester: claim.RoleMerger,
+					To: phase.Implementing, Reason: "the implementation needs a fresh pass"}))
+				assertWalksAt(t, r.pool, r.engine, key, phase.Implementing, stepPlace(1))
+			}
+			if got := taskOf(t, r.pool, r.engine, key).Reruns; len(got) != 0 {
+				t.Errorf("the task back at its first step still keeps reruns %v", got)
+			}
+
+			r.at(2 * time.Hour)
+			r.walkTo(t, key, phase.Merging)
+			if got := len(startsIn(t, r.pool, key, claim.RoleReviewer, phase.Reviewing)) - reviewStarts; got != 1 {
+				t.Fatalf("the fresh pass started the reviewer %d times, want one in-line review and no abandoned rerun", got)
+			}
+		})
+	}
 }
 
 // A person's todo on a root held because its owner stopped its task starts the task again at its

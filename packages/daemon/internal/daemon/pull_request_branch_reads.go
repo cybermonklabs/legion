@@ -87,7 +87,16 @@ func (r *outbox) pullRequestBranchRead(ctx context.Context, row record.OutboxRow
 		for _, pull := range pulls {
 			r.log.Info("outbox branch read: GitHub holds an open pull request on a branch of the issue's tasks",
 				"row", row.ID, "issue", row.Issue, "closed", closed, "repo", repo, "pullRequest", pull.Number, "branch", branch, "head", pull.Head.SHA)
-			open = append(open, intake.OpenedOn(repo, branch, pull))
+			opened := intake.OpenedOn(repo, branch, pull)
+			// A pull request the record holds at another head is a reopen whose move the workflow
+			// core classifies from the commits it brought (recordedHeadCommits; R13 v117).
+			if r.recordedHeadCommits != nil {
+				if opened.Commits, err = r.recordedHeadCommits(ctx, repo, pull.Number, pull.Head.SHA); err != nil {
+					failed, lastErr = append(failed, fmt.Sprintf("%s: the commits of #%d: %v", branch, pull.Number, err)), err
+					continue
+				}
+			}
+			open = append(open, opened)
 		}
 	}
 	if len(failed) > 0 && attempt < mergeStateLadderReads {

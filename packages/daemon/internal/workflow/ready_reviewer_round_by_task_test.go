@@ -44,6 +44,10 @@ func (s startRecords) RoleRun(context.Context, pgx.Tx, claim.Token, record.Issue
 	return s.run, nil
 }
 
+func (s startRecords) GiveRunTask(ctx context.Context, _ pgx.Tx, ref record.StepRef, task string, pull record.PullRequestSnapshot) error {
+	return s.Store.GiveRunTask(ctx, s.tx, ref, task, pull)
+}
+
 func (s startRecords) Enqueue(_ context.Context, _ pgx.Tx, row record.OutboxRow) error {
 	*s.queued = append(*s.queued, row)
 	return nil
@@ -124,7 +128,18 @@ func TestAReadyReviewersResumeNamesTheRoundOfItsOwnTask(t *testing.T) {
 			}
 			return e.readyWorkerTask(ctx, tx, issue, scope, intake.ClaimReady{Issue: roundKey, Role: claim.RoleReviewer, Launch: 2}, token, rows)
 		})
-		return oneQueuedStart(t, queued)
+		start := oneQueuedStart(t, queued)
+		run, found, err := records.RunOfClaim(t.Context(), nil, issue.Key, issue.Generation, token)
+		if err != nil || !found {
+			t.Fatalf("read the resumed review run: found %t, %v", found, err)
+		}
+		if run.Entry.Given == "" || !strings.HasPrefix(start.Task, run.Entry.Given) {
+			t.Fatalf("the resumed run keeps %q, want the task sent to its reviewer", run.Entry.Given)
+		}
+		if want := (record.PullRequestSnapshot{Known: true}); run.Entry.GivenPull != want {
+			t.Fatalf("the resumed run's pull request selection = %+v, want a known absence", run.Entry.GivenPull)
+		}
+		return start
 	}
 	for _, tc := range []struct {
 		name     string

@@ -117,6 +117,7 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 				drawnRead = true
 			}
 			place := step.place.TaskPlace()
+			// Boot cannot recover which linked pull request heads the old start gave the worker.
 			first, err := e.store.OpenUncountedStep(ctx, tx, s.taskID, place, record.RunStart{Claim: agent,
 				StartedAt: startedAt, Record: func(ref record.StepRef) record.StepRecord {
 					write := stepWrite(issue, drawn, step.place, step.role, step.typ, string(agent), ref.Starts())

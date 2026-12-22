@@ -109,11 +109,10 @@ func (r *retroRig) runTodaysLineTo(t *testing.T, key string, at phase.Phase) {
 // implementing, testing, reviewing, accepting, retro or merging. This release's defaults are
 // serial; an explicitly stored join moves as one. Each move is the trigger of the phase it
 // stands in, into the next phase of its run's line (Walk.Line), past each step the plan joins to
-// the step it stands at, since a join moves as one (joinedTable). Worker completions and the
-// reviewer's own approval record their passing evidence through the engine; the owner's sign-off
-// accepts that work. Each review approves the exact head of the task's own open or merged pull
-// request and each open linked pull request required by the round. Only open pull requests need
-// a clean mergeability read. Queued ancestry reads complete before the next phase is asserted.
+// the step it stands at, since a join moves as one (joinedTable). Worker completions
+// record their passing evidence through the engine. A review completion names the
+// head of the task's own open or merged pull request. Queued ancestry reads complete
+// before the next phase is asserted.
 // The owner's sign-off moves a run of today's line into retro, which starts the retro's step row
 // and queues the implementer's start of the retro, and a run of the retro beside the merge into
 // merging, which starts the merger and opens the retro beside it. Planning may finish before a
@@ -165,15 +164,17 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 				if err != nil || from != phase.Reviewing {
 					return err
 				}
-				pulls, err := r.engine.roundPullsOn(ctx, tx, s, pr)
+				if pr != nil && pr.State == record.PullRequestOpen {
+					reviewPulls = append(reviewPulls, *pr)
+				}
+				if !worksLinks(s) {
+					return nil
+				}
+				linked, err := r.engine.LinkedPullRequests(ctx, tx, s.issue, pr)
 				if err != nil {
 					return err
 				}
-				// An own PR's merge does not replace its exact-head approval (pullRound).
-				if pulls.own != nil && pulls.own.State != record.PullRequestClosed {
-					reviewPulls = append(reviewPulls, *pulls.own)
-				}
-				for _, pull := range pulls.others {
+				for _, pull := range linked {
 					if pull.State == record.PullRequestOpen {
 						reviewPulls = append(reviewPulls, pull)
 					}
@@ -191,7 +192,7 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 			if _, _, writesHandoff := phase.Handoff(from); writesHandoff {
 				report.HandoffRecord, report.HandoffVersion = "retro-walk-report:"+run.Kept.ID, 1
 			}
-			if from == phase.Testing {
+			if from == phase.Testing || from == phase.Reviewing {
 				report.Verdict = "pass"
 			}
 			if from == phase.Reviewing {
@@ -199,17 +200,10 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 				seedRunClaim(t, r.pool, key, run.Role, run.Ref.Generation(), "working", "", session)
 				for _, pull := range reviewPulls {
 					id := run.Kept.ID + ":" + prName(pull.Repo, pull.Number)
-					// Only open PRs wait on GitHub's merge state (pullRound, mergeStateOwed).
-					if pull.State == record.PullRequestOpen {
-						mustTake(t, "the reviewed head's mergeability", r.apply("retro-walk-mergeable:"+id,
-							intake.PullRequestMergeability{Repo: pull.Repo, Number: pull.Number, Base: pull.Base, HeadSHA: pull.HeadSHA,
-								Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded,
-								ReadAt: r.engine.now()}))
-					}
-					mustTake(t, "the reviewer's own approval", r.apply("retro-walk-review:"+id,
-						intake.PullRequestReview{Repo: pull.Repo, Number: pull.Number, ID: run.Ref.Starts(), State: "approved",
-							CommitID: pull.HeadSHA, HeadSHA: pull.HeadSHA, Author: r.engine.cfg.ReviewAppLogin, SubmittedAt: r.engine.now(),
-							Body: "approved", Submitted: submittedAt(run.Claim, pull.HeadSHA, run.Entry.Entry)}))
+					mustTake(t, "the reviewed head's mergeability", r.apply("retro-walk-mergeable:"+id,
+						intake.PullRequestMergeability{Repo: pull.Repo, Number: pull.Number, Base: pull.Base, HeadSHA: pull.HeadSHA,
+							Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded,
+							ReadAt: r.engine.now()}))
 				}
 				finishRetroWalkAncestry(t, r.pool, r.engine, key, w.Task)
 			}

@@ -31,6 +31,7 @@ import (
 // which only the old owner can create there, and counts for no issue either.
 func TestAPullRequestHeadRepositoryControlsIssueAttribution(t *testing.T) {
 	t.Parallel()
+	const ownHead, incomingHead, movedHead = headOne, headTwo, headThree
 	for _, tc := range []struct {
 		name, repo, headRepo string
 		renames              ghrepo.Renames
@@ -52,7 +53,7 @@ func TestAPullRequestHeadRepositoryControlsIssueAttribution(t *testing.T) {
 					Generation: 1, Status: "in_progress", Rank: "V"}, phase.Implementing)
 				if recorded {
 					seedPR(t, pool, record.PullRequest{Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 42,
-						Branch: "legion/LEGION-209", HeadSHA: "own-head", State: record.PullRequestOpen, Failing: []string{}, Generation: 1})
+						Branch: "legion/LEGION-209", HeadSHA: ownHead, State: record.PullRequestOpen, Failing: []string{}, Generation: 1})
 				}
 				publish := headRepositoryPublisher(t, pool, tc.repo, tc.renames)
 				event := func(action, head, updated string) map[string]any {
@@ -60,21 +61,21 @@ func TestAPullRequestHeadRepositoryControlsIssueAttribution(t *testing.T) {
 						"head_sha": head, "base_ref": "main", "updated_at": updated, "merged": "false"}
 				}
 				if tc.accepted {
-					publish("opened", event("opened", "incoming-head", "2026-11-29T00:00:00Z"))
-					if after := snapshot(t, pool); after.PR == nil || after.PR.Number != 43 || after.PR.HeadSHA != "incoming-head" {
-						t.Fatalf("opened: recorded pull request %s, want #43 at incoming-head", pullRequestText(after))
+					publish("opened", event("opened", incomingHead, "2026-11-29T00:00:00Z"))
+					if after := snapshot(t, pool); after.PR == nil || after.PR.Number != 43 || after.PR.HeadSHA != incomingHead {
+						t.Fatalf("opened: recorded pull request %s, want #43 at %s", pullRequestText(after), incomingHead)
 					}
-					moved := event("synchronize", "moved-head", "2026-11-29T00:01:00Z")
-					moved["before"] = "incoming-head"
+					moved := event("synchronize", movedHead, "2026-11-29T00:01:00Z")
+					moved["before"] = incomingHead
 					publish("synchronize", moved)
-					if after := snapshot(t, pool); after.PR == nil || after.PR.Number != 43 || after.PR.HeadSHA != "moved-head" {
-						t.Fatalf("synchronize: recorded pull request %s, want #43 at moved-head", pullRequestText(after))
+					if after := snapshot(t, pool); after.PR == nil || after.PR.Number != 43 || after.PR.HeadSHA != movedHead {
+						t.Fatalf("synchronize: recorded pull request %s, want #43 at %s", pullRequestText(after), movedHead)
 					}
 					return
 				}
 				for _, action := range []string{"synchronize", "opened", "reopened"} {
 					before := snapshot(t, pool)
-					publish(action, event(action, "incoming-head", "2026-11-29T00:00:00Z"))
+					publish(action, event(action, incomingHead, "2026-11-29T00:00:00Z"))
 					if after := snapshot(t, pool); !reflect.DeepEqual(after, before) {
 						t.Errorf("%s of a head in %s changed the record: pull request %s before, %s after; %d outbox rows before, %d after", action, tc.headRepo,
 							pullRequestText(before), pullRequestText(after), before.Outbox, after.Outbox)

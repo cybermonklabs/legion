@@ -82,9 +82,18 @@ theorem reachAt_keeps {s : State} {t : Core.Time} {r : Report} {X : Stepping} (h
   | returnWork c reason n w hp =>
     exact returnWork_keeps _ _ _ c reason n w (by rw [SettleFrame.length_of_ids hp.kept.ids]; exact hlt)
       (pre_keeps hp h)
-  | settleRound row before at' c n w hp =>
-    exact settleRound_keeps _ _ row before at' c n w (by rw [SettleFrame.length_of_ids hp.kept.ids]; exact hlt)
-      (pre_keeps hp h)
+  | settleRound row by_ at' c n w hp =>
+    refine settleRound_keeps _ _ row by_ at' c n w ?_ (clearRound_keeps _ _ (pre_keeps hp h))
+    simp only [clearRound, putTask, List.length_set]
+    rw [SettleFrame.length_of_ids hp.kept.ids]
+    exact hlt
+  | rerunPassed place w hp => exact rerunPassed_keeps _ _ place w (pre_keeps hp h)
+  | rerunReturn c reason n w hp =>
+    refine returnWork_keeps _ _ _ c reason n w ?_ (clearReruns_keeps _ _ (pre_keeps hp h))
+    simp only [clearReruns, putTask, List.length_set]
+    rw [SettleFrame.length_of_ids hp.kept.ids]
+    exact hlt
+  | waitOnGitHub _ ih => exact waitOnGitHub_keeps _ _ ih
   | plain f _ _ ih => exact keeps_emit f ih
   | ite _ _ iha ihb => split <;> assumption
 

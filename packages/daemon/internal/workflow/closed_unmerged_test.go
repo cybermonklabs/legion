@@ -101,10 +101,11 @@ func TestAPullRequestClosedUnmergedWhileAnotherIsOpenKeepsTheOtherInTheSet(t *te
 		t.Fatalf("after the close of %s the set of %s is %v, want sjawhar/legion#42 in it", linkedPR, root.Key, set)
 	}
 
-	mustSpend(t, "reviewer approves #42", apply("approve-42", intake.PullRequestReview{
-		Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne, HeadSHA: headOne,
-		Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne), SubmittedAt: linkedAt.Add(4 * time.Minute)}))
-	stillOpen(t, pool, root.Key, phase.Accepting, "reviewer approval of #42")
+	entryOnOpenRun(t, pool, root.Key, placeOf("step", 4), record.RunEntry{Entry: 1, Task: "Review the open pull request #42."})
+	report := reviewCompletion(t, pool, root.Key, headOne, "pass")
+	report.Received = linkedAt.Add(4 * time.Minute)
+	mustSpend(t, "the reviewer's completion for #42", apply("review-42", report))
+	stillOpen(t, pool, root.Key, phase.Accepting, "the reviewer's completion for #42")
 	mustSpend(t, "sign-off", apply("sign-off", intake.SignOff{Issue: root.Key, Generation: 1,
 		By: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), Entry: record.StepEntry{Place: placeOf("step", 5), Starts: 1}}))
 	stillOpen(t, pool, root.Key, phase.Retro, "sign-off")
@@ -344,17 +345,11 @@ func TestABranchReadSettlesItsCompleteObservation(t *testing.T) {
 		name                    string
 		lowerDraft, higherDraft bool
 		wantPhase               phase.Phase
-		// wantStuck is the review-stuck notices the branch read sends. The baseline of the held
-		// round is the round as the read found it, whichever link's row the read writes first, so
-		// the two orders of one reopened draft and one reopened ready link send the same notices.
-		// None is sent because that baseline puts back the closed rows of A and B the reopen held
-		// (holdPrior), reviewRound counts the closed unapproved A as a stuck member, and the round
-		// after the read is stuck on the same head (round.stuckAs). This changes only which notice
-		// is deduped: the round waits on the reopened ready link either way.
-		wantStuck int
+		wantStuck               int
+		ready                   int
 	}{
-		{name: "lower_numbered_draft_first", lowerDraft: true, wantPhase: phase.Reviewing},
-		{name: "lower_numbered_ready_first", higherDraft: true, wantPhase: phase.Reviewing},
+		{name: "lower_numbered_draft_first", lowerDraft: true, wantPhase: phase.Reviewing, wantStuck: 1, ready: 44},
+		{name: "lower_numbered_ready_first", higherDraft: true, wantPhase: phase.Reviewing, wantStuck: 1, ready: 43},
 		{name: "both reopened links are drafts so the held round reaches accepting", lowerDraft: true, higherDraft: true, wantPhase: phase.Accepting},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -362,10 +357,10 @@ func TestABranchReadSettlesItsCompleteObservation(t *testing.T) {
 			branch := claim.IssueBranch(root.Key)
 			a := intake.PullRequestLink{Repo: root.Repo, Number: 43}
 			b := intake.PullRequestLink{Repo: root.Repo, Number: 44}
-			mustSpend(t, "P's approval", apply("approve-own", reviewerReview(root.Repo, 42, headOne, "approved", 40)))
-			mustSpend(t, "reviewer completes", apply("review-complete", intake.HandoffComplete{
-				Issue: root.Key, Generation: root.Generation, Role: claim.RoleReviewer, Claim: reviewClaim,
-				Summary: "reviewed", Commit: headOne, HandoffRecord: "review-1", HandoffVersion: 1}))
+			entryOnOpenRun(t, pool, root.Key, placeOf("step", 4), record.RunEntry{Entry: 1, Task: "Review the open pull request #42."})
+			recordReviewLaunch(t, pool, root.Key)
+			report := reviewCompletion(t, pool, root.Key, headOne, "pass")
+			mustSpend(t, "the reviewer's completion for #42", apply("review-complete", report))
 			if reviewer := phaseRowOf(t, pool, claim.RoleReviewer); !reviewer.Completed() || reviewer.HandoffCommit != headOne ||
 				reviewer.Decision == nil || reviewer.Decision.State != "approved" || reviewer.Decision.Head != headOne {
 				t.Fatalf("the reviewer's row = %+v, want its completion with P approved at %s", reviewer, headOne)
@@ -461,8 +456,12 @@ func TestABranchReadSettlesItsCompleteObservation(t *testing.T) {
 			if notices := noticesOf(t, pool, root.Key, "pr-closed-unmerged"); len(notices) != 0 {
 				t.Fatalf("the branch read sent closed-unmerged despite open links: %+v", notices)
 			}
-			if got := len(noticesOf(t, pool, root.Key, "review-stuck")) - toldStuck; got != row.wantStuck {
-				t.Fatalf("the branch read sent %d review-stuck notices, want %d: the baseline of the held round is the round the read found, whichever link it wrote first", got, row.wantStuck)
+			stuck := noticesOf(t, pool, root.Key, "review-stuck")[toldStuck:]
+			if len(stuck) != row.wantStuck {
+				t.Fatalf("the branch read sent %d review-stuck notices %+v, want %d: told once for each linked pull request, head and cause", len(stuck), stuck, row.wantStuck)
+			}
+			if row.wantStuck == 1 && !strings.Contains(stuck[0].Reason, fmt.Sprintf("#%d", row.ready)) {
+				t.Fatalf("the branch read's review-stuck notice = %q, want it to name the reopened ready link #%d", stuck[0].Reason, row.ready)
 			}
 			stillOpen(t, pool, root.Key, row.wantPhase, "the complete branch read must settle the held round on both reopened links")
 		})

@@ -35,7 +35,7 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 	t.Helper()
 	at, stepType, word, verdict := phase.Testing, plan.TypeTesting, "test", "fail"
 	if role == claim.RoleReviewer {
-		at, stepType, word, verdict = phase.Reviewing, plan.TypeReview, "review", ""
+		at, stepType, word, verdict = phase.Reviewing, plan.TypeReview, "review", "changes"
 	}
 	// The workflow core decides the completion (Options.Completions), its failed inputs among it;
 	// facts records every fact the route applies.
@@ -67,12 +67,6 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 		}
 		for _, id := range []string{"a", "b"} {
 			if err := records.SetPassedHead(ctx, tx, key, 1, id, "source-"+id); err != nil {
-				return err
-			}
-		}
-		if role == claim.RoleReviewer {
-			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: role, StepTask: "c", StepPlace: 1,
-				Decision: &record.ReviewDecision{State: "changes_requested", Head: "joined-head"}}); err != nil {
 				return err
 			}
 		}
@@ -329,11 +323,13 @@ func TestAttestationCompletionSharesReworkAtTheJoinedHead(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if role == claim.RoleTester {
-				pass := req
-				pass.Verdict, pass.GrantID = "pass", attester.grant(t)
-				refused(t, h.complete(pass), http.StatusConflict, "ATTESTATION_INPUT_RUNNING")
+			pass := req
+			pass.Verdict = "pass"
+			if role == claim.RoleReviewer {
+				pass.Verdict = "approve"
 			}
+			pass.GrantID = attester.grant(t)
+			refused(t, h.complete(pass), http.StatusConflict, "ATTESTATION_INPUT_RUNNING")
 			req.FailedTasks = []string{"a"}
 			setJoined("another-a-head")
 			req.GrantID = attester.grant(t)
@@ -442,6 +438,25 @@ func (p passInputAfterAttestationRead) Apply(ctx context.Context, subject, key s
 		return corerun.Result[composed.WorkflowEffect]{}, err
 	}
 	return p.CompletionRunner.Apply(ctx, subject, key, event)
+}
+
+func TestAReviewRerunReadsItsInputsAtTheReviewPlace(t *testing.T) {
+	const key = "LEGION-211"
+	h, facts, reviewer, req := attestationHandoffFixture(t, claim.RoleReviewer, nil)
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		task := storedTaskID(t, tx, records, key, 1, "c")
+		if err := records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
+			return err
+		}
+		return records.SetTaskReruns(ctx, tx, key, 1, "c", []int64{1})
+	})
+	req.Verdict, req.GrantID = "approve", reviewer.grant(t)
+	completion(t, h.complete(req))
+	read := lastCompletion(t, facts).AttestationRead
+	if read == nil || read.Task != "c" || read.Position != 1 || read.Entry != 1 || read.Head != req.Commit ||
+		len(read.Inputs) != 2 || read.Inputs["a"] != "source-a" || read.Inputs["b"] != "source-b" {
+		t.Fatalf("review rerun's proof = %+v, want the read of both inputs at c's review step 1", read)
+	}
 }
 
 // A completion of a task whose step waits is refused as ATTESTATION_WAITING, and the refusal names

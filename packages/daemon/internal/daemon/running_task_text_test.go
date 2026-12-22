@@ -299,9 +299,7 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 
 		reviewer := r.worker(claim.RoleReviewer)
 		holdsText(t, "first reviewer", takeText(reviewer), two, one)
-		reviewer.endTurn()
-		r.publishReview(r.number, "CHANGES_REQUESTED")
-		r.waitPhase(phase.Implementing)
+		r.finish(reviewer, "review", reviewCompletion("changes", stepRecordsHead), phase.Implementing)
 
 		holdsText(t, "returned implementer", takeText(fresh), two, one)
 		r.finish(fresh, "implement", api.HandoffCompleteRequest{Summary: "implemented again", Commit: stepRecordsHead}, phase.Reviewing)
@@ -315,9 +313,7 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 			len(refusal.Reasons) != 1 || refusal.Reasons[0].Task != "a" || !strings.Contains(refusal.Reasons[0].Reason, "task a is running") {
 			t.Fatalf("register_plan of version 3, which changes a's steps while it runs, = %d %s, want 409 PLAN_REFUSED naming task a as running", status, body)
 		}
-		reviewer.endTurn()
-		r.approve(reviewer, r.number)
-		r.waitPhase(phase.Merging)
+		r.finish(reviewer, "review", reviewCompletion("approve", stepRecordsHead), phase.Merging)
 		holdsText(t, "retro", takeText(fresh), two, one)
 
 		// The step records in Dispatch count the starts and attempts of a run with no version 2: each

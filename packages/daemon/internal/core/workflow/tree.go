@@ -181,7 +181,7 @@ func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handof
 	s := st.s
 	step := t.Line[t.At-1]
 	from := ended.Phase
-	cause := heldCause(from, ended.Role, movedBack, ended.Why)
+	cause := heldCause(from, ended.Role, movedBack, ended.Why, reason)
 	var children []string
 	for _, child := range s.OpenChildren {
 		if !slices.Contains(children, child.Key) {

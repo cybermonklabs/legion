@@ -13,12 +13,14 @@ import (
 // edited, which it makes no fact of.
 var headRepositoryActions = []string{"opened", "reopened", "synchronize", "edited", "closed", "dequeued", "review_requested", "review_request_removed", "converted_to_draft", "ready_for_review"}
 
+const headRepositoryCommit = "1111111111111111111111111111111111111111"
+
 // headRepositoryPayload is a pull-request event of repo on LEGION-208's branch for action, whose
 // head_repo is head, or none when head is noHeadRepo.
 func headRepositoryPayload(t *testing.T, repo, action string, head any) []byte {
 	t.Helper()
 	payload := map[string]any{"kind": "pr", "repo": repo, "number": "42", "action": action,
-		"head_ref": "legion/LEGION-208", "head_sha": "head", "head_repo": head, "merged": "true", "merge_commit_sha": "merge"}
+		"head_ref": "legion/LEGION-208", "head_sha": headRepositoryCommit, "head_repo": head, "merged": "true", "merge_commit_sha": "merge"}
 	if _, absent := head.(noHeadRepo); absent {
 		delete(payload, "head_repo")
 	}
@@ -118,7 +120,7 @@ func TestAConsumedPullRequestWhoseHeadIsInAnotherRepositoryLogsItsDrop(t *testin
 		logs := &lockedBuffer{}
 		ctx, spec, names, dropped := dropConsumer(t, logs)
 		payload := map[string]any{"kind": "pr", "repo": "sjawhar/legion", "number": "42", "action": "opened",
-			"head_ref": "contributor-change", "head_sha": "head", "head_repo": "contributor/legion"}
+			"head_ref": "contributor-change", "head_sha": headRepositoryCommit, "head_repo": "contributor/legion"}
 		body, err := json.Marshal(payload)
 		if err != nil {
 			t.Fatal(err)

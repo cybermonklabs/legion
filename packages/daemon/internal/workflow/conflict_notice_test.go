@@ -105,25 +105,24 @@ func TestDroppingAMergeRequestTellsTheImplementerOfTheConflict(t *testing.T) {
 	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{})
 	rules := &record.BaseRules{Required: []string{"ci"}}
 	applyRefusingNothing(t, pool, readsAfter(0), conflictingRead(rules))
-	applyRefusingNothing(t, pool, readsAfter(30*time.Second), intake.HandoffComplete{
-		Generation: 1, Issue: key, Role: claim.RoleReviewer, Claim: wakeTokenOf(t, key, claim.RoleReviewer),
-		Commit: conflictHead, Summary: "technical review finished", HandoffRecord: "review-1", HandoffVersion: 1,
-	})
+	report := reviewCompletion(t, pool, key, conflictHead, "pass")
+	report.Summary = "technical review finished"
+	applyRefusingNothing(t, pool, readsAfter(30*time.Second), report)
 	applyRefusingNothing(t, pool, readsAfter(time.Minute), conflictingRead(rules))
 	pr := recordedPR(t, pool, key)
-	if ask, owed := record.OwedMergeForward(pr, storedIssue(t, pool, key), nil, phase.Reviewing); !owed || ask.Asked() != claim.RoleImplementer {
-		t.Fatalf("merge request = %+v, owed = %t; want a request that covers the conflict", ask, owed)
+	if ask, owed := record.OwedMergeForward(pr, storedIssue(t, pool, key), nil, phase.Reviewing); !owed ||
+		ask.Asked() != claim.RoleImplementer || ask.Head != conflictHead || ask.Why != record.ConflictCheckNotGreen ||
+		!reflect.DeepEqual(ask.Checks, []string{"ci"}) {
+		t.Fatalf("merge request = %+v, owed = %t; want the implementer asked to merge %s forward for the missing ci check", ask, owed, conflictHead)
 	}
 	assertRoleMessages(t, pool, key, nil)
 
-	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.PullRequestReview{
-		Repo: pr.Repo, Number: pr.Number, ID: 1, State: "changes_requested", CommitID: conflictHead,
-		Author: testReviewApp, Body: "fix the defect in the change", Submitted: reviewerSubmitted(conflictHead),
-		SubmittedAt: firstConflictRead.Add(2 * time.Minute),
+	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.BackwardMove{
+		Issue: key, Task: report.Task, Requester: report.Role, By: report.Claim, PhaseEntry: report.Entry,
+		To: phase.Implementing, Reason: "fix the defect in the change",
 	})
 	if got := issuePhase(t, pool); got != phase.Implementing {
-		t.Fatalf("phase after requesting changes = %s, want implementing", got)
+		t.Fatalf("phase after moving back = %s, want implementing", got)
 	}
 	pr = recordedPR(t, pool, key)
 	if pr.MergeForward != nil || pr.ConflictingHead != conflictHead {

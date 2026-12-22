@@ -347,7 +347,8 @@ func TestAFailedReviewEndsFailedAndStartsTheImplementerAgain(t *testing.T) {
 	move(t, pool, engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 	before := len(stepWrites(t, pool, "LEGION-208"))
-	move(t, pool, engine, "LEGION-208", TriggerReviewRejected, record.TaskPlace{}, record.PhaseRow{})
+	mustTake(t, "reviewer's request for changes", complete(t, pool, engine, "request-changes",
+		reviewCompletion(t, pool, "LEGION-208", "head", "fail")))
 	writes := stepWrites(t, pool, "LEGION-208")
 	if len(writes) != before+2 {
 		t.Fatalf("the rejection wrote %d step rows, want its end and one start: %+v", len(writes)-before, writes[before:])
@@ -640,28 +641,20 @@ func TestTheEndNamesTheModelThatAnswered(t *testing.T) {
 	}
 }
 
-// The report of a step whose role writes a handoff is the handoff its role's completion named, whichever of that completion
-// and the review event lands first: an event that decides the round first ends the review before
-// the reviewer completes, and the completion then names its handoff on that ended run's record,
-// so one write of the run carries it. That write is the run's: its id, its role, its type, its
-// agent and its generation, for a review this release started and counted (count 1) as for one
-// that ran at the upgrade (count 0), whose end the store gave the count. The review's handoff is
-// the review's alone: the sign-off that ends accepting passes the reviewer's row, and the record
-// of acceptance names no report.
+// Dispatch must get the report on its own review record, not on the acceptance that follows it.
 func TestAReviewsReportIsItsCompletionsWhicheverLandsFirst(t *testing.T) {
 	t.Parallel()
 	const report = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
 	reviewer := treeRoleToken(t, "LEGION-208", claim.RoleReviewer)
 	for _, tc := range []struct {
-		name          string
-		decision      string
-		completeFirst bool
-		want          phase.Phase
+		name, decision, verdict string
+		completeFirst           bool
+		want                    phase.Phase
 	}{
-		{name: "changes requested, then the reviewer completes", decision: "changes_requested", want: phase.Implementing},
-		{name: "the reviewer completes, then changes are requested", decision: "changes_requested", completeFirst: true, want: phase.Implementing},
-		{name: "approved on a clean head, then the reviewer completes", decision: "approved", want: phase.Accepting},
-		{name: "the reviewer completes, then an approval on a clean head", decision: "approved", completeFirst: true, want: phase.Accepting},
+		{name: "GitHub requests changes before the failure", decision: "changes_requested", verdict: "fail", want: phase.Implementing},
+		{name: "GitHub requests changes after the failure", decision: "changes_requested", verdict: "fail", completeFirst: true, want: phase.Implementing},
+		{name: "GitHub approves before the pass", decision: "approved", verdict: "pass", want: phase.Accepting},
+		{name: "GitHub approves after the pass", decision: "approved", verdict: "pass", completeFirst: true, want: phase.Accepting},
 	} {
 		for _, counted := range []bool{true, false} {
 			name := tc.name + ", a review this release counted"
@@ -671,15 +664,10 @@ func TestAReviewsReportIsItsCompletionsWhicheverLandsFirst(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				pool := migratedPool(t)
 				seedReview(t, pool, "green")
-				// The review started under the release before, which counted no start of it
-				// (startedUncounted).
 				startedUncounted(t, pool, "LEGION-208", placeOf("step", 4))
 				engine := testEngine(config.DesignGateRootIssues, nil)
 				var starts int64
 				if counted {
-					// The start this release counted is in the store before the daemon boots, so
-					// it is written with no boot pass before it (factTx); the boot then finds
-					// the run open and opens nothing.
 					factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 						issue, err := engine.store.Issue(ctx, tx, "LEGION-208")
 						if err != nil {
@@ -689,31 +677,31 @@ func TestAReviewsReportIsItsCompletionsWhicheverLandsFirst(t *testing.T) {
 					})
 					starts = 1
 				} else {
-					// The daemon boots and opens the run the release before started.
 					openUncountedRuns(t, pool, engine)
 				}
-				// The reviewer stands on its round's entry (seedRoundOneRows), whose task says it
-				// started its step: on the run that stands, which the start that opened it raised
-				// none on, so a completion after the review moved the issue on is its report.
 				entryOnOpenRun(t, pool, "LEGION-208", placeOf("step", 4),
 					record.RunEntry{Entry: 1, Task: "Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: #42."})
 				apply := applyFacts(t, pool, engine)
+				done := reviewCompletion(t, pool, "LEGION-208", headOne, tc.verdict)
+				done.HandoffRecord = report
 				review := func() {
-					apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: tc.decision, CommitID: headOne, Author: testReviewApp,
-						Body: "the review", Submitted: reviewerSubmitted(headOne)})
+					mustTake(t, "the GitHub review", apply("review", intake.PullRequestReview{Repo: "sjawhar/legion",
+						Number: 42, State: tc.decision, CommitID: headOne, Author: testReviewApp, Body: "the GitHub review",
+						Submitted: submittedAt(done.Claim, headOne, done.Entry)}))
 				}
-				complete := func() {
-					if result := complete(t, pool, engine, "reviewer-handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
-						Claim: reviewClaim, Summary: "reviewed", HandoffRecord: report, HandoffVersion: 1}); result.Refusal != nil {
-						t.Fatalf("the reviewer's completion was refused: %+v", result.Refusal)
-					}
+				submit := func() {
+					mustTake(t, "reviewer completion", apply("reviewer-handoff", done))
 				}
 				if tc.completeFirst {
-					complete()
+					submit()
 					review()
 				} else {
 					review()
-					complete()
+					assertPhase(t, pool, phase.Reviewing)
+					if row := reviewerRow(t, pool); row.Decision != nil || row.Completed() {
+						t.Fatalf("the GitHub review decided the round: %+v", row)
+					}
+					submit()
 				}
 				if got := issueAt(t, pool, "LEGION-208"); got != tc.want {
 					t.Fatalf("LEGION-208 stands at %s, want %s", got, tc.want)
@@ -743,10 +731,8 @@ func TestAReviewsReportIsItsCompletionsWhicheverLandsFirst(t *testing.T) {
 				if len(ends) != 1 || len(reports) != 1 || reports[report] != 1 {
 					t.Fatalf("the writes of the review = %+v with reports %v, want one end and one write naming %s", reviewWrites, reports, report)
 				}
-				// A completion that lands first names its handoff on the end; one that lands after
-				// the end writes the report alone, the one write that is neither start nor end.
-				if tc.completeFirst && (ends[0].Report == nil || len(late) != 0) || !tc.completeFirst && (ends[0].Report != nil || len(late) != 1) {
-					t.Fatalf("the review's end = %+v and its later writes %+v, want the report on the end when the completion landed first, else on one write after it",
+				if ends[0].Report == nil || *ends[0].Report != report || len(late) != 0 {
+					t.Fatalf("the review's end = %+v and its later writes %+v, want the completion's report on the end only",
 						ends[0], late)
 				}
 				if tc.want != phase.Accepting {

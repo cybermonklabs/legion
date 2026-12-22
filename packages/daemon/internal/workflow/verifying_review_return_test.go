@@ -13,16 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A request for changes on a reviewer's round returns its failed input through the engine's own
-// returnAttested (settleReview, rejectedAttestation, transition, engine_transition.go's
-// attesting branch), not the core's. While the issue's merging task m verifies, that return must
-// hold the input as the core's does: nothing returns an input while a task verifies. The reviewer
-// r of a runs unheld at its review step, the record main's unguarded rejoin left; its round reads
-// one input, a, passed at head-a, with a's pull request open, and r's join holds a at head-a. The
-// request for changes at r's head fails a: r's fail attestation of a is written at r's run and
-// join attempt, and a stays passed, waiting for the verifying, with no implementer start owed, and
-// the issue stands in verifying. The control is the same walk with m's pull request still open:
-// nothing verifies, and a goes back to its implementation step.
+// A review completion writes failed evidence for the input it read. The evidence can return
+// the input only when no task verifies; otherwise the input and its reviewer wait.
 func TestARejectedReviewWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 	t.Parallel()
 	for _, merged := range []bool{true, false} {
@@ -45,11 +37,8 @@ func TestARejectedReviewWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 			}
 			startsBefore := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
 
-			rejection := intake.PullRequestReview{Repo: waitRepo, Number: 45, State: "changes_requested", CommitID: "head-r", HeadSHA: "head-r",
-				Author: "maintainer", AuthorCanWrite: true, Body: "A fails its review."}
-			mustTake(t, "the request for changes on r's round", applyFactsRaw(t, rig.pool, rig.engine)("r-rejects-a", rejection))
-
 			run := taskRoleRun(t, rig.pool, rig.engine, waitRoot, "r", claim.RoleReviewer)
+			rejectReview(t, rig, run, "r-rejects-a", "A fails its review.")
 			tasks = tasksOf(t, rig.pool, rig.engine, waitRoot)
 			var failed bool
 			applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -129,9 +118,7 @@ func TestARestartedReviewerWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 	}
 	deliverStart(t, rig.pool, waitRoot, "r", claim.RoleReviewer)
 	startsBefore := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
-	rejection := intake.PullRequestReview{Repo: waitRepo, Number: 45, State: "changes_requested", CommitID: "head-r", HeadSHA: "head-r",
-		Author: "maintainer", AuthorCanWrite: true, Body: "A fails its review."}
-	mustTake(t, "the request for changes on r's round", applyFactsRaw(t, rig.pool, rig.engine)("r-rejects-a", rejection))
+	rejectReview(t, rig, taskRoleRun(t, rig.pool, rig.engine, waitRoot, "r", claim.RoleReviewer), "r-rejects-a", "A fails its review.")
 	a := tasksOf(t, rig.pool, rig.engine, waitRoot)["a"]
 	starts := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
 	if a.State != record.TaskPassed || a.StepWait != record.StepWaitVerifying || a.Counts.Pass != 0 || starts != startsBefore {
@@ -234,14 +221,9 @@ func TestAnApprovedRestartedReviewerDoesNotCloseTheVerifying(t *testing.T) {
 			}
 			restartAttester(t, rig, tc.merged)
 			deliverStart(t, rig.pool, waitRoot, "r", claim.RoleReviewer)
-			report := completedBy(t, waitRoot, claim.RoleReviewer, "rev-r", "r", "")
-			report.Generation, report.Commit, report.HandoffRecord = gen, "head-r", "r-reviewed"
-			report.Entry = taskRoleRun(t, rig.pool, rig.engine, waitRoot, "r", claim.RoleReviewer).Entry.Entry
-			mustTake(t, "r's review of head-r", apply("r-reviewed", report))
-			mustTake(t, "the approval of r's round", apply("r-approved", intake.PullRequestReview{
-				Repo: waitRepo, Number: 45, State: "approved", CommitID: "head-r", HeadSHA: "head-r",
-				Author: "maintainer", AuthorCanWrite: true,
-			}))
+			cleanMergeState(t, rig.pool, waitRepo, 45)
+			run := taskRoleRun(t, rig.pool, rig.engine, waitRoot, "r", claim.RoleReviewer)
+			mustTake(t, "r approves head-r", apply("r-approved", reviewCompletionOfRun(waitRoot, run, "head-r", "pass")))
 			tasks := tasksOf(t, rig.pool, rig.engine, waitRoot)
 			assertTask(t, tasks, "r", record.TaskPassed, stepPlace(1))
 			issue := rig.issue(waitRoot)
@@ -315,10 +297,7 @@ func TestARejectionAfterARestartedAttesterAdvancesStillHoldsItsInput(t *testing.
 			}
 			deliverStart(t, rig.pool, waitRoot, "r", claim.RoleReviewer)
 			before := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
-			mustTake(t, "the request for changes at r's second step", apply("r-rejected", intake.PullRequestReview{
-				Repo: waitRepo, Number: 45, State: "changes_requested", CommitID: "head-r", HeadSHA: "head-r",
-				Author: "maintainer", AuthorCanWrite: true, Body: "A fails its review.",
-			}))
+			rejectReview(t, rig, taskRoleRun(t, rig.pool, rig.engine, waitRoot, "r", claim.RoleReviewer), "r-rejected", "A fails its review.")
 			tasks = tasksOf(t, rig.pool, rig.engine, waitRoot)
 			a := tasks["a"]
 			starts := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
@@ -404,15 +383,8 @@ func TestARestartWhereNothingVerifiesWritesNoOwnState(t *testing.T) {
 	}
 }
 
-// A person's review of the pull request of a reviewer held for the verifying decides nothing. After
-// the request for changes of TestARejectedReviewWhileATaskVerifiesReturnsNoInput, r runs at its
-// review step waiting for the verifying, and a stays passed waiting for it. A second request for
-// changes at r's head stands where r stands, at reviewing, so before the guard it was taken as the
-// round's decision and settled again: the engine's return wrote r's attestation wait over its
-// verifying wait before the hold wrote it back. Now nothing re-attests while a task verifies: the
-// review is no decision of r's round (its row keeps the first decision), and both waits stay. The
-// control is the same two reviews with m's pull request still open: the second is the round's
-// decision, which the probe reads on r's row.
+// A GitHub review cannot replace the reviewer's completion, whether the failed input returned
+// or verification holds it and its reviewer.
 func TestAPersonsReviewOfAReviewerHeldForTheVerifyingDecidesNothing(t *testing.T) {
 	t.Parallel()
 	for _, merged := range []bool{true, false} {
@@ -424,11 +396,7 @@ func TestAPersonsReviewOfAReviewerHeldForTheVerifyingDecidesNothing(t *testing.T
 			t.Parallel()
 			rig := reviewerBesideA(t, merged)
 			rig.engine.cfg.Clock = func() time.Time { return rig.now }
-			review := func(id string, n int64, body string) {
-				mustTake(t, "the request for changes "+id, applyFactsRaw(t, rig.pool, rig.engine)(id, intake.PullRequestReview{Repo: waitRepo,
-					Number: 45, ID: n, SubmittedAt: stepClock.Add(time.Duration(n) * time.Second), State: "changes_requested",
-					CommitID: "head-r", HeadSHA: "head-r", Author: "maintainer", AuthorCanWrite: true, Body: body}))
-			}
+			run := taskRoleRun(t, rig.pool, rig.engine, waitRoot, "r", claim.RoleReviewer)
 			decided := func() string {
 				var body string
 				applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -445,7 +413,7 @@ func TestAPersonsReviewOfAReviewerHeldForTheVerifyingDecidesNothing(t *testing.T
 				})
 				return body
 			}
-			review("r-rejects-a", 1, "A fails its review.")
+			rejectReview(t, rig, run, "r-rejects-a", "A fails its review.")
 			before := tasksOf(t, rig.pool, rig.engine, waitRoot)
 			if merged && (before["r"].StepWait != record.StepWaitVerifying || before["a"].StepWait != record.StepWaitVerifying) {
 				t.Fatalf("after the first request for changes r waits for %q and a for %q, want each held for the verifying",
@@ -456,17 +424,20 @@ func TestAPersonsReviewOfAReviewerHeldForTheVerifyingDecidesNothing(t *testing.T
 			}
 
 			rig.now = rig.now.Add(time.Second)
-			review("r-rejects-a-again", 2, "A fails its review again.")
+			mustSpend(t, "a person's GitHub review", applyFactsRaw(t, rig.pool, rig.engine)("r-review-on-github", intake.PullRequestReview{
+				Repo: waitRepo, Number: 45, ID: 2, SubmittedAt: stepClock.Add(2 * time.Second), State: "changes_requested",
+				CommitID: "head-r", HeadSHA: "head-r", Author: "maintainer", AuthorCanWrite: true, Body: "A fails its review again.",
+			}))
 			after := tasksOf(t, rig.pool, rig.engine, waitRoot)
 			got := decided()
+			if got != "A fails its review." {
+				t.Fatalf("the GitHub review replaced the completion's decision with %q", got)
+			}
 			if !merged {
-				if got != "A fails its review again." {
-					t.Fatalf("with nothing verifying r's row holds the decision %q after the second review, want the second review's", got)
+				if a := after["a"]; a.State != record.TaskRunning || a.Counts.Pass != before["a"].Counts.Pass {
+					t.Fatalf("the GitHub review moved the returned input again: %+v", a)
 				}
 				return
-			}
-			if got != "A fails its review." {
-				t.Fatalf("while m verifies the second review was taken as r's round's decision (%q): a review of a reviewer held for the verifying decides nothing", got)
 			}
 			for _, id := range []string{"a", "r"} {
 				b, a := before[id], after[id]
@@ -483,13 +454,6 @@ func TestAPersonsReviewOfAReviewerHeldForTheVerifyingDecidesNothing(t *testing.T
 	}
 }
 
-// Review 11141's deep probe P4, on the attestation fixture (TestARejectionOfAnAttesterWhoseOwnWorkIsOnMainReturnsNothing's,
-// its own pull request open): a passed, c a reviewer of a running at its step with its reviewer's row completed with a
-// pass, and m, which needs c and merges, done at its merge while the issue's own state is verifying, so m verifies. A
-// maintainer's request for changes on c's own pull request at c's head drives the engine's return (returnAttested,
-// past the skip of an input that is not passed): while m verifies, a is not returned, its pass is not counted, and the
-// issue's own state stays verifying. The control is the same rejection with the own state not verifying: a returns.
-// Before the hold (Job daemon-go-87hp2) the rejection returned a and cleared the own state.
 func TestARejectionOnTheAttestationFixtureReturnsNoInputWhileATaskVerifies(t *testing.T) {
 	t.Parallel()
 	for _, verifying := range []bool{true, false} {
@@ -504,10 +468,7 @@ func TestARejectionOnTheAttestationFixtureReturnsNoInputWhileATaskVerifies(t *te
 				planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "m", steps: []string{"implementer"}, agents: []claim.Agent{"impl-m"}, needs: []string{"c"}, state: record.TaskDone,
 					place: record.TaskPlace{Kind: record.PlaceMerge}})
-			pr := f.pulls["c"]
-			seeded := reviewerRowOf(t, f.pool, f.issue.Key, "c")
-			seeded.CompletedAt, seeded.Verdict = stepClock, "pass"
-			seedPhase(t, f.pool, seeded)
+			deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleReviewer)
 			if verifying {
 				seedRecord(t, f.pool, func(tx pgx.Tx) error {
 					_, err := tx.Exec(t.Context(), `update issues set issue_state = 'verifying' where key = $1`, f.issue.Key)
@@ -522,8 +483,7 @@ func TestARejectionOnTheAttestationFixtureReturnsNoInputWhileATaskVerifies(t *te
 			if verifying && issueRecord(t, f.pool, f.issue.Key).OwnState != record.IssueVerifying {
 				t.Fatalf("premise: the issue's own state = %q, want verifying", issueRecord(t, f.pool, f.issue.Key).OwnState)
 			}
-			mustTake(t, "the rejection of A", applyFactsRaw(t, f.pool, f.engine)("rejection", intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number,
-				State: "changes_requested", CommitID: "head-c", HeadSHA: "head-c", Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}))
+			mustTake(t, "the rejection of A", f.complete("c", claim.RoleReviewer, "rev-c", "fail", "c-rejects-a", "a"))
 			tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
 			a, c := tasks["a"], tasks["c"]
 			issue := issueRecord(t, f.pool, f.issue.Key)
@@ -597,7 +557,14 @@ func reviewerBesideA(t *testing.T, merged bool) *waitRig {
 		return err
 	})
 	seedRunAt(t, rig.pool, waitRoot, gen, record.StepPlace{Task: "r", Kind: record.PlaceStep, Place: 1},
-		agentClaim(t, waitRoot, "rev-r"), record.RunEntry{Entry: 2}, stepClock, true)
+		agentClaim(t, waitRoot, "rev-r"), record.RunEntry{Entry: 2, Task: "Review the joined input."}, stepClock, true)
 	standAsRows(t, rig.pool, waitRoot)
 	return rig
+}
+
+func rejectReview(t *testing.T, rig *waitRig, run record.Run, key, body string) {
+	t.Helper()
+	report := reviewCompletionOfRun(waitRoot, run, "head-r", "fail")
+	report.Report, report.HandoffRecord, report.FailedTasks = body, key, []string{"a"}
+	mustTake(t, "the reviewer requests changes", completeRaw(t, rig.pool, rig.engine, key, report))
 }

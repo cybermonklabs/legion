@@ -215,7 +215,7 @@ theorem mout_step (s : State) (e : Event) (hc : Rows.Contract s) : MOut s (step 
     exact mout_delivered s e.effect hc.1
   by_cases h3 : (e.kind == EventPullRequest) = true
   · simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte]
-    exact mout_pullRequestEvent s e.«at» e.pullRequest hc
+    exact mout_pullRequestStep s e.«at» e.pullRequest hc
   by_cases h4 : (e.kind == EventAgentAvailable) = true
   · simp only [h1, h2, h3, h4, Bool.false_eq_true, ↓reduceIte]
     exact mout_agentAvailable s e.«at» e.agentGeneration none hc.1

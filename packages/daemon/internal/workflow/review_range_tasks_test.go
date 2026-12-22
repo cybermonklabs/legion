@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -13,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -196,12 +196,8 @@ func (r *rangeRig) reviewStarts(what, task string, place int, reviewed string, n
 	}
 }
 
-// decides records the reviewer's own review of the entry of task's review step that stands, of
-// state at head, as the engine's review of it records it (Engine.review) on the reviewer's row
-// where task stands (phaseRowOn): the round's decision, at the head the daemon recorded with it
-// (reviewHead), and that head as the commit the review read, which a review of the entry that
-// stands moves (reviewedCommitStays). The review's handler then moves the task on its decision,
-// which the next startsAt of the test makes.
+// Seed a completed round without starting the next step: this rig tests which previous read the
+// reviewer's next start shows, not how the completion enters that step.
 func (r *rangeRig) decides(task, state, head string) {
 	r.t.Helper()
 	s := r.scope(task)
@@ -210,11 +206,8 @@ func (r *rangeRig) decides(task, state, head string) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	review := intake.PullRequestReview{State: state, Author: testReviewApp,
-		Body: "The review of " + task + ".", Submitted: submittedAt(reviewClaim, head, run.Entry.Entry)}
-	if why := reviewedCommitStays(review, run); why != "" {
-		r.t.Fatalf("the review of %s at %s moves no commit: %s", task, head, why)
-	}
+	reviewing := run.Claim
+	bodyOfReview := "The review of " + task + "."
 	run, _, err = r.records.Store.EndRun(r.t.Context(), r.records.tx, run.Ref, head)
 	if err != nil {
 		r.t.Fatal(err)
@@ -232,10 +225,13 @@ func (r *rangeRig) decides(task, state, head string) {
 		run.Ref.Issue(), int64(run.Ref.Generation()), run.Ref.Task().String(), run.Ref.Kind(), run.Ref.Position(), run.Ref.Starts(), body); err != nil {
 		r.t.Fatal(err)
 	}
-	reviewer.Decision = &record.ReviewDecision{State: state, Body: review.Body, Head: r.engine.reviewHead(review)}
-	if err := recordReview(r.t.Context(), r.records.tx, r.records, s.issue, &reviewer, run, reviewer.Decision.Head); err != nil {
-		r.t.Fatal(err)
+	reviewer.Decision = &record.ReviewDecision{State: state, Body: bodyOfReview, Head: head}
+	reviewer.ReviewedHead = reviewer.Decision.Head
+	reviewer.Reviews = maps.Clone(reviewer.Reviews)
+	if reviewer.Reviews == nil {
+		reviewer.Reviews = map[claim.Token]record.ReviewRead{}
 	}
+	reviewer.Reviews[reviewing] = record.ReviewRead{Head: reviewer.Decision.Head, Entry: run.Entry.Entry}
 	if err := r.records.PutPhase(context.Background(), nil, reviewer); err != nil {
 		r.t.Fatal(err)
 	}

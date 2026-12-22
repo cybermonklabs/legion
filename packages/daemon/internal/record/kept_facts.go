@@ -9,15 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// KeptPullRequestFact is one row of kept_pull_request_facts as the record reads it: a fact of pull
-// request Number of Repo that the daemon did not record when the fact applied, kept for the path
-// that records it (intake's kept.go). Kind names the fact's type, Fact is the fact as JSON, and
-// StreamCreated and StreamSeq are its message's stream position. KeptAt is the consumer's clock when
-// it was kept, which its bound is counted from (intake's keptFactsBound). The row also
-// holds the message that delivered the fact (KeepPullRequestFact), which no read here answers: only
-// the give-up of a kept review GitHub reports gone copies it, in SQL (GiveUpGoneKeptReview).
 type KeptPullRequestFact struct {
-	ID            int64
 	Project       string
 	Repo          string
 	Number        int
@@ -32,16 +24,10 @@ type KeptPullRequestFact struct {
 
 // keptFactColumns is the columns of a kept row that KeptPullRequestFact holds, in the order
 // scanKeptPullRequestFact reads them.
-const keptFactColumns = `id, project, repo, number, kind, source, event_id, stream_created, stream_seq, fact, kept_at`
+const keptFactColumns = `project, repo, number, kind, source, event_id, stream_created, stream_seq, fact, kept_at`
 
-// KeepPullRequestFact writes f, with message, the message that delivered it as a give-up record
-// holds it: the keep writes its consumer, its subject, its stored time, its header block and its
-// payload, so a kept review GitHub reports gone is given up whole and replayable
-// (GiveUpGoneKeptReview). A fact kept already under its project, source and event id writes
-// nothing: its mark (processed_events) makes a redelivery a duplicate before it gets here, so the
-// unique key is a guard and not a path. The message's stored time is truncated to the microseconds
-// PostgreSQL keeps, and an empty payload is written as no bytes, as a give-up record writes them
-// (messageArgs).
+// The processed-event mark owns deduplication. This unique key is a guard,
+// and the message metadata keeps the same precision as the intake failure record.
 func KeepPullRequestFact(ctx context.Context, tx pgx.Tx, f KeptPullRequestFact, message IntakeMessage) error {
 	payload := message.Payload
 	if payload == nil {
@@ -129,30 +115,10 @@ func DeleteExpiredKeptFacts(ctx context.Context, tx pgx.Tx, project string, befo
 	return tag.RowsAffected(), nil
 }
 
-// KeptReviews is every review project kept for pull request number under any of names, read before
-// the transaction that records the pull request so its reads of GitHub are made outside that
-// transaction (intake's resolveKeptReviews). Another project's kept review of the same pull request
-// is none of them: no recording of project takes it (TakeKeptPullRequestFacts).
-func KeptReviews(ctx context.Context, tx pgx.Tx, project string, names []string, number int) ([]KeptPullRequestFact, error) {
-	rows, err := tx.Query(ctx, `select `+keptFactColumns+`
-		from kept_pull_request_facts where project = $3 and kind = 'review' and number = $2 and lower(repo) = any(select lower(n) from unnest($1::text[]) n)
-		order by id`, names, number, project)
-	if err != nil {
-		return nil, fmt.Errorf("read the kept reviews of #%d of %v: %w", number, names, err)
-	}
-	kept, err := pgx.CollectRows(rows, scanKeptPullRequestFact)
-	if err != nil {
-		return nil, fmt.Errorf("read the kept reviews of #%d of %v: %w", number, names, err)
-	}
-	return kept, nil
-}
-
-// scanKeptPullRequestFact is a kept row as TakeKeptPullRequestFacts and KeptReviews read it, the
-// columns keptFactColumns names, in its order.
 func scanKeptPullRequestFact(row pgx.CollectableRow) (KeptPullRequestFact, error) {
 	var f KeptPullRequestFact
 	var seq int64
-	err := row.Scan(&f.ID, &f.Project, &f.Repo, &f.Number, &f.Kind, &f.Source, &f.EventID, &f.StreamCreated, &seq, &f.Fact, &f.KeptAt)
+	err := row.Scan(&f.Project, &f.Repo, &f.Number, &f.Kind, &f.Source, &f.EventID, &f.StreamCreated, &seq, &f.Fact, &f.KeptAt)
 	f.StreamSeq = uint64(seq)
 	return f, err
 }

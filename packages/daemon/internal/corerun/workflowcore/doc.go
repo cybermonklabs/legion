@@ -25,11 +25,11 @@
 //   - Evidence: task_attestations (PutAttestation per new row). Told: the attestation's marks of the
 //     issue's generation (record.ProcessedUnder; MarkProcessed per new mark).
 //   - PullRequest, Linked, Implementer: for a report or a pull request event, the task's pull request
-//     as the engine's completion reads it, every review and merge-state field of it, its check line
-//     (Engine.HeadChecks), working copy (Engine.WorkingCopyArg) and review_on_github
-//     (Engine.CommentReviews); the open linked pull requests
-//     (Engine.LinkedPullRequests), whose changed decisions Save writes (Engine.PutLinkedDecision);
-//     the task's implementer (Engine.TaskWorker).
+//     as the engine's completion reads it, every review and merge-state field of it, its base, the
+//     newest deciding review it consumed and its approval (S3), its check line (Engine.HeadChecks),
+//     working copy (Engine.WorkingCopyArg) and review_on_github (Engine.CommentReviews); the open
+//     linked pull requests (Engine.LinkedPullRequests); Save writes each changed review record of
+//     either (Engine.PutPullRequestReview); the task's implementer (Engine.TaskWorker).
 //   - OpenChildren (Engine.ChildrenOpen), Beneath (record.WorkBeneath), Resting
 //     (record.RestingRoots).
 //   - Tasks: plan_tasks and plan_steps of the issue's generation. A task's line is its steps, then
@@ -67,8 +67,11 @@
 //     where the work stands, the report the step follows and the move's reason or a failed input's
 //     (Engine.AttestationReport), naming the owe effect's id; the apply fails where the run the
 //     start opened is not at the entry owed. A move no carrier enters is written as any move.
+//     An in-place rerun uses Engine.StartRerunStep and leaves the task at its merge.
+//     bind_approval and carry_defects write before an owed start uses them.
 //   - take_merge: queued like an owed start; the engine's own move into the merge place
 //     (Engine.EnterStep), which writes the merge step whole, starts no merger and takes the merge.
+//     If the task is already at the merge, Engine.TakeMergeInPlace takes it without entering again.
 //   - owe_entry: Engine.SendOwedEntryOfStep. end_step: Engine.NameStepEnd, then the queued starts.
 //     report_step: Engine.ReportEndedStep. rate_retro: Engine.RateRetro. judge_close:
 //     Engine.JudgeClose. read_merge_state: Engine.ReadMergeStateOnCommit. await_children:
@@ -79,5 +82,6 @@
 //   - late_review, read_attestations, join: the failed report to the input's worker and, if it
 //     shares an active return, that return's task text; the ancestry read unless queued already;
 //     the join's task_branch row and the start it holds.
+//     read_forward queues the read of whether only merges of main lead from a pass to its new head.
 //   - refuse: answered in the result (AnswerOf). open, close and moot: kept for the composed step.
 package workflowcore

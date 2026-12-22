@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -97,21 +99,27 @@ func completedReviewer(handoff string) record.PhaseRow {
 		Summary: "reviewed", CompletedAt: time.Date(2026, 10, 8, 22, 16, 6, 0, time.UTC)}
 }
 
-// reviewerDecision is the state of CAPTURE-1's recorded review decision, "" for none.
-func reviewerDecision(t *testing.T, pool *store.Pool) string {
+// The fact-level fixtures do not open a worker stream. Record the task delivery that the stream
+// would give the existing run before using its entry in the completion fact.
+func givenReviewFact(t testing.TB, ctx context.Context, pool *store.Pool, records record.Store, fact intake.HandoffComplete) intake.HandoffComplete {
 	t.Helper()
-	var state string
-	if err := pool.QueryRow(context.Background(),
-		`select coalesce((select decision->>'state' from phases where issue = 'CAPTURE-1' and role = 'reviewer'), '')`).Scan(&state); err != nil {
-		t.Fatalf("read CAPTURE-1's review decision: %v", err)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		run, found, err := records.RunOfClaim(ctx, tx, fact.Issue, fact.Generation, fact.Claim)
+		if err != nil {
+			return err
+		}
+		if !found || run.Entry.Entry == 0 || run.Entry.Task == "" {
+			return fmt.Errorf("no review entry for %s's claim %s", fact.Issue, fact.Claim)
+		}
+		fact.Entry = run.Entry.Entry
+		if run.Entry.Given != "" {
+			return nil
+		}
+		return records.GiveRunTask(ctx, tx, run.Ref, run.Entry.Task, run.Entry.GivenPull)
+	}); err != nil {
+		t.Fatalf("give the review run its task: %v", err)
 	}
-	return state
-}
-
-// submittedFor is the daemon's record of a review submitted for by at head while by served entry,
-// as the review submission route applies it (intake.PullRequestReview.Submitted).
-func submittedFor(by claim.Token, head string, entry int64) *record.SubmittedReview {
-	return &record.SubmittedReview{Claim: by, Head: head, Entry: entry}
+	return fact
 }
 
 // submitReview is a role submitting req through the daemon's route (`POST /legion/v1/reviews/submit`),

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // legionPullRequest says what is wrong with pull, the one pull request the fake holds, as the one
@@ -87,8 +88,22 @@ func TestEachShapeOfTaskGetsThePullRequestR2Names(t *testing.T) {
 			case len(pulls) != 0:
 				t.Fatalf("the pull requests GitHub holds = %+v, want none for task %s", pulls, tc.task)
 			}
-			if facts := handler.facts(); len(facts) != 1 {
-				t.Fatalf("the row of task %s applied %#v, want the end of its join", tc.task, facts)
+			facts := handler.facts()
+			if tc.want {
+				if len(facts) != 2 {
+					t.Fatalf("the row of task %s applied %#v, want the opened pull request before the end of its join", tc.task, facts)
+				}
+				opened, ok := facts[0].(intake.PullRequestOpened)
+				if !ok || opened.Number != pulls[0].Number || opened.HeadSHA != rig.github.Head(t, rig.branch(t, tc.task)) {
+					t.Fatalf("first fact = %#v, want the opened pull request at the joined head", facts[0])
+				}
+				facts = facts[1:]
+			}
+			if len(facts) != 1 {
+				t.Fatalf("the row of task %s applied %#v after the pull request check, want the end of its join", tc.task, facts)
+			}
+			if joined, ok := facts[0].(intake.TaskJoined); !ok || joined.Task != tc.task {
+				t.Fatalf("last fact = %#v, want the end of task %s's join", facts[0], tc.task)
 			}
 			if len(rig.task(t, tc.task).Needs) == 0 {
 				if head := rig.github.Head(t, rig.branch(t, tc.task)); head != main {
@@ -149,6 +164,49 @@ func TestASinkWithNoImplementationStepGetsItsPullRequestFromLegion(t *testing.T)
 			t.Fatalf("the pull requests GitHub holds = %+v, want none: e's branch holds nothing main lacks", pulls)
 		}
 	})
+}
+
+func TestAnIntegrationPullRequestIsRecordedBeforeTheFirstAttesterStarts(t *testing.T) {
+	t.Parallel()
+	issue := taskBranchIssue
+	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "c", needs: []string{"a"}, stepType: stepplan.TypeReview})
+	head := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "input\n"}, "A's passed work")
+	ctx := t.Context()
+	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := rig.records.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, time.Now(), true); err != nil {
+			return err
+		}
+		if err := rig.records.MoveTask(ctx, tx, storedTaskID(t, tx, rig.records, issue.Key, issue.Generation, "a"),
+			record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskDone); err != nil {
+			return err
+		}
+		if err := rig.records.SetPassedHead(ctx, tx, issue.Key, issue.Generation, "a", head); err != nil {
+			return err
+		}
+		return rig.records.KeepWaitedStart(ctx, tx, issue.Key, issue.Generation, "c", record.WaitedStart{StartFirst: true})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The fake serves GitHub's create response but sends no opened webhook.
+	rig.run(t, "c")
+	pulls := rig.github.PullRequests()
+	if len(pulls) != 1 {
+		t.Fatalf("GitHub holds %+v, want an open pull request of the integration task", pulls)
+	}
+	task := rig.task(t, "c")
+	var run record.Run
+	var found bool
+	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
+		run, found, err = rig.records.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := record.AttestationPull{Repo: issue.GitHubRepo, Number: pulls[0].Number, Head: task.JoinedHead}
+	if !found || !run.PullRequest.Names(want.Repo, want.Number) || len(run.AttestationPulls) != 1 || run.AttestationPulls[0] != want {
+		t.Fatalf("first attesting run names %+v and snapshots %+v (found %t), want %+v before the webhook",
+			run.PullRequest, run.AttestationPulls, found, want)
+	}
 }
 
 // The opener acts for the current attempt of a task's join alone, since it runs after the

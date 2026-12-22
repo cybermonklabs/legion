@@ -202,8 +202,7 @@ func (h applyFuncHandler) Apply(ctx context.Context, tx pgx.Tx, fact Fact) (Resu
 // Control: decode a kind as another type, or drop a kind from decodeKept, and that kind fails.
 func TestEachKeptKindsFactRoundTripsThroughItsKeptRow(t *testing.T) {
 	t.Parallel()
-	for _, fact := range []Fact{PullRequestSynchronized{}, PullRequestClosed{}, PullRequestMerged{}, PullRequestDequeued{},
-		PullRequestReview{}, PullRequestChecks{}} {
+	for _, fact := range []Fact{PullRequestSynchronized{}, PullRequestClosed{}, PullRequestMerged{}, PullRequestDequeued{}, PullRequestChecks{}} {
 		filled := reflect.New(reflect.TypeOf(fact)).Elem()
 		fillEveryField(t, filled, reflect.TypeOf(fact).Name())
 		fact = filled.Interface().(Fact)
@@ -224,6 +223,19 @@ func TestEachKeptKindsFactRoundTripsThroughItsKeptRow(t *testing.T) {
 				t.Fatalf("the kept %s fact came back as %+v, want %+v", kind, decoded, fact)
 			}
 		})
+	}
+}
+
+func TestAKeptLegacyReviewRequestsAFreshMergeStateRead(t *testing.T) {
+	t.Parallel()
+	raw := []byte(`{"Repo":"acme/widgets","Number":42,"ID":901,"State":"approved","CommitID":"approved-commit","HeadSHA":"observed-head","AuthorCanWrite":true}`)
+	got, err := decodeKept("review", raw)
+	want := PullRequestReviewRequests{Repo: "acme/widgets", Number: 42, HeadSHA: "observed-head"}
+	if got != want || err != nil {
+		t.Fatalf("decode kept review = (%T %+v, %v), want %+v", got, got, err, want)
+	}
+	if _, err := decodeKept("review", []byte(`{"Number":"42"}`)); err == nil {
+		t.Fatal("decoding a kept review with a non-numeric pull request number succeeded")
 	}
 }
 

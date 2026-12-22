@@ -688,20 +688,34 @@ type unholding struct {
 }
 
 func (u unholding) Apply(ctx context.Context, subject, key string, e composed.WorkflowEvent) (corerun.Result[composed.WorkflowEffect], error) {
-	if u.retry[subject] {
-		if err := store.Transact(ctx, u.pool, func(ctx context.Context, tx pgx.Tx) error {
-			records := record.NewStore()
-			issue, err := records.Issue(ctx, tx, subject)
-			if err != nil || issue == nil || issue.Phase != phase.Held || issue.Hold == nil {
-				return err
-			}
-			_, err = recordtest.SeedAt(ctx, tx, records, *issue, issue.Hold.From)
-			return err
-		}); err != nil {
-			return corerun.Result[composed.WorkflowEffect]{}, err
-		}
+	if err := u.unhold(ctx, subject); err != nil {
+		return corerun.Result[composed.WorkflowEffect]{}, err
 	}
 	return u.CompletionRunner.Apply(ctx, subject, key, e)
+}
+
+func (u unholding) ApplyJudged(ctx context.Context, subject, key string, e composed.WorkflowEvent,
+	keeps func([]composed.WorkflowEffect) bool) (corerun.Result[composed.WorkflowEffect], error) {
+	if err := u.unhold(ctx, subject); err != nil {
+		return corerun.Result[composed.WorkflowEffect]{}, err
+	}
+	return u.CompletionRunner.ApplyJudged(ctx, subject, key, e, keeps)
+}
+
+// unhold gives subject, where the seam names it and it stands held, the phase it was held from.
+func (u unholding) unhold(ctx context.Context, subject string) error {
+	if !u.retry[subject] {
+		return nil
+	}
+	return store.Transact(ctx, u.pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		issue, err := records.Issue(ctx, tx, subject)
+		if err != nil || issue == nil || issue.Phase != phase.Held || issue.Hold == nil {
+			return err
+		}
+		_, err = recordtest.SeedAt(ctx, tx, records, *issue, issue.Hold.From)
+		return err
+	})
 }
 
 // ratedStepRecords is how many of the step records key's outbox holds carry a rating of the plan.
@@ -854,26 +868,19 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 	}
 }
 
-// A completion ends the retro only while its role works the retro. The reviewer's own approval
-// moves the issue on before the reviewer's completion lands (the review event takes reviewing to
-// its task's next step, accepting in the default steps this issue walks), and the architect's
-// sign-off takes it on to retro, since the acceptance is the task's last step there, so the
-// reviewer's late completion of reviewing finds the issue in retro and is recorded on its own row
-// (the workflow core's left-phase rule), ending nothing. From a plugin that must rate, it is not asked for a
-// rating; carrying one, it is refused PLAN_RATING_UNEXPECTED, naming reviewing, with nothing
-// recorded. The same completion without the rating is then taken on the reviewer's row, and the
-// issue stays in retro unrated.
+// The rating belongs to the retro's completion, not a late review report.
 func TestALateCompletionWhileTheIssueStandsInRetroEndsNoRetro(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
 	seedApproval(t, h, "LEGION-208", "ccddee")
 	reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
 	markPhaseStarted(t, h, "LEGION-208", claim.RoleReviewer)
+	takeTask(t, h, reviewer.token, "outbox:left-review", "Review the change.", 1, 1)
 	if got := pluginContractOf(t, h, reviewer.token); got < PlanRatingContract {
 		t.Fatalf("the reviewer's plugin declared contract %d, below PlanRatingContract %d: this case proves nothing", got, PlanRatingContract)
 	}
 	own := reviewer.report("review", 1)
-	late := HandoffCompleteRequest{Summary: "approved", Report: own}
+	late := HandoffCompleteRequest{Summary: "approved", Commit: "ccddee", Verdict: "approve", Report: own}
 
 	rated := late
 	rated.GrantID, rated.PlanRating, rated.PlanReason = reviewer.grant(t), new(4), new("The plan fit the work.")

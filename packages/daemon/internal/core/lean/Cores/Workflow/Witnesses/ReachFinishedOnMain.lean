@@ -237,7 +237,7 @@ theorem acts1_ok : FactActs step 210 [] [] r0 [] acts1 := by
 
 /-- `c`'s fail of `a` at `h0`, at its second join attempt. -/
 def cFailA : Attestation :=
-  { task := "a", attester := "c", position := 1, entry := 3, attempt := 2, sourceHead := "h0", readHead := "hc0",
+  { task := "a", attester := "c", position := 1, entry := 3, stepID := "", attempt := 2, sourceHead := "h0", readHead := "hc0",
     verdict := VerdictFail, report := "rec-c3" }
 
 /-- Fact 1 as the copy takes it: `a` runs again at its implementation step, its start owed, its passed head kept; `c`
@@ -387,7 +387,7 @@ theorem acts5_ok : FactActs step 610 [] [] r4 [] (acts5 r4) := by
 
 /-- `c`'s pass of `a` at `h1`, at its third join attempt. -/
 def cPassA : Attestation :=
-  { task := "a", attester := "c", position := 1, entry := 3, attempt := 3, sourceHead := "h1", readHead := "hc1",
+  { task := "a", attester := "c", position := 1, entry := 3, stepID := "", attempt := 3, sourceHead := "h1", readHead := "hc1",
     verdict := VerdictPass, report := "rec-c4" }
 
 /-- `a` has no next move in `r5`, whatever notices reach: it passed (not idle, no join or agent wait), its read of `h1`

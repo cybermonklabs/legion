@@ -31,6 +31,7 @@ go_test(
         "reentrant_test.go",
         "runner_test.go",
         "settle_test.go",
+        "state_in_test.go",
         "tally_test.go",
     ],
     # Its tests need the Postgres server LEGION_TEST_PG_DSN names, and the sandbox reaches no

@@ -315,8 +315,8 @@ func pnHeldStarts(t *testing.T) []pnHeldStart {
 			fact: intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester, Claim: pwRoleToken(t, spParent, claim.RoleTester), Summary: "every check passed",
 				Verdict: "pass", Commit: "head-42", HandoffRecord: "test-1", HandoffVersion: 1},
 			cause: "the tester completed testing"},
-		{start: phase.Accepting, from: phase.Reviewing, seed: func(t *testing.T, pool *pgxpool.Pool) { pwReviewed(t, pool) }, source: "github",
-			fact: pwReview("APPROVED", "the change is right"), cause: "a review approved the head"},
+		{start: phase.Accepting, from: phase.Reviewing, seed: func(t *testing.T, pool *pgxpool.Pool) { seedReviewEntry(t, pool, spParent) },
+			source: "api", fact: reviewCompletion(spParent, pwRoleToken(t, spParent, claim.RoleReviewer), "pass"), cause: "a review approved the head"},
 	}
 }
 
@@ -1426,9 +1426,9 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				pwApplied(t, pool, admission, "api", "tested", intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester,
 					Claim: pwRoleToken(t, spParent, claim.RoleTester), Summary: "every check passed", Verdict: "pass", Commit: "head-42", HandoffRecord: "test-1", HandoffVersion: 1})
 				reviewing := pnWorkerStart(t, pool, spParent, claim.RoleReviewer)
-				named := reviewround.RoundSentence("")
+				named := " Pull request heads at launch: acme/widgets#42 at head-42." + reviewround.RoundSentence("")
 				if !strings.HasSuffix(reviewing.Task, named) {
-					t.Fatalf("the reviewer's start after the tester's pass = %+v, want its task ending with its round's sentences %q", reviewing, named)
+					t.Fatalf("the reviewer's start after the tester's pass = %+v, want its task ending with the launch heads and round %q", reviewing, named)
 				}
 				putWorkerClaim(t, pool, spParent, spParent, claim.RoleReviewer, 1, supervise.StateWorking, "")
 				pwDeliver(t, pool, spParent, pwRoleToken(t, spParent, claim.RoleReviewer), reviewing)
@@ -1467,7 +1467,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 					t.Fatalf("the reviewer's task after the return = %q, want the held task %q followed by %q", work, wait.Task, named)
 				}
 				if wait.Task != composed {
-					t.Fatalf("the held task = %q, want the task the reviewer was given as it was composed, %q, with none of its round's sentences", wait.Task, composed)
+					t.Fatalf("the held task = %q, want the composed task %q without its old launch heads or round", wait.Task, composed)
 				}
 			})
 		}

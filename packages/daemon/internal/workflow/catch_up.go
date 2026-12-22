@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -446,10 +447,32 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		e.gaveNoTask(ctx, fact, at, ReadyNoTaskCompleted)
 		return nil
 	}
-	// The resume task writes the reports of the steps before from the ready's read of the rows
-	// (standingPart), so the composition reads them no second time. It is composed for the role's
-	// own step, a later step of a join among them (TaskScope.of).
-	resume, err := e.resumeTaskFrom(ctx, tx, scope.of(role), rows)
+	work := scope.of(role)
+	pull, err := e.readTaskPull(ctx, tx, work, taskPull{})
+	if err != nil {
+		return err
+	}
+	resume, err := e.resumeTaskOn(ctx, tx, work, rows, pull)
+	if err != nil {
+		return err
+	}
+	if step, ok := standingStep(work); ok && step.typ == plan.TypeReview {
+		// A restored review can have an open run with no entry. Its verdict needs a real assignment.
+		if entry.Entry.Entry == 0 {
+			raised, resume, err := e.enter(ctx, tx, &work, role, resume, at, false, nil, decidedPull(pull.row))
+			if err != nil {
+				return err
+			}
+			return e.started(ctx, tx, work, role, resume, raised, startMarks{roundNamed: true, reasserts: true})
+		}
+		if entry.Ref.Generation() == issue.Generation && entry.Mark == record.RunOpen &&
+			entry.Claim == token && entry.Entry.Given == "" {
+			if err := e.store.GiveRunTask(ctx, tx, entry.Ref, resume, pull.snapshot()); err != nil {
+				return err
+			}
+		}
+	}
+	resume, err = e.withBaseMergeRun(ctx, tx, issue, work.workPhase(), resume+attestationPullLine(entry.AttestationPulls))
 	if err != nil {
 		return err
 	}

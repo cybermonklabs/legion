@@ -189,6 +189,10 @@ func (e *Engine) startOne(ctx context.Context, tx pgx.Tx, s TaskScope, role clai
 	if err != nil {
 		return err
 	}
+	step, _ := record.StepAt(s.walk.Steps, s.walk.Place)
+	if capturesLaunchHeads(s, s.walk.Place, step.Type) {
+		pull.attestationPulls = attestationPullsAt(s, pull.row, at.linkedPullRows)
+	}
 	entry, sent, err := e.enter(ctx, tx, &s, role, startTaskOf(begun, s.issue, at), begun.StepWaitFrom, begun.StartMovedBack, nil, pull)
 	if err != nil {
 		return err
@@ -433,6 +437,8 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 // holds it on a wait of the new generation where that agent is busy. A start the issue's wait on
 // its open children holds, and any start in a tree that lingers, is not made, as the hand-on of a
 // waiting step makes none there.
+// A rerun's wait is kept on its task's merge row, not at the step to start; the core's settle
+// starts that rerun at its own place instead.
 func (e *Engine) StartCarriedAgentWaits(ctx context.Context, tx pgx.Tx, issue record.Issue, from uint64) error {
 	left, err := e.store.Plan(ctx, tx, issue.Key, from)
 	if err != nil || left == nil {
@@ -443,7 +449,8 @@ func (e *Engine) StartCarriedAgentWaits(ctx context.Context, tx pgx.Tx, issue re
 		return err
 	}
 	for _, row := range left.Tasks {
-		if row.State != record.TaskRunning || row.StepWait != record.StepWaitAgent {
+		if row.State != record.TaskRunning || row.StepWait != record.StepWaitAgent ||
+			row.Place.Kind == record.PlaceMerge && len(row.Reruns) > 0 {
 			continue
 		}
 		s, err := e.scopeOf(ctx, tx, issue, row.Task)

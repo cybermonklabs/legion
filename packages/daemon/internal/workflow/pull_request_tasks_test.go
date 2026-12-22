@@ -61,20 +61,8 @@ func assertOtherRowsKept(t *testing.T, what string, number int, before, after ma
 	}
 }
 
-// The facts of the pull request on the issue's branch reach the task that holds that branch,
-// whatever task its row was recorded under: #42 is recorded on legion/LEGION-208, as the release
-// before recorded every row, and task a holds legion/LEGION-208 (its row names it, as the first task
-// to start takes it; or its row names none, as a task started at the release, while z, which
-// waits, names none either). a stands at its reviewer's step, b at its tester's on
-// legion/LEGION-208.b, whose pull request is #45. The issue stands in testing, b's phase. A CI
-// settlement of #42 is told to a's reviewer, the implementer and the architect, and never to b's
-// tester; a person's request for changes on #42 returns a to its implementer's step, leaves b
-// testing, and is recorded on #42's row. Neither fact changes #45's row.
-//
-// The fault it catches is a fact of a pull request read on the issue's own standing rather than on
-// the task whose branch the pull request is on (its control reads the issue's first running task),
-// and a write of a pull request row keyed by the issue alone (its control, under which #45's row
-// takes #42's writes).
+// The issue's aggregate phase is b's testing, but #42 is on a's branch even if a's older task
+// row has no branch. Routing by aggregate phase would tell the wrong workers about #42's CI.
 func TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -111,40 +99,25 @@ func TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt(t *test
 			settled := pullRequestsOf(t, pool, root.Key)
 			assertOtherRowsKept(t, "the settlement of #42", 42, seeded, settled)
 
-			changes := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "changes_requested", CommitID: "head",
-				Author: "a-writer", AuthorCanWrite: true, Body: "rename it", SubmittedAt: time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)}
-			mustTake(t, "the request for changes on #42", apply("changes", changes))
+			run := seedRunAt(t, pool, root.Key, root.Generation, stepPlace(2).StepPlace("a"),
+				agentClaim(t, root.Key, "reviewer"), record.RunEntry{Entry: 1, Task: "Review task a."}, stepClock, true)
+			mustTake(t, "the reviewer of #42 requests changes", apply("changes", reviewCompletionOfRun(root.Key, run, "head", "fail")))
 			tasks := tasksOf(t, pool, engine, root.Key)
 			assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
 			assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
 			assertTask(t, tasks, "z", record.TaskWaiting, record.TaskPlace{})
 			reviewed := pullRequestsOf(t, pool, root.Key)
-			if got := reviewed[42].ReviewSeen; got.ID != changes.ID || !got.SubmittedAt.Equal(changes.SubmittedAt) {
-				t.Fatalf("#42 has seen the review %+v, want review %d of %s: the request for changes is recorded on its own row", got, changes.ID, changes.SubmittedAt)
+			if row := taskRoleRow(t, pool, engine, root.Key, "a", claim.RoleReviewer); row.Decision == nil ||
+				row.Decision.State != "changes_requested" || row.Decision.Head != "head" {
+				t.Fatalf("task a's reviewer row = %+v, want its changes verdict at #42's head", row)
 			}
 			assertOtherRowsKept(t, "the request for changes on #42", 42, settled, reviewed)
 		})
 	}
 }
 
-// Each fact of a task's pull request reaches that task, and a fact of a done task's pull request
-// moves no task. Task a stands at its tester's step and b at its reviewer's, each with its own pull
-// request on its own branch (a's #44, b's #45); c is done and keeps its pull request #46 open, on
-// the issue's branch, which it took; z needs all three and waits. The issue stands in reviewing, b's
-// phase. A CI settlement of a's head is told to a's tester, the implementer whose code it ran on and
-// the architect, each message naming a's pull request and head, and never to b's reviewer. A
-// person's request for changes on b's pull request returns b to its implementer's step and leaves
-// a testing. A request for changes on c's pull request is recorded on c's row and moves no task.
-// Each fact writes its own pull request's row and leaves the other two as they were.
-//
-// Each of a and b runs a step of its own role: two tasks whose steps share a role share that
-// role's phases row, which is keyed by the issue and the role.
-//
-// The fault it catches is a fact of one task's pull request read as the issue's, or as another
-// task's (its control: the read of a pull request fact's task answers the issue's first running
-// task, a, so the request for changes on b's pull request is read at a's testing and returns
-// nothing), and a write keyed by the issue alone (its control, under which the other rows take
-// each fact's writes).
+// A CI settlement and a completion must each use the task they name, even when another task
+// determines the issue's phase. A GitHub review on a done task must not change any request.
 func TestAReviewOfOneTasksPullRequestMovesThatTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -156,6 +129,10 @@ func TestAReviewOfOneTasksPullRequestMovesThatTask(t *testing.T) {
 		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "z", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
 	seedTaskPRs(t, pool, root.Key, "a", "b", "c")
+	// c takes the issue's own branch, which stepRoot opened #42 on; GitHub holds one open pull
+	// request of a branch onto a base at a time, so the root's #42 is closed and c's own is #46.
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestClosed, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
+		Branch: claim.IssueBranch(root.Key), HeadSHA: "head", Failing: []string{}})
 	apply := applyFacts(t, pool, engine)
 
 	seeded := pullRequestsOf(t, pool, root.Key)
@@ -177,12 +154,16 @@ func TestAReviewOfOneTasksPullRequestMovesThatTask(t *testing.T) {
 	settled := pullRequestsOf(t, pool, root.Key)
 	assertOtherRowsKept(t, "the settlement of a's head", 44, seeded, settled)
 
-	changes := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 45, ID: 1, State: "changes_requested", CommitID: "head-b",
-		Author: "a-writer", AuthorCanWrite: true, Body: "rename it", SubmittedAt: time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)}
-	mustTake(t, "the request for changes on b's pull request", apply("b-changes", changes))
+	run := seedRunAt(t, pool, root.Key, root.Generation, stepPlace(2).StepPlace("b"),
+		agentClaim(t, root.Key, "reviewer"), record.RunEntry{Entry: 1, Task: "Review task b."}, stepClock, true)
+	mustTake(t, "the reviewer of b's pull request requests changes", apply("b-changes", reviewCompletionOfRun(root.Key, run, "head-b", "fail")))
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
 	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(2))
+	if row := taskRoleRow(t, pool, engine, root.Key, "b", claim.RoleReviewer); row.Decision == nil ||
+		row.Decision.State != "changes_requested" || row.Decision.Head != "head-b" {
+		t.Fatalf("task b's reviewer row = %+v, want its changes verdict at #45's head", row)
+	}
 	reviewed := pullRequestsOf(t, pool, root.Key)
 	assertOtherRowsKept(t, "the request for changes on b's pull request", 45, settled, reviewed)
 
@@ -190,8 +171,8 @@ func TestAReviewOfOneTasksPullRequestMovesThatTask(t *testing.T) {
 		Author: "a-writer", AuthorCanWrite: true, Body: "rename it too", SubmittedAt: time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)}
 	mustTake(t, "the request for changes on c's pull request", apply("c-changes", done))
 	last := pullRequestsOf(t, pool, root.Key)
-	if got := last[46].ReviewSeen; got.ID != done.ID || !got.SubmittedAt.Equal(done.SubmittedAt) {
-		t.Fatalf("c's pull request has seen the review %+v, want review %d of %s: a fact of a done task's pull request is recorded", got, done.ID, done.SubmittedAt)
+	if !reflect.DeepEqual(last[46], reviewed[46]) {
+		t.Fatalf("GitHub review on #46 changed its pull request from %+v to %+v", reviewed[46], last[46])
 	}
 	assertOtherRowsKept(t, "the request for changes on c's pull request", 46, reviewed, last)
 	tasks = tasksOf(t, pool, engine, root.Key)

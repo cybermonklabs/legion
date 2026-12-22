@@ -337,23 +337,15 @@ func TestAnAgentThatComesBackToItsTaskIsToldWhatItNeverTook(t *testing.T) {
 	})
 }
 
-// requestChanges is key's reviewer requesting changes to the head it reviews and completing its
-// phase, as the handoff route applies it once the review is recorded on its phases row: the round
-// ends rejected, and key goes back to its step of the type implementation. Each request names a
-// handoff record and an event of its own, by the entry the reviewer's run stands on
-// (roleEntryRun), so a reviewer that requests changes twice in one generation completes twice
-// (complete names one of each for the phase and generation).
 func (r *newsPathRig) requestChanges(key string) {
 	r.t.Helper()
-	row := rolePhaseRow(r.t, r.pool, key, claim.RoleReviewer)
-	row.Decision = &record.ReviewDecision{State: "changes_requested", Head: pathHead(key), Body: "Change the widget."}
-	r.inTx(func(tx pgx.Tx) error { return r.records.PutPhase(r.ctx, tx, row) })
 	entry := roleEntryRun(r.t, r.pool, key, claim.RoleReviewer).Entry.Entry
 	issue := readIssue(r.t, r.pool, key)
 	word, _, _ := phase.Handoff(phase.Reviewing)
 	fact := intake.HandoffComplete{Generation: issue.Generation, Issue: key, Role: claim.RoleReviewer,
-		Claim: mustClaimToken(r.t, key, claim.RoleReviewer), Summary: "changes requested", Commit: pathHead(key),
+		Claim: mustClaimToken(r.t, key, claim.RoleReviewer), Verdict: "fail", Summary: "Change the widget.", Commit: pathHead(key),
 		HandoffRecord: fmt.Sprintf("%s-%d-entry-%d", word, issue.Generation, entry), HandoffVersion: 1}
+	fact = givenReviewFact(r.t, r.ctx, r.pool, r.records, fact)
 	applyCompletion(r.t, r.pool, fmt.Sprintf("request-changes-%s-%d-%d", key, issue.Generation, entry), fact, r.engine, r.admission)
 	if after := readIssue(r.t, r.pool, key); after.Phase != phase.Implementing {
 		r.t.Fatalf("%s stands in %s after its reviewer requested changes, want implementing", key, after.Phase)

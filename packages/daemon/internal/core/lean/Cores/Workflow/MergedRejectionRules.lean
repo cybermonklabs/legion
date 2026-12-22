@@ -14,7 +14,9 @@ changes a task whose own pull request merged to main except to close it (22:52Z)
   request did not merge to main and, for a task that implements nothing, only while some input it attests is not on
   main by its own pull request. `rejectedAttestation_rule` proves it of the copy.
 - `TellRule` states the tell over any tell function: where `rejectionTell` names a case, a told record of its kind
-  stands afterwards, so the reviewer was told, now or before. `tellRejection_rule` proves it of the copy.
+  stands afterwards, so the reviewer was told, now or before. `tellRejection_rule` proves it of the copy. The cases
+  include the engine's clarification of a decided rejection that names no failed input (`ToldFailureClarification`,
+  `ClarifyFailure.lean`), which `Faults/ClarifySilent.lean` plants silent.
 
 `Faults/MergedRejection.lean` plants the copy's functions at `origin/infra-6532/s2-on-cutover` 324e7d84, which
 break each rule on rows 8 and site 4 of the model-coverage report of 2026-12-17.
@@ -123,11 +125,28 @@ theorem tellReviewerOnce_told (st : Stepping) (t : Task) (row : Row) (other : Na
       exact ⟨_, mem_putTold_self _ _, rfl⟩
     · exact ⟨_, mem_putTold_self _ _, rfl⟩
 
+theorem tellClarification_told (st : Stepping) (t : Task) (row : Row) (inputs : List String) :
+    ∃ m ∈ (tellClarification st t row inputs).s.told, m.kind = ToldFailureClarification := by
+  unfold tellClarification
+  dsimp only [Id.run, pure, bind]
+  split
+  · rename_i hc
+    exact ⟨_, List.contains_iff_mem.mp hc, rfl⟩
+  · split
+    · rw [told_emit]
+      exact ⟨_, mem_putTold_self _ _, rfl⟩
+    · exact ⟨_, mem_putTold_self _ _, rfl⟩
+
 theorem tellRejection_rule : TellRule tellRejection := by
-  intro st t row other k hk
+  rintro st t row other ⟨kind, failed⟩ hk
   unfold tellRejection
   rw [hk]
-  exact tellReviewerOnce_told _ _ _ _ _ _
+  dsimp only
+  split
+  · rename_i hc
+    obtain ⟨m, hm, hmk⟩ := tellClarification_told st t row failed
+    exact ⟨m, hm, hmk.trans (beq_iff_eq.mp hc).symm⟩
+  · exact tellReviewerOnce_told _ _ _ _ _ _
 
 /-- info: 'Workflow.MergedRejectionRules.rejectedAttestation_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rejectedAttestation_rule

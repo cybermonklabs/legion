@@ -489,44 +489,27 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return "", err
 	}
-	// The retry settles the review's round only where the reviewer's step runs: in reviewing, and
-	// at a join whose reviewer's step runs (TaskScope.reviewOpen). At a join whose reviewer waits
-	// for its agent or has reported, the round settles at the fact that ends it - the reviewer's
-	// completion, a review, a pull request event or a merge-state read (settleReview, which reports
-	// the reviewer's step through reportJoined) - and the join moves at settleJoin once each of its
-	// steps has reported; the hand-on only starts the step. At a join the round's end is the
-	// review step's report (settleReview), which moves the task only once each step of the join has
-	// reported: where the task still stands at the join after it, the retry goes on and starts the
-	// steps that have not reported, on the plan as that report left it.
 	stuck := ""
 	if s.reviewOpen() {
-		reviewer, err := e.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleReviewer)
-		if err != nil {
-			return "", err
-		}
-		// The retry tells nothing of a stuck round: passed as its own before, it is stuck the same way.
-		pulls, err := e.roundPullsOn(ctx, tx, s, pr)
-		if err != nil {
-			return "", err
-		}
-		r := e.reviewRound(s.roundAt(), reviewer, pulls)
-		settled, err := e.settleRound(ctx, tx, s, reviewer, pulls, r, "")
-		if err != nil {
-			return "", err
-		}
-		if settled {
-			if !s.walk.joins() {
-				return e.phaseNow(ctx, tx, issue)
+		if pr != nil {
+			if err := e.roundChanged(ctx, tx, s, "retry", *pr, byRetry); err != nil {
+				return "", err
 			}
 			if s, err = e.scopeAgain(ctx, tx, s); err != nil {
 				return "", err
 			}
-			if s.at() != from || !s.walk.joins() {
+			if s.at() != from || !s.walk.joins() && !s.reviewOpen() {
 				return e.phaseNow(ctx, tx, issue)
 			}
 		}
-		if r.outcome == roundStuck {
-			stuck = ": " + r.reason
+		// A round with only linked pull requests can also be stuck. Read its reason without
+		// sending the owner a second notice, so the reviewer can submit the missing decision.
+		why, err := e.coreEvents.StuckReason(ctx, tx, issue.Key, s.taskID.String())
+		if err != nil {
+			return "", err
+		}
+		if why != "" {
+			stuck = ": " + why
 		}
 	}
 	// Retry each unreported step. Only the reviewer's task includes the reason its round is stuck.

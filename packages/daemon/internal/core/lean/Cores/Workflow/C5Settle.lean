@@ -432,6 +432,35 @@ theorem AddsOwes.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim
   clear hpre
   repeat' adds_step
 
+/-- S3: telling the merger emits a role message, no run-end effect, and owes nothing. -/
+theorem AddsOwes.tellMerger {a x : Stepping} {ti : Nat} (h : AddsOwes a x) : AddsOwes a (tellMerger x ti) := by
+  ok_unfold [Workflow.tellMerger]
+  repeat' adds_step
+
+/-- S3 (point 3): a stale step's held start withdraws its owed start as superseded and waits. -/
+theorem AddsOwes.holdRerun {a x : Stepping} {view : Task} {step : LineStep} {claim reason : String}
+    (h : AddsOwes a x) : AddsOwes a (holdRerun x view step claim reason) := by
+  ok_unfold [Workflow.holdRerun]
+  repeat' adds_step
+
+/-- S3 (points 1-3): a stale step's start owes it by an owe, or holds it. -/
+theorem AddsOwes.rerunStart {a x : Stepping} {view : Task} {step : LineStep} {claim reason : String}
+    (h : AddsOwes a x) : AddsOwes a (rerunStart x view step claim reason) := by
+  ok_unfold [Workflow.rerunStart]
+  repeat' adds_step
+
+/-- S3 (points 1-3): the first stale step runs again in place; the tasks are kept. -/
+theorem AddsOwes.oweRerun {a x : Stepping} {ti : Nat} {why : String} (h : AddsOwes a x) :
+    AddsOwes a (oweRerun x ti why) := by
+  ok_unfold [Workflow.oweRerun]
+  repeat' adds_step
+
+/-- S3: after an entry at a merging step, the first stale step runs again and the merger is told. -/
+theorem AddsOwes.afterEntry {a x : Stepping} {t : Task} {step : LineStep} (h : AddsOwes a x) :
+    AddsOwes a (afterEntry x t step) := by
+  ok_unfold [Workflow.afterEntry]
+  repeat' adds_step
+
 theorem AddsOwes.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
     {ended : Notice} {fresh : Bool} (h : AddsOwes a x) : AddsOwes a (enter x t movedBack carried reason ended fresh) := by
   ok_unfold [Workflow.enter]

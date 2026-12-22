@@ -85,7 +85,7 @@ func TestAHookFiresOnTheMovesItSelects(t *testing.T) {
 			drive: func() {
 				marksConflicting(t, pool, engine, headOne)
 				asksMergeAfterTechnicalReview(t, pool, engine, "conflict", headOne)
-				reviewAppRequestsChanges(t, pool, engine, "conflict", headOne)
+				reviewerRequestsChanges(t, pool, engine, "conflict", headOne)
 			},
 			everyMove:  []int{5},
 			reviewLoop: []int{3},

@@ -304,7 +304,7 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		seedKeptSlotPlan(t, pool, work, 2, "implementer", "reviewer")
 		competing(t, pool, competitor)
 
-		pwApplied(t, pool, admission, "github", "approval-"+work, pwReview("APPROVED", "the change is right"))
+		pwApplied(t, pool, admission, "api", "approval-"+work, approvingCompletion(t, pool, work))
 		standsIn(t, pool, work, phase.Retro, "a task with no acceptance step goes from its review to its retro")
 		if got := issue(t, pool, work).SlotBinding; got == nil || got.Task != "a" {
 			t.Fatalf("binding after the approval = %+v, want one of task a", got)

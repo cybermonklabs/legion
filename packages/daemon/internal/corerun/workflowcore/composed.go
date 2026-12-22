@@ -127,8 +127,35 @@ func (c composedCore) Load(ctx context.Context, tx pgx.Tx, subject string, event
 	if err != nil {
 		return composed.WorkflowState{}, err
 	}
+	issueState.Tasks = withRounds(subject, issueState.Tasks, state.Table)
 	state.Issues = []workflow.State{issueState}
 	return state, nil
+}
+
+// withRounds loads the open review episodes from the obligation table; task records do not store
+// them separately.
+func withRounds(issue string, tasks []workflow.Task, table composed.Table) []workflow.Task {
+	var out []workflow.Task
+	for i, t := range tasks {
+		subject := workflow.RoundSubject(issue, t.ID)
+		round := t.Round
+		for _, e := range table.Entries {
+			if e.ID.Kind == workflow.ObligationRound && e.ID.Subject == subject && e.ID.Episode > round {
+				round = e.ID.Episode
+			}
+		}
+		if round == t.Round {
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(tasks)
+		}
+		out[i].Round = round
+	}
+	if out == nil {
+		return tasks
+	}
+	return out
 }
 
 func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject string, state composed.WorkflowState,
@@ -156,7 +183,7 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 	if err := c.bindOwedIdentities(ctx, tx, subject, state, next, effects); err != nil {
 		return composed.WorkflowState{}, nil, err
 	}
-	if err := c.keepAcceptedRows(ctx, tx, subject, effects); err != nil {
+	if err := c.keepStartReads(ctx, tx, subject, effects); err != nil {
 		return composed.WorkflowState{}, nil, err
 	}
 	return next, effects, nil
@@ -393,9 +420,11 @@ func (c composedCore) startErrorOf(ctx context.Context, tx pgx.Tx, project strin
 // locked holds no row (LockComposition creates it, '{}'), and reads as that empty table, as a read of
 // the state before any apply (corerun.Runner.StateIn) finds it.
 func (c composedCore) readProject(ctx context.Context, tx pgx.Tx, project string) (composed.WorkflowState, error) {
-	body := []byte("{}")
-	err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`, Name, project).Scan(&body)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	var body []byte
+	if err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`, Name, project).Scan(&body); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return composed.WorkflowState{}, nil
+		}
 		return composed.WorkflowState{}, err
 	}
 	state, err := decodeProjectState(body)

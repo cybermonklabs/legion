@@ -101,9 +101,13 @@ func (r *outbox) conflictConfirm(ctx context.Context, row record.OutboxRow, payl
 		if pull.Merged {
 			r.log.Info("outbox conflict confirm: GitHub answered merged; the merge is applied",
 				append(attributes, "readHead", pull.Head.SHA, "base", pull.Base.Ref, "mergeCommit", pull.MergeCommitSHA, "mergedAt", pull.MergedAt)...)
+			commits, err := readMergedHeadCommits(ctx, r.log, r.recordedHeadCommits, pr.Repo, pr.Number, pull.Head.SHA)
+			if err != nil {
+				return err
+			}
 			if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("conflict-confirm-merged:%s:%d:%d", row.Issue, row.ID, attempt),
 				intake.PullRequestMerged{Repo: pr.Repo, Number: pr.Number, MergeSHA: pull.MergeCommitSHA,
-					HeadSHA: pull.Head.SHA, Base: pull.Base.Ref, MergedAt: pull.MergedAt}, r.handlers...); err != nil {
+					HeadSHA: pull.Head.SHA, Base: pull.Base.Ref, MergedAt: pull.MergedAt, Commits: commits}, r.handlers...); err != nil {
 				return fmt.Errorf("apply the merge from the second read of %s's pull request #%d: %w", row.Issue, payload.Number, err)
 			}
 			return nil

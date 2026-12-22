@@ -151,8 +151,59 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	s.RunningAgentsKnown = true
 	for _, step := range running {
-		s.RunningAgents = append(s.RunningAgents, workflow.AgentOccupant{Task: step.Task, Place: occupantPlace(lines, step), Agent: string(step.Agent),
-			ClaimAgent: string(step.RunsAsAgent), ChildrenHeld: record.StartHeldByChildren(*issue, stored, step.Task, step.Phase)})
+		occupant := workflow.AgentOccupant{Task: step.Task, Place: occupantPlace(lines, step), Agent: string(step.Agent),
+			ClaimAgent: string(step.RunsAsAgent), ChildrenHeld: record.StartHeldByChildren(*issue, stored, step.Task, step.Phase)}
+		// A task at its merge whose stale step runs again holds that step's agent, and a merge
+		// reserves none; while that step waits for its agent the task holds none (S3; the S3 note's
+		// running snapshot, CHECK's runner contract: the rerun's start remembers its agent).
+		if l, ok := lineOfRun(lines, step.Task); ok && rerunAt(l) != 0 {
+			if rerunWait(l) {
+				continue
+			}
+			at := rerunAt(l)
+			ti := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.ID == l.task.Task })
+			if ti < 0 || at > int64(len(s.Tasks[ti].Line)) {
+				continue
+			}
+			line := s.Tasks[ti].Line[at-1]
+			claimed, err := claimAt(*issue, l, line)
+			if err != nil {
+				return workflow.State{}, err
+			}
+			occupant.Place, occupant.Agent, occupant.ClaimAgent = at, line.Agent, cmp.Or(line.ClaimAgent, claimed)
+			occupant.ChildrenHeld = record.StartHeldByChildren(*issue, stored, l.task.Task, l.phases[at-1])
+		}
+		s.RunningAgents = append(s.RunningAgents, occupant)
+	}
+	// A task that waits at its merge for its attestation or its join is in no running row
+	// (RunningColumn reads only a step that waits for nothing), yet a stale step of it that runs
+	// again in place holds its agent: the rerun's start remembers that agent, and an agent read free
+	// here would be given out a second time after a restart (CHECK's S3OnMain finding A2).
+	listed := len(s.RunningAgents)
+	for _, l := range lines {
+		at := rerunAt(l)
+		if at == 0 || rerunWait(l) || l.task.StepWait == record.StepWaitNone ||
+			slices.ContainsFunc(s.RunningAgents, func(o workflow.AgentOccupant) bool { return o.Task == l.task.Task }) {
+			continue
+		}
+		ti := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.ID == l.task.Task })
+		if ti < 0 || at > int64(len(s.Tasks[ti].Line)) || s.Tasks[ti].State != workflow.TaskRunning && s.Tasks[ti].State != workflow.TaskHeld {
+			continue
+		}
+		line := s.Tasks[ti].Line[at-1]
+		claimed, err := claimAt(*issue, l, line)
+		if err != nil {
+			return workflow.State{}, err
+		}
+		s.RunningAgents = append(s.RunningAgents, workflow.AgentOccupant{Task: l.task.Task, Place: at, Agent: line.Agent,
+			ClaimAgent: cmp.Or(line.ClaimAgent, claimed), ChildrenHeld: record.StartHeldByChildren(*issue, stored, l.task.Task, l.phases[at-1])})
+	}
+	// The running column's order is the task id's bytes, then the place (RunningColumn), which the
+	// copy reads its running agents in; a waiting task's rerun keeps that order.
+	if len(s.RunningAgents) > listed {
+		slices.SortStableFunc(s.RunningAgents, func(x, y workflow.AgentOccupant) int {
+			return cmp.Or(strings.Compare(x.Task, y.Task), cmp.Compare(x.Place, y.Place))
+		})
 	}
 	if s.Rows, err = c.rows(ctx, tx, *issue, lines); err != nil {
 		return workflow.State{}, err
@@ -195,19 +246,32 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	switch e.Kind {
 	case workflow.EventReport:
-		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), &s)
+		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), nil, &s)
 		if err == nil {
 			s.Receipts, err = receipts(ctx, tx, *issue, e.Report)
 		}
 	case workflow.EventPullRequest:
-		err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s)
+		var reviewFallback *record.PullRequest
+		if e.PullRequest.Cause == workflow.CauseDeferredReviewExpired {
+			reviewFallback, _ = ctx.Value(deferredReviewPullKey{}).(*record.PullRequest)
+		}
+		if err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, reviewFallback, &s); err == nil {
+			// The handler wrote the head it moved the pull request to before this event: the state
+			// reads the task's own pull request at the head it stood at before (Events.PullRequest's
+			// before), as the copy's state stands before its event, so the core sees the move.
+			if head, ok := priorHead(ctx); ok && s.OwnsPullRequest(e.PullRequest.PullRequest) {
+				s.PullRequest.Head = head
+			}
+		}
 	case workflow.EventSettle:
 		if task, ok := settleSubject(s); ok {
-			err = c.subjectOf(ctx, tx, *issue, stored, task, &s)
+			err = c.subjectOf(ctx, tx, *issue, stored, task, nil, &s)
 		}
+	case workflow.EventStaleCheck:
+		err = c.subjectOf(ctx, tx, *issue, stored, e.CheckTask, nil, &s)
 	case workflow.EventSignOff:
 		if refusal, accepted := workflow.SignOffJudgement(s, e.SignOffTask); refusal == nil {
-			err = c.subjectOf(ctx, tx, *issue, stored, accepted, &s)
+			err = c.subjectOf(ctx, tx, *issue, stored, accepted, nil, &s)
 		}
 	case workflow.EventBackward:
 		// The architect's move is fenced on the run of accepting its route read (State.OpenStep): the
@@ -334,6 +398,15 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
+	if len(l.task.Reruns) > 0 {
+		t.Reruns = slices.Clone(l.task.Reruns)
+	}
+	// The record's wait of a task at its merge whose first rerun waits for its agent is that rerun's
+	// wait (rerunWait, agentWaiters): the task itself waits for nothing (CHECK's runner contract:
+	// the task stays at its merge, running, wait "").
+	if rerunWait(l) {
+		t.Wait = ""
+	}
 	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
 	if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {
 		queued, err := c.store.TaskBranchQueued(ctx, tx, issue.Key, issue.Generation, l.task.Task, l.task.JoinAttempt)
@@ -432,14 +505,16 @@ func (c Core) retroHeldTold(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 }
 
 // subjectOf reads what the core reads of task, the task the event names: its pull request, the
-// issue's linked pull requests beside it, and the claim of its implementer. A run that began
-// before a correction moved the issue can name a pull request of the repository the issue left,
-// which is none of the issue's (workflow.Engine.LeftBehind): its close or merge, written on its row
-// alone, told nobody and moves no task, so the core reads the task as naming none.
-func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, s *workflow.State) error {
+// issue's linked pull requests beside it, and the claim of its implementer. Only a review round
+// can take its observed, non-linked pull request when no own row was read for the task. The
+// completion and implementing gate need the run's explicit absence, not a substitute row.
+func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, reviewFallback *record.PullRequest, s *workflow.State) error {
 	pr, err := c.pullRequestRow(ctx, tx, issue.Key, stored, task)
 	if err != nil {
 		return err
+	}
+	if pr == nil {
+		pr = reviewFallback
 	}
 	if pr != nil && c.flow.LeftBehind(&issue, pr) {
 		pr = nil
@@ -496,8 +571,8 @@ func (c Core) tree(ctx context.Context, tx pgx.Tx, issue record.Issue, s *workfl
 func evidenceOf(stored []record.Attestation) []workflow.Attestation {
 	var evidence []workflow.Attestation
 	for _, a := range stored {
-		evidence = append(evidence, workflow.Attestation{Task: a.Task, Attester: a.Attester, Position: int64(a.Position), Entry: a.Entry,
-			Attempt: int64(a.Attempt), SourceHead: a.SourceHead, ReadHead: a.ReadHead, Verdict: a.Verdict, Report: a.Report})
+		evidence = append(evidence, workflow.Attestation{Task: a.Task, Attester: a.Attester, Position: int64(a.Position), Entry: a.Entry, StepID: a.Step,
+			Attempt: int64(a.Attempt), SourceHead: a.SourceHead, ReadHead: a.ReadHead, Verdict: a.Verdict, Report: a.Report, ReturnTo: int64(a.ReturnTo)})
 	}
 	slices.SortFunc(evidence, func(x, y workflow.Attestation) int {
 		return cmp.Or(cmp.Compare(x.Task, y.Task), cmp.Compare(x.Attester, y.Attester), cmp.Compare(x.Position, y.Position))
@@ -798,7 +873,8 @@ func (c Core) entries(ctx context.Context, tx pgx.Tx, issue string) ([]workflow.
 // Phase, the phase its start recorded (record.Run.Phase); Given says its entry holds the task its
 // start wrote (record.RunEntry.Task); Reviewed is the head it proves a review read
 // (Engine.ProvenReview); ReviewType that its start kept a step of the type review; BeforeWait that
-// it started before the issue began to wait on its children (issues.children_waited_at).
+// it started before the issue began to wait on its children (issues.children_waited_at). The run's
+// pull request can differ from the task's preferred pull request, which is not evidence of what ran.
 func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.Run, bool) {
 	if run.Ref.Generation() != issue.Generation {
 		return workflow.Run{}, false
@@ -808,10 +884,43 @@ func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.
 		return workflow.Run{}, false
 	}
 	ran, _ := run.Phase()
+	var pull int64
+	if run.PullRequest != nil {
+		pull = int64(run.PullRequest.Number)
+	}
 	return workflow.Run{Task: l.task.Task, Place: l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}),
-		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
+		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, StepID: run.Kept.ID, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
 		Reviewed: c.flow.ProvenReview(run), Phase: workflow.Phase(ran), ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
-		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt)}, true
+		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt),
+		RaisedAt:   raisedAt(run), PullRequest: pull, LinkedPulls: linkedPullReads(run)}, true
+}
+
+func linkedPullReads(run record.Run) []workflow.PullRead {
+	if run.AttestationPulls == nil {
+		return nil
+	}
+	repo, number := run.Entry.GivenPull.Repo, run.Entry.GivenPull.Number
+	if !run.Entry.GivenPull.Known && run.PullRequest != nil {
+		repo, number = run.PullRequest.Repo, run.PullRequest.Number
+	}
+	linked := []workflow.PullRead{}
+	for _, read := range run.AttestationPulls {
+		if read.Number == number && strings.EqualFold(read.Repo, repo) {
+			continue
+		}
+		linked = append(linked, workflow.PullRead{Repo: read.Repo, Number: int64(read.Number), Head: read.Head})
+	}
+	return linked
+}
+
+// raisedAt is when run's entry was raised: its start moment where its start raised an entry
+// (record.RunEntry: "The run's start moment is when the entry was raised"), 0 where it raised none
+// or the record holds no moment.
+func raisedAt(run record.Run) core.Time {
+	if run.Entry.Entry == 0 {
+		return 0
+	}
+	return TimeOf(run.StartedAt)
 }
 
 // pullRequestRow is the pull request of task as the engine's completion reads it: the one the
@@ -835,15 +944,19 @@ func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, store
 // pullRequestOf is pr as the core reads it: its state, head and draft flag, its name, task and
 // branch, the working copy a task names for it, whether it merged into another issue's branch, its
 // merge forward, its pushes, GitHub's last reads of its merge state with the evidence beside them,
-// the check runs on its head, the review decision it holds of its own, and the project's
-// review_on_github.
+// the check runs on its head, the review decision it holds of its own, the project's
+// review_on_github, and since S3 its base, the newest deciding review it consumed
+// (record.PullRequest.ReviewSeen) and its approval, with why it last reset and the merger's mark
+// (R13 v117).
 func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.PullRequest {
 	read := workflow.PullRequest{State: string(pr.State), Head: pr.HeadSHA, Draft: pr.Draft, Repo: pr.Repo, Number: int64(pr.Number),
 		Task: pr.Task, Branch: pr.Branch, MergedIntoIssueBase: pr.MergedIntoIssueBase, WorkingCopy: c.flow.WorkingCopyArg(issue, pr.Branch),
 		MergeForward: mergeForwardOf(pr.MergeForward), MergeState: string(pr.MergeState), Mergeability: string(pr.Mergeability),
 		HeadChecks: string(pr.HeadChecks), Checks: c.flow.HeadChecks(pr), NullMergeableReads: int64(pr.NullMergeableReads),
 		NullMergeableSince: TimeOf(pr.NullMergeableSince), StateReadAt: TimeOf(pr.StateReadAt), EvidenceReadAt: TimeOf(pr.EvidenceReadAt),
-		ConflictingHead: pr.ConflictingHead, Decision: decisionOf(pr.ReviewDecision), CommentReviews: c.flow.CommentReviews()}
+		ConflictingHead: pr.ConflictingHead, Decision: decisionOf(pr.ReviewDecision),
+		Base: pr.Base, SeenAt: TimeOf(pr.ReviewSeen.SubmittedAt), SeenID: pr.ReviewSeen.ID, CommentReviews: c.flow.CommentReviews()}
+	read.Approval, read.ResetWhy, read.MergerTold = approvalOf(pr.Approval)
 	for _, push := range pr.Pushes {
 		read.Pushes = append(read.Pushes, workflow.Push{Before: push.Before, SHA: push.SHA})
 	}
@@ -892,7 +1005,8 @@ func decisionOf(d *record.ReviewDecision) workflow.ReviewDecision {
 		return workflow.ReviewDecision{}
 	}
 	read := workflow.ReviewDecision{State: d.State, Head: d.Head, Body: d.Body, Person: d.Person, Refused: d.Refused,
-		ToldHead: d.ToldStuckHead, ToldState: string(d.ToldStuckState)}
+		ToldHead: d.ToldStuckHead, ToldState: string(d.ToldStuckState), Review: d.Review, Entry: d.Entry, Base: d.Base,
+		Stuck: slices.Clone(d.Stuck)}
 	if deferred := d.DeferredStuck; deferred != nil {
 		read.Deferred = workflow.DeferredStuck{Repo: deferred.Repo, Number: int64(deferred.Number), Head: deferred.Head,
 			Record: deferred.HandoffRecord, Version: int64(deferred.HandoffVersion)}
@@ -901,6 +1015,15 @@ func decisionOf(d *record.ReviewDecision) workflow.ReviewDecision {
 		read.Told = append(read.Told, workflow.StuckTold{State: string(told.State), Hold: string(told.Hold)})
 	}
 	return read
+}
+
+// approvalOf is a as the core reads the approval of a task's own pull request (R13 v117): yes or no,
+// why it last reset and the merger's mark; the zero approval for none.
+func approvalOf(a *record.Approval) (approval workflow.Approval, resetWhy, mergerTold string) {
+	if a == nil {
+		return workflow.Approval{}, "", ""
+	}
+	return workflow.Approval{Yes: a.Yes, Head: a.Head}, a.ResetWhy, a.MergerTold
 }
 
 // reviewsOf is each claim's review read of a phases row, by claim; nil for none.

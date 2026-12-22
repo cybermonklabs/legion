@@ -1469,11 +1469,18 @@ func nullOutlived(nulls int, since, last, at time.Time) bool {
 
 // MergeAnswerIncomplete says whether GitHub's answer about merging a head, as a read gives it, is
 // one the readers read again before they leave the head (daemon's climbMergeState and the base's
-// batch): `unknown`, which GitHub answers while it computes the merge state; and `blocked` with a
-// part of the answer MergeOutcomeOf needs missing - mergeability not computed (`mergeable` null),
+// batch): `unknown`, which GitHub answers while it computes the merge state; an answer whose
+// `mergeable` is null (record.MergeabilityUnknown), whatever merge state GitHub names beside it;
+// and `blocked` with a part of the answer MergeOutcomeOf needs missing - mergeability not computed,
 // or no rollup of the head's checks or no count of its review requests in the answer. Any other
-// answer is one the round can decide on, and the readers stop at it.
+// answer is one the round can decide on, and the readers stop at it. A `dirty` beside `mergeable`
+// null is no conflict GitHub computed, and a deferred technical read at a conflicting head waits for
+// a read that confirms the conflict (CoreDeletions gap 9), so the readers read it again until GitHub
+// computes one.
 func MergeAnswerIncomplete(answer record.PullRequest) bool {
+	if answer.Mergeability == record.MergeabilityUnknown {
+		return true
+	}
 	switch answer.MergeState {
 	case record.MergeStateUnknown:
 		return true
@@ -1711,12 +1718,15 @@ func technicalReviewNeedsMerge(pr *record.PullRequest, rules *record.BaseRules) 
 	return ""
 }
 
-// ReviewedConflictingHead reports a technical handoff at the current open, conflicting head
-// without a decision that advances or returns the review.
+// ReviewedConflictingHead marks a report after which a confirmed conflict can prevent the
+// approved round from reaching a mergeable head. A failed review needs implementation instead.
 func ReviewedConflictingHead(reviewer *record.PhaseRow, pr *record.PullRequest) bool {
-	return reviewer != nil && pr != nil && pr.State == record.PullRequestOpen && ConflictRound(*pr) &&
-		reviewer.HandoffRecord != "" && reviewer.HandoffCommit == pr.HeadSHA &&
-		(reviewer.Decision == nil || reviewer.Decision.State == "")
+	if reviewer == nil || pr == nil || pr.State != record.PullRequestOpen || !ConflictRound(*pr) ||
+		reviewer.HandoffRecord == "" || reviewer.HandoffCommit != pr.HeadSHA {
+		return false
+	}
+	d := reviewer.Decision
+	return d == nil || d.State == "" || d.State == "approved" && d.Head == pr.HeadSHA && d.Review == 0 && !d.Person
 }
 
 func hasCheckResultAtHead(pr *record.PullRequest, required string) bool {

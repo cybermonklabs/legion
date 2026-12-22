@@ -27,6 +27,18 @@ func signOff(s State, at core.Time, task string) (State, []Effect) {
 		return st.refuse(409, code, words)
 	}
 	t := s.Tasks[ti]
+	if place := rerunAcceptance(t); place != 0 {
+		step, _ := stepAt(t, place)
+		head := t.PullHead
+		if head == "" && s.PullRequest.Task == t.ID {
+			head = s.PullRequest.Head
+		}
+		t.JoinedHead = head
+		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		st.closeOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == place && o.Role == step.Role }, core.Advanced)
+		st.rerunPassed(ti, place, StepRecord{Task: t.ID, Place: place, Role: step.Role, Claim: claimOf(s, t, place), Commit: head})
+		return st.s, st.effects
+	}
 	st.s.Rows = putRow(st.s.Rows, signedOffRow(s, t, at))
 	st.settleAttestations()
 	return st.s, st.effects
@@ -79,6 +91,15 @@ func signOffJudged(s State, task string) (code, words string, ti int) {
 	return "", "", ti
 }
 
+func rerunAcceptance(t Task) int64 {
+	if standing(t) == Merging && len(t.Reruns) != 0 && rerunWaits(t, t.Reruns[0]) {
+		if step, _ := stepAt(t, t.Reruns[0]); step.Phase == Accepting {
+			return t.Reruns[0]
+		}
+	}
+	return 0
+}
+
 // signOffTaskOf is the task a sign-off of task acts on, "" where the call names none, as the
 // engine's actScope finds it: its index, or the refusal's code and words. A named task of a run
 // with no plan rows (the loader's one task with no id), a named task the plan does not hold, or one
@@ -94,7 +115,7 @@ func signOffTaskOf(s State, task string) (ti int, code, words string) {
 		if !ok {
 			return 0, taskNotAtPhase, taskNotAtPhaseWords(s.Issue, task, "", Accepting)
 		}
-		if stands := taskStandingOf(s, s.Tasks[i]); stands != Accepting {
+		if stands := taskStandingOf(s, s.Tasks[i]); stands != Accepting && rerunAcceptance(s.Tasks[i]) == 0 {
 			return 0, taskNotAtPhase, taskNotAtPhaseWords(s.Issue, task, stands, Accepting)
 		}
 		return i, "", ""
@@ -118,7 +139,7 @@ func signOffTaskOf(s State, task string) (ti int, code, words string) {
 func acceptingTasks(s State) []int {
 	var accepting []int
 	for i, t := range s.Tasks {
-		if taskStandingOf(s, t) == Accepting {
+		if taskStandingOf(s, t) == Accepting || rerunAcceptance(t) != 0 {
 			accepting = append(accepting, i)
 		}
 	}

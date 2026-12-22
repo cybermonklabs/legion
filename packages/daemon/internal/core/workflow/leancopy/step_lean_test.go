@@ -3301,7 +3301,7 @@ func caseAttesting() workflow.State {
 		Runs: []workflow.Run{
 			{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/impl-a", Entry: 1, Given: true},
 			{Task: "b", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/impl-b", Entry: 2, Given: true},
-			{Task: "c", Place: 1, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Entry: 1, Given: true},
+			{Task: "c", Place: 1, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Entry: 1, StepID: "run-c", Given: true},
 			{Task: "d", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/impl-d", Entry: 3, Given: true},
 		},
 		Rows: []workflow.Row{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/impl-a", Commit: "a1", Record: "rec-a",
@@ -4107,6 +4107,11 @@ func stepCases() []stepCase {
 					t.Fatalf("the failure told %+v, owed %+v and left a %s, c waiting %q, %d told; want d told, a's work owed back with its failure at a1, a running, c waiting for attestation and one head told",
 						tell, owed, s.Tasks[0].State, s.Tasks[2].Wait, len(s.Told))
 				}
+				if !slices.ContainsFunc(s.Evidence, func(a workflow.Attestation) bool {
+					return a.Task == "a" && a.Attester == "c" && a.Verdict == workflow.VerdictFail && a.StepID == "run-c"
+				}) {
+					t.Fatalf("evidence %+v: want c's failure of a to name run-c", s.Evidence)
+				}
 			},
 		},
 		{
@@ -4143,11 +4148,13 @@ func stepCases() []stepCase {
 			start:  conflicting,
 			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "the undecided completion at the conflicting head", effects[0], workflow.EffectClose, workflow.EffectRound,
+				// A round that waits on GitHub's merge state holds no obligation, so the completion asks
+				// no round (INFRA-6532 spec R7, revised 2026-12-19; the copy's witness_completion_waits).
+				wantKinds(t, "the undecided completion at the conflicting head", effects[0], workflow.EffectClose,
 					workflow.EffectReadMergeState)
 				want := workflow.DeferredStuck{Repo: genRepo, Number: 42, Head: "h2", Record: "rec-review", Version: 1}
-				if got := states[0].Rows[3].Decision.Deferred; got != want || effects[0][2].Read != (workflow.PullRequestKey{Repo: genRepo, Number: 42}) {
-					t.Fatalf("the completion deferred %+v and read %+v; want %+v and %s#42", got, effects[0][2].Read, want, genRepo)
+				if got := states[0].Rows[3].Decision.Deferred; got != want || effects[0][1].Read != (workflow.PullRequestKey{Repo: genRepo, Number: 42}) {
+					t.Fatalf("the completion deferred %+v and read %+v; want %+v and %s#42", got, effects[0][1].Read, want, genRepo)
 				}
 			},
 		},

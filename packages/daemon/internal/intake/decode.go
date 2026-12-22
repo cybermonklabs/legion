@@ -1533,7 +1533,7 @@ func decodeGitHubFact(subject string, repositories []ghrepo.Repository, links *l
 	case "pr":
 		decoded.fact, decoded.foreign, err = decodePullRequest(repository, links, raw)
 	case "review":
-		decoded.fact, decoded.unread, err = decodeReview(repository, links, raw)
+		decoded.fact = decodeReview(repository, links, raw)
 	case "push":
 		decoded.fact, err = decodePush(repository, links, raw)
 	case "checks":
@@ -1618,20 +1618,16 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		if flag, ok := rawString(raw, "draft"); ok && (flag == "true" || flag == "false") {
 			draft = new(flag == "true")
 		}
+		if !commitid.Valid(sha) {
+			return nil, nil
+		}
 	}
 	switch action {
 	case "opened", "reopened":
-		// A reopened pull request is open again, recorded as when it opened.
-		if sha == "" {
-			return nil, nil
-		}
 		url, _ := rawString(raw, "url")
 		return PullRequestOpened{Repo: repo, Number: number, Branch: branch, HeadSHA: sha, Base: base, Body: body, URL: url, UpdatedAt: updatedAt,
 			Reopened: action == "reopened", Draft: draft}, nil
 	case "synchronize":
-		if sha == "" {
-			return nil, nil
-		}
 		before, _ := rawString(raw, "before")
 		sender, _ := rawString(raw, "sender")
 		return PullRequestSynchronized{Repo: repo, Number: number, Branch: branch, Before: before, Sender: sender, HeadSHA: sha, Base: base, Body: body,
@@ -1664,6 +1660,13 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		return PullRequestReviewRequests{Repo: repo, Number: number, HeadSHA: sha}, nil
 	case "converted_to_draft", "ready_for_review":
 		return PullRequestDraft{Repo: repo, Number: number, HeadSHA: sha, Draft: action == "converted_to_draft", UpdatedAt: updatedAt}, nil
+	case "edited":
+		// An edit names the base the pull request stands on now; one with none (an older
+		// listener) says nothing the workflow reads.
+		if base == "" {
+			return nil, nil
+		}
+		return PullRequestBaseEdited{Repo: repo, Number: number, HeadSHA: sha, Base: base, UpdatedAt: updatedAt}, nil
 	default:
 		return nil, nil
 	}
@@ -1688,37 +1691,15 @@ func linkName(links *linkIndex, repository ghrepo.Repository, number int) string
 	return repository.String()
 }
 
-func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (Fact, []string, error) {
+// A submitted or dismissed review can change which review requests GitHub still holds open.
+// Only GitHub's fresh merge-state answer, not the webhook's review state, can clear that wait.
+func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) Fact {
 	number, action, ok := githubIdentity(raw)
-	if !ok || action != "submitted" {
-		return nil, nil, nil
+	if !ok || action != "submitted" && action != "dismissed" {
+		return nil
 	}
-	state, _ := rawString(raw, "state")
-	commitID, _ := rawString(raw, "commit_id")
-	headSHA, _ := rawString(raw, "head_sha")
-	author, _ := rawString(raw, "author")
-	body, _ := rawString(raw, "body")
-	bodyTruncated, _ := rawString(raw, "body_truncated")
-	// The listener carries GitHub's review id as a decimal string; one that predates it carries
-	// none, and the review is then ordered by when it is processed.
-	var id int64
-	if text, ok := rawString(raw, "review_id"); ok && text != "" {
-		parsed, err := strconv.ParseInt(text, 10, 64)
-		if err != nil || parsed <= 0 {
-			return nil, nil, fmt.Errorf("review_id %q is not a positive integer", text)
-		}
-		id = parsed
-	}
-	// submitted_at is GitHub's RFC 3339 time; a listener that predates it carries none. One that
-	// cannot be read is taken as none, and reported: a review without a time is ordered by its id,
-	// so it is recorded rather than lost as poison.
-	submittedAt, ok := rawTimestamp(raw, "submitted_at")
-	var unread []string
-	if !ok {
-		unread = append(unread, fmt.Sprintf("submitted_at %s is not an RFC 3339 time", raw["submitted_at"]))
-	}
-	return PullRequestReview{Repo: linkName(links, repository, number), Number: number, ID: id, SubmittedAt: submittedAt, State: strings.ToLower(state),
-		CommitID: commitID, HeadSHA: headSHA, Author: author, Body: body, BodyTruncated: bodyTruncated == "true"}, unread, nil
+	head, _ := rawString(raw, "head_sha")
+	return PullRequestReviewRequests{Repo: linkName(links, repository, number), Number: number, HeadSHA: head}
 }
 
 // decodePush decodes a push to a branch: to an issue's branch, or a task's (claim.BranchIssue), or

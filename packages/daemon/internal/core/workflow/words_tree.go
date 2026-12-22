@@ -128,10 +128,12 @@ func childCycleSentences(open []OpenChild) string {
 // told of the step it ended (replaced: a move back's "moved back to … by the …: …"), as main's
 // engine read it first (awaiting_children.go heldCause, replaced.Reason); else the review that
 // moved the task, or else the completion of the step it left.
-func heldCause(from Phase, ended string, movedBack bool, replaced string) string {
+func heldCause(from Phase, ended string, movedBack bool, replaced, reason string) string {
 	switch {
 	case replaced != "":
 		return replaced
+	case from == Reviewing && movedBack && reason != "":
+		return "a review asked for changes: " + reason
 	case from == Reviewing && movedBack:
 		return "a review asked for changes"
 	case from == Reviewing:

@@ -88,6 +88,49 @@ func TestAPassCarriesAcrossAMergeOfMainToTheMergesGate(t *testing.T) {
 	}
 }
 
+func TestAStaleReviewAndAcceptanceRunAgainAtAnOpenMerge(t *testing.T) {
+	t.Parallel()
+	f := approvedAcceptanceFixture(t)
+	f.signOff()
+	f.answerOwnRead()
+	deliverStart(t, f.pool, f.issue.Key, "d", claim.RoleMerger)
+	apply := applyFactsRaw(t, f.pool, f.engine)
+	w := &returnWalk{attestationFixture: f.attestationFixture, apply: apply}
+	pr := f.pulls["d"]
+	owner := claim.Token(treeRoleToken(t, f.issue.Key, claim.RoleArchitect))
+	checkStanding := func() {
+		t.Helper()
+		d := w.tasks()["d"]
+		if d.State != record.TaskRunning || d.Place.Kind != record.PlaceMerge || d.Counts.Pass != 0 {
+			t.Fatalf("task after head change = %s at %+v with %d returns; want its open merge with no return", d.State, d.Place, d.Counts.Pass)
+		}
+	}
+	checkStanding()
+	const pushed = "new-work"
+	f.push(pushed)
+	checkStanding()
+	if got := apply("early-signoff", intake.SignOff{Issue: f.issue.Key, Generation: f.issue.Generation, Task: "d", By: owner}); got.Refusal == nil {
+		t.Fatal("owner's sign-off was taken before the review of the new head")
+	}
+	rerun := w.take("d", claim.RoleReviewer, 2)
+	if want := agentClaim(t, f.issue.Key, "rev-d"); rerun.StartCommit != pushed || rerun.Claim != want || rerun.Entry.Entry == 1 {
+		t.Fatalf("review rerun = %+v; want a new entry for %s at %s", rerun, want, pushed)
+	}
+	mustTake(t, "reviewer reports at the new head", w.report("d", rerun, pushed, "pass", "rerun-passes"))
+	checkStanding()
+	mustTake(t, "owner accepts the new head", apply("renewed-signoff", intake.SignOff{
+		Issue: f.issue.Key, Generation: f.issue.Generation, Task: "d", By: owner,
+	}))
+	checkStanding()
+	mustTake(t, "merger merges the reaccepted head", apply("merged-new-work", intake.PullRequestMerged{
+		Repo: pr.Repo, Number: pr.Number, HeadSHA: pushed, Base: "main", MergeSHA: "merged-new-work",
+		MergedAt: stepClock.Add(2 * time.Minute),
+	}))
+	if got := issueAt(t, f.pool, f.issue.Key); got == phase.Merging {
+		t.Fatal("task did not take the merge after its reviewer and owner passed the new head")
+	}
+}
+
 // A merging observation of the same pair, queued and not yet run, does not stop the read D's pass
 // waits for. The merge's own read of a push in merging (From the reviewer's approved head) is fenced
 // out once the issue leaves merging, as when a merger moves the task back to accepting after merging

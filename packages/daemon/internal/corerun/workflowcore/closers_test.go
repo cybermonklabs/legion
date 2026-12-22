@@ -5,9 +5,11 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // closer is the production event that ends an obligation kind the workflow core opens, the daemon
@@ -52,6 +54,30 @@ var closers = map[string]closer{
 			return liveOf(r, "start")
 		},
 	},
+	workflow.ObligationRound: {
+		event: "the next reviewer report (workflow.NewReport)",
+		entry: "workflowcore.Completion applies the report through the runner",
+		liveAfter: func(t *testing.T) int {
+			r, completion := reviewingRig(t, nil)
+			const first = "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:pass"
+			applyReviewCompletion(r, first, completion(first))
+			id := roundEntry(t, r).ID
+			liveEpisode := func() int {
+				return r.count(`select count(*) from core_live_obligations
+					where core = $1 and issue = $2 and kind = $3 and subject = $4 and episode = $5`,
+					workflowcore.Name, issueKey, id.Kind, id.Subject, id.Episode)
+			}
+			if live := liveEpisode(); live != 1 {
+				t.Fatalf("the first review report left %d live rows for %+v, want 1", live, id)
+			}
+			r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 2, Task: "review again", Given: "review again"})
+			const again = "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:2:c3:pass"
+			report := completion(again)
+			report.Entry = 2
+			applyReviewCompletion(r, again, report)
+			return liveEpisode()
+		},
+	},
 }
 
 // liveOf is the count of the issue's live workflow obligations of kind.
@@ -59,12 +85,8 @@ func liveOf(r *rig, kind string) int {
 	return r.count(`select count(*) from core_live_obligations where core = $1 and issue = $2 and kind = $3`, workflowcore.Name, issueKey, kind)
 }
 
-// Every obligation kind the workflow core opens has a production event that ends it: closers holds
-// a row for each kind of workflow.OpenedKinds and no other (the core's own test,
-// TestTheCoreOpensOnlyStepAndStartObligations, replays every generated sequence and fails on an
-// open of a kind OpenedKinds lacks), and each row's entry point, driven once through the adapter,
-// leaves no obligation of its kind live. A kind the core opens with no row, or a row whose entry
-// point no longer ends its kind, fails here.
+// Check the same inventory as TestTheCoreOpensOnlyItsDeclaredObligationKinds. An event must
+// end the obligation it answers, even if it opens a new episode of that kind.
 func TestEveryKindTheCoreOpensHasAProductionCloser(t *testing.T) {
 	t.Parallel()
 	var rows []string

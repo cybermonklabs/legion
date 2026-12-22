@@ -51,7 +51,7 @@ func TestAHoldBeforeTheRetroTakesASlotOnlyWhereTheRetroMayStart(t *testing.T) {
 			if !tc.bound {
 				writer = earlierSlotAdmission(2)
 			}
-			pwApplied(t, pool, writer, "github", "approval-of-parent", pwReview("APPROVED", "the change is right"))
+			pwApplied(t, pool, writer, "api", "approval-of-parent", approvingCompletion(t, pool, parent))
 			assertHeldForChildren(t, pool, parent, "after the approving fact")
 			assertSlots(t, pool, []record.Slot{childSlot})
 			tick(t, pool, admission, "pass-while-child-works")

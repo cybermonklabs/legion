@@ -112,8 +112,8 @@ func TestTheRetroKeepsARowOfItsOwnBesideTheImplementersStep(t *testing.T) {
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	walksTodaysLine(t, pool, root.Key, root.Generation)
 	completes(t, pool, engine, claim.RoleImplementer, "implement", 1)
-	completes(t, pool, engine, claim.RoleReviewer, "review", 1)
-	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+	mustTake(t, "reviewer approval", complete(t, pool, engine, "review-1",
+		reviewCompletion(t, pool, root.Key, "head", "pass")))
 	assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
 
 	rows := rolesRows(t, pool, root.Key, claim.RoleImplementer)
@@ -165,7 +165,6 @@ func TestTheRetroBesideTheMergeKeepsNoRowBesideTheImplementersStep(t *testing.T)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	completes(t, pool, engine, claim.RoleImplementer, "implement", 1)
-	completes(t, pool, engine, claim.RoleReviewer, "review", 1)
 	reported := rolesRows(t, pool, root.Key, claim.RoleImplementer)
 	stepRun := roleEntryRuns(t, pool, root.Key, claim.RoleImplementer)[rowStep{"a", 1}]
 	if step, ok := reported[rowStep{"a", 1}]; len(reported) != 1 || !ok || step.HandoffRecord != "implement-1" || stepRun.Entry.Entry == 0 {
@@ -174,7 +173,8 @@ func TestTheRetroBesideTheMergeKeepsNoRowBesideTheImplementersStep(t *testing.T)
 	}
 
 	merger := raisedRun(t, pool, root.Key, claim.RoleMerger, func() {
-		move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+		mustTake(t, "reviewer approval", complete(t, pool, engine, "review-1",
+			reviewCompletion(t, pool, root.Key, "head", "pass")))
 	})
 	assertWalksAt(t, pool, engine, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
 	if retros := retroStartsOf(supervisesSince(t, pool, root.Key, 0)); len(retros) != 1 || retros[0].Role != claim.RoleImplementer {
@@ -354,8 +354,10 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
 		approves := func(n int) func() {
 			return func() {
-				completes(t, pool, engine, claim.RoleReviewer, "review", n)
-				move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+				id := fmt.Sprintf("review-%d", n)
+				report := reviewCompletion(t, pool, root.Key, "head", "pass")
+				report.HandoffRecord, report.HandoffVersion = id, n
+				mustTake(t, "reviewer approval", complete(t, pool, engine, id, report))
 			}
 		}
 
@@ -411,14 +413,14 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 		engine := textEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-		// approves is the reviewer's completion of round n and its approval, which moves the task
-		// into its merge, failing the test where it raised an entry of the implementer's: the retro
-		// it gives beside the merge, or gave at an approval before, is a task of no phase.
+		// The retro beside the merge is a task of no phase; it must not raise an entry.
 		approves := func(n int) func() {
 			return func() {
 				if raised := raisedRuns(t, pool, root.Key, claim.RoleImplementer, func() {
-					completes(t, pool, engine, claim.RoleReviewer, "review", n)
-					move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+					id := fmt.Sprintf("review-%d", n)
+					report := reviewCompletion(t, pool, root.Key, "head", "pass")
+					report.HandoffRecord, report.HandoffVersion = id, n
+					mustTake(t, "reviewer approval", complete(t, pool, engine, id, report))
 				}); len(raised) != 0 {
 					t.Fatalf("approval %d raised the implementer's entry on the runs %+v, want none: the retro beside the merge is a task of no phase", n, raised)
 				}

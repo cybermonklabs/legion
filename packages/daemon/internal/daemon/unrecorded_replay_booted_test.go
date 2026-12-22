@@ -1045,7 +1045,6 @@ type replayPull struct {
 	// request's repository is answered with, 0 for the permission. bodyReads and permissionReads
 	// count the reads: the daemon reads no review's body, so bodyReads stays 0 for a check that it
 	// does not.
-	permissionStatus           int
 	bodyReads, permissionReads int
 	asked                      time.Time
 	// armed is whether the next read of the pull request by its number is a recorder's (the read
@@ -1063,7 +1062,6 @@ type replayPullState struct {
 	head     string
 	mergeSHA string
 	updated  time.Time
-	reviews  []int64
 }
 
 func newReplayGitHub(t *testing.T) *replayGitHub {
@@ -1121,15 +1119,6 @@ func (p *replayPull) arm() {
 	p.gh.mu.Lock()
 	defer p.gh.mu.Unlock()
 	p.armed = true
-}
-
-// failPermission sets the status each read of a review author's permission on the pull request's
-// repository is answered with: a 500 for a read that fails, a 410 for one GitHub answers gone
-// (resolveKeptReview's intake.ReviewGone), 0 for the permission.
-func (p *replayPull) failPermission(status int) {
-	p.gh.mu.Lock()
-	defer p.gh.mu.Unlock()
-	p.permissionStatus = status
 }
 
 // reads is the count of reads of a review's body and of its author's permission.
@@ -1219,10 +1208,6 @@ func (g *replayGitHub) applied(r *replayRow, fact intake.Fact) {
 		}
 	case intake.PullRequestMerged:
 		p.told.state, p.told.mergeSHA = "merged", f.MergeSHA
-	case intake.PullRequestReview:
-		if !slices.Contains(p.told.reviews, f.ID) {
-			p.told.reviews = append(p.told.reviews, f.ID)
-		}
 	}
 }
 
@@ -1306,15 +1291,8 @@ func (g *replayGitHub) serve(w http.ResponseWriter, req *http.Request) {
 		}
 		write(map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": sha}})
 	case len(tail) == 3 && tail[0] == "collaborators" && tail[2] == "permission":
-		status := 0
 		for _, p := range pulls {
 			p.permissionReads++
-			p.asked = time.Now()
-			status = max(status, p.permissionStatus)
-		}
-		if status != 0 {
-			http.Error(w, fmt.Sprintf(`{"message":%q}`, http.StatusText(status)), status)
-			return
 		}
 		write(map[string]any{"permission": "write", "user": map[string]string{"login": tail[1]}})
 	case len(tail) == 1 && tail[0] == "pulls":
@@ -1343,13 +1321,7 @@ func (g *replayGitHub) serve(w http.ResponseWriter, req *http.Request) {
 			}
 			write(p.pullJSON(s))
 		case len(tail) == 3 && tail[2] == "reviews":
-			reviews := []any{}
-			for _, id := range p.told.reviews {
-				var listed map[string]any
-				_ = json.Unmarshal([]byte(listedReview(id, "a-writer", "APPROVED", p.told.head, time.Now().UTC().Format(time.RFC3339))), &listed)
-				reviews = append(reviews, listed)
-			}
-			write(reviews)
+			write([]any{})
 		case len(tail) == 4 && tail[2] == "reviews":
 			p.bodyReads++
 			id, _ := strconv.ParseInt(tail[3], 10, 64)

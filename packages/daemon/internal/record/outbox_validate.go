@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
@@ -568,10 +569,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 	case MergeForwardMessage:
 		if _, known := mergeForwardRoles[value.Step]; !known {
-			return fmt.Errorf("a merge-forward message is an ask, a hold, a landed or a review, or a withdrawal; %q is none of them", value.Step)
+			return fmt.Errorf("unknown merge-forward step %q (want ask, hold, landed, or withdrawn)", value.Step)
 		}
 		if !MergeForwardReaches(value.Step, value.Role) {
-			return fmt.Errorf("a merge-forward ask goes to the implementer or the merger, a hold or a landed to the planner, the tester, the reviewer or the merger, a review to the reviewer, and a withdrawal to the implementer, each but the review also to a role the deployment or the plan defines; a %s to %q is none of these", value.Step, value.Role)
+			return fmt.Errorf("a merge-forward ask goes to the implementer or the merger, a hold or a landed to the planner, the tester, the reviewer or the merger, and a withdrawal to the implementer. Each can also go to a role the deployment or the plan defines. A %s to %q is none of these", value.Step, value.Role)
 		}
 		if err := namedClaim(value.Claim, issue); err != nil {
 			return err
@@ -600,12 +601,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Step == MergeForwardAsk && value.Role == claim.RoleMerger && value.Phase != phase.Merging {
 			return fmt.Errorf("a merge-forward ask goes to the merger only while the issue stands in merging; this one names %q", value.Phase)
 		}
-		landing := value.Step == MergeForwardLanded || value.Step == MergeForwardReview
+		landing := value.Step == MergeForwardLanded
 		if landing != (value.Landed != "") {
-			return fmt.Errorf("a merge-forward landed or review names the head that landed, and an ask or a hold names none; a %s names %q", value.Step, value.Landed)
+			return fmt.Errorf("only a merge-forward landed message names the head that landed, and it must name one. A %s names %q", value.Step, value.Landed)
 		}
 		if mergeForwardReason(value.Why, value.Base, nil) == "" && (value.Why != "" || !landing) {
-			return fmt.Errorf("a merge-forward ask or hold names why the daemon acted, as one of R0's reasons, and a landed or a review names one of them or none; a %s names %q", value.Step, value.Why)
+			return fmt.Errorf("a merge-forward ask or hold names why the daemon acted, as does a withdrawal. A landed message names a known reason or none. A %s names %q", value.Step, value.Why)
 		}
 		if value.Step != MergeForwardAsk && value.SentLaunch != 0 {
 			return fmt.Errorf("only a merge-forward ask sent again at a launch names the launch it was sent at; a %s names %d", value.Step, value.SentLaunch)
@@ -676,6 +677,25 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case PlanRecord:
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a plan record names no uuid as its id; it names %q", value.ID)
+		}
+	// Dispatch requires a step record UUID. queueAttestationRecords can have none
+	// for a legacy run; its publication ends without a write.
+	case AttestationRecord:
+		if value.Generation == 0 || value.Task == "" || value.Attester == "" || value.Place < 1 {
+			return fmt.Errorf("an attestation record names its generation, task, attester and place; it names %d, %q, %q and %d",
+				value.Generation, value.Task, value.Attester, value.Place)
+		}
+		if err := validateAttestationPullRequest(value.Repo, value.PullRequest); err != nil {
+			return err
+		}
+		if value.Step != "" {
+			if _, err := uuid.Parse(value.Step); err != nil {
+				return fmt.Errorf("an attestation record names the attesting run's step record by its uuid, or none; it names %q", value.Step)
+			}
+		}
+		if value.SourceHead == "" || value.ReadHead == "" || !slices.Contains([]string{"pass", "fail", "read"}, value.Verdict) {
+			return fmt.Errorf("an attestation record carries both heads and a verdict of pass, fail or read; it carries %q, %q and %q",
+				value.SourceHead, value.ReadHead, value.Verdict)
 		}
 	case GatewayClass:
 		if err := value.Validate(); err != nil {
@@ -856,4 +876,15 @@ func worksCheck(role claim.Role) bool {
 func plainArchitectWake(value SuperviseRequest) bool {
 	return value.Op == "start" && value.Role == claim.RoleArchitect && value.WakeKind != "" && value.Phase == "" &&
 		value.Entry == 0 && value.CheckLook == 0 && !value.News && !value.NeedsSlot
+}
+
+func validateAttestationPullRequest(repo string, number int) error {
+	if repo == "" && number == 0 {
+		return nil
+	}
+	if number < 1 || repo != strings.ToLower(repo) {
+		return fmt.Errorf("an attestation names a pull request by lowercase repository and positive number; it names %q#%d", repo, number)
+	}
+	_, err := ghrepo.Parse("attestation repo", repo)
+	return err
 }

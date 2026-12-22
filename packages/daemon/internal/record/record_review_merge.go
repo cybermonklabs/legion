@@ -7,44 +7,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// ReviewDecision is what one review decided: its state (changes_requested or approved), its body,
-// handed to the next implementer, the head it was written on, whose code an approval approves,
-// and whether a person wrote it.
+// ReviewDecision binds a review result to its run entry and reviewed commit. Its body
+// travels with a request for changes. Older rows also identify the GitHub review.
 //
-// Person is whether the review came from an account with write access to the repository rather
-// than from the reviewer's own session of the review App (workflow's DecidesRound), which are the
-// only two kinds of review that decide a round. A person's approval ends the round only once the
-// reviewer has completed it (workflow's reviewRound), since an agent can submit an approval on a
-// person's account and nothing in the review says so. A decision an older daemon wrote holds no
-// Person, and its approval ends the round as every approval did before.
+// ToldStuck keeps every reported cause for one head. GitHub can return "unknown" while
+// refreshing its evidence and expose the same cause again after the next read.
 //
-// ToldStuckHead and ToldStuckState are the daemon's own mark beside it rather than anything the
-// review said: the head and GitHub's merge state an approval of this decision was last reported
-// stuck on, in the review-stuck notice an approval GitHub will not merge from writes (workflow's
-// settleRound, stuckMergeState), which the state build shows. ToldStuck is every finding already
-// told for ToldStuckHead: a state, or what held the head beside its state (a StuckHold). Together
-// they make that notice once for each head and finding rather than once for each fact or for each
-// turn findings take: GitHub answers one head `blocked`, then `unknown` while it recomputes, then
-// `blocked` again, and a head held on a review request is held on a null `mergeable` for a while
-// after each push to its base, then on the review request again - and the mark is the only thing
-// that survives the answers in between. A mark that kept only the last finding would tell each
-// finding again every time another came between. A decision an earlier release marked carries no
-// list, and its ToldStuckState stands as the one finding told, for the check and for the next
-// append alike (workflow's toldFindings), so the upgrade forgets no finding. They live with
-// the decision because the notice is of the approval this decision is: a review that decides the
-// round afresh replaces the decision and the mark with it, and the next head the new approval
-// sticks on is told in its turn. Empty until a notice goes out.
-//
-// Refused is the daemon's explanation when a decision row holds no decision:
-// why the daemon set aside a review that would otherwise have decided the round (workflow's
-// refusesRound), which is what the stuck notice of a round nothing decided names
-// (workflow's undecidedReason). It is written only on a row that holds no deciding decision -
-// State empty - so a refusal that follows an approval cannot erase it, and the clear every entry
-// into a phase makes of the role's row (workflow's clearHandoff) takes it with the decision, so
-// no round inherits the refusal of the round before it. The decision column is jsonb, so a row
-// an older daemon wrote simply has none.
-// DeferredStuck likewise belongs to a row with no decision. It waits for a decisive read
-// after a technical handoff, or for the entry sweep to reach its deadline.
+// Refused holds the explanation recorded by an older daemon for setting a review aside.
+// DeferredStuck marks a review whose merge-state read or expiry is still owed.
 type ReviewDecision struct {
 	State          string               `json:"state"`
 	Body           string               `json:"body,omitempty"`
@@ -55,6 +25,22 @@ type ReviewDecision struct {
 	ToldStuck      []StuckTold          `json:"toldStuck,omitempty"`
 	Person         bool                 `json:"person,omitempty"`
 	DeferredStuck  *DeferredReviewStuck `json:"deferredStuck,omitempty"`
+	// Entry identifies the review run. Review and Base are retained for decisions written
+	// by older daemons in response to GitHub. Stuck tracks causes already reported.
+	Review int64    `json:"review,omitempty"`
+	Entry  int64    `json:"entry,omitempty"`
+	Base   string   `json:"base,omitempty"`
+	Stuck  []string `json:"stuck,omitempty"`
+}
+
+// Approval is written by the workflow core, not by the handlers that record GitHub facts.
+// Head keeps the exact commit the review approved, even after a forward merge moves the
+// pull request's head. MergerTold is the last instruction's status and head.
+type Approval struct {
+	Yes        bool   `json:"yes"`
+	Head       string `json:"head,omitempty"`
+	ResetWhy   string `json:"resetWhy,omitempty"`
+	MergerTold string `json:"mergerTold,omitempty"`
 }
 
 // DeferredReviewStuck identifies the completed handoff whose undecided-round notice is waiting
@@ -96,16 +82,6 @@ const (
 type ReviewOrder struct {
 	SubmittedAt time.Time
 	ID          int64
-}
-
-// After is whether o was submitted after other. Submission times decide when both reviews have one
-// and they differ; otherwise the ids do, so a review without a time is ordered by id against any
-// other, rather than losing to every review that has one.
-func (o ReviewOrder) After(other ReviewOrder) bool {
-	if !o.SubmittedAt.IsZero() && !other.SubmittedAt.IsZero() && !o.SubmittedAt.Equal(other.SubmittedAt) {
-		return o.SubmittedAt.After(other.SubmittedAt)
-	}
-	return o.ID > other.ID
 }
 
 // StackedCheckWait is a close whose check waits for the queried branch to merge after After, and

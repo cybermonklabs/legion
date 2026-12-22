@@ -48,12 +48,7 @@ func githubEventEnvelope(t *testing.T, id string, fields map[string]any) []byte 
 	return envelopeJSON(t, "github-inventory-"+id, "github", string(payload))
 }
 
-// Each of the 25 distinct fact types in this inventory, from this project's issue events, GitHub
-// events, cipher's GitHub Event Streams messages and listener wakes, and one undecodable message,
-// is terminated at the bound once its given-up record has committed. Each fact fails in the
-// handler; a review and a checks settlement name a recorded pull request, since one of any other is
-// acknowledged with no transaction.
-// The count checks this table, not decode.go; new fact types need an entry and an updated count.
+// A checks settlement needs a recorded pull request so it reaches the failing handler.
 // Project and watched foreign-issue rank events have separate read-back tests (rank_readback_test.go)
 // and are not part of this inventory.
 func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
@@ -65,7 +60,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 	const repo = "notifications.github.sjawhar.legion."
 	pr := func(action string, extra map[string]any) map[string]any {
 		fields := map[string]any{"kind": "pr", "action": action, "number": "42", "head_ref": "legion/LEGION-208", "head_repo": "sjawhar/legion",
-			"head_sha": "head-2", "base_ref": "main"}
+			"head_sha": "0123456789abcdef0123456789abcdef01234567", "base_ref": "main"}
 		for key, value := range extra {
 			fields[key] = value
 		}
@@ -108,9 +103,12 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 		{github, repo + "pr.42", githubEventEnvelope(t, "dequeued", pr("dequeued", nil)), "intake.PullRequestDequeued"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "review_requested", pr("review_requested", nil)), "intake.PullRequestReviewRequests"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "converted_to_draft", pr("converted_to_draft", nil)), "intake.PullRequestDraft"},
+		{github, repo + "pr.42", githubEventEnvelope(t, "edited", pr("edited", map[string]any{"base_ref": "release"})), "intake.PullRequestBaseEdited"},
 		{github, repo + "pr.42.review", githubEventEnvelope(t, "review", map[string]any{"kind": "review", "action": "submitted", "number": "42",
 			"state": "approved", "author": "maintainer", "commit_id": "head-2", "head_sha": "head-2", "review_id": "7001",
-			"submitted_at": "2026-11-20T00:00:00Z"}), "intake.PullRequestReview"},
+			"submitted_at": "2026-11-20T00:00:00Z"}), "intake.PullRequestReviewRequests"},
+		{github, repo + "pr.42.review", githubEventEnvelope(t, "dismissal", map[string]any{"kind": "review", "action": "dismissed", "number": "42",
+			"state": "dismissed", "head_sha": "head-2"}), "intake.PullRequestReviewRequests"},
 		{github, repo + "push.branch.main", githubEventEnvelope(t, "base-push", map[string]any{"kind": "push", "ref": "refs/heads/main",
 			"before": "base-1", "after": "base-2"}), "intake.BasePush"},
 		{github, repo + "push.branch.legion_LEGION-208", githubEventEnvelope(t, "push", map[string]any{"kind": "push",

@@ -63,7 +63,7 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
   intro h
   have hf : (step waiting otherGeneration).2.getD 0 default ∈ (step waiting otherGeneration).2 := by decide +kernel
   obtain ⟨-, hok⟩ := h waiting otherGeneration _ hf (by decide)
-  rcases hok with ⟨o, -, hm, -⟩ | ⟨-, w, ⟨-, hw | ⟨g, hg, hk, -⟩, -, -⟩, hwd⟩
+  rcases hok with ⟨o, -, hm, -⟩ | ⟨-, w, ⟨-, hw | ⟨g, hg, hk, -⟩, -, -⟩, hwd⟩ | ⟨hr, -⟩
   · have hk : ((step waiting otherGeneration).2.getD 0 default).moot.kind = ObligationStep :=
       congrArg Core.Moot.kind hm
     exact absurd hk (by decide)
@@ -76,19 +76,21 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
       · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectTakeMerge) g hg hk
       · exact (by decide +kernel : ∀ t ∈ waiting.tasks, t.pullState ≠ PullRequestMerged) t ht hps
   · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectAwaitAgent) g hg hk
+  · exact absurd hr (by decide)
 
 theorem refutes_episode : ¬ MootOnlyAtWithdrawal stepEpisode := by
   intro h
   have hf : (stepEpisode waiting ownGeneration).2.getD 0 default ∈ (stepEpisode waiting ownGeneration).2 := by
     decide +kernel
   obtain ⟨-, hok⟩ := h waiting ownGeneration _ hf (by decide)
-  rcases hok with ⟨o, -, hm, -⟩ | ⟨-, w, ⟨-, hw | ⟨g, hg, hk, -⟩, hep, -⟩, -⟩
+  rcases hok with ⟨o, -, hm, -⟩ | ⟨-, w, ⟨-, hw | ⟨g, hg, hk, -⟩, hep, -⟩, -⟩ | ⟨hr, -⟩
   · have hk : ((stepEpisode waiting ownGeneration).2.getD 0 default).moot.kind = ObligationStep :=
       congrArg Core.Moot.kind hm
     exact absurd hk (by decide)
   · rw [(waiting_starts w hw).2.1] at hep
     exact absurd hep (by decide +kernel)
   · exact (by decide : ∀ g ∈ (stepEpisode waiting ownGeneration).2, g.kind ≠ EffectAwaitAgent) g hg hk
+  · exact absurd hr (by decide)
 
 theorem refutes_close : ¬ CloseOnlyAtOutcome stepClose := by
   intro h

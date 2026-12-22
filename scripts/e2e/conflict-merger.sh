@@ -26,6 +26,11 @@
 # fails ends the run non-zero, naming it. The proof waits out the minute between the two reads,
 # which no setting shortens, so a run takes more than a minute.
 #
+# A separate case starts with an approved task at its merge. A push that merges another task's
+# branch, not main, makes the merger hold and sends the tester a new task without moving the
+# issue from merging. The forward merge above instead keeps the approval at the new head and
+# starts neither a tester nor a reviewer. Both pushes carry two-parent comparison evidence.
+#
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
 # to start without them), awk and python3, as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"testing"
@@ -16,11 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// seedProberStep records LEGION-208, at generation 1, at the step of prober under the owner's plan
-// `implementer prober`, whose role block defines prober of the type testing: the implementer's
-// step is done and task a stands at step 2, which the agent prober runs. The store writes the plan
-// directly, as register_plan would store it.
-func seedProberStep(t *testing.T, h *harness) {
+func seedProberStep(t *testing.T, h *harness, typ plan.Type) {
 	t.Helper()
 	const key = "LEGION-208"
 	ctx, records := context.Background(), record.NewStore()
@@ -29,14 +26,14 @@ func seedProberStep(t *testing.T, h *harness) {
 	task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build and probe the widget.", State: record.TaskWaiting}
 	steps := []record.PlanStep{
 		{Issue: key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: plan.TypeImplementation, Agent: "implementer"},
-		{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "prober", Type: plan.TypeTesting, Agent: "prober"},
+		{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "prober", Type: typ, Agent: "prober"},
 	}
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
 			return err
 		}
 		if err := records.PutPlanRoles(ctx, tx, key, 1, 1, []record.PlanRole{{Issue: key, Generation: 1, Role: "prober", PlanVersion: 1,
-			Type: plan.TypeTesting, Prompt: "# Prober\n\nProbe the change."}}); err != nil {
+			Type: typ, Prompt: "# Prober\n\nProbe the change."}}); err != nil {
 			return err
 		}
 		return nil
@@ -59,7 +56,7 @@ func seedProberStep(t *testing.T, h *harness) {
 func TestARoleOfThePlanReportsItsStepWithAVerdict(t *testing.T) {
 	t.Run("the prober's pass with its commit", func(t *testing.T) {
 		h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
-		seedProberStep(t, h)
+		seedProberStep(t, h, plan.TypeTesting)
 		prober := newLiveClaim(t, h, "LEGION-208", "prober")
 		takeTask(t, h, prober.token, "outbox:prober", "Probe the change.", 1, 1)
 		completion(t, h.complete(HandoffCompleteRequest{GrantID: prober.grant(t), Summary: "every probe holds", Verdict: "pass", Commit: "bbccdd"}))
@@ -67,7 +64,7 @@ func TestARoleOfThePlanReportsItsStepWithAVerdict(t *testing.T) {
 	})
 	t.Run("the prober's completion with no verdict", func(t *testing.T) {
 		h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
-		seedProberStep(t, h)
+		seedProberStep(t, h, plan.TypeTesting)
 		prober := newLiveClaim(t, h, "LEGION-208", "prober")
 		takeTask(t, h, prober.token, "outbox:prober", "Probe the change.", 1, 1)
 		refused(t, h.complete(HandoffCompleteRequest{GrantID: prober.grant(t), Summary: "every probe holds", Commit: "bbccdd"}),
@@ -82,4 +79,112 @@ func TestARoleOfThePlanReportsItsStepWithAVerdict(t *testing.T) {
 			http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN")
 		assertIssuePhase(t, h, phase.Implementing)
 	})
+}
+
+func TestAReviewGivenNoPullRequestCannotSwitchToOne(t *testing.T) {
+	for _, added := range []bool{true, false} {
+		name := "still no pull request"
+		if added {
+			name = "the run acquired a pull request after delivery"
+		}
+		t.Run(name, func(t *testing.T) {
+			const key = "LEGION-208"
+			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+			seedProberStep(t, h, plan.TypeReview)
+			prober := newLiveClaim(t, h, key, "prober")
+			run := entryRunOf(t, h, key, "prober")
+			if run.Mark != record.RunOpen || run.Claim != prober.token || run.PullRequest != nil {
+				t.Fatalf("configured review run = %+v; want the prober's open run with no pull request", run)
+			}
+			given := record.PullRequestSnapshot{Known: true}
+			recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+				return records.GiveRunTask(ctx, tx, run.Ref, run.Entry.Task, given)
+			})
+			takeTask(t, h, prober.token, "outbox:prober", "Review the change.", 1, 1)
+			if added {
+				seedPullRequest(t, h, key, headSHA)
+			}
+			run = entryRunOf(t, h, key, "prober")
+			if run.Entry.GivenPull != given || added && !run.PullRequest.Names("acme/widgets", 42) || !added && run.PullRequest != nil {
+				t.Fatalf("run given pull request = %+v, current pull request = %+v; want known-empty and current #42 only when added", run.Entry.GivenPull, run.PullRequest)
+			}
+
+			answer := h.complete(HandoffCompleteRequest{GrantID: prober.grant(t), Summary: "approved", Verdict: "approve", Commit: headSHA})
+			if added {
+				refused(t, answer, http.StatusConflict, "REVIEW_PULL_REQUEST_MOVED")
+				if keys := completionKeys(t, h, key); len(keys) != 0 || len(h.handoffs.written) != 0 {
+					t.Fatalf("refusal left completion keys %v and Dispatch records %+v; want neither", keys, h.handoffs.written)
+				}
+				assertIssuePhase(t, h, phase.Step)
+				return
+			}
+			completion(t, answer)
+			if row := phaseRowOf(t, h, key, "prober"); row == nil || row.Decision == nil || row.Decision.State != "approved" || row.Decision.Head != headSHA {
+				t.Fatalf("review with no pull request stored %+v; want an approval at %s", row, headSHA)
+			}
+		})
+	}
+}
+
+func TestALegacyConfiguredReviewUsesReviewVerdicts(t *testing.T) {
+	for _, tc := range []struct {
+		verdict, decision string
+		old               bool
+	}{
+		{verdict: "approve", decision: "approved"},
+		{verdict: "changes", decision: "changes_requested"},
+		{verdict: "pass"},
+		{verdict: "fail"},
+		{verdict: "pass", decision: "approved", old: true},
+		{verdict: "fail", decision: "changes_requested", old: true},
+	} {
+		t.Run(fmt.Sprintf("%s old=%t", tc.verdict, tc.old), func(t *testing.T) {
+			const key = "LEGION-208"
+			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+			seedProberStep(t, h, plan.TypeReview)
+			prober := newLiveClaim(t, h, key, "prober")
+			recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, _ record.Store) error {
+				_, err := tx.Exec(ctx, `update step_starts set record = record - 'role' - 'type' where issue = $1 and role = 'prober' and entry = 1`, key)
+				return err
+			})
+			if run := entryRunOf(t, h, key, "prober"); run.Kept.Type != "" || run.Entry.Entry != 1 || run.Claim != prober.token {
+				t.Fatalf("legacy review run = %+v; want the prober's entry 1 without a kept step type", run)
+			}
+			takeTask(t, h, prober.token, "outbox:prober", "Review the change.", 1, 1)
+			if tc.old {
+				h.makeStale(t, prober.token, prober.session, prober.secret, entryNumber(reviewerCompletionVerdictContract)-1)
+			}
+			req := HandoffCompleteRequest{GrantID: prober.grant(t), Summary: "reviewed", Verdict: tc.verdict, Commit: headSHA}
+			if tc.decision == "" {
+				answer := h.request(http.MethodPost, "/legion/v1/handoff/complete", req, http.Header{
+					pluginContractHeader: {fmt.Sprint(entryNumber(reviewerCompletionVerdictContract) - 1)},
+				})
+				refused(t, answer, http.StatusBadRequest, "REVIEWER_VERDICT_REQUIRED")
+				if keys := completionKeys(t, h, key); len(keys) != 0 {
+					t.Fatalf("alias refusal spent completion keys %v; want none", keys)
+				}
+				return
+			}
+			completion(t, h.complete(req))
+			if row := phaseRowOf(t, h, key, "prober"); row == nil || row.Decision == nil || row.Decision.State != tc.decision || row.Decision.Head != headSHA {
+				t.Fatalf("configured review stored %+v; want %s at %s", row, tc.decision, headSHA)
+			}
+		})
+	}
+}
+
+func TestANonreviewConfiguredWorkerCannotApprove(t *testing.T) {
+	const key = "LEGION-208"
+	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+	seedProberStep(t, h, plan.TypeTesting)
+	prober := newLiveClaim(t, h, key, "prober")
+	takeTask(t, h, prober.token, "outbox:prober", "Probe the change.", 1, 1)
+	req := HandoffCompleteRequest{GrantID: prober.grant(t), Summary: "tested", Verdict: "approve", Commit: headSHA}
+	refused(t, h.complete(req), http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN")
+	if keys := completionKeys(t, h, key); len(keys) != 0 {
+		t.Fatalf("role refusal spent completion keys %v; want none", keys)
+	}
+	req.GrantID, req.Verdict = prober.grant(t), "pass"
+	completion(t, h.complete(req))
+	assertIssuePhase(t, h, phase.Retro)
 }

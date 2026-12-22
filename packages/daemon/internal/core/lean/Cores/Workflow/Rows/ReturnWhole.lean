@@ -310,6 +310,49 @@ theorem opensSince_enterReady {issue owner : String} {pre : List Effect} (st : S
     refine opensSince_takeMerge _ _ _ _ _ ?_
     opens_since
 
+theorem opensSince_tellMerger {issue owner : String} {pre : List Effect} (st : Stepping) (ti : Nat)
+    (h : OpensSince issue owner pre st) : OpensSince issue owner pre (tellMerger st ti) := by
+  unfold tellMerger
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  repeat' split
+  all_goals first
+    | exact h
+    | exact opensSince_emit _ _ (by simp [EffectRoleMessage, EffectOweTask, EffectAwaitAgent]) h
+
+theorem opensSince_holdRerun {issue owner : String} {pre : List Effect} (st : Stepping) (view : Task)
+    (step : LineStep) (claim reason : String) (h : OpensSince issue owner pre st) :
+    OpensSince issue owner pre (holdRerun st view step claim reason) := by
+  unfold holdRerun
+  dsimp only
+  refine opensSince_waitAgent _ _ _ _ _ (opensSince_mootOwed _ _ _ ?_)
+  split <;> exact h
+
+theorem opensSince_rerunStart {issue owner : String} {pre : List Effect} (st : Stepping) (view : Task)
+    (step : LineStep) (claim reason : String) (h : OpensSince issue owner pre st) :
+    OpensSince issue owner pre (rerunStart st view step claim reason) := by
+  unfold rerunStart
+  split
+  · exact opensSince_holdRerun _ _ _ _ _ h
+  · exact opensSince_enterReady _ _ _ _ _ _ _ _ _ _ h
+
+theorem opensSince_oweRerun {issue owner : String} {pre : List Effect} (st : Stepping) (ti : Nat) (why : String)
+    (h : OpensSince issue owner pre st) : OpensSince issue owner pre (oweRerun st ti why) := by
+  unfold oweRerun
+  dsimp only
+  split
+  · exact h
+  · split
+    · exact opensSince_rerunStart _ _ _ _ _ h
+    · exact h
+
+/-- S3: what follows an entry keeps `OpensSince`. -/
+theorem opensSince_afterEntry {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (step : LineStep)
+    (h : OpensSince issue owner pre st) : OpensSince issue owner pre (afterEntry st t step) := by
+  unfold afterEntry
+  split
+  · exact opensSince_tellMerger _ _ (opensSince_oweRerun _ _ _ h)
+  · exact h
+
 /-- Entering a task keeps the issue, its Owner and the effects before it, and opens each start it adds as doc.go
 words it. -/
 theorem opensSince_enter {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (mb : Bool)
@@ -323,7 +366,7 @@ theorem opensSince_enter {issue owner : String} {pre : List Effect} (st : Steppi
   obtain ⟨holds, st2⟩ := p
   dsimp only at h1 ⊢
   opens_since
-  refine opensSince_enterReady _ _ _ _ _ _ _ _ _ _ ?_
+  refine opensSince_afterEntry _ _ _ (opensSince_enterReady _ _ _ _ _ _ _ _ _ _ ?_)
   opens_since
 
 /-- info: 'Workflow.Rows.ReturnRule.opensSince_enter' depends on axioms: [propext, Classical.choice, Quot.sound] -/

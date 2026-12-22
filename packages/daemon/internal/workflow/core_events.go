@@ -21,13 +21,19 @@ type CoreEvents interface {
 	// names, opened, reopened, moved, merged or closed, wherever task stands, as the record holds it
 	// after the handler's write; the core alone judges where it stands and whether it is the task's
 	// own pull request. tells says that a head other than the commit of the implementer's held
-	// completion is told to the architect. at is GitHub's clock of the fact, the event's source
-	// time.
-	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, at time.Time) error
+	// completion is told to the architect. before is the head the record held for pr before the fact
+	// moved it ("" where the fact moved no head): the core's state reads pr at it, as the state stood
+	// before the event, so the core sees the move. cause names the observation; use
+	// the core's Cause constants where it reads the cause by name. at is the source time.
+	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, before string, newWork bool, cause string, at time.Time) error
+	// StuckReason is the core's reason the review round of task of issue stands stuck, as the
+	// record holds it now, "" for none (workflow.StuckReason). It applies no event.
+	StuckReason(ctx context.Context, tx pgx.Tx, issue, task string) (string, error)
 	// Settle has the core settle what the fact left of issue's own objects (SettleFact): its
 	// attestations, its own runs that are over, its own retro held for its children, and its own
 	// carried join waits.
 	Settle(ctx context.Context, tx pgx.Tx, issue, key string) error
+	StaleCheck(ctx context.Context, tx pgx.Tx, issue, key, task, check string) error
 	// AgentAvailable has the core hand on each agent the fact freed of issue (SettleFact, after the
 	// starts the settle of the fact's turn made are given): the earliest start held for an agent
 	// that no running step holds starts.

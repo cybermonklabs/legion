@@ -164,7 +164,7 @@ theorem route_ask_outage (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (h
     simp only at ht
     rw [ht, runOf_split l s.table _ k ev hk']
     have hinvk : Inv (runOf stepTable l s.table
-        ((pre ++ (answer s e).filterMap (c5Event (answerAt e)) ++ post).take k)) := run_inv l _ _ hinv
+        ((pre ++ (taken s e).filterMap (c5Event (answerAt e)) ++ post).take k)) := run_inv l _ _ hinv
     obtain ⟨x0, hx0, hpt0, hdl⟩ := ask_outage l _ ev a.table hinvk ha' hk hpt
     rcases run_keep l a.table.ref _ _ x0 (inv_step l _ ev hinvk) hx0 with
       ⟨x', hx', hfix, -⟩ | ⟨hg, -⟩

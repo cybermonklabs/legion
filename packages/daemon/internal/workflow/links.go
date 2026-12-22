@@ -469,7 +469,7 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 		return intake.Result{}, err
 	}
 	if fact.State == record.PullRequestOpen {
-		if _, err := e.recordDraft(ctx, tx, pr.Repo, pr.Number, fact.Draft, fact.UpdatedAt, nil); err != nil {
+		if _, err := e.recordDraft(ctx, tx, pr.Repo, pr.Number, fact.Draft, fact.UpdatedAt); err != nil {
 			return intake.Result{}, err
 		}
 	}
@@ -576,17 +576,18 @@ func (e *Engine) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequ
 	switch {
 	case fact.State == record.PullRequestMerged && recorded.State != record.PullRequestMerged:
 		return e.merged(ctx, tx, intake.PullRequestMerged{Repo: recorded.Repo, Number: recorded.Number, Base: fact.Base,
-			MergeSHA: fact.MergeSHA, HeadSHA: fact.HeadSHA, MergedAt: fact.MergedAt})
+			MergeSHA: fact.MergeSHA, HeadSHA: fact.HeadSHA, MergedAt: fact.MergedAt, Commits: fact.Commits})
 	case fact.State == record.PullRequestClosed && recorded.State == record.PullRequestOpen:
-		return e.closed(ctx, tx, intake.PullRequestClosed{Repo: recorded.Repo, Number: recorded.Number, HeadSHA: fact.HeadSHA, UpdatedAt: fact.UpdatedAt, ClosedAt: fact.ClosedAt})
+		return e.closed(ctx, tx, intake.PullRequestClosed{Repo: recorded.Repo, Number: recorded.Number, HeadSHA: fact.HeadSHA, UpdatedAt: fact.UpdatedAt, ClosedAt: fact.ClosedAt,
+			Commits: fact.Commits})
 	case fact.State == record.PullRequestOpen && recorded.State == record.PullRequestClosed:
 		return e.pullRequestOpened(ctx, tx, intake.PullRequestOpened{Repo: recorded.Repo, Number: recorded.Number, Branch: fact.Branch, Base: fact.Base,
-			HeadSHA: fact.HeadSHA, URL: fact.URL, UpdatedAt: fact.UpdatedAt, Reopened: true, Draft: &fact.Draft})
+			HeadSHA: fact.HeadSHA, URL: fact.URL, UpdatedAt: fact.UpdatedAt, Reopened: true, Draft: &fact.Draft, Commits: fact.Commits})
 	case fact.State == record.PullRequestOpen && recorded.State == record.PullRequestOpen && fact.HeadSHA != recorded.HeadSHA:
 		return e.pullRequestSynchronized(ctx, tx, intake.PullRequestSynchronized{Repo: recorded.Repo, Number: recorded.Number, Branch: fact.Branch,
-			Base: fact.Base, HeadSHA: fact.HeadSHA, UpdatedAt: fact.UpdatedAt, Draft: &fact.Draft})
+			Base: fact.Base, HeadSHA: fact.HeadSHA, UpdatedAt: fact.UpdatedAt, Draft: &fact.Draft, Commits: fact.Commits})
 	case fact.State == record.PullRequestOpen && recorded.State == record.PullRequestOpen:
-		_, err := e.recordDraft(ctx, tx, recorded.Repo, recorded.Number, fact.Draft, fact.UpdatedAt, &recorded)
+		_, err := e.recordDraft(ctx, tx, recorded.Repo, recorded.Number, fact.Draft, fact.UpdatedAt)
 		return intake.Result{}, err
 	}
 	return intake.Result{}, nil
@@ -596,9 +597,8 @@ func (e *Engine) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequ
 // pull request on the task's branch, or a pull request the issue links that is not the task's own,
 // in any repository (dispatch://INFRA-5910 decisions 5 and 9). Its issue is the issue column of its
 // row (record.PullRequest.Issue), never a plan task's, and the merge moves no phase of its own. The
-// architect is told (`pr-merged`). In reviewing, the round is asked again (reaskRound, on s, the
-// scope pr's facts are read on), so the merge ends the review of that pull request alone. The links
-// that hold the issue's merge lose one where pr is linked (setHolds), so the wait of that merge is
+// architect is told (`pr-merged`), then the core reads the merge. The links that hold the issue's
+// merge lose one where pr is linked (setHolds), so the wait of that merge is
 // judged again (judgeMergeWait), at pr's merge. It opens no production check while the issue is in
 // the workflow (dispatch://INFRA-5910 D6): the move into verifying that the judge makes writes the
 // merge of the set GitHub made last as the issue's merge snapshot (keepMergeOfRun,
@@ -609,10 +609,10 @@ func (e *Engine) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequ
 // at it (judgeVerifyingSet); either way pr's check opens at a later read in verifying or at the
 // leave, beside the checks that stand. A pull request that is neither linked nor on a branch held
 // by the issue is none of its set, and its merge tells nobody.
-func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest) error {
+func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, move headMove) error {
 	issue := s.issue
 	if !pr.Linked && !s.plan.HoldsBranch(issue, pr.Repo, pr.Branch) {
-		return nil
+		return e.raiseMergedPullRequest(ctx, tx, s, *pr, move)
 	}
 	name := prName(pr.Repo, pr.Number)
 	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-merged", Role: claim.RoleArchitect,
@@ -620,7 +620,7 @@ func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 			issue.Phase, issue.Key)}); err != nil {
 		return err
 	}
-	if err := e.reaskRound(ctx, tx, s, pr, prior, byMerge); err != nil {
+	if err := e.raiseMergedPullRequest(ctx, tx, s, *pr, move); err != nil {
 		return err
 	}
 	_, err := e.judgeMergeWait(ctx, tx, issue.Key, pr, fmt.Sprintf("pull request %s merged", name))

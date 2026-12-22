@@ -152,7 +152,11 @@ type PullRequest struct {
 	// the jsonb of pull_requests.review_decision (migration 20261204192929), and a new generation
 	// clears it (Store.ClearGeneration), as it clears the reviewer's decision.
 	ReviewDecision *ReviewDecision
-	State          PullRequestState
+	// Approval is the approval of this pull request as the task's own, which the workflow core
+	// writes (record.Approval; INFRA-3570 S3), nil for none. The core alone writes it, through
+	// Store.SetPullRequestReview; a fact handler's PutPullRequest writes it back as it read it.
+	Approval *Approval
+	State    PullRequestState
 	// Mergeability is GitHub's lazily computed verdict for whether this head can be merged into
 	// its base branch without a conflict, as the daemon's own read of
 	// GitHub's /pulls/{number} last found it (daemon.readIssuePullRequest), decoding GitHub's
@@ -331,15 +335,13 @@ type PullRequest struct {
 	// merge-forward ask: making, replacing, withdrawing or landing an ask never changes it,
 	// and recording a read or its answer never changes the ask.
 	//
-	// Who writes it: Engine.readForwardMerge, after a synchronize or changed-head reopen in
-	// merging, which replaces the observation with a new identity even at a previously observed
-	// head; Engine.ReadForward, the read a pass of the task waits for (ForwardMergeRead.Carry, the
-	// workflow core's read_forward), in any phase, unless the pull request already holds an
-	// observation of the same pair that Dispatch decided, or one still pending whose outbox row has
-	// not finished; and Engine.forwardMergeComputed, which records its answer and
-	// frozen Clean verdict once, only while its generation, task, repository, number, base, head
-	// and identity still match, the tree does not linger, and the issue still stands in merging
-	// or the read is a Carry read.
+	// Who writes it: Engine.ReadForward records the Carry read a task's pass waits for, in any
+	// phase. It reuses an answer that decides the same pair or an unanswered Carry read whose
+	// outbox row has not finished. A pending non-Carry observation can remain from a daemon
+	// that queued reads only in merging. Engine.forwardMergeComputed records the answer and
+	// frozen Clean verdict once, only while the observation still names the open pull request
+	// at its recorded generation, task, repository, number, base and head, the tree does not
+	// linger, and the task stands in merging or the read is a Carry read.
 	// What clears it: any transition into implementing (dropMergeForward), a move into
 	// awaiting_children, the issue leaving the workflow (clearMergeForward), and a new generation
 	// (Store.ClearGeneration), which end the stretch of work. A close and same-head reopen keep it.

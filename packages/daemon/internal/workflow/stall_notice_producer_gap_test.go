@@ -351,8 +351,6 @@ func TestStallProducerApprovalWaitsForDecisiveSameHeadRead(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := seedConflictIssue(t, phase.Reviewing, "needs_review", settledGreen("ci"))
 			applyRefusingNothing(t, pool, readsAfter(0), stallGapCleanRead(conflictHead, 0))
-			applyRefusingNothing(t, pool, readsAfter(time.Minute), reviewerCompletesAt(conflictHead))
-			assertPhase(t, pool, phase.Reviewing)
 			read := conflictingRead(&record.BaseRules{Required: []string{"ci"}})
 			read.Mergeable, read.MergeState, read.ReadAt = tc.value, tc.state, firstConflictRead.Add(2*time.Minute)
 			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), read)
@@ -369,17 +367,16 @@ func TestStallProducerApprovalWaitsForDecisiveSameHeadRead(t *testing.T) {
 			} else if pr.ConflictRead != nil {
 				t.Fatalf("unknown answer made a first conflict read: %+v", pr.ConflictRead)
 			}
+			approvesAsTheReviewer(t, pool, readsAfter(2*time.Minute+time.Second), conflictHead)
 			if reviewer := phaseRowOf(t, pool, claim.RoleReviewer); reviewer.HandoffRecord != "review-1" || reviewer.HandoffVersion != 1 || reviewer.HandoffCommit != conflictHead {
-				t.Fatalf("newer read changed the reviewer's technical handoff: %+v", reviewer)
+				t.Fatalf("the completion did not record the review of %s: %+v", conflictHead, reviewer)
 			}
 			assertPhase(t, pool, phase.Reviewing)
 			if outcome := classify.MergeOutcomeOf(pr, read.ReadAt); outcome != classify.MergeWaitsQuietly {
 				t.Fatalf("approval gate after newer %s = %v, want a quiet wait", tc.name, outcome)
 			}
-			approvesAsTheReviewer(t, pool, readsAfter(2*time.Minute+time.Second), 1, conflictHead, read.ReadAt.Add(time.Second))
-			assertPhase(t, pool, phase.Reviewing)
 			if decision := reviewerDecision(t, pool); decision == nil || decision.Head != conflictHead || decision.State != "approved" {
-				t.Fatalf("approval = %+v, want recorded approval waiting on the read, not a rejected webhook", decision)
+				t.Fatalf("approval = %+v, want the completion's approval waiting on the read", decision)
 			}
 			stallGapAssertNotices(t, pool)
 			stallGapNoMergeMessages(t, pool)
@@ -392,7 +389,7 @@ func TestStallProducerApprovalWaitsForDecisiveSameHeadRead(t *testing.T) {
 func TestStallProducerAsksAfterTechnicalReviewBeforeConfirmation(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{})
-	applyRefusingNothing(t, pool, readsAfter(-time.Minute), reviewerCompletesAt(conflictHead))
+	approvesAsTheReviewer(t, pool, readsAfter(-time.Minute), conflictHead)
 	assertPhase(t, pool, phase.Reviewing)
 	stallGapNoMergeMessages(t, pool)
 	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
@@ -432,7 +429,8 @@ func TestStallProducerConcludedRedCheckDoesNotAskAfterReview(t *testing.T) {
 	pr := settledGreen("ci")
 	pr.CheckRuns[0].Conclusion, pr.Failing = record.RunFailed, []string{"ci"}
 	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", pr)
-	applyRefusingNothing(t, pool, readsAfter(-time.Minute), reviewerCompletesAt(conflictHead), basePushOntoMain)
+	approvesAsTheReviewer(t, pool, readsAfter(-time.Minute), conflictHead)
+	applyRefusingNothing(t, pool, readsAfter(-time.Minute), basePushOntoMain)
 	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 	assertPhase(t, pool, phase.Reviewing)
 	got := recordedPR(t, pool, stallGapIssue)
@@ -459,7 +457,7 @@ func TestStallProducerOwedAskConsumesDeferredReview(t *testing.T) {
 	var requested []PullRequestKey
 	engine := readsAfter(2 * time.Minute)
 	engine.cfg.ReadMergeState = func(key PullRequestKey) { requested = append(requested, key) }
-	applyRefusingNothing(t, pool, engine, reviewerCompletesAt(conflictHead))
+	approvesAsTheReviewer(t, pool, engine, conflictHead)
 	if !reflect.DeepEqual(requested, []PullRequestKey{{Repo: "sjawhar/legion", Number: 42}}) {
 		t.Fatalf("technical handoff asked for reads of %v, want one for sjawhar/legion#42", requested)
 	}

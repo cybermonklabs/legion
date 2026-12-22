@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -91,22 +90,24 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 			if tc.pull == "forward" {
 				pull := pullRequestsOf(t, f.pool, f.issue.Key)[f.pulls["b"].Number]
 				pull.HeadSHA = forward
+				if tc.first == claim.RoleReviewer {
+					pull.Mergeability, pull.MergeState = record.MergeabilityMergeable, record.MergeStateClean
+				}
 				seedPR(t, f.pool, pull)
 			}
 			deliverStart(t, f.pool, f.issue.Key, "b", tc.first)
 			done := completedBy(t, f.issue.Key, tc.first, tc.agent, "b", "")
 			done.Commit, done.HandoffRecord = "", "b-"+string(tc.first)
+			done.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "b", tc.first).Entry.Entry
 			switch tc.first {
 			case claim.RoleTester:
 				done.Verdict, done.Commit = "pass", joined.JoinedHead
 			case claim.RoleReviewer:
-				done.Commit = joined.JoinedHead
+				done.Verdict, done.Commit = "pass", forward
+				done.AttestationRead = &intake.AttestationRead{Task: "b", Position: 1, Entry: done.Entry,
+					Attempt: joined.JoinAttempt, Head: forward, Inputs: map[string]string{"a": "head-a"}}
 			}
-			done.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "b", tc.first).Entry.Entry
 			mustTake(t, "B's "+string(tc.first)+" step", completeRaw(t, f.pool, f.engine, "b-"+string(tc.first), done))
-			if tc.first == claim.RoleReviewer {
-				approvedAt(t, f, "b", "a", forward)
-			}
 			if tc.later {
 				pull := pullRequestsOf(t, f.pool, f.issue.Key)[f.pulls["b"].Number]
 				pull.HeadSHA = "head-b-later"
@@ -142,42 +143,4 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 			}
 		})
 	}
-}
-
-// approvedAt approves task's review at head as the engine takes a reviewer's approval: the
-// decision on the reviewer's row, the ancestry read of head finding input at its passed head
-// (the read's evidence at this entry and join attempt), the approval's attestation, and the move
-// to the next step.
-func approvedAt(t *testing.T, f *attestationFixture, task, input, head string) {
-	t.Helper()
-	records := record.NewStore()
-	onTask(t, f.pool, f.engine, f.issue.Key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		row, err := f.engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-		if err != nil {
-			return err
-		}
-		row.Decision = &record.ReviewDecision{State: "approved", Head: head}
-		if err := records.PutPhase(ctx, tx, row); err != nil {
-			return err
-		}
-		run, err := f.engine.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-		if err != nil {
-			return err
-		}
-		attester, _ := s.plan.TaskOf(task)
-		read, _ := s.plan.TaskOf(input)
-		if err := records.PutAttestation(ctx, tx, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation, Task: input,
-			Attester: task, Position: s.walk.Place.Position, Entry: run.Entry.Entry, Attempt: attester.JoinAttempt,
-			SourceHead: read.PassedHead, ReadHead: head, Verdict: "read", Report: row.HandoffRecord}); err != nil {
-			return err
-		}
-		ready, err := f.engine.approveAttestation(ctx, tx, s, row)
-		if err != nil {
-			return err
-		}
-		if !ready {
-			t.Fatalf("the reviewer's approval of %s at %s attests no input", task, head)
-		}
-		return f.engine.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, nil, "")
-	})
 }

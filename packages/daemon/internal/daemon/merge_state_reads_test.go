@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -56,10 +59,42 @@ func clearCaptureMergeState(t *testing.T, pool *store.Pool) {
 // head one the issue may advance on (workflow's reviewRound).
 func approvedCapture(t *testing.T, pool *store.Pool) {
 	t.Helper()
-	seedCapture(t, pool, phase.Reviewing, "needs_review",
-		record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: "review-claim",
-			Decision: &record.ReviewDecision{State: "approved", Head: "code"}})
+	seedCapture(t, pool, phase.Reviewing, "needs_review")
+	seedPassedMergeReadReview(t, pool, "CAPTURE-1", "code")
 	clearCaptureMergeState(t, pool)
+}
+
+func seedPassedMergeReadReview(t *testing.T, pool *store.Pool, issue, head string) {
+	t.Helper()
+	ctx := t.Context()
+	records := record.NewStore()
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		pr, err := records.PullRequestOnBranch(ctx, tx, issue, claim.IssueBranch(issue))
+		if err != nil {
+			return err
+		}
+		if pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA != head {
+			return fmt.Errorf("no open pull request of %s at the reviewed head %q", issue, head)
+		}
+		now := time.Now().UTC()
+		run, err := recordtest.SeedEntry(ctx, tx, records, issue, claim.RoleReviewer, record.RunEntry{Entry: 1}, now)
+		if err != nil {
+			return err
+		}
+		const report = `{"summary":"reviewed"}`
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{
+			Issue: issue, Role: claim.RoleReviewer, Claim: run.Claim, StepTask: run.Ref.Task().String(), StepPlace: run.Ref.Position(),
+			Verdict: "pass", Summary: "reviewed", CompletedAt: now,
+			HandoffCommit: head, HandoffRecord: "review-" + issue, HandoffVersion: 1, HandoffReport: report,
+			Decision: &record.ReviewDecision{State: "approved", Head: head, Entry: run.Entry.Entry, Body: report},
+		}); err != nil {
+			return err
+		}
+		pr.Approval = &record.Approval{Yes: true, Head: head}
+		return records.PutPullRequest(ctx, tx, *pr)
+	}); err != nil {
+		t.Fatalf("seed %s's passed review: %v", issue, err)
+	}
 }
 
 // settledChecksOnCode is the CI settlement for the head CAPTURE-1's pull request stands at: one of
@@ -1072,4 +1107,100 @@ func TestAConditionalReadAnswered304LeavesTheRecordAsItWas(t *testing.T) {
 			}
 		}
 	})
+}
+
+// dirtyNullPull is GitHub's answer for pull request 86 at head code naming a merge state, `dirty`,
+// beside a `mergeable` it has not computed (null).
+var dirtyNullPull = pullAnswer{body: `{"number":86,"state":"open","base":{"ref":"main","sha":"` + answeredBase + `"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":null,"mergeable_state":"dirty"}`}
+
+// GitHub can answer a merge state beside a `mergeable` it has not computed. `dirty` with
+// `mergeable` null names no conflict GitHub computed, and a deferred technical read at a
+// conflicting head ends only on a conflict a read confirms (CoreDeletions gap 9), so the ladder
+// reads such an answer again on its own pacing, as it reads `unknown`
+// (classify.MergeAnswerIncomplete): the climb's reads one of the ladder's waits apart, then the read
+// after the ladder two waits on, and never at once. The read that answers CONFLICTING is recorded
+// as the head's first conflicting read, and the reads end there. CAPTURE-1 stands in testing, where
+// no round asks a read of its own, so every read counted is the ladder's.
+func TestADirtyAnswerWithMergeableNullIsReadAgainOnTheLaddersPacing(t *testing.T) {
+	t.Parallel()
+	const retry = readRigWait
+	ladder := clocktest.New(time.Now().UTC())
+	start := ladder.Now()
+	after := func(waits int) time.Time { return start.Add(time.Duration(waits) * retry) }
+	conflicting := int32(mergeStateLadderReads + 1)
+	rig := newReadRig(t, captureInTesting, func(read int32) pullAnswer {
+		if read < conflicting {
+			return dirtyNullPull
+		}
+		return conflictingPull
+	})
+	rig.w.mergeStateClock = ladder
+	rig.reading(t)
+	rig.w.queueMergeState(ownWork("CAPTURE-1"))
+	testwait.Eventually(t, "the climb's first read", func() bool { return rig.reads.Load() >= 1 })
+	// The climb's reads are one wait apart from the first; the read after the ladder comes two
+	// waits after the climb's last. Each waits for its timer on the ladders' clock, which stands
+	// still until the test moves it: a read made at once would be counted before the move.
+	for i, due := range []int{1, 2, 3, 4, 6} {
+		made := int32(i + 1)
+		waitForLadderTimer(t, ladder, fmt.Sprintf("the wait before read %d, ending %d of the ladder's waits after the first", made+1, due), after(due))
+		if got := rig.reads.Load(); got != made {
+			t.Fatalf("GitHub was read %d times before the wait ending %d of the ladder's waits after the first read, want %d", got, due, made)
+		}
+		ladder.Set(after(due))
+		testwait.Eventually(t, fmt.Sprintf("read %d", made+1), func() bool { return rig.reads.Load() >= made+1 })
+	}
+	testwait.Eventually(t, "the reads to end on GitHub's CONFLICTING", func() bool {
+		running, _ := ladders(rig.w)
+		_, pr := capturePhase(t, rig.pool)
+		return running == 0 && pr.ConflictRead != nil
+	})
+	if armed := ladder.Armed(); len(armed) != 0 {
+		t.Fatalf("waits %v stand on the ladders' clock after GitHub's CONFLICTING, want none", armed)
+	}
+	if got := rig.reads.Load(); got != conflicting {
+		t.Fatalf("GitHub was read %d times, want the climb's %d and the one after it", got, mergeStateLadderReads)
+	}
+	follows := rig.follows(t)
+	if len(follows) != 1 || follows[0]["attempt"] != float64(1) || follows[0]["wait"] != float64(2*retry) ||
+		follows[0]["answered"] != string(record.MergeStateDirty) {
+		t.Fatalf("the reads after the ladder logged %v, want one, after twice the ladder's wait, answering dirty", follows)
+	}
+	_, pr := capturePhase(t, rig.pool)
+	if pr.Mergeability != record.MergeabilityConflicting || pr.MergeState != record.MergeStateDirty ||
+		pr.ConflictRead.Head != "code" || pr.ConflictingHead != "" {
+		t.Fatalf("the record holds %s/%s, first read %+v and %q conflicting; want GitHub's CONFLICTING recorded as the first read of code",
+			pr.Mergeability, pr.MergeState, pr.ConflictRead, pr.ConflictingHead)
+	}
+}
+
+// The control of TestADirtyAnswerWithMergeableNullIsReadAgainOnTheLaddersPacing: `dirty` beside
+// `mergeable` false is a conflict GitHub computed, an answer the round decides on
+// (classify.MergeAnswerIncomplete), so the climb ends at its first read. No wait stands on the
+// ladders' clock, and nothing reads the head again.
+func TestADirtyAnswerGitHubComputedConflictingEndsTheClimbAtItsFirstRead(t *testing.T) {
+	t.Parallel()
+	ladder := clocktest.New(time.Now().UTC())
+	rig := newReadRig(t, captureInTesting, func(int32) pullAnswer { return conflictingPull })
+	rig.w.mergeStateClock = ladder
+	rig.reading(t)
+	rig.w.queueMergeState(ownWork("CAPTURE-1"))
+	testwait.Eventually(t, "the climb to read and end", func() bool {
+		running, _ := ladders(rig.w)
+		return rig.reads.Load() >= 1 && running == 0
+	})
+	if armed := ladder.Armed(); len(armed) != 0 {
+		t.Fatalf("waits %v stand on the ladders' clock after GitHub's CONFLICTING, want none", armed)
+	}
+	if got := rig.reads.Load(); got != 1 {
+		t.Fatalf("GitHub was read %d times, want the climb's one", got)
+	}
+	if follows := rig.follows(t); len(follows) != 0 {
+		t.Fatalf("the reads after the ladder logged %v, want none", follows)
+	}
+	if _, pr := capturePhase(t, rig.pool); pr.Mergeability != record.MergeabilityConflicting || pr.ConflictRead == nil ||
+		pr.ConflictRead.Head != "code" {
+		t.Fatalf("the record holds %s with first read %+v, want GitHub's CONFLICTING recorded as the first read of code",
+			pr.Mergeability, pr.ConflictRead)
+	}
 }

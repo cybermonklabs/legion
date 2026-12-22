@@ -61,6 +61,7 @@ type fakeDelivery struct {
 	termFails int
 	// onTerm runs at each termination, before it is answered.
 	onTerm func()
+	onAck  func()
 
 	mu    sync.Mutex
 	acks  int
@@ -83,7 +84,7 @@ func newDelivery(t testing.TB, consumer, subject string, data []byte, seq uint64
 // asked of it yet.
 func (d *fakeDelivery) deliveredAgain(n uint64) *fakeDelivery {
 	again := &fakeDelivery{unexpectedMessage: d.unexpectedMessage, subject: d.subject, data: d.data, headers: d.headers,
-		metadata: d.metadata, onTerm: d.onTerm}
+		metadata: d.metadata, onTerm: d.onTerm, onAck: d.onAck}
 	again.metadata.NumDelivered = n
 	again.metadata.Sequence.Consumer = d.metadata.Sequence.Consumer + n - d.metadata.NumDelivered
 	return again
@@ -99,6 +100,9 @@ func (d *fakeDelivery) Headers() nats.Header { return d.headers }
 func (d *fakeDelivery) InProgress() error    { return nil }
 
 func (d *fakeDelivery) Ack() error {
+	if d.onAck != nil {
+		d.onAck()
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.acks++
@@ -219,20 +223,6 @@ func TestTheNakDelayDoublesFromNakDelayToItsCap(t *testing.T) {
 	}
 }
 
-// The bound, row by row: a decoded message is given up once JetStream has delivered it 21 times
-// and its first failure is an hour old, decided after the failure; before its handler runs when
-// the delivery before it did not end in a recorded failure; and at once when the stream would
-// delete it before its next delivery, a delivery a daemon stop ended included, on a context the
-// stop does not end. A stop alone gives nothing up by the count and the hour and writes no
-// failure. A recorder a kept review holds back, whose read failed (KeptReviewHold), is recorded as
-// failing, with its hold naming that review, and is never given up at the bound: spec v21 R6 has it
-// try again until the kept facts' bound deletes the review, and only the stream's deletion of its
-// message gives it up. The values are the production ones: count 21, hour 1 h, margin 1 min, the
-// stream's 72 hours.
-//
-// Control: count the hold toward the bound as any other failure (recordFailure without heldBack),
-// and the row of a hold at the bound is given up as bound. Control: write no hold
-// (recordFailure without SetIntakeHeldReview), and both rows of a hold fail their hold's check.
 func TestTheGiveUpRule(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -260,8 +250,6 @@ func TestTheGiveUpRule(t *testing.T) {
 		stop bool
 		// succeeds is a handler that applies the fact; every other row's fails.
 		succeeds bool
-		// held is a handler whose failure is a kept review's failed read holding its recording back.
-		held bool
 
 		handled bool
 		nak     time.Duration
@@ -279,10 +267,6 @@ func TestTheGiveUpRule(t *testing.T) {
 		{name: "a wait past the stream's age", delivered: 5, seeded: true, ended: 4, retryLater: 80 * time.Hour, handled: true, reason: record.GiveUpRetention},
 		{name: "a stop at the bound", delivered: 21, seeded: true, firstAgo: time.Hour, ended: 20, stop: true, handled: true, nak: 5 * time.Minute},
 		{name: "a stop the stream deletes before the next delivery", delivered: 1, storedAgo: retained, stop: true, handled: true, reason: record.GiveUpRetention},
-		{name: "a recorder a kept review holds back past the bound", delivered: 30, seeded: true, firstAgo: 3 * time.Hour, ended: 29, held: true, handled: true,
-			nak: 5 * time.Minute},
-		{name: "a recorder a kept review holds back, which the stream deletes before the next delivery", delivered: 30, seeded: true, firstAgo: 3 * time.Hour,
-			ended: 29, storedAgo: retained, held: true, handled: true, reason: record.GiveUpRetention},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			seq := uint64(100 + i)
@@ -297,10 +281,6 @@ func TestTheGiveUpRule(t *testing.T) {
 			if row.seeded {
 				seedFailure(t, pool, message, row.ended, row.delivered-1, now.Add(-row.firstAgo))
 			}
-			var reviewID int64
-			if row.held {
-				reviewID = keepReviewRow(t, pool, message, "review-"+eventID, now)
-			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			calls := 0
@@ -314,9 +294,6 @@ func TestTheGiveUpRule(t *testing.T) {
 					return Result{}, nil
 				case row.retryLater > 0:
 					return Result{}, &RetryLater{After: row.retryLater, Err: errors.New("GitHub's rate limit")}
-				case row.held:
-					return Result{}, &KeptReviewHold{PullRequest: PullRequestLink{Repo: "sjawhar/legion", Number: 42}, Source: "github", EventID: "review-" + eventID,
-						Err: errors.New("GitHub answered 502"), rowID: reviewID}
 				}
 				return Result{}, errors.New("the handler fails")
 			})
@@ -359,14 +336,110 @@ func TestTheGiveUpRule(t *testing.T) {
 					t.Fatalf("the first failure = %s, want %s", got.FirstFailedAt, want)
 				}
 			}
-			if row.held {
-				var marker *int64
-				if err := pool.QueryRow(context.Background(), `select held_review_id from intake_failures where consumer = $1 and stream_seq = $2`,
-					consumer, seq).Scan(&marker); err != nil {
-					t.Fatalf("read the hold: %v", err)
+		})
+	}
+}
+
+func TestAHeadComparisonFailureDoesNotLoseTheOriginalWebhook(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.github.sjawhar.legion.pr.42"
+	const id = "head-comparison"
+	const seq = 71
+	consumer := githubConsumerName("CAPTURE")
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name       string
+		age        time.Duration
+		ordinary   bool
+		applyFails bool
+		nearExpiry bool
+		merged     bool
+		calls      int
+		wantAck    int
+		wantTerm   int
+		wantNak    int
+	}{
+		{name: "before the bound the webhook retries", age: time.Hour - time.Minute, wantNak: 1},
+		{name: "at the bound the unread head applies", age: time.Hour, calls: 1, wantAck: 1},
+		{name: "the first unread head applies before stream expiry", nearExpiry: true, calls: 1, wantAck: 1},
+		{name: "an ordinary read failure still terminates", age: time.Hour, ordinary: true, wantTerm: 1},
+		{name: "an unread-head apply failure still terminates", age: time.Hour, applyFails: true, calls: 1, wantTerm: 1},
+		{name: "an actual merge applies on the first comparison failure", merged: true, calls: 1, wantAck: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := migratedPool(t)
+			recordPullRequest(t, pool, "LEGION-208", 42)
+			run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(now))
+			payload := "pr-synchronized.json"
+			head := "0123456789abcdef0123456789abcdef01234567"
+			if tc.merged {
+				payload = "pr-merged.json"
+				head = "head-captured"
+			}
+			data := envelopeWithID(t, capturedGitHubEnvelope(t, payload), id)
+			delivery := newDelivery(t, consumer, subject, data, seq, now)
+			if tc.nearExpiry {
+				delivery.metadata.Timestamp = now.Add(-notificationStreamMaxAge + 30*time.Second)
+			} else if !tc.merged {
+				delivery = delivery.deliveredAgain(21)
+				seedFailure(t, pool, record.IntakeMessage{Project: "CAPTURE", Consumer: consumer, Subject: subject, StreamSeq: seq,
+					StoredAt: now, Payload: data, EventSource: "github", EventID: id}, 20, 20, now.Add(-tc.age))
+			}
+
+			reads := 0
+			run.spec.ReadHeadCommits = func(_ context.Context, repo string, number int, to string) (*HeadCommits, error) {
+				reads++
+				if repo != "sjawhar/legion" || number != 42 || to != head {
+					t.Fatalf("compare requested for %s#%d at %s, want sjawhar/legion#42 at %s", repo, number, to, head)
 				}
-				if marker == nil || *marker != reviewID {
-					t.Fatalf("the failure's hold = %v, want the kept review %d whose read failed", marker, reviewID)
+				if tc.ordinary {
+					return nil, errors.New("read the prior head from the database")
+				}
+				return nil, &HeadComparisonError{Err: errors.New("GitHub answered 502")}
+			}
+			delivery.onAck = func() {
+				marks, err := Applied(ctx, run.pool, "github", []string{id})
+				if err != nil || !marks[id] {
+					t.Fatalf("acknowledged without the committed webhook: %v, %v", marks, err)
+				}
+				var position int64
+				if err := pool.QueryRow(ctx, `select stream_seq from consumer_positions where consumer = $1`, consumer).Scan(&position); err != nil || position != seq {
+					t.Fatalf("acknowledged at stream sequence %d, %v; want %d", position, err, seq)
+				}
+				if got, found := intakeRecordOf(t, pool, consumer, seq); found {
+					t.Fatalf("acknowledged before the applied fact cleared its failure: %+v", got)
+				}
+			}
+			calls := 0
+			consumeDelivery(ctx, delivery, run, handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
+				calls++
+				if tc.merged {
+					merge, ok := fact.(PullRequestMerged)
+					if !ok || merge.MergeSHA != "merge-captured" || merge.HeadSHA != "head-captured" || merge.Base != "main" || merge.Commits != nil {
+						t.Fatalf("merge fact = %+v, want the original merge with unread commits", fact)
+					}
+					return Result{}, nil
+				}
+				sync, ok := fact.(PullRequestSynchronized)
+				if !ok || sync.Before != "head-before" || sync.HeadSHA != head || sync.Base != "main" || sync.Commits != nil {
+					t.Fatalf("fact at exhaustion = %+v, want the original synchronize with unread commits", fact)
+				}
+				if tc.applyFails {
+					return Result{}, errors.New("the fact transaction's handler failed")
+				}
+				return Result{}, nil
+			}))
+			acks, terms, naks := delivery.asked()
+			if reads != 1 || calls != tc.calls || acks != tc.wantAck || terms != tc.wantTerm || len(naks) != tc.wantNak {
+				t.Fatalf("reads=%d fact calls=%d ack=%d term=%d naks=%v, want 1/%d/%d/%d/%d naks",
+					reads, calls, acks, terms, naks, tc.calls, tc.wantAck, tc.wantTerm, tc.wantNak)
+			}
+			if tc.wantAck == 0 {
+				got, found := intakeRecordOf(t, pool, consumer, seq)
+				if !found || got.GivenUp() != (tc.wantTerm == 1) {
+					t.Fatalf("record = %+v (found %t), want given up %t", got, found, tc.wantTerm == 1)
 				}
 			}
 		})

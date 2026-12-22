@@ -99,6 +99,36 @@ func TestNewRewritesAPartTheRunningDaemonDidNotWrite(t *testing.T) {
 	}
 }
 
+func TestTesterPromptCarriesPassesOnlyAcrossMergesOfMain(t *testing.T) {
+	composer, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts, err := composer.Compose(claim.RoleTester, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text strings.Builder
+	for _, path := range parts.RolePromptPaths {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text.Write(body)
+	}
+	for _, want := range []string{
+		"After any new commit that is not a forward merge of main, run every applicable check and its negative control again.",
+		"A forward merge of main keeps each pass, even when it resolves conflicts.",
+	} {
+		if !strings.Contains(text.String(), want) {
+			t.Errorf("the rendered tester prompt omits %q", want)
+		}
+	}
+	if strings.Contains(text.String(), "At each later head, write a per-check `run` or `carry` list") {
+		t.Error("the rendered tester prompt still lets the tester carry unaffected checks across ordinary commits")
+	}
+}
+
 // A configured step prompt replaces the job text and keeps the phase protocol.
 func TestRolePromptFileCompositionKeepsEachStepsProtocol(t *testing.T) {
 	stateDir := t.TempDir()

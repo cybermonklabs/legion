@@ -341,9 +341,9 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 			}
 			seedPR(t, pool, pr)
 			if name == "before_merging" {
-				seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleReviewer, Claim: stackedClaim(t, child, claim.RoleReviewer),
-					Decision: &record.ReviewDecision{State: "approved", Head: merge.HeadSHA, Person: true}})
+				seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleReviewer, Claim: stackedClaim(t, child, claim.RoleReviewer)})
 				seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: stackedClaim(t, child, claim.RoleImplementer)})
+				seedEntry(t, pool, child, claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "Review the child's pull request."}, mergedAt.Add(-time.Minute))
 			}
 
 			closeBase := func() {
@@ -395,8 +395,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 					t.Fatalf("production check after boot = %+v, want no check", check)
 				}
 			case "before_merging":
-				apply("api", "review", intake.HandoffComplete{Issue: child, Generation: 1, Role: claim.RoleReviewer,
-					Claim: stackedClaim(t, child, claim.RoleReviewer), Summary: "reviewed", Commit: merge.HeadSHA, HandoffRecord: "review-1", HandoffVersion: 1})
+				apply("api", "review", reviewCompletion(t, pool, child, merge.HeadSHA, "pass"))
 				architect := stackedArchitect(t, root)
 				var entry record.StepEntry
 				seedRecord(t, pool, func(tx pgx.Tx) error {

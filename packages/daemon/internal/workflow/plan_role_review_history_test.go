@@ -74,6 +74,8 @@ func TestReviewHistoryFollowsTheAgentWithinItsTask(t *testing.T) {
 				given.Plan.Tasks[0].ID = task
 				given.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: typ, Prompt: "Review the change."}}
 				mustTake(t, "the updated critic plan", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, version), given))
+				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: root.Repo, Number: 42,
+					Branch: claim.IssueBranch(root.Key), HeadSHA: commit, Failing: []string{}})
 				if version == 1 {
 					move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 				}
@@ -93,12 +95,16 @@ func TestReviewHistoryFollowsTheAgentWithinItsTask(t *testing.T) {
 				}
 				return roleEntryRowOf(t, pool, engine, root.Key, "critic")
 			}
-			first := startReview(1, "a", tc.firstType, stepCommitW, "implementer", "critic:one")
-			reportsAtEntry(t, pool, engine, "first-review", root.Key, root.Generation, "critic", "fail", stepCommitX, first.Entry)
+			startReview(1, "a", tc.firstType, stepCommitX, "implementer", "critic:one")
+			first := taskRoleRun(t, pool, engine, root.Key, "a", "critic")
+			mustTake(t, "the first critic's completion", complete(t, pool, engine, "first-review",
+				reviewCompletionOfRun(root.Key, first, stepCommitX, "fail")))
 			mustTake(t, "stop before changing agents", applyFacts(t, pool, engine)("stop-first", ownersStop(t, root, "a")))
 			latest := startReview(2, tc.secondTask, plan.TypeReview, stepCommitY, tc.secondSteps...)
 			if tc.thirdSteps != nil {
-				reportsAtEntry(t, pool, engine, "second-review", root.Key, root.Generation, "critic", "fail", stepCommitY, latest.Entry)
+				run := taskRoleRun(t, pool, engine, root.Key, tc.secondTask, "critic")
+				mustTake(t, "the second critic's completion", complete(t, pool, engine, "second-review",
+					reviewCompletionOfRun(root.Key, run, stepCommitY, "fail")))
 				mustTake(t, "stop before returning an agent", applyFacts(t, pool, engine)("stop-second", ownersStop(t, root, tc.secondTask)))
 				latest = startReview(3, tc.secondTask, plan.TypeReview, stepCommitY, tc.thirdSteps...)
 			}
@@ -223,15 +229,6 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 		if len(row.Reviews) != 0 || row.ReviewedHead != "" || reviewRunRow(row, run).ReviewedHead != "" {
 			t.Fatalf("a newer current run attributed the retained head: %+v", row)
 		}
-		recorded := before
-		if err := recordReview(t.Context(), nil, nil, issue, &recorded, run, stepCommitY); err != nil {
-			t.Fatal(err)
-		}
-		if got := recorded.Reviews[run.Claim]; len(recorded.Reviews) != 1 ||
-			got.Head != stepCommitY || got.Entry != 9 || recorded.ReviewedHead != stepCommitY ||
-			recorded.Claim != before.Claim || recorded.Entry != before.Entry || run.Entry.Task != "Already stored work." {
-			t.Fatalf("the valid review lost its run or fabricated legacy history: %+v, run %+v", recorded, run)
-		}
 	}
 	stopped := run
 	stopped.Mark, stopped.EndCommit = record.RunEnded, stepCommitX
@@ -276,13 +273,17 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 		mustTake(t, "stop before a new entry", applyFacts(t, pool, engine)("stop-unknown", ownersStop(t, root, "a")))
 		give(2)
 		assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
+		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: root.Repo, Number: 42,
+			Branch: claim.IssueBranch(root.Key), HeadSHA: stepCommitY, Failing: []string{}})
 		reportsAtEntry(t, pool, engine, "implement-second", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitY, 0)
 		next := roleEntryRowOf(t, pool, engine, root.Key, "critic")
 		if next.Entry <= first.Entry.Entry || len(next.Reviews) != 0 || next.ReviewedHead != stepCommitX ||
 			strings.Contains(next.EntryTask, reviewround.CommitLabel) || strings.Contains(next.EntryTask, reviewround.AnotherAgentsSentence(stepCommitX)) {
 			t.Fatalf("the new entry lost the retained scalar or credited an unprovable range: %+v", next)
 		}
-		reportsAtEntry(t, pool, engine, "review-new-head", root.Key, root.Generation, "critic", "fail", stepCommitY, next.Entry)
+		run := taskRoleRun(t, pool, engine, root.Key, "a", "critic")
+		mustTake(t, "the critic's completion at the new head", complete(t, pool, engine, "review-new-head",
+			reviewCompletionOfRun(root.Key, run, stepCommitY, "fail")))
 		completed := rowNowOf(t, pool, root.Key, "critic")
 		if completed.CompletedAt.IsZero() || completed.Verdict != "fail" || completed.HandoffCommit != stepCommitY ||
 			len(completed.Reviews) != 1 || completed.Reviews[next.Claim] != (record.ReviewRead{Head: stepCommitY, Entry: next.Entry}) {
@@ -290,7 +291,7 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 		}
 	})
 	t.Run("a builtin review still completes and decides", func(t *testing.T) {
-		pool, engine, apply := reviewRoundOne(t)
+		pool, engine, _ := reviewRoundOne(t)
 		first := reviewerEntry(t, pool)
 		if _, err := pool.Exec(t.Context(), `update phases set reviewed_head = $2, reviewed_heads = '{}'::jsonb,
 			claim = $3, entry = $4 where issue = $1 and role = 'reviewer'`,
@@ -308,20 +309,18 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 			}
 			return nil
 		})
-		completion := reviewerCompletesAt(headOne)
-		completion.Claim, completion.Entry = first.Claim, first.Entry.Entry
-		mustTake(t, "the recorded review handoff", complete(t, pool, engine, "complete-unknown", completion))
-		completed := reviewerRow(t, pool)
-		if completed.CompletedAt.IsZero() || completed.HandoffRecord != "review-1" || completed.HandoffVersion != 1 ||
-			len(completed.Reviews) != 0 || completed.ReviewedHead != stepCommitX {
-			t.Fatalf("the completion lost the uncredited legacy row or invented history: %+v", completed)
+		before := reviewerRow(t, pool)
+		if before.Completed() || len(before.Reviews) != 0 || before.ReviewedHead != stepCommitX {
+			t.Fatalf("the legacy head was credited before the reviewer completed: %+v", before)
 		}
-		mustTake(t, "a valid deciding review", apply("decide-unknown", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt)))
+		mustTake(t, "the deciding review handoff", complete(t, pool, engine, "complete-unknown",
+			reviewCompletionOfRun("LEGION-208", first, headOne, "fail")))
 		reviewed := reviewerRow(t, pool)
-		if reviewed.Decision == nil || reviewed.Decision.State != "changes_requested" || reviewed.Decision.Head != headOne ||
+		if reviewed.CompletedAt.IsZero() || reviewed.HandoffRecord != "review-1" || reviewed.HandoffVersion != 1 ||
+			reviewed.Decision == nil || reviewed.Decision.State != "changes_requested" || reviewed.Decision.Head != headOne ||
 			len(reviewed.Reviews) != 1 || reviewed.Reviews[first.Claim] != (record.ReviewRead{Head: headOne, Entry: first.Entry.Entry}) ||
-			reviewed.ReviewedHead != headOne || reviewed.CompletedAt != completed.CompletedAt {
-			t.Fatalf("the valid review lost its decision, completion or original entry: %+v", reviewed)
+			reviewed.ReviewedHead != headOne {
+			t.Fatalf("the completion lost its handoff, decision or original entry: %+v", reviewed)
 		}
 		if kept := reviewerEntry(t, pool); kept.Entry.Task != first.Entry.Task {
 			t.Fatalf("the review rewrote the in-flight task: %q, want %q", kept.Entry.Task, first.Entry.Task)
@@ -329,9 +328,7 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 	})
 }
 
-// The unfolded row reaches recordReview so its new report cannot supply the old head's owner: the
-// builtin reviewer's legacy head stays uncredited, and the entering worker's review is recorded as
-// its own alone.
+// A run that enters at an old head is not evidence of who reviewed it before.
 func TestLegacyReviewHistoryDoesNotUseTheEnteringAgentsRun(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -355,19 +352,8 @@ func TestLegacyReviewHistoryDoesNotUseTheEnteringAgentsRun(t *testing.T) {
 		if len(row.Reviews) != 0 || row.ReviewedHead != "" {
 			t.Fatalf("the builtin reviewer's legacy head was credited: %+v", row)
 		}
-		recorded := before
-		if err := recordReview(t.Context(), tx, record.NewStore(), root, &recorded, entering, stepCommitY); err != nil {
-			return err
-		}
-		row = recorded
-		if _, exists := row.Reviews[old.Claim]; exists || len(row.Reviews) != 1 {
-			t.Fatalf("the new review credited the legacy head: %+v", row.Reviews)
-		}
-		if got := row.Reviews[entering.Claim]; got.Head != stepCommitY || got.Entry != entering.Entry.Entry || row.ReviewedHead != stepCommitY {
-			t.Fatalf("the new review lost its stored run's owner or entry: %+v", row)
-		}
 		if row.Entry != before.Entry || row.EntryTask != before.EntryTask || row.Claim != before.Claim {
-			t.Fatalf("recording review history changed phase metadata: got %+v, before %+v", row, before)
+			t.Fatalf("reading review history changed phase metadata: got %+v, before %+v", row, before)
 		}
 		return nil
 	})

@@ -197,19 +197,18 @@ func attestSequences() []sequence {
 	}
 	none := func(*State) {}
 
-	// reviewing is task c of attesting reviewing a's work alone, the reviewer's row holding its
-	// approval of head c2, where the pull request stands.
 	reviewing := with(attesting(), func(s *State) {
-		s.PullRequest.State, s.PullRequest.Head, s.PullRequest.MergeState = PullRequestOpen, "c2", MergeStateClean
+		s.PullRequest = PullRequest{State: PullRequestOpen, Head: "c1", Repo: "o/r", Number: 12, Task: "c",
+			MergeState: MergeStateBlocked, HeadChecks: HeadChecksRunning}
 		s.Tasks = []Task{s.Tasks[0], {ID: "c", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true}}, At: 1,
 			State: TaskRunning, Needs: []string{"a"}, JoinedHead: "c0", JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1,
-			PullState: PullRequestOpen, PullHead: "c2"}}
-		s.Runs = []Run{s.Runs[0], {Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Given: true}}
-		s.Rows = []Row{{Task: "c", Place: 1, Role: Reviewer, Decision: ReviewDecision{State: DecisionApproved, Head: "c2"}}}
+			PullState: PullRequestOpen, PullHead: "c1"}}
+		s.Runs = []Run{s.Runs[0], {Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Given: true, PullRequest: 12}}
+		s.Rows = []Row{{Task: "c", Place: 1, Role: Reviewer}}
 	})
-	review := Report{Key: "c-review", Claim: cReviewer, Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 1, Commit: "c1",
-		Summary: "reviewed", Body: reviewBody, Record: "rec-c-review", Version: 1, Session: "s-reviewer",
-		Read: AttestationRead{Task: "c", Position: 1, Entry: 1, Attempt: 1, Head: "c1", Inputs: []Input{{Key: "a", Head: "a1"}}}}
+	review := reviewerCompletion(VerdictPass)
+	review.Key, review.Task, review.Commit, review.Record = "c-review", "c", "c1", "rec-c-review"
+	review.Read = AttestationRead{Task: "c", Position: 1, Entry: 1, Attempt: 1, Head: "c1", Inputs: []Input{{Key: "a", Head: "a1"}}}
 
 	// returning is attesting with task d, which implements and needs a, at its implementation step.
 	returning := with(attesting(), func(s *State) {
@@ -221,6 +220,7 @@ func attestSequences() []sequence {
 	failA := cReport(func(r *Report) { cFail(r); r.FailedTasks = []string{"a"} })
 	failCarried := Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "c1", Verdict: VerdictFail, Summary: "tests fail", Body: failBody}
 
+	// Persisted runs may already have returned an input before their handoff arrived.
 	late := State{
 		Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true,
 		PullRequest: PullRequest{State: PullRequestOpen, Head: "c1", Number: 12, Task: "c"},
@@ -241,11 +241,12 @@ func attestSequences() []sequence {
 		Rows: []Row{{Task: "c", Place: 1, Role: Reviewer, Decision: ReviewDecision{State: DecisionChangesRequested, Head: "c1", Body: "fix a"}}},
 	}
 	lateReport := Report{Key: "c-review-late", Claim: cReviewer, Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 1, Commit: "c1",
-		Summary: "reviewed", Body: reviewBody, Record: "rec-c-review", Version: 1, Session: "s-reviewer"}
+		Verdict: VerdictFail, Summary: "reviewed", Body: reviewBody, Record: "rec-c-review", Version: 1, Session: "s-reviewer"}
 	lateTaken := with(late, func(s *State) {
 		s.Applied = []Applied{{Key: lateReport.Key, Report: reviewBody}}
 		s.Rows = []Row{{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Commit: "c1", Summary: "reviewed", Record: "rec-c-review", Version: 1,
-			Report: reviewBody, Session: "s-reviewer", Completed: 200, Decision: ReviewDecision{State: DecisionChangesRequested, Head: "c1", Body: "fix a"}}}
+			Verdict: VerdictFail, Report: reviewBody, Session: "s-reviewer", Completed: 200,
+			Decision: ReviewDecision{State: DecisionChangesRequested, Head: "c1", Body: "fix a"}}}
 		s.MovedAt = 200
 	})
 
@@ -279,8 +280,10 @@ func attestSequences() []sequence {
 		return with(start, func(s *State) {
 			s.Applied = []Applied{{Key: "critic-fail"}}
 			s.Rows = []Row{{Task: "c", Place: 1, Role: trCritic, Claim: trClaim, Commit: "c1", Verdict: VerdictFail, Summary: "tests fail",
-				Session: "s-tester", Completed: 200, FailedTasks: []string{"a"}}}
+				Session: "s-tester", Completed: 200, FailedTasks: []string{"a"}, ReviewedHead: "c1",
+				Decision: ReviewDecision{State: DecisionChangesRequested, Head: "c1", Entry: 1}}}
 			s.MovedAt = 200
+			s.PullRequest.ResetWhy = "the reviewer requested changes"
 			s.Evidence = []Attestation{
 				{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "c1", Verdict: VerdictFail},
 				{Task: "b", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "b1", ReadHead: "c1", Verdict: VerdictPass},
@@ -295,7 +298,7 @@ func attestSequences() []sequence {
 	criticOwesA := []Effect{
 		{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cImplA, Role: Implementer, Task: "a", Place: 1, Phase: Implementing, Entry: 3, MovedBack: true,
 			Report: Handoff{Role: trCritic, Session: "s-tester", Head: "c1", Verdict: VerdictFail, Summary: "tests fail"},
-			Failed: FailedInput{Task: "c", Place: 1, Input: "a", Head: "a1"}}},
+			Failed: FailedInput{Task: "c", Place: 1, Input: "a", Head: "a1", ReviewHead: "c1"}}},
 		openStep(2, "LEG-7/a/1/implementer/3", 1),
 		stepEnd(3, StepRecord{Task: "c", Place: 1, Role: trCritic, Claim: trClaim, Entry: 1, Result: ResultFailed, Commit: "c1"}),
 	}
@@ -310,10 +313,10 @@ func attestSequences() []sequence {
 		s.Runs[2].Claim = cImplementer
 	})
 	ownReport := testerReport(func(r *Report) { r.Key, r.Commit, r.Claim = "tester-own", "h1", cImplementer })
-	reviewerFenced := with(atReviewing(DecisionApproved, "h2"), func(s *State) {
+	reviewerFenced := with(atReviewing("", ""), func(s *State) {
 		s.PullRequest.Number, s.PullRequest.Task, s.PullRequest.MergeForward = 12, "a", landed
 	})
-	reviewerH1 := reviewerReport()
+	reviewerH1 := reviewerCompletion(VerdictPass)
 	reviewerH1.Key, reviewerH1.Commit = "reviewer-h1", "h1"
 	leftFenced := with(fenced(landed), func(s *State) {
 		s.Tasks[0].At = 2
@@ -323,7 +326,7 @@ func attestSequences() []sequence {
 		s.Rows = s.Rows[:2]
 		s.Rows = append(s.Rows, testedRow(150))
 	})
-	leftH1 := reviewerReport()
+	leftH1 := reviewerCompletion(VerdictPass)
 	leftH1.Commit = "h1"
 
 	// needsUnimplemented is attesting with task c also needing d, a running step of no implementation:
@@ -403,7 +406,7 @@ func attestSequences() []sequence {
 		named(sequence{start: leftFenced, steps: []step{{NewReport(200, leftH1), with(leftFenced, func(s *State) {
 			s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
 			row := reviewedRow("", "")
-			row.Commit = "h1"
+			row.Commit, row.Verdict = "h1", VerdictPass
 			s.Rows = append(s.Rows, row)
 			s.MovedAt = 200
 			s.LastEffect = 1
@@ -477,18 +480,20 @@ func attestSequences() []sequence {
 				{ID: 3, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "c", Attempt: 1, Position: 1, Entry: 1}}}}},
 		},
 		{
-			name:    "a reviewer's completion with no request for changes keeps a read, and an approval of another head than the read's moves nothing",
-			control: "a reviewer's read is kept as a pass",
+			name:    "an approval keeps attestation evidence as a read while the pull request checks run",
+			control: "the review's read is kept as a pass before its approved head clears the merge gate",
 			start:   reviewing,
 			steps: []step{{NewReport(200, review), with(reviewing, func(s *State) {
 				s.Applied = []Applied{{Key: "c-review", Report: reviewBody}}
-				s.Rows = []Row{{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Commit: "c1", Summary: "reviewed", Record: "rec-c-review", Version: 1,
-					Report: reviewBody, Session: "s-reviewer", Completed: 200, Decision: ReviewDecision{State: DecisionApproved, Head: "c2"}}}
+				s.Rows = []Row{{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Commit: "c1", Verdict: VerdictPass, Summary: "reviewed",
+					Record: "rec-c-review", Version: 1, Report: reviewBody, Session: "s-reviewer", Completed: 200,
+					Decision:     ReviewDecision{State: DecisionApproved, Head: "c1", Body: reviewBody, Entry: 1},
+					ReviewedHead: "c1", Reviews: []ReviewRead{{Claim: cReviewer, Head: "c1", Entry: 1}}}}
+				s.PullRequest.Approval = Approval{Yes: true, Head: "c1"}
 				s.MovedAt = 200
 				s.Evidence = []Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "c1", Verdict: VerdictRead, Report: "rec-c-review"}}
 				s.Tasks[1].JoinedHead = "c1"
-				s.LastEffect = 1
-			}), []Effect{roundAsked(1, "c", 1)}}},
+			}), nil}},
 		},
 		{
 			name: "the pass of a merging task's last step waits for attestation, asking the read of its head once, and ends the step's run",
@@ -564,12 +569,12 @@ func attestSequences() []sequence {
 					ClaimAgent: cImplA, Since: 200, Episode: 1, Start: Owe{Claim: cImplA, Role: Implementer,
 						Task: "a", Place: 1, Phase: Implementing, MovedBack: true,
 						Report: Handoff{Role: trCritic, Session: "s-tester", Head: "c1", Verdict: VerdictFail, Summary: "tests fail"},
-						Failed: FailedInput{Task: "c", Place: 1, Input: "a", Head: "a1"}}}}
+						Failed: FailedInput{Task: "c", Place: 1, Input: "a", Head: "a1", ReviewHead: "c1"}}}}
 			}), []Effect{
 				{ID: 1, Kind: EffectAwaitAgent, Owe: Owe{Claim: cImplA, Role: Implementer, Task: "a", Place: 1,
 					Phase: Implementing, MovedBack: true,
 					Report: Handoff{Role: trCritic, Session: "s-tester", Head: "c1", Verdict: VerdictFail, Summary: "tests fail"},
-					Failed: FailedInput{Task: "c", Place: 1, Input: "a", Head: "a1"}}, AgentWait: AgentWaitIdentity{Generation: 3, Since: 200, ClaimAgent: cImplA}},
+					Failed: FailedInput{Task: "c", Place: 1, Input: "a", Head: "a1", ReviewHead: "c1"}}, AgentWait: AgentWaitIdentity{Generation: 3, Since: 200, ClaimAgent: cImplA}},
 				{ID: 2, Kind: EffectOpen, Open: core.Open{Kind: "start", Subject: "LEG-7/a/1/implementer/agent-wait",
 					Episode: 1, Owner: owner, WorkLimit: core.StartBound}},
 				stepEnd(3, StepRecord{Task: "c", Place: 1, Role: trCritic, Claim: trClaim, Entry: 1, Result: ResultFailed, Commit: "c1"}),
@@ -581,7 +586,7 @@ func attestSequences() []sequence {
 			start:   late,
 			steps: []step{{NewReport(200, lateReport), with(lateTaken, func(s *State) { s.LastEffect = 2 }), []Effect{{ID: 1, Kind: EffectLateReview, Late: LateReview{
 				Claim: cImplA, Role: Implementer, Task: "a", Reviewed: "c",
-				Report:     Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "c1", Summary: "reviewed", Body: reviewBody},
+				Report:     Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "c1", Verdict: VerdictFail, Summary: "reviewed", Body: reviewBody},
 				ReviewHead: "c1", ReviewBody: "fix a", ReworkHead: "a1", ReworkPlace: 2}},
 				{ID: 2, Kind: EffectReportStep, Step: StepRecord{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Record: "rec-c-review"}}}}},
 		},

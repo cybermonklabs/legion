@@ -14,10 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/appauth"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -227,15 +224,9 @@ func TestAReadOfATechnicallyReviewedConflictAsksForItsRollup(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	seedCapture(t, pool, phase.Reviewing, "needs_review")
+	seedPassedMergeReadReview(t, pool, "CAPTURE-1", "code")
 	ctx := context.Background()
 	if _, err := pool.Exec(ctx, `update pull_requests set conflicting_head = head_sha where issue = 'CAPTURE-1'`); err != nil {
-		t.Fatal(err)
-	}
-	records := record.NewStore()
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer,
-			HandoffCommit: "code", HandoffRecord: "review-record", HandoffVersion: 1})
-	}); err != nil {
 		t.Fatal(err)
 	}
 	rest := `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":false,"mergeable_state":"dirty"}`
@@ -483,10 +474,7 @@ func TestARateLimitedStartReadHandsEveryHeadLeftToItsBase(t *testing.T) {
 	for i, key := range []string{"CAPTURE-1", "CAPTURE-2"} {
 		number := 86 + i
 		seedOnMain(t, pool, key, number, phase.Reviewing, "needs_review", string(rune('U'+i)))
-		if _, err := pool.Exec(context.Background(), `update phases set decision = jsonb_build_object('state', 'approved', 'head', $2::text)
-			where issue = $1 and role = 'reviewer'`, key, fmt.Sprintf("head-%d", number)); err != nil {
-			t.Fatalf("approve %s: %v", key, err)
-		}
+		seedPassedMergeReadReview(t, pool, key, fmt.Sprintf("head-%d", number))
 		if _, err := pool.Exec(context.Background(), `update pull_requests set merge_state = '', mergeability = '' where issue = $1`, key); err != nil {
 			t.Fatalf("leave %s unread: %v", key, err)
 		}

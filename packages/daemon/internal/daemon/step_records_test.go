@@ -6,9 +6,10 @@
 // the real outbox and the real Dispatch client, and walks an issue, from planning to done or
 // through the part of the walk the records it reads need (planning alone, or a child of the walk's
 // issue from its review to its retro), through the transports production has: each role's agent
-// over the worker stream and the daemon's HTTP routes, its handoff record written to Dispatch under
-// its own session, a person's review and the merge as GitHub's envelopes on the stream, and the
-// architect's sign-off through its own route.
+// over the worker stream and HTTP routes, with the handoff report written under its session, plus
+// GitHub's merge envelope and the architect's sign-off.
+//
+// The outage and rollback cases keep Dispatch's report writes distinct from its queued step records.
 // What is stood in for is outside the records: GitHub's REST API (stepRecordsGitHub), and the
 // panes, which the fake runtime launches and the test plays.
 package daemon
@@ -35,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -91,10 +93,10 @@ func TestTheReadOfAnIssueListsEachStepThatRan(t *testing.T) {
 	r.plan()
 	r.implement()
 	r.test()
-	r.review("CHANGES_REQUESTED", phase.Implementing)
+	r.review("changes", phase.Implementing)
 	r.implement()
 	r.test()
-	r.review("APPROVED", phase.Accepting)
+	r.review("approve", phase.Accepting)
 	into, rating := r.signOff(r.key), stepRecordsRating
 	r.work(claim.RoleImplementer, "", retroCompletionIn(into, &rating), phase.Merging)
 	r.merge()
@@ -119,6 +121,111 @@ func TestTheReadOfAnIssueListsEachStepThatRan(t *testing.T) {
 			t.Fatalf("the assertion over a read without the failed review's record = %v, want an error naming step 4 attempt 1", err)
 		}
 	})
+}
+
+func TestAReviewCompletionVerdictMovesTheRoundWithNoGitHubReview(t *testing.T) {
+	t.Parallel()
+	r := newStepRecordsRig(t, 1)
+	r.plan()
+	r.implement()
+	r.test()
+	reviewer := r.worker(claim.RoleReviewer)
+	reviewer.take()
+	run := roleEntryRun(t, r.st.Pool(), r.key, claim.RoleReviewer)
+	if run.Claim != reviewer.token || run.Entry.Given == "" {
+		t.Fatalf("before completion the review run is %+v, want a task given to %s", run, reviewer.token)
+	}
+	if row := r.phaseOf(claim.RoleReviewer); !row.CompletedAt.IsZero() || row.Decision != nil && row.Decision.State != "" {
+		t.Fatalf("before completion the review row is %+v, want no completion or decision", row)
+	}
+
+	req := api.HandoffCompleteRequest{
+		Summary: "The implementation satisfies the spec.",
+		Verdict: "approve",
+		Commit:  stepRecordsHead,
+		Report:  r.report(reviewer.session, "review"),
+	}
+	if status, body := r.complete(reviewer, req); status != http.StatusOK {
+		t.Fatalf("the reviewer's approve completion at %s = %d %s, want 200 without a GitHub review", req.Commit, status, body)
+	}
+	r.waitPhase(phase.Accepting)
+
+	// A worker that lost the reply retries while it still holds the same turn, with a fresh grant.
+	status, body := r.complete(reviewer, req)
+	var failure api.Failure
+	if status != http.StatusConflict || json.Unmarshal([]byte(body), &failure) != nil || failure.Code != "HANDOFF_ALREADY_RECORDED" {
+		t.Fatalf("retry of the same review completion = %d %s, want 409 HANDOFF_ALREADY_RECORDED", status, body)
+	}
+	reviewer.endTurn()
+
+	row := r.phaseOf(claim.RoleReviewer)
+	if d := row.Decision; d == nil || d.State != "approved" || d.Head != stepRecordsHead || d.Review != 0 {
+		t.Fatalf("the stored review decision = %+v, want approved at %s without a GitHub review ID", d, stepRecordsHead)
+	}
+	if row.Claim != reviewer.token || row.CompletedAt.IsZero() || row.HandoffCommit != stepRecordsHead || row.HandoffRecord == "" ||
+		row.HandoffVersion != 1 || row.HandoffSession != reviewer.session || row.HandoffReport != req.Report {
+		t.Fatalf("the stored review completion = %+v, want the reviewer's report and version 1 at %s", row, stepRecordsHead)
+	}
+	r.github.reviews.mu.Lock()
+	submitted := r.github.reviews.last
+	r.github.reviews.mu.Unlock()
+	if submitted != 0 {
+		t.Fatalf("the daemon submitted %d GitHub reviews, want none", submitted)
+	}
+
+	var handoffs struct {
+		Total int `json:"total"`
+		Items []struct {
+			ID          string `json:"id"`
+			Version     int    `json:"version"`
+			Body        string `json:"body"`
+			StepSession string `json:"step_session"`
+		} `json:"items"`
+	}
+	r.person(http.MethodGet, "/api/v2/issues/"+r.key+"/handoffs?phase=review&include=body", nil, http.StatusOK, &handoffs)
+	if handoffs.Total != 1 || len(handoffs.Items) != 1 {
+		t.Fatalf("Dispatch lists %+v for review handoffs after the retry, want exactly one", handoffs)
+	}
+	if report := handoffs.Items[0]; report.ID != row.HandoffRecord || report.Version != 1 ||
+		report.Body != req.Report || report.StepSession != reviewer.session {
+		t.Fatalf("Dispatch's review handoff = %+v, want the stored handoff %s at version 1 with the report from %s",
+			report, row.HandoffRecord, reviewer.session)
+	}
+	r.waitSteps("the architect's acceptance to start", func(read stepRecordsRead) error {
+		got := read.find("step", 5, 1)
+		architect := r.token(claim.RoleArchitect)
+		if got.Role != "acceptance" || got.StartedAt == nil || got.EndedAt != nil || got.Agent != string(architect) {
+			return fmt.Errorf("acceptance = %+v, want a started step for %s awaiting sign-off", got, architect)
+		}
+		return nil
+	})
+}
+
+func TestAGitHubReviewCommentDoesNotMoveTheRound(t *testing.T) {
+	t.Parallel()
+	r := newStepRecordsRig(t, 1)
+	r.plan()
+	r.implement()
+	r.test()
+	reviewer := r.worker(claim.RoleReviewer)
+	reviewer.take()
+
+	submitted := r.d.submitReview(api.ReviewSubmitRequest{
+		GrantID:     reviewer.grant(),
+		Event:       record.ReviewComment,
+		Body:        "The tests cover the new path.",
+		PullRequest: &api.ReviewPullRequest{Repo: liveRepo, Number: r.number},
+	})
+	if submitted.Head != stepRecordsHead {
+		t.Fatalf("GitHub review comment %d was posted at %s, want %s", submitted.ReviewID, submitted.Head, stepRecordsHead)
+	}
+	if got := r.d.state().Issues[r.key].Phase; got != phase.Reviewing {
+		t.Fatalf("after the GitHub review comment the issue is %s, want reviewing", got)
+	}
+	if row := r.phaseOf(claim.RoleReviewer); !row.CompletedAt.IsZero() || row.Decision != nil && row.Decision.State != "" {
+		t.Fatalf("after the GitHub review comment the review row is %+v, want no completion or decision", row)
+	}
+	reviewer.endTurn()
 }
 
 // stepRecordsRating is the rating the walk's retro gives the plan (retro).
@@ -151,30 +258,14 @@ func besideTheMerge(read stepRecordsRead, rating record.PlanRating) error {
 	return nil
 }
 
-// Dispatch does not answer while step records are due, and nothing of the walk waits for it but the
-// architect's sign-off and the merge's records. The handoff records of planning, implementing and
-// testing are Dispatch's own, which the daemon reads at each of those completions, so Dispatch
-// stops once the issue is in reviewing, with the record of every step from there on still to be
-// written; the review walks the issue to accepting. The architect's sign-off is the one act of the
-// walk that writes Dispatch before it records (the acceptance, which every other project's daemon
-// reads there), so while Dispatch is stopped it is refused with a coded 502 and records nothing,
-// and it is taken once Dispatch is back: it moves the issue to merging and starts the merger and
-// the retro beside it while Dispatch answers. Dispatch then stops again, and the retro completes.
-// During that second outage the retro's record and the merge's records wait in the outbox, and
-// once Dispatch is back on the same database the merge walks the issue to done and its seven
-// records reach it, each ended. The merger's start reads Dispatch's approval of the tree's spec
-// before it acts (the outbox's designGateStandsInDispatch), so where the outbox runs it during the
-// second outage it waits too; the walk does not hold that it does, since the sign-off queues it
-// before the outage. The control holds the second outage real: while Dispatch is stopped, the
-// outbox holds the issue's step records unfinished and the read finds no server.
-func TestOnlyTheSignOffAndTheMergeWaitForDispatch(t *testing.T) {
+func TestReviewAndSignOffWaitForDispatchButRetroDoesNot(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
 	r.plan()
 	r.implement()
 	r.test()
+	r.reviewAcrossDispatchOutage()
 	r.dispatch.stop()
-	r.review("APPROVED", phase.Accepting)
 	architect := r.worker(claim.RoleArchitect)
 	architect.ownTurn()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(), "issue": r.key}, false)
@@ -213,6 +304,24 @@ func TestOnlyTheSignOffAndTheMergeWaitForDispatch(t *testing.T) {
 	t.Logf("the seven records reached Dispatch %s after its start", time.Since(started).Round(time.Second))
 }
 
+func (r *stepRecordsRig) reviewAcrossDispatchOutage() {
+	t := r.t
+	t.Helper()
+	reviewer := r.worker(claim.RoleReviewer)
+	reviewer.take()
+	req := reviewCompletion("approve", stepRecordsHead)
+	req.Report = r.report(reviewer.session, "review")
+	r.dispatch.stop()
+	if status, body := r.complete(reviewer, req); status != http.StatusBadGateway || !strings.Contains(body, `"DISPATCH_WRITE_FAILED"`) {
+		t.Fatalf("review completion with Dispatch stopped = %d %s, want 502 DISPATCH_WRITE_FAILED", status, body)
+	}
+	if got := r.d.state().Issues[r.key].Phase; got != phase.Reviewing {
+		t.Fatalf("after the refused review completion %s stands at %s, want reviewing", r.key, got)
+	}
+	r.dispatch.start()
+	r.finish(reviewer, "review", req, phase.Accepting)
+}
+
 // The daemon restarts in the middle of a step. It stops while the issue is in
 // testing, with the tester at work, and boots again on the same store and the same Dispatch; each
 // pane outlives the daemon, as a tmux pane does, and its shim connects to the new daemon with the
@@ -237,7 +346,7 @@ func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
 	// A restarted daemon knows no model until the agent answers again (supervise.StreamAnswered).
 	tester.ownTurn()
 	r.finish(tester, "test", testCompletion(stepRecordsHead), phase.Reviewing)
-	r.review("APPROVED", phase.Accepting)
+	r.review("approve", phase.Accepting)
 	r.accept()
 	r.retro()
 	r.merge()
@@ -279,8 +388,10 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	r.plan()
 	r.implement()
 	r.test()
+	r.heldOutbox.hold(r.key, record.OutboxKindStepRecord)
+	r.heldOutbox.hold(r.key, record.OutboxKindDispatchStatus)
+	r.review("changes", phase.Implementing)
 	r.dispatch.stop()
-	r.review("CHANGES_REQUESTED", phase.Implementing)
 	// The implementer's second run: its pane holds the task the review sent back, and no turn of it
 	// reaches this release.
 	implementer := r.worker(claim.RoleImplementer)
@@ -377,6 +488,7 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 		t.Fatalf("after the way back of the owner's plan the store holds the table %v (%v), want none", left, err)
 	}
 	r.dispatch.start()
+	r.heldOutbox.release(r.key)
 	r.reboot()
 	if err := r.st.Pool().QueryRow(context.Background(), `select to_regclass('outbox_kinds')::text`).Scan(&left); err != nil || left != nil {
 		t.Fatalf("after reapplication the retired SQL kind catalog is %v (%v), want no table: kinds come from the decoder's constants", left, err)
@@ -392,7 +504,7 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	tester := r.worker(claim.RoleTester)
 	tester.take()
 	r.finish(tester, "test", testCompletion(stepRecordsHead), phase.Reviewing)
-	r.review("APPROVED", phase.Accepting)
+	r.review("approve", phase.Accepting)
 	r.accept()
 	r.retro()
 	r.merge()
@@ -660,9 +772,7 @@ const phaseStepKeyMigration = "_phase_step_key.up.sql"
 // The record of a member of a tree: a child's acceptance is the work of the child's own architect,
 // the owner of its acceptance (record.OwnerClaim), never of an architect above it, so the record of
 // its step 5 names that architect, with the session its claim holds and the model that answered it
-// last. The child stands in reviewing under the walk's root, on a pull request of its own; a
-// person's approval moves it to accepting. It walks the default steps the seed of its record wrote
-// (seedIssueAt), today's line, and its sign-off moves it into its retro.
+// last. It is the reviewer's completion, not the architect's presence, that starts the acceptance.
 //   - The child's own architect holds its role: a launch an earlier daemon began, which the boot
 //     relaunches. It signs the child off through its own route while its last answer waits on its
 //     claim's feed (heldRequest), so the record's model is the one its stream read ahead of the
@@ -689,7 +799,8 @@ func TestAChildsAcceptanceRecordNamesItsOwnArchitect(t *testing.T) {
 	}
 	t.Run("the child's own architect holds its role", func(t *testing.T) {
 		r := newStepRecordsRig(t, 1)
-		child, number := r.seedChildInReviewing()
+		child, _ := r.seedChildInReviewing()
+		r.seedChildReviewer(child)
 		own := r.tokenOf(child, claim.RoleArchitect)
 		if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
 			Token: own, Project: r.project, Tree: r.key, Issue: child, Role: claim.RoleArchitect,
@@ -700,8 +811,7 @@ func TestAChildsAcceptanceRecordNamesItsOwnArchitect(t *testing.T) {
 		writePrompt(t, r.cfg, own)
 		r.restart()
 		architect := r.workerOf(child, claim.RoleArchitect)
-		r.publishReview(number, "APPROVED")
-		r.waitPhaseOf(child, phase.Accepting)
+		r.finishChildReview(child, "approve", phase.Accepting)
 		architect.model = "stand-in/child-architect-first"
 		architect.answer()
 		architect.send(shimwire.AgentStart{})
@@ -724,14 +834,12 @@ func TestAChildsAcceptanceRecordNamesItsOwnArchitect(t *testing.T) {
 	})
 }
 
-// childInAccepting seeds a child of the walk's root in reviewing (seedChildInReviewing) and has a
-// person approve its pull request's head (publishReview), which moves it to accepting, the step of
-// the architect that owns it; it answers the child's key once the child stands there.
 func (r *stepRecordsRig) childInAccepting() string {
 	r.t.Helper()
-	child, number := r.seedChildInReviewing()
-	r.publishReview(number, "APPROVED")
-	r.waitPhaseOf(child, phase.Accepting)
+	child, _ := r.seedChildInReviewing()
+	r.seedChildReviewer(child)
+	r.restart()
+	r.finishChildReview(child, "approve", phase.Accepting)
 	return child
 }
 
@@ -776,7 +884,8 @@ func TestACompletionNamesTheModelItsStreamReadAheadOfIt(t *testing.T) {
 func TestAnArchitectsMoveBackOutOfAcceptingNamesTheModelThatAnsweredLast(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
-	child, number := r.seedChildInReviewing()
+	child, _ := r.seedChildInReviewing()
+	r.seedChildReviewer(child)
 	own := r.tokenOf(child, claim.RoleArchitect)
 	if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
 		Token: own, Project: r.project, Tree: r.key, Issue: child, Role: claim.RoleArchitect,
@@ -787,8 +896,7 @@ func TestAnArchitectsMoveBackOutOfAcceptingNamesTheModelThatAnsweredLast(t *test
 	writePrompt(t, r.cfg, own)
 	r.restart()
 	architect := r.workerOf(child, claim.RoleArchitect)
-	r.publishReview(number, "APPROVED")
-	r.waitPhaseOf(child, phase.Accepting)
+	r.finishChildReview(child, "approve", phase.Accepting)
 	architect.model = "stand-in/architect-first"
 	architect.answer()
 	architect.send(shimwire.AgentStart{})
@@ -898,15 +1006,14 @@ func (r *stepRecordsRig) seedChildInReviewing() (string, int) {
 	return r.seedChildOn(number, "A child in the walk's tree"), number
 }
 
-// seedChildOn records a child of the walk's root titled title, created in Dispatch and held by the
-// daemon's store in reviewing at generation 1. It stands on open pull request number at
-// stepRecordsHead, which GitHub reports clean, with its reviewer's round completed, so a person's
-// approval ends the round (workflow's reviewRound). It answers the child's key.
+// The acceptance fixtures boot a worker for the child's open review step; the parent-wait fixture
+// only needs the child to stand there.
 func (r *stepRecordsRig) seedChildOn(number int, title string) string {
 	t := r.t
 	t.Helper()
 	var created createdIssue
 	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title}, http.StatusCreated, &created)
+	r.github.open(claim.IssueBranch(created.Key), number)
 	parent := r.key
 	ctx := context.Background()
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -917,15 +1024,39 @@ func (r *stepRecordsRig) seedChildOn(number int, title string) string {
 		}, phase.Reviewing); err != nil {
 			return err
 		}
-		if err := r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: created.Key, Role: claim.RoleReviewer, Claim: "seeded-reviewer",
-			HandoffCommit: stepRecordsHead, HandoffRecord: "review-1", HandoffVersion: 1, Summary: "reviewed"}); err != nil {
-			return err
-		}
 		return r.records.PutPullRequest(ctx, tx, stepRecordsPullRequest(created.Key, number))
 	}); err != nil {
 		t.Fatalf("seed %s: %v", created.Key, err)
 	}
 	return created.Key
+}
+
+func (r *stepRecordsRig) seedChildReviewer(child string) {
+	t := r.t
+	t.Helper()
+	ctx := t.Context()
+	token := r.tokenOf(child, claim.RoleReviewer)
+	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := recordtest.SeedEntry(ctx, tx, r.records, child, claim.RoleReviewer,
+			record.RunEntry{Entry: 1, Task: "Review the child issue's pull request."}, time.Time{})
+		return err
+	}); err != nil {
+		t.Fatalf("seed the child's open review entry: %v", err)
+	}
+	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
+		Token: token, Project: r.project, Tree: r.key, Issue: child, Role: claim.RoleReviewer,
+		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+	}); err != nil {
+		t.Fatalf("record the unfinished launch of %s: %v", token, err)
+	}
+	writePrompt(t, r.cfg, token)
+}
+
+func (r *stepRecordsRig) finishChildReview(child, verdict string, next phase.Phase) {
+	r.t.Helper()
+	reviewer := r.workerOf(child, claim.RoleReviewer)
+	reviewer.take()
+	r.finishOf(child, reviewer, "review", reviewCompletion(verdict, stepRecordsHead), next)
 }
 
 // A model whose name holds U+0000 is a name no store can hold: PostgreSQL's text and jsonb, the
@@ -983,13 +1114,13 @@ func TestEachRecordNamesItsOwnAgentsSessionAndModel(t *testing.T) {
 	answering(claim.RoleTester, "stand-in/tester")
 	r.test()
 	answering(claim.RoleReviewer, "stand-in/reviewer")
-	r.review("CHANGES_REQUESTED", phase.Implementing)
+	r.review("changes", phase.Implementing)
 	answering(claim.RoleImplementer, "stand-in/implementer-2")
 	r.implement()
 	answering(claim.RoleTester, "stand-in/tester-2")
 	r.test()
 	answering(claim.RoleReviewer, "stand-in/reviewer-2")
-	r.review("APPROVED", phase.Accepting)
+	r.review("approve", phase.Accepting)
 	answering(claim.RoleArchitect, "stand-in/architect")
 	r.accept()
 	answering(claim.RoleImplementer, "stand-in/implementer-3")

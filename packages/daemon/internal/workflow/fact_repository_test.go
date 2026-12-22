@@ -103,8 +103,7 @@ func seedRenamedTree(t *testing.T, pool *pgxpool.Pool, prRepo string) {
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
 		Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "V", LastDispatchSeq: 1}, phase.Reviewing)
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: "implement-claim"})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: "head", Summary: "reviewed"})
-	seedClaimSession(t, pool, renamedReviewer, "ses-reviewer")
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleReviewer, Claim: "review-claim"})
 	if prRepo == "" {
 		return
 	}
@@ -115,20 +114,23 @@ func seedRenamedTree(t *testing.T, pool *pgxpool.Pool, prRepo string) {
 // renamedUpdated is the clock every lifecycle fact of the rename tests carries.
 var renamedUpdated = time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
 
-// renamedReviewer is the claim LEGION-209's reviewer runs under (seedAt), which the daemon's record
-// of its review names (record.SubmittedReview).
-const renamedReviewer claim.Token = "legion-legion-legion-209-reviewer"
+func renamedMergeState(repo string) intake.Fact {
+	return intake.PullRequestMergeability{Repo: repo, Number: 42, Base: "main", HeadSHA: headOne,
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked, ReadAt: renamedUpdated}
+}
 
-// A tree recorded under the repository a transfer moved takes the GitHub facts naming the one it
-// moved to: the issue's record keeps sjawhar/legion (only the daemon's one-time rename pass writes the new name), GitHub's events name
-// cybermonklabs/legion, and a configured rename (Config.RepositoryRenames) makes the two one
-// repository wherever the engine compares them — issueForBranch for a pull request opened on the
-// issue's branch, and ownPullRequest for the settlement, the review and the merge of the pull
-// request that opened under the new name. Each fact is driven three ways: under the pair, where it
-// applies; under no pair against the repository the records name, which is what it does today and
-// what the first case is held to; and under no pair against the repository it moved to, the
-// negative control, where it changes nothing at all, as any other repository's fact does
-// (TestAGitHubFactFromAnotherRepositoryChangesNothing).
+func assertRenamedMergeState(t *testing.T, after recordSnapshot) {
+	t.Helper()
+	pr := after.PR
+	if pr == nil || pr.Repo != "sjawhar/legion" || pr.Number != 42 || pr.HeadSHA != headOne ||
+		pr.Mergeability != record.MergeabilityMergeable || pr.MergeState != record.MergeStateBlocked || !pr.StateReadAt.Equal(renamedUpdated) {
+		t.Fatalf("LEGION-209's pull request = %+v, want the merge-state answer for headOne kept on sjawhar/legion#42", pr)
+	}
+	if after.Issue == nil || after.Issue.GitHubRepo != "sjawhar/legion" || after.Issue.Phase != phase.Reviewing {
+		t.Fatalf("LEGION-209 = %+v, want it still reviewing under sjawhar/legion", after.Issue)
+	}
+}
+
 func TestAGitHubFactNamingARenamedRepositoryAppliesToTheTreeRecordedUnderItsOldName(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -175,21 +177,12 @@ func TestAGitHubFactNamingARenamedRepositoryAppliesToTheTreeRecordedUnderItsOldN
 			},
 		},
 		{
-			name:   "a review",
+			name:   "a merge-state read",
 			prRepo: func(repo string) string { return repo },
-			fact: func(repo string) intake.Fact {
-				return intake.PullRequestReview{Repo: repo, Number: 42, ID: 7, State: "approved", CommitID: headOne, HeadSHA: headOne,
-					Author: testReviewApp, SubmittedAt: renamedUpdated, Body: "ship it", Submitted: submittedAt(renamedReviewer, headOne, 0)}
-			},
+			fact:   renamedMergeState,
 			want: func(t *testing.T, _ string, after recordSnapshot) {
 				t.Helper()
-				if pr := after.PR; pr == nil || pr.ReviewSeen.ID != 7 {
-					t.Fatalf("LEGION-209's pull request = %+v, want the review it has seen recorded as 7", pr)
-				}
-				reviewer := snapshotPhaseRow(t, after.Phases, claim.RoleReviewer)
-				if reviewer.Decision == nil || reviewer.Decision.State != "approved" || reviewer.Decision.Head != headOne {
-					t.Fatalf("the reviewer's row = %+v, want its round decided by an approval of head", reviewer)
-				}
+				assertRenamedMergeState(t, after)
 			},
 		},
 		{
@@ -232,17 +225,6 @@ func TestAGitHubFactNamingARenamedRepositoryAppliesToTheTreeRecordedUnderItsOldN
 	}
 }
 
-// A pull request already open when its repository was transferred takes the GitHub facts naming
-// the repository it moved to: its row keeps the name it opened under (sjawhar/legion) until the
-// daemon's one-time rename pass, while every event after the transfer names cybermonklabs/legion, so the row is
-// found only when the read is tried under both names of the configured pair
-// (ghrepo.Under, read by pullRequest and pullRequestByBranch). This is the tree the
-// parent issue holds Legion to: one whose pull request was open at the transfer pushes a commit,
-// gets that commit's CI result, a review and its merge, with no restart of the tree. Each fact is
-// driven the three ways its sibling above drives them — under the pair, where it applies; under
-// no pair against the name the row keeps, which holds the assertion to what the engine does
-// today; and under no pair against the name it moved to, the negative control, where it changes
-// nothing at all.
 func TestAPullRequestOpenAtTheTransferTakesTheFactsNamingTheRepositoryItMovedTo(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -295,21 +277,9 @@ func TestAPullRequestOpenAtTheTransferTakesTheFactsNamingTheRepositoryItMovedTo(
 			},
 		},
 		{
-			name: "a review",
-			fact: func(repo string) intake.Fact {
-				return intake.PullRequestReview{Repo: repo, Number: 42, ID: 7, State: "approved", CommitID: headOne, HeadSHA: headOne,
-					Author: testReviewApp, SubmittedAt: renamedUpdated, Body: "ship it", Submitted: submittedAt(renamedReviewer, headOne, 0)}
-			},
-			want: func(t *testing.T, after recordSnapshot) {
-				t.Helper()
-				if pr := after.PR; pr == nil || pr.ReviewSeen.ID != 7 {
-					t.Fatalf("LEGION-209's pull request = %+v, want the review it has seen recorded as 7", pr)
-				}
-				reviewer := snapshotPhaseRow(t, after.Phases, claim.RoleReviewer)
-				if reviewer.Decision == nil || reviewer.Decision.State != "approved" || reviewer.Decision.Head != headOne {
-					t.Fatalf("the reviewer's row = %+v, want its round decided by an approval of head", reviewer)
-				}
-			},
+			name: "a merge-state read",
+			fact: renamedMergeState,
+			want: assertRenamedMergeState,
 		},
 		{
 			name: "its merge",
@@ -350,17 +320,34 @@ func TestAPullRequestOpenAtTheTransferTakesTheFactsNamingTheRepositoryItMovedTo(
 	}
 }
 
-// snapshotPhaseRow is role's row among rows, which a snapshot already read; handoff_test.go's
-// phaseRowOf reads the record itself.
-func snapshotPhaseRow(t *testing.T, rows []record.PhaseRow, role claim.Role) record.PhaseRow {
-	t.Helper()
-	for _, row := range rows {
-		if row.Role == role {
-			return row
-		}
+func TestALegacyGitHubReviewChangesNothingAcrossARepositoryRename(t *testing.T) {
+	t.Parallel()
+	const oldRepo, newRepo = "sjawhar/legion", "cybermonklabs/legion"
+	const reviewer claim.Token = "legion-legion-legion-209-reviewer"
+	for _, tc := range []struct {
+		name, recorded, delivered string
+		renames                   ghrepo.Renames
+	}{
+		{"the pull request opened before the transfer", oldRepo, newRepo, renamedLegion},
+		{"the pull request opened after the transfer", newRepo, newRepo, renamedLegion},
+		{"the delivery still names the old repository after the transfer", newRepo, oldRepo, renamedLegion},
+		{"the delivery names the recorded repository", oldRepo, oldRepo, ghrepo.Renames{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedRenamedTree(t, pool, tc.recorded)
+			seedClaimSession(t, pool, reviewer, "ses-reviewer")
+			engine := renamedEngine(tc.renames)
+			var reads []PullRequestKey
+			engine.cfg.ReadMergeState = func(key PullRequestKey) { reads = append(reads, key) }
+			lateChangesNothing(t, pool, githubFacts(t, pool, engine), "legacy-review", intake.PullRequestReview{
+				Repo: tc.delivered, Number: 42, ID: 7, State: "approved", CommitID: headOne, HeadSHA: headOne,
+				Author: testReviewApp, SubmittedAt: renamedUpdated, Body: "ship it", Submitted: submittedAt(reviewer, headOne, 0)})
+			if len(reads) != 0 {
+				t.Fatalf("legacy review asked for merge-state reads: %v", reads)
+			}
+		})
 	}
-	t.Fatalf("no %s row among %+v", role, rows)
-	return record.PhaseRow{}
 }
 
 type recordSnapshot struct {

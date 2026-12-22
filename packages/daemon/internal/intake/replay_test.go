@@ -306,10 +306,7 @@ func TestASecondReplayAnswersAlreadyAppliedAndWritesTheDuplicateLine(t *testing.
 // A message the live handling acknowledges with no transaction closes, replayed, as no fact: a
 // GitHub event of a repository the daemon no longer hears (the replay decodes against the
 // repositories GitHub intake hears now, as a live delivery would), and a message that decodes to no
-// fact at all. No handler runs, nothing is marked processed, and the record closes by its caller. A
-// review of a pull request the daemon does not record is no longer such a message: the replay keeps
-// it, as a live delivery does (kept.go), and closes as applied
-// (TestAReplayOfAReviewOfAnUnrecordedPullRequestKeepsIt).
+// fact at all. No handler runs, nothing is marked processed, and the record closes by its caller.
 func TestAReplayOfAMessageHandledWithNoTransactionAnswersNoFact(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -359,51 +356,45 @@ func TestAReplayOfAMessageHandledWithNoTransactionAnswersNoFact(t *testing.T) {
 	}
 }
 
-// A replay of a review of a pull request the daemon does not record keeps the review, as a live
-// delivery keeps it (kept.go), at the stream position of the message the record holds: the record
-// closes as applied, the review's fact is marked, no handler runs, and the kept row stands for the
-// path that records the pull request. On main such a replay answered no fact and the review was
-// lost.
-func TestAReplayOfAReviewOfAnUnrecordedPullRequestKeepsIt(t *testing.T) {
+// Replaying a review webhook requests a fresh merge-state read without retaining the review,
+// even when the pull request is not recorded yet.
+func TestAReplayOfAReviewOfAnUnrecordedPullRequestOnlyRequestsAFreshRead(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	feed := newDispatchFeed()
 	spec := replaySpec(t, &lockedBuffer{}, feed)
-	handler := &keysHandler{}
+	var handled []Fact
+	handler := handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
+		handled = append(handled, fact)
+		return Result{}, nil
+	})
 	given := storedGiveUp(t, pool, githubConsumerName("CAPTURE"), "notifications.github.sjawhar.legion.pr.42.review",
 		capturedGitHubEnvelope(t, "review.json"), 7, 21)
 	answer, err := giveUpsOf(t, pool, spec, handler).Replay(context.Background(), record.IntakeSelector{ID: given.ID}, "operator")
 	if err != nil {
 		t.Fatalf("replay give-up %d: %v", given.ID, err)
 	}
-	if want := (ReplayedGiveUp{ID: given.ID, Consumer: githubConsumerName("CAPTURE"), StreamSeq: 7, Outcome: ReplayApplied}); len(answer.Replayed) != 1 || answer.Replayed[0] != want {
-		t.Fatalf("the replay answered %+v, want %+v", answer, want)
+	if want := (ReplayedGiveUp{ID: given.ID, Consumer: githubConsumerName("CAPTURE"), StreamSeq: 7, Outcome: ReplayApplied}); len(answer.Replayed) != 1 || answer.Replayed[0] != want || answer.Remaining != 0 {
+		t.Fatalf("the replay answered %+v, want %+v and none remaining", answer, want)
 	}
-	if handled := handler.handled(); len(handled) != 0 {
-		t.Errorf("the handler was handed %d facts, want none: a kept fact runs no handler", len(handled))
+	if want := (PullRequestReviewRequests{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head-captured"}); len(handled) != 1 || handled[0] != want {
+		t.Errorf("the handler was handed %#v, want only the fresh read request %#v", handled, want)
 	}
 	var kept int
-	if err := pool.QueryRow(context.Background(), `select count(*) from kept_pull_request_facts where kind = 'review' and number = 42`).Scan(&kept); err != nil {
+	if err := pool.QueryRow(context.Background(), `select count(*) from kept_pull_request_facts where number = 42`).Scan(&kept); err != nil {
 		t.Fatal(err)
 	}
-	if kept != 1 {
-		t.Fatalf("%d kept reviews of #42, want the replayed one", kept)
+	if kept != 0 {
+		t.Errorf("kept facts for #42 = %d, want none from replaying the review", kept)
 	}
 	if closed := replayedRecord(t, pool, given.ID); closed.ClosedHow != record.IntakeApplied || closed.ClosedBy != "operator" {
 		t.Errorf("the record = %+v, want it closed as applied by the operator", closed)
 	}
 }
 
-// A replay of a give-up whose message an earlier stream stored keeps that stream's creation time:
-// the record holds the creation time of the stream its
-// message was stored on, and the review the replay keeps is kept at that time and the message's
-// sequence, so it orders against that stream's own kept facts as their stream order says, and
-// before every message of the stream the consumers opened. A record that holds no such time, as
-// every record written before the column holds none, is kept at the creation time zero, as before.
-//
-// Control: give a replayed message stored before the current stream the creation time zero
-// whatever its record holds, as before, and the review is kept at the zero time, which orders it
-// before every fact the earlier stream kept.
+// Replaying a checks settlement keeps its stream creation time and sequence, so it orders
+// correctly against facts from that stream and the current one. Legacy records have no stream
+// creation time and still sort before facts from the earlier stream.
 func TestAReplayOfAnEarlierStreamsMessageKeepsThatStreamsTime(t *testing.T) {
 	t.Parallel()
 	earlier, current := replayNow.Add(-3*time.Hour).Truncate(time.Microsecond), replayNow.Add(-time.Hour).Truncate(time.Microsecond)
@@ -419,7 +410,7 @@ func TestAReplayOfAnEarlierStreamsMessageKeepsThatStreamsTime(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			spec := replaySpec(t, &lockedBuffer{}, newDispatchFeed())
-			message := intakeTestMessage(githubConsumerName("CAPTURE"), "notifications.github.sjawhar.legion.pr.42.review", capturedGitHubEnvelope(t, "review.json"), 7)
+			message := intakeTestMessage(githubConsumerName("CAPTURE"), "notifications.github.sjawhar.legion.pr.42.checks", capturedGitHubEnvelope(t, "checks.json"), 7)
 			message.StreamCreated = row.streamCreated
 			given := storedGiveUpOf(t, pool, message, 21)
 			if !given.StoredAt.Before(current) {
@@ -432,16 +423,16 @@ func TestAReplayOfAnEarlierStreamsMessageKeepsThatStreamsTime(t *testing.T) {
 			}
 			answer, err := giveUps.Replay(context.Background(), record.IntakeSelector{ID: given.ID}, "operator")
 			if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != ReplayApplied {
-				t.Fatalf("the replay of give-up %d = %+v, %v, want the review kept", given.ID, answer, err)
+				t.Fatalf("the replay of give-up %d = %+v, %v, want the checks settlement kept", given.ID, answer, err)
 			}
 			var created time.Time
 			var seq int64
-			if err := pool.QueryRow(context.Background(), `select stream_created, stream_seq from kept_pull_request_facts where kind = 'review' and number = 42`).
+			if err := pool.QueryRow(context.Background(), `select stream_created, stream_seq from kept_pull_request_facts where kind = 'checks' and number = 42`).
 				Scan(&created, &seq); err != nil {
-				t.Fatalf("read the kept review: %v", err)
+				t.Fatalf("read the kept checks settlement: %v", err)
 			}
 			if !created.Equal(row.want) || seq != 7 {
-				t.Fatalf("the review is kept at (%s, %d), want (%s, 7)", created.UTC(), seq, row.want)
+				t.Fatalf("the checks settlement is kept at (%s, %d), want (%s, 7)", created.UTC(), seq, row.want)
 			}
 		})
 	}

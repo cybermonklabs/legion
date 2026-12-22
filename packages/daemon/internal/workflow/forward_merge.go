@@ -7,40 +7,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
-
-// readForwardMerge follows mergeForwardLanded on a synchronize or changed-head reopen. It keeps
-// that handler's ask, messages and ordering intact, and queues only the new record-only read.
-// A later observation replaces the pending identity, so an in-flight old answer cannot apply.
-func (e *Engine) readForwardMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
-	if !record.StandsIn(s.issue, phase.Merging) || pr.State != record.PullRequestOpen || pr.HeadSHA == "" {
-		return nil
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree); err != nil || lingers {
-		return err
-	}
-	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return err
-	}
-	from := ""
-	if decision := reviewer.Decision; decision != nil && decision.State == "approved" &&
-		(!decision.Person || reviewer.Completed() && reviewer.HandoffCommit == decision.Head) {
-		from = decision.Head
-	}
-	read := record.ForwardMergeRead{ID: uuid.NewString(), Generation: s.issue.Generation, Task: pr.Task,
-		Repo: pr.Repo, Number: pr.Number, BaseBranch: pr.Base, From: from, Head: pr.HeadSHA}
-	pr.ForwardRead = &record.ForwardRead{ForwardMergeRead: read}
-	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
-		return err
-	}
-	return e.enqueue(ctx, tx, s.issue.Key, read)
-}
 
 // ReadForward queues the read a pass of task waits for (the workflow core's read_forward): of the
 // task's own open pull request at head to, whether only merges of main lead from from to it

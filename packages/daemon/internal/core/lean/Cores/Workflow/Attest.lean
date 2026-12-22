@@ -457,8 +457,9 @@ def attestationsForInputs (s : State) (t : Task) (entry : Run) (r : Report) (inp
       verdict := VerdictRead
     if failedHere then
       verdict := VerdictFail
-    kept := kept ++ [{ task := id, attester := t.id, position := t.«at», entry := entry.entry, attempt := t.joinAttempt,
-                       sourceHead := headOf expected id, readHead := r.commit, verdict, report := r.record }]
+    kept := kept ++ [{ task := id, attester := t.id, position := t.«at», entry := entry.entry, stepID := entry.stepID,
+                       attempt := t.joinAttempt, sourceHead := headOf expected id, readHead := r.commit,
+                       verdict, report := r.record }]
   return kept
 
 /-- The attestations a report at `t`'s attesting place keeps, read at its commit: `fail` for each input it fails,

@@ -46,14 +46,9 @@ func writtenBeforeTheTime(t *testing.T, pool *pgxpool.Pool, key string, role cla
 	}
 }
 
-// The reviewer's own review is its answer to a round it completed when it was submitted more than
-// answerSkew after the completion (reviewersAnswer). Before the backfill a completion a daemon older
-// than 0026 wrote holds the zero time, so every review of the reviewer's reads as its answer, and
-// its COMMENT tells the architect again. The backfill keeps that: the reviewer's row is no
-// implementer's row at a step, so it gets 1970-01-01T00:00:00.001Z. A time at the row's raise would
-// read a COMMENT submitted five seconds after that raise as sent before the completion, and tell
-// nothing.
-func TestTheReviewersAnswerReadsABackfilledCompletionAsTheZeroTime(t *testing.T) {
+// A stored review completion keeps its verdict across the backfill. A later GitHub comment
+// does not decide the round or repeat its stuck notice on either side of the migration.
+func TestABackfilledReviewCompletionKeepsItsVerdict(t *testing.T) {
 	t.Parallel()
 	raised := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -66,21 +61,29 @@ func TestTheReviewersAnswerReadsABackfilledCompletionAsTheZeroTime(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			seedReviewOf(t, pool, headOne, "green")
-			engine := testEngine(config.DesignGateRootIssues, nil)
-			apply := applyFacts(t, pool, engine)
-			if result := complete(t, pool, engine, "complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
-				Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}); result.Refusal != nil {
-				t.Fatalf("the reviewer's completion was refused: %+v", result.Refusal)
+			seedMergeStateRound(t, pool, record.MergeStateBehind)
+			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			report := reviewCompletion(t, pool, "LEGION-208", headOne, "pass")
+			mustTake(t, "approval", apply("complete", report))
+			if told := reviewStuckNotices(t, pool); len(told) != 1 {
+				t.Fatalf("the approving completion told the architect %+v, want one notice", told)
 			}
 			writtenBeforeTheTime(t, pool, "LEGION-208", claim.RoleReviewer, raised)
 			if tc.backfilled {
 				backfillCompletionTimes(t, pool)
 			}
-			apply("comment", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, CommitID: headOne, State: "commented",
-				Author: testReviewApp, Body: "one more thought", Submitted: reviewerSubmitted(""), SubmittedAt: raised.Add(5 * time.Second)})
-			if told := reviewStuckNotices(t, pool); len(told) != 2 || told[1].Summary != "the reviewer's review" {
-				t.Fatalf("the architect was told %+v, want the completion's notice and the reviewer's answer's", told)
+			row := reviewerRow(t, pool)
+			want := time.Time{}
+			if tc.backfilled {
+				want = time.UnixMilli(1)
+			}
+			if !row.CompletedAt.Equal(want) || row.Decision == nil || row.Decision.Head != headOne || row.Decision.State != "approved" {
+				t.Fatalf("the reviewer's row = %+v, want its approval of %s with completion time %s", row, headOne, want)
+			}
+			mustTake(t, "GitHub comment", apply("comment", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, CommitID: headOne, State: "commented",
+				Author: testReviewApp, Body: "one more thought", Submitted: submittedAt(report.Claim, headOne, report.Entry), SubmittedAt: raised.Add(5 * time.Second)}))
+			if told := reviewStuckNotices(t, pool); len(told) != 1 {
+				t.Fatalf("the GitHub comment changed the stuck notices to %+v, want only the original notice", told)
 			}
 		})
 	}

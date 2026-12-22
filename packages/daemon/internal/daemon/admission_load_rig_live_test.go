@@ -164,6 +164,7 @@ const loadRateFloor = 0.95
 // loadInputs is one run's inputs (loadInputsOf).
 type loadInputs struct {
 	legion, arm, standin, contract, out string
+	reviewVerdicts                      bool
 	// mode is the driver's mode (loadModeEnv), and dispatchRate, githubRate and wakeRate its stated
 	// rates a second (loadModeRates), the GitHub rate replaced by the measured mix's where one is
 	// given: nine times it in c-keeps-up-9x, once in c-hot-tree.
@@ -223,6 +224,12 @@ func loadInputsOf(t *testing.T) loadInputs {
 		{loadCommitEnv, &in.commit}, {"LEGION_TEST_PG_DSN", &in.adminDSN}} {
 		if *required.into = os.Getenv(required.name); *required.into == "" {
 			t.Fatalf("%s is required", required.name)
+		}
+	}
+	for line := range strings.Lines(twoTreeCommandOutput(t, in.legion, "version", "--contracts")) {
+		if strings.HasSuffix(strings.TrimSpace(line), " reviewer-completion-verdict") {
+			in.reviewVerdicts = true
+			break
 		}
 	}
 	if in.arm != "base" && in.arm != "head" {
@@ -1121,8 +1128,9 @@ func (r *loadRig) seedRecords() {
 				}
 			}
 			if i.role == claim.RoleReviewer {
-				if _, err := recordtest.SeedEntry(ctx, tx, records, i.key, claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "Review " + i.key},
-					time.Now().Add(-time.Hour)); err != nil {
+				task := "Review " + i.key
+				if _, err := recordtest.SeedEntry(ctx, tx, records, i.key, claim.RoleReviewer,
+					record.RunEntry{Entry: 1, Task: task, Given: task}, time.Now().Add(-time.Hour)); err != nil {
 					return err
 				}
 			}
@@ -1699,10 +1707,6 @@ func (r *loadRig) publishGitHubKind(kind string, n int) {
 	r.publish("github", subject, "github", fmt.Sprintf("mixed-%s-%d", kind, n), "GitHub "+kind, string(data))
 }
 
-// submitApproval is reviewer's approval of its pull request's head, submitted as its reviewer
-// does, with the session and secret its stand-in reported: a grant, and POST
-// /legion/v1/reviews/submit, which posts the review as the review App at the head the record
-// holds and applies it with its record as the reviewer's.
 func (r *loadRig) submitApproval(reviewer *loadIssue) {
 	r.t.Helper()
 	report := r.standin(r.token(reviewer.key, claim.RoleReviewer))
@@ -1714,9 +1718,17 @@ func (r *loadRig) submitApproval(reviewer *loadIssue) {
 	if err := json.Unmarshal(body, &granted); err != nil {
 		r.t.Fatal(err)
 	}
-	status, body = r.request(http.MethodPost, "/legion/v1/reviews/submit", api.ReviewSubmitRequest{
-		GrantID: granted.GrantID, Event: record.ReviewApprove, Body: "Approved: the head is the code this review read.",
-	})
+	if r.in.reviewVerdicts {
+		req := reviewCompletion("approve", reviewer.head)
+		req.GrantID = granted.GrantID
+		req.Report = handoffReport(reviewer.key, report.SessionID, "review")
+		status, body = r.request(http.MethodPost, "/legion/v1/handoff/complete", req)
+	} else {
+		// The load proof also runs released daemon binaries from before completion decided review.
+		status, body = r.request(http.MethodPost, "/legion/v1/reviews/submit", api.ReviewSubmitRequest{
+			GrantID: granted.GrantID, Event: record.ReviewApprove, Body: "Approved: the head is the code this review read.",
+		})
+	}
 	if status != http.StatusOK {
 		r.t.Fatalf("the reviewer's approval of %s#%d = %d %s", liveRepo, reviewer.pr, status, body)
 	}

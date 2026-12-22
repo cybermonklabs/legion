@@ -574,11 +574,7 @@ func (r *rigDaemon) passStep(step string, next phase.Phase) {
 	case "tester":
 		r.stepOn(claim.RoleTester, "test", testCompletion(r.world.head), next)
 	case "reviewer":
-		if pull, _ := r.standIn.pullRequest(r.number); pull.merged {
-			r.reviewMerged(r.world.head, next)
-		} else {
-			r.reviewOf(r.key, r.number, r.world.head, next)
-		}
+		r.reviewOf(r.key, r.world.head, next)
 	case "acceptance:owner":
 		r.signOffTo(next)
 	default:

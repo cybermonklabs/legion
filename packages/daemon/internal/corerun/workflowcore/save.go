@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -19,11 +20,9 @@ import (
 // role's phases row of that place; each task it moved, stopped, finished or held onto the task's
 // plan row, with its counts of returns, its passed and joined heads, what its step waits for and
 // the marks of the retro holds told; each attestation it kept, each mark of what the attestation
-// told, each receipt of a merger's completion, and each decision of a linked pull request it
-// changed; the issue's owed merger's completion and its movement; and, where a task moved or its
-// wait went into or out of a verifying, the issue where its tasks put it with the status of the
-// phase it entered (Engine.PutTaskStanding), else, where the merger's completion was taken, the
-// issue through the engine's one writer of an issue (WriteIssue).
+// told, merger receipts, and the review record of each pull request it changed. When a task
+// moves or its wait for verification changes, it writes the issue's resulting standing.
+// A merger's completion also clears the issue's owed completion.
 //
 // A run is no write of Save's, nor is its end: the start that raises an entry writes its run (the
 // owe_task carrier), and the end of the run a task left is written by the start that follows it
@@ -83,13 +82,22 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 			return err
 		}
 	}
-	for _, pr := range next.Linked {
-		if i := slices.IndexFunc(was.Linked, func(before workflow.PullRequest) bool {
-			return before.Repo == pr.Repo && before.Number == pr.Number
-		}); i >= 0 && reflect.DeepEqual(was.Linked[i].Decision, pr.Decision) {
+	// The core writes each pull request's review record (INFRA-3570 S3, LEGION's Q5): the decision a
+	// linked pull request holds of its own, the newest deciding review each consumed, and the
+	// approval of the task's own. A pull request whose review record is as it was is left alone.
+	prs := append([]workflow.PullRequest{next.PullRequest}, next.Linked...)
+	before := append([]workflow.PullRequest{was.PullRequest}, was.Linked...)
+	for _, pr := range prs {
+		if pr.State == "" || pr.Number == 0 {
 			continue
 		}
-		if err := c.flow.PutLinkedDecision(ctx, tx, pr.Repo, int(pr.Number), decisionTo(pr.Decision)); err != nil {
+		if i := slices.IndexFunc(before, func(b workflow.PullRequest) bool {
+			return b.Repo == pr.Repo && b.Number == pr.Number
+		}); i >= 0 && reviewRecordOf(before[i]) == reviewRecordOf(pr) && reflect.DeepEqual(before[i].Decision, pr.Decision) {
+			continue
+		}
+		if err := c.flow.PutPullRequestReview(ctx, tx, pr.Repo, int(pr.Number), record.ReviewOrder{SubmittedAt: clockOrZero(pr.SeenAt), ID: pr.SeenID},
+			decisionTo(pr.Decision), approvalTo(pr)); err != nil {
 			return err
 		}
 	}
@@ -196,11 +204,10 @@ func recordRowOf(phases []record.PhaseRow, issue string, l line, at int64, role 
 // for, a join at the attempt the core raised. A move, a stop and a hold for the task's children
 // written here end the wait of the step the task stood at (record.MoveTask, StopTask), so a step
 // that waits for nothing after one of them has no wait left to write, and the record refuses that
-// write on a task the move left held or stopped. A move into a running step at another place whose
-// step waits for nothing, or into verifying at the merge by a merge already made, is its carrier's
-// (owe_task, take_merge), which enters the place through the engine's own move (deferMove), else
-// written as any move where no carrier enters it. The release of a task held before its retro for
-// its children (the settle's releaseHeldRetro: held for them, then running or verifying at the same
+// write on a task the move left held or stopped. Leave runnable entries to the start carrier.
+// Leave verifying to the merge carrier even when the task already stands at its merge; otherwise
+// the carrier would find no merge to take. The release of a task held for its children before its
+// retro (the settle's releaseHeldRetro: held for them, then running or verifying at the same
 // place) writes the task free of its hold here, and leaves the rest of the release, the issue's
 // status and write among it, to the carrier of its start (deferRelease, Engine.ReleaseHeldStep). A
 // move past the task's last step is kept for the apply's settle, which starts each task it made
@@ -214,6 +221,13 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		l, ok := lineOf(lines, task.ID)
 		if !ok || !l.planned {
 			continue
+		}
+		// The stale steps that run again in place at the merge are the core's alone (S3): written
+		// whenever the step changed them.
+		if !slices.Equal(task.Reruns, before.Reruns) {
+			if err := c.store.SetTaskReruns(ctx, tx, issue.Key, issue.Generation, task.ID, task.Reruns); err != nil {
+				return "", err
+			}
 		}
 		// Each rise of the task's count of returns is one return, counted once (Engine.RecordPass: the
 		// pass and its phase pair, and the deployment's hooks that count it), a return to the place it
@@ -240,9 +254,6 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		if task.At != before.At || task.State != before.State || starts {
 			var err error
 			switch {
-			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) && task.At != before.At &&
-				(task.Wait == "" || task.Wait == workflow.WaitAgent) &&
-				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
 			case task.State == workflow.TaskHeldForChildren:
 				if err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), record.TaskRunning); err == nil {
 					err = c.store.HoldTask(ctx, tx, l.task.ID, record.HoldForChildren)
@@ -253,6 +264,10 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				if err = c.store.ReleaseTask(ctx, tx, l.task.ID); err == nil {
 					deferRelease(ctx, issue.Key, l, task.At, task.State)
 				}
+			case task.State == workflow.TaskVerifying && deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
+			case task.State == workflow.TaskRunning && task.At != before.At &&
+				(task.Wait == "" || task.Wait == workflow.WaitAgent) &&
+				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
 			default:
 				err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), recordState(task.State))
 				waitEnded = true
@@ -398,8 +413,8 @@ func (c Core) saveEvidence(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 			continue
 		}
 		if err := c.store.PutAttestation(ctx, tx, record.Attestation{Issue: issue.Key, Generation: issue.Generation, Task: a.Task,
-			Attester: a.Attester, Position: int(a.Position), Entry: a.Entry, Attempt: int(a.Attempt), SourceHead: a.SourceHead,
-			ReadHead: a.ReadHead, Verdict: a.Verdict, Report: a.Report}); err != nil {
+			Attester: a.Attester, Position: int(a.Position), Entry: a.Entry, Step: a.StepID, Attempt: int(a.Attempt), SourceHead: a.SourceHead,
+			ReadHead: a.ReadHead, Verdict: a.Verdict, Report: a.Report, ReturnTo: int(a.ReturnTo)}); err != nil {
 			return err
 		}
 	}
@@ -412,7 +427,8 @@ func decisionTo(d workflow.ReviewDecision) *record.ReviewDecision {
 		return nil
 	}
 	written := &record.ReviewDecision{State: d.State, Head: d.Head, Body: d.Body, Person: d.Person, Refused: d.Refused,
-		ToldStuckHead: d.ToldHead, ToldStuckState: record.MergeState(d.ToldState)}
+		ToldStuckHead: d.ToldHead, ToldStuckState: record.MergeState(d.ToldState), Review: d.Review, Entry: d.Entry, Base: d.Base,
+		Stuck: slices.Clone(d.Stuck)}
 	if d.Deferred != (workflow.DeferredStuck{}) {
 		written.DeferredStuck = &record.DeferredReviewStuck{Repo: d.Deferred.Repo, Number: int(d.Deferred.Number), Head: d.Deferred.Head,
 			HandoffRecord: d.Deferred.Record, HandoffVersion: int(d.Deferred.Version)}
@@ -421,6 +437,38 @@ func decisionTo(d workflow.ReviewDecision) *record.ReviewDecision {
 		written.ToldStuck = append(written.ToldStuck, record.StuckTold{State: record.MergeState(told.State), Hold: record.StuckHold(told.Hold)})
 	}
 	return written
+}
+
+// reviewRecord is the part of a pull request's review record other than its decision, compared
+// whole: the newest deciding review it consumed, its approval, why the approval last reset, and the
+// merger's mark.
+type reviewRecord struct {
+	seenAt     core.Time
+	seenID     int64
+	approval   workflow.Approval
+	resetWhy   string
+	mergerTold string
+}
+
+func reviewRecordOf(pr workflow.PullRequest) reviewRecord {
+	return reviewRecord{seenAt: pr.SeenAt, seenID: pr.SeenID, approval: pr.Approval, resetWhy: pr.ResetWhy, mergerTold: pr.MergerTold}
+}
+
+// approvalTo is the approval of pr, a task's own pull request, as the record keeps it (R13 v117): yes
+// or no, why it last reset and the merger's mark; nil where the core holds none of the three.
+func approvalTo(pr workflow.PullRequest) *record.Approval {
+	if !pr.Approval.Yes && pr.ResetWhy == "" && pr.MergerTold == "" {
+		return nil
+	}
+	return &record.Approval{Yes: pr.Approval.Yes, Head: pr.Approval.Head, ResetWhy: pr.ResetWhy, MergerTold: pr.MergerTold}
+}
+
+// clockOrZero is t as the record keeps a moment, the zero moment for 0.
+func clockOrZero(t core.Time) time.Time {
+	if t == 0 {
+		return time.Time{}
+	}
+	return clockOf(t)
 }
 
 // reviewsTo is reviews as a phases row keeps them, by claim; nil for none.

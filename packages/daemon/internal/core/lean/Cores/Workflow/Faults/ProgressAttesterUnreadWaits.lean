@@ -144,7 +144,7 @@ own attestation covers its input. Without it `t`'s own evidence for `a` is missi
 settle, which has no stale-evidence rerun, leaves `t` in the configuration of the SHARED stall `StaleOwnEvidence`
 (`ProgressClose.lean`) as well as in the plant's. -/
 def tPass : Attestation :=
-  { task := "a", attester := "t", position := 1, entry := 1, attempt := 0, sourceHead := "head-a",
+  { task := "a", attester := "t", position := 1, entry := 1, stepID := tRun.stepID, attempt := 0, sourceHead := "head-a",
     readHead := "head-t", verdict := VerdictPass, report := "rec-t" }
 
 /-- Before the fact: `t` passed, its test's pass of `a` kept, no read of `head-t`, its run standing in generation 0. -/

@@ -264,8 +264,7 @@ const (
 // project-311: for each kind the way back clears, a row that names a role of the deployment and
 // one that names none. A pod-wait-held notice to the controller, which the way back deletes, and
 // a held one. A catch-up whose tree has two issues at a role's step, which the way back strips of
-// their stepRole, and one whose tree has none at step. A merge-forward review at step, waiting to
-// retry, which the way back keeps with its retry state, and one in retro. A merge-forward hold and
+// their stepRole, and one whose tree has none at step. A merge-forward hold and
 // a landed, a pause's stop, a phase-ended message, a hook prompt and an update ask to checker,
 // which the way back deletes, and each of them to one of Legion's
 // six. A task's stop, a suspension, an idle release and a tree's close of checker, which the way
@@ -322,14 +321,14 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 		{Key: issue, Title: "The deployment's own check", Phase: phase.Testing, Status: "in_progress"},
 		{Key: project + "-312", Parent: issue, Title: "The check's fixture", Phase: phase.Implementing, Status: "in_progress"},
 	}
-	review := record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardReview, Head: "c0de", Landed: "d00d",
-		Base: "main", Phase: phase.Step, PullRequest: 42}
 	stateChange := func(changes ...record.StateFieldChange) record.StateChange {
 		return record.StateChange{Project: project, Run: deploymentRolesRun, Issue: issue, Changes: changes}
 	}
 	claimMoved := func(role claim.Role) record.StateFieldChange {
 		return record.StateFieldChange{Field: record.StateFieldClaim, Role: role, Old: json.RawMessage(`"launching"`), New: json.RawMessage(`"working"`)}
 	}
+	retryingLanded := record.MergeForwardMessage{Role: claim.RoleTester, Step: record.MergeForwardLanded, Head: "c0de", Landed: "d00d",
+		Base: "main", Phase: phase.Testing, PullRequest: 42, Why: record.ConflictRulesUnread}
 	return []deploymentRolesQueued{
 		deletes("a pod-wait-held notice to the controller", issue, record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: checker,
 			Reason: "The start of checker on " + issue + " waits for its pod, which was built before the deployment defined checker."}),
@@ -342,17 +341,13 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 			Reason: "the turns of checker on " + issue + " ended six times in a row in an error the model's provider returned"}),
 		{name: "a catch-up whose tree has two issues at a role's step", keyed: issue, payload: catchUp(atStep), left: catchUp(stripped)},
 		keeps("a catch-up whose tree has no issue at step", issue, catchUp(atNoStep)),
-		{name: "a merge-forward review at step, waiting to retry", keyed: issue, payload: review, left: review, waiting: true},
-		keeps("a merge-forward review in retro", issue, record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardReview,
-			Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Retro, PullRequest: 42}),
 		deletes("a merge-forward hold to a role of the deployment", issue, record.MergeForwardMessage{Role: checker, Step: record.MergeForwardHold,
 			Head: "c0de", Base: "main", Phase: phase.Step, PullRequest: 42, Why: record.ConflictMergeNext}),
 		deletes("a merge-forward landed to a role of the deployment", issue, record.MergeForwardMessage{Role: checker, Step: record.MergeForwardLanded,
 			Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Step, PullRequest: 42, Why: record.ConflictRulesUnread}),
 		keeps("a merge-forward hold to the merger", issue, record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardHold,
 			Head: "c0de", Base: "main", Phase: phase.Merging, PullRequest: 42, Why: record.ConflictMergeNext}),
-		keeps("a merge-forward landed to the tester", issue, record.MergeForwardMessage{Role: claim.RoleTester, Step: record.MergeForwardLanded,
-			Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Testing, PullRequest: 42, Why: record.ConflictRulesUnread}),
+		{name: "a merge-forward landed to the tester, waiting to retry", keyed: issue, payload: retryingLanded, left: retryingLanded, waiting: true},
 		keeps("a merge-forward ask to the implementer at step", issue, record.MergeForwardMessage{Role: claim.RoleImplementer,
 			Step: record.MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Step, PullRequest: 42, Why: record.ConflictMergeNext}),
 		keeps("a merge-forward withdrawal to the implementer at step", issue, record.MergeForwardMessage{Role: claim.RoleImplementer,
@@ -458,7 +453,7 @@ func deploymentRolesWayBackProblems(t *testing.T, block string) []string {
 	}
 	queuedAt := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
 	retryAt := time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
-	const retryError = "publish the merge-forward review: the listener answered 503"
+	const retryError = "publish the merge-forward landed message: the listener answered 503"
 	projects := []string{deploymentRolesRollingBack, deploymentRolesStaying}
 	queued := map[string][]deploymentRolesQueued{}
 	ids := map[string][]int64{}

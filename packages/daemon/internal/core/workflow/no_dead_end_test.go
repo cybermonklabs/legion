@@ -128,8 +128,6 @@ func doneInputs() State {
 	return with(attesting(), func(s *State) { s.Tasks[0].State, s.Tasks[1].State = TaskDone, TaskDone })
 }
 
-// reviewingFirst is task a of LEG-7 whose first step is the reviewer's, before its implementer: the
-// reviewer's row holds a request for changes of head h2.
 func reviewingFirst() State {
 	return with(atTesting(), func(s *State) {
 		s.Tasks[0].Line = []LineStep{
@@ -138,7 +136,7 @@ func reviewingFirst() State {
 		}
 		s.Tasks[0].At = 1
 		s.Runs = []Run{run(1, Reviewer, cReviewer, 1)}
-		s.Rows = []Row{{Task: "a", Place: 1, Role: Reviewer, Decision: ReviewDecision{State: DecisionChangesRequested, Head: "h2", Body: "fix it"}}}
+		s.Rows = nil
 		s.PullRequest.Repo, s.PullRequest.Number, s.PullRequest.MergeState = "o/r", 7, MergeStateClean
 	})
 }
@@ -223,9 +221,11 @@ func noDeadEndSequences() []sequence {
 			name:    "a review's request for changes with no step of the type implementation before the reviewer runs the review again",
 			control: "the rejected round stops its task; or the review does not run again",
 			start:   reviewingFirst(),
-			steps: []step{{NewReport(200, reviewerReport()), with(reviewingFirst(), func(s *State) {
+			steps: []step{{NewReport(200, reviewerCompletion(VerdictFail)), with(reviewingFirst(), func(s *State) {
 				s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
-				s.Rows = []Row{{Task: "a", Place: 1, Role: Reviewer, Claim: cReviewer}}
+				s.PullRequest.ResetWhy = "the reviewer requested changes"
+				s.Rows = []Row{{Task: "a", Place: 1, Role: Reviewer, Claim: cReviewer, ReviewedHead: "h2",
+					Reviews: []ReviewRead{{Claim: cReviewer, Head: "h2", Entry: 1}}}}
 				s.MovedAt = 200
 				s.Tasks[0].Pass = 1
 				s.Runs = append(s.Runs, Run{Task: "a", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 2, MovedBack: true, Given: true})
@@ -233,9 +233,9 @@ func noDeadEndSequences() []sequence {
 				s.LastEffect = 4
 			}), []Effect{
 				{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cReviewer, Role: Reviewer, Task: "a", Place: 1, Phase: Reviewing, Entry: 2, MovedBack: true,
-					Report: reviewHandoff(), Reason: "fix it"}},
+					Report: reviewCompletionHandoff(VerdictFail), Reason: reviewBody}},
 				openStep(2, "LEG-7/a/1/reviewer/2", 1),
-				finished(3, "a", 1, Reviewer, Reviewing, "reviewed", ""),
+				finished(3, "a", 1, Reviewer, Reviewing, "reviewed", VerdictFail),
 				stepEnd(4, StepRecord{Task: "a", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Result: ResultFailed, ReturnedTo: 1,
 					Record: "rec-review", Commit: "h2"}),
 			}}},

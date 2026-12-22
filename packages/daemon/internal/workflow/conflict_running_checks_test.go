@@ -155,14 +155,12 @@ func TestASettlementDuringTheConfirmingReadIsDecidedAgain(t *testing.T) {
 	inImplementing := func(t *testing.T) *pgxpool.Pool {
 		return seedConflictIssue(t, phase.Implementing, "in_progress", record.PullRequest{})
 	}
-	// reviewed is the issue in reviewing after the reviewer's technical handoff at the head, which
-	// decides nothing, applied by an engine whose reads of the merge state are not the settlement's.
 	reviewed := func(t *testing.T) *pgxpool.Pool {
-		pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{})
+		pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{
+			Mergeability: record.MergeabilityUnknown, MergeState: record.MergeStateUnknown})
 		handing := readsAfter(0)
 		handing.cfg.ReadMergeState = func(PullRequestKey) {}
-		applyRefusingNothing(t, pool, handing, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
-			Claim: seededClaim(t, claim.RoleReviewer), Summary: "technical review finished", Commit: conflictHead, HandoffRecord: "review-1", HandoffVersion: 1})
+		applyRefusingNothing(t, pool, handing, approvingConflictReview(t, pool))
 		return pool
 	}
 	failed := settledRunsAt(conflictHead, 1, []record.AttemptRun{{Name: "ci", ID: 1}}, "ci")
@@ -251,7 +249,7 @@ func TestASettlementDuringTheConfirmingReadIsDecidedAgain(t *testing.T) {
 			}
 			if tc.at == phase.Reviewing {
 				if reviewer := phaseRowOf(t, pool, claim.RoleReviewer); !classify.ReviewedConflictingHead(&reviewer, &pr) {
-					t.Fatalf("the reviewer's row holds the handoff %q at %s with the decision %+v, and the record holds %q conflicting; want the technical handoff at the conflicting head %s, undecided",
+					t.Fatalf("the reviewer's row holds the handoff %q at %s with the decision %+v, and the record holds %q conflicting; want a completed approval at the conflicting head %s",
 						reviewer.HandoffRecord, reviewer.HandoffCommit, reviewer.Decision, pr.ConflictingHead, conflictHead)
 				}
 			}

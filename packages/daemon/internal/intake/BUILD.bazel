@@ -152,6 +152,7 @@ go_test(
         "handoff_test.go",
         "hash_gate_test.go",
         "head_repository_test.go",
+        "head_shape_store_test.go",
         "intake_test.go",
         "kept_hold_delivery_test.go",
         "kept_test.go",

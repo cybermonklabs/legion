@@ -64,41 +64,49 @@ import (
 // refused is each start of a plan's task the engine refused that the core still owes
 // (workflowcore.RefusedStarts), read for the owed route alone: rule 7a reads them (stands).
 type completionPosition struct {
-	issue           *record.Issue
-	phase           phase.Phase
-	hold            *record.Hold
-	completion      phase.Phase
-	ran             bool
-	run             record.Run
-	taskID          record.TaskID
-	taskState       record.TaskState
-	treeGeneration  uint64
-	lingers         bool
-	task            string
-	noStep          bool
-	branch          string
-	base            string
-	workerRole      claim.Role
-	pass            int
-	at              record.TaskPlace
-	steps           []record.PlanStep
-	merges          bool
-	rows            []record.PhaseRow
-	pullRequest     *record.PullRequest
-	runs            []record.Run
-	entries         []record.Run
-	check           *record.ProductionCheck
-	newestOpenCheck *record.ProductionCheck
-	stepClaim       claim.Token
-	retroKey        record.TaskRetroKey
-	retro           *record.RunRetro
-	openRetros      []record.RunRetro
-	plan            *record.StoredPlan
-	refused         []workflowcore.RefusedStart
+	issue               *record.Issue
+	phase               phase.Phase
+	hold                *record.Hold
+	completion          phase.Phase
+	ran                 bool
+	run                 record.Run
+	rerun               bool
+	mergerRerunsPending bool
+	taskID              record.TaskID
+	taskState           record.TaskState
+	treeGeneration      uint64
+	lingers             bool
+	task                string
+	noStep              bool
+	branch              string
+	base                string
+	workerRole          claim.Role
+	pass                int
+	at                  record.TaskPlace
+	steps               []record.PlanStep
+	merges              bool
+	rows                []record.PhaseRow
+	pullRequest         *record.PullRequest
+	runs                []record.Run
+	entries             []record.Run
+	check               *record.ProductionCheck
+	newestOpenCheck     *record.ProductionCheck
+	stepClaim           claim.Token
+	retroKey            record.TaskRetroKey
+	retro               *record.RunRetro
+	openRetros          []record.RunRetro
+	plan                *record.StoredPlan
+	refused             []workflowcore.RefusedStart
 }
 
 // roleRow is the report row where role's task stands. Entries and workers come from runs.
+//
+// A rerun gets its own row, not the last row of that role before the merge.
 func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
+	if p.rerun && role == p.run.Role {
+		row, _ := record.StepRowOf(p.rows, role, p.task, p.run.Ref.Position())
+		return row
+	}
 	return record.PhaseRowAt(p.rows, role, p.task, p.at, p.steps, p.merges, p.standsAt())
 }
 
@@ -120,28 +128,30 @@ func (p completionPosition) stepRole(role claim.Role) claim.Role {
 // runPlace is the place of role's run where the task stands (record.RunPlaceAt, by the rule of
 // roleRow), and whether the task gives role one.
 func (p completionPosition) runPlace(role claim.Role) (record.StepPlace, bool) {
+	if p.rerun && role == p.run.Role {
+		return p.run.Ref.Place(), true
+	}
 	return record.RunPlaceAt(role, p.task, p.at, p.steps, p.merges, p.standsAt())
 }
 
-// stands is the workflow core's reading of the completing claim's completion of its step
-// (coreworkflow.StepStands), so the owed route tells a claim it owes its step only where the core
-// takes that completion. role is the run's role (stepRole), and the place the task's line gives it
-// is runPlace's.
-//
-// Rule 7a: superseding is the highest entry of a start the engine refused and the core still owes
-// at that place and role (refused, workflowcore.RefusedStarts), against entry, the entry role stands
-// on there (roleEntry). It is read at every place of a plan's task, the starts the core's own read
-// of refused starts holds.
-//
-// Rule 9a: the claim's run is its task's own current run at the step the task stands at, where the
-// issue's running steps hold one of the task, the role and that place (a step that waits for its
-// join, its agent or its attestation is none, record.RunningOf). It is read for a run of the phase
-// the task stands in, of a plan's task standing at a step, the one position where rule 9a can
-// refuse a completion the rules before it admit: a run of another phase is the left-phase rule's;
-// the one task of an issue with no plan rows walks today's line, which gives each role one place
-// but the implementer, whose two are of two phases, and that task never waits for its agent (the
-// loader sets no wait off a plan, load.go's task); and at a retro or a merge the place's own role
-// alone works there, a merge reserving no agent. p holds an issue.
+func (p completionPosition) workPhase() phase.Phase {
+	if p.rerun {
+		return p.completion
+	}
+	return p.phase
+}
+
+// servingWork lets only the current rerun's own delivery back a claim with no served run.
+// A claim serving another entry keeps that entry, not the one the store just opened.
+func (p completionPosition) servingWork(c supervise.Claim, role claim.Role) (uint64, int64) {
+	if d := c.Pending; p.rerun && c.ServingGeneration == 0 && d != nil && d.ConfirmedAt.IsZero() && d.DeliveredAt.IsZero() &&
+		!c.HoldsEntryOf(role, p.run.Entry.Entry) {
+		return 0, 0
+	}
+	return c.ServingAt(p.issue.Generation, p.workPhase(), role)
+}
+
+// stands keeps the owed route from promising a completion the core will refuse.
 func (p completionPosition) stands(role claim.Role, entry int64) bool {
 	place, ok := p.runPlace(role)
 	at := place.TaskPlace()
@@ -384,6 +394,8 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 			// verifying reaches the workflow rather than being refused as a finished task's,
 			// by the case of record.StandingOfTask that holds it.
 			pos.phase, pos.hold = record.StandingOfTask(*issue, task, record.Line(stored.Steps[task.Task], pos.merges))
+			pos.rerun = activeRerun(task, run, completing)
+			pos.mergerRerunsPending = pos.phase == phase.Merging && len(task.Reruns) != 0
 		}
 	}
 	pos.pass = counts.Pass
@@ -462,6 +474,16 @@ func servedRetroEntry(c supervise.Claim) (uint64, int64) {
 		}
 	}
 	return c.ServingGeneration, retired
+}
+
+// activeRerun holds a claim to the open run of the first stale step of its selected task.
+// The task keeps its standing throughout the rerun.
+func activeRerun(task record.PlanTask, run record.Run, completing claim.Token) bool {
+	atRerun := task.State == record.TaskPassed || task.Place.Kind == record.PlaceMerge && task.State == record.TaskRunning
+	return atRerun && task.StepWait == record.StepWaitNone &&
+		run.Ref.Task() == task.ID && run.Ref.Kind() == record.PlaceStep && run.Mark == record.RunOpen &&
+		run.Claim == completing && run.Entry.Entry > 0 && run.Entry.Task != "" &&
+		len(task.Reruns) != 0 && task.Reruns[0] == int64(run.Ref.Position())
 }
 
 // completingTask is the task of stored whose step a completion is of. Where ran is true, it is the

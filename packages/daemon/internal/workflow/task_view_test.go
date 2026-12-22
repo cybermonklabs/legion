@@ -153,12 +153,7 @@ func assertTask(t *testing.T, tasks map[string]record.PlanTask, task string, sta
 	}
 }
 
-// A's last-step pass queues C's join in the same transaction, before A is attested. C starts
-// testing only when its join ends. Even a verified head and A's own approved review leave A
-// passed until C attests it. That attestation makes A done without a retro of its own, while the
-// issue stays in the workflow with no done status and no linger. Done, A cannot return: a later
-// failing attestation of A by C, through the return of an attestation failure (returnAttested),
-// leaves A done and starts nothing of it.
+// C's join must be queued by A's completion, not by a later transaction or by C's attestation.
 func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -170,32 +165,16 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 		return engine.store.SetPassedHead(t.Context(), tx, root.Key, root.Generation, "a", "head-a")
 	})
 	deliverStart(t, pool, root.Key, "a", claim.RoleReviewer)
-	mustTake(t, "A's completed review", f.complete("a", claim.RoleReviewer, "reviewer", "", "a-reviewed"))
+	run := taskRoleRun(t, pool, engine, root.Key, "a", claim.RoleReviewer)
+	review := reviewCompletionOfRun(root.Key, run, "head-a", "pass")
+	review.HandoffRecord = "a-reviewed"
 
-	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		row, err := engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		result, err := completion(pool, engine, "a-reviewed").Apply(ctx, tx, review)
 		if err != nil {
 			return err
 		}
-		row.Decision = &record.ReviewDecision{State: "approved", Head: "head-a"}
-		if err := engine.store.PutPhase(ctx, tx, row); err != nil {
-			return err
-		}
-		pr, err := engine.scopePullRequestRow(ctx, tx, s)
-		if err != nil {
-			return err
-		}
-		pulls, err := engine.roundPullsOn(ctx, tx, s, pr)
-		if err != nil {
-			return err
-		}
-		moved, err := engine.settleRound(ctx, tx, s, row, pulls, round{}, "the reviewer")
-		if err != nil {
-			return err
-		}
-		if !moved {
-			t.Fatal("A's approved last step did not pass")
-		}
+		mustTake(t, "A's completed review", result)
 		// Read before this transaction settles or commits, and before any TaskJoined fact.
 		stored, err := engine.store.Plan(ctx, tx, root.Key, root.Generation)
 		if err != nil {

@@ -151,57 +151,6 @@ func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Iss
 	}
 }
 
-// approveAttestation records the final reviewer evidence before transition can open the sink's
-// gate. A review of another head is not a read of the joined inputs, even if GitHub moves its
-// commit_id. A route-time comparison may prove a changed read, but only on this entry/attempt.
-func (e *Engine) approveAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow) (bool, error) {
-	position := s.walk.Place.Position
-	if joined := s.walk.joinedPlace(claim.RoleReviewer); joined > 0 {
-		position = joined
-	}
-	inputs := s.plan.AttestedInputs(s.walk.Task, position)
-	if len(inputs) == 0 {
-		return true, nil
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree); err != nil || lingers {
-		return false, err
-	}
-	if row.Decision == nil || row.Decision.Head == "" || s.walk.Wait != record.StepWaitNone {
-		return false, nil
-	}
-	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return false, err
-	}
-	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
-	if err != nil {
-		return false, err
-	}
-	task, _ := s.plan.TaskOf(s.walk.Task)
-	var approvals []record.Attestation
-	for _, id := range inputs {
-		input, _ := s.plan.TaskOf(id)
-		head := row.Decision.Head
-		a, read := evidenceOf(evidence, id, task.Task, position)
-		if read && a.Entry == run.Entry.Entry && a.Attempt == task.JoinAttempt && a.Verdict == "fail" {
-			return false, nil
-		}
-		read = read && a.Entry == run.Entry.Entry && a.Attempt == task.JoinAttempt && a.SourceHead == input.PassedHead && a.ReadHead == head && a.Verdict == "read"
-		constructed := head == input.PassedHead || task.JoinedHead == head && task.JoinedInputs[id] == input.PassedHead
-		if input.PassedHead == "" || id != task.Task && !input.State.StepsPassed() || !constructed && !read {
-			return false, nil
-		}
-		approvals = append(approvals, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation, Task: id, Attester: task.Task,
-			Position: position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head, Verdict: "pass", Report: row.HandoffRecord})
-	}
-	for _, a := range approvals {
-		if err := e.store.PutAttestation(ctx, tx, a); err != nil {
-			return false, err
-		}
-	}
-	return true, nil
-}
-
 func failedInputs(stored *record.StoredPlan, task record.PlanTask, position int, entry int64, evidence []record.Attestation) []string {
 	var failed []string
 	for _, id := range stored.AttestedInputs(task.Task, position) {
@@ -213,19 +162,13 @@ func failedInputs(stored *record.StoredPlan, task record.PlanTask, position int,
 	return failed
 }
 
-func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow, joinedReports ...[]record.PhaseRow) error {
+func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow) error {
 	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
 	if err != nil {
 		return err
 	}
 	task, _ := s.plan.TaskOf(s.walk.Task)
-	var reports []record.PhaseRow
-	if len(joinedReports) > 0 {
-		reports = joinedReports[0]
-	}
-	if reports == nil {
-		reports = []record.PhaseRow{row}
-	}
+	reports := []record.PhaseRow{row}
 	type failedReport struct {
 		position int
 		row      record.PhaseRow
@@ -257,20 +200,6 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 	if err := e.waitAttestation(ctx, tx, s, trigger, row); err != nil {
 		return err
 	}
-	var joinedText string
-	if len(reports) > 1 {
-		var text strings.Builder
-		for _, report := range reports {
-			text.WriteString(attestationReport(s.issue, report))
-		}
-		joinedText = text.String()
-	}
-	reportText := func(row record.PhaseRow) string {
-		if joinedText != "" {
-			return joinedText
-		}
-		return attestationReport(s.issue, row)
-	}
 	for _, id := range failedOrder {
 		a := failed[id].evidence
 		if err := e.tellInputHead(ctx, tx, s.issue, s.plan, id, a.SourceHead, "failed", a.ReadHead); err != nil {
@@ -291,7 +220,7 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		input, _ := stored.TaskOf(id)
 		if input.State != record.TaskPassed {
 			if report.row.HandoffRecord != "" {
-				if err := e.coreEvents.ShareReturn(ctx, tx, *current, stored, report.evidence, report.row, reportText(report.row)); err != nil {
+				if err := e.coreEvents.ShareReturn(ctx, tx, *current, stored, report.evidence, report.row, attestationReport(s.issue, report.row)); err != nil {
 					return err
 				}
 			}
@@ -327,10 +256,10 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		if err := e.recordPass(ctx, tx, back, s.at(), to, pr, len(open) > 0); err != nil {
 			return err
 		}
-		why := fmt.Sprintf("task %s step %d failed input %s at %s: %s", task.Task, report.position, id, input.PassedHead, reportText(report.row))
+		why := fmt.Sprintf("task %s step %d failed input %s at %s: %s", task.Task, report.position, id, input.PassedHead, attestationReport(s.issue, report.row))
 		if len(open) > 0 {
 			if err := e.holdForChildren(ctx, tx, back, TriggerBackward, to, record.TaskPlace{Kind: record.PlaceStep, Position: step.Position},
-				report.row, pr, why, open, back.walk.endingRole(back.at()), nil); err != nil {
+				report.row, pr, why, open, back.walk.endingRole(back.at())); err != nil {
 				return err
 			}
 			continue
@@ -479,179 +408,6 @@ func (e *Engine) inputsDone(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	}
 	return true, nil
 }
-
-// returnable is the tasks of failed that a failure can send back: each whose own pull request has
-// not merged (ownPullRequestMerged). Merged work stands, so no path of a failure returns it.
-func (e *Engine) returnable(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, failed []string) ([]string, error) {
-	var back []string
-	for _, id := range failed {
-		task, _ := stored.TaskOf(id)
-		merged, err := e.ownPullRequestMerged(ctx, tx, issue, stored, task)
-		if err != nil {
-			return nil, err
-		}
-		if !merged {
-			back = append(back, id)
-		}
-	}
-	return back, nil
-}
-
-// failureOnMain is whether a failure that names failed is the failure of main: it names a task, and
-// none it names can go back (returnable). A completion's report of such a failure is the workflow
-// core's to refuse; a pull request review that requests changes, which this engine path still
-// applies (handleReview's round), asks it here (rejectionReturnsWork).
-func (e *Engine) failureOnMain(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, failed []string) (bool, error) {
-	if len(failed) == 0 {
-		return false, nil
-	}
-	back, err := e.returnable(ctx, tx, issue, stored, failed)
-	return err == nil && len(back) == 0, err
-}
-
-// rejectedAttestation is whether a pull request review that requests changes of task's step is
-// applied, on a plan that attests or for a task whose own pull request merged. own is the round's
-// own pull request; rejected the pull request the issue links that the review rejected, nil for
-// the task's own. A task whose own pull request merged returns nothing, whatever the review
-// rejected: the failure is main's, and its reviewer is told once (tellOwnWorkOnMain). A task that
-// implements is failed by its own review, and a rejection of a linked pull request is of other
-// work: both are applied. A task that implements nothing fails its inputs; where each is merged, main's.
-func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, own, rejected *record.PullRequest) (bool, error) {
-	task, _ := s.plan.TaskOf(s.walk.Task)
-	// The core's branch (core/workflow's rejectedAttestation and rejectionTell): no step changes a task
-	// whose own work is on main except to close it, so a rejection returns neither that work nor its
-	// inputs, and no wait follows it. own is the round's own pull request, the one settleReview's guard
-	// reads, not a second read of the task's (scopePullRequestRow): that read answers none for a run
-	// that names no pull request, where the round takes the reviewed one in its place (roundPullsAt).
-	// No record holds whether the task's passed head is on main (the core's PassedHeadOnMain), so its
-	// own merge alone is read, on any plan. The plan read below is set: settleReview asks this only in
-	// an open round, which a run with no plan rows never has (it stands where derivedStanding puts it).
-	if record.IssueMerged(own) {
-		return false, e.tellOwnWorkOnMain(ctx, tx, s, row, rejected)
-	}
-	if s.plan.Implements(task.Task) {
-		return true, nil
-	}
-	position := task.Place.Position
-	if joined := s.walk.joinedPlace(claim.RoleReviewer); joined > 0 {
-		position = joined
-	}
-	inputs := s.plan.AttestedInputs(task.Task, position)
-	if len(inputs) == 0 {
-		return true, nil
-	}
-	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
-	if err != nil {
-		return false, err
-	}
-	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return false, err
-	}
-	failed := failedInputs(s.plan, task, position, run.Entry.Entry, evidence)
-	if len(failed) > 0 && row.Decision != nil {
-		for _, id := range failed {
-			a, _ := evidenceOf(evidence, id, task.Task, position)
-			input, _ := s.plan.TaskOf(id)
-			if a.ReadHead != row.Decision.Head || a.SourceHead != input.PassedHead {
-				return false, nil
-			}
-		}
-		return e.rejectionReturnsWork(ctx, tx, s, row, run, failed, rejected)
-	}
-	if len(inputs) != 1 || row.Decision == nil {
-		if row.Decision != nil {
-			if err := e.clarifyAttestationFailure(ctx, tx, s, row, inputs); err != nil {
-				return false, err
-			}
-		}
-		return false, nil
-	}
-	input, _ := s.plan.TaskOf(inputs[0])
-	head := row.Decision.Head
-	if input.PassedHead == "" || !(head == input.PassedHead || task.JoinedHead == head && task.JoinedInputs[input.Task] == input.PassedHead) {
-		return false, nil
-	}
-	ready, err := e.rejectionReturnsWork(ctx, tx, s, row, run, []string{input.Task}, rejected)
-	if err != nil || !ready {
-		return false, err
-	}
-	err = e.store.PutAttestation(ctx, tx, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation,
-		Task: input.Task, Attester: task.Task, Position: position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt,
-		SourceHead: input.PassedHead, ReadHead: head, Verdict: "fail", Report: row.HandoffRecord})
-	return err == nil, err
-}
-
-// rejectionReturnsWork is whether a rejected review that fails the inputs failed returns any of
-// them. Where the failure is main's (failureOnMain), the rejection is not applied, so nothing waits
-// on it or starts its reviewer again, and the reviewer is told once of the pull request the review
-// rejected: rejected where the issue links it, else the task's own, at the head of the round's
-// decision.
-func (e *Engine) rejectionReturnsWork(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, run record.Run, failed []string,
-	rejected *record.PullRequest,
-) (bool, error) {
-	if onMain, err := e.failureOnMain(ctx, tx, s.issue, s.plan, failed); err != nil || !onMain {
-		return err == nil, err
-	}
-	token, err := entryWorker(s, claim.RoleReviewer, run)
-	if err != nil {
-		return false, err
-	}
-	pull, head := fmt.Sprintf("task %s's pull request", s.walk.Task), ""
-	if row.Decision != nil {
-		head = row.Decision.Head
-	}
-	if rejected != nil {
-		pull, head = prName(rejected.Repo, rejected.Number), rejected.HeadSHA
-	}
-	key := fmt.Sprintf("%s:%d:%s:%d:%d:%s", s.issue.Key, s.issue.Generation, s.walk.Task, run.Entry.Entry, s.walk.JoinAttempt, head)
-	fresh, err := e.store.MarkProcessed(ctx, tx, "attestation-failure-on-main", key)
-	if err != nil || !fresh {
-		return false, err
-	}
-	sorted := slices.Sorted(slices.Values(failed))
-	body := fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every implementation task that step fails, %s, "+
-		"is merged as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. "+
-		"Approve the pull request, then pass this step, and tell the architect what fails on main.", pull, head, s.walk.Task, strings.Join(sorted, ", "))
-	return false, e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
-}
-
-// tellOwnWorkOnMain tells the reviewer of the task s walks, whose own pull request merged, once
-// that the rejection of its round is main's failure, as the core tells it (core/workflow's
-// tellRejection, rejectionTell and tellReviewerOnce): its told record of kind
-// attestation-failure-on-main is keyed on the issue, its generation, the task, its reviewer run's
-// entry, its join attempt, the rejected pull request and the head of the decision that rejected it
-// (core/workflow's rejectedPull), and its words are the core's failureOnMainWords, the failure
-// naming the task.
-func (e *Engine) tellOwnWorkOnMain(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, rejected *record.PullRequest) error {
-	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return err
-	}
-	token, err := entryWorker(s, claim.RoleReviewer, run)
-	if err != nil {
-		return err
-	}
-	pull, head := fmt.Sprintf("task %s's pull request", s.walk.Task), ""
-	if row.Decision != nil {
-		head = row.Decision.Head
-	}
-	if rejected != nil {
-		pull, head = prName(rejected.Repo, rejected.Number), rejected.HeadSHA
-		if rejected.ReviewDecision != nil && rejected.ReviewDecision.Head != "" {
-			head = rejected.ReviewDecision.Head
-		}
-	}
-	key := fmt.Sprintf("%s:%d:%s:%d:%d:%s:%s", s.issue.Key, s.issue.Generation, s.walk.Task, run.Entry.Entry, s.walk.JoinAttempt, pull, head)
-	fresh, err := e.store.MarkProcessed(ctx, tx, "attestation-failure-on-main", key)
-	if err != nil || !fresh {
-		return err
-	}
-	body := fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task that step fails, %v, is merged to main as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. "+
-		"Approve the pull request, then pass this step, and tell the architect what fails on main.", pull, head, s.walk.Task, []string{s.walk.Task})
-	return e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
-}
-
 func containsAttestationHeads(stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) bool {
 	for key, head := range stored.NeededAttestationHeads(task.Task, evidence) {
 		if task.JoinedHead != head && task.JoinedInputs[key] != head {
@@ -824,24 +580,4 @@ func (e *Engine) tellAttestedHeads(ctx context.Context, tx pgx.Tx, issue record.
 		}
 	}
 	return nil
-}
-
-func (e *Engine) clarifyAttestationFailure(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, inputs []string) error {
-	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return err
-	}
-	token, err := entryWorker(s, claim.RoleReviewer, run)
-	if err != nil {
-		return err
-	}
-	key := fmt.Sprintf("%s:%d:%s:%d:%d:%s", s.issue.Key, s.issue.Generation, s.walk.Task, run.Entry.Entry, s.walk.JoinAttempt, row.Decision.Head)
-	fresh, err := e.store.MarkProcessed(ctx, tx, "attestation-failure-clarification", key)
-	if err != nil || !fresh {
-		return err
-	}
-	body := fmt.Sprintf("Your review of task %s at head %s requested changes. It reads implementation tasks %v. "+
-		"Complete the review with failed_tasks listing every failed input. Reuse the handoff record if its report is unchanged. "+
-		"No input returned because the failure identifies no tasks.", s.walk.Task, row.Decision.Head, inputs)
-	return e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }

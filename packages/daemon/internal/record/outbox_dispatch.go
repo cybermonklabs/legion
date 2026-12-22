@@ -275,18 +275,67 @@ type PlanDocument struct {
 // "Rolling back the release that records each task's needs", takes `needs` off each queued row
 // before that release boots.
 //
+// Attesters are the steps of the plan whose attested inputs hold the task, each its task and its
+// place (PlanAttesters, from the engine's own StoredPlan.AttestedInputs), [] for a task of a run
+// that takes task attestations whose plan requires no attestation of it. It is nil for every task
+// of a run that takes none, or has no stored plan, and in a row a release before wrote: the write
+// then carries no member, and Dispatch reads the task's attesters as not recorded, which its check
+// of a Legion pull request will refuse once it reads them. The way back in
+// docs/rollbacks/sections/rolling-back-the-release-that-publishes-attestations.md takes
+// `attesters` off each queued row before the release before boots.
+//
 // Each step is its own word (plan.Words), so the two steps of a join (`tester+reviewer`) are two
 // words: a Dispatch of the release before the one that joins steps refuses a word with `+` (400
 // PLAN_INPUT, which ends the row, so that run's plan would never reach it), and a Dispatch of that
 // release takes either form, so neither the daemon nor Dispatch need deploy first. A later release
 // writes the joined word (plan.Written) once every Dispatch it writes to takes it.
 type PlanRecordTask struct {
-	ID    string    `json:"id"`
-	Steps []string  `json:"steps"`
-	Needs *[]string `json:"needs,omitempty"`
+	ID        string          `json:"id"`
+	BlockID   string          `json:"block_id,omitempty"`
+	Steps     []string        `json:"steps"`
+	Needs     *[]string       `json:"needs,omitempty"`
+	Attesters *[]PlanAttester `json:"attesters,omitempty"`
+}
+
+// PlanAttester is one step of a plan that attests a task's work: the attesting task and the place
+// of the step in it, from 1. It mirrors dispatch.PlanAttester, which the publication converts it
+// to (publishPlanRecord), because the dispatch package imports no record of the daemon's.
+type PlanAttester struct {
+	Task  string `json:"task"`
+	Place int    `json:"place"`
 }
 
 func (PlanRecord) OutboxKind() OutboxKind { return OutboxKindPlanRecord }
+
+// AttestationRecord carries a verdict to Dispatch. A verdict and its publication batch commit
+// together. The block IDs scope the verdict to the registered plan blocks. A named pull request
+// further scopes it. When no pull request is known, the write omits both pull request fields.
+// Step identifies the run that gave the verdict. A verdict with no identifiable step cannot
+// be published. The outbox orders writes for the same pull request so a later verdict replaces
+// the earlier one.
+//
+// The older daemon cannot decode pending records with pull request fields. Follow the way back in
+// store/migrations/20261221103934_attestation_pulls.up.sql: drain them before rollback, rather than
+// stripping their pull request fields, which could credit a verdict to the wrong pull request.
+type AttestationRecord struct {
+	Generation      uint64 `json:"generation"`
+	Task            string `json:"task"`
+	Attester        string `json:"attester"`
+	TaskBlockID     string `json:"task_block_id,omitempty"`
+	AttesterBlockID string `json:"attester_block_id,omitempty"`
+	Place           int    `json:"place"`
+	Step            string `json:"step"`
+	Repo            string `json:"repo,omitempty"`
+	PullRequest     int    `json:"pull_request,omitempty"`
+	Entry           int64  `json:"entry"`
+	Attempt         int    `json:"attempt"`
+	SourceHead      string `json:"source_head"`
+	ReadHead        string `json:"read_head"`
+	Verdict         string `json:"verdict"`
+	Report          string `json:"report,omitempty"`
+}
+
+func (AttestationRecord) OutboxKind() OutboxKind { return OutboxKindAttestationRecord }
 
 // answersHold is nil where answers keep the rules Dispatch holds a step record's answers to, and
 // else the first rule they break. Nil answers state nothing and keep every rule. A pointer to a nil

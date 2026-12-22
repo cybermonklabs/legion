@@ -209,7 +209,8 @@ type Options struct {
 	// Log receives what the routes decide; nil is slog.Default().
 	Log *slog.Logger
 	// Tokens mints GitHub App leases and answers which owners each App is installed on.
-	Tokens appauth.Source
+	Tokens         appauth.Source
+	CommentReviews bool
 	// Served is whether both role Apps answered installed on a repository (daemon's
 	// repositories.servesRepository), the one question the rename rule asks of a repository: the
 	// controller's gh bundle holds a directory for each owner a configured rename moved a served
@@ -496,6 +497,7 @@ type server struct {
 	serving                  func(recorded ghrepo.Repository) ghrepo.Repository
 	repositoryVisibilityRead RepositoryVisibilityReader
 	githubAPI                string
+	commentReviews           bool
 	grants                   *credential.Grants
 	releaser                 store.TreeReleaser
 	trees                    TreeLifecycles
@@ -626,6 +628,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		serving:                  serving,
 		repositoryVisibilityRead: opts.RepositoryVisibility,
 		githubAPI:                opts.GitHubAPI,
+		commentReviews:           opts.CommentReviews,
 		releaser:                 opts.Releaser,
 		trees:                    opts.Trees,
 		experiments:              opts.Experiments,

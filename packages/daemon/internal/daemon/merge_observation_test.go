@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"strings"
@@ -208,6 +209,12 @@ func TestAReadDoesNotUndoAHeadRecordedWhileItRan(t *testing.T) {
 					case "/repos/acme/widgets/branches/main":
 						w.Write([]byte(`{"name":"main","protected":false}`))
 					default:
+						// The read classifies the head it follows from the commits it brought
+						// (readHeadCommits); this test is about the fence, so they come to nothing.
+						if strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/compare/") {
+							w.Write([]byte(`{"total_commits":0,"commits":[]}`))
+							return
+						}
 						githubtest.Unexpected(t, w, r)
 					}
 				}})
@@ -254,6 +261,38 @@ func seedObservationMerge(t *testing.T, pool *store.Pool) {
 		Claim: "merge-claim", HandoffCommit: "code", Summary: "READY #86 at code"})
 }
 
+// mergeOfMainCompares are GitHub's compares around a merge of main into CAPTURE-1's head code:
+// code...merged brought main's m1 and the merge, whose parents are code and m1; main...merged lacks
+// code and the merge, so the merge has a parent the base holds (m1).
+var mergeOfMainCompares = map[string]string{
+	"code...merged": `{"status":"ahead","total_commits":2,"commits":[{"sha":"m1","commit":{"message":"main's work"},"parents":[{"sha":"m0"}]},` +
+		`{"sha":"merged","commit":{"message":"Merge main"},"parents":[{"sha":"code"},{"sha":"m1"}]}]}`,
+	"main...merged": `{"status":"ahead","total_commits":2,"commits":[{"sha":"code","commit":{"message":"work"},"parents":[{"sha":"m0"}]},` +
+		`{"sha":"merged","commit":{"message":"Merge main"},"parents":[{"sha":"code"},{"sha":"m1"}]}]}`,
+}
+
+// The ladder learns a forward merge from GitHub before a webhook can report it.
+func TestAMergeStateReadOfAMergeOfMainKeepsTheApproval(t *testing.T) {
+	t.Parallel()
+	answer := observedPull(t, cleanPull, "merged", captureHeadUpdated.Add(time.Minute), false)
+	rig := newReadRig(t, func(t *testing.T, pool *store.Pool) {
+		seedObservationMerge(t, pool)
+		seedPassedMergeReadReview(t, pool, "CAPTURE-1", "code")
+		if _, err := pool.Exec(t.Context(), `update pull_requests set approval = approval || '{"mergerTold":"merge@code"}' where issue = 'CAPTURE-1'`); err != nil {
+			t.Fatalf("record the merger's notice at code: %v", err)
+		}
+	}, func(int32) pullAnswer { return answer })
+	rig.compares = mergeOfMainCompares
+	readObservationLadder(t, rig.w)
+	_, pr := capturePhase(t, rig.pool)
+	if pr.HeadSHA != "merged" {
+		t.Fatalf("the ladder left the pull request at %s, want the new head merged", pr.HeadSHA)
+	}
+	if want := (record.Approval{Yes: true, Head: "code", MergerTold: "merge@merged"}); pr.Approval == nil || *pr.Approval != want {
+		t.Fatalf("the approval after the read of a merge of main = %+v, want %+v", pr.Approval, want)
+	}
+}
+
 func TestTheMergeQueueReadAppliesNoSynchronize(t *testing.T) {
 	t.Parallel()
 	answer := observedPull(t, cleanPull, "pushed", captureHeadUpdated.Add(time.Minute), false)
@@ -268,21 +307,33 @@ func TestTheMergeQueueReadAppliesNoSynchronize(t *testing.T) {
 	}
 }
 
-func assertObservedMerge(t *testing.T, pool *store.Pool, head string, mergedAt time.Time) {
+func assertObservedMerge(t *testing.T, pool *store.Pool, head string, mergedAt time.Time, wantReruns bool) {
 	t.Helper()
 	at, pr := capturePhase(t, pool)
 	if pr.State != record.PullRequestMerged || pr.HeadSHA != head || pr.MergeSHA != "merged-code" || pr.Base != "main" || !pr.MergedAt.Equal(mergedAt) {
 		t.Fatalf("the read recorded %+v, want GitHub's merge at %s, merged-code, main, %s", pr, head, mergedAt)
 	}
-	if at == phase.Merging {
-		t.Fatal("the merge left the issue in merging")
+	if wantReruns {
+		var remaining int
+		if err := pool.QueryRow(t.Context(), "select cardinality(reruns) from plan_tasks where issue = 'CAPTURE-1' and generation = 1").Scan(&remaining); err != nil {
+			t.Fatal(err)
+		}
+		if at != phase.Merging || remaining == 0 {
+			t.Fatalf("an unread head left the issue in %s with %d reruns, want merging with stale steps", at, remaining)
+		}
+	} else if at == phase.Merging {
+		t.Fatal("the merge left the issue in merging without any stale steps to run")
 	}
 	issue := readIssue(t, pool, "CAPTURE-1")
 	if issue.Merge.Head != head || issue.Merge.SHA != "merged-code" || !issue.Merge.MergedAt.Equal(mergedAt) {
 		t.Fatalf("the durable merge snapshot = %+v, want GitHub's head, merge commit and time", issue.Merge)
 	}
-	if got := outboxRowsOfKind(t, pool, "CAPTURE-1", record.OutboxKindCloseRead); got != 1 {
-		t.Fatalf("the merge owes %d close reads, want one durable settlement", got)
+	wantCloseReads := 1
+	if wantReruns {
+		wantCloseReads = 0
+	}
+	if got := outboxRowsOfKind(t, pool, "CAPTURE-1", record.OutboxKindCloseRead); got != wantCloseReads {
+		t.Fatalf("the merge owes %d close reads, want %d (pending reruns: %t)", got, wantCloseReads, wantReruns)
 	}
 }
 
@@ -302,7 +353,7 @@ func TestAReadThatFindsAMergeRecordsIt(t *testing.T) {
 			if err := readObservationReader(context.Background(), rig, reader); err != nil {
 				t.Fatal(err)
 			}
-			assertObservedMerge(t, rig.pool, "merged-head", mergedAt)
+			assertObservedMerge(t, rig.pool, "merged-head", mergedAt, true)
 			if applied := facts.facts(); len(applied) != 1 {
 				t.Fatalf("the merged answer applied %+v, want only its merge, no synchronize or mergeability", applied)
 			} else if _, ok := applied[0].(intake.PullRequestMerged); !ok {
@@ -312,6 +363,9 @@ func TestAReadThatFindsAMergeRecordsIt(t *testing.T) {
 				t.Fatal("a merged answer applied a synchronize before its merge")
 			}
 			requests := rig.requests.counts()
+			if got := requests["/repos/acme/widgets/compare/code...merged-head"]; got != 1 {
+				t.Fatalf("the reader compared the changed head %d times, want once; requests: %v", got, requests)
+			}
 			if requests["/repos/acme/widgets/pulls/86/reviews"] != 0 || requests["/repos/acme/widgets/activity"] != 0 ||
 				requests["/repos/acme/widgets/rules/branches/main"] != 0 {
 				t.Fatalf("the merged answer made follow-up reads: %v", requests)
@@ -354,18 +408,17 @@ func TestAWholeMergeAnswerRecordsTheMergeAndStopsTheReader(t *testing.T) {
 					if err := readObservationReader(context.Background(), rig, reader); err != nil {
 						t.Fatal(err)
 					}
-					assertObservedMerge(t, rig.pool, head, mergedAt)
+					assertObservedMerge(t, rig.pool, head, mergedAt, head != "code")
 					if got := headReads(t, rig.pool, "head-read"); got != 0 {
 						t.Fatalf("the merged whole answer applied %d synchronizes, want none", got)
 					}
 					requests := rig.requests.counts()
-					if requests["/repos/acme/widgets/pulls/86"] != 1 || requests["/graphql"] != 1 || rig.reads.Load() != 2 {
-						t.Fatalf("the reader made %v (%d pull-request answers), want one REST read and one whole GraphQL answer", requests, rig.reads.Load())
+					want := map[string]int{"/repos/acme/widgets/pulls/86": 1, "/graphql": 1}
+					if head != "code" {
+						want["/repos/acme/widgets/compare/code..."+head] = 1
 					}
-					for path, count := range requests {
-						if path != "/repos/acme/widgets/pulls/86" && path != "/graphql" && count != 0 {
-							t.Fatalf("the merged whole answer made a follow-up read: %s (%d); all requests: %v", path, count, requests)
-						}
+					if !maps.Equal(requests, want) || rig.reads.Load() != 2 {
+						t.Fatalf("the reader made %v (%d pull-request answers), want %v and two pull-request answers", requests, rig.reads.Load(), want)
 					}
 					if running, waiting := ladders(rig.w); running != 0 || waiting != 0 {
 						t.Fatalf("the merged whole answer left %d running and %d pending climbs or follows, want none", running, waiting)
@@ -415,7 +468,7 @@ func TestAConflictConfirmMergeApplyFailureIsContextualAndRetried(t *testing.T) {
 	if err := rig.runner.conflictConfirm(ctx, row, payload); err != nil {
 		t.Fatal(err)
 	}
-	assertObservedMerge(t, rig.pool, "unrecorded-merged-head", mergedAt)
+	assertObservedMerge(t, rig.pool, "unrecorded-merged-head", mergedAt, true)
 	if lines := rig.lines(t, secondReadLine); len(lines) != 2 {
 		t.Fatalf("the failed attempt and its retry logged %v, want one diagnostic per read", lines)
 	}
@@ -430,7 +483,7 @@ func TestALostMergeEventIsRecordedFromTheNextRead(t *testing.T) {
 		t.Fatalf("before the read: %s, %+v", at, pr)
 	}
 	readCapture(t, rig.w)
-	assertObservedMerge(t, rig.pool, "code", mergedAt)
+	assertObservedMerge(t, rig.pool, "code", mergedAt, false)
 }
 
 func TestADuplicatedMergeEventRecordsOneMerge(t *testing.T) {
@@ -464,7 +517,7 @@ func TestADuplicatedMergeEventRecordsOneMerge(t *testing.T) {
 				webhook("merge-webhook")
 			}
 			webhook("merge-webhook-redelivery")
-			assertObservedMerge(t, rig.pool, "code", mergedAt)
+			assertObservedMerge(t, rig.pool, "code", mergedAt, false)
 			_, after := capturePhase(t, rig.pool)
 			var afterID int64
 			if err := rig.pool.QueryRow(context.Background(), "select id from outbox where issue = 'CAPTURE-1' and kind = 'close_read'").Scan(&afterID); err != nil {
@@ -483,7 +536,7 @@ func TestAMergeAtAnUnrecordedHeadIsRecordedFromARead(t *testing.T) {
 	answer := observedPull(t, cleanPull, "unrecorded-head", mergedAt, true)
 	rig := newReadRig(t, seedObservationMerge, func(int32) pullAnswer { return answer })
 	readCapture(t, rig.w)
-	assertObservedMerge(t, rig.pool, "unrecorded-head", mergedAt)
+	assertObservedMerge(t, rig.pool, "unrecorded-head", mergedAt, true)
 	if headReads(t, rig.pool, "head-read") != 0 {
 		t.Fatal("the read synchronized a head before recording GitHub's merge")
 	}

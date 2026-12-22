@@ -1,10 +1,7 @@
 //go:build e2e
 
-// These proofs land an implementer's outstanding forward merge after the reviewer's approval,
-// in accepting and in retro. They drive the whole daemon through its HTTP routes, worker stream
-// and GitHub envelopes, using conflictLive's PostgreSQL, broker and external-service stand-ins.
-// Restoring a review request in mergeForwardLanded fails both proofs. No workflow transition is
-// called directly.
+// The late push tests an implementer's outstanding forward merge after GitHub releases the review
+// round. A fresh review would send work to a reviewer whose round already passed.
 package daemon
 
 import (
@@ -42,7 +39,18 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 	t.Helper()
 	r := &conflictMergerLive{conflictLive: conflictLive{liveIssueProof: newLiveIssueProof(t,
 		"scripts/e2e/conflict-"+string(landing)+".sh", conflictBase, "a forward merge after the reviewer's approval")}}
-	r.serveGitHub(&liveGitHub{sha: afterReviewHead, also: conflictRulesFor(conflictBase, false), reportEmptyChecks: true})
+	also := conflictRulesFor(conflictBase, false)
+	merge := map[string]any{
+		"sha": afterMergeHead, "commit": map[string]string{"message": "Merge " + conflictBase},
+		"parents": []map[string]string{{"sha": afterReviewHead}, {"sha": liveBaseSHA}},
+	}
+	also["/compare/"+afterReviewHead+"..."+afterMergeHead] = map[string]any{
+		"total_commits": 2, "commits": []any{map[string]string{"sha": liveBaseSHA}, merge},
+	}
+	also["/compare/"+conflictBase+"..."+afterMergeHead] = map[string]any{
+		"total_commits": 2, "commits": []any{map[string]string{"sha": afterReviewHead}, merge},
+	}
+	r.serveGitHub(&liveGitHub{sha: afterReviewHead, also: also, reportEmptyChecks: true})
 	r.seedImplementing(afterReviewHead)
 	if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
 		Token: r.token(claim.RoleArchitect), Project: r.project, Tree: r.key, Issue: r.key, Role: claim.RoleArchitect,
@@ -90,8 +98,10 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		r.note("read back: %s is reviewing at %s; the reviewer's registered connection is working", r.key, afterReviewHead)
 	})
 
-	r.step("step2-the-technical-review-requests-a-forward-merge-before-the-approval", func() {
-		r.github.conflicts(true)
+	r.step("step2-the-approved-conflicting-head-owes-a-forward-merge", func() {
+		r.github.mu.Lock()
+		r.github.conflicting, r.github.mergeState = true, "dirty"
+		r.github.mu.Unlock()
 		r.publishBasePush()
 		bound := testwait.Bounded(t, conflictSecondReadBound, time.Second)
 		first := r.awaitLogged(conflictFirstReadLine, r.key, bound)
@@ -101,11 +111,11 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		r.published(r.key)
 		r.heard, r.refused = r.heardOn(r.key), r.refusalsOn(r.key)
 		if pr := r.pullRequestOf(r.key); pr.MergeForward != nil {
-			t.Fatalf("the active review has a merge request before its technical handoff: %+v", pr.MergeForward)
+			t.Fatalf("the active review has a merge request before its completion: %+v", pr.MergeForward)
 		}
-		status, failure := reviewer.complete("technical review finished; required CI cannot run", afterReviewHead, "", reviewer.report("review"))
+		status, failure := reviewer.complete("technical review passed; required CI cannot run", afterReviewHead, "approve", reviewer.report("review"))
 		if status != http.StatusOK {
-			t.Fatalf("reviewer's technical completion = %d %+v, want 200", status, failure)
+			t.Fatalf("reviewer's approval at completion = %d %+v, want 200", status, failure)
 		}
 		bound = testwait.Bounded(t, time.Minute, time.Second)
 		asked := r.awaitLogged(conflictAskedLine, r.key, bound)
@@ -114,13 +124,25 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		}
 		r.awaitHeard(claim.RoleImplementer, 1, bound)
 		r.awaitHeard(claim.RoleReviewer, 1, bound)
-		r.note("read back: the second read ran %s after the first; after the technical handoff the implementer took the ask and the reviewer took its hold", second.at.Sub(first.at).Round(time.Second))
-		reviewer.endTurn()
-		if submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: reviewer.grant(), Event: record.ReviewApprove, Body: "Approved."}); submitted.Head != afterReviewHead {
-			t.Fatalf("the daemon posted the reviewer's approval at %s, want %s", submitted.Head, afterReviewHead)
+		if got := r.issue(r.key); got.Phase != phase.Reviewing {
+			t.Fatalf("the confirmed conflict left the issue in %s, want reviewing until GitHub reports a mergeable head", got.Phase)
 		}
-		r.waitFor("the approval moving the issue to accepting", func(got api.Issue) bool { return got.Phase == phase.Accepting })
-		r.note("read back: the reviewer's approval of %s, which the daemon posted and recorded, moved %s to accepting before the implementer's merge landed", afterReviewHead, r.key)
+		r.note("read back: the second read ran %s after the first; the completion approved %s, and the conflict kept the round open",
+			second.at.Sub(first.at).Round(time.Second), afterReviewHead)
+		reviewer.endTurn()
+
+		// The implementer began its merge before GitHub reported the same head mergeable.
+		r.github.mu.Lock()
+		r.github.conflicting, r.github.mergeState = false, "clean"
+		r.github.mu.Unlock()
+		r.publishBasePush()
+		r.waitFor("GitHub's clean read moving the issue to accepting", func(got api.Issue) bool { return got.Phase == phase.Accepting })
+		if pr := r.pullRequestOf(r.key); pr.HeadSHA != afterReviewHead || pr.Approval == nil || !pr.Approval.Yes ||
+			pr.MergeForward == nil || pr.MergeForward.Withdrawn || pr.MergeForward.Landed != "" {
+			t.Fatalf("before the delayed push: got head %s, approval %+v and ask %+v, want the approved head %s and the outstanding ask",
+				pr.HeadSHA, pr.Approval, pr.MergeForward, afterReviewHead)
+		}
+		r.note("read back: GitHub's clean read released %s to accepting before the implementer's merge landed", r.key)
 		if landing == phase.Retro {
 			signOff()
 		}
@@ -129,14 +151,26 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 	})
 
 	r.step("step3-the-forward-merge-lands-in-"+string(landing)+"-with-no-review", func() {
-		r.github.conflicts(false)
 		r.pushAs(afterReviewHead, afterMergeHead, "Merge branch '"+conflictBase+"'", implementerLogin)
 		logged := r.awaitLogged("workflow: the merge forward landed", r.key, testwait.Remaining(t))
 		if logged.Attrs["phase"] != string(landing) || logged.Attrs["landed"] != afterMergeHead {
 			t.Fatalf("the landing logged %+v, want %s at %s", logged.Attrs, landing, afterMergeHead)
 		}
-		if pr := r.pullRequestOf(r.key); pr.MergeForward == nil || pr.MergeForward.Landed != afterMergeHead || pr.MergeForward.Asked() != claim.RoleImplementer {
+		pr := r.pullRequestOf(r.key)
+		if pr.MergeForward == nil || pr.MergeForward.Landed != afterMergeHead || pr.MergeForward.Asked() != claim.RoleImplementer {
 			t.Fatalf("the pull request holds %+v, want the implementer's merge landed at %s", pr.MergeForward, afterMergeHead)
+		}
+		if pr.Approval == nil || !pr.Approval.Yes {
+			t.Fatalf("the merge of %s left approval %+v, want the existing approval to stand at %s", conflictBase, pr.Approval, afterMergeHead)
+		}
+		var reviewQueued bool
+		if err := r.st.Pool().QueryRow(t.Context(), `select exists (
+			select 1 from outbox where issue = $1 and kind = 'merge_forward' and payload->>'step' = 'review'
+		)`, r.key).Scan(&reviewQueued); err != nil {
+			t.Fatalf("read pending forward reviews: %v", err)
+		}
+		if reviewQueued {
+			t.Fatal("the landing left a forward review in the outbox")
 		}
 		r.published(r.key)
 		reviewer.silent(liveSettle)
@@ -145,10 +179,8 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 			t.Fatalf("the landing sent the reviewer %d messages and refused %d publishes, want neither",
 				heard[claim.RoleReviewer]-r.heard[claim.RoleReviewer], refused[claim.RoleReviewer]-r.refused[claim.RoleReviewer])
 		}
-		for _, line := range r.logged.matching(func(line loggedRecord) bool {
-			return strings.HasPrefix(line.Message, "outbox merge-forward message") && line.Attrs["issue"] == r.key && line.Attrs["role"] == string(claim.RoleReviewer)
-		}) {
-			if line.Attrs["step"] == string(record.MergeForwardReview) {
+		for _, line := range r.mergeForwardsLogged(r.key) {
+			if line.Attrs["step"] == "review" {
 				t.Fatalf("the landing queued a review request: %s %+v", line.Message, line.Attrs)
 			}
 		}

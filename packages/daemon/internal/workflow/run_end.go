@@ -806,7 +806,9 @@ func (e *Engine) runOver(ctx context.Context, tx pgx.Tx, runs *factRuns, run run
 // generation, or the task of run stands at another place on the walk of its run, read on the scope
 // of that task on stored, the plan of run's generation (scopeOrNoPlan), or its tree's root lingers
 // and run is no merge that can still land in that linger. A task that stands at a join stands at
-// the place of each step of it (standingSteps).
+// the place of each step of it (standingSteps), and a task that stands at its merge holds the run of
+// the stale step that runs again in place there (its first rerun place, record.PlanTask.Reruns), as
+// the workflow core's runOver does (CHECK's S3OnMain finding of 2026-12-20 11:25Z).
 func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRuns, run runAt, now record.Issue, stored *record.StoredPlan,
 	read issueReader) (bool, error) {
 	if now.Generation != run.generation {
@@ -816,7 +818,7 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRun
 	if !onPlan {
 		return true, nil
 	}
-	if !slices.ContainsFunc(standingSteps(s), func(step standing) bool { return step.place == run.place }) {
+	if !slices.ContainsFunc(standingSteps(s), func(step standing) bool { return step.place == run.place }) && !rerunsAt(s, run.place) {
 		return true, nil
 	}
 	root := &now

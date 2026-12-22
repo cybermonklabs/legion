@@ -3,23 +3,15 @@ package workflow
 import (
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// C reviews A. A maintainer requests changes on C's pull request while A's own pull request is open,
-// so A is returned. Then A's own pull request merges, and then C's reviewer reports, late: the review
-// already returned A. Main takes such a report and keeps no evidence of it, so its failure of A is no
-// failure of main to refuse. Row 7 refuses a current report whose failure names only merged work,
-// never a late one.
-//
-// The control is the same late report with A's pull request still open, which is taken either way.
-// A current report of a failure of merged work stays refused FAILED_INPUTS_ON_MAIN
-// (TestARejectedReviewOfMergedWorkIsTheFailureOfMain).
-//
-// The fault it catches is row 7's refusal reaching a late report (ClassifyC's row 5a.1: 409
-// FAILED_INPUTS_ON_MAIN "task c fails only implementation inputs [a]").
+// A historical review already returned A before its reviewer sent the report.
+// Even if A merged in the meantime, the report belongs to the ended review
+// run. It must not create a new attestation or return A again.
 func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -34,21 +26,66 @@ func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 			f := newAttestationFixture(t,
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 				planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
-			pr := f.pulls["c"]
-			mustTake(t, "the rejection", applyFactsRaw(t, f.pool, f.engine)("rejection", intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number,
-				State: "changes_requested", CommitID: "head-c", HeadSHA: "head-c", Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}))
-			if tasks := tasksOf(t, f.pool, f.engine, f.issue.Key); tasks["a"].Counts.Pass != 1 || tasks["c"].StepWait != record.StepWaitAttestation {
-				t.Fatalf("the rejection did not return A once and hold C's wait: %+v", tasks)
-			}
+			key, generation := f.issue.Key, f.issue.Generation
+			deliverStart(t, f.pool, key, "c", claim.RoleReviewer)
+			review := taskRoleRun(t, f.pool, f.engine, key, "c", claim.RoleReviewer)
+			c := tasksOf(t, f.pool, f.engine, key)["c"]
+			decision := record.ReviewDecision{State: "changes_requested", Head: "head-c", Body: "A fails.", Entry: review.Entry.Entry}
+			evidence := record.Attestation{Issue: key, Generation: generation, Task: "a", Attester: "c", Position: 1,
+				Step: review.Kept.ID, Entry: review.Entry.Entry, Attempt: c.JoinAttempt, SourceHead: "head-a", ReadHead: "head-c", Verdict: "fail"}
+			seedRecord(t, f.pool, func(tx pgx.Tx) error {
+				ctx, records := t.Context(), record.NewStore()
+				id := storedTaskID(t, tx, records, key, generation, "a")
+				if err := records.MoveTask(ctx, tx, id, stepPlace(1), record.TaskRunning); err != nil {
+					return err
+				}
+				if err := records.PutReturnCounts(ctx, tx, key, generation, "a", record.ReturnCounts{Pass: 1}); err != nil {
+					return err
+				}
+				if err := records.SetStepWait(ctx, tx, key, generation, "c", record.StepWaitAttestation, new(stepClock)); err != nil {
+					return err
+				}
+				if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: review.Claim,
+					StepTask: "c", StepPlace: 1, Decision: &decision}); err != nil {
+					return err
+				}
+				if err := records.PutAttestation(ctx, tx, evidence); err != nil {
+					return err
+				}
+				ended, found, err := records.EndRun(ctx, tx, review.Ref, decision.Head)
+				if err == nil && (!found || ended.Mark != record.RunEnded) {
+					t.Fatalf("the review run was not ended: %+v", ended)
+				}
+				return err
+			})
+			seedRunAt(t, f.pool, key, generation, stepPlace(1).StepPlace("a"), agentClaim(t, key, "impl-a"),
+				record.RunEntry{Entry: 2, Task: "Fix A."}, stepClock, true)
+			standAsRows(t, f.pool, key)
 			if tc.merged {
 				a := f.pulls["a"]
 				a.State = record.PullRequestMerged
 				seedPR(t, f.pool, a)
 			}
-			result := f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report")
+			report := reviewCompletionOfRun(key, review, decision.Head, "fail")
+			report.HandoffRecord, report.FailedTasks = "review-report", []string{"a"}
+			result := completeRaw(t, f.pool, f.engine, "late-review", report)
 			if result.Refusal != nil || result.Unspent || result.Duplicate {
 				t.Fatalf("C's reviewer's late report = %+v (refusal %+v), want it taken", result, result.Refusal)
 			}
+			if a := tasksOf(t, f.pool, f.engine, key)["a"]; a.Counts.Pass != 1 {
+				t.Fatalf("the late report returned A again: %+v", a)
+			}
+			if row := taskRoleRow(t, f.pool, f.engine, key, "c", claim.RoleReviewer); row.HandoffRecord != report.HandoffRecord ||
+				row.Decision == nil || row.Decision.State != decision.State || row.Decision.Head != decision.Head {
+				t.Fatalf("the late report did not attach to the saved review: %+v", row)
+			}
+			seedRecord(t, f.pool, func(tx pgx.Tx) error {
+				got, err := record.NewStore().Attestations(t.Context(), tx, key, generation)
+				if err == nil && (len(got) != 1 || got[0] != evidence) {
+					t.Fatalf("the late report changed the saved failure evidence: got %+v, want [%+v]", got, evidence)
+				}
+				return err
+			})
 		})
 	}
 }

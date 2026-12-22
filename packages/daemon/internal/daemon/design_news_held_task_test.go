@@ -159,9 +159,30 @@ func TestAnOpeningOwedAfterAHoldersTaskWasComposedIsToldByThatTaskOnce(t *testin
 // change list; its confirmation raises the row.
 func TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger(t *testing.T) {
 	t.Parallel()
-	r := newNewsPathRig(t, 5, pathMember{key: pathRoot, at: phase.Implementing}, pathMember{key: pathChild, parent: pathRoot, at: phase.Reviewing})
-	r.told(pathRoot, record.AudienceHolder, 5)
+	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing}, pathMember{key: pathChild, parent: pathRoot, at: phase.Testing})
 	r.told(pathChild, record.AudienceHolder, 4)
+
+	r.complete(pathChild)
+	if got := r.run(startOf(pathChild, claim.RoleReviewer, false)); len(got) != 1 {
+		t.Fatalf("the reviewer's start rows = %d, want the one the tester's completion wrote", len(got))
+	}
+	reviewer, _ := r.connect(pathChild, claim.RoleReviewer)
+	sent := r.delivered(reviewer)
+	r.startTurn(reviewer)
+	worker := reviewer.Claim()
+	run := roleEntryRun(t, r.pool, pathChild, claim.RoleReviewer)
+	if run.Mark != record.RunOpen || run.Claim != worker.Token || run.Entry.Given == "" ||
+		run.Ref.Generation() != sent.Generation || run.Entry.Entry == 0 || run.Entry.Entry != sent.Entry || run.StartCommit != pathHead(pathChild) {
+		t.Fatalf("the child's review run = %+v, want an open run given to %s at generation %d, entry %d and head %s",
+			run, worker.Token, sent.Generation, sent.Entry, pathHead(pathChild))
+	}
+
+	r.marks++
+	r.inTx(func(tx pgx.Tx) error {
+		return r.records.PutGate(r.ctx, tx, record.DesignGate{Issue: pathRoot, Step: record.DesignStepSpec, ArtifactID: pathDoc,
+			LatestVersion: 5, ApprovedVersion: new(5), ApprovedMark: record.EventMark{Seq: r.marks}, EverOpened: true})
+	})
+	r.told(pathRoot, record.AudienceHolder, 5)
 	r.told(pathRoot, record.AudienceArchitect, 5)
 	architectToken := mustClaimToken(t, pathRoot, claim.RoleArchitect)
 	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, pathRoot, record.SuperviseRequest{Op: "start", Tree: pathRoot,
@@ -171,7 +192,14 @@ func TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger(t *tes
 	ownTurn(r.ctx, t, architect, architectToken)
 
 	// The child's review ends; it stands in accepting, and the architect's news task waits.
-	r.complete(pathChild)
+	review := intake.HandoffComplete{Issue: pathChild, Role: claim.RoleReviewer, Claim: worker.Token, Generation: sent.Generation,
+		Entry: run.Entry.Entry, Verdict: "pass", Commit: run.StartCommit, Summary: "approved the reviewed head",
+		HandoffRecord: fmt.Sprintf("review-%d", run.Entry.Entry), HandoffVersion: 1,
+		Report: fmt.Sprintf(`{"head":%q}`, run.StartCommit), Session: worker.Session}
+	applyCompletion(t, r.pool, fmt.Sprintf("complete-%s-reviewing-%d", pathChild, sent.Generation), review, r.engine, r.admission)
+	if issue := readIssue(t, r.pool, pathChild); issue.Phase != phase.Accepting {
+		t.Fatalf("%s stands in %s after its reviewer's completion, want accepting", pathChild, issue.Phase)
+	}
 	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) != 1 {
 		t.Fatalf("design_changes rows after the move into accepting = %d, want the one the move queued", len(got))
 	}
@@ -213,9 +241,9 @@ func TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger(t *tes
 	}
 
 	merger, mergerConn := r.connect(pathChild, claim.RoleMerger)
-	sent := r.delivered(merger)
+	mergeTask := r.delivered(merger)
 	prompted := mergerConn.Prompts()
-	if len(prompted) != 1 || prompted[0].DeliveryID != sent.ID {
+	if len(prompted) != 1 || prompted[0].DeliveryID != mergeTask.ID {
 		t.Fatalf("the merger's prompts = %+v, want its task, once", prompted)
 	}
 	for _, want := range []string{"version 5, since version 4, which your phase last took", `"Design" changed`, `"r2" changed`} {

@@ -47,7 +47,7 @@ func intakeHandlerLimitLine(cfg config.Config) (line string, aboveCeiling, deriv
 	aboveCeiling = limit > intake.HandlerLimitCeiling
 	// Both shapes name the same two reads in the same words, from one string, so an operator
 	// who has read one sentence has read the other's middle.
-	reads := fmt.Sprintf("worker_rpc_timeout_seconds (%d) bounds each read a review makes — whether its pull request is recorded and its author's repository permission",
+	reads := fmt.Sprintf("worker_rpc_timeout_seconds (%d) bounds the Dispatch event read-back and any issue or repository preparation, one window each",
 		int(cfg.WorkerRPCTimeout.Seconds()))
 	if !derived {
 		// What the window alone would derive, and nothing about what is left over: the limit

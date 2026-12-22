@@ -1,16 +1,6 @@
 package workflow
 
-// A role's first completion of its run after an event ended that run, on a run with plan rows. The
-// reviewer's normal order is its handoff, its review, then its completion, so its own review event
-// almost always ends its step first. The completion is taken as a run with no plan rows takes it
-// (TestTheReviewEventDecidesAndTheCompletionRecordsItsFindings): it moves nothing, the role's row
-// records it, and its report is written onto the ended step (reportEndedStep). The subtests ask
-// of explicitly stored joined rows and of an owner's serial plan
-// `implementer reviewer acceptance:owner`.
-// The controls still refuse: a stopped task, the report of a superseded entry, and a duplicate.
-
 import (
-	"context"
 	"reflect"
 	"testing"
 
@@ -18,70 +8,54 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// reviewApprovedNow ends key's review round with an approval, as the review's settlement moves it
-// (settleRound raises TriggerReviewApproved with the reviewer's row as it stands), or as the join
-// of the default steps moves on the approval and the tester's pass (settleJoin, which raises the
-// same trigger out of testing): the reviewer has not completed.
-func reviewApprovedNow(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
+// seedEndedReview records the old run without sending a completion or a GitHub review.
+func seedEndedReview(t *testing.T, pool *pgxpool.Pool, root record.Issue, place record.StepPlace, verdict string) intake.HandoffComplete {
 	t.Helper()
-	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := engine.store.Issue(ctx, tx, key)
-		if err != nil {
-			return err
+	seedRunClaim(t, pool, root.Key, claim.RoleReviewer, root.Generation, "working", "", "ses-reviewer")
+	run := seedRunAt(t, pool, root.Key, root.Generation, place, wakeTokenOf(t, root.Key, claim.RoleReviewer),
+		record.RunEntry{Entry: 1, Task: "Review the implementation."}, stepClock, true)
+	var ended record.Run
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		var found bool
+		var err error
+		ended, found, err = record.NewStore().EndRun(t.Context(), tx, run.Ref, "head")
+		if err == nil && (!found || ended.Mark != record.RunEnded || ended.EndCommit != "head") {
+			t.Fatalf("the prior review run = %+v, want it ended at head", ended)
 		}
-		pr, err := engine.store.PullRequestOnBranch(ctx, tx, key, claim.IssueBranch(key))
-		if err != nil {
-			return err
-		}
-		reviewer, err := engine.phaseRow(ctx, tx, *issue, claim.RoleReviewer)
-		if err != nil {
-			return err
-		}
-		s, err := firstScope(ctx, tx, engine, *issue)
-		if err != nil {
-			return err
-		}
-		return engine.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, reviewer, pr, "")
+		return err
 	})
-
+	return reviewCompletionOfRun(root.Key, ended, ended.EndCommit, verdict)
 }
 
-// defaultAtJoin is the root on an explicitly stored joined plan. It walks planning and
-// implementing to testing, the join of tester+reviewer at steps 3 and 4 of task default, where
-// its reviewer's step runs beside the tester's, with its reviewer's claim.
-func defaultAtJoin(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record.Issue, claim.Token) {
+// A stored default join can already have ended before the daemon receives the reviewer's report.
+func defaultWithEndedReview(t *testing.T, pool *pgxpool.Pool, position int, verdict string) intake.HandoffComplete {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedJoinedDefaultPlan(t, pool, root.Key, root.Generation)
-	firstStep(t, pool, engine, root.Key)
-	if task := taskOf(t, pool, engine, root.Key); task.Task != defaultTask {
-		t.Fatalf("the first step of %s with no owner's plan stored task %q, want the default rows", root.Key, task.Task)
-	}
-	move(t, pool, engine, root.Key, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	reviewer := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
-	assertWalksAt(t, pool, engine, root.Key, phase.Testing, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
-	if !issueOf(t, pool, engine, root.Key).RunsAt(phase.Testing, claim.RoleReviewer) {
-		t.Fatalf("%s at the join runs no reviewer's step", root.Key)
-	}
-	return root, reviewer
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		id := storedTaskID(t, tx, records, root.Key, root.Generation, defaultTask)
+		return records.MoveTask(t.Context(), tx, id, stepPlace(position), record.TaskRunning)
+	})
+	standAsRows(t, pool, root.Key)
+	return seedEndedReview(t, pool, root, stepPlace(4).StepPlace(defaultTask), verdict)
 }
 
-// ownerAtReviewing is LEGION-208 walking the owner's plan `implementer reviewer acceptance:owner`,
-// standing in reviewing at step 2 of task a, with its reviewer's claim.
-func ownerAtReviewing(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record.Issue, claim.Token) {
+// ownerAtReviewing stands the owner's serial plan at its reviewer step.
+func ownerAtReviewing(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer", "acceptance:owner")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	reviewer := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
+	seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
 	assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
-	return root, reviewer
+	return root
 }
 
 // startCounts is how many starts of each phase worker key's outbox holds.
@@ -106,72 +80,76 @@ func reportsAt(t *testing.T, pool *pgxpool.Pool, key string, place int) []string
 	return reports
 }
 
-// assertFirstReportTaken sends the reviewer's first completion, naming review-1, after its review
-// event ended its step, and holds it to the answer a run with no plan rows gets: no refusal, the
-// issue and its task where the event left them, no start of any role, the reviewer's row holding
-// review-1, and one write of the ended review step, place reviewed of task, naming review-1.
-func assertFirstReportTaken(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, reviewer claim.Token,
-	at phase.Phase, place record.TaskPlace, task string, reviewed int) {
+func assertFirstReportTaken(t *testing.T, pool *pgxpool.Pool, engine *Engine, report intake.HandoffComplete, at phase.Phase, position int) {
 	t.Helper()
+	key := report.Issue
+	run := entryOf(t, pool, key, claim.RoleReviewer)
+	if run.Mark != record.RunEnded || run.Claim != report.Claim || run.Entry.Entry != report.Entry || run.EndCommit != report.Commit {
+		t.Fatalf("the late report %+v does not match its ended run %+v", report, run)
+	}
+	before := roleRowOf(t, pool, engine, key, claim.RoleReviewer)
+	if before.Completed() || before.HandoffRecord != "" {
+		t.Fatalf("the prior review already has a report: %+v", before)
+	}
+	approval := recordedPR(t, pool, key).Approval
 	starts := startCounts(t, pool, key)
-	result := complete(t, pool, engine, "first-report", reportOf(claim.RoleReviewer, reviewer, "review-1"))
-	if result.Refusal != nil {
-		t.Fatalf("the reviewer's first completion after its review event ended its step = %d %s %q; want it taken, moving nothing, "+
-			"with its report on the ended review step", result.Refusal.Status, result.Refusal.Code, result.Refusal.Message)
-	}
-	assertWalksAt(t, pool, engine, key, at, place)
+	assertWalksAt(t, pool, engine, key, at, stepPlace(position))
+	mustTake(t, "the reviewer's first report of the ended run", complete(t, pool, engine, "first-report", report))
+	assertWalksAt(t, pool, engine, key, at, stepPlace(position))
 	if after := startCounts(t, pool, key); !reflect.DeepEqual(after, starts) {
-		t.Fatalf("the starts after the completion = %v, before %v; want no start: the completion moves nothing", after, starts)
+		t.Fatalf("the starts after the completion = %v, before %v; want no start", after, starts)
 	}
-	if row := roleRowOf(t, pool, engine, key, claim.RoleReviewer); row.HandoffRecord != "review-1" {
-		t.Fatalf("the reviewer's row = %+v, want its completion's handoff review-1 recorded on it", row)
+	row := roleRowOf(t, pool, engine, key, claim.RoleReviewer)
+	if row.HandoffRecord != report.HandoffRecord || row.HandoffCommit != report.Commit || row.Verdict != report.Verdict ||
+		!reflect.DeepEqual(row.Decision, before.Decision) || !reflect.DeepEqual(recordedPR(t, pool, key).Approval, approval) {
+		t.Fatalf("review row after the completion = %+v, want the report but no change to the decision or approval", row)
 	}
-	if got := reportsAt(t, pool, key, reviewed); len(got) != 1 || got[0] != task+":review-1" {
-		t.Fatalf("the reports of the ended review step %d = %v, want one, %s:review-1", reviewed, got, task)
+	var writes []record.StepRecord
+	for _, write := range stepWrites(t, pool, key) {
+		if write.Report != nil && *write.Report == report.HandoffRecord {
+			writes = append(writes, write)
+		}
+	}
+	if len(writes) != 1 || writes[0].ID != run.Kept.ID {
+		t.Fatalf("the review report wrote %+v, want one write for the ended run %s", writes, run.Kept.ID)
 	}
 }
 
 func TestAFirstReportAfterItsRunsEventIsTakenOnTheEndedStep(t *testing.T) {
 	t.Parallel()
-	t.Run("a: no owner's plan, the approval before the reviewer's first completion", func(t *testing.T) {
+	t.Run("the default join ended at acceptance", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
-		root, reviewer := defaultAtJoin(t, pool, engine)
-		reviewApprovedNow(t, pool, engine, root.Key)
-		accepting := record.TaskPlace{Kind: record.PlaceStep, Position: 5}
-		assertWalksAt(t, pool, engine, root.Key, phase.Accepting, accepting)
-		assertFirstReportTaken(t, pool, engine, root.Key, reviewer, phase.Accepting, accepting, defaultTask, 4)
+		report := defaultWithEndedReview(t, pool, 5, "pass")
+		assertFirstReportTaken(t, pool, engine, report, phase.Accepting, 5)
 	})
 
-	t.Run("b: no owner's plan, the changes request before the reviewer's first completion", func(t *testing.T) {
+	t.Run("the default join ended back at implementation", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
-		root, reviewer := defaultAtJoin(t, pool, engine)
-		reviewRequestsChanges(t, pool, engine, root.Key)
-		implementing := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
-		assertWalksAt(t, pool, engine, root.Key, phase.Implementing, implementing)
-		assertFirstReportTaken(t, pool, engine, root.Key, reviewer, phase.Implementing, implementing, defaultTask, 4)
+		report := defaultWithEndedReview(t, pool, 2, "fail")
+		assertFirstReportTaken(t, pool, engine, report, phase.Implementing, 2)
 	})
 
-	t.Run("c: the plan implementer reviewer acceptance:owner, the approval before the reviewer's first completion", func(t *testing.T) {
+	t.Run("the owner's serial review ended at acceptance", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
-		root, reviewer := ownerAtReviewing(t, pool, engine)
-		reviewApprovedNow(t, pool, engine, root.Key)
-		accepting := record.TaskPlace{Kind: record.PlaceStep, Position: 3}
-		assertWalksAt(t, pool, engine, root.Key, phase.Accepting, accepting)
-		assertFirstReportTaken(t, pool, engine, root.Key, reviewer, phase.Accepting, accepting, "a", 2)
+		root := stepRoot(t, pool, phase.Admitted)
+		seedStepsAt(t, pool, root.Key, root.Generation, 3, nil, "implementer", "reviewer", "acceptance:owner")
+		report := seedEndedReview(t, pool, root, stepPlace(2).StepPlace("a"), "pass")
+		assertFirstReportTaken(t, pool, engine, report, phase.Accepting, 3)
 	})
 
 	t.Run("control: a held task's completion is refused and moves nothing", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
-		root, reviewer := ownerAtReviewing(t, pool, engine)
+		root := ownerAtReviewing(t, pool, engine)
+		report := reviewCompletion(t, pool, root.Key, "head", "pass")
 		if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 		}
 		before := reportedOf(t, pool, engine, root.Key, claim.RoleReviewer, true)
-		result := complete(t, pool, engine, "after-stop", reportOf(claim.RoleReviewer, reviewer, "review-1"))
+		result := complete(t, pool, engine, "after-stop", report)
 		// The core keeps no stopped state and reads the stopped task as held (workflowcore's
 		// line.go), a phase no role works, so the completion is refused for the phase.
 		if result.Refusal == nil || result.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
@@ -185,20 +163,15 @@ func TestAFirstReportAfterItsRunsEventIsTakenOnTheEndedStep(t *testing.T) {
 	t.Run("control: a duplicate of a taken completion is refused and attaches no second report", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
-		root, reviewer := defaultAtJoin(t, pool, engine)
-		if result := complete(t, pool, engine, "first", reportOf(claim.RoleReviewer, reviewer, "review-1")); result.Refusal != nil {
-			t.Fatalf("the reviewer's completion at the join = %+v, want it taken", result.Refusal)
-		}
-		reviewApprovedNow(t, pool, engine, root.Key)
-		accepting := record.TaskPlace{Kind: record.PlaceStep, Position: 5}
-		assertWalksAt(t, pool, engine, root.Key, phase.Accepting, accepting)
-		reports := reportsAt(t, pool, root.Key, 4)
-		dup := complete(t, pool, engine, "duplicate", reportOf(claim.RoleReviewer, reviewer, "review-1"))
+		report := defaultWithEndedReview(t, pool, 5, "pass")
+		assertFirstReportTaken(t, pool, engine, report, phase.Accepting, 5)
+		reports := reportsAt(t, pool, report.Issue, 4)
+		dup := complete(t, pool, engine, "duplicate", report)
 		if dup.Refusal == nil || dup.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
 			t.Fatalf("the duplicate of the reviewer's taken completion = %+v, want HANDOFF_NOT_CURRENT_PHASE", dup.Refusal)
 		}
-		assertWalksAt(t, pool, engine, root.Key, phase.Accepting, accepting)
-		if got := reportsAt(t, pool, root.Key, 4); !reflect.DeepEqual(got, reports) {
+		assertWalksAt(t, pool, engine, report.Issue, phase.Accepting, stepPlace(5))
+		if got := reportsAt(t, pool, report.Issue, 4); !reflect.DeepEqual(got, reports) {
 			t.Fatalf("the reports of the review step after the duplicate = %v, before %v; want no second report", got, reports)
 		}
 	})

@@ -288,7 +288,7 @@ func TestAnOwedTaskCarriesTheMovesReason(t *testing.T) {
 			s := r.load(workflow.Event{})
 			implementer := s.Tasks[0].Line[1].Claim
 			owe := workflow.Owe{Claim: implementer, Role: "implementer", Task: "default", Place: 2, Phase: workflow.Implementing, Entry: 1,
-				Report: tc.report, Reason: tc.reason, Failed: tc.failed}
+				MovedBack: tc.failed.Input != "", Report: tc.report, Reason: tc.reason, Failed: tc.failed}
 			r.carry("move", func(s *workflow.State) { s.Tasks[0].At = 2 },
 				workflow.Effect{Kind: workflow.EffectOweTask, Owe: owe}, opens(owe),
 				workflow.Effect{Kind: workflow.EffectEndStep, Step: workflow.StepRecord{Task: "default", Place: 1, Role: "planner", Entry: 1,
@@ -296,6 +296,9 @@ func TestAnOwedTaskCarriesTheMovesReason(t *testing.T) {
 			starts := r.starts()
 			if len(starts) != 1 || !strings.Contains(starts[0].Task, tc.says) || tc.not != "" && strings.Contains(starts[0].Task, tc.not) {
 				t.Fatalf("the outbox holds the starts %+v, want the implementer's saying %q and not %q", starts, tc.says, tc.not)
+			}
+			if got, want := strings.Contains(starts[0].Task, "\n"+planBody+"\n"), tc.report.Body != ""; got != want {
+				t.Errorf("the implementer's task carries the planner's report verbatim = %t, want %t", got, want)
 			}
 		})
 	}

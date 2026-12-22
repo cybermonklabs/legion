@@ -95,6 +95,7 @@ type tasksRig struct {
 	repo *githubtest.GitRepo
 	// githubURL is the fake GitHub the daemon and the rig's agents call (serveGitHub).
 	githubURL string
+	reviews   int
 	// root holds the simulated pods' disks: local maps a path within an issue's pod to its own
 	// directory under root.
 	root string
@@ -1364,8 +1365,6 @@ func (r *tasksRig) repairJoin(step taskStep) {
 	r.inPod(step.dir, "checkout", "--quiet", "-B", step.branch, "HEAD")
 }
 
-// review is the reviewer of step's task: a person approves the head of the task's pull request
-// on the stream, and the reviewer writes its handoff record and completes at that head.
 func (r *tasksRig) review(c *stepClaimant, step taskStep) {
 	t := r.t
 	t.Helper()
@@ -1374,8 +1373,7 @@ func (r *tasksRig) review(c *stepClaimant, step taskStep) {
 		t.Fatalf("the reviewer of task %s is given its review with no pull request open on %s", step.task, step.branch)
 	}
 	head := r.repo.Head(t, step.branch)
-	r.waitProcessed(r.personReviews(number, "APPROVED", head))
-	req := api.HandoffCompleteRequest{Summary: "approved task " + step.task, Commit: head}
+	req := reviewCompletion("approve", head)
 	req.Report = r.report(c.session, "review")
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the completion of the reviewer of task %s = %d %s, want 200", step.task, status, body)
@@ -1383,9 +1381,6 @@ func (r *tasksRig) review(c *stepClaimant, step taskStep) {
 	c.endTurn()
 }
 
-// requestChanges is the review of step's task that fails: the reviewer ends its turn, and a person
-// requests changes at the head of the task's pull request on the stream, as the step records'
-// walk fails a review (stepRecordsRig.review), which sends the task back to its implementer.
 func (r *tasksRig) requestChanges(c *stepClaimant, step taskStep) {
 	t := r.t
 	t.Helper()
@@ -1393,12 +1388,15 @@ func (r *tasksRig) requestChanges(c *stepClaimant, step taskStep) {
 	if number == 0 {
 		t.Fatalf("the reviewer of task %s is given its review with no pull request open on %s", step.task, step.branch)
 	}
+	req := reviewCompletion("changes", r.repo.Head(t, step.branch))
+	req.Report = r.report(c.session, "review")
+	if status, body := r.complete(c, req); status != http.StatusOK {
+		t.Fatalf("the changes verdict of the reviewer of task %s = %d %s, want 200", step.task, status, body)
+	}
 	c.endTurn()
-	r.waitProcessed(r.personReviews(number, "CHANGES_REQUESTED", r.repo.Head(t, step.branch)))
 }
 
-// personReviews publishes a person with write access submitting state on pull request number at
-// head, as Envoy relays GitHub's review (stepRecordsRig.publishReviewBy), and answers its event.
+// personReviews relays a person's GitHub review for the stale-evidence controls.
 func (r *tasksRig) personReviews(number int, state, head string) string {
 	r.t.Helper()
 	r.reviews++

@@ -454,6 +454,17 @@ theorem output_prefix {next : State} {last : Core.EffectID} {ra : List AgentOccu
   rw [h.2]
   exact ⟨(stamped last suffix).map unId, List.map_append⟩
 
+/-- S3 (R1): an entry followed by `afterEntry` only adds effects (`Rows.ext_afterEntry`). -/
+theorem afterOutput_prefix {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre : List Effect}
+    {at' : Core.Time} {T' : Task} {step : LineStep} {suffix : List Effect} {s' : State} {effs : List Effect}
+    (h : AfterOutput next last ra pre at' T' step suffix s' effs) : ∃ l, effs.map unId = pre.map unId ++ l := by
+  rw [h.2]
+  obtain ⟨t, ht⟩ := Rows.ext_afterEntry (pre := pre)
+    { s := { next with lastEffect := last, runningAgents := ra }, effects := pre, «at» := at' } T' step
+    (List.prefix_refl _)
+  rw [← ht]
+  exact ⟨t.map unId ++ _, by rw [List.map_append, List.map_append, List.append_assoc]⟩
+
 theorem prefix_trans {a b c : List Effect} (h1 : ∃ l, b.map unId = a.map unId ++ l)
     (h2 : ∃ l, c.map unId = b.map unId ++ l) : ∃ l, c.map unId = a.map unId ++ l := by
   obtain ⟨l1, h1⟩ := h1
@@ -496,8 +507,8 @@ theorem Entry.prefix {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hando
         refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht))
           (fun ho => prefix_of_out (by simp [List.prefix_append]) (output_prefix ho)) (fun hr => ?_)
         obtain ⟨j6, j7⟩ := hr
-        exact by_bool j6 j7 (fun ho => prefix_of_out (by simp [List.prefix_append]) (output_prefix ho))
-          (fun ho => prefix_of_out (by simp [List.prefix_append]) (output_prefix ho))
+        exact by_bool j6 j7 (fun ho => prefix_of_out (by simp [List.prefix_append]) (afterOutput_prefix ho))
+          (fun ho => prefix_of_out (by simp [List.prefix_append]) (afterOutput_prefix ho))
     · exact prefix_of_out (by simp [List.prefix_append]) (output_prefix (h2 hh hc))
   · exact prefix_of_out (by simp [List.prefix_append]) (output_prefix (h1 hh))
 
