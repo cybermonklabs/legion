@@ -28,5 +28,9 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":identifier-read-census_lib"],
-    deps = ["@org_golang_x_tools//go/packages"],
+    deps = [
+        "//packages/envoy/cmd/internal/routegraph",
+        "@org_golang_x_tools//go/packages",
+        "@org_golang_x_tools//go/ssa",
+    ],
 )

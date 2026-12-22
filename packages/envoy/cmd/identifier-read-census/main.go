@@ -7,10 +7,11 @@
 // It loads the module's internal packages from source, dependencies by their declarations alone,
 // builds SSA and walks from each route's handler, and from the route layers every handler runs in:
 // static calls, functions referenced as values, and calls on interfaces the module declares, to every
-// module type that implements them, never entering another route's handler. Each string expression
-// of a reached function whose text reads as SQL is rendered from its source, every part it cannot
-// read as a parameter, and also as each text it can take, local variables and module functions
-// read through (renderer); each text is parsed with Postgres's parser. Each table a text reads
+// module type that implements them; it enters another route's handler only where the route's code
+// calls it (walkRoute), never where it names it as a value. Each string expression of a reached
+// function whose text reads as SQL is rendered from its source, every part it cannot read as a
+// parameter, and also as each text it can take, local variables and module functions read through
+// (renderer); each text is parsed with Postgres's parser. Each table a text reads
 // (FROM, JOIN, the rows an UPDATE or DELETE changes, the conflict an INSERT meets) is a site: keyed
 // by the columns, or JSON members, the top-level AND chain of its WHERE or join condition sets equal
 // to a parameter or to another table's column, with the constants it sets others to; matched by
@@ -584,14 +585,14 @@ func main() {
 	fail(err)
 	moduleDir, err := filepath.Abs(".")
 	fail(err)
-	columns, err := schemaColumns(filepath.Join(moduleDir, migrationsAt))
-	fail(err)
 	loaded, err := routegraph.Load(routegraph.LoadConfig{Dir: moduleDir, Errors: os.Stderr}, "./internal/...")
 	fail(err)
 	prog, infos, modulePkgs, apiPkg := loaded.SSA, loaded.Infos, loaded.Packages, loaded.API
 	if apiPkg == nil {
 		fail(errors.New("package internal/dispatch/api not loaded"))
 	}
+	columns, err := censusColumns(filepath.Join(moduleDir, migrationsAt), modulePkgs)
+	fail(err)
 	moduleTypes := routegraph.ModuleTypes(prog)
 	globals := renderGlobals(modulePkgs)
 	structs, varStructs := moduleStructs(modulePkgs)
@@ -623,24 +624,9 @@ func main() {
 	}
 	rend.position = rel
 	reach := func(roots []*ssa.Function) []*ssa.Function {
-		seen := map[*ssa.Function]bool{}
-		var order []*ssa.Function
-		for _, r := range roots {
-			if !seen[r] {
-				seen[r] = true
-				order = append(order, r)
-			}
-		}
-		for i := 0; i < len(order); i++ {
-			for _, next := range append(routegraph.Successors(prog, order[i], moduleTypes), initCallees(prog, order[i], rend.globalExprs)...) {
-				if seen[next] || handlers[next] && !slices.Contains(roots, next) || !routegraph.Walkable(next) {
-					continue
-				}
-				seen[next] = true
-				order = append(order, next)
-			}
-		}
-		return order
+		return walkRoute(roots, handlers, func(fn *ssa.Function) []*ssa.Function {
+			return append(routegraph.Successors(prog, fn, moduleTypes), initCallees(prog, fn, rend.globalExprs)...)
+		})
 	}
 	statementsOf := func(order []*ssa.Function) []statement {
 		var stmts []statement
@@ -686,23 +672,14 @@ func main() {
 	fail(err)
 	muxes, err := routeMuxes(apiPkg)
 	fail(err)
-	versions, versionColumns, err := migrationVersionsTable(modulePkgs)
-	fail(err)
-	shadowColumns := maps.Clone(columns)
-	shadowColumns[versions] = versionColumns
-	cut := newCutReads(list, func(st site) ([]site, string, error) { return shadowSites(st, shadowColumns) })
+	cut := newCutReads(list, func(st site) ([]site, string, error) { return shadowSites(st, columns) })
 	members := map[string][]string{}
 	for _, r := range routes {
 		reached := reach(r.Roots)
 		ids := append(siteIDs(statementsOf(reached)), layerIDs...)
 		slices.Sort(ids)
 		ids = slices.Compact(ids)
-		var serves []string
-		for _, field := range slices.SortedFunc(maps.Keys(muxes), func(a, b *types.Var) int { return strings.Compare(a.Name(), b.Name()) }) {
-			if readsField(reached, field) {
-				serves = append(serves, muxes[field]...)
-			}
-		}
+		serves := routeMembers(reached, muxes)
 		for _, p := range r.FullPatterns() {
 			c.Routes[r.Method+" "+p] = ids
 			if len(serves) > 0 {
@@ -869,6 +846,9 @@ func (r *cutReads) completeRoutes(routes map[string][]int, atCut map[string]bool
 			if !ok {
 				return 0, fmt.Errorf("%s serves %s through a mux, a route the census does not hold", name, member)
 			}
+			if members[member] != nil {
+				return 0, fmt.Errorf("%s serves %s through a mux, which itself serves other routes through one: the census reads one mux deep", name, member)
+			}
 			ids = append(ids, held...)
 		}
 		slices.Sort(ids)
@@ -879,22 +859,27 @@ func (r *cutReads) completeRoutes(routes map[string][]int, atCut map[string]bool
 }
 
 // routeMuxes is, for each field of api's server that holds a mux of other routes, the routes it
-// serves ("<method> <pattern>"). A function of api that calls the server's routeLayers, but
-// routeHandler, which mounts each route at its own path, builds such a mux: it ranges over one
-// package variable that lists the routes it mounts, and its result is stored in one field of the
-// server. A route whose walk reads that field serves those routes (readsField), each through its
-// own layers, so it reads what they read. It fails naming a builder it cannot read so.
+// serves ("<method> <pattern>"). A function of api that uses the server's routeLayers or
+// routeHandler, but routeHandler itself and the router, which mounts each route at its own path in
+// a mux its caller gives it, builds such a mux: it ranges over one package variable that lists the
+// routes it mounts, and its result is stored in one field of the server. A route whose walk reads
+// that field serves those routes (readsField), each through its own layers, so it reads what they
+// read. It fails naming a builder it cannot read so, and where api declares no server, or the
+// server no routeLayers or routeHandler.
 func routeMuxes(api *packages.Package) (map[*types.Var][]string, error) {
 	out := map[*types.Var][]string{}
 	server, ok := api.Types.Scope().Lookup("server").(*types.TypeName)
 	if !ok {
-		return out, nil
+		return nil, fmt.Errorf("%s declares no server, whose routeLayers mount a route's layers", api.PkgPath)
 	}
-	sel := types.NewMethodSet(types.NewPointer(server.Type())).Lookup(api.Types, "routeLayers")
-	if sel == nil {
-		return out, nil
+	mounts := map[types.Object]bool{}
+	for _, name := range []string{"routeLayers", "routeHandler"} {
+		sel := types.NewMethodSet(types.NewPointer(server.Type())).Lookup(api.Types, name)
+		if sel == nil {
+			return nil, fmt.Errorf("%s's server has no method %s, which the census reads a mux of routes by", api.PkgPath, name)
+		}
+		mounts[sel.Obj()] = true
 	}
-	layers := sel.Obj()
 	info := api.TypesInfo
 	lists := map[types.Object][]string{}
 	var decls []*ast.FuncDecl
@@ -933,12 +918,40 @@ func routeMuxes(api *packages.Package) (map[*types.Var][]string, error) {
 		if fd.Recv != nil && fd.Name.Name == "routeHandler" || fd.Body == nil {
 			continue
 		}
+		params := map[types.Object]bool{}
+		for _, field := range fd.Type.Params.List {
+			for _, name := range field.Names {
+				params[info.Defs[name]] = true
+			}
+		}
+		router := map[*ast.SelectorExpr]bool{}
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			on, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			if recv, ok := ast.Unparen(on.X).(*ast.Ident); !ok || !params[info.Uses[recv]] {
+				return true
+			}
+			for _, arg := range call.Args {
+				if inner, ok := ast.Unparen(arg).(*ast.CallExpr); ok {
+					if mount, ok := ast.Unparen(inner.Fun).(*ast.SelectorExpr); ok && info.Uses[mount.Sel] != nil && info.Uses[mount.Sel].Name() == "routeHandler" && mounts[info.Uses[mount.Sel]] {
+						router[mount] = true
+					}
+				}
+			}
+			return true
+		})
 		builds := false
 		var listed [][]string
 		ast.Inspect(fd.Body, func(n ast.Node) bool {
 			switch v := n.(type) {
-			case *ast.CallExpr:
-				if s, ok := ast.Unparen(v.Fun).(*ast.SelectorExpr); ok && info.Uses[s.Sel] == layers {
+			case *ast.SelectorExpr:
+				if mounts[info.Uses[v.Sel]] && !router[v] {
 					builds = true
 				}
 			case *ast.RangeStmt:
@@ -985,6 +998,56 @@ func routeMuxes(api *packages.Package) (map[*types.Var][]string, error) {
 		return nil, fmt.Errorf("the census cannot tell which routes these functions serve through a mux of their layers (routeLayers), so it cannot hold their reads for the routes that serve them: mount the routes of one package list of names, and store the mux in one field of the server (routeMuxes):\n\t%s", strings.Join(failed, "\n\t"))
 	}
 	return out, nil
+}
+
+// walkRoute is each function a route reaches from roots, its handlers or the route layers: each
+// successor (successors) of one it reaches, but a function of another module. Another route's
+// handler it enters only where code of the module it reaches calls that handler, whose reads that
+// call then makes under this route; a handler it reaches only as a value, as the route table names
+// every handler, is that route's alone, and so is one a method value's wrapper (synthetic) calls.
+func walkRoute(roots []*ssa.Function, handlers map[*ssa.Function]bool, successors func(*ssa.Function) []*ssa.Function) []*ssa.Function {
+	seen := map[*ssa.Function]bool{}
+	var order []*ssa.Function
+	for _, r := range roots {
+		if !seen[r] {
+			seen[r] = true
+			order = append(order, r)
+		}
+	}
+	for i := 0; i < len(order); i++ {
+		called := map[*ssa.Function]bool{}
+		if order[i].Synthetic == "" {
+			for _, b := range order[i].Blocks {
+				for _, instr := range b.Instrs {
+					if call, ok := instr.(ssa.CallInstruction); ok {
+						if callee := call.Common().StaticCallee(); callee != nil {
+							called[callee] = true
+						}
+					}
+				}
+			}
+		}
+		for _, next := range successors(order[i]) {
+			if seen[next] || handlers[next] && !called[next] || !routegraph.Walkable(next) {
+				continue
+			}
+			seen[next] = true
+			order = append(order, next)
+		}
+	}
+	return order
+}
+
+// routeMembers is the routes a route whose walk is reached serves through a mux of their layers:
+// those of each field of muxes (routeMuxes) it reads (readsField), by the fields' names.
+func routeMembers(reached []*ssa.Function, muxes map[*types.Var][]string) []string {
+	var out []string
+	for _, field := range slices.SortedFunc(maps.Keys(muxes), func(a, b *types.Var) int { return strings.Compare(a.Name(), b.Name()) }) {
+		if readsField(reached, field) {
+			out = append(out, muxes[field]...)
+		}
+	}
+	return out
 }
 
 // readsField reports whether a function of fns reads field, a field of api's server, other than
@@ -1367,11 +1430,27 @@ func (r *readClass) value(e ast.Expr, env map[types.Object]constant.Value) (cons
 	return tv.Value, tv.Value != nil
 }
 
+// censusColumns is each table's columns the census can name: those the migrations in dir leave
+// (schemaColumns), and the migration runner's own table (migrationVersionsTable), which B's
+// statements read like any table: the store's health check reads its newest version, and a
+// document step's catch-up, a post's history read at a cut and the comments, messages and projects
+// shadows the time a migration applied.
+func censusColumns(dir string, pkgs []*packages.Package) (map[string]map[string]bool, error) {
+	columns, err := schemaColumns(dir)
+	if err != nil {
+		return nil, err
+	}
+	name, versions, err := migrationVersionsTable(pkgs)
+	if err != nil {
+		return nil, err
+	}
+	columns[name] = versions
+	return columns, nil
+}
+
 // migrationVersionsTable is the table the migration runner records Dispatch's applied migrations in
 // (store's versionTable), which no migration creates, and the columns its create statement in the
-// store's source declares by name. The comments and messages shadows read its row of the
-// migration that began post_body_history (asof's postHistoryBegan), whose time decides which body a
-// post had at a cut.
+// store's source declares by name.
 func migrationVersionsTable(pkgs []*packages.Package) (name string, columns map[string]bool, err error) {
 	for _, p := range pkgs {
 		if p.PkgPath != modulePath+"/internal/dispatch/store" {
@@ -5231,8 +5310,9 @@ func (c *classifier) cteColumnCopied(name, col string, sc *scope, target *tableR
 // in sc itself, a filter of sc on v passes only rows of that read whose column passes it, whether
 // or not PostgreSQL inlines the expression, so it keys that read as a filter on the column itself
 // does; read twice, the other read can take rows past the filter. A recursive expression keys
-// none: its walk reads rows past the filter; nor does a set operation that limits or offsets its
-// own rows, which it takes whatever their column holds.
+// none: its walk reads rows past the filter; nor does an expression any set operation of which,
+// at its top or nested in an arm, limits or offsets its own rows, which it takes whatever their
+// column holds (setOpLimits).
 func (c *classifier) cteBase(v any, sc *scope) []colRef {
 	kind, body, ok := node(unwrap(v))
 	member := ""
@@ -5273,7 +5353,7 @@ func (c *classifier) cteBase(v any, sc *scope) []colRef {
 		return nil
 	}
 	qkind, query, ok := node(def["ctequery"])
-	if !ok || qkind != "SelectStmt" || query["larg"] != nil && (query["limitCount"] != nil || query["limitOffset"] != nil) {
+	if !ok || qkind != "SelectStmt" || setOpLimits(query) {
 		return nil
 	}
 	arms := setArms(query)
@@ -5353,6 +5433,30 @@ func rowLocal(arm map[string]any) bool {
 	}
 	find(arm["targetList"])
 	return !window
+}
+
+// setOpLimits reports whether query, or a set operation nested in its arms, is a set operation
+// that limits or offsets its own rows.
+func setOpLimits(query map[string]any) bool {
+	if query["larg"] == nil {
+		return false
+	}
+	if query["limitCount"] != nil || query["limitOffset"] != nil {
+		return true
+	}
+	for _, arm := range []string{"larg", "rarg"} {
+		b, ok := query[arm].(map[string]any)
+		if !ok {
+			continue
+		}
+		if kind, wrapped, ok := node(b); ok && kind == "SelectStmt" {
+			b = wrapped
+		}
+		if setOpLimits(b) {
+			return true
+		}
+	}
+	return false
 }
 
 // setArms is each SELECT a set operation's query is made of, in order, or query itself.

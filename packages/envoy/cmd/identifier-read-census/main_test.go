@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -14,6 +15,9 @@ import (
 	"testing"
 
 	"golang.org/x/tools/go/packages"
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/sjawhar/envoy/cmd/internal/routegraph"
 )
 
 // TestAQuotedPartIsNoFilter holds the classifier to the constants B writes: a part the census
@@ -1343,6 +1347,8 @@ func TestAWholeStatementsFilterKeysTheReadACTECopies(t *testing.T) {
 	}
 	whole(t, "a filter on a CTE column of a set operation that limits its rows",
 		`with c as ((select a.id, a.issue_key from asks a) union all (select b.id, b.issue_key from asks b) limit 5) select c.id from c where c.issue_key = $1`, "asks")
+	whole(t, "a filter on a CTE column of a set operation nested in an arm that limits its rows",
+		`with c as (((select a.id, a.issue_key from asks a) union all (select b.id, b.issue_key from asks b) limit 5) union all (select d.id, d.issue_key from asks d)) select c.id from c where c.issue_key = $1`, "asks")
 }
 
 // cteRules is a check that a statement reads a table keyed and one that it leaves it whole, read
@@ -1691,8 +1697,8 @@ func TestAReadAtACutReadsItsTablesShadow(t *testing.T) {
 // completes: a route that reads at a cut gains the shadow's reads of each of its sites of a
 // shadowed table, the layers' among them, and none for a conflict's; a route that does not read
 // at a cut gains none; and a route that serves other routes through a mux holds each member's
-// reads, those it reads at a cut among them. As the must-fail control, a member no route is fails
-// naming it.
+// reads, those it reads at a cut among them. As the must-fail controls, a member no route is, and
+// a member that itself serves a mux, which the census reads one mux deep, fail naming it.
 func TestARouteHoldsWhatItReadsAtACutAndWhatItsMembersRead(t *testing.T) {
 	list := &siteList{index: map[string]int{}}
 	add := func(st site) int { return list.add(st, review{site: st}) }
@@ -1734,17 +1740,24 @@ func TestARouteHoldsWhatItReadsAtACutAndWhatItsMembersRead(t *testing.T) {
 	if got := shadowed(routes["GET /many"]); !slices.Equal(got, []string{"issues", "projects"}) || !slices.Contains(routes["GET /many"], people) {
 		t.Errorf("a route that serves others through a mux must hold each member's reads, at a cut too: %q %v", got, routes["GET /many"])
 	}
-	if _, err := cut.completeRoutes(routes, nil, map[string][]string{"GET /many": {"GET /missing"}}); err == nil || !strings.Contains(err.Error(), "GET /missing") {
-		t.Errorf("a member the census does not hold must fail naming it: %v", err)
-	} else {
-		t.Logf("must-fail control a member no route is: %v", err)
+	for what, members := range map[string]map[string][]string{
+		"a member no route is":              {"GET /many": {"GET /missing"}},
+		"a member that itself serves a mux": {"GET /many": {"GET /present"}, "GET /present": {"GET /member"}},
+	} {
+		if _, err := cut.completeRoutes(routes, nil, members); err == nil || !strings.Contains(err.Error(), members["GET /many"][0]) {
+			t.Errorf("%s must fail naming it: %v", what, err)
+		} else {
+			t.Logf("must-fail control %s: %v", what, err)
+		}
 	}
 }
 
 // TestAMuxOfRoutesIsReadByItsList holds routeMuxes to the mux a function builds of other routes'
 // layers: the field it is stored in serves the routes of the package list it ranges over, and
-// routeHandler, which mounts each route alone, builds none. As the must-fail controls, a builder
-// whose routes are no package list of names, or whose mux is stored in no field, fails naming it.
+// routeHandler, which mounts each route alone, and the router, which mounts it in a mux its caller
+// gives, build none. As the must-fail controls, a builder whose routes are no package list of
+// names, whose mux is stored in no field, that takes routeLayers as a method value or that mounts
+// routeHandler fails naming it, and a server with no routeLayers, or no server, fails naming it.
 func TestAMuxOfRoutesIsReadByItsList(t *testing.T) {
 	const src = `package p
 
@@ -1774,6 +1787,12 @@ func readsMux(s *server, byName map[string]apiRoute) *mux {
 }
 
 func (s *server) register(byName map[string]apiRoute) { s.reads = readsMux(s, byName) }
+
+func route(m *mux, s *server, routes []apiRoute) {
+	for _, r := range routes {
+		m.Handle(r.Method+" "+r.Pattern, s.routeHandler(r))
+	}
+}
 `
 	got, err := routeMuxes(routePackage(t, src))
 	var fields []string
@@ -1783,12 +1802,16 @@ func (s *server) register(byName map[string]apiRoute) { s.reads = readsMux(s, by
 	if want := []string{"reads GET /api/v1/a,GET /api/v1/b"}; err != nil || !slices.Equal(fields, want) {
 		t.Errorf("the field a mux of other routes is stored in must serve the routes of its list: %v %q, want %q", err, fields, want)
 	}
-	for what, changed := range map[string]string{
-		"routes no package list names": strings.Replace(src, "range readRoutes", "range names()", 1) + "\nfunc names() []string { return readRoutes }\n",
-		"a mux stored in no field":     strings.Replace(src, "s.reads = readsMux(s, byName)", "_ = readsMux(s, byName)", 1),
+	for what, changed := range map[string]struct{ src, named string }{
+		"routes no package list names":        {strings.Replace(src, "range readRoutes", "range names()", 1) + "\nfunc names() []string { return readRoutes }\n", "readsMux"},
+		"a mux stored in no field":            {strings.Replace(src, "s.reads = readsMux(s, byName)", "_ = readsMux(s, byName)", 1), "readsMux"},
+		"routeLayers taken as a method value": {src + "\nfunc layers(s *server) func(apiRoute) func() { return s.routeLayers }\n", "layers"},
+		"a mux of routeHandler":               {src + "\nfunc handlers(s *server, r apiRoute) *mux { return &mux{handlers: map[string]func(){\"x\": s.routeHandler(r)}} }\n", "handlers"},
+		"a server with no routeLayers":        {strings.ReplaceAll(src, "routeLayers", "layers"), "routeLayers"},
+		"no server":                           {strings.ReplaceAll(src, "server", "srv"), "no server"},
 	} {
-		if _, err := routeMuxes(routePackage(t, changed)); err == nil || !strings.Contains(err.Error(), "readsMux") {
-			t.Errorf("%s must fail naming its builder: %v", what, err)
+		if _, err := routeMuxes(routePackage(t, changed.src)); err == nil || !strings.Contains(err.Error(), changed.named) {
+			t.Errorf("%s must fail naming %s: %v", what, changed.named, err)
 		} else {
 			t.Logf("must-fail control %s: %v", what, err)
 		}
@@ -1828,5 +1851,129 @@ func create() string {
 		t.Errorf("a store whose create statement the census cannot find must fail naming its table: %v", err)
 	} else {
 		t.Logf("must-fail control no create statement: %v", err)
+	}
+}
+
+// TestEveryReadOfTheMigrationRunnersTableIsHeld holds the census's columns (censusColumns) to the
+// migration runner's table beside the migrations' tables, so any statement of B that reads it, not
+// only a shadow's, holds it as it reads it: whole for a health check's maximum version, keyed for
+// a read of one version. As the must-fail control, the migrations' tables alone hold no site of it.
+func TestEveryReadOfTheMigrationRunnersTableIsHeld(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "0001_init.up.sql"), []byte("create table issues (key text primary key);\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := routePackage(t, `package store
+
+const versionTable = "schema_migrations"
+
+const create = "create table if not exists schema_migrations (\n\tversion bigint primary key,\n\tapplied_at timestamptz not null default now()\n)"
+`)
+	store.PkgPath = modulePath + "/internal/dispatch/store"
+	columns, err := censusColumns(dir, []*packages.Package{store})
+	if err != nil || columns["issues"] == nil || !columns["schema_migrations"]["version"] {
+		t.Fatalf("the census's columns must hold the migrations' tables and the runner's: %v %v", columns, err)
+	}
+	const src = `package p
+
+func health() string { return "select coalesce(max(version), 0)::bigint from schema_migrations" }
+
+func began() string { return "select m.applied_at from schema_migrations m where m.version = $1" }
+`
+	for name, want := range map[string]string{"health": "schema_migrations whole ", "began": "schema_migrations keyed version"} {
+		if got := siteRules(functionStatements(t, src, name), columns); !slices.Contains(got, want) {
+			t.Errorf("%s must read %q: %q", name, want, got)
+		}
+	}
+	schema, err := schemaColumns(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := siteRules(functionStatements(t, src, "health"), schema); len(got) != 0 {
+		t.Errorf("the migrations' tables alone must hold no site of the runner's table: %q", got)
+	} else {
+		t.Logf("must-fail control the migrations' tables alone: %q", got)
+	}
+}
+
+// ssaPackage is src type-checked and built to SSA as one package of the module, so the walk enters
+// its functions (routegraph.Walkable), with the server's method of each name.
+func ssaPackage(t *testing.T, src string) (methods map[string]*ssa.Function, server *types.Struct) {
+	t.Helper()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "p.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{},
+		Implicits: map[ast.Node]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}, Scopes: map[ast.Node]*types.Scope{},
+		Instances: map[*ast.Ident]types.Instance{}, FileVersions: map[*ast.File]string{},
+	}
+	pkg, err := (&types.Config{}).Check(modulePath+"/p", fset, []*ast.File{file}, info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prog := ssa.NewProgram(fset, ssa.InstantiateGenerics)
+	prog.CreatePackage(pkg, []*ast.File{file}, info, true).Build()
+	named := pkg.Scope().Lookup("server").Type()
+	methods = map[string]*ssa.Function{}
+	set := types.NewMethodSet(types.NewPointer(named))
+	for i := range set.Len() {
+		fn := set.At(i).Obj().(*types.Func)
+		methods[fn.Name()] = prog.FuncValue(fn)
+	}
+	return methods, named.Underlying().(*types.Struct)
+}
+
+// TestARouteEntersAHandlerItCallsAndReadsTheMuxItServes holds the walk to another route's handler
+// that a route's code calls, whose reads that call makes under the route (walkRoute), and to the
+// mux field a route reads (readsField, routeMembers): reading it, a test of it included, serves
+// the mux's routes, and storing into it does not. As the must-fail controls, a handler the route
+// refers to only as a value, as the route table does, is not entered, and a route that does not
+// read the field serves none.
+func TestARouteEntersAHandlerItCallsAndReadsTheMuxItServes(t *testing.T) {
+	methods, server := ssaPackage(t, `package p
+
+type mux struct{ n int }
+
+func (m *mux) serve() { m.n++ }
+
+type server struct{ reads *mux }
+
+func (s *server) calls() { s.called() }
+
+func (s *server) called() { s.reads = nil }
+
+func (s *server) names() func() { return s.called }
+
+func (s *server) serves() { s.reads.serve() }
+
+func (s *server) tests() bool { return s.reads == nil }
+
+func (s *server) stores() { s.reads = &mux{} }
+`)
+	handlers := map[*ssa.Function]bool{}
+	for _, name := range []string{"calls", "called", "names", "serves", "tests", "stores"} {
+		handlers[methods[name]] = true
+	}
+	walk := func(name string) []*ssa.Function {
+		return walkRoute([]*ssa.Function{methods[name]}, handlers, func(fn *ssa.Function) []*ssa.Function {
+			return routegraph.Successors(fn.Prog, fn, nil)
+		})
+	}
+	if !slices.Contains(walk("calls"), methods["called"]) {
+		t.Errorf("a route whose code calls another route's handler must enter it: %v", walk("calls"))
+	}
+	if slices.Contains(walk("names"), methods["called"]) {
+		t.Errorf("a route that names another route's handler only as a value must not enter it: %v", walk("names"))
+	} else {
+		t.Logf("must-fail control a handler named as a value: not entered")
+	}
+	muxes := map[*types.Var][]string{server.Field(0): {"GET /api/v1/a", "GET /api/v1/b"}}
+	for name, want := range map[string][]string{"serves": {"GET /api/v1/a", "GET /api/v1/b"}, "tests": {"GET /api/v1/a", "GET /api/v1/b"}, "stores": nil, "calls": nil} {
+		if got := routeMembers(walk(name), muxes); !slices.Equal(got, want) {
+			t.Errorf("%s must serve %q: %q", name, want, got)
+		}
 	}
 }
