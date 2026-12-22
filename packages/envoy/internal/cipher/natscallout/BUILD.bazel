@@ -700,6 +700,9 @@ go_test_part(
         ":go_list_go_srcs",
         "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",
     ],
+    # Its data replaces natscallout_test's and leaves out the hub binary, which no go list test
+    # runs, so it gives up the env that names that binary too.
+    env = {},
     race = "off",
     services = [],
     tags = [],
