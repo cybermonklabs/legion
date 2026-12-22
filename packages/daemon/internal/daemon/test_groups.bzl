@@ -2257,7 +2257,7 @@ GROUPS = [
         "TestAPendingClosedCheckNoticeBecomesItsAsk",
         "TestAPendingEscalationWithNoTargetBecomesOneFault",
         "TestAPendingRoutedEscalationKeepsItsTarget",
-        "TestAPendingStaleHandoverBecomesItsAsk",
+        "TestAPendingStaleHandoverSettlesWithoutAskingForARestart",
         "TestPendingMergeUnreadBecomesOneAskForItsStandingRead",
         "TestAnArchitectsMoveBackOutOfAcceptingNamesTheModelThatAnsweredLast",
         "TestAnArchitectsRetryOfARefusedClaimResumesItsSessionWithThePhaseTask",

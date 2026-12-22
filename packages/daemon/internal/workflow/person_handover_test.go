@@ -517,7 +517,7 @@ func TestARefusedPersonsHandoverIsWarnedWithoutARelay(t *testing.T) {
 		return intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: seq, Type: "issue.updated", Status: "icebox",
 			Title: title, Rank: "U", HandedOver: true}
 	}
-	const warning = "workflow: a person's approval of a parked root is older than a change of the root's status; the root is not queued as their handover"
+	const warning = "workflow: root did not start because its status changed after approval"
 	for _, tc := range []struct {
 		name     string
 		recorded bool
@@ -576,15 +576,14 @@ func TestARefusedPersonsHandoverIsWarnedWithoutARelay(t *testing.T) {
 	}
 }
 
-func TestAStaleHandoverOpensOneTodoAsk(t *testing.T) {
+func TestAStaleHandoverDoesNotAskForARestart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		laterStatus int64
 		superseded  bool
-		want        int
 	}{
-		{name: "parked after approval", laterStatus: 10, want: 1},
+		{name: "root moved to icebox after approval", laterStatus: 10},
 		{name: "superseded approval", laterStatus: 10, superseded: true},
 		{name: "status event predates approval", laterStatus: 8},
 	} {
@@ -605,17 +604,17 @@ func TestAStaleHandoverOpensOneTodoAsk(t *testing.T) {
 			applyMirrored(t, pool, engine, "approval", fact)
 			applyMirrored(t, pool, engine, "approval-replay", fact)
 			questions := outboxStrings(t, pool, `select payload->>'question' from outbox where issue = $1 and kind = 'person_ask'`, key)
-			if len(questions) != tc.want {
-				t.Fatalf("person asks = %q, want %d", questions, tc.want)
+			if len(questions) != 0 {
+				t.Fatalf("stale handover queued person asks %q, want none", questions)
 			}
 			if notices := noticeRows(t, pool); len(notices) != 0 {
 				t.Fatalf("stale handover queued notices %+v, want no notices", notices)
 			}
-			if tc.want == 1 {
-				for _, text := range []string{"event 9", "event 10", "icebox", "todo"} {
-					if !strings.Contains(questions[0], text) {
-						t.Errorf("person ask %q does not name %q", questions[0], text)
-					}
+			if tc.laterStatus == 10 && !tc.superseded {
+				kept := outboxStrings(t, pool, `select artifact from parked_decisions
+					where issue = $1 and seq = 9 and version = 2`, key)
+				if !slices.Equal(kept, []string{"artifact-208"}) {
+					t.Fatalf("kept approval artifacts = %q, want the original approval", kept)
 				}
 			}
 			if root := recordedRoot(t, pool); root.Status != "icebox" || root.Phase != phase.Done {

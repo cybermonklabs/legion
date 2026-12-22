@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -1029,10 +1028,9 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 	return intake.Result{}, nil
 }
 
-// A later status change prevents an earlier approval from starting a parked root.
-// Keep the approval for the next architect and ask the person whether to start.
+// A later status change prevents an earlier approval from starting a root.
+// Keep the approval for the next architect without requesting another start.
 func (e *Engine) refuseHandover(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact, handover handoverDecision, step record.DesignStep) error {
-	var asked bool
 	ref := stepRef(fact.Key, step)
 	if handover.root != nil {
 		gates, err := e.store.GatesOf(ctx, tx, fact.Key)
@@ -1041,46 +1039,26 @@ func (e *Engine) refuseHandover(ctx context.Context, tx pgx.Tx, fact intake.Disp
 		}
 		approval := Decision{Kind: record.DecisionDesignApproved, Artifact: fact.ArtifactID, Version: fact.Version, Mark: fact.Mark}
 		if RefSuperseded(gates, e.cfg.Steps, fact.Key, ref, approval) == nil {
-			if asked, err = e.keepRefusedHandover(ctx, tx, fact, *handover.root, ref); err != nil {
+			if err := e.keepRefusedHandover(ctx, tx, fact, *handover.root, ref); err != nil {
 				return err
 			}
 		}
 	}
-	e.warnOnCommit(ctx, "workflow: a person's approval of a parked root is older than a change of the root's status; the root is not queued as their handover",
+	e.warnOnCommit(ctx, "workflow: root did not start because its status changed after approval",
 		"issue", fact.Key, "artifact", fact.ArtifactID, "version", fact.Version, "actor", fact.Actor.Name(),
-		"approval_seq", fact.Mark.Seq, "status_change_seq", fact.StatusChangedSeq, "ask_eligible", asked)
+		"approval_seq", fact.Mark.Seq, "status_change_seq", fact.StatusChangedSeq)
 	return nil
 }
 
-func (e *Engine) keepRefusedHandover(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact, root record.Issue, ref string) (bool, error) {
+func (e *Engine) keepRefusedHandover(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact, root record.Issue, ref string) error {
 	outcome, err := record.RelayDecisionOutcome(ctx, tx, e.store, root, true, fact.Actor.Name(), e.cfg.Steps)
 	if err != nil || (outcome != record.RelaySent && outcome != record.RelayKept) {
-		return false, err
+		return err
 	}
-	if err := e.store.AddParkedDecision(ctx, tx, record.ParkedDecision{
+	return e.store.AddParkedDecision(ctx, tx, record.ParkedDecision{
 		Issue: fact.Key, Ref: ref, Decision: record.DecisionDesignApproved, Actor: fact.Actor.Name(),
 		At: e.decidedAt(fact.Mark), Seq: fact.Mark.Seq, Artifact: fact.ArtifactID, Version: fact.Version,
-	}); err != nil || outcome == record.RelayKept {
-		return false, err
-	}
-	status := fact.Issue.Status
-	if root.LastDispatchSeq > fact.Issue.LastSeq && root.DispatchStatus != "" {
-		status = root.DispatchStatus
-	}
-	if !dispatch.Parked(status) || fact.Mark.Seq <= 0 || fact.StatusChangedSeq <= fact.Mark.Seq {
-		return false, nil
-	}
-	return true, EnqueueStaleHandoverAsk(ctx, tx, e.store, root.Key, status, fact.Version, fact.Mark.Seq, fact.StatusChangedSeq, e.now())
-}
-
-func EnqueueStaleHandoverAsk(ctx context.Context, tx pgx.Tx, records record.Store, root, status string, version int, approval, later int64, now time.Time) error {
-	return record.EnqueuePersonAsk(ctx, records, tx, root, record.PersonAsk{
-		Question: fmt.Sprintf("Dispatch event %d approved version %d. Later, event %d changed %s's status. Its current status is %s. "+
-			"Legion did not start work. If you still want Legion to start, can you set %s to todo?",
-			approval, version, later, root, status, root),
-		Urgency: "med",
-		Episode: fmt.Sprintf("stale-handover:%d", approval),
-	}, now)
+	})
 }
 
 // recordHandover records on a parked root's own gate the person's approval that is their handover

@@ -214,7 +214,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The workflow records the episode and queues its ask in one transaction. The outbox sends it independently of any controller.
   A person's answer to an informational daemon ask does not release a workflow hold.
   An architect selects the recipient of an escalation: a parent architect, a person, or an operator.
-  Late check failures, unread merge evidence, and a root issue moved to backlog or icebox after approval go to the person as asks, without a controller copy.
+  Late check failures and unread merge evidence go to the person as asks, without a controller copy.
+  When a later status change prevents an approval from starting a root, Legion keeps the approval and logs the reason without sending a notice or an ask.
 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.
 

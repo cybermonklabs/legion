@@ -295,7 +295,7 @@ func TestAPendingClosedCheckNoticeBecomesItsAsk(t *testing.T) {
 	}
 }
 
-func TestAPendingStaleHandoverBecomesItsAsk(t *testing.T) {
+func TestAPendingStaleHandoverSettlesWithoutAskingForARestart(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
@@ -308,18 +308,23 @@ func TestAPendingStaleHandoverBecomesItsAsk(t *testing.T) {
 		Reason: fmt.Sprintf("the approval, at Dispatch event 9, came before a change of %[1]s's status: its status changed after the approval, by event 10, "+
 			"so Legion did not queue %[1]s as the person's handover; set %[1]s to todo to bring it back", root.Key),
 	}
+	if err := store.Transact(t.Context(), runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return runner.records.AddParkedDecision(ctx, tx, record.ParkedDecision{
+			Issue: root.Key, Ref: notice.Ref, Decision: notice.Decision, Actor: notice.Actor, At: now.Add(-time.Minute), Seq: 9, Version: 2,
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	id := runLegacyFaultNotice(t, runner, root.Key, notice, now)
 	row := datedOutboxRow(t, root.Key, notice, now.Add(-time.Minute))
 	row.ID = id
 	replayRetiredNotice(t, runner, row, notice)
-	var ask record.PersonAsk
-	err := runner.pool.QueryRow(t.Context(), `select payload from outbox where issue = $1 and kind = 'person_ask'`, root.Key).Scan(&ask)
-	if err != nil || ask.Episode != "stale-handover:9" || !strings.Contains(ask.Question, "event 10") ||
-		!strings.Contains(ask.Question, "icebox") || !strings.Contains(ask.Question, "todo") {
-		t.Fatalf("stale handover ask = %+v, %v; want the two events and current status", ask, err)
+	kept := keptDecisions(t, runner.pool, runner.records, root.Key)
+	if len(kept) != 1 || kept[0].Seq != 9 || kept[0].Version != 2 {
+		t.Fatalf("kept approvals = %+v, want the original decision", kept)
 	}
-	if got := outboxRowsOfKindAnywhere(t, runner.pool, record.OutboxKindPersonAsk); got != 1 {
-		t.Fatalf("queued %d asks, want one", got)
+	if got := outboxRows(t, runner.pool); got != 0 {
+		t.Fatalf("stale approval left %d outbox rows, want no ask or status change", got)
 	}
 	if got := listener.attemptedTopics(); len(got) != 0 {
 		t.Fatalf("stale handover attempted controller delivery: %v", got)

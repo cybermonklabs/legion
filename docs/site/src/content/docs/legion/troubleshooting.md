@@ -748,13 +748,9 @@ JSON log names the issue and the root on each of these lines but one, which the 
   `todo` before the row runs, the re-admission's clear of the tree's generation ends the row
   instead, with `workflow: a queued changes request finished unpublished at its generation's
   clear: the person's approval followed it`, which names the approved version too.
-- `workflow: a person's approval of a parked root is older than a change of the root's status; the
-  root is not queued as their handover` (a warning with `approval_seq`, `status_change_seq` and
-  `controller_told`): the root's status changed after a person approved its spec, so the approval
-  queues nothing. `approval_seq` is the Dispatch event of the approval, and `status_change_seq` is
-  the later event that changed the status. `controller_told=true` says that the controller also
-  got a parked decision whose reason says this. For a root the daemon does not record,
-  `controller_told` is `false` and the warning is the only notice. Set the root to `todo` to run it.
+- `workflow: root did not start because its status changed after approval`: Legion keeps the approval for the architect's next start.
+  `approval_seq` identifies the approval and `status_change_seq` identifies the later change.
+  Legion sends no message and does not change the issue's status.
 - `outbox parked decision not relayed: the person's approval followed it`: the person approved
   that version or a later one after the decision, so the controller is not told of a decision the
   approval replaced. The line names the approved version. The same rule ends a changes request

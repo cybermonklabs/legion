@@ -6,13 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -33,7 +31,8 @@ func retiredControllerNotice(notice record.ControllerNotice) (kind string, retir
 	case record.ClosedCheckFailedNotice, record.MergeUnreadNotice:
 		return string(notice.Kind), true
 	case record.ParkedDecisionNotice:
-		return "stale-handover", notice.Decision == record.DecisionDesignApproved && strings.HasPrefix(reason, refusedHandoverPrefix)
+		// The old relay committed with the kept approval, so only the copy needs to settle.
+		return "", notice.Decision == record.DecisionDesignApproved && strings.HasPrefix(reason, "the approval, at Dispatch event ")
 	case record.IntakeGaveUpNotice, record.MemoryGuardKillNotice, record.ProviderErrorsNotice,
 		record.WorkspaceNoReaderNotice, record.WorkspaceKeptNotice, record.WorkspaceTakenNotice:
 		return string(notice.Kind), true
@@ -120,8 +119,6 @@ func convertRetiredNotice(ctx context.Context, tx pgx.Tx, issue string, notice r
 			return err
 		}
 		return workflow.EnqueueMergeUnreadAsk(ctx, tx, records, *pending, createdAt)
-	case record.ParkedDecisionNotice:
-		return convertRefusedHandover(ctx, tx, records, issue, notice, createdAt)
 	}
 	if notice.Kind == record.IntakeGaveUpNotice {
 		counted, err := record.IntakeGiveUpNoticeAlreadyCounted(ctx, tx, issue, id, notice.Count)
@@ -153,34 +150,6 @@ func legacyClosedCheckResult(issue, reason string) (check, result string) {
 		return "", ""
 	}
 	return detail[:sep], detail[sep+len(separator):]
-}
-
-const refusedHandoverPrefix = "the approval, at Dispatch event "
-
-func convertRefusedHandover(ctx context.Context, tx pgx.Tx, records record.Store, issue string, notice record.ControllerNotice, now time.Time) error {
-	if notice.Root != issue {
-		return fmt.Errorf("stale handover for %s names a different root %s", issue, notice.Root)
-	}
-	root, err := records.Issue(ctx, tx, issue)
-	if err != nil || root == nil || root.Tree != issue {
-		return err
-	}
-	status := root.DispatchStatus
-	if status == "" {
-		status = root.Status
-	}
-	if !dispatch.Parked(status) {
-		return nil
-	}
-	approvalText, rest, _ := strings.Cut(strings.TrimPrefix(notice.Reason, refusedHandoverPrefix),
-		", came before a change of "+issue+"'s status: its status changed after the approval, by event ")
-	laterText, _, _ := strings.Cut(rest, ", so Legion did not queue "+issue+" as the person's handover; ")
-	approval, approvalErr := strconv.ParseInt(approvalText, 10, 64)
-	later, laterErr := strconv.ParseInt(laterText, 10, 64)
-	if approvalErr != nil || laterErr != nil || approval <= 0 || later <= approval {
-		return fmt.Errorf("read the approval and later status event of the stale handover for %s", issue)
-	}
-	return workflow.EnqueueStaleHandoverAsk(ctx, tx, records, issue, status, notice.Version, approval, later, now)
 }
 
 func (r *outbox) convertQueuedControllerNotice(ctx context.Context, row record.OutboxRow, notice record.ControllerNotice) (bool, error) {
