@@ -533,15 +533,22 @@ func TestEveryFactThatCanChangeGitHubsAnswerAsksForAMergeStateRead(t *testing.T)
 	}
 }
 
-// seedMergeStateRound seeds LEGION-208 in reviewing, its pull request at head with GitHub's
-// mergeability read mergeable and its merge state state, and its reviewer's round not yet
-// decided. CI settled on the head, reporting the one check run GitHub made there: a round
-// reports a head GitHub will not merge from only once GitHub has reported a check run on the
-// head itself and every one of them has concluded (reviewRound,
-// classify.HeadRuns), which is what that run says.
+// seedMergeStateRound seeds LEGION-208 in reviewing on today's plan (seedAt), with its pull request
+// and its reviewer's round as seedMergeStatePullRequest seeds them.
 func seedMergeStateRound(t *testing.T, pool *pgxpool.Pool, state record.MergeState) {
 	t.Helper()
 	seedAt(t, pool, reviewRoot(), phase.Reviewing)
+	seedMergeStatePullRequest(t, pool, state)
+}
+
+// seedMergeStatePullRequest seeds LEGION-208's pull request at head with GitHub's mergeability read
+// mergeable and its merge state state, and its reviewer's round not yet decided, beside the issue
+// the test seeded first. CI settled on the head, reporting the one check run GitHub made there: a
+// round reports a head GitHub will not merge from only once GitHub has reported a check run on the
+// head itself and every one of them has concluded (reviewRound, classify.HeadRuns), which is what
+// that run says.
+func seedMergeStatePullRequest(t *testing.T, pool *pgxpool.Pool, state record.MergeState) {
+	t.Helper()
 	pr := record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{},
 		CheckedHead: headOne, CheckRuns: []record.AttemptRun{{Name: "unit tests", ID: 1, Head: headOne, Conclusion: record.RunSucceeded}},
