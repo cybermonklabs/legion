@@ -633,9 +633,11 @@ func (d *noInstallDaemonLog) Write(p []byte) (int, error) {
 // those proofs' sleep stub. Its log is the daemon's, so the drift warnings the sweeps read are in it.
 func (r *noInstallKind) runtime(cfg config.Config) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, roleApps appauth.RoleApps,
-		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
+		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
+		held func() bool) (runtime.Runtime, error) {
 		rt, _, err := burstableLiveRuntime(ctx, cfg, r.rc, listener, r.leakCheckAPI, slog.New(r.logs), burstableLiveRepository, func(opts *sandbox.Options) {
 			opts.Store, opts.StreamURL, opts.Agent, opts.RoleApps = st, address, nil, roleApps
+			opts.ProjectReleaseHolds = held
 			opts.KeptPodStart = keptPodStart(st, opts.Project)
 		})
 		if err != nil {

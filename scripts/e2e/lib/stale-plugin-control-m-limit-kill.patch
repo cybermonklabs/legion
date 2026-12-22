@@ -1,21 +1,21 @@
 diff --git a/packages/daemon/internal/daemon/daemon_supervision.go b/packages/daemon/internal/daemon/daemon_supervision.go
-index e7225faace..fcf8bdf6fd 100644
+index ad9c1d3ad7..8cdee61387 100644
 --- a/packages/daemon/internal/daemon/daemon_supervision.go
 +++ b/packages/daemon/internal/daemon/daemon_supervision.go
-@@ -465,6 +465,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger,
+@@ -475,6 +475,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger,
  	// callbacks whose receiver is supervision itself, set here before any machine exists, as every
  	// answer the workflow lends supervision is on the plan built before it.
  	sup.deps.StallBackstopped, sup.deps.RefreshHeld = supervisionOf.stallBackstopped, supervisionOf.refreshHeld
 +	// Control arm m-limit-kill: the limit past which a held replacement goes through.
 +	sup.deps.RefreshHeldLimit = cfg.WorkerBackground
  	supervisionOf.holdReviewDeliveries(sup)
- 	return supervisionOf, nil
- }
+ 	// A release whose record did not commit clears the mark, and every task the machines held
+ 	// back while it stood is sent then rather than at each claim's next event. Set here, at boot,
 diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
-index eebc28c90b..44fc6b34ce 100644
+index 57be868ec9..408b1e70b2 100644
 --- a/packages/daemon/internal/supervise/machine.go
 +++ b/packages/daemon/internal/supervise/machine.go
-@@ -1661,6 +1661,9 @@ type Deps struct {
+@@ -1700,6 +1700,9 @@ type Deps struct {
  	// and it logs its own failures. It runs inside the decision, under the bound of a store call
  	// (bounded), so it must not wait on this machine. nil tells nothing.
  	RefreshHeld func(ctx context.Context, c Claim, held RefreshHeld)
@@ -26,7 +26,7 @@ index eebc28c90b..44fc6b34ce 100644
  	// the workflow queued it for still stands, c's claim running an open run of the issue at d's
  	// phase and run whose task is not held (internal/daemon's workflowRuntime.stepStands, over
 diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
-index e9f54f675e..e5616d5327 100644
+index 4fd68bbfbd..c9c9673385 100644
 --- a/packages/daemon/internal/supervise/plugin.go
 +++ b/packages/daemon/internal/supervise/plugin.go
 @@ -3,6 +3,8 @@ package supervise
@@ -38,7 +38,7 @@ index e9f54f675e..e5616d5327 100644
  
  	"github.com/sjawhar/legion/daemon/internal/claim"
  	"github.com/sjawhar/legion/daemon/internal/runtime"
-@@ -831,6 +833,13 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
+@@ -851,6 +853,13 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
  		m.loggedHold, m.refreshHold = loggedHold{}, loggedHold{}
  		return false
  	}
@@ -52,7 +52,7 @@ index e9f54f675e..e5616d5327 100644
  	m.refreshHold = loggedHold{hold: hold, generation: m.claim.Generation}
  	if tell := m.deps.RefreshHeld; tell != nil {
  		telling, cancel := m.bounded(ctx)
-@@ -855,6 +864,10 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
+@@ -875,6 +884,10 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
  	return true
  }
  

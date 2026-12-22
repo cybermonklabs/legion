@@ -772,8 +772,8 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 				// listenerWakeExited), due an hour on: it is still to run on its own lane, and no
 				// attempt here runs it.
 				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", exitWakeStart("LEGION-1", claim.RoleArchitect, token), clock.Add(time.Hour)))
-				_, _, err := runner.wakeForDelivery(context.Background(), token, "a notice of LEGION-2", 0)
-				if at, until := wait.UntilAt(err); !until || !at.Equal(clock.Add(deliveryWakeInRelease)) || !routineWait(err) ||
+				err := runner.wakeForDelivery(context.Background(), token, "a notice of LEGION-2", 0)
+				if at, until := wait.UntilAt(err); !until || !at.Equal(clock.Add(deliveryWakeInRelease)) || !wait.OnlyRoutine(err) ||
 					!strings.Contains(err.Error(), "waits for the start queued for LEGION-1's architect") {
 					t.Fatalf("the wake while a start of the architect is queued: %v; want a routine wait of %s for that start", err, deliveryWakeInRelease)
 				}
@@ -848,11 +848,11 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 			By: supervise.SuspendedByOperator, Asked: true}); err != nil {
 			t.Fatalf("the operator's suspension after the attempt's read: %v", err)
 		}
-		waits, turn, err := runner.deliveryWake(ctx, token, wake, "a notice of LEGION-2", 0)
+		err = runner.deliveryWake(ctx, token, wake, "a notice of LEGION-2", 0)
 		held := machine.View()
-		if err != nil || waits || !turn.IsZero() || held.State != supervise.StateSuspended || held.SuspendedBy != supervise.SuspendedByOperator {
-			t.Fatalf("the attempt after the operator took the claim over: waits %t, turn %s, %v, the claim %s by %q; want no wait, no turn, no error and the claim still suspended by the operator",
-				waits, turn, err, held.State, held.SuspendedBy)
+		if err != nil || held.State != supervise.StateSuspended || held.SuspendedBy != supervise.SuspendedByOperator {
+			t.Fatalf("the attempt after the operator took the claim over: %v, the claim %s by %q; want no wait, no error and the claim still suspended by the operator",
+				err, held.State, held.SuspendedBy)
 		}
 		if line := "a role its own exit stopped is starting again"; strings.Contains(logs.String(), line) {
 			t.Fatalf("the attempt logged %q, want no such line: the claim did not start again. Log:\n%s", line, logs.String())

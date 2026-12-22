@@ -481,6 +481,8 @@ func TestEveryRouteButTheDrainRefusesAnIdleStaleClaim(t *testing.T) {
 		"POST /legion/v1/operator/project/resume":                  {skip: operatorBearer},
 		"POST /legion/v1/operator/project/p0-bound":                {skip: operatorBearer},
 		"POST /legion/v1/operator/project/p0-bound/clear":          {skip: operatorBearer},
+		"POST /legion/v1/operator/project/release":                 {skip: operatorBearer},
+		"GET /legion/v1/operator/project/release":                  {skip: operatorBearer},
 		"POST /legion/v1/operator/issues/pod-release-confirmation": {skip: operatorBearer},
 		"GET /legion/v1/operator/issues/pod-release-records":       {skip: operatorBearer},
 		"/": {skip: "the catch-all: it answers every unrouted request 404 and authenticates nobody"},

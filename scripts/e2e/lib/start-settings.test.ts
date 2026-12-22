@@ -361,7 +361,7 @@ function passedOver(
  *  definition the doc cites. `setting_flags K=V…` (lib/rig.sh:190-194) makes each of its words a
  *  `--setting` value. `start_with_settings NAME K=V… --` (lib/rig.sh:175-183), `exec_with_env
  *  K=V… --` (packages/envoy/scripts/lib/exec-env.sh:50-56, the export at :111), `isolated_exec
- *  KEEP K=V… --` (envoy-session-delivery.sh:607-617, the export at :614) and `isolated K=V… --`
+ *  KEEP K=V… --` (envoy-session-delivery.sh:801-811, the export at :808) and `isolated K=V… --`
  *  (nats-callout-sessions.sh:559-568, the export at :563) export each word before their first
  *  `--`. `start_held` and `start_kept` (lib/rig.sh:222-225, :291-293) run `_held_exec`, which
  *  exports the word after each `--setting` before their first `--` (:238-247) through
@@ -2441,13 +2441,13 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         refused: [
           'scripts/e2e/dispatch-openapi-document.sh:63: fail "${input%%:*}=$value is not an executable file": a setting whose name is a variable, known only at run time',
           'scripts/e2e/dispatch-served-addresses.sh:145: fail "${input%%:*}=$value is not an executable file": a setting whose name is a variable, known only at run time',
-          'scripts/e2e/envoy-session-delivery.sh:696: note "$1 is the caller\'s build, not built here: $2=$3, sha256 $4": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/envoy-session-delivery.sh:965: note "$1 is the caller\'s build, not built here: $2=$3, sha256 $4": a setting whose name is a variable, known only at run time',
         ],
       },
       {
-        why: "prebuilt_input's name=path label (:411) names a build input for diagnostics: the input's variable name and the executable path or web-app directory it holds.",
+        why: "prebuilt_input's name=path label (:554) names a build input for diagnostics: the input's variable name and the executable path or web-app directory it holds.",
         refused: [
-          ...[416, 417, 419, 420, 421, 422, 423, 426, 427, 429].map(
+          ...[559, 560, 562, 563, 564, 565, 566, 569, 570, 572].map(
             (line) =>
               "scripts/e2e/envoy-session-delivery.sh:" +
               line +
@@ -2456,31 +2456,31 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "xargs reads find's NUL-separated file names for sha256sum (envoy-session-delivery.sh:389, repository-cache-burst-probe.sh:792), or /proc environ-file paths for grep (lib/process-tree.sh:908); none of that input is a setting.",
+        why: "xargs reads find's NUL-separated file names for sha256sum (envoy-session-delivery.sh:539, repository-cache-burst-probe.sh:792), or /proc environ-file paths for grep (lib/process-tree.sh:908); none of that input is a setting.",
         refused: [
-          "scripts/e2e/envoy-session-delivery.sh:389: xargs: xargs makes its input into arguments, which this reader does not read",
+          "scripts/e2e/envoy-session-delivery.sh:539: xargs: xargs makes its input into arguments, which this reader does not read",
           "scripts/e2e/lib/process-tree.sh:908: xargs: xargs makes its input into arguments, which this reader does not read",
           "scripts/e2e/repository-cache-burst-probe.sh:792: xargs: xargs makes its input into arguments, which this reader does not read",
         ],
       },
       {
-        why: "rum_env holds NAME=value for the five DISPATCH_RUM_* names listed at envoy-session-delivery.sh:1031, including DISPATCH_RUM_CLIENT_TOKEN. isolated_exec exports the words before -- (:614), then execs only the words after it (:616); the unread arguments that remain are the issuer's audience=principal=token-file below and held-port.py's words.",
+        why: "rum_env holds NAME=value for the five DISPATCH_RUM_* names listed at envoy-session-delivery.sh:1273, including DISPATCH_RUM_CLIENT_TOKEN. isolated_exec exports the words before -- (:808), then execs only the words after it (:810); the unread arguments that remain are the issuer's audience=principal=token-file below and held-port.py's words.",
         refused: [
-          'scripts/e2e/envoy-session-delivery.sh:1035: "${rum_env[@]}": an array whose words come at run time, from "$setting=${!setting}" "${!setting}"',
-          'scripts/e2e/envoy-session-delivery.sh:614: "${1?}": a declaration whose name this reader cannot read, of a tainted value',
-          'scripts/e2e/envoy-session-delivery.sh:616: "$@": an array whose words come at run time, from "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}" "$setting=${!setting}" "${!setting}"',
+          'scripts/e2e/envoy-session-delivery.sh:1277: "${rum_env[@]}": an array whose words come at run time, from "$setting=${!setting}" "${!setting}"',
+          'scripts/e2e/envoy-session-delivery.sh:808: "${1?}": a declaration whose name this reader cannot read, of a tainted value',
+          'scripts/e2e/envoy-session-delivery.sh:810: "$@": an array whose words come at run time, from "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}" "$setting=${!setting}" "${!setting}"',
         ],
       },
       {
         why: "The dev OIDC issuer's --token receives AUDIENCE=PRINCIPAL=TOKEN_FILE: an audience, a service-account name and the output token-file path (dispatch-identity.sh:25-26, :33). start_process runs these command words at rig.sh:438.",
         refused: [
-          'scripts/e2e/envoy-session-delivery.sh:909: isolated_exec "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/envoy-session-delivery.sh:1150: isolated_exec "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}": a setting whose name is a variable, known only at run time',
           'scripts/e2e/lib/dispatch-identity.sh:37: start_process "$dispatch_identity_audience=$dispatch_identity_principal=$token_file": a setting whose name is a variable, known only at run time',
           'scripts/e2e/lib/rig.sh:438: "$@": an array whose words come at run time, from "$dispatch_identity_audience=$dispatch_identity_principal=$token_file"',
         ],
       },
       {
-        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: a jj version, build-input names and paths, an owner/name repository, a port, a DSN variable's name, and a build's process ID and registry instance. envoy-session-states.sh's check 9 gathers each failed wait's or read's reason into failed and joins them into its one refusal (:2079, :2167), and two of its refusals add to a wait's reason (:2047, :2316): session ids, counts, and the tail of Claude Code's stderr or of the entry watcher's log. judge_arm in stale-plugin-background-controls.sh:269-274 captures a check name in BASH_REMATCH[1] and its detail in BASH_REMATCH[4], then writes both into its global why (:276, :306, :311, :315, :321). The reader propagates that provenance through shared names to other scripts' why and forwarded diagnostic arguments; those scripts do not read judge_arm's runtime value. model_base_url_refusal (lib/model-endpoint.sh:17-25) returns fixed URL-shape messages to claude-backend-tmux.sh:1199-1200, clean-session-stop-tmux.sh:653-654, envoy-session-states.sh:721-722, install-key-file-model-route.sh:127-128 and nats-callout-sessions.sh:266-267, :295-296. The remaining uses of why in nats-callout-sessions.sh test and report the session-channel probe's diagnostics (:953-972); shared-clone-kind.sh:303-312 reports loose-ref counts or a failed listing. forward-count.sh:106-107 reads an operator-dispatch error; the installers read only the key command's preflight stderr (install-key-file-model-route.sh:250-255, install-model-gateway.sh:321-329), not its stdout key. These messages supply no secret-named setting.",
+        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: a jj version, build-input names and paths, an owner/name repository, a port, a DSN variable's name, and a build's process ID and registry instance. envoy-session-states.sh's check 9 gathers each failed wait's or read's reason into failed and joins them into its one refusal (:2079, :2167), and two of its refusals add to a wait's reason (:2047, :2316): session ids, counts, and the tail of Claude Code's stderr or of the entry watcher's log. judge_arm in stale-plugin-background-controls.sh:269-274 captures a check name in BASH_REMATCH[1] and its detail in BASH_REMATCH[4], then writes both into its global why (:276, :306, :311, :315, :321). The reader propagates that provenance through shared names to other scripts' why and forwarded diagnostic arguments; those scripts do not read judge_arm's runtime value. model_base_url_refusal (lib/model-endpoint.sh:17-25) returns fixed URL-shape messages to claude-backend-tmux.sh:1199-1200, clean-session-stop-tmux.sh:653-654, envoy-session-delivery.sh:562-563, envoy-session-states.sh:721-722, install-key-file-model-route.sh:127-128 and nats-callout-sessions.sh:266-267, :295-296. The remaining uses of why in nats-callout-sessions.sh test and report the session-channel probe's diagnostics (:953-972); shared-clone-kind.sh:303-312 reports loose-ref counts or a failed listing. forward-count.sh:106-107 reads an operator-dispatch error; the installers read only the key command's preflight stderr (install-key-file-model-route.sh:250-255, install-model-gateway.sh:321-329), not its stdout key. These messages supply no secret-named setting.",
         refused: [
           ...[2047, 2316].map(
             (line) =>
@@ -2512,6 +2512,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
               line +
               ': "$why": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[4]}"'
           ),
+          'scripts/e2e/envoy-session-delivery.sh:563: "$why": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[4]}"',
           ...[618, 619].map(
             (line) =>
               "scripts/e2e/envoy-session-states.sh:" +
@@ -2526,6 +2527,14 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
               ': "$why": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[4]}"'
           ),
           'scripts/e2e/shared-clone-kind.sh:312: "$why": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[4]}"',
+        ],
+      },
+      {
+        why: "fail's jq reason and substitution (:154), and mset's JSON value (:356), write diagnostic JSON to manifest.json, not service settings. The reader merges callers by function name across scripts, so shared fail diagnostic taint reaches the jq words and mset's second argument; its first argument is a JSON path read separately by position.",
+        refused: [
+          'scripts/e2e/relay-too-large-sessions.sh:154: "$(jq -nc --arg step \\"$step\\" --arg reason \\"$1\\" \'{step: $step, reason: $reason}\')": a substitution whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!pid_var}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2}" "${BASH_REMATCH[4]}" "${!instance_var}" "$*"',
+          'scripts/e2e/relay-too-large-sessions.sh:154: "$1": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2}" "$*" "${!pid_var}" "${!instance_var}" "${BASH_REMATCH[4]}"',
+          'scripts/e2e/relay-too-large-sessions.sh:356: "$2": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2}" "$*" "${!pid_var}" "${!instance_var}" "${BASH_REMATCH[4]}"',
         ],
       },
       {
