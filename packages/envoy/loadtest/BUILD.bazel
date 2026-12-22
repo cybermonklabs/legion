@@ -4,7 +4,7 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
 # gazelle:build_tags e2e
 
-# The row whose bound is on time, which runs alone (exclusive) so nothing else loads its machine.
+# The row whose bound is on time, which runs alone (exclusive-if-local) so nothing else loads its machine.
 # keep
 ALONE = ["TestSamplerHeapReadDelaysNoSample"]
 
@@ -629,7 +629,10 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 600,
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # LOOPSEED_DB, by hand only: tagged manual, so no CI selection names it. Run it with

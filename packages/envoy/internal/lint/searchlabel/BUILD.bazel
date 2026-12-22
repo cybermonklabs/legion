@@ -16,11 +16,10 @@ go_library(
 go_analysis_test(
     name = "searchlabel_test",
     srcs = ["searchlabel_test.go"],
-    data = glob(["testdata/**"]) + [
-        # The census test stats each module file or package directory the analyzer's data names:
-        # the go_files of each package that holds one (internal/lint/internal/linttest).
-        "//packages/envoy/internal/dispatch/docs:go_files",  # keep
-    ],
+    # The census test, which stats each file or package directory of the module the analyzer's
+    # data names: it runs on this test's binary with the module's paths alone (go_analysis_test).
+    census = ["TestEveryEntryNamesAFileOfTheModule"],  # keep
+    data = glob(["testdata/**"]),
     embed = [":searchlabel"],
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",

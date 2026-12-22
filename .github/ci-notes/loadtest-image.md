@@ -11,16 +11,14 @@ listener release names that workflow's notes instead. In the text here, "this wo
 
 The loadtest image is a stage of `packages/envoy/docker/Dockerfile`, the listener image's
 Dockerfile, so it is built from the commits the listener's images are built from: the caller's job
-`loadtest` calls this workflow in every run of the caller, a push to main that touches the caller's
-push paths and every `workflow_dispatch`. One dispatch of the caller on a branch therefore builds
+`loadtest` calls this workflow in every run of the caller, each push to main and every
+`workflow_dispatch`. One dispatch of the caller on a branch therefore builds
 the listener's images and this one from one commit, and image-candidate.yaml pushes all of them
 from that run once it has ended green (.github/ci-notes/image-candidate.md). The jobs are in a file
 of their own, not in the caller, to keep the caller under the 64,000 bytes
 `.github/scripts/check-workflow-files.sh` allows a workflow file.
 
-This workflow has no trigger but `workflow_call`, so the caller's triggers are its triggers: the
-caller's push paths list this file and `.github/scripts/check-loadtest-image.sh`, the smoke check
-its legs run, beside the files the image is built from, and
+This workflow has no trigger but `workflow_call`, so the caller's triggers are its triggers, and
 `.github/scripts/check-image-trigger-paths.sh` reads this workflow's builds against the caller's
 triggers. Its jobs run in the caller's run, so the caller's workflow-level concurrency group holds
 them, and this workflow declares no group of its own. Its artifacts are the caller run's artifacts,
