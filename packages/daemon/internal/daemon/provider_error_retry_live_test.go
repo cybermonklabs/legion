@@ -89,6 +89,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/modelfake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -156,8 +157,9 @@ type providerErrorLive struct {
 // order each one's state follows from the last: the ladder a 529 walks, the controller's notice at
 // the sixth turn, a content filter's refusal that carries no status, an error that cannot clear,
 // and the operator's commands over the claims the first and the fourth leave.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newProviderErrorLive(t)
 	r.step("step1-a-529-keeps-the-task-and-walks-the-30-60-120-ladder", r.ladderWalks)
@@ -854,38 +856,17 @@ func (s *providerStandin) warmAnswer(w http.ResponseWriter, req *http.Request) {
 	streamAnthropicText(w, s.name, "WARMED")
 }
 
-// streamContentFilter answers one OpenAI chat completion: two chunks of text, then a chunk whose
+// streamContentFilter answers one OpenAI chat completion: text, then a chunk whose
 // `finish_reason` is `content_filter`, which is what a provider's own filter leaves behind.
 func (s *providerStandin) streamContentFilter(w http.ResponseWriter) {
 	s.streamCompletion(w, "content_filter")
 }
 
-// streamCompletion answers one OpenAI chat completion of two text chunks and a last chunk
-// carrying finish: `content_filter` is the refusal step 3 reads, and `stop` the warm-up turn a
-// stand-in answers before it is armed.
+// streamCompletion answers one OpenAI chat completion of text and a last chunk carrying finish,
+// as modelfake writes it: `content_filter` is the refusal step 3 reads, and `stop` the warm-up
+// turn a stand-in answers before it is armed.
 func (s *providerStandin) streamCompletion(w http.ResponseWriter, finish string) {
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.WriteHeader(http.StatusOK)
-	flusher, _ := w.(http.Flusher)
-	chunk := func(delta, finish string) {
-		reason := "null"
-		if finish != "" {
-			reason = `"` + finish + `"`
-		}
-		fmt.Fprintf(w, "data: {\"id\":\"filtered\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":%q,"+
-			"\"choices\":[{\"index\":0,\"delta\":{%s},\"finish_reason\":%s}]}\n\n",
-			filteredProvider+standinModelID, delta, reason)
-		if flusher != nil {
-			flusher.Flush()
-		}
-	}
-	chunk(`"role":"assistant","content":"I can "`, "")
-	chunk(`"content":"start on that"`, "")
-	chunk("", finish)
-	_, _ = io.WriteString(w, "data: [DONE]\n\n")
-	if flusher != nil {
-		flusher.Flush()
-	}
+	modelfake.WriteTurn(w, modelfake.Chat, filteredProvider+standinModelID, modelfake.Turn{Text: "I can start on that", Stop: finish})
 }
 
 // ---- the daemon's clock --------------------------------------------------------------------------

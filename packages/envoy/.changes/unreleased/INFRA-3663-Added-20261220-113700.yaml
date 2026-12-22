@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A GitHub Event Streams subscription uses the granted App's installation for the repository
+  named in `resource_url`. Later calls by subscription ID use that same slot only if the
+  request is bound to that App. The broker retains the subscription record for two days.
+time: 2026-12-20T11:37:00Z
+custom:
+  Issue: INFRA-3663

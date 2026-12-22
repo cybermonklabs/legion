@@ -12,9 +12,10 @@
 // # What each State field is read from and written to
 //
 //   - Issue, Tree, Generation, MovedAt, MergerOwed, ChildrenWait, ChildrenWaitedAt, OutOfWorkflow:
-//     the issues row. Save writes MovedAt (MarkIssueMoved) and, where a task moved, the issue where
-//     its tasks put it with the status of the phase entered (Engine.PutTaskStanding), else a cleared
-//     MergerOwed through Engine.WriteIssue. The wait on children is the await_children carrier's.
+//     the issues row. Save writes MovedAt (MarkIssueMoved) and, where a task moved or its wait went
+//     into or out of a verifying, the issue where its tasks put it with the status of the phase
+//     entered (Engine.PutTaskStanding), else a cleared MergerOwed through Engine.WriteIssue. The
+//     wait on children is the await_children carrier's.
 //   - Owner (record.ReadOwnerWalk; none where the walk ends at a key that makes no claim token),
 //     OwnArchitect (record.OwnerClaim), Lingers (record.TreeLingers),
 //     PlanRoles and Attests (the stored plan), CloseHeld

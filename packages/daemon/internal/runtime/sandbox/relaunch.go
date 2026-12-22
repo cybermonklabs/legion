@@ -484,6 +484,21 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			took = unbound
 		}
 	}
+	// A controller pod whose Secret records a default owner its bundle no longer holds is replaced
+	// by this launch rather than kept for a start its credential write would refuse
+	// (controllerDefaultUnserved). Its kept volume stays with the Sandbox, as at any replacement of
+	// a live pod, and the new pod's Secret records the bundle's default now (writeLauncherSecrets).
+	if !replace {
+		unserved, err := r.controllerDefaultUnserved(bounded, pod, l)
+		if err != nil {
+			return fail("read its controller's github credential", err)
+		}
+		if unserved {
+			r.log.Warn("sandbox runtime: replacing the controller pod whose recorded github default its bundle no longer holds",
+				"pod", pod.Name, "uid", pod.UID, "owner", l.gitHubDefault, "claim", spec.Claim)
+			replace = true
+		}
+	}
 	// A live pod a round covers that this launch would keep may be the pod of an update round
 	// that is over: no role process runs in it, and nothing holds it, so the round is about to
 	// replace it. A role started in it now would have its first turn ended by that replacement
@@ -1683,8 +1698,16 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 					return nil, fmt.Errorf("sandbox %s, made for tree %s: %w", l.name, s.Labels[labelTree], err)
 				}
 				if running != "" {
-					return nil, fmt.Errorf("sandbox %s, made for tree %s, does not fit this launch of tree %s and still runs roles (%s); it is relabelled once they stop",
+					home, err := r.store.IssueSandboxHome(ctx, r.project, l.spec.Issue)
+					if err != nil {
+						return nil, fmt.Errorf("read the home of sandbox %s: %w", l.name, err)
+					}
+					conflict := fmt.Errorf("sandbox %s, made for tree %s, does not fit this launch of tree %s and still runs roles (%s); it is relabelled once they stop",
 						l.name, s.Labels[labelTree], tree, running)
+					if home != "" && home == l.spec.Tree {
+						return nil, fmt.Errorf("%w: %w", runtime.ErrPreviousTreeInUse, conflict)
+					}
+					return nil, conflict
 				}
 				// The patch ends the old tree's pod, so its end is recorded as the daemon's first,
 				// under the relabel's own act, and the patch sends the mode's operation, the one
@@ -2609,8 +2632,11 @@ func (r *Runtime) waitedOut(ctx context.Context, s *sandbox) string {
 // of such a pod authenticate with tokens no pod of an earlier launch held. A pod Agent Sandbox
 // makes again outside a launch, after an eviction or a node loss, projects the same Secrets, so
 // its launchers hold the tokens of the pod it replaced, which is gone; it is bound to them at its
-// launchers' first hello (bindAtHello). A role's launch credentials travel in its launcher's start
-// command instead (launcherCommand). The Secret also carries the role's GitHub
+// launchers' first hello (bindAtHello), and keeps the default owner they record. A controller's
+// launch replaces such a pod where its bundle no longer holds that owner
+// (controllerDefaultUnserved), since nothing but this function writes the default. A role's launch
+// credentials travel in its launcher's start command instead (launcherCommand). The Secret also
+// carries the role's GitHub
 // credential, its gh bundle (gitHubBundles): each directory of that role's own bundle as its
 // hosts.yml and config.yml (GitHubHostsKey, GitHubConfigKey), the bundle's configured renames
 // (GitHubPairsKey, empty where the project has none that resolve), the deployment's trusted list

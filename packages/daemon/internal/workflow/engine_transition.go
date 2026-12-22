@@ -112,10 +112,10 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	}
 	// A move back out of merging into the task's steps, including one that stops the task at a step
 	// of a role the deployment no longer defines (stopLostRole), ends the open retro beside the merge
-	// of its run stopped, as a return (endRetroAtReturn), since the merger sent the work back.
+	// of its run stopped, as a return (endRetroBesideMerge), since the merger sent the work back.
 	movedBack := w.MovesBack(row)
 	if at == phase.Merging && movedBack {
-		if err := e.endRetroAtReturn(ctx, tx, issue); err != nil {
+		if err := e.endRetroBesideMerge(ctx, tx, issue, record.RetroEndReturn); err != nil {
 			return err
 		}
 	}
@@ -133,11 +133,22 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// with no commit and no pull request yet (api/handoff.go asks a commit of the implementer and
 	// the merger alone), so it records no head. Only a step's pass records one: a merge or a close
 	// into done, whose place is no step, rewrites neither head.
+	//
+	// The owner's sign-off of a task that implements nothing falls back, last, on the head its join
+	// recorded (record.PlanTask.JoinedHead, taskJoined): a planner's report names no commit, and a
+	// task has no pull request where its branch holds nothing its base lacks (the outbox's
+	// openTaskPullRequest), so without the fallback the head would be empty, which SetPassedHead
+	// refuses. Such a task must need a task (plan's noImplementer), so it always joins, and its join
+	// records a head on a plan that attests. The fallback is last so that after a merge forward the
+	// head the reviewer approved, the pull request's new one, is passed rather than the joined one
+	// (LEGION, 2026-12-20 04:37:26Z).
 	if w.TaskAttestations && w.Place.Kind == record.PlaceStep && w.Wait != record.StepWaitAttestation && !returnsWork(trigger) && trigger != TriggerBackward {
 		last, implements := record.StepOfPlace(w.Steps, record.TaskPlace{Kind: record.PlaceRetro})
 		implemented := implements && last.Position == w.Place.Position
 		lastPassed := row.To == phase.Done || w.Merges && row.To == w.afterSteps()
 		if implemented || lastPassed {
+			task, _ := s.plan.TaskOf(w.Task)
+			implementsNothing := !s.plan.Implements(w.Task)
 			head := handoff.HandoffCommit
 			// Final acceptance carries the reviewer's report, but accepts its approved work.
 			if handoff.Decision != nil && (trigger == TriggerReviewApproved ||
@@ -147,12 +158,14 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 			if head == "" && pr != nil {
 				head = pr.HeadSHA
 			}
-			if implemented || !s.plan.Implements(w.Task) {
+			if head == "" && trigger == TriggerSignOff && implementsNothing {
+				head = task.JoinedHead
+			}
+			if implemented || implementsNothing {
 				if err := e.store.SetPassedHead(ctx, tx, issue.Key, issue.Generation, w.Task, head); err != nil {
 					return err
 				}
 			}
-			task, _ := s.plan.TaskOf(w.Task)
 			if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, w.Task, head, task.JoinedInputs); err != nil {
 				return err
 			}
@@ -275,7 +288,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// The node, the move's write and the start each read w, the walk this transition read once, of
 	// a run with no plan rows (gateOpened), whose node holds that walk's one task.
 	if trigger == TriggerGateOpened {
-		if err := e.writePlanOn(ctx, tx, issue, []Walk{w}); err != nil {
+		if err := e.writePlanOnWalks(ctx, tx, issue, []Walk{w}, s.plan); err != nil {
 			return err
 		}
 	}

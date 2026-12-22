@@ -52,6 +52,35 @@ func TestConfigReadsEachStoresVariables(t *testing.T) {
 	}
 }
 
+// TestConfigReadsTheIgnoredVariables: a row of config.go's ignoredVars, a setting the broker no
+// longer reads and still starts with, is read as removedVars' rows are, with its reason as its
+// doc and no comment of its own, and the configuration page lists it under "Variables the broker
+// ignores" alone, not among the variables it reads or refuses.
+func TestConfigReadsTheIgnoredVariables(t *testing.T) {
+	vars, err := readConfig(repoRoot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"
+	i := slices.IndexFunc(vars, func(v variable) bool { return v.Name == name })
+	if i < 0 || !vars[i].Ignored || vars[i].Removed || !strings.Contains(vars[i].Doc, "BROKER_EXCHANGE_ISSUE_CREATE_PODS") {
+		t.Fatalf("%s is not among the ignored variables with ignoredVars' reason: %+v", name, vars)
+	}
+	page, err := configPage(repoRoot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads, rest, _ := strings.Cut(page, "## Variables the broker refuses")
+	refuses, ignores, found := strings.Cut(rest, "## Variables the broker ignores")
+	if !found {
+		t.Fatal("the configuration page has no section \"Variables the broker ignores\" after the refused ones")
+	}
+	row := "| `" + name + "` |"
+	if strings.Contains(reads, row) || strings.Contains(refuses, row) || !strings.Contains(ignores, row) {
+		t.Errorf("%s is not listed under \"Variables the broker ignores\" alone", name)
+	}
+}
+
 // TestConfigReadsEachProvidersVariables: a variable only one caller identity provider's package
 // parses is read and documented from that package, as a store's is, so the configuration page
 // keeps every identity setting after the providers took their own parsing.

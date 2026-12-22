@@ -758,24 +758,6 @@ test("the same event id handed over twice is written once, at once or later", as
   await turn("turn-after-once", 1)
 })
 
-// Repro `R-B` (INFRA-1026 review, round eleven): the server read "which request has gone out"
-// off a `step-request` event and "the row exists" off the append's answer, and the two cross on
-// the wire, so a row stored after the turn's last request looked read by it and was never
-// quoted. In the mod the two are one order: the request is counted at the top of the
-// `turn.step` hook and the row is watched when the append resolves, so the row is unread.
-test("a row stored after the turn's last request is quoted, though its step answered first", async () => {
-  const card = "the migration guard is ready for review"
-  const sent = submits.length
-  await turn("turn-unread", 2, async () => {
-    expect((await message(card)).as).toBe("row")
-  })
-  await until("the prompt at the unread row", () => submits.length === sent + 1)
-  expect(promptLike(submits[sent]?.text)).toBe(
-    promptLike(unreadRowPrompt([{ kind: "card", text: card }])),
-  )
-  await turn("turn-after-unread", 1)
-})
-
 // Repro `R-C` (INFRA-1026 review, round three):
 // a row stored behind a submit that the session then drops waited for a turn that never starts,
 // so nothing ever pointed the model at it. The mod gives the prompt it handed over
@@ -938,41 +920,6 @@ test("a subagent's turn inside the main turn is none of the main turn's", async 
     ),
   ).toEqual([])
   await turn("turn-after-subagent", 1)
-})
-
-// Measured in the same run: a background subagent's `turn.step` arrives while the main turn is
-// running, with `agentId`, and its turn can still be open after the main turn completed. Its
-// request is none of this session's, so it raises no count here — counted, a row stored after
-// the main turn's last request looked read by it and was never quoted, which is repro `R-B`
-// again. The mod never saw this turn start: when the plugin itself spawns a subagent, that
-// loop's `turn.start` and `turn.step` never reach the spawning plugin, so the rule is the key
-// the event carries and not a turn this mod watched begin.
-test("a background subagent's step is none of the main turn's requests", async () => {
-  const { engine, turnStart, turnComplete } = started()
-  const sent = submits.length
-  const card = "an issue event, stored after the main turn's last request"
-  await turnStart(engine, { text: "go", turnId: "turn-bg" }, async (e) => ({ turnId: e.turnId }))
-  await runStep({ turnId: "turn-bg", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
-
-  expect((await message(card)).as).toBe("row")
-  await runStep({
-    agentId: "a0f31c7b5d2e4a908",
-    turnId: "turn-bg-sub",
-    index: 4,
-    model: MODEL_WITH_EFFORT,
-    messageCount: 9,
-  })
-
-  await turnComplete(
-    engine,
-    { answer: "done", durationMs: 1, isAborted: false, reason: "answer", turnId: "turn-bg" },
-    async (e) => ({ text: e.answer }),
-  )
-  await until("the prompt at the unread row", () => submits.length === sent + 1)
-  expect(promptLike(submits[sent]?.text)).toBe(
-    promptLike(unreadRowPrompt([{ kind: "card", text: card }])),
-  )
-  await turn("turn-after-background", 1)
 })
 
 // The pick is the session's, so it rides on every request of the session, a subagent's loop

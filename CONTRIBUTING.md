@@ -15,7 +15,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Scheduled full runs every eligible test; full dispatches of `main` also exclude `merge-group-excluded`.
   Labels do not change what runs, but for `merge-window:held`, which the merge window writes: while it stands, a pull request's run starts no build and no test, and its `ci-ok` does not admit it to the queue.
 
-- Each push to a pull request that is not a draft, and each label added or removed, runs the cheap checks, and no approval is needed to start them: `gate`, `targets`, `pr-title` (the title check, Biome over the whole tree and ShellCheck over the changed shell files), `build` of the targets the change reaches, and the reached fast tests, lint targets among them, in the `test-arm64`, `test-x86_64` and `test-browser` legs.
+- Each push to a pull request that is not a draft, and each label added or removed, runs the cheap checks, and no approval is needed to start them: `gate`, `targets`, `pr-title` (the title check and Biome over the whole tree), `build` of the targets the change reaches, and the reached fast tests, lint targets among them (ShellCheck over every shell file, `//.github/scripts:shellcheck_tree`), in the `test-arm64`, `test-x86_64` and `test-browser` legs.
   `ci-ok` passes only where each of them passed, and `.github/workflows/private-names.yaml` scans the head apart.
   The slow and external tests your change reaches run in the merge group or the train, so a failure of one shows there: run them yourself before you push, with the commands of the jobs that run them; `pr-left-out.json` in a run's `ci-targets` artifact lists them.
   [The gate's notes](.github/ci-notes/ci-job-targets.md#the-pull-request-gate) give each case and why.
@@ -30,9 +30,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`.
   Each lint check is a Bazel test target, which a leg of a test job of `.github/workflows/ci.yaml` runs in every merge group, train and daily run, and on a pull request whose change reaches it where its timeout is short or moderate and it is not tagged `external`.
-  `//.github/scripts:quality_class_census` refuses an unclassified path, and ShellCheck refuses an error in a shell file the change adds or edits: `pr-title` runs it on a pull request, and `//.github/scripts:shellcheck_changed` in the merge group.
+  `//.github/scripts:quality_class_census` refuses an unclassified path, and `//.github/scripts:shellcheck_tree` refuses a ShellCheck error in any shell file; ShellCheck runs once for each file, so a change runs it again only on the shell files it adds or edits.
   The Gazelle diff, `//:gazelle_test`, holds the whole tree as its data, so every pull request's run that checks its head runs it, and every merge group and train.
-  The checks that ask Bazel about the whole graph are one command that each run invokes once: in the first leg of `test-arm64` wherever that job runs, and in the `targets` job on a release or other named dispatch.
+  The checks that ask Bazel about the whole graph are one command that each run invokes once: in the first leg of `build` on a pull request whose gate decided `check`, in the first leg of `test-arm64` on a merge group, train or daily run and a dispatch naming that job, and in the `targets` job on a release or other named dispatch.
   `pr-title` runs the quality report on a pull request, a draft too, unless the repository variable `QUALITY_REPORT` is `off`, as it is; the report never fails the job, and after the run `.github/workflows/quality-report-post.yaml` posts it as the `quality-report` check on the pull request's head.
   No ruleset requires that check, and a pull request from a fork gets none.
   [The lint notes](.github/ci-notes/ci-job-lint.md#lint-that-decides) say which lint decides a pull request.

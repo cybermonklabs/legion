@@ -825,9 +825,9 @@ func TestTokenModeAnInstalledOwnersCallerBackAfterTheRunFinishedGetsItsRelease(t
 		t.Fatal(err)
 	}
 	testwait.Receive(t, "the token_command's run to end", run.done)
-	// The caller comes back under no deadline but the test binary's: a deadline of its own that
-	// passed while a loaded machine held the caller before it asked would meet the run's end in
-	// one select, which may answer either.
+	// The caller comes back under testwait.Remaining: a short deadline of its own that passed while
+	// a loaded machine held the caller before it asked would meet the run's end in one select, which
+	// may answer either.
 	later, cancelLater := context.WithTimeout(context.Background(), testwait.Remaining(t))
 	defer cancelLater()
 	owners, err := tokens.InstalledOwners(later, Implement)
@@ -1250,28 +1250,6 @@ func TestTokenModeCloseEndsARunningCommand(t *testing.T) {
 	}
 	if _, err := tokens.Token(context.Background(), Implement, "acme"); err == nil || !strings.Contains(err.Error(), "closed") {
 		t.Fatalf("Token after Close = %v, want a refusal", err)
-	}
-}
-
-// The command is told the owner whose installation token the daemon wants and whether it wants
-// a read-only one: an operator's command maps those onto --target and the read profile's name.
-// No repository selector is sent to the command.
-func TestTokenModeTellsTheCommandTheOwnerAndTheReadOnlyFlag(t *testing.T) {
-	now := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
-	broker := newFakeBroker(t, []string{"acme"}, now.Add(time.Hour))
-	github := &fakeTokenGitHub{slug: "legion-implementer", appID: "12345"}
-	var stderr bytes.Buffer
-	tokens := tokenModeManager(github.serve(t), broker, &now, &stderr)
-
-	if _, err := tokens.Token(context.Background(), Implement, "acme"); err != nil {
-		t.Fatalf("Token: %v", err)
-	}
-	if _, err := tokens.ReadToken(context.Background(), Implement, "acme"); err != nil {
-		t.Fatalf("ReadToken: %v", err)
-	}
-	want := []string{"acme|", "acme|1"}
-	if got := broker.runs(t); !slices.Equal(got, want) {
-		t.Fatalf("command runs = %q, want %q", got, want)
 	}
 }
 

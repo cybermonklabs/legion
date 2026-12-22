@@ -97,8 +97,11 @@ func readRuntime(pool *store.Pool, api string, log *slog.Logger) *workflowRuntim
 // pull_request event through the runtime's runner, as the daemon builds it (workflowCore) but with
 // the adapter over records, so an opened a read applies moves the held phase on, not only records
 // the pull request.
-func (w *workflowRuntime) engineOver(records record.Store) {
-	w.engine = workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories,
+func (w *workflowRuntime) engineOver(records record.Store) { w.engineUnder(records, ghrepo.Renames{}) }
+
+// engineUnder is engineOver on a deployment that configures renames (workflow.Config.RepositoryRenames).
+func (w *workflowRuntime) engineUnder(records record.Store, renames ghrepo.Renames) {
+	w.engine = workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, RepositoryRenames: renames,
 		ReadMergeState: w.queueMergeStateOf, ReadBaseMergeStates: w.queueBaseMergeStates}, w.log,
 		func(records record.Store, engine *workflow.Engine) workflow.CoreEvents {
 			adapter := workflowcore.New(records, engine)

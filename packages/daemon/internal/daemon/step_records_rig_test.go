@@ -64,6 +64,8 @@ type stepRecordsRig struct {
 	github           *stepRecordsGitHub
 	issues           []walkIssue
 	claims           map[claim.Token]*stepClaimant
+	// sessions counts the session names newSession gave, which numbers each.
+	sessions atomic.Uint64
 	// reviews counts the reviews published, which numbers each.
 	reviews int
 	// waits names the claim of each agent's request that began its wait for the claim's machine
@@ -104,8 +106,9 @@ type stepRecordsRig struct {
 	// applied it (overrides.taskConfirmedApplied), which startTurn waits on.
 	confirmations taskConfirmations
 	// clock, where it is set, is the clock each later boot's daemon runs on (overrides.clock) in
-	// place of fakeRuntime's stillClock, whose timers never fire. A test sets it where a hold it
-	// reaches lapses only at a timer, as an adoption held for a turn's report does at its grace.
+	// place of fakeRuntime's stillClock, whose timers never fire. A test sets it where what it
+	// reaches comes due only on the daemon's clock, as the obligations the entry sweep finds due do
+	// (newObligationSweepRig).
 	clock supervise.Clock
 	// environ is the environment each boot's daemon reads (overrides.environ), nil for the test
 	// process's own.
@@ -1278,6 +1281,8 @@ type stepRecordRead struct {
 	// the record names none.
 	StartCommit *string `json:"start_commit"`
 	EndCommit   *string `json:"end_commit"`
+	Repo        *string `json:"repo"`
+	PullRequest *int    `json:"pull_request"`
 }
 
 // stepAnswerRead is one model of a record's answers and the calls it answered.
@@ -1480,7 +1485,7 @@ func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
 	if model == "" {
 		model = stepRecordsModel
 	}
-	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: "ses_" + string(role) + "_" + randomSuffix(t)[:6], model: model,
+	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: r.newSession(string(role)), model: model,
 		setModel: model, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
 	c.secret = c.register(launch.BootToken)
 	sh, d := c.sh, r.d
@@ -1519,7 +1524,7 @@ func (c *stepClaimant) attach(launch runtime.SpawnSpec) {
 	t := c.r.t
 	t.Helper()
 	if launch.ResumeSessionFile != sessionFile(c.session) {
-		c.session = "ses_" + string(c.role) + "_" + randomSuffix(t)[:6]
+		c.session = c.r.newSession(string(c.role))
 	}
 	c.r.built.mu.Lock()
 	address := c.r.built.address
@@ -1657,10 +1662,10 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 // as it takes a role's.
 //
 // The walk takes no other task of the architect's: its steps are turns the walk begins itself (ownTurn).
-// The architect's send in flight holds adoption of the issue's shared working copy
-// (supervise's IssueInTurn), but its live turn does not. These automatic architect turns still
-// run and settle their reports, without the walk taking their tasks. The model answers nothing
-// in these turns, so a record of the architect's step names the model of the walk's own turn.
+// These automatic architect turns run and settle their reports without the walk taking their
+// tasks, and, as every turn and send of a claim, hold no task of another claim of the issue.
+// The model answers nothing in these turns, so a record of the architect's step names the model of
+// the walk's own turn.
 //
 // The turn runs on a goroutine of its own, which sh's end waits for (shim.serving): its report
 // waits on the daemon (settle), which serve must go on answering meanwhile. Each such turn waits
@@ -1956,8 +1961,8 @@ func (c *stepClaimant) ownTurn() {
 // so the next start line is this turn's, whichever delivery the daemon names on it. The claim's
 // state does not show it: a turn alone whose agent_end the daemon has not read yet holds the claim
 // working past the agent_start ownTurn wrote after it, and a report sent then is read as the
-// earlier turn's, so the daemon holds a phase task's adoption of the working copy for the report
-// it still awaits until a timer the rig's clock never fires (supervise's TimerAdoptionRetry).
+// earlier turn's, which leaves this turn with no report of its own: a reader that weighs a claim's
+// report against the start of its last turn reads this turn as unreported (claim.ReadSessionWork).
 // A mark of -1 waits for nothing: the session was in a turn of the walk's when the agent_start
 // went out, and a pane still at its task across a restart, which is every ownTurn that follows
 // one, joins that turn, whose start the daemon logged before the mark.
@@ -2072,6 +2077,14 @@ func (c *stepClaimant) register(bootToken string) string {
 
 // sessionFile is the file the agent registers for its Oh My Pi session.
 func sessionFile(session string) string { return "/sessions/" + session + ".jsonl" }
+
+// newSession is a session name for an agent named name that no other agent of the rig is given. The
+// daemon refuses a register whose session another of its claims recorded
+// (claim.SessionHeldRefusal), so the rig's count, not a random draw, keeps two claims of one role
+// apart; the random part keeps the names of two rigs apart.
+func (r *stepRecordsRig) newSession(name string) string {
+	return fmt.Sprintf("ses_%s_%d_%s", name, r.sessions.Add(1), randomSuffix(r.t)[:6])
+}
 
 // ready is the claimant's agent saying it is ready at generation, its launch's.
 func (c *stepClaimant) ready(generation uint64) {
@@ -2311,13 +2324,16 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 		case r.Method == http.MethodGet && isRepository && strings.HasPrefix(rest, "/git/ref/heads/"):
 			branch := strings.TrimPrefix(rest, "/git/ref/heads/")
 			g.mu.Lock()
-			opened := slices.ContainsFunc(g.pulls, func(pull stepRecordsPull) bool { return pull.branch == branch })
+			var head string
+			if i := slices.IndexFunc(g.pulls, func(pull stepRecordsPull) bool { return pull.branch == branch }); i >= 0 {
+				head = cmp.Or(g.pulls[i].head, stepRecordsHead)
+			}
 			g.mu.Unlock()
-			if !opened {
+			if head == "" {
 				http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": stepRecordsHead, "type": "commit"}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": head, "type": "commit"}})
 		case r.Method == http.MethodPost && isRepository && rest == "/git/refs":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{}`)

@@ -1,4 +1,5 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:sdk_command.bzl", "go_sdk_command")
 load("//bazel/sh:defs.bzl", "harness_test")
 load(":defs.bzl", "go_sdk_tool", "linux_tool", "tool_harness_test")
@@ -21,8 +22,9 @@ exports_files(
 # The memory cap of a with_tools_test: with-tools.sh and race_memory.py over stand-in tests, a test
 # over a low cap failing and naming the one test running, a test whose grandchild, started from a
 # thread other than its parent's main one, passes that cap failing, one under it passing, a test's
-# own status kept over the cap, an unset or bad cap refused and a deadline's TERM leaving the
-# test's last output in the log.
+# own status kept over the cap, a module beside the sampler or on PYTHONPATH that shadows one it
+# imports never running, an unset or bad cap refused and a deadline's TERM leaving the test's last
+# output in the log.
 harness_test(
     name = "race_memory_cap_test",
     size = "small",
@@ -98,10 +100,11 @@ go_sdk_command(
     visibility = ["//visibility:public"],
 )
 
-# The declared tools of defs.bzl's TOOLS, each the repository MODULE.bazel fetches for the target
-# platform's CPU, and each with a <name>_row, the line naming the release that repository holds.
+# The declared tools of defs.bzl's TOOLS, each fetched by MODULE.bazel for the target OS
+# and CPU, with a <name>_row that names the release the repository holds.
 linux_tool(
     name = "actionlint",
+    macos = True,
     repository = "actionlint",
     target = "actionlint",
 )
@@ -122,6 +125,13 @@ linux_tool(
     name = "codex",
     repository = "codex",
     target = "codex",
+)
+
+linux_tool(
+    name = "conftest",
+    macos = True,
+    repository = "conftest",
+    target = "conftest",
 )
 
 linux_tool(
@@ -160,6 +170,13 @@ linux_tool(
     arm64 = False,
     repository = "uv",
     target = "uv",
+)
+
+linux_tool(
+    name = "gh",
+    arm64 = False,
+    repository = "gh",
+    target = "gh",
 )
 
 linux_tool(
@@ -242,9 +259,28 @@ linux_tool(
 )
 
 linux_tool(
+    name = "ryl",
+    repository = "ryl",
+    target = "ryl",
+)
+
+linux_tool(
     name = "shellcheck",
+    macos = True,
     repository = "shellcheck",
     target = "shellcheck",
+)
+
+linux_tool(
+    name = "shfmt",
+    repository = "shfmt",
+    target = "shfmt",
+)
+
+linux_tool(
+    name = "sqruff",
+    repository = "sqruff",
+    target = "sqruff",
 )
 
 linux_tool(
@@ -276,8 +312,8 @@ linux_tool(
 # here. Each tool's control runs on both CPUs: tool_<tool>_test in the arm64 class and
 # tool_<tool>_x86_64_test, which carries the x86_64 tag, in the x86_64 class
 # (.github/scripts/ci-targets), so each CPU's repository is fetched and run. Bazel declares a linux
-# x86_64 build alone of Oh My Pi (the release's only Linux archive is linux-x64) and of uv, so each
-# has one control, tool_omp_test and tool_uv_test, which carries the tag.
+# x86_64 build alone of Oh My Pi (the release's only Linux archive is linux-x64), uv and gh, so each
+# has one control, tool_omp_test, tool_uv_test and tool_gh_test, which carries the tag.
 [
     tool_harness_test(
         name = "tool_%s%s_test" % (tool, suffix),
@@ -296,6 +332,7 @@ linux_tool(
         "codex": ["codex"],
         "crane": ["crane"],
         "docker_compose_2_12_2": ["docker_compose_2_12_2"],
+        "gh": ["gh"],
         "go": [],
         "gofmt": [],
         "helm": ["helm"],
@@ -311,6 +348,7 @@ linux_tool(
             "quint_evaluator",
         ],
         "shellcheck": ["shellcheck"],
+        "shfmt": ["shfmt"],
         "source_tree": [],
         "source_tree_git": [],
         "squawk": ["squawk"],
@@ -319,6 +357,7 @@ linux_tool(
         "watchman": ["watchman"],
     }.items()
     for suffix, x86_64 in ([("", True)] if tool in [
+        "gh",
         "omp",
         "uv",
     ] else [
@@ -327,11 +366,8 @@ linux_tool(
     ])
 ]
 
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()
 
 # Job test-arm64: bun-checkout.sh publish's check of an existing install, on a scratch install of two
 # members: it refuses a changed dependency and an extra entry, a .vite-temp in a member among them,

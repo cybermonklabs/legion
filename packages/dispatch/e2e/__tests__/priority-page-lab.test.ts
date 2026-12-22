@@ -158,20 +158,6 @@ for (const [label, module] of [
 }
 
 test(
-  "READS_WHOLE=1 at a checkout with no such module reads both whole, and the run goes on to the seed",
-  async () => {
-    const looked = await run("whole", undefined, { READS_WHOLE: "1" });
-    expect(tookForm(looked), said(looked)).toEqual({
-      code: 2,
-      first: "reads: the in-flight fault list and listAll whole (READS_WHOLE=1)",
-      seeded: [true],
-      sent: 0,
-    });
-  },
-  rowLimit("short")
-);
-
-test(
   "READS_WHOLE=1 at a checkout that exports ISSUE_PAGE_ROWS cannot be measured, and nothing is seeded",
   async () => {
     const looked = await run("whole-at-paging", paging, { READS_WHOLE: "1" });
@@ -200,8 +186,8 @@ test(
 );
 
 /** Exercise the driver's real verdict on the table while the whole read is held
- *  (`held_whole_read_line`), without its database/server setup. */
-async function heldCase(whole: number, failed: number): Promise<Printed> {
+ *  (`held_whole_read_line`) in the paged form, without its database/server setup. */
+async function heldCase(failed: number): Promise<Printed> {
   const dir = directories();
   const file = join(dir, "browser.json");
   writeFileSync(
@@ -222,7 +208,7 @@ async function heldCase(whole: number, failed: number): Promise<Printed> {
         "held-whole-read",
         join(dispatchPackage, "e2e/acceptance/lib.sh"),
         file,
-        String(whole),
+        "0",
         String(failed),
       ],
       bound: "short",
@@ -234,7 +220,7 @@ async function heldCase(whole: number, failed: number): Promise<Printed> {
 test(
   "a paged load that held no whole read cannot measure",
   async () => {
-    const looked = await heldCase(0, 0);
+    const looked = await heldCase(0);
     expect(looked.code, said(looked)).toBe(2);
     expect(looked.stderr).toContain("cannot measure");
     expect(looked.stderr).toContain("held no whole read");
@@ -243,19 +229,9 @@ test(
 );
 
 test(
-  "the whole-read control may have zero held requests",
-  async () => {
-    const looked = await heldCase(1, 0);
-    expect(looked.code, said(looked)).toBe(0);
-    expect(looked.stdout).toContain("show no partial result, then the whole result");
-  },
-  rowLimit("short")
-);
-
-test(
   "zero held requests do not replace an earlier defect with a harness exception",
   async () => {
-    const looked = await heldCase(0, 1);
+    const looked = await heldCase(1);
     expect(looked.code, said(looked)).toBe(1);
     expect(looked.stdout).toContain("an earlier check failed");
     expect(looked.stderr).not.toContain("cannot measure");
@@ -375,25 +351,6 @@ test(
   rowLimit("short")
 );
 
-test(
-  "the listAll timing is information: a run over 1.10 times main's single read prints it and does not fail",
-  async () => {
-    const looked = await libCase(
-      'seq 20 >"$work/listall-span"; failed=0; listall_line 126 110 48 120 108 gke-node-a; echo "rc=$? failed=$failed"; listall_line 70 74 25 68 72 gke-node-b; echo "rc=$? failed=$failed"; listall_line 74 "" "" 72 "" gke-node-c; echo "rc=$? failed=$failed"'
-    );
-    expect(looked.code, said(looked)).toBe(0);
-    expect(looked.lines).toEqual([
-      "listAll timing (information): p90 126 ms over 20 runs, 1.15 times main's single read p90 of 110 ms; server p90 120 ms against 108 ms; first page p90 48 ms; node gke-node-a",
-      "rc=0 failed=0",
-      "listAll timing (information): p90 70 ms over 20 runs, 0.95 times main's single read p90 of 74 ms; server p90 68 ms against 72 ms; first page p90 25 ms; node gke-node-b",
-      "rc=0 failed=0",
-      "listAll timing (information): p90 74 ms over 20 runs of main's single read alone; server p90 72 ms; node gke-node-c",
-      "rc=0 failed=0",
-    ]);
-  },
-  rowLimit("short")
-);
-
 /** A request the stand-in Dispatch of `standInDispatch` answered. */
 interface Seen {
   readonly agent: string;
@@ -428,12 +385,11 @@ function standInDispatch(delayMs = 0) {
   return { seen, server, base: `http://127.0.0.1:${server.port}` };
 }
 
-/** Runs the driver's real `listall_spans` over `api`, a checkout's web/src/api, in `form`, three
- *  runs for priority-01 against `base`, with a bearer of `lab-token`, and then, in the paged form,
- *  its real `listall_check` over the requests the runs recorded; and the directory it wrote. */
+/** Runs the driver's real `listall_spans` over `api`, a checkout's web/src/api, in the paged form,
+ *  three runs for priority-01 against `base`, with a bearer of `lab-token`, and then its real
+ *  `listall_check` over the requests the runs recorded; and the directory it wrote. */
 async function listAllTimed(
   api: string,
-  form: "paged" | "whole",
   base: string
 ): Promise<{ readonly looked: Printed; readonly dir: string }> {
   const dir = directories();
@@ -443,13 +399,12 @@ async function listAllTimed(
       argv: [
         "bash",
         "-c",
-        'source "$1"; work="$2"; base="$3"; agent_prefix=priority-page-lab; listall_spans "$4" "$5" 3 priority-01; [[ "$5" != paged ]] || listall_check "/api/v1/issues?advances=priority-01"',
+        'source "$1"; work="$2"; base="$3"; agent_prefix=priority-page-lab; listall_spans "$4" paged 3 priority-01; listall_check "/api/v1/issues?advances=priority-01"',
         "listall-spans",
         join(dispatchPackage, "e2e/acceptance/lib.sh"),
         dir,
         base,
         api,
-        form,
       ],
       bound: "short",
       from: import.meta.url,
@@ -523,11 +478,7 @@ test(
   async () => {
     const { seen, server, base } = standInDispatch();
     try {
-      const { looked, dir } = await listAllTimed(
-        join(dispatchPackage, "web/src/api"),
-        "paged",
-        base
-      );
+      const { looked, dir } = await listAllTimed(join(dispatchPackage, "web/src/api"), base);
       expect(looked.code, said(looked)).toBe(0);
       expect(looked.lines).toEqual([
         "listAll: the table actions send only the whole read timed here",
@@ -559,37 +510,11 @@ test(
 );
 
 test(
-  "the whole form times main's single read alone",
-  async () => {
-    const { seen, server, base } = standInDispatch();
-    try {
-      const { looked, dir } = await listAllTimed(
-        join(dispatchPackage, "web/src/api"),
-        "whole",
-        base
-      );
-      expect(looked.code, said(looked)).toBe(0);
-      expect(spansOf(dir, "listall-span")).toHaveLength(3);
-      expect(spansOf(dir, "listall-single-span")).toEqual([]);
-      expect(spansOf(dir, "listall-first-span")).toEqual([]);
-      expect(seen.map(({ agent, path }) => `${agent} ${path}`)).toEqual(
-        [1, 2, 3].map(
-          (run) => `priority-page-lab/listall/${run} /api/v1/issues?advances=priority-01`
-        )
-      );
-    } finally {
-      await server.stop(true);
-    }
-  },
-  rowLimit("short")
-);
-
-test(
   "a listAll that reads its listing one page after another fails the check",
   async () => {
     const { server, base } = standInDispatch();
     try {
-      const { looked } = await listAllTimed(pagingApi("one after another"), "paged", base);
+      const { looked } = await listAllTimed(pagingApi("one after another"), base);
       expect(looked.code, said(looked)).toBe(0);
       expect(looked.lines).toEqual([threePages]);
     } finally {
@@ -604,7 +529,7 @@ test(
   async () => {
     const { seen, server, base } = standInDispatch(40);
     try {
-      const { looked, dir } = await listAllTimed(pagingApi("the rest at once"), "paged", base);
+      const { looked, dir } = await listAllTimed(pagingApi("the rest at once"), base);
       expect(looked.code, said(looked)).toBe(0);
       expect(looked.lines).toEqual([threePages]);
       expect(

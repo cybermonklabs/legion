@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  The merge window spends its check-write bounds on the changes that let pull requests merge. A
+  head where every pull request gives way is no longer patched for its summary alone: while
+  GitHub was unread, each new pull request rewrote the summary of every such head, which spent
+  most of an installation's hourly bound. Among an installation's new runs, those that free a
+  pull request post first; a hold that revokes a pass, a failure at a head whose run passes, is
+  not confirmed, or has a write not yet settled, posts just before its own repository's first
+  freeing run, so GitHub never shows passing both a pull request just freed and one that change
+  now holds; other holds post after every freeing run. A repository the pass cannot plan (held,
+  unread, or settled into a backoff) no longer holds back the other repositories' posts, and its
+  installation is no longer read for that; the `dispatch: merge window: defer the check run` line
+  is gone. The hourly bound of check writes per installation rises from 400 to 480, below
+  GitHub's 500 content-generating requests an hour, since the window's check runs were the only
+  such requests Dispatch made on its installations; the merge bot's check posts, which share the
+  bound under their own scope, rise from 400 to 480 an hour too.
+time: 2026-12-20T20:14:34Z
+custom:
+  Issue: INFRA-7964

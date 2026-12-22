@@ -28,7 +28,12 @@ import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
 import { answersPage } from "./done-fixture";
-import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
+import {
+  installInboxApiMocks,
+  issueAsk,
+  mockAskReads,
+  mockCommentThreadReads,
+} from "./inbox-fixture";
 import {
   address,
   inboxIssue,
@@ -106,7 +111,7 @@ function threadAboveAsk() {
     mockAskReads([next]),
     mockIssueReads(),
     listMyReplies,
-    spyOn(api, "listComments").mockResolvedValue([root]),
+    mockCommentThreadReads([{ comment: root, replies: [] }]),
     spyOn(api, "listAgents").mockResolvedValue([]),
     createComment,
   ];
@@ -707,7 +712,10 @@ function doneThreads() {
     spyOn(api, "listMyReplies").mockImplementation(async (asked) =>
       page(asked.state === "dismissed" ? state.dismissed : state.inbox)
     ),
-    spyOn(api, "listComments").mockResolvedValue([root("comment-1"), root("comment-9")]),
+    mockCommentThreadReads([
+      { comment: root("comment-1"), replies: [] },
+      { comment: root("comment-9"), replies: [] },
+    ]),
     spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([])),
     spyOn(api, "listMyAgreements").mockResolvedValue({ limit: 200, offset: 0, rows: [], total: 0 }),

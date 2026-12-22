@@ -38,7 +38,13 @@ _IDENTITY_TAGS = [
 # The projects each lane runs, by stack, as .github/scripts/dispatch-browser-shard-suite.sh
 # selects them: its one `projects=` list, the full lane's, split by the rule that a
 # `--project=stub*` is the stub stack's and every other project the real stack's.
-# e2e/__tests__/population.test.ts holds this table to that script, so the two cannot drift.
+# e2e/population.test.ts holds this table to that script, so the two cannot drift.
+FULL_STUB_PROJECTS = [
+    "stub",
+    "stub-phone",
+    "stub-layout",
+]
+
 _LANE_PROJECTS = {
     "full": {
         "real": [
@@ -51,11 +57,7 @@ _LANE_PROJECTS = {
             "chromium-plain-http",
             "chromium-plain-http-sign-out",
         ],
-        "stub": [
-            "stub",
-            "stub-phone",
-            "stub-layout",
-        ],
+        "stub": FULL_STUB_PROJECTS,
     },
 }
 
@@ -63,10 +65,6 @@ _LANE_PROJECTS = {
 # runner that selects them. population.test.ts reads each runner and holds the entry to the
 # projects that runner names, so a runner that changes its projects fails the test.
 _STEP_PROJECTS = {
-    "e2e_cross_build_first_rollout": {
-        "projects": ["chromium"],
-        "runner": "package.json script e2e:multiprocess:run",
-    },
     "e2e_cross_build_previous": {
         "projects": ["chromium"],
         "runner": "package.json script e2e:multiprocess:run",

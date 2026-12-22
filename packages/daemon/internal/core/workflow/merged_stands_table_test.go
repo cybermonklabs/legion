@@ -159,8 +159,10 @@ func msPassedAt(pull string, line []LineStep) State {
 	return s
 }
 
+// msPullEvent is a pull request event of b's own pull request, the one s holds, which the core reads
+// as b's own (State.OwnsPullRequest).
 func msPullEvent(s State) Event {
-	return NewPullRequest(200, PullRequestEvent{Task: "b", PullRequest: s.PullRequest, Own: true})
+	return NewPullRequest(200, PullRequestEvent{Task: "b", PullRequest: s.PullRequest})
 }
 
 // msLateTwo: Go only. c reviews a and b; its request for changes at c1 failed both (evidence of entry 1,
@@ -303,11 +305,6 @@ func TestMergedStandsTable(t *testing.T) {
 			want: []string{"task m: at=2 state=running wait= pass=0 pull=merged joinAttempt=0",
 				"effect refuse 409 FAILED_INPUTS_ON_MAIN"},
 			also: msRefusedUnchanged(msOwnOnMainWords)},
-		{name: "row7_c1_control_open",
-			start: msImplementing(PullRequestOpen, implTest, 2, Tester, "t", ReviewDecision{}, nil, true),
-			event: NewReport(200, msTesterReport("m", "m1", nil)),
-			want: []string{"task m: at=1 state=running wait= pass=1 pull=open joinAttempt=0", "evidence m<-m fail",
-				"effect owe_task task=m place=1", "effect open", "effect notice", "effect end_step task=m result=failed returnedTo=1"}},
 		// The control of row7_c1 the copy traced at s2 (row8-check.md: "m merged into another issue's
 		// branch (pullMergedIntoIssueBase): returned, which is correct (R24)"): m returns.
 		{name: "row7_c1_control_issue_base", start: issueBase, event: NewReport(200, msTesterReport("m", "m1", nil)),
@@ -343,12 +340,6 @@ func TestMergedStandsTable(t *testing.T) {
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
 				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read",
 				"told attestation-failure-on-main L-7:3:c:1:1:o/r#13:l1", msRoundC}},
-		{name: "row8_b1_control_a_open",
-			start: msIntegration(PullRequestOpen, msDecision(DecisionApproved, "c1"), linked),
-			event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
-			want: []string{"task a: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
-				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1", "evidence a<-c fail",
-				"effect owe_task task=a place=1", "effect open", "effect end_step task=c result=failed returnedTo=0"}},
 		// Row 8 (b1''): a linked rejection while c's own row holds no decision.
 		{name: "row8_b1pp_linked_own_undecided", start: msIntegration(PullRequestMerged, ReviewDecision{}, linked),
 			event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
@@ -445,7 +436,14 @@ func TestMergedStandsTable(t *testing.T) {
 		{name: "site5_passed_not_at_end_merged", start: msPassedAt(PullRequestMerged, []LineStep{msImplStep("i"), msRetroStep}),
 			event: msPullEvent(msPassedAt(PullRequestMerged, nil)),
 			want:  []string{"task b: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0"}},
-		{name: "site5_control_open", start: msPassedAt(PullRequestOpen, []LineStep{msImplStep("i"), msRetroStep}),
+		// A passed task's own open pull request changes neither its place nor its effects.
+		{name: "site5_passed_open_moves_nothing", start: msPassedAt(PullRequestOpen, []LineStep{msImplStep("i"), msRetroStep}),
+			event: msPullEvent(msPassedAt(PullRequestOpen, nil)),
+			want:  []string{"task b: at=1 state=passed wait= pass=0 pull=open joinAttempt=0"}},
+		// The same event moves a running task to its retro.
+		{name: "site5_control_running_open", start: with(msPassedAt(PullRequestOpen, []LineStep{msImplStep("i"), msRetroStep}), func(s *State) {
+			s.Tasks[0].State = TaskRunning
+		}),
 			event: msPullEvent(msPassedAt(PullRequestOpen, nil)),
 			want: []string{"task b: at=2 state=held_for_children wait= pass=0 pull=open joinAttempt=0",
 				"effect notice", "effect notice", "effect end_step task=b result=passed returnedTo=0"}},
@@ -492,7 +490,7 @@ func TestMergedStandsTable(t *testing.T) {
 			want: []string{"task m: at=1 state=running wait= pass=0 pull= joinAttempt=0",
 				"effect refuse 409 HANDOFF_NO_PULL_REQUEST"},
 			also: msRefusedUnchanged("pull request o/r#12 of task m is merged at head m0, not at this completion's commit m1, so this completion cannot move the task; nothing was recorded. " +
-				"If m0 holds your work, complete again with a report whose head is m0; otherwise your architect decides this issue's phase.")},
+				"If m0 holds your work, complete again with a report whose head is m0; otherwise tell your architect what m0 lacks: it stops task m with stop_task, then gives a plan version with a new task in its place for that work.")},
 		{name: "site_i_go_only_merged_into_issue_branch_own_head_applies", start: msImplementer(msIntoIssue(msOwnPull(PullRequestMerged, "m", "m1")), ""),
 			event: NewReport(200, msImplementerReport()),
 			want: []string{"task m: at=2 state=running wait= pass=0 pull= joinAttempt=0",

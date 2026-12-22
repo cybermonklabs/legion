@@ -23,8 +23,9 @@ import (
 // as every production caller's connection is, so the refusal the server reports on the connection
 // is recorded and answers the raise (bus.ErrPublishDenied); a connection no client owns would read
 // the refusal as an update nothing answered and send it again until the start's hang guard.
+//
+//nolint:paralleltest // the took < 3*time.Second assertion with a 2 s JetStream MaxWait can fail on a loaded runner.
 func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
-	// Not parallel: the took < 3*time.Second assertion with a 2 s JetStream MaxWait can fail on a loaded runner.
 	grant := core.ListenerPermissions("example-host-a")
 	withoutUpdate := grant
 	withoutUpdate.Publish.Allow = slices.DeleteFunc(slices.Clone(grant.Publish.Allow), func(entry string) bool {
@@ -93,6 +94,13 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 // errors the server sends it, a permissions violation among them.
 func connectGranted(t *testing.T, uri, seed string, maxWait time.Duration) (*natsgo.Conn, natsgo.JetStreamContext, <-chan error) {
 	t.Helper()
+	return connectGrantedWith(t, uri, seed, natsgo.MaxWait(maxWait))
+}
+
+// connectGrantedWith is connectGranted with its JetStream context made with wait, such as
+// testnats.MaxWait(t) for a test that measures no request's latency.
+func connectGrantedWith(t *testing.T, uri, seed string, wait natsgo.JSOpt) (*natsgo.Conn, natsgo.JetStreamContext, <-chan error) {
+	t.Helper()
 	errs := make(chan error, 16)
 	conn, err := testnats.ConnectSeed(t, uri, seed, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
 		select {
@@ -102,7 +110,7 @@ func connectGranted(t *testing.T, uri, seed string, maxWait time.Duration) (*nat
 	}))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(natsgo.MaxWait(maxWait))
+	js, err := conn.JetStream(wait)
 	require.NoError(t, err)
 	return conn, js, errs
 }

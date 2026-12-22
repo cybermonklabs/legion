@@ -19,13 +19,17 @@
 # - a variable the tool sets names that same runfile (LEGION_TEST_OMP for omp);
 # - for pyyaml: PYTHONPATH names a runfile directory, and python3 imports yaml from it, at the
 #   release its row file names, whether or not the host holds a yaml of its own;
-# - for go: go is the release go.work's go line names, its modules come from the declared tree
-#   (GOPROXY=file://...), every module of the workspace and the nats-server releases
-#   forced-order.sh hooks download from that tree, and a module the tree lacks fails to
+# - for go: go is the release go.work's go line names, each file of the src/ of the SDK it resolves
+#   to, outside a testdata directory, is in the runfiles' copy of that SDK, its modules come from
+#   the declared tree (GOPROXY=file://...), every module of the workspace and the nats-server
+#   releases forced-order.sh hooks download from that tree, and a module the tree lacks fails to
 #   download, so no network source stands behind it; its caches are this test's own;
 # - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
 #   one unlisted;
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
+# - for shfmt, which no PATH holds: LEGION_TEST_SHFMT is a runfile that prints its row's release
+#   and prints a script's syntax tree with `--to-json -ln bash`, as scripts/e2e/lib/source-scan.ts
+#   reads it;
 # - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
 #   Rust backend runs on it;
 # - for tmux: `tmux -V` names a release, and a server it starts holds a detached session whose pane
@@ -65,7 +69,7 @@ declared() {
 # whole version. Before it stands no digit or dot; after it, the end, a space, `,`, `)` or a `+` of
 # build metadata (helm's v3.20.2+g8fb76d6): so 3.20.2 matches neither 3.20.20 nor 3.20.2-rc.1.
 # With --commit (jj alone), after it stand a `-` and a commit hash of 40 hex digits, then the end
-# or a space: jj prints 0.46.0-sami.20261209-063922-<commit>.
+# or a space: jj prints the row's version, then `-` and the commit its release was built from.
 prints() {
   local after='($|[[:space:],)+])' wanted out pattern
   if [ "$1" = --commit ]; then
@@ -115,6 +119,10 @@ case $tool in
     names LEGION_TEST_CODEX codex
     prints "$release" codex --version
     ;;
+  gh)
+    names LEGION_TEST_GH gh
+    prints "$release" gh --version
+    ;;
   helm) declared helm >/dev/null && prints "v$release" helm version --short ;;
   jj) declared jj >/dev/null && prints --commit "$release" jj --version ;;
   jq) declared jq >/dev/null && prints "$release" jq --version ;;
@@ -157,6 +165,13 @@ case $tool in
     echo "tools.test.sh $tool: quint run on the Rust backend with rust-evaluator-v$evaluator passed: $out"
     ;;
   shellcheck) declared shellcheck >/dev/null && prints "$release" shellcheck --version ;;
+  shfmt)
+    case ${LEGION_TEST_SHFMT:-} in "$runfiles"/*) ;; *) fail "LEGION_TEST_SHFMT is '${LEGION_TEST_SHFMT:-}', which is no runfile" ;; esac
+    prints "v$release" "$LEGION_TEST_SHFMT" --version
+    tree=$(echo 'echo control' | "$LEGION_TEST_SHFMT" --to-json -ln bash 2>&1) || fail "shfmt --to-json failed: $tree"
+    [[ $tree =~ \"Type\":[[:space:]]*\"File\" ]] || fail "shfmt --to-json printed '$tree', which is no File syntax tree"
+    echo "tools.test.sh $tool: shfmt --to-json prints a File syntax tree"
+    ;;
   squawk) declared squawk >/dev/null && prints "$release" squawk --version ;;
   tmux)
     names LEGION_TEST_TMUX tmux
@@ -232,9 +247,24 @@ case $tool in
     echo "tools.test.sh $tool: the tree holds the $(printf '%s\n' "$want" | wc -l) declared files as real files, and checkout.sh runs there"
     ;;
   go)
-    declared go >/dev/null
+    go_link=$(declared go) || exit 1
     pinned=$(sed -n 's/^go //p' go.work)
     prints "go$pinned" go version
+    # go reads the standard library from GOROOT, the SDK's own directory (with-tools.sh), and opens
+    # every .go file of a package it loads, its _test.go files among them.
+    sdk=$(realpath "$go_link")
+    sdk=${sdk%/*/*}
+    copy=${go_link%/*/*}
+    files=0 missing=0 first=
+    while IFS= read -r file; do
+      files=$((files + 1))
+      [ -e "$copy/$file" ] && continue
+      missing=$((missing + 1))
+      first=${first:-$sdk/$file}
+    done < <(cd "$sdk" && find src -type f -not -path '*/testdata/*' | LC_ALL=C sort)
+    [ "$files" -gt 0 ] || fail "the SDK $sdk holds no file under src/ outside testdata"
+    [ "$missing" -eq 0 ] || fail "$missing of the $files files of $sdk/src outside testdata are not in the runfiles' copy $copy, the first $first"
+    echo "tools.test.sh $tool: each of the $files files of $sdk/src outside testdata is in the runfiles' copy $copy"
     [ "$(go env GOPROXY)" = "file://${LEGION_GO_PROXY:-}" ] || fail "go env GOPROXY is $(go env GOPROXY), not the declared tree file://${LEGION_GO_PROXY:-}"
     case $LEGION_GO_PROXY in "$runfiles"/*) ;; *) fail "LEGION_GO_PROXY is $LEGION_GO_PROXY, which is no runfile" ;; esac
     for variable in GOMODCACHE GOCACHE GOPATH; do

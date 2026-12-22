@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testservicetiming"
 )
 
@@ -48,14 +49,14 @@ func TestMain(m *testing.M) { os.Exit(runWithAPristineDataDirectory(m)) }
 // deferred, so it runs before that exit.
 func runWithAPristineDataDirectory(m *testing.M) int {
 	if os.Getenv(lockWaitChildURL) != "" {
-		return m.Run()
+		return testwait.Run(m)
 	}
 	dir, postgres, err := makePristineData()
 	if dir != "" {
 		defer os.RemoveAll(dir)
 	}
 	pristineData, ownServerPostgres, ownServerErr = dir, postgres, err
-	return m.Run()
+	return testwait.Run(m)
 }
 
 // makePristineData has initdb make the untouched data directory, with trust authentication, UTF8

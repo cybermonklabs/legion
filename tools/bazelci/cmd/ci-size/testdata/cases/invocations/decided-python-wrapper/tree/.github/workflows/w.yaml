@@ -1,0 +1,8 @@
+on: pull_request
+jobs:
+  client:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Test the client
+        run: ../../.github/scripts/bun_test_run.py client bun run test
+        working-directory: packages/client

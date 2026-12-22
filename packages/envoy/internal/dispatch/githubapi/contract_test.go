@@ -28,6 +28,8 @@ var contractQueries = []string{
 	"head_sha=" + strings.Repeat("a", 40) + "&head_sha=" + strings.Repeat("b", 40),
 	"head_sha=" + strings.Repeat("a", 40) + "&branch=main",
 	"head_sha=" + strings.Repeat("a", 39),
+	"head_sha=" + strings.Repeat("a", 64),
+	"head_sha=" + strings.Repeat("a", 63),
 	"",
 }
 

@@ -48,17 +48,13 @@ func replayNamedSubtests(t *testing.T) {
 	// and a newer live synchronize stored after them, held at the start of its apply. The apply hook
 	// releases it once the recorder's handlers have recorded the pull request, inside the recorder's
 	// transaction, before it applies its kept facts and commits, and waits until the live
-	// synchronize waits on the pull request's identity lock (the row's facts take the identity lock
-	// before any fact lock, so pg_locks shows that wait). The kept facts apply before the live
-	// synchronize, and the final record holds its head.
+	// synchronize waits on the pull request's identity lock (the row's facts skip the fact lock
+	// throughout the transaction, so pg_locks shows that wait). The kept facts apply before the
+	// live synchronize, and the final record holds its head.
 	//
-	// The row's facts take no fact lock of their own (TestHooks.Unserialized), but the workflow
-	// runner each applies through takes it (workflowcore's LockComposition) after the identity lock,
-	// inside the fact's transaction, the recorder's included. So the test holds no fact lock: a hold
-	// across the recorder's transaction stops the recorder at the runner while the hold waits for the
-	// live synchronize, which waits on the recorder's identity lock. A replay of the kept facts in a
-	// transaction of its own after the recorder commits takes the identity lock behind the live
-	// synchronize, which waits on it from before the commit, and so applies after it.
+	// A replay of the kept facts in a transaction of its own after the recorder commits takes the
+	// identity lock behind the live synchronize, which waits on it from before the commit, and so
+	// applies after it.
 	//
 	// Control: apply the kept facts in a transaction of their own after the recorder commits, or the
 	// kept review after the live synchronize, and the live synchronize applies first.
@@ -78,6 +74,10 @@ func replayNamedSubtests(t *testing.T) {
 		live := r.hold("before", replayIsEvent(liveID))
 		r.publishKind("live", "")
 		live.awaitReached(t, "the live synchronize")
+		// The lock bypass lets a background merge-state fact write a stale copy of the
+		// row over the live head. Hold that reader's GitHub response until the assertions.
+		resumePullReads := r.pull.holdPullReads()
+		defer resumePullReads()
 		var released, waited atomic.Bool
 		r.whenApplied(func(name string) {
 			if name != "link read" || !released.CompareAndSwap(false, true) {
@@ -89,11 +89,8 @@ func replayNamedSubtests(t *testing.T) {
 		read.free()
 		end()
 		r.awaitMark("github", liveID)
-		r.settle()
-		// The same synchronize can be named twice in a row: the apply hook runs before the commit,
-		// so an attempt that does not commit is named too, and the daemon's own read of the pull
-		// request after the live synchronize can apply the same head again (followHead). The order is
-		// the run with such repeats taken out.
+		// The apply hook runs before commit, so a rolled-back attempt and its retry can
+		// report the same synchronize.
 		want := []string{"link read", "synchronize to " + r.moved[:7], "settlement of " + r.moved[:7], "review", "synchronize to " + r.live[:7]}
 		if got := slices.Compact(r.applies()); !slices.Equal(got, want) {
 			t.Fatalf("the facts applied in order %q, want %q: the kept facts apply before any later fact", got, want)
@@ -104,6 +101,8 @@ func replayNamedSubtests(t *testing.T) {
 		if got := r.record(); got.Head != "live" || len(got.Kept) != 0 {
 			t.Fatalf("#%d = %+v, want it at the live synchronize's head and nothing kept", r.number, got)
 		}
+		resumePullReads()
+		r.settle()
 	})
 
 	// review-read-fails: a person's review is kept; the stand-in for GitHub fails the read of its

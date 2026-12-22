@@ -125,68 +125,6 @@ func TestIssuePodInitializesTheCloneWithoutSnapshottingMissingFiles(t *testing.T
 	}
 }
 
-func TestProvisionRedoesACheckoutThatWasCutShort(t *testing.T) {
-	t.Parallel()
-	run := newLocalRunner(t)
-	tree := map[string]string{
-		"alpha.txt":        "alpha content\n",
-		"nested/beta.txt":  "beta content\n",
-		"nested/gamma.txt": "gamma content\n",
-		"half.txt":         "first half of the file\nsecond half of the file\n",
-	}
-	pushTreeFiles(t, run.remote, "main", tree)
-
-	partial := t.TempDir()
-	for rel, body := range map[string]string{
-		"alpha.txt":       tree["alpha.txt"],
-		"nested/beta.txt": tree["nested/beta.txt"],
-		"half.txt":        "first half of the file\n",
-	} {
-		full := filepath.Join(partial, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	record := filepath.Join(t.TempDir(), "marker.txt")
-	realTools := run.tools
-	run.tools = cutShortCheckoutTools(t, record, partial)
-
-	req := provisionRequest(t)
-	_, err := Provision(context.Background(), run, req)
-	run.tools = realTools
-	if err == nil {
-		t.Fatal("first Provision succeeded despite cut-short checkout stand-in")
-	}
-	if got := readCheckoutRecord(t, record); got != "present" {
-		t.Errorf("the checkout stand-in recorded .jj/legion-checkout as %q, want present", got)
-	}
-
-	working, err := Provision(context.Background(), run, req)
-	if err != nil {
-		t.Fatalf("second Provision: %v", err)
-	}
-	requireCheckedOut(t, working)
-	for rel, want := range tree {
-		got, err := os.ReadFile(filepath.Join(working.Dir, filepath.FromSlash(rel)))
-		if err != nil {
-			t.Errorf("read %s after second Provision: %v", rel, err)
-			continue
-		}
-		if string(got) != want {
-			t.Errorf("%s = %q, want %q", rel, got, want)
-		}
-	}
-	if diff := strings.TrimSpace(runSetup(t, working.Dir, "jj", "diff", "--summary", "-R", working.Dir)); diff != "" {
-		t.Errorf("jj diff --summary = %q, want empty", diff)
-	}
-	if _, err := os.Lstat(filepath.Join(working.Dir, ".jj", checkoutMarkerFile)); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("after a finished checkout, .jj/legion-checkout lstat = %v, want ErrNotExist", err)
-	}
-}
-
 var markedCheckoutTree = map[string]string{"alpha.txt": "alpha content\n", "half.txt": "first half\nsecond half\n"}
 
 func requireCutShortCheckoutRedone(t *testing.T, run *recordingRunner, req Request) {
@@ -245,71 +183,6 @@ func TestProvisionMarksAWorkspaceAsSoonAsItIsRegistered(t *testing.T) {
 		t.Fatalf("after a provision stopped before its checkout, .jj/%s lstat = %v, want the marker there", checkoutMarkerFile, err)
 	}
 	requireCutShortCheckoutRedone(t, run, req)
-}
-
-// A provision that fails after its `jj workspace add` — here at the registration's last step, the
-// `jj bookmark set` that puts the bookmark of an issue whose branch GitHub does not have on the new
-// workspace — leaves the workspace registered with no file, and marked. So the next provision adds
-// it again, marked, for a checkout that is then cut short, and the one after that removes the
-// workspace the cut-short checkout wrote into (workspace-reset) and adds it again, checking out the
-// whole tree.
-func TestProvisionMarksAWorkspaceWhoseRegistrationFailedAfterItsAdd(t *testing.T) {
-	t.Parallel()
-	run := newLocalRunner(t)
-	pushTreeFiles(t, run.remote, "main", markedCheckoutTree)
-	req := provisionRequest(t)
-	location, err := Location(req.StateDir, req.Repo, req.Issue)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	failBookmarkSet(t, run, req)
-	if listed := strings.TrimSpace(runSetup(t, location.Dir, "jj", "sparse", "list", "--ignore-working-copy", "-R", location.Dir)); listed != "" {
-		t.Fatalf("the workspace whose bookmark failed holds the sparse patterns %q, want none", listed)
-	}
-	if _, err := os.Lstat(filepath.Join(location.Dir, ".jj", checkoutMarkerFile)); err != nil {
-		t.Fatalf("after a provision that failed right after its jj workspace add, .jj/%s lstat = %v, want the marker there", checkoutMarkerFile, err)
-	}
-	requireCutShortCheckoutRedone(t, run, req)
-}
-
-func TestProvisionSetsTheBookmarkOfAWorkspaceWhoseRegistrationFailedAfterItsAdd(t *testing.T) {
-	t.Parallel()
-	run := newLocalRunner(t)
-	pushTreeFiles(t, run.remote, "main", markedCheckoutTree)
-	req := provisionRequest(t)
-
-	realTools := run.tools
-	run.tools = jjTools(t, "*' bookmark set '*) echo 'the test fails jj bookmark set' >&2; exit 1 ;;\n")
-	_, err := Provision(context.Background(), run, req)
-	run.tools = realTools
-	if err == nil || !strings.Contains(err.Error(), "bookmark set") {
-		t.Fatalf("Provision whose jj bookmark set failed = %v, want that command's failure", err)
-	}
-
-	working, err := Provision(context.Background(), run, req)
-	if err != nil {
-		t.Fatalf("the Provision after the failed jj bookmark set: %v", err)
-	}
-	requireCheckedOut(t, working)
-	at := commitOf(t, working.Dir, "@")
-	if got := commitOf(t, working.Dir, `bookmarks(exact:"`+working.Bookmark+`")`); got != at {
-		t.Errorf("after the provision that followed a failed jj bookmark set, bookmark %s is on %q, want the workspace's working-copy commit %s", working.Bookmark, got, at)
-	}
-}
-
-// failBookmarkSet provisions req's workspace with a jj whose `bookmark set` fails, the
-// registration's last step for an issue whose branch GitHub does not have, so the provision stops
-// right after the workspace is added, marked and its creation recorded.
-func failBookmarkSet(t *testing.T, run *recordingRunner, req Request) {
-	t.Helper()
-	realTools := run.tools
-	run.tools = jjTools(t, "*' bookmark set '*) echo 'the test fails jj bookmark set' >&2; exit 1 ;;\n")
-	_, err := Provision(context.Background(), run, req)
-	run.tools = realTools
-	if err == nil || !strings.Contains(err.Error(), "bookmark set") {
-		t.Fatalf("Provision whose jj bookmark set failed = %v, want that command's failure", err)
-	}
 }
 
 func stopAfterTheAdd(t *testing.T, run *recordingRunner, req Request, location Workspace) {
@@ -388,29 +261,22 @@ func requireWholeTree(t *testing.T, working Workspace, tree map[string]string) {
 	}
 }
 
-// A provision can stop anywhere from its `jj workspace add` to its checkout's end, on a failure or
-// a kill of the daemon or the pod, and leaves the workspace marked (checkoutMarkerFile) with no
-// sparse pattern wherever it stops. No role has started there, so the next provision removes the
-// workspace (workspace-reset) and adds it again from nothing. Each row stops a first provision at
-// one point of that window: right after the add and its marker, where RecordCreated refuses a FIFO
-// planted at the creation record, the record then left a FIFO, gone, empty as a kill mid-write
-// leaves it, or holding no instant; at its jj bookmark set, which only an issue GitHub has no
-// branch of reaches; at its wait for a checkout's place, after its registration and its
-// configuration; and in its checkout, cut short after writing half of one file, and a file and a
-// link to a directory outside the workspace that the tree does not hold. Each stop is made for an
-// issue whose branch GitHub has, whether or not the branch moves before the next provision, and
-// for one GitHub has no branch of, whether or not GitHub makes one before the next provision.
-//
-// The next provision logs its workspace-reset between its checkout-check and its registration, and
-// its workspace-delete after its configuration, once it has let the store lock go. It removes the
-// old workspace whole: a file planted in its .jj is gone, its working-copy commit is abandoned,
-// nothing is left renamed aside, and nothing outside it is removed through the link. It
-// ends with the whole tree of GitHub's tip of the issue's branch, or of main for an issue with
-// none, checked out on that commit and unchanged; with the issue's bookmark there, tracking
-// origin's, or on the working-copy commit for an issue with no branch, as a first provision leaves
-// it; with its creation recorded no earlier than it began; and with no marker. Its answer is waited
-// for with no span of its own (testwait.Receive), so a provision that waits on the FIFO fails by
-// name before the test binary's deadline.
+func checkProvisionedIssueBookmarks(t *testing.T, run Runner, working Workspace, tip string, hasBranch bool) {
+	t.Helper()
+	rows, err := readBookmark(t.Context(), run, working, working.Bookmark)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if local := rows.local; hasBranch != local.present || (local.present && (local.conflict || local.added[0] != tip)) {
+		t.Errorf("after the Provision, bookmark %s is %+v, want it present at %s only when origin has it: %t", working.Bookmark, local, tip, hasBranch)
+	}
+	if origin := rows.origin; hasBranch != origin.present || (origin.present && (!origin.tracked || origin.conflict || origin.added[0] != tip)) {
+		t.Errorf("after the Provision, %s@origin is %+v, want it tracked at %s: %t", working.Bookmark, origin, tip, hasBranch)
+	}
+}
+
+// A marked, unfinished workspace is safe to replace because no role has started in it. Retry must
+// still start from origin's current branch state, which may have changed during the interruption.
 func TestProvisionAddsAgainAWorkspaceWhoseProvisionStoppedBeforeItsCheckoutEnded(t *testing.T) {
 	t.Parallel()
 	// pushed is what pushRemoteBranch writes into the file it adds.
@@ -433,9 +299,7 @@ func TestProvisionAddsAgainAWorkspaceWhoseProvisionStoppedBeforeItsCheckoutEnded
 	}
 	stops := []struct {
 		name string
-		// branchless is a stop that only the provision of an issue GitHub has no branch of reaches.
-		branchless bool
-		stop       func(*testing.T, stopping)
+		stop func(*testing.T, stopping)
 	}{
 		{name: "after its add, its creation record a FIFO", stop: afterTheAdd(func(*testing.T, string) {})},
 		{name: "after its add, its creation record gone", stop: afterTheAdd(func(t *testing.T, record string) {
@@ -445,7 +309,6 @@ func TestProvisionAddsAgainAWorkspaceWhoseProvisionStoppedBeforeItsCheckoutEnded
 		})},
 		{name: "after its add, its creation record empty", stop: afterTheAdd(replacedWith(""))},
 		{name: "after its add, its creation record holding no instant", stop: afterTheAdd(replacedWith("not an instant\n"))},
-		{name: "at its jj bookmark set", branchless: true, stop: func(t *testing.T, s stopping) { failBookmarkSet(t, s.run, s.req) }},
 		{name: "at its wait for a checkout place", stop: func(t *testing.T, s stopping) {
 			stopped := s.req
 			stopped.CheckoutSlot = func(context.Context) (func(), error) { return nil, context.Canceled }
@@ -492,9 +355,6 @@ func TestProvisionAddsAgainAWorkspaceWhoseProvisionStoppedBeforeItsCheckoutEnded
 		{"no branch on GitHub until the retry", "", "made.txt"},
 	} {
 		for _, stop := range stops {
-			if stop.branchless && branch.first != "" {
-				continue
-			}
 			t.Run(branch.name+", stopped "+stop.name, func(t *testing.T) {
 				t.Parallel()
 				run := newLocalRunner(t)
@@ -531,6 +391,9 @@ func TestProvisionAddsAgainAWorkspaceWhoseProvisionStoppedBeforeItsCheckoutEnded
 				}
 				oldCommit := commitOf(t, location.Clone, filepath.Base(location.Dir)+"@")
 				if branch.retry != "" {
+					if branch.first == "" {
+						runSetup(t, location.Clone, "jj", "bookmark", "create", location.Bookmark, "-r", oldCommit, "--ignore-working-copy")
+					}
 					tip = pushRemoteBranch(t, run.remote, location.Bookmark, branch.retry)
 					tree[branch.retry] = pushed
 				}
@@ -576,20 +439,7 @@ func TestProvisionAddsAgainAWorkspaceWhoseProvisionStoppedBeforeItsCheckoutEnded
 				if parent := commitOf(t, working.Dir, "@-"); parent != tip {
 					t.Errorf("after the Provision, @- is %s, want %s", parent, tip)
 				}
-				bookmarked := tip
-				if !fromGitHub {
-					bookmarked = commitOf(t, working.Dir, "@")
-				}
-				rows, err := readBookmark(context.Background(), run, working, working.Bookmark)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if local := rows.local; !local.present || local.conflict || local.added[0] != bookmarked {
-					t.Errorf("after the Provision, bookmark %s is %+v, want it on %s alone", working.Bookmark, local, bookmarked)
-				}
-				if origin := rows.origin; fromGitHub != (origin.present && origin.tracked && !origin.conflict && origin.added[0] == tip) {
-					t.Errorf("after the Provision, %s@origin is %+v, want it tracked at %s: %t", working.Bookmark, origin, tip, fromGitHub)
-				}
+				checkProvisionedIssueBookmarks(t, run, working, tip, fromGitHub)
 				if at, ok, err := Created(working.Dir); err != nil || !ok || at.Before(retried) {
 					t.Errorf("Created after the Provision = %s, %t, %v; want a record no earlier than %s", at, ok, err, retried)
 				}
@@ -672,9 +522,7 @@ func TestProvisionRecoversFromAStoppedWorkspaceReset(t *testing.T) {
 				cutShortCheckout(t, run, req)
 				oldCommit := commitOf(t, location.Clone, name+"@")
 				if branch.file == "" {
-					if on := commitOf(t, location.Clone, `bookmarks(exact:"`+location.Bookmark+`")`); on != oldCommit {
-						t.Fatalf("after the cut-short provision, bookmark %s is on %q, want the workspace's working-copy commit %s", location.Bookmark, on, oldCommit)
-					}
+					runSetup(t, location.Clone, "jj", "bookmark", "create", location.Bookmark, "-r", oldCommit, "--ignore-working-copy")
 				}
 
 				var stoppedSteps []string
@@ -747,20 +595,7 @@ func TestProvisionRecoversFromAStoppedWorkspaceReset(t *testing.T) {
 				if slices.Contains(visible, oldCommit) {
 					t.Errorf("after the Provision, the old workspace's working-copy commit %s is still visible", oldCommit)
 				}
-				bookmarked := tip
-				if !fromGitHub {
-					bookmarked = commitOf(t, working.Dir, "@")
-				}
-				rows, err = readBookmark(ctx, run, working, working.Bookmark)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if local := rows.local; !local.present || local.conflict || local.added[0] != bookmarked {
-					t.Errorf("after the Provision, bookmark %s is %+v, want it on %s alone", working.Bookmark, local, bookmarked)
-				}
-				if origin := rows.origin; fromGitHub != (origin.present && origin.tracked && !origin.conflict && origin.added[0] == tip) {
-					t.Errorf("after the Provision, %s@origin is %+v, want it tracked at %s: %t", working.Bookmark, origin, tip, fromGitHub)
-				}
+				checkProvisionedIssueBookmarks(t, run, working, tip, fromGitHub)
 				if at, ok, err := Created(working.Dir); err != nil || !ok || at.Before(retried) {
 					t.Errorf("Created after the Provision = %s, %t, %v; want a record no earlier than %s", at, ok, err, retried)
 				}

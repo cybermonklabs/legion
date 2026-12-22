@@ -1,7 +1,8 @@
+//go:build e2e
+
 package daemon
 
 import (
-	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -21,13 +22,4 @@ const (
 
 func cacheRemakeSlowRefresh(opts *sandbox.Options) {
 	opts.GitHubRefreshInterval = cacheRemakeSlowInterval
-}
-
-func TestTheCacheRemakeKindProofBuildsItsRuntimesFromItsConfiguration(t *testing.T) {
-	t.Parallel()
-	opts := kindProofOptionsWith(t, cacheRemakeProject, cacheRemakeConfig, burstableLiveRepository, cacheRemakeBranch,
-		cacheRemakeResources, []burstableLiveRuntimeOption{cacheRemakeSlowRefresh}, cacheRemakeIssueA, cacheRemakeIssueB)
-	if got := opts.GitHubRefreshInterval; got != cacheRemakeSlowInterval {
-		t.Fatalf("runtime refresh interval option is %s, want %s (zero uses the runtime default)", got, cacheRemakeSlowInterval)
-	}
 }

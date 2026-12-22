@@ -249,6 +249,8 @@ begin() { echo "== $1"; }
 . "$root/scripts/e2e/lib/run-verdict.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
 . "$root/scripts/e2e/lib/omp-home.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/host-tools.sh
+. "$root/scripts/e2e/lib/host-tools.sh"
 
 selected=()
 if [ -z "$wanted" ]; then
@@ -689,6 +691,11 @@ claude_version=$(jq -er '.dependencies["@anthropic-ai/claude-code"]' "$claude_pi
 
 mkdir -p "$work/bin" "$work/tmp" "$work/tmux" "$work/xdg" "$omp_home/.omp" "$state_dir"
 chmod 0700 "$work/tmux" "$state_dir"
+# The daemon and every pane run under the run's own HOME, and the daemon runs the first tmux on its
+# PATH past its launcher directory, as a Claude Code pane's hooks run bun; so the real tmux and bun
+# stand right behind that directory, each by its own path (lib/host-tools.sh).
+host_bin=$(host_tools "$work/host-bin" tmux bun) ||
+  fail "tmux or bun has no path of its own; host_tool said why above"
 (
   umask 077
   od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$work/envoy-token"
@@ -889,10 +896,10 @@ claude_claim_dir=$state_dir/claude/legion-$ptoken-css-2-implementer
 )
 chmod 0700 "$work/claude-key-command"
 
-start_kept daemon daemon_keeper LEGION_LISTEN_FD -- env -i PATH="$(legion_path "$state_dir")" LEGION_E2E_RUN="$work" \
-  LEGION_LISTEN_FD=3 HOME="$omp_home" TMPDIR="$work/tmp" OMP_PROFILE="$profile" \
+start_kept daemon daemon_keeper LEGION_LISTEN_FD -- env -i PATH="$(legion_path "$state_dir" "$host_bin:$PATH")" \
+  LEGION_E2E_RUN="$work" LEGION_LISTEN_FD=3 HOME="$omp_home" TMPDIR="$work/tmp" OMP_PROFILE="$profile" \
   TMUX_TMPDIR="$work/tmux" XDG_STATE_HOME="$work/xdg" LEGION_OMP_PATH="$omp_bin" \
-  LEGION_CLAUDE_PATH="$claude_bin" LEGION_BUN_PATH="$(command -v bun)" \
+  LEGION_CLAUDE_PATH="$claude_bin" LEGION_BUN_PATH="$host_bin/bun" \
   LEGION_CLAUDE_PLUGIN_DIR="$work/claude-envoy" \
   "$work/bin/legion" start --config "$work/legion.yaml"
 await_start daemon "$daemon_pid" 300 "the daemon to answer /healthz" \

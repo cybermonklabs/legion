@@ -46,31 +46,27 @@ So a test joins CI by being a Bazel test target, and by nothing else.
      ([the pull-request selection](../../../.github/ci-notes/ci-job-targets.md#the-pull-request-selection)).
      A run's `ci-targets` artifact holds `pr-left-out.json`, each reached test the pull request
      left out and why.
-   - `merge-group-excluded`: left out of merge groups, authorized trains and full dispatches of main, but retained on pull requests, scheduled full and applicable named dispatches; the Lean deep runs use this tag.
+   - `merge-group-excluded`: left out of merge groups, authorized trains and full dispatches of main, but retained on pull requests, scheduled full and applicable named dispatches.
    - `exclusive`: Bazel runs it alone on its runner.
    - `ci-inner`: an inner test, which only its wrapper runs.
    - `release-comparison`: run on the release route, which a release dispatches.
    - `e2e-lane:<l>`, `e2e-shard:<n>` and `e2e-project:<p>`: a browser test's rows, which `ci-ok`'s
      row accounting reads.
 5. Its environment through Bazel: a test that reads history declares
-   `env_inherit = ["LEGION_BASE_SHA"]`. The job's server addresses reach only an `external` test,
-   or a service owner that names the server in `job_services`, through the `env_inherit` its
-   macro adds (`bazel/go/services.bzl`, `JOB_URLS`). The leg's runtime.bazelrc
+   `env_inherit = ["LEGION_BASE_SHA"]`. The job's server addresses reach an `external` test
+   without its own services through the `env_inherit` its macro adds
+   (`bazel/go/services.bzl`, `JOB_URLS`). The leg's runtime.bazelrc
    (`.github/scripts/ci-leg.sh`, its `service` step) keys no job service: a test that reads one
    must be `external`. A container job's own container (test-browser's image and options) keys
    every test of that job.
-6. A row in the times table, `.github/ci/test-times.json`, which packs the legs by each test's
-   measured time. A test with no row still runs: it is packed at the 90th percentile of the
-   measured tests its job selected (or of the whole table's, or at 60 s), and the `targets` job names it in
-   a notice ([partitioning and measurements](../../../.github/ci-notes/ci-job-targets.md#graph-selection-and-partitioning)).
-   `bazel run //tools/bazelci/cmd/test-times -- table` writes a fresh table from a run's leg
-   artifacts and its `ci-targets` manifest, both downloaded into one directory per run
-   (`gh run download <run> -p 'bazel-bep-*' -p ci-targets -D <artifacts>/<run>`).
-   `bazel run //tools/bazelci/cmd/test-times -- supplement --runs <ids> --artifacts <dir>` folds
-   later runs of any event, downloaded the same way, into the committed table: the tests they
-   executed get new rows, rows they did not measure keep their old measurement, and
-   `supplemental_heads` names those runs. Both commands also read the run's API object in the
-   same directory (`gh api repos/{owner}/{repo}/actions/runs/<run> > <artifacts>/<run>/run.json`).
+6. Nothing for its time. The legs are packed by each test's measured time: the checked-in
+   `.github/ci/test-times.json` with the live test times over it, which fold every group run in
+   each hour ([the live test times](../../../.github/ci-notes/ci-job-targets.md#the-live-test-times)),
+   so a new test has its row within the hour after the first group run that executes it, and no
+   pull request edits the table to keep it current. Until then it still runs: it is packed at the
+   90th percentile of the measured tests its job selected (or of the whole table's, or at 60 s),
+   and the `targets` job names it in a notice
+   ([partitioning and measurements](../../../.github/ci-notes/ci-job-targets.md#graph-selection-and-partitioning)).
 
 ## What a test does not need
 

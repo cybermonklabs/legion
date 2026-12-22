@@ -16,19 +16,23 @@ import (
 )
 
 // connectionState is one document socket as its admission (ServeHTTP) found it and ygo's
-// authorization of the same request (authorize) registered it: the caller, resolved once
-// (requestActor), and the admission's one read of the document's issue, which authorize takes
+// authorization of the same request (authorize) registered it: the caller, taken once
+// (requestCaller), and the admission's one read of the document's issue, which authorize takes
 // rather than resolving or reading either again; then the room, the connection id the service gave
-// the browser, and whether authorize registered it, which tells the socket's end whether its place
-// under the connection cap is the connection's count to forget (removeConnection) or a reservation
-// to give back (releaseConnection). What else a socket's admission reads off its request goes here
-// too.
+// the connection, and whether authorize registered it, which tells the socket's end whether its
+// place under the connection cap is the connection's count to forget (removeConnection) or a
+// reservation to give back (releaseConnection). What else a socket's admission reads off its
+// request goes here too.
 type connectionState struct {
-	room  string
-	id    uint64
-	actor model.Actor
-	issue issueRead
-	added bool
+	room string
+	id   uint64
+	// caller is the caller ServeHTTP took (SocketCaller): authorize registers the connection as
+	// its Actor and admits the socket writable only for a person's caller (kind "user"), so the
+	// connection of a broker-issued token's session stays read-only for its life, its token
+	// message included.
+	caller SocketCaller
+	issue  issueRead
+	added  bool
 	// admission is this socket's schema admission: ServeHTTP makes it with the document's
 	// documentSince and the cancel of the socket's own request context, authorize decides and
 	// records it, the answer to the socket's token reads it (authorizeSchemaVersion), a re-check
@@ -599,9 +603,9 @@ func (s *Service) bootstrapLoadedState(room string, doc *crdt.Doc, state []byte)
 // - on a history one client wrote, which is every document the server seeded, 65 ms and 36 MB of
 // each cold settlement of an 8,000-item document (sjawhar/legion#2519), and on a history of many
 // writers, the costliest decode there is, all of it again. A history of several clients declares
-// no single count (UpdateItems), so the room's decode alone judges it.
+// no single count (updateItems), so the room's decode alone judges it.
 func loadableHistory(update []byte) error {
-	if items, named := UpdateItems(update); named && items > maxUpdateItems {
+	if items, named := updateItems(update); named && items > maxUpdateItems {
 		return itemCapRefusal(items, maxUpdateItems)
 	}
 	return nil
@@ -1303,11 +1307,14 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	return true, contentChanged, !remote
 }
 
-// soleConnectedActor is the one actor connected to a room, and whether more than one distinct
-// actor is: an update made while exactly one of them is connected can be pinned on that actor; one
-// made while several are cannot be pinned on any single one of them.
-func soleConnectedActor(connected map[uint64]model.Actor) (sole *model.Actor, ambiguous bool) {
-	for _, actor := range connected {
+// soleWriter is the one actor whose connections to state's room were admitted writable
+// (roomState.writers), and whether more than one distinct such actor is: an update made while
+// exactly one of them is connected can be pinned on that actor; one made while several are cannot
+// be pinned on any single one of them. A read-only connection cannot send an update, so it is never
+// the sole sender and never makes a writer's update ambiguous. The caller holds state.mu.
+func soleWriter(state *roomState) (sole *model.Actor, ambiguous bool) {
+	for id := range state.writers {
+		actor := state.connected[id]
 		if sole == nil {
 			sole = new(actor)
 		} else if actorKey(actor) != actorKey(*sole) {
@@ -1347,7 +1354,7 @@ func (s *Service) observeAskBlocksForUpdate(room string, askBlocks map[string]st
 	var author *model.Actor
 	if _, remote := origin.(*remoteUpdateOrigin); remote {
 		author = nil
-	} else if sole, ambiguous := soleConnectedActor(state.connected); ambiguous {
+	} else if sole, ambiguous := soleWriter(state); ambiguous {
 		author = new(SettlementActor)
 	} else {
 		author = sole
@@ -1391,10 +1398,11 @@ func (s *Service) originCreditsNoOne(origin any) bool {
 
 // creditContentChange credits an observed content change to its authors, or to no one where its
 // origin credits no one (originCreditsNoOne). Any other update is a browser edit by one of the
-// peers, which ygo applies while that peer's connection is registered. ygo does not say which
-// connection sent it, so every connected peer is credited with it: when exactly one is connected
-// it is the latest edit source and replaces `lastActor`, and otherwise the edit cannot be pinned
-// on a single peer and no older actor may stand in for it.
+// writable peers, which ygo applies while that peer's connection is registered; a read-only peer's
+// update ygo never applies. ygo does not say which writable connection sent it, so every connected
+// writer is credited with it (connectedCreditLocked): when exactly one is connected it is the
+// latest edit source and replaces `lastActor`, and otherwise the edit cannot be pinned on a single
+// writer and no older actor may stand in for it.
 //
 // The credit goes to F, the room's in-flight credits, until the edit's append lands it
 // (AppendUpdatesWithCredit): the returned UpdateCredit is how that append reaches it, and how
@@ -1437,25 +1445,37 @@ func (s *Service) unchangedCredit(room string, origin any, hold *roomHold) *Upda
 	return &UpdateCredit{service: s, room: room, state: state, record: connectedCreditLocked(state), hold: hold}
 }
 
-// connectedCreditLocked is a credit record naming the peers connected to state, and the one of
-// them it pins the edit on, if one. The caller holds state.mu.
+// connectedCreditLocked is a credit record naming the writers connected to state - the connections
+// admitted writable, which alone can send the room an update (roomState.writers) - and the one of
+// them it pins the edit on, if one. A read-only connection is named by neither. The caller holds
+// state.mu.
 func connectedCreditLocked(state *roomState) *inflightCredit {
-	record := &inflightCredit{authors: make(map[string]model.Actor, len(state.connected))}
-	for _, actor := range state.connected {
-		mergeAuthor(record.authors, actor)
+	record := &inflightCredit{authors: make(map[string]model.Actor, len(state.writers))}
+	for id := range state.writers {
+		mergeAuthor(record.authors, state.connected[id])
 	}
-	record.lastActor, _ = soleConnectedActor(state.connected)
+	record.lastActor, _ = soleWriter(state)
 	return record
 }
 
-// registerConnectionLocked registers a browser connected to the room whose state is state, which
-// the caller holds locked. It is credited only with browser edits observed while it is connected
-// (creditContentChange), never for connecting or for an agent's edit. It counts nothing: the
-// browser's count (connections) is the place under the connection cap reserveConnection took for
-// it before, which removeConnection gives back as it forgets the browser. authorize registers each
-// document socket's browser through it.
-func (s *Service) registerConnectionLocked(state *roomState, id uint64, actor model.Actor) {
+// registerConnectionLocked registers a connection to the room whose state is state, which the
+// caller holds locked, as actor: a person's browser, or the session a broker-issued token names
+// (SocketCaller.Actor). writable is the connection's admission (schemaAdmission.writable): only a
+// writable connection can send the room an update, so only it is credited with the socket edits
+// observed while it is connected (creditContentChange) or pinned as their sender (soleWriter). A
+// read-only connection - every broker-issued token's, and a browser's on a closed issue or a page
+// the fleet does not admit - is connected, present and a participant (connectedActors), never an
+// edit's author. Neither kind is credited for connecting or for an agent's API edit. It counts
+// nothing: the connection's count (connections) is the place under the connection cap
+// reserveConnection took for it before, which removeConnection gives back as it forgets the
+// connection. authorize registers each document socket through it.
+func (s *Service) registerConnectionLocked(state *roomState, id uint64, actor model.Actor, writable bool) {
 	state.connected[id] = actor
+	if writable {
+		state.writers[id] = struct{}{}
+	} else {
+		delete(state.writers, id)
+	}
 	forgetMarkAuthorDeparture(state, actor)
 }
 
@@ -1473,6 +1493,7 @@ func (s *Service) removeConnection(room string, id uint64) {
 	actor, registered := state.connected[id]
 	if registered {
 		delete(state.connected, id)
+		delete(state.writers, id)
 		s.connections.Add(-1)
 		recordMarkAuthorDeparture(state, actor, s.now())
 	}

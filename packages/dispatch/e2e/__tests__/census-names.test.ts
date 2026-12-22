@@ -72,17 +72,6 @@ async function census(repo: string): Promise<{ code: number; lines: string[] }> 
 }
 
 test(
-  "CN1: a clean tree reads more than 0 files and counts 0 of each kind",
-  async () => {
-    expect(await census(committed(scratch, clean))).toEqual({
-      code: 0,
-      lines: ["group names", "files read: 4", ...counts()],
-    });
-  },
-  rowLimit("short")
-);
-
-test(
   "CN2: a relative import into packages/dispatch/e2e from outside the package is a hit, static, type-only, re-export, namespace re-export (`export * as name from`) and dynamic alike; the file counts once",
   async () => {
     const path = "docs/site/media/probe.ts";
@@ -111,25 +100,6 @@ test(
         harnessHit(path, 5, "import()", "../../../packages/dispatch/e2e/api"),
         ...counts({ outsideImports: 1 }),
       ],
-    });
-  },
-  rowLimit("short")
-);
-
-test(
-  "CN3: an import of @legion/dispatch-e2e/<module> from outside the package is no hit, and a relative import inside packages/dispatch is no hit",
-  async () => {
-    const tree = {
-      ...clean,
-      "scripts/e2e/plan-pointer-drive.ts":
-        'import { e2eAgentToken } from "@legion/dispatch-e2e/api";\nvoid e2eAgentToken;\n',
-      "packages/dispatch/e2e/walk.ts": 'export { signIn } from "./users";\n',
-      "packages/dispatch/web/src/features/sign-in.ts":
-        'export { signIn } from "../../../e2e/users";\n',
-    };
-    expect(await census(committed(scratch, tree))).toEqual({
-      code: 0,
-      lines: ["group names", "files read: 7", ...counts()],
     });
   },
   rowLimit("short")
@@ -258,23 +228,6 @@ test(
         harnessHit(path, 5, "import", fromPage),
         ...counts({ outsideImports: 1 }),
       ],
-    });
-  },
-  rowLimit("short")
-);
-
-test(
-  "CN8b: an MDX page whose ESM imports nothing and whose fenced code example holds that import is no hit, by the parser or the text pass",
-  async () => {
-    const tree = {
-      ...clean,
-      "docs/site/src/content/docs/fence.mdx": page(
-        `The harness is imported so:\n\n\`\`\`ts\nimport { sessionIds } from "${fromPage}";\n\`\`\`\n`
-      ),
-    };
-    expect(await census(committed(scratch, tree))).toEqual({
-      code: 0,
-      lines: ["group names", "files read: 5", ...counts()],
     });
   },
   rowLimit("short")

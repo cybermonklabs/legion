@@ -29,9 +29,16 @@ go_test(
         "proxy_no_answer_test.go",
         "proxy_test.go",
         "proxy_upstream_test.go",
+        "sha256_commits_test.go",
     ],
-    data = glob(["testdata/**"]),
+    check = "//packages/envoy/scripts:database_skips_check",
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/dispatch/refs:testdata/github-repository-names.json",  # keep
+    ],
     embed = [":githubapi"],
+    # TestAHoldRecordedInGitHubRateLimitsIsServedFromTheKeptAnswer records its hold in
+    # github_rate_limits on the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/clock/clocktest",
@@ -41,6 +48,7 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
+        "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",

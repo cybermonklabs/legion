@@ -127,7 +127,7 @@ func TestTheBootCensusNamesEveryRefusedSandboxAndHowMany(t *testing.T) {
 // per-issue volumes whose containers would otherwise pass: a tree root's Sandbox with its `tree`
 // template, that layout's controller Sandbox with a `tree` template of its own, and a controller
 // Sandbox owning no volume, which no release of this runtime built — each told it is of the
-// tree-volume layout and pointed at docs/kubernetes.md's upgrade section — before the daemon
+// tree-volume layout and pointed at docs/kubernetes/upgrading-a-deployment-with-running-trees.md's upgrade section — before the daemon
 // adopts, suspends or recreates any of them.
 func TestTheBootCensusRefusesEverySandboxOfTheTreeVolumeLayout(t *testing.T) {
 	t.Parallel()
@@ -139,7 +139,7 @@ func TestTheBootCensusRefusesEverySandboxOfTheTreeVolumeLayout(t *testing.T) {
 	}
 
 	const layout = "it is of the tree-volume layout before per-issue volumes"
-	const upgrade = `docs/kubernetes.md's "Upgrading a deployment with running trees"`
+	const upgrade = `docs/kubernetes/upgrading-a-deployment-with-running-trees.md's "Upgrading a deployment with running trees"`
 	controller := map[string]string{labelProject: testProject, labelRole: string(claim.RoleController)}
 	for label, tc := range map[string]struct {
 		object *unstructured.Unstructured
