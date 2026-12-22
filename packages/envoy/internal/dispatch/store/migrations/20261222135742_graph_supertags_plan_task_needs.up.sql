@@ -24,4 +24,4 @@ with raised as (
 insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
 select 'supertag', id, 'version', 'value', '21', now(),
        '{"kind":"system","id":"block-schema-plan-task-needs"}'::jsonb, 0, null, true
-from raised;
+from raised order by id;
