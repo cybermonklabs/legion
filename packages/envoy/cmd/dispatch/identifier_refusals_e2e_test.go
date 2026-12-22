@@ -2702,6 +2702,7 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 		t.Fatalf("%s open pgxpool: %v", role, err)
 	}
 	t.Cleanup(pool.Close)
+	t.Cleanup(func() { stack.endRewriteRuns(t) })
 	stack.Pool = pool
 	stack.DirectHTTP = identifierDirectClient()
 	stack.countRequests(stack.DirectHTTP)
@@ -2824,18 +2825,7 @@ func (s *identifierRoleStack) stop(t testing.TB) {
 	if s == nil || s.stopped {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	late, checked, err := s.lateRewriteEdits(ctx)
-	cancel()
-	if err != nil {
-		t.Errorf("%s stop: %v", s.Role, err)
-	}
-	for _, problem := range late {
-		t.Errorf("%s stop: %s", s.Role, problem)
-	}
-	if checked > 0 {
-		t.Logf("rewrite-runs: role=%s checked=%d late=%d", s.Role, checked, len(late))
-	}
+	s.endRewriteRuns(t)
 	s.stopped = true
 	if s.Process != nil {
 		select {
@@ -7195,7 +7185,7 @@ func identifierLateRewriteEdits(runs []identifierRewriteRun, edits []identifierA
 }
 
 // recordRewriteRun keeps the rewrite run of ask whose end the case caseID saw, for the check each
-// later quiesce and the stack's stop make (lateRewriteEdits).
+// later quiesce and the stack's end make (lateRewriteEdits, endRewriteRuns).
 func (s *identifierRoleStack) recordRewriteRun(ask, caseID string) {
 	s.rewriteRunsMu.Lock()
 	defer s.rewriteRunsMu.Unlock()
@@ -7239,6 +7229,28 @@ func (s *identifierRoleStack) lateRewriteEdits(ctx context.Context) ([]string, i
 	late, kept := identifierLateRewriteEdits(s.rewriteRuns, edits)
 	s.rewriteRuns = kept
 	return late, len(asks), nil
+}
+
+// endRewriteRuns makes the stack's last late-edit check (lateRewriteEdits), failing t on each edit
+// it names, logs how many runs it read for on a line prefixed "rewrite-runs:", and drops the runs,
+// so the check is made once, by the stack's stop or by its pool's close, whichever comes first.
+func (s *identifierRoleStack) endRewriteRuns(t testing.TB) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	late, checked, err := s.lateRewriteEdits(ctx)
+	if err != nil {
+		t.Errorf("%s at its end: %v", s.Role, err)
+	}
+	for _, problem := range late {
+		t.Errorf("%s at its end: %s", s.Role, problem)
+	}
+	if checked > 0 {
+		t.Logf("rewrite-runs: role=%s checked=%d late=%d", s.Role, checked, len(late))
+	}
+	s.rewriteRunsMu.Lock()
+	s.rewriteRuns = nil
+	s.rewriteRunsMu.Unlock()
 }
 
 // closeRewriteRuns closes each of the stack's rewrite runs not yet closed at the newest event, as
@@ -7292,6 +7304,79 @@ func TestIdentifierLateRewriteEditFailsByName(t *testing.T) {
 		if late, kept := identifierLateRewriteEdits(runs, []identifierAskEdit{c.edit}); len(late) != 0 || len(kept) != len(runs) {
 			t.Errorf("%s must pass and keep every run, got %q and %+v", c.name, late, kept)
 		}
+	}
+}
+
+// identifierRewriteEndT is the TB a control runs endRewriteRuns under: it keeps each failure's text
+// instead of failing the test.
+type identifierRewriteEndT struct {
+	testing.TB
+	failures []string
+}
+
+func (r *identifierRewriteEndT) Errorf(format string, args ...any) {
+	r.failures = append(r.failures, fmt.Sprintf(format, args...))
+}
+
+// TestIdentifierRewriteRunsEndCheckFailsALateEditFromEitherEnd holds the stack's last late-edit
+// check (endRewriteRuns) on a stand-in database that holds an events table alone, for a run whose
+// ask was edited after its closing quiesce. Run first by the cleanup the stack's start registers
+// just after its pool's close, as H's and B's end, it fails the edit naming the ask, the case and
+// the event, and the stop after the pool closed reads nothing and fails nothing. Run first by stop,
+// as W's end, it fails the same edit by name, and the cleanup after it does nothing. A first check
+// after the pool closed fails naming the read, so a late edit is never passed unread.
+func TestIdentifierRewriteRunsEndCheckFailsALateEditFromEitherEnd(t *testing.T) {
+	t.Parallel()
+	const ask, caseID = "ask-late", "refusal-build/r02-rewrite/ordinary"
+	named := "ask.edited 2 of ask " + ask + " (case " + caseID + ")"
+	stack := func(t *testing.T) *identifierRoleStack {
+		ctx := context.Background()
+		pool, err := pgxpool.New(ctx, storetest.Empty(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		if _, err := pool.Exec(ctx, `CREATE TABLE events (id bigint PRIMARY KEY, type text NOT NULL, payload jsonb NOT NULL)`); err != nil {
+			t.Fatal(err)
+		}
+		edit := func(id int64) {
+			if _, err := pool.Exec(ctx, `INSERT INTO events VALUES ($1, 'ask.edited', jsonb_build_object('id', $2::text))`, id, ask); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s := &identifierRoleStack{Role: "B", Pool: pool}
+		s.recordRewriteRun(ask, caseID)
+		edit(1)
+		if err := s.closeRewriteRuns(ctx, "closing"); err != nil {
+			t.Fatal(err)
+		}
+		edit(2)
+		return s
+	}
+	for _, c := range []struct {
+		name          string
+		before, after func(s *identifierRoleStack)
+		first         string
+	}{
+		{"the pool's cleanup first", func(*identifierRoleStack) {}, func(s *identifierRoleStack) { s.Pool.Close() }, named},
+		{"stop first", func(*identifierRoleStack) {}, func(s *identifierRoleStack) { s.Pool.Close(); s.Pool = nil }, named},
+		{"a pool closed before any check", func(s *identifierRoleStack) { s.Pool.Close() }, func(*identifierRoleStack) {}, "read the rewrite runs' ask.edited events"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := stack(t)
+			first, second := &identifierRewriteEndT{TB: t}, &identifierRewriteEndT{TB: t}
+			c.before(s)
+			s.endRewriteRuns(first)
+			c.after(s)
+			s.endRewriteRuns(second)
+			if len(first.failures) != 1 || !strings.Contains(first.failures[0], c.first) {
+				t.Errorf("the first check must fail once naming %q, got %q", c.first, first.failures)
+			}
+			if len(second.failures) != 0 {
+				t.Errorf("the check after the first must read nothing and fail nothing, got %q", second.failures)
+			}
+		})
 	}
 }
 
