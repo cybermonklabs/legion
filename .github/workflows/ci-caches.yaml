@@ -97,13 +97,12 @@ jobs:
 
       # The x86_64 leg alone; the test binaries are compiled, never run, and the race build's
       # reader is forced_order_daemon_test in ci.yaml's test-x86_64 legs
-      # (.github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg), which builds
-      # with -trimpath, a flag every compile's key holds.
+      # (.github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg).
       - name: Build the daemon module's test binaries and race build
         if: runner.arch == 'X64'
         run: |
           go test -c -o /dev/null ./...
-          go test -c -o /dev/null -race -trimpath ./internal/daemon/ ./internal/sessionproxy/ ./internal/launcher/ ./internal/intake/ ./internal/shimwire/
+          go test -c -o /dev/null -race ./internal/daemon/ ./internal/sessionproxy/ ./internal/launcher/ ./internal/intake/ ./internal/shimwire/
         working-directory: packages/daemon
 
       # why: .github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips

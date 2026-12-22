@@ -200,7 +200,7 @@ now, whose objects Bazel's own caches hold. The race build's host-go reader is
 with absolute `use` paths and nats-server replaced by a hooked copy in a new temporary directory.
 `forced_order_intake_test` uses the declared Go tool and caches of its own.
 forced-order.sh builds with `-trimpath`, which every compile's key holds
-(cmd/go/internal/work/exec.go, `trimpath`), so this fill's race build passes it too.
+(cmd/go/internal/work/exec.go, `trimpath`).
 The hooked copy's files differ from the module's, so nats-server's packages and the packages that import
 one cannot share an entry with a build of the checkout: they compile in each run, whatever the
 fill built (and in the checkout internal/testnats/hooks.go does not compile under `-tags
@@ -304,8 +304,7 @@ fill's build and needed the module cache made writable first.
 
 go-envoy-race holds the race test binary of a package its readers build under -race.
 The envoy-race job fills it on ubuntu-24.04-arm on every push to main.
-ci.yaml's test-arm64 legs restore it for the host-go race builds of `forced_order_test` and `forced_order_v2_10_29_test`.
-`forced_order_linked_test` uses the declared Go tool and caches of its own.
+ci.yaml's test-arm64 legs restore it, but no forced-order target reads it: each builds on the declared Go tool with caches of its own, and the LoadLastSeq fault targets' binaries are built without `-race` by a Bazel action (`hooked_test_binaries`).
 Bazel's own caches hold the objects of the targets Bazel builds. The connection sizing program
 that every leg's `.github/scripts/pg-connection-ceiling.sh` reads is one of them: the script runs
 `bazel run --config=ci //packages/envoy/internal/dispatch/store/cmd/connections`, which the remote
@@ -314,15 +313,12 @@ test-x86_64 leg, which restores no go-envoy-race, that run read go-daemon and go
 neither restored it built in 74 s (106 s of CPU, Go 1.27.3, empty build and module caches) on four
 CPUs of a dev box, against 2 s on a warm leg.
 
-`forced_order_v2_10_29_test`, the forced-order target that runs the host go, reads the race
-standard library, reusable objects from the fill's race build, and their vet facts: forced-order.sh
-runs `go test -tags odatrace -race` on `./internal/testnats/hooktest/` and `./consumernames/`
-against a hooked copy of nats-server in a new temporary directory.
-`forced_order_test` runs it on the declared Go tool, with caches of its own.
-That `go test` is the one host-go race reader of this family, as it is of go-daemon's race build
-(#what-the-go-daemon-fill-builds-on-each-leg).
+`forced_order_test` and `forced_order_v2_10_29_test` run forced-order.sh's `go test -tags odatrace
+-race` on `./internal/testnats/hooktest/` and `./internal/testnats/hooktest/skiponly/`, and on
+`./internal/testnats/hooktest/` and `./consumernames/`, against a hooked copy of nats-server in a
+new temporary directory, on the declared Go tool with caches of their own.
 forced-order.sh builds with `-trimpath`, which every compile's key holds
-(cmd/go/internal/work/exec.go, `trimpath`), so the fill's race build passes it too.
+(cmd/go/internal/work/exec.go, `trimpath`).
 The hooked copy's files differ from the module's, so nats-server's packages and the packages that
 import one cannot share an entry with a build of the checkout: they compile in each run, whatever
 the fill built.
@@ -1035,16 +1031,18 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
   Settings hold the actual command, entrypoint, sorted environment, user, working directory, health check and resource/security settings from Docker.
   Container IDs are lookup handles only; IDs, hostnames, networks, published ports and connection addresses are absent from the identities.
   With `--bazelrc <absolute path>` it prints nothing and writes the two identities to that file as `test:ci --test_env=NAME=value` lines, replacing the file only when both are computed.
-  The service step of `.github/scripts/ci-leg.sh` calls the program's `services` mode over the job's own container, as `--images-json` and `--settings-json` (`BROWSER_IMAGE` and `BROWSER_CONTAINER_OPTIONS`, which test-browser sets and a test-browser leg fails by name without); a Playwright test-browser leg calls its `browser <lane>` mode instead, which reads the same container with the shards' other inputs.
+  The service step of `.github/scripts/ci-leg.sh` calls `services` over the job's own container, as `--images-json` and `--settings-json` (`BROWSER_IMAGE` and `BROWSER_CONTAINER_OPTIONS`, which test-browser sets and a test-browser leg fails by name without).
   Its ordinary test command reads the resulting frozen runtime rc file with `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci …`.
   The lines are `test:ci`, not `test`: `--config=ci` on the command line expands the `test:ci --test_env=NAME` line in `.bazelrc`, which takes the client's value, after every plain `test` line of every rc file, and before the `test:ci` lines of a `--bazelrc` file; so the file applies only to a command that passes `--config=ci`.
-  Browser shard jobs build the program in their own step and call `browser <lane>` to record
-  browser service identities in `GITHUB_ENV` before their configured run.
 
 - `--images-json` and `--settings-json` take named JSON objects for services outside `job.services`, such as a container job's own container.
   Those declarations name immutable image bytes and effective settings, never connection coordinates.
   Names must not duplicate a job service.
-  The Dispatch browser shard job writes its service `dispatch-browser` with the same program's `browser <lane>` kind, which reads the contracts, the generated API files, the leg's tools and the container's PostgreSQL server with the same readers as `runner`; the web app and the Go programs the legs run are Bazel outputs the targets declare, so no projection reads them.
+
+- The service step of a Playwright test-browser leg, `.github/workflows/dispatch-browser.yaml` and the off-box browser Job share `.github/scripts/dispatch-browser-runtime-inputs.sh`.
+  It builds and runs `runtime-inputs browser` from the checkout root and validates both identities before writing them to `runtime.bazelrc` or returning them to the workflow for `GITHUB_ENV`.
+  The command reads the container's image and options, the contracts, the generated API files, the leg's tools and the container's PostgreSQL server.
+  The web app and the Go programs are Bazel outputs the targets declare, so the command reads neither.
 
 - `.bazelrc` passes all three keys under `--config=ci`.
   A target must not override a frozen key with `env_inherit`: Bazel takes an `env_inherit` variable from the client environment over a `--bazelrc` file's value.

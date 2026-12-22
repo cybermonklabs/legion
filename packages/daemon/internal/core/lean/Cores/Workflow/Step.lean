@@ -178,7 +178,7 @@ def agentWaitReady (s : State) (index : Nat) : Bool := Id.run do
 rather than starts, because a claim of it works another task's step, or another task's wait for it stands already.
 It reads the one step at the task's place, which is the whole rule under the input contract that no plan the daemon
 registers runs two steps together (README, "The input's contracts": `plan.Refusals` refuses every join,
-`plan/validate_steps.go:138-142`). The engine's own read covers each step of a join (`stepAgentsForStart`,
+`plan/validate_steps.go:280-284`). The engine's own read covers each step of a join (`stepAgentsForStart`,
 `workflow/effects.go:1134-1148`), and the pull request that turns joins back on gives `LineStep` a `Together` and
 `Task` a `JoinReported` for this read first. -/
 def agentBusyUnder (s : State) (t : Task) (step : LineStep) (claim : String) (identity : AgentIdentity) :
@@ -529,11 +529,14 @@ step's start waits for the join of its needs at the next attempt. The rejoin ent
 round as an entry does (`clearRejoinedRound`: as `enteredRow` does, and at the reviewer's step every linked pull
 request's decision), but its row keeps of the report it held the completion's time and verdict, which the settle's
 rejoin reads (`rejoinedRow`). So a decision recorded before the rejoin neither passes nor rejects the new join, and a
-person's approval waits for a report given on it (LEGION 2026-12-19 11:30:16Z). While a task verifies (`aTaskVerifies`)
-it rejoins nothing: the task stays where it stands, and a passed task or one that waits for its attestation records that
-the verifying holds it (`waitVerifying`; LEGION's rule and ruling (a)). It moves a task and calls into
+person's approval waits for a report given on it (LEGION 2026-12-19 11:30:16Z). A carried join (`carried`, Go's
+`Join.Carried`) keeps the start the task's row holds and names no From or Reason: the settle passes it for a step that
+never started, whose first join's start stands for the join that replaces it. While a task verifies (`aTaskVerifies`)
+it rejoins nothing, carried or not: the task stays where it stands, and a passed task or one that waits for its
+attestation records that the verifying holds it (`waitVerifying`; LEGION's rule and ruling (a)). It moves a task and
+calls into
 `review.go`, so it stands here. -/
-def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
+def rejoinAttester (st : Stepping) (ti : Nat) (carried : Bool := false) : Stepping := Id.run do
   let mut st := st
   let mut t := st.s.tasks.getD ti default
   let place := firstAttesting t
@@ -549,8 +552,8 @@ def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
   st := clearRejoinedRound st t place step
   st := (emit st { (default : Effect) with
     kind := EffectJoin
-    join := { task := t.id, attempt := t.joinAttempt, role := step.role, place, phase := step.phase, «from»,
-              reason := rejoinReason } }).2
+    join := { task := t.id, attempt := t.joinAttempt, role := step.role, place, phase := step.phase,
+              «from» := if carried then "" else «from», reason := if carried then "" else rejoinReason, carried } }).2
   return st
 
 /-- Go's `settlePass` (`attest.go`), one whole pass of the settle of the attestations: the finish (`finishAttested`),
@@ -582,6 +585,13 @@ def settlePass (st : Stepping) : Stepping := Id.run do
     -- A step's work stands once its row completed, or on a reviewer's own approval (doc.go): a row
     -- of any role not completed, or no row at all (the zero row `rowAt` answers), stands not yet.
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
+      -- A task that implements nothing and waits for attestation before its first join (no joined head, and no run of
+      -- its own at its first attesting place), where a request for changes sent an input back (`returnAttested`), has no
+      -- report of its own that stands: once its inputs pass again (its join ready), it is rejoined, carried, since its
+      -- step never started (LEGION 2026-12-19 11:30:16Z, option (a), INFRA-6532; the skip of the core's
+      -- `settlePass` in `core/workflow/attest.go`).
+      if !implements t && t.joinedHead == "" && !(latestRunAt settled.runs t.id (firstAttesting t)).2 then
+        st := rejoinAttester st ti true
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
     -- A rejected or stale wait rejoins an attester whose own work is on main too, as main's engine does

@@ -4120,6 +4120,120 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			// LEGION 2026-12-19 11:30:16Z (option (a)), the copy's FirstJoinRules.fj_settle_rejoins and
+			// Faults/FirstJoinStalls.lean (ClassifyJoinWait's case (iii), ProgressProof's fj_moves): a request for changes at
+			// x's first join sent a back and wrote x's attestation wait with no joined head; a passed again at a1. The settle
+			// rejoins x: running at its review, waiting for its join at attempt 2, Pass 1, its join carried, since its step
+			// never ran. A Go without the rule skips x at its reviewer's guard, waiting for its attestation for good.
+			name:   "first_join_sent_back_rejoins",
+			start:  firstJoinSentBack(workflow.TaskPassed, ""),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				x := states[0].Tasks[1]
+				if x.State != workflow.TaskRunning || x.Wait != workflow.WaitJoin || x.At != 1 || x.JoinAttempt != 2 ||
+					x.Pass != 1 {
+					t.Errorf("the settle left x %s at %d waiting %q, attempt %d, Pass %d; want it running at 1, waiting "+
+						"for its join at attempt 2, Pass 1", x.State, x.At, x.Wait, x.JoinAttempt, x.Pass)
+				}
+				var carried []bool
+				for _, e := range effects[0] {
+					if e.Kind == workflow.EffectJoin && e.Join.Task == "x" {
+						carried = append(carried, e.Join.Carried)
+					}
+				}
+				if !slices.Equal(carried, []bool{true}) {
+					t.Errorf("the settle's joins of x are carried %v; want one carried join", carried)
+				}
+			},
+		},
+		{
+			// Control, FirstJoinRules.joined_waits: the same state with x's joined head x0. The rule takes only a task with
+			// no joined head, so the settle leaves x waiting for its attestation, with or without the rule.
+			name:   "first_join_joined_head_waits",
+			start:  firstJoinSentBack(workflow.TaskPassed, "x0"),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if x := states[0].Tasks[1]; x.Wait != workflow.WaitAttestation || x.JoinAttempt != 1 || x.Pass != 0 {
+					t.Errorf("the settle left x waiting %q, attempt %d, Pass %d; want it still waiting for its attestation "+
+						"at attempt 1, Pass 0", x.Wait, x.JoinAttempt, x.Pass)
+				}
+			},
+		},
+		{
+			// Control, FirstJoinRules.ran_waits: the same state with a run of x at its review. Its step ran, so this is no
+			// first join, and the settle leaves x waiting for its attestation, with or without the rule.
+			name: "first_join_ran_waits",
+			start: func() workflow.State {
+				s := firstJoinSentBack(workflow.TaskPassed, "")
+				s.Runs = append(s.Runs, workflow.Run{Task: "x", Place: 1, Role: workflow.Reviewer, Claim: "LEG-9/rev",
+					Entry: 1, Given: true})
+				return s
+			}(),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if x := states[0].Tasks[1]; x.Wait != workflow.WaitAttestation || x.JoinAttempt != 1 || x.Pass != 0 {
+					t.Errorf("the settle left x waiting %q, attempt %d, Pass %d; want it still waiting for its attestation "+
+						"at attempt 1, Pass 0", x.Wait, x.JoinAttempt, x.Pass)
+				}
+			},
+		},
+		{
+			// Control, FirstJoinRules.not_ready_waits: the same state with a back at its implementation. x's join is not
+			// ready, so the settle leaves x waiting for its attestation, with or without the rule.
+			name:   "first_join_input_back_waits",
+			start:  firstJoinSentBack(workflow.TaskRunning, ""),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if x := states[0].Tasks[1]; x.Wait != workflow.WaitAttestation || x.JoinAttempt != 1 || x.Pass != 0 {
+					t.Errorf("the settle left x waiting %q, attempt %d, Pass %d; want it still waiting for its attestation "+
+						"at attempt 1, Pass 0", x.Wait, x.JoinAttempt, x.Pass)
+				}
+			},
+		},
+		{
+			// #11141 beside the rule, the copy's FirstJoinRules.unguarded_refuted: the same state with a third task v
+			// that verifies. Nothing re-attests while a task verifies, so the settle holds x for that verifying, its
+			// carried rejoin as any other, and asks no join.
+			name:   "first_join_held_while_verifying",
+			start:  firstJoinBeside(workflow.TaskVerifying),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if x := states[0].Tasks[1]; x.State != workflow.TaskRunning || x.Wait != workflow.WaitVerifying ||
+					x.JoinAttempt != 1 || x.Pass != 0 {
+					t.Errorf("the settle left x %s waiting %q, attempt %d, Pass %d; want it running, waiting for the "+
+						"verifying at attempt 1, Pass 0", x.State, x.Wait, x.JoinAttempt, x.Pass)
+				}
+				for _, e := range effects[0] {
+					if e.Kind == workflow.EffectJoin {
+						t.Errorf("the settle asked a join of %s while v verifies; want none", e.Join.Task)
+					}
+				}
+			},
+		},
+		{
+			// Control, FirstJoinRules.unguarded_control: the same state with v running, so no task verifies, and the
+			// settle rejoins x, its join carried.
+			name:   "first_join_rejoins_beside_running",
+			start:  firstJoinBeside(workflow.TaskRunning),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if x := states[0].Tasks[1]; x.State != workflow.TaskRunning || x.Wait != workflow.WaitJoin ||
+					x.JoinAttempt != 2 || x.Pass != 1 {
+					t.Errorf("the settle left x %s waiting %q, attempt %d, Pass %d; want it running, waiting for its join "+
+						"at attempt 2, Pass 1", x.State, x.Wait, x.JoinAttempt, x.Pass)
+				}
+				var carried []bool
+				for _, e := range effects[0] {
+					if e.Kind == workflow.EffectJoin && e.Join.Task == "x" {
+						carried = append(carried, e.Join.Carried)
+					}
+				}
+				if !slices.Equal(carried, []bool{true}) {
+					t.Errorf("the settle's joins of x are carried %v; want one carried join", carried)
+				}
+			},
+		},
+		{
 			// LEGION 2026-12-17 06:33Z, the copy's Witnesses/UnreadReturn.lean no_run_returns: c passed with its
 			// pull request open, no read of head-c, and no run of c in the current generation (a re-admission
 			// carried it): its read can never be asked, so the settle returns c to its implementation step.
@@ -4951,6 +5065,46 @@ func rejoinRoundReport() workflow.Report { return rejoinRoundReportAt("c1") }
 func rejoinRoundReportAt(head string) workflow.Report {
 	return workflow.Report{Key: "c-review-2", Claim: "v", Role: workflow.Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 2,
 		Commit: head, Summary: "review", Body: `{"review":2}`, Record: "c-review-2", Version: 2, Session: "s-rev"}
+}
+
+// firstJoinSentBack is the copy's FirstJoinRules.fjState: a implements, in state aState with Pass 1 and its passed
+// head a1; x implements nothing, needs a, reviews (attesting) then accepts, runs at its review and waits for its
+// attestation at join attempt 1 with the joined head joined; x's reviewer's row holds a person's request for changes at
+// a1 and no completion; a's fail evidence by x is at entry 0.
+func firstJoinSentBack(aState workflow.TaskState, joined string) workflow.State {
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "LEG-9/impl", Implements: true,
+		Type: workflow.TypeImplementation}
+	review := workflow.LineStep{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: "LEG-9/rev", Attests: true,
+		Type: workflow.TypeReview}
+	accept := workflow.LineStep{Phase: workflow.Accepting, Role: workflow.Architect, Claim: "LEG-9/architect",
+		Type: "acceptance", Owner: true}
+	return workflow.State{Issue: "LEG-9", Tree: "LEG-9", Generation: 2, Owner: "LEG-9/architect", Attests: true,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "a1", Number: 9, Task: "x"},
+		Tasks: []workflow.Task{
+			{ID: "a", Line: []workflow.LineStep{impl}, At: 1, State: aState, Pass: 1, PassedHead: "a1", JoinedHead: "a1",
+				JoinedInputs: []workflow.Input{{Key: "head:a", Head: "a1"}}, PullState: workflow.PullRequestOpen,
+				PullHead: "a1"},
+			{ID: "x", Line: []workflow.LineStep{review, accept}, At: 1, State: workflow.TaskRunning,
+				Wait: workflow.WaitAttestation, Needs: []string{"a"}, JoinedHead: joined, JoinAttempt: 1,
+				PullState: workflow.PullRequestOpen, PullHead: "a1"}},
+		Rows: []workflow.Row{{Task: "x", Place: 1, Role: workflow.Reviewer, Decision: workflow.ReviewDecision{
+			State: workflow.DecisionChangesRequested, Head: "a1", Body: "a is wrong", Person: true}}},
+		Evidence: []workflow.Attestation{{Task: "a", Attester: "x", Position: 1, Attempt: 1, SourceHead: "a1",
+			ReadHead: "a1", Verdict: workflow.VerdictFail}},
+		Runs: []workflow.Run{
+			{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "LEG-9/impl", Entry: 1, Given: true},
+			{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "LEG-9/impl", Entry: 2, Given: true}},
+	}
+}
+
+// firstJoinBeside is the copy's FirstJoinRules.verifyingCase and runningCase: firstJoinSentBack with a passed again,
+// beside a third task v that implements, at its one place, in state vState.
+func firstJoinBeside(vState workflow.TaskState) workflow.State {
+	s := firstJoinSentBack(workflow.TaskPassed, "")
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "LEG-9/impl", Implements: true,
+		Type: workflow.TypeImplementation}
+	s.Tasks = append(s.Tasks, workflow.Task{ID: "v", Line: []workflow.LineStep{impl}, At: 1, State: vState})
+	return s
 }
 
 // lateReviewReport is Faults/LateReportTaken.lean's lateReport: c's reviewer's report of that review, at c1.

@@ -107,7 +107,6 @@ go_binary(
 go_binary(
     name = "cipherd_test_uppercase_off",
     embed = [":cipherd_lib"],
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"github.com/sjawhar/envoy/internal/cipher/config.uppercaseNamesDefault": "off"},
 )
 
@@ -426,12 +425,16 @@ go_test(
 # The tests of cipherd_test's //go:build multiprocess files, in its build with that tag. They take
 # cipherd_test's servers, data and ENVOY_TEST_BINARIES, start several of the brokers Bazel built
 # on that Postgres and reach them on the sandbox's loopback, and the database-skip count runs
-# after them as after cipherd_test.
+# after them as after cipherd_test. Its uncached run took at most 117 s on CI's runners
+# (.github/ci/test-times.json, group runs 50592398535 and 50601219288), so 300 s, the moderate
+# category's ceiling, holds it with room. A deadline above 300 s makes it long or eternal
+# (bazel/sh/defs.bzl's deadline_timeout), and no pull-request run starts such a test
+# (.github/scripts/ci-targets/targets.py's pull_request_left_out).
 # keep
 go_tagged_test(
     name = "cipherd_multiprocess_test",
     of = "cipherd_test",
     check = "//packages/envoy/scripts:database_skips_check",
-    deadline = 1200,
+    deadline = 300,
     tag = "multiprocess",
 )
