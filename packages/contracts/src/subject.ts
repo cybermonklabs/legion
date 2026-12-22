@@ -84,6 +84,23 @@ export function legionStateSubject<Token extends string>(token: Token): LegionSt
   return `${LEGION_NOTICE_TOPIC_PREFIX}${token}${LEGION_STATE_SUFFIX}`;
 }
 
+export type MergeBotRunSubject<
+  Token extends string = string,
+  Event extends string = string,
+> = `${typeof LEGION_NOTICE_TOPIC_PREFIX}${Token}.mergebot.run.${Event}`;
+
+/** An event of a merge bot runner's run for the Legion deployment whose project token is `token`
+ * (`legionProjectToken`): `started`, `finished` or `unavailable`, as
+ * `notifications.legion.<token>.mergebot.run.<event>`. The runner publishes the family, and
+ * the merge bot reads it on its durable of the notification stream. `*` in both places names the
+ * whole family, as a grant or a reader writes it. */
+export function mergeBotRunSubject<Token extends string, Event extends string>(
+  token: Token,
+  event: Event
+): MergeBotRunSubject<Token, Event> {
+  return `${LEGION_NOTICE_TOPIC_PREFIX}${token}.mergebot.run.${event}`;
+}
+
 export const DISPATCH_TOPIC_PREFIX = "notifications.dispatch." as const;
 export const DISPATCH_ISSUE_TOPIC_PREFIX = `${DISPATCH_TOPIC_PREFIX}issue.` as const;
 export const DISPATCH_DOCUMENT_TOPIC_PREFIX = `${DISPATCH_TOPIC_PREFIX}document.` as const;
@@ -625,6 +642,7 @@ export type Subject =
   | LegionNoticeSubject
   | LegionWakeSubject
   | LegionStateSubject
+  | MergeBotRunSubject
   | AgentSubject
   | LegacyAgentSubject
   | RoleSubject
