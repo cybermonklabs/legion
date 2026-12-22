@@ -120,7 +120,12 @@ func (r *importedRig) reviewPullRequestPlan() string {
 func (r *importedRig) walkImported(task string) {
 	r.t.Helper()
 	for !r.done {
-		if r.d.state().Issues[r.key].Phase == phase.Accepting && r.took(task, phase.Accepting) == 0 {
+		// These plans put owner acceptance after the final review, or first when there is no
+		// review. Review completion can return before the mergeability read opens acceptance.
+		// Do not wait for an agent task in that gap: the owner receives a notice, not a task.
+		if r.took(task, phase.Accepting) == 0 &&
+			(r.took(task, phase.Reviewing) > 0 || r.d.state().Issues[r.key].Phase == phase.Accepting) {
+			r.waitPhase(phase.Accepting)
 			r.signOff(r.key)
 			r.walked = append(r.walked, walkedStep{taskStep: taskStep{task: task, phase: string(phase.Accepting)}})
 			continue
