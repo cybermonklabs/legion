@@ -444,10 +444,6 @@ go_test(
     env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES)},  # keep
     services = ["postgres"],  # keep
     shards = 12,  # keep
-    # Its tests that name a source path or the build's commit read them from the tree of the
-    # declared files made a git repository of one commit (source_tree_git, testcheckout), not from
-    # the live checkout.
-    tools = ["source_tree_git"],  # keep
     # //packages/envoy:dispatch_e2e_verified_github_binaries builds this package's test binary as
     # the browser suite's signed-IAP server.
     visibility = ["//packages/envoy:__pkg__"],  # keep
@@ -604,9 +600,17 @@ go_test(
 _FULL_MARGIN_MEMORY_TESTS = ["TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"]
 
 # keep
-_MEMORY_HISTORY_TESTS = [
-    "TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves",
-    "TestVersionsPastTheDecodeCapRebuildTheDocument",
+_MEMORY_HISTORY_TESTS = ["TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves"]
+
+# keep
+_MEMORY_DECODE_CAP_TESTS = ["TestVersionsPastTheDecodeCapRebuildTheDocument"]
+
+# These write-limit tests need no copy of the heavyweight documents other tests share.
+# keep
+_MEMORY_WRITE_LIMIT_TESTS = [
+    "TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold",
+    "TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold",
+    "TestReturnedAnswersCannotGrowADocumentPastWhatOneUploadMayHold",
 ]
 
 # keep
@@ -615,7 +619,7 @@ go_tagged_test(
     of = "dispatch_test",
     args = [
         "-test.skip",
-        anchored(_FULL_MARGIN_MEMORY_TESTS + _MEMORY_HISTORY_TESTS),
+        anchored(_FULL_MARGIN_MEMORY_TESTS + _MEMORY_HISTORY_TESTS + _MEMORY_DECODE_CAP_TESTS + _MEMORY_WRITE_LIMIT_TESTS),
     ],
     deadline = 3600,
     tag = "memory",
@@ -647,6 +651,26 @@ go_test_part(
     ],
 )
 
+# keep
+go_test_part(
+    name = "dispatch_memory_decode_cap_test",
+    of = "dispatch_memory_test",
+    args = [
+        "-test.run",
+        anchored(_MEMORY_DECODE_CAP_TESTS),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "dispatch_memory_write_limits_test",
+    of = "dispatch_memory_test",
+    args = [
+        "-test.run",
+        anchored(_MEMORY_WRITE_LIMIT_TESTS),
+    ],
+)
+
 # The tests of dispatch_test's //go:build multiprocess files, in its build with that tag. It takes
 # dispatch_test's declared binaries (its env), the fleet's and the Legion facts' stamped builds
 # among them, and the Postgres its services start, in the sandbox.
@@ -675,7 +699,6 @@ go_test_part(
         "cpu:16",
         "exclusive-if-local",
     ],
-    tools = ["source_tree_git"],
 )
 
 # keep
@@ -693,7 +716,6 @@ go_test_part(
         "cpu:16",
         "exclusive-if-local",
     ],
-    tools = ["source_tree_git"],
 )
 
 # TEXTSEARCH_REFUSALS, by hand only: tagged manual, so no CI selection names it.
@@ -815,7 +837,7 @@ go_test_part(
         "bun",
         "bun_checkout",
         "go",
-        "source_tree_git",
+        "source_tree",
     ],
 )
 
@@ -832,7 +854,7 @@ go_test_part(
         "bun",
         "bun_checkout",
         "go",
-        "source_tree_git",
+        "source_tree",
     ],
 )
 
