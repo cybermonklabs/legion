@@ -145,5 +145,5 @@ func (s *RepairStep) noteGaveUp(ctx context.Context, now time.Time) error {
 				where lower(h.repo) = lower(n.repo) and h.head_sha = n.head_sha and h.state = 'open')
 		from ci_repair_needs n
 		where n.gave_up_at <= $1
-		order by n.kind, lower(n.repo), n.head_sha, n.object_id, n.object_name, n.attempt, n.gave_up_at`, now)
+		order by n.kind, lower(n.repo), n.head_sha, n.object_id, n.object_name, n.attempt, n.gave_up_at`)
 }
