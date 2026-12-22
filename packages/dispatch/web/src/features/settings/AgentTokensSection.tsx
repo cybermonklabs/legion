@@ -1,4 +1,7 @@
-import { DISPATCH_TOKEN_SCOPES } from "@legion/contracts/dispatch-api-constants";
+import {
+  DISPATCH_TOKEN_SCOPES,
+  isExplicitOnlyScope,
+} from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
@@ -47,6 +50,7 @@ import { settingsSubmitButton } from "./classes";
 import {
   ACT_AS_YOU,
   APPROVE,
+  CHANGE_SETTINGS,
   type DispatchScopeChoice,
   ISSUE_CREATE,
   READ_ONLY,
@@ -92,32 +96,20 @@ const WRITING_SCOPES: readonly DispatchScopeChoice<WritingTokenScope>[] = [
   ACT_AS_YOU,
   APPROVE,
   SET_P0,
+  CHANGE_SETTINGS,
   ISSUE_CREATE,
 ];
 /** Every word the mint form offers, in the order it shows them (`DISPATCH_TOKEN_SCOPES`). */
 const MINT_SCOPES: readonly DispatchScopeChoice<DispatchTokenScope>[] = [
-  ACT_AS_YOU,
-  APPROVE,
-  SET_P0,
-  ISSUE_CREATE,
+  ...WRITING_SCOPES,
   READ_ONLY,
 ];
 
-/** Offer new scopes only once whoami says the caller holds them: an older server cannot grant
- *  a scope it does not name. Held scopes stay in the whole set sent by scopesAfterChoice. */
-function offeredScopes<Id extends DispatchTokenScope>(
-  offered: readonly DispatchScopeChoice<Id>[],
-  offersP0: boolean,
-  offersIssueCreate: boolean
-): readonly DispatchScopeChoice<Id>[] {
-  return offered.filter(
-    ({ id }) => (id !== "p0" || offersP0) && (id !== "issue-create" || offersIssueCreate)
-  );
-}
-
-/** What the mint form starts and resets to, matching Dispatch's current default mint:
- *  `person` and `approve`, independent of the scopes a writing token can hold. */
-const NEW_TOKEN_SCOPES: readonly DispatchTokenScope[] = ["person", "approve"];
+/** What the mint form starts and resets to, matching Dispatch's default mint: the writing token
+ *  scopes without the ones a maker must name (`DISPATCH_EXPLICIT_ONLY_SCOPES`). */
+const NEW_TOKEN_SCOPES: readonly DispatchTokenScope[] = WRITING_TOKEN_SCOPES.filter(
+  (scope) => !isExplicitOnlyScope(scope)
+);
 
 /** The words a token holds, `p0` and `read` among them. The route table carries them as plain
  *  strings; `DISPATCH_TOKEN_SCOPES` is the closed list each is one of, so a word this build does
@@ -129,11 +121,13 @@ function heldScopes(scopes: readonly string[] | null): DispatchTokenScope[] {
 }
 
 /** The whole set after one box is ticked or cleared: the words `offered` draws, in its order, and
- *  after them each word of `held` it does not draw, kept as it is. Until whoami names `p0` or
- *  `issue-create`, a row hides that box but keeps the scope when another box changes.
- *  Ticking Approve ticks Act as you; clearing Act as you clears Approve but leaves the independent
- *  Set P0 and Create issues scopes. Read only excludes Approve, Set P0 and Create issues in both
- *  directions. No box is disabled for these rules: each press is taken, and the others follow it. */
+ *  after them each word of `held` it does not draw, kept as it is. Until whoami names an
+ *  explicit-only scope (`p0`, `settings` or `issue-create`), a row hides that box but keeps the
+ *  scope when another box changes. Ticking Approve ticks Act as you; clearing Act as you clears
+ *  Approve but leaves the independent Set P0, Change settings and Create issues scopes. Read only
+ *  excludes Approve, Set P0, Change settings and Create issues in both directions. The server
+ *  refuses every such pair (400 TOKEN_SCOPES_INPUT). No box is disabled for these rules: each
+ *  press is taken, and the others follow it. */
 function scopesAfterChoice<Id extends DispatchTokenScope>(
   offered: readonly DispatchScopeChoice<Id>[],
   held: readonly Id[],
@@ -147,10 +141,11 @@ function scopesAfterChoice<Id extends DispatchTokenScope>(
       next.add("person");
       next.delete("read");
     }
-    if (scope === "p0" || scope === "issue-create") next.delete("read");
+    if (scope === "p0" || scope === "settings" || scope === "issue-create") next.delete("read");
     if (scope === "read") {
       next.delete("approve");
       next.delete("p0");
+      next.delete("settings");
       next.delete("issue-create");
     }
   } else {
@@ -252,10 +247,12 @@ export function AgentTokensSection(): ReactNode {
     queryKey: whoAmIScopesQueryKey,
     queryFn: () => api.whoAmIScopes(),
   });
-  const offersP0 = callerScopes.data?.includes("p0") === true;
-  const offersIssueCreate = callerScopes.data?.includes("issue-create") === true;
-  const mintScopes = offeredScopes(MINT_SCOPES, offersP0, offersIssueCreate);
-  const writingScopes = offeredScopes(WRITING_SCOPES, offersP0, offersIssueCreate);
+  const offered = <Id extends DispatchTokenScope>(choices: readonly DispatchScopeChoice<Id>[]) =>
+    choices.filter(
+      ({ id }) => !isExplicitOnlyScope(id) || callerScopes.data?.includes(id) === true
+    );
+  const mintScopes = offered(MINT_SCOPES);
+  const writingScopes = offered(WRITING_SCOPES);
   // The form shows a refused mint beside the name it was refused over.
   const createToken = useKeyedWrite({
     inline: true,
