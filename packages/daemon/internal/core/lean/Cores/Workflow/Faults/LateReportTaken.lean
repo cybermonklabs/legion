@@ -59,8 +59,13 @@ theorem namedCode_ne_onMain (inputs : List String) (row : Row) (r : Report) :
 /-- The copy keeps it. -/
 theorem attestCode_takes_late : TakesLateReport attestCode := by
   intro s t row entry r current hown
+  have branch {p : Prop} [Decidable p] {a b : String}
+      (ha : a ≠ "FAILED_INPUTS_ON_MAIN") (hb : b ≠ "FAILED_INPUTS_ON_MAIN") :
+      (if p then a else b) ≠ "FAILED_INPUTS_ON_MAIN" := by
+    split <;> assumption
   simp [attestCode, attestCodeAt, hown]
-  repeat' split <;> first | decide | exact namedCode_ne_onMain _ _ _
+  refine branch (by decide) (branch (branch (by decide) (by decide)) ?_)
+  exact branch (branch (by decide) (by decide)) (namedCode_ne_onMain _ _ _)
 
 /-! ## ClassifyC's state: the reviewer's late report of a merged input -/
 
@@ -89,7 +94,7 @@ def reviewerRow : Row :=
   { (default : Row) with
     task := "c", place := 1, role := Reviewer, record := "rec-rev",
     decision := { (default : ReviewDecision) with
-      state := DecisionChangesRequested, head := "c1", body := "fix a", entry := 1 } }
+      state := DecisionChangesRequested, head := "c1", body := "fix a" } }
 
 def reviewerRun : Run :=
   { (default : Run) with task := "c", place := 1, role := Reviewer, claim := "v", entry := 1, given := true }

@@ -437,8 +437,11 @@ theorem carryLegacyApproval_tasks (st : Stepping) (ti : Nat) (head : String) (di
     split
     · exact Or.inl rfl
     split
-    · rw [rerunAgain_tasks]
-      exact Or.inr rfl
+    · right
+      let reset := { st with s.pullRequest.resetWhy := missingPriorApproval }
+      change (rerunAgain reset ti missingPriorApproval [rolePlace t Reviewer] false).s.tasks =
+        putTask st.s.tasks ti { t with reruns := joinReruns t [rolePlace t Reviewer] }
+      exact rerunAgain_tasks reset ti missingPriorApproval [rolePlace t Reviewer] false
     · exact Or.inl rfl
   · apply Or.inl
     apply carryLegacyApproval_tasks_noSite
