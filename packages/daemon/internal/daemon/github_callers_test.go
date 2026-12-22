@@ -132,7 +132,7 @@ func TestTheBootsAppReadsCountUnderTheirOwnKinds(t *testing.T) {
 	}
 	logins.seen.wantOnly(t, "the boot's logins read", "app_logins")
 	proof := &kindLogins{}
-	if err := proveAppKeys(t.Context(), proof, appauth.NewInstalled(), false, newStartWaits(productionAppCalls()), quietLogger()); err != nil {
+	if err := proveAppKeys(t.Context(), proof.InstalledOwners, appauth.NewInstalled(), false, newStartWaits(productionAppCalls()), quietLogger()); err != nil {
 		t.Fatalf("proveAppKeys: %v", err)
 	}
 	proof.seen.wantOnly(t, "the boot's key proof", "app_key_proof")
