@@ -86,6 +86,11 @@ _LANES_BEFORE = same_test_script(
     "bun run test:main && bun run test:score",
 ) + "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'"
 
+_WARM_PLUGIN_CACHE = """
+bun packages/pi-legion/test/warm-omp-parse-cache.ts \\
+    packages/pi-envoy/extensions/envoy.ts packages/pi-legion/extensions/legion.ts
+"""
+
 # The test file of `test:main` whose rows start containers: rig.sh judge-omp's judges, each in a
 # container of the judge image (rig-judge-omp.test.ts). bun_test_judge_docker runs it, and no other
 # lane's copy holds it.
@@ -351,8 +356,8 @@ _ROW_PROGRAMS_ENV = dict(
 bun_test(
     name = "bun_test_plugin",
     srcs = _PLUGIN_TESTS,
-    before = _LANES_BEFORE + "\n" + "bun packages/pi-legion/test/warm-omp-parse-cache.ts packages/pi-envoy/extensions/envoy.ts packages/pi-legion/extensions/legion.ts\n",
-    bun_args = ["--parallel=12", "--update-timings"],
+    before = _LANES_BEFORE + _WARM_PLUGIN_CACHE,
+    bun_args = ["--parallel=16", "--update-timings"],
     data = _PLUGIN_DATA,
     deadline = 300,
     git_index = "objects",
@@ -387,7 +392,7 @@ bun_test(
 bun_test(
     name = "bun_test",
     srcs = _GO_TESTS,
-    before = _LANES_BEFORE + "\n",
+    before = _LANES_BEFORE + _WARM_PLUGIN_CACHE,
     bun_args = ["--parallel=12", "--update-timings"],
     check = "scripts/dispatch-stack-rows-check.py",
     data = _GO_DATA + _ROW_PROGRAMS.values(),

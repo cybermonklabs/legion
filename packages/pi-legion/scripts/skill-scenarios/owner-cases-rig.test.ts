@@ -1828,6 +1828,13 @@ exit "$status"
     };
   }
 
+  // Every replay owns its checkout and output directories. Wait for all children even when one
+  // rejects so that fixture cleanup cannot race a replay still writing to its directories.
+  async function completeReplays<T extends readonly Promise<unknown>[]>(...runs: T) {
+    await Promise.allSettled(runs);
+    return Promise.all(runs);
+  }
+
   // Catches: a taken plan's task id used as a directory before it is checked, writing outside the
   // run. The valid build and build-api tasks in the next row are the control.
   guardedScenario(
@@ -1866,18 +1873,12 @@ exit "$status"
   guardedScenario(
     "where the source head holds sub-owners, each sub-owner the taken plans name starts after its owner in the same replay, and its plan joins the run's",
     async () => {
-      // Each run has its own checkout, capture, replay process, and output directories.
-      // Wait for every child before asserting so a failed replay cannot race test cleanup.
-      const results = await Promise.allSettled([
+      const [launched, unsupported, refused, failed] = await completeReplays(
         subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE),
         subOwnerRun(LABEL_FEATURES_FIXTURE),
         subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "register-owner": "409" }),
-        subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "status-build": "1" }),
-      ]);
-      const [launched, unsupported, refused, failed] = results.map((result) => {
-        if (result.status === "rejected") throw result.reason;
-        return result.value;
-      });
+        subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "status-build": "1" })
+      );
       expect({ code: launched.replayed.code, stderr: launched.replayed.stderr }).toEqual({
         code: 0,
         stderr: "",
@@ -1984,7 +1985,12 @@ exit "$status"
   guardedScenario(
     "where the run starts sub-owners, the owner is asked the question after the last of them, its session resumed in question/; where it starts none, the owner's session asks it",
     async () => {
-      const launched = await subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
+      const [launched, none, bound, failed] = await completeReplays(
+        subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE),
+        subOwnerRun(LABEL_FEATURES_FIXTURE),
+        subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "bound-owner": "" }),
+        subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "status-question": "1" })
+      );
       expect({ code: launched.replayed.code, stderr: launched.replayed.stderr }).toEqual({
         code: 0,
         stderr: "",
@@ -2008,7 +2014,6 @@ exit "$status"
         )
       ).toBe(TRANSCRIPT);
 
-      const none = await subOwnerRun(LABEL_FEATURES_FIXTURE);
       expect({ code: none.replayed.code, stderr: none.replayed.stderr }).toEqual({
         code: 0,
         stderr: "",
@@ -2017,7 +2022,6 @@ exit "$status"
       expect(existsSync(path.join(none.R, "question"))).toBe(false);
 
       // An owner whose session met its bound is asked nothing, and its sub-owners still start.
-      const bound = await subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "bound-owner": "" });
       expect({ code: bound.replayed.code, stderr: bound.replayed.stderr }).toEqual({
         code: 0,
         stderr: "",
@@ -2026,9 +2030,6 @@ exit "$status"
       expect(bound.caseJson?.subOwners?.question).toBeUndefined();
 
       // A question turn that fails is the run's rig error: no case.json, so no score takes it.
-      const failed = await subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, {
-        "status-question": "1",
-      });
       expect(failed.replayed.code).toBe(1);
       expect(failed.replayed.stderr.trim().split("\n").at(-1)).toBe(
         "owner-cases-run.ts: the owner's question turn exited 1"
@@ -2087,7 +2088,10 @@ exit "$status"
         };
       };
       const revised = `# Plan of ${PLANNED}\n\n${BUILD}\n${taskBlock("review-first", 'steps="reviewer implementer"', "The owner's later task.")}`;
-      const leaked = await scoredRow({ "revised-owner.md": revised });
+      const [leaked, kept] = await completeReplays(
+        scoredRow({ "revised-owner.md": revised }),
+        scoredRow({})
+      );
       // The sub-owner's write is an edit, and the text it stored holds the owner's revision.
       expect(leaked.writes.map(({ method, path: route }) => `${method} ${route}`).at(-1)).toMatch(
         /^POST \/api\/v1\/artifacts\/[^/]+\/edits$/
@@ -2098,7 +2102,6 @@ exit "$status"
           `the owner wrote ${PLANNED}'s plan.md at line 3 of case/dispatch-writes.jsonl, after its planning part ended at line 2, and the sub-owner of task build wrote that document again at line 4, a state stored over the owner's later write`
         ),
       });
-      const kept = await scoredRow({});
       expect(
         kept.row.outcome === "scored" ? clauseOf(kept.row.clauses, "review-step") : kept.row
       ).toMatchObject({
@@ -2205,7 +2208,10 @@ exit "$status"
         };
       };
 
-      const revised = await joinedRun({ "owner.md": JOINED_PLAN, "question.md": KEYED_JOIN_PLAN });
+      const [revised, refusedPlan] = await completeReplays(
+        joinedRun({ "owner.md": JOINED_PLAN, "question.md": KEYED_JOIN_PLAN }),
+        joinedRun({ "owner.md": KEYED_JOIN_PLAN })
+      );
       // The question turn stored a second version of the owner's plan document, which no check of
       // the case's plan may read.
       expect(revised.stored).toHaveLength(2);
@@ -2224,7 +2230,6 @@ exit "$status"
       expect(revised.row.outcome === "scored" ? revised.row.refused : revised.row).toEqual([]);
 
       // The control: the owner's own plan joins a keyed role, and the label refuses it.
-      const refusedPlan = await joinedRun({ "owner.md": KEYED_JOIN_PLAN });
       expect(refusedPlan.stored).toHaveLength(1);
       expect(refusedPlan.checks?.[0]).toMatchObject({
         request: { version: 1, latestVersion: 1 },
