@@ -6,7 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/tlstimeout"
 
-	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 )
 
 // ghTLSTimeouts records a TLS handshake timeout of the request relay, or a guard read

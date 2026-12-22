@@ -9,7 +9,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"

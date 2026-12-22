@@ -8,7 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 
-	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )

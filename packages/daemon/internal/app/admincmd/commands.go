@@ -3,7 +3,7 @@ package admincmd
 import (
 	"io"
 
-	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/spf13/cobra"
 )

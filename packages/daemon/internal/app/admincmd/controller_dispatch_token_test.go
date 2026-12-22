@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/tlstimeout"
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
-	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 )
 
 // provesAnIdentity has the operator's machine prove a Kubernetes identity of its own at broker,

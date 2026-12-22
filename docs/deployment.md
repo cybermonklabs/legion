@@ -1811,8 +1811,8 @@ The switch is one sudo rule, which the operator writes and the daemon never inst
 legion ALL=(legion-pane) NOPASSWD:SETENV: /usr/local/bin/legion worker-shim *
 ```
 
-`legion` is the daemon's own Unix user, `legion-pane` the pane user, and the path is the very
-`legion` binary the daemon runs (`readlink /proc/<the daemon's pid>/exe` prints it).
+`legion` is the daemon's own Unix user, `legion-pane` the pane user, and the path names the
+`legion` binary installed beside `legiond`.
 Write it in a file of its own under `/etc/sudoers.d`, mode 0440, and check it with `visudo -c`.
 Leave I/O logging off for the rule, with no `log_input`, `log_output` or I/O plugin applying to it: the end of a helper that does not stop needs sudo to run the helper in sudo's own session, as the paragraphs on each act's bound below say.
 `NOPASSWD` is needed because nobody is at a terminal to type a password, and `SETENV` because the

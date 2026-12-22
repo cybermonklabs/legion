@@ -15,9 +15,9 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/api",
-        "//packages/daemon/internal/app/clicmd",
         "//packages/daemon/internal/appauth",
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/clicmd",
         "//packages/daemon/internal/clikit",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/daemon",
@@ -62,9 +62,9 @@ go_test(
     embed = [":admincmd"],
     deps = [
         "//packages/daemon/internal/api",
-        "//packages/daemon/internal/app/clicmd",
         "//packages/daemon/internal/app/legiontest",
         "//packages/daemon/internal/appauth",
+        "//packages/daemon/internal/clicmd",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/daemon",
         "//packages/daemon/internal/execfile",

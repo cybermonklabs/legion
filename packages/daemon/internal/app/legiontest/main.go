@@ -3,7 +3,7 @@ package legiontest
 import (
 	"os"
 
-	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 

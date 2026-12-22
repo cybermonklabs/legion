@@ -13,8 +13,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 )
 
 // `legion issue status <issue> <status>` is the operator's: without --operator-token-file it is a

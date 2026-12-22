@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net"
-	"os"
 	"strconv"
 	"time"
 
@@ -234,7 +233,7 @@ func storeOpenLongest(retry bootprobe.Retry) time.Duration {
 //
 // release names the build the daemon runs in every request its Dispatch client makes
 // (`legion-daemon/<release>`); empty names none.
-// paneLegion names the executable the tmux runtime and pane launchers use.
+// paneLegion is the installed legion that the tmux runtime, launchers, and pane-user probes use.
 func Run(ctx context.Context, cfg config.Config, log *slog.Logger, listener net.Listener, release, paneLegion string) error {
 	return run(ctx, cfg, log, overrides{listen: handed(listener), release: release, paneLegion: paneLegion})
 }
@@ -262,13 +261,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	ctx = pods.WithClaimRoles(ctx, pods.ClaimRolesOf(cfg.Deployment()))
 	if log == nil {
 		log = slog.Default()
-	}
-	if cfg.Runtime.Name == "tmux" && o.paneLegion == "" {
-		var err error
-		o.paneLegion, err = os.Executable()
-		if err != nil {
-			return fmt.Errorf("resolve legion for the pane launcher: %w", err)
-		}
 	}
 	logConsumerNames(log, cfg.ConsumerNames)
 	// The id of this daemon run, minted once at the process's start: every state event the run

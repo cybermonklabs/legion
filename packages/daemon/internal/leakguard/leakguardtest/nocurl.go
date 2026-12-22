@@ -60,8 +60,8 @@ const NoNetworkLinked = "-X main.leakguardCurl=" + NoCurl + " -X main.leakguardL
 // assignments need no quoting; quotes inside them and all backslashes are literal.
 func LegionLinkFlags(roleState, stamps, list, check, deadline string) string {
 	flags := NoNetworkLinked + " -X " + quoteLinkerAssignment("main.ghRoleStateBase="+roleState) +
-		" -X github.com/sjawhar/legion/daemon/internal/app/clicmd.TLSTimeoutCurl=" + NoCurl +
-		" -X " + quoteLinkerAssignment("github.com/sjawhar/legion/daemon/internal/app/clicmd.TLSTimeoutStampDir="+stamps) +
+		" -X github.com/sjawhar/legion/daemon/internal/clicmd.TLSTimeoutCurl=" + NoCurl +
+		" -X " + quoteLinkerAssignment("github.com/sjawhar/legion/daemon/internal/clicmd.TLSTimeoutStampDir="+stamps) +
 		" -X " + quoteLinkerAssignment("main.prepushRepositoriesFile="+list) + " -X " + quoteLinkerAssignment("main.prepushCheckPath="+check)
 	if deadline != "" {
 		flags += " -X " + quoteLinkerAssignment("github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline="+deadline)

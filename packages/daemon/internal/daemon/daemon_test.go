@@ -136,6 +136,13 @@ func bootEnviron(cfg config.Config, o overrides) overrides {
 	if o.environ == nil && cfg.Runtime.Name == "tmux" {
 		o.environ = tmuxBootEnviron(cfg.StateDir)
 	}
+	if o.paneLegion == "" && cfg.Runtime.Name == "tmux" {
+		var err error
+		o.paneLegion, err = os.Executable()
+		if err != nil {
+			panic(fmt.Errorf("resolve the test executable for the pane launcher: %w", err))
+		}
+	}
 	// A nil environment is the test process's own, whose AGENT_SECRETS_URL, on a dev box, names
 	// the production broker.
 	if cfg.DispatchTokenBroker && (o.environ == nil || !slices.ContainsFunc(o.environ, func(entry string) bool { return strings.HasPrefix(entry, "AGENT_SECRETS_URL=") })) {

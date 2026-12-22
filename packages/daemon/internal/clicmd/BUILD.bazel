@@ -9,7 +9,7 @@ go_library(
         "group.go",
         "run.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/app/clicmd",
+    importpath = "github.com/sjawhar/legion/daemon/internal/clicmd",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/api",

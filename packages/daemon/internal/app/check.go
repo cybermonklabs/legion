@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/pause"
@@ -151,10 +152,18 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	if err == nil {
 		applyLinkedPlugins(&cfg)
 	}
+	var paneLegion string
+	if err == nil && cfg.Runtime.Name == "tmux" && cfg.Runtime.Tmux != nil && cfg.Runtime.Tmux.PaneUser != "" {
+		paneLegion, err = clikit.Sibling("legion")
+		if err != nil {
+			redact.PrintRefusal(stderr, "legion config check: resolve pane executable", err)
+			return 1
+		}
+	}
 	var checked daemon.CheckedNATS
 	var warnings []string
 	if err == nil {
-		checked, warnings, err = daemon.CheckStart(cfg, os.Environ())
+		checked, warnings, err = daemon.CheckStart(cfg, os.Environ(), paneLegion)
 	}
 	if err != nil {
 		redact.PrintRefusal(stderr, "legion config check", err)

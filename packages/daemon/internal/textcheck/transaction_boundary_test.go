@@ -695,13 +695,11 @@ func moduleDir(t *testing.T) string {
 	return testcheckout.In(t, filepath.Join("..", ".."))
 }
 
-// plantedFile is one file of package daemon that no build sees, kept in testdata/planted, which
-// the guard loads in an overlay as if it were in internal/daemon; and the function each of its
-// marked lines is in. Each line marked "reported" must be listed with its rule, and nothing else
-// of it.
+// plantedFile describes a source under testdata/planted, the package the guard must discover
+// to see its overlay, and the function each marked line is in.
 type plantedFile struct {
-	name     string
-	function func(mark string) string
+	dir, pkg, name string
+	function       func(mark string) string
 }
 
 // plantedDir holds the planted sources, relative to the module. go build, go vet and Gazelle skip
@@ -710,19 +708,19 @@ var plantedDir = filepath.Join("internal", "textcheck", "testdata", "planted")
 
 var plantedFiles = []plantedFile{
 	// Calls outside the boundary of every receiver kind, and the forms inside it.
-	{"planted_transaction.go", func(mark string) string {
+	{"internal/daemon", "daemon", "planted_transaction.go", func(mark string) string {
 		if mark == "L9" {
 			return "apply"
 		}
 		return "plantedOwner"
 	}},
-	// pgx imported into the file's own scope, so its opener is named with no selector.
-	{"planted_dot_transaction.go", func(string) string { return "plantedDotOwner" }},
+	// This dot import also proves the guard discovers cmd/legiond, which legion does not link.
+	{"cmd/legiond", "main", "planted_dot_transaction.go", func(string) string { return "plantedDotOwner" }},
 	// Transaction bodies, one passed straight to store.Transact, one a wrapper runs, one
 	// store.ReadOnly runs and one a named function given where a body goes, that pass contexts from
 	// outside the body to calls inside it and inside literals nested in it (R4), beside the forms R4
 	// admits.
-	{"planted_context_transaction.go", func(mark string) string {
+	{"internal/daemon", "daemon", "planted_context_transaction.go", func(mark string) string {
 		if mark == "L23" {
 			return "plantedNamedBody"
 		}
@@ -752,7 +750,8 @@ func TestNoTransactionOrStatementBypassesTheBoundary(t *testing.T) {
 	overlay := map[string][]byte{}
 	var want []string
 	for _, file := range plantedFiles {
-		planted := filepath.Join(dir, "internal", "daemon", file.name)
+		rel := file.dir + "/" + file.name
+		planted := filepath.Join(dir, filepath.FromSlash(rel))
 		if _, err := os.Stat(planted); err == nil {
 			t.Fatalf("%s exists on disk; the planted file is an overlay only", planted)
 		}
@@ -766,7 +765,7 @@ func TestNoTransactionOrStatementBypassesTheBoundary(t *testing.T) {
 			if mark == nil {
 				continue
 			}
-			want = append(want, "internal/daemon/"+file.name+":"+strconv.Itoa(number+1)+" "+mark[2]+" in daemon."+file.function(mark[1]))
+			want = append(want, rel+":"+strconv.Itoa(number+1)+" "+mark[2]+" in "+file.pkg+"."+file.function(mark[1]))
 		}
 	}
 	if len(want) != 40 {
