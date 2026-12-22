@@ -870,7 +870,10 @@ var ErrInterestTopicsNotMerged = errors.New("the interest record changed under e
 // leaves no chunk behind. A first read that finds no record is made again from the stream's leader
 // before it is believed: a direct get can reach a copy of the bucket that has not applied the
 // write that stored the row a moment ago, and believing it would leave a deregistered session
-// following every topic it had.
+// following every topic it had. So is a first read the cache answers at revision 0: the copy holds
+// that row from a bucket a watch has since moved off, before the new bucket's read began
+// (kvwatch.Copy.FenceFor), and a write at revision 0 creates the key, which only a registration
+// does.
 //
 // A write ctx abandoned may still land after this answer, and that is safe for the reason a
 // registration's conditional write is: it stores over the one revision it read, so it cannot
@@ -892,6 +895,8 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 		read, revision, err := r.readRow(ctx, sessionID, from)
 		switch {
 		case errors.Is(err, nats.ErrKeyNotFound) && from != readLeader:
+			continue
+		case err == nil && from == readCache && revision == 0:
 			continue
 		case errors.Is(err, ErrMalformedInterest) && len(topics) == 0:
 			deleted, err := r.deleteInterestAt(ctx, sessionID, revision, read.layout, sent)
