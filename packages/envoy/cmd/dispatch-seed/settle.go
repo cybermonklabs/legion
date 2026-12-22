@@ -50,7 +50,9 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	// truncate added here would only duplicate that drain.
 	//
 	// The document_search fill runs before the search table's drain: each row it rewrites queues
-	// its document in search_items_queue, which the drain empties.
+	// its document in search_items_queue, which the drain empties. Both are the server's own store
+	// passes, run over the database's form (seedRun.form): a database seeded with --no-migrate
+	// holds the previous release's schema, which has no version form table.
 	if err := r.settleDocumentSearchFill(ctx); err != nil {
 		return err
 	}
@@ -87,9 +89,11 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 // then read a database the server was still writing. It is a step of its own, after every step
 // that writes an event and before the settle step's checks, so that settleOwedWork's check
 // (checkKeywordFillCaughtUp) refuses a cursor it finds behind rather than fill it again.
+// The fill uses seedRun.form, including when --no-migrate leaves the database without the version
+// form's table.
 func (r *seedRun) settleKeywordFill(ctx context.Context) error {
 	started := time.Now()
-	if err := textversions.FillToHorizonUnpaced(ctx, r.database, events.NewHorizon(r.database.Pool)); err != nil {
+	if err := textversions.FillToHorizonUnpaced(ctx, r.database, events.NewHorizon(r.database.Pool), r.form); err != nil {
 		return fmt.Errorf("run the keyword fill: %w", err)
 	}
 	cursor, newest, err := r.keywordFillStanding(ctx)
@@ -182,10 +186,11 @@ func (r *seedRun) checkNoIssueAsksOwed(ctx context.Context) error {
 // an equal number. Each of those writes fires 20261201082432's trigger, which queues the document
 // for the search table (settleSearchItems drains it), and 20261101182522's, which queues its
 // terms for the related-terms refresh (buildTermStatistics empties it). A server whose boot found
-// the record not done would make those writes, and fill those queues, itself.
+// the record not done would make those writes, and fill those queues, itself. The fill runs over
+// the database's form (seedRun.form).
 func (r *seedRun) settleDocumentSearchFill(ctx context.Context) error {
 	started := time.Now()
-	written, err := r.database.FillDocumentSearch(ctx)
+	written, err := r.database.FillDocumentSearch(ctx, r.form)
 	if err != nil {
 		return fmt.Errorf("run the document_search fill: %w", err)
 	}
@@ -200,7 +205,7 @@ func (r *seedRun) settleDocumentSearchFill(ctx context.Context) error {
 // row of every searchable item, as the server's batch reads and writes it, and a server started
 // on the seeded database finds the queue empty. Its fill finds nothing either: the migration that
 // made the fill's record ran on the empty database, which holds no searchable item, and recorded
-// the fill done (20261201082431).
+// the fill done (20261201082431). The drain runs over the database's form (seedRun.form).
 func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	var total int
 	if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&total); err != nil {
@@ -208,7 +213,7 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	}
 	started := time.Now()
 	for done := 0; ; {
-		taken, err := r.database.DrainSearchItemsQueue(ctx)
+		taken, err := r.database.DrainSearchItemsQueue(ctx, r.form)
 		if err != nil {
 			return fmt.Errorf("drain the search items queue after %d of its %d rows: %w", done, total, err)
 		}
