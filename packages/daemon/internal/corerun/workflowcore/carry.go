@@ -280,7 +280,8 @@ func holdEnd(o workflow.Owe) bool {
 // reenterReview): the task's place entered again, not moved back, with no reason, no failed input
 // and no report, since the step it enters again ran before and no move carried a report to it.
 func reentry(o workflow.Owe) bool {
-	return o.Failed.Input == "" && !o.MovedBack && o.Reason == "" && o.Report == (workflow.Handoff{})
+	return o.Phase == workflow.Reviewing && o.Failed.Input == "" && !o.MovedBack && o.Reason == "" &&
+		o.Report == (workflow.Handoff{})
 }
 
 // reportOf is the report row a start or a held start of o carries, read on on's line, and the phase
@@ -307,11 +308,8 @@ func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) 
 	return c.handoffOf(ctx, tx, on, o.Report)
 }
 
-// reportBefore is the report a start at place of on's task carries where the step it starts ran
-// before and no move carried a report to it (reentry): the completed row of the step before place,
-// newest completion first, and the phase of that step, as the ordinary entry of place carried it; or,
-// where the record holds no completion of that step, no row and the phase of place. A role's row of
-// no step stands for its step's row, as in handoffOf.
+// reportBefore reads the preceding step's own row. A role's unscoped row stands for that step
+// only before its own row exists, just as when the ordinary entry reads the report.
 func (c Core) reportBefore(ctx context.Context, tx pgx.Tx, on owed, place int64) (record.PhaseRow, phase.Phase, error) {
 	if place < 1 || place > int64(len(on.line.phases)) {
 		return record.PhaseRow{}, "", fmt.Errorf("start task %s of %s again: its line has no place %d", on.line.task.Task, on.issue.Key, place)
@@ -324,25 +322,11 @@ func (c Core) reportBefore(ctx context.Context, tx pgx.Tx, on owed, place int64)
 	if err != nil {
 		return record.PhaseRow{}, "", err
 	}
-	var found record.PhaseRow
-	held := false
-	for _, row := range rows {
-		noStep := row.StepTask == "" && row.StepPlace == 0
-		if row.Role != on.line.role(before) || row.StepTask != on.line.task.Task && !noStep || !row.Completed() && row.CompletedAt.IsZero() {
-			continue
-		}
-		at := on.line.rowPlace(row)
-		if noStep && row.StepTask != on.line.task.Task {
-			at = on.line.placeOfRole(row.Role)
-		}
-		if at == before && (!held || row.CompletedAt.After(found.CompletedAt)) {
-			found, held = row, true
-		}
-	}
-	if !held {
+	row, _ := record.StepRowOf(rows, on.line.role(before), on.line.task.Task, int(before))
+	if !row.Completed() && row.CompletedAt.IsZero() {
 		return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[place-1], nil
 	}
-	return found, on.line.phases[before-1], nil
+	return row, on.line.phases[before-1], nil
 }
 
 // failedReason is the reason of the start of a returned task, from why the core returned it (f) and,
