@@ -407,29 +407,58 @@ func TestTwoObservationsOfOneCloseQueueOneBranchRead(t *testing.T) {
 	}
 }
 
-func TestAClosedPullRequestFromBeforeTheRunIsNotAnInRunClose(t *testing.T) {
+// A read finds the own pull request of the issue's task closed at a time before the run began,
+// while the record holds it open (its close event lost). Where the task stands at its merge, the
+// earlier run's clear keeps the row: the close is the task's whatever its date, so the row is held
+// closed and the close is decided as a close of the run, here by the branch read it queues, whose
+// end tells the architect `pr-closed-unmerged`. Where the task stands at any other step, the clear
+// takes the row as before: the close records nothing and queues nothing.
+func TestAClosedPullRequestFromBeforeTheRunIsTheTasksCloseOnlyAtItsMerge(t *testing.T) {
 	t.Parallel()
-	for _, reader := range []string{"per-issue", "ladder", "batch"} {
-		t.Run(reader, func(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		seed   func(*testing.T, *store.Pool)
+		at     phase.Phase
+		reader string
+	}{
+		{"at its merge/per-issue", seedObservationMerge, phase.Merging, "per-issue"},
+		{"at its merge/ladder", seedObservationMerge, phase.Merging, "ladder"},
+		{"at its merge/batch", seedObservationMerge, phase.Merging, "batch"},
+		{"control: implementing/per-issue", func(t *testing.T, pool *store.Pool) {
+			seedCapture(t, pool, phase.Implementing, "in_progress")
+		}, phase.Implementing, "per-issue"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			closedAt := captureHeadUpdated.Add(time.Hour)
 			startedAt := closedAt.Add(time.Hour)
 			updatedAt := startedAt.Add(time.Hour)
 			answer := closedAnswer(t, observedPull(t, cleanPull, "code", updatedAt, false), closedAt)
-			rig := newReadRig(t, seedObservationMerge, func(int32) pullAnswer { return answer })
+			rig := newReadRig(t, tc.seed, func(int32) pullAnswer { return answer })
 			if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 				return record.NewStore().MarkRunStarted(ctx, tx, "CAPTURE-1", 1, "CAPTURE-1", startedAt, false)
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if err := readObservationReader(context.Background(), rig, reader); err != nil {
+			if err := readObservationReader(context.Background(), rig, tc.reader); err != nil {
 				t.Fatal(err)
 			}
 			at, pr := capturePhase(t, rig.pool)
-			if pr != nil || at != phase.Merging {
-				t.Fatalf("a close before the run, updated after it: phase %s, pull request %+v; want the old row removed and phase unchanged", at, pr)
+			reads := outboxRowsOfKind(t, rig.pool, "CAPTURE-1", record.OutboxKindPullRequestBranchRead)
+			if tc.at != phase.Merging {
+				if pr != nil || at != tc.at || reads != 0 {
+					t.Fatalf("a close before the run of a task in %s: phase %s, pull request %+v, %d branch reads; want the row removed, the phase unchanged and no read",
+						tc.at, at, pr, reads)
+				}
+				return
 			}
-			if got := outboxRowsOfKind(t, rig.pool, "CAPTURE-1", record.OutboxKindPullRequestBranchRead); got != 0 {
-				t.Fatalf("a close before the run queued %d branch reads, want none", got)
+			if pr == nil || pr.State != record.PullRequestClosed || at != phase.Merging || reads != 1 {
+				t.Fatalf("a close before the run of a task at its merge: phase %s, pull request %+v, %d branch reads; want the row kept closed, merging and one branch read",
+					at, pr, reads)
+			}
+			applyFact(t, rig.pool, "outbox", "branch-read", intake.PullRequestBranchReadDone{Issue: "CAPTURE-1", Generation: 1,
+				Repo: "acme/widgets", Number: 86}, rig.w.handlers...)
+			if told := noticeReasons(t, rig.pool, "pr-closed-unmerged"); len(told) != 1 || !strings.Contains(told[0], "acme/widgets#86") {
+				t.Fatalf("the branch read's end told the architect %q; want one pr-closed-unmerged of acme/widgets#86", told)
 			}
 		})
 	}

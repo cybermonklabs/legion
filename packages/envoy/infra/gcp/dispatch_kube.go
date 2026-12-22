@@ -160,11 +160,10 @@ func dispatchSpread(selector *metav1.LabelSelectorArgs) (*corev1.AffinityArgs, c
 
 // secretChecksum is a component Secret's resourceVersion, stamped as checksum/<secret name> on the
 // pod template of every Deployment whose containers read that Secret through their environment,
-// which a running container never re-reads. The Kubernetes provider replaces a Secret whose data
-// changes (the component leaves enableSecretMutable off), and the replacement's new
-// resourceVersion changes the annotation, so the pods roll once the new Secret exists; an
-// unchanged Secret keeps its version, so the annotation never plans a roll by itself. Secrets the
-// component does not own (the NATS seed, the GitHub App key) carry no checksum.
+// which a running container never re-reads. The resourceVersion changes when the provider
+// updates the Secret, so the pods roll after the update. An unchanged Secret keeps its version
+// and rolls no pod. Secrets the component does not own (the NATS seed, the GitHub App key) carry
+// no checksum.
 func secretChecksum(secret *corev1.Secret) pulumi.StringOutput {
 	return secret.Metadata.ResourceVersion().Elem()
 }
@@ -456,17 +455,16 @@ type dispatchAccountUIDs struct{ app, listener pulumi.StringOutput }
 // them without natsAudience. It answers with both accounts' uids.
 func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, args *DispatchArgs, s dispatchSettings, cloud *dispatchCluster, database *dispatchDatabase) (dispatchAccountUIDs, error) {
 	dispatch := dispatchType + " " + name
-	// The provider is the component's own, so it can promise mutable ConfigMaps: pulumi-kubernetes
-	// replaces a ConfigMap whose data changes otherwise, deleting it first, and a front-door pod
-	// scheduled in that window fails to mount its serve config, ConfigMap <hostname>-serve. The
-	// update in place rolls no pod, and needs none (newDispatchFrontDoor says why). Its
-	// clusterIdentifier is the cluster half's: dispatchCluster.clusterIdentifier says when it is set
-	// and why.
+	// Without mutable ConfigMaps and Secrets, Pulumi deletes a fixed-name object before
+	// recreating it. Pods starting in that gap cannot mount their serve config or read credentials.
+	// A serve config update needs no pod rollout (see newDispatchFrontDoor).
+	// The cluster half decides when to set clusterIdentifier and why.
 	provider, err := kubernetes.NewProvider(ctx, s.hostname+"-kubernetes", &kubernetes.ProviderArgs{
 		Kubeconfig:             cloud.kubeconfig,
 		ClusterIdentifier:      cloud.clusterIdentifier,
 		EnableServerSideApply:  pulumi.Bool(true),
 		EnableConfigMapMutable: pulumi.Bool(true),
+		EnableSecretMutable:    pulumi.Bool(true),
 	}, pulumi.Parent(comp))
 	if err != nil {
 		return dispatchAccountUIDs{}, err

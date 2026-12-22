@@ -147,8 +147,9 @@ func TestTheTwoBootRecordersOfAPullRequest(t *testing.T) {
 // A boot recorder that skips serialization (testpg.TransactUnserialized) must not take the project
 // barrier from its workflow handler. A normal fact can already hold the barrier and be waiting for
 // the recorder's identity key.
+//
+//nolint:paralleltest // intake.UseTestHooksFor changes the hook for #86, which other tests use.
 func TestUnserializedBootRecorderDoesNotDeadlockWithSerializedFact(t *testing.T) {
-	// Not parallel: intake.UseTestHooksFor changes the hook for #86, which other tests use.
 	r := heldReadsRig(t, &atomic.Bool{})
 	ctx, cancel := context.WithTimeout(t.Context(), recorderHoldBound)
 	var facts sync.WaitGroup

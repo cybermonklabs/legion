@@ -11,15 +11,17 @@ import (
 
 // TestRunIssueResolvedFillStopsWhenItsProgressRowIsGone verifies that RunIssueResolvedFill logs
 // one error and exits when issue_resolved_fill has no row, rather than retrying forever.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which RunIssueResolvedFill writes its error lines to.
 func TestRunIssueResolvedFillStopsWhenItsProgressRowIsGone(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault), which RunIssueResolvedFill writes its error lines to.
 	fillStopsWhenProgressGone(t, "delete from issue_resolved_fill", "RunIssueResolvedFill", &store.IssueResolvedFill)
 }
 
 // TestRunIssueResolvedFillStopsWhenItsProgressTableIsGone verifies the same stop when the
 // issue_resolved_fill table itself is absent (SQLSTATE 42P01).
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which RunIssueResolvedFill writes its error lines to.
 func TestRunIssueResolvedFillStopsWhenItsProgressTableIsGone(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault), which RunIssueResolvedFill writes its error lines to.
 	fillStopsWhenProgressGone(t, "drop table issue_resolved_fill", "RunIssueResolvedFill", &store.IssueResolvedFill)
 }
 
