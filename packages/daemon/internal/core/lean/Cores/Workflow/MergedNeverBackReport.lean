@@ -340,11 +340,7 @@ theorem pre_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hN :
     rw [closeOwed_eq]
     exact KeepsMerged.mk (KeepsMerged.refl _ hN) rfl
   | keep _ _ _ ih => exact KeepsMerged.keepAttestations ih
-  | merger _ _ ih =>
-    unfold mergerCompleted
-    dsimp only
-    rw [emit_eq]
-    exact KeepsMerged.mk ih rfl
+  | merger _ _ _ ih => exact KeepsMerged.mergerCompleted ih
   | plain f hq hp ih =>
     rw [emit_eq]
     exact KeepsMerged.mk ih rfl

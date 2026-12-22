@@ -9,10 +9,9 @@ starts apart `OccupantsApart`, and distinct task ids) holds after three events o
 - `delivered_keeps`: a delivery closes the owed starts it names (`closeOwed`), which starts nothing.
 - `agentAvailable_keeps`: an agent-available fact, or a held start's work point. Each stale held start is mooted;
   each held start the event starts is held again (`holdsStart`, its task in a state other than running) or entered
-  ready (`enterReady … true …`). The ready entry puts in the occupant `rememberRunningAgent` records, whose names are
-  the agent the release read free: `agentWaitReady` found no other occupant, not held by its children, under the
-  agent the start runs as (`ready_facts`). Each release changes the occupants the next waiter reads, so the loop
-  carries `AgentInv` from one waiter to the next.
+  ready (`enterReady … true …`). For a non-merge ready entry, `agentWaitReady` checked that no other occupant
+  holds the agent this start runs as (`ready_facts`). A merge instead checks the tasks and adds no occupant to
+  the snapshot. The loop carries `AgentInv` from one waiter to the next.
 - `pullRequest_keeps`: a pull request event changes only the pull request, tells the owner, or moves the
   implementing task on, which `moveOn_keeps` (`StartAgentMove.lean`) covers.
 
@@ -94,21 +93,21 @@ theorem holdsStart_free {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {re
   · rw [holdsStart_retro (reason := reason) rfl hr] at hh
     simp at hh
 
-/-- A held start's ready entry at a merge the issue may take: the task verifies, and no occupant is put in. -/
+/-- Taking a merge marks its task done or verifying and removes its snapshot occupant. -/
 theorem enterReady_take_fields (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
     (c : Handoff) (reason : String) (failed : FailedInput)
     (ht : (step.phase == Merging && takesMergeAtMove st.s t) = true) :
     (enterReady st t step claim mb c reason default true failed fresh).s.tasks =
-        st.s.tasks.set (taskIndex st.s.tasks t.id).1 { t with state := TaskVerifying } ∧
+        st.s.tasks.set (taskIndex st.s.tasks t.id).1
+          { t with state := if lastToFinish st.s.tasks t.id then TaskVerifying else TaskDone } ∧
       (enterReady st t step claim mb c reason default true failed fresh).s.owed =
         st.s.owed.filter (fun o => !(o.task == t.id && o.place == t.«at» && o.role == step.role)) ∧
-      (enterReady st t step claim mb c reason default true failed fresh).s.runningAgents = st.s.runningAgents ∧
+      (enterReady st t step claim mb c reason default true failed fresh).s.runningAgents = leftAgents st.s t.id ∧
       (enterReady st t step claim mb c reason default true failed fresh).s.runningAgentsKnown =
         st.s.runningAgentsKnown ∧
       (enterReady st t step claim mb c reason default true failed fresh).s.ownArchitect = st.s.ownArchitect := by
-  rw [enterReady_agent_take st t step claim mb c reason default failed ht]
-  unfold takeMerge
-  simp only [Id.run_bind, Id.run_pure, putTask, tellEnded_default, emit_eq]
+  rw [enterReady_agent_take st t step claim mb c reason default failed ht, takeMerge_eq, tellEnded_default]
+  simp only [emit_eq, putTask, forgetRunningAgent_left]
   refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> first | trivial | rfl
 
 /-- A held start's ready entry at a merge already in the issue's base: the task stays, and no occupant is put in. -/
@@ -170,14 +169,14 @@ theorem invalidAgentWait_wants {s : State} {w : AgentWaiter} (h : invalidAgentWa
   · rw [ite_eq_left hk] at h
     exact absurd h (by decide)
 
-/-- What a release reads of the held start `i` it starts: its task is at a place of the list, the start's claim is
-the step's, and no other occupant, not held by its children, shares the agent the start runs as. -/
+/-- A ready held start still names the task's step and claim. For a non-merge step the read also rules out a
+matching running-agent occupant; a merge instead checks occupancy from the tasks. -/
 theorem ready_facts {s : State} {i : Nat} {w : AgentWaiter} {t : Task} (hk : s.runningAgentsKnown = true)
     (hw : s.agentWaiters.getD i default = w) (ht : s.tasks.getD (taskIndex s.tasks w.task).1 default = t)
     (hv : invalidAgentWait s w = "") (hr : agentWaitReady s i = true) :
     (taskIndex s.tasks w.task).1 < s.tasks.length ∧ claimOf s t t.«at» = w.claim ∧
-      ∀ b ∈ s.runningAgents, b.task ≠ t.id → b.childrenHeld = false →
-        agentsMatch (startIdentity s t (stepAt t t.«at»).1 w.claim) ⟨b.agent, b.claimAgent⟩ = false := by
+      ((stepAt t t.«at»).1.phase ≠ Merging → ∀ b ∈ s.runningAgents, b.task ≠ t.id → b.childrenHeld = false →
+        agentsMatch (startIdentity s t (stepAt t t.«at»).1 w.claim) ⟨b.agent, b.claimAgent⟩ = false) := by
   have hf := invalidAgentWait_found hv
   obtain ⟨hlt, -, hid⟩ := C5Frames.taskIndex_found hf
   rw [ht] at hid
@@ -187,10 +186,12 @@ theorem ready_facts {s : State} {i : Nat} {w : AgentWaiter} {t : Task} (hk : s.r
   refine ⟨hlt, by rw [hat]; exact hcl, ?_⟩
   obtain ⟨-, -, hnr, -⟩ := (waitReady_iff s i).2 hr
   rw [hw] at hnr
-  unfold WaitAgentOf at hnr
+  unfold WaitStepOf WaitAgentOf at hnr
   rw [taskWithId_eq, ite_eq_left hf, ht] at hnr
   dsimp only at hnr
   rw [ite_eq_left hst, ← hat] at hnr
+  intro hnonmerge
+  simp only [HoldsForStep, hnonmerge, if_false] at hnr
   unfold RunsUnder at hnr
   rw [ite_eq_left hk] at hnr
   intro b hb hbt hbc
@@ -338,7 +339,7 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
     (hHt : H.s.tasks = B.tasks.set ti t2) (hHk : Kept B H.s)
     (h2id : t2.id = t.id) (h2at : t2.«at» = t.«at») (h2line : t2.line = t.line)
     (h2or : t2.ownersRetro = t.ownersRetro) (hclaim : claimOf B t t.«at» = claim)
-    (hfree : ∀ b ∈ B.runningAgents, b.task ≠ t.id → b.childrenHeld = false →
+    (hfree : (stepAt t t.«at»).1.phase ≠ Merging → ∀ b ∈ B.runningAgents, b.task ≠ t.id → b.childrenHeld = false →
       agentsMatch (startIdentity B t (stepAt t t.«at»).1 claim) ⟨b.agent, b.claimAgent⟩ = false) :
     AgentInv (enterReady H t2 (stepAt t t.«at»).1 claim mb c reason default true failed fresh).s := by
   have hd : C5Frames.DistinctTasks B := hB.2.2
@@ -363,20 +364,22 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
     simp only [Bool.and_eq_true, beq_iff_eq] at h
     exact h.1.1.trans h2id
   by_cases htk : ((stepAt t t.«at»).1.phase == Merging && takesMergeAtMove H.s t2) = true
-  · -- the merge is taken: the task verifies, and no occupant is put in
+  · -- the merge is taken without putting in a snapshot occupant
     obtain ⟨hSt, hSo, hSr, hSk, hSa⟩ := enterReady_take_fields H t2 _ claim mb c reason failed htk (fresh := fresh)
     generalize (enterReady H t2 (stepAt t t.«at»).1 claim mb c reason default true failed fresh).s = S
       at hSt hSo hSr hSk hSa ⊢
     rw [hindex, hHt, List.set_set] at hSt
-    have F := frame S { t2 with state := TaskVerifying } h2id hSt (hSk.trans hHk.known) (hSa.trans hHk.arch)
+    have F := frame S { t2 with state := if lastToFinish (B.tasks.set ti t2) t2.id then TaskVerifying else TaskDone }
+      h2id hSt (hSk.trans hHk.known) (hSa.trans hHk.arch)
       (owed_filter (fun o => o.task == t2.id && o.place == t2.«at» && o.role == (stepAt t t.«at»).1.role) hm []
         (fun _ h => absurd h List.not_mem_nil) (by rw [hSo, hHk.owed, List.append_nil]))
-    exact inv_of_frame F (put_quiet F (Or.inl (hSr.trans hHk.agents)) hsnap hap
-      (fun h => verifying_ne_running h.1.1))
+    have hRemoved : EntryAgents B.runningAgents S.runningAgents t.id := Or.inl (by
+      rw [hSr, left_eq (hHk.known.trans hk), hHk.agents, h2id])
+    exact inv_of_frame F (entered_quiet F hRemoved hsnap hap (fun h => taken_ne_running _ h.1.1))
   have htk' : ((stepAt t t.«at»).1.phase == Merging && takesMergeAtMove H.s t2) = false := by simpa using htk
   by_cases hmb : ((stepAt t t.«at»).1.phase == Merging && t2.pullState == PullRequestMerged &&
       t2.pullMergedIntoIssueBase) = true
-  · -- the merge is in the issue's base already: the task stays at its merge, which reserves no agent
+  · -- the merge already in the issue's base starts no merger and adds no snapshot occupant
     obtain ⟨hSt, hSo, hSr, hSk, hSa⟩ := enterReady_base_fields H t2 _ claim mb c reason failed htk' hmb
       (fresh := fresh)
     generalize (enterReady H t2 (stepAt t t.«at»).1 claim mb c reason default true failed fresh).s = S
@@ -401,7 +404,7 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
   have hSk' : S.runningAgentsKnown = true := (hSk.trans hHk.known).trans hk
   by_cases hg : H.s.runningAgentsKnown = true ∧ t2.id ≠ "" ∧ claim ≠ "" ∧ (stepAt t t.«at»).1.owner = false ∧
       (stepAt t t.«at»).1.phase ≠ Merging
-  · -- the step reserves an agent: its occupant is put in, under the agent the release read free
+  · -- this non-merge step records the occupant under the agent the release read free
     have hI : startIdentity H.s t2 (stepAt t t.«at»).1 claim = startIdentity B t (stepAt t t.«at»).1 claim :=
       startIdentity_congr hHk.known hHk.agents h2id h2at _ _
     let v : AgentOccupant :=
@@ -421,15 +424,16 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
       rw [hstep]
       unfold startIdentity
       rw [hSk', hra]
-      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      have hm : ((stepAt t t.«at»).1.phase == Merging) = false := by simpa using hg.2.2.2.2
+      simp only [Bool.not_true, hm, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
       rw [find?_unique hsorted' (mem_put_self _ _ _)
         (p := fun o => o.task == t2.id && o.place == t2.«at» && o.claimAgent != "")
         (by simp only [v, beq_self_eq_true, Bool.true_and, bne_iff_ne, ne_eq]; exact hcl)
         (fun y hy => by simp only [Bool.and_eq_true, beq_iff_eq] at hy; exact hy.1.1)]
       exact ⟨startIdentity_planned B t _ claim, rfl⟩
     · -- the release read the agent free
-      exact fun b hb hbt hbc => hfree b hb hbt hbc
-  · -- the step reserves no agent: no occupant is put in
+      exact hfree hg.2.2.2.2
+  · -- no snapshot occupant is put in
     have hra : S.runningAgents = B.runningAgents := by
       rw [hSr]
       unfold startedAgents
@@ -494,7 +498,7 @@ theorem release_enter {B : State} {st3 : Stepping} {ti : Nat} {t : Task} {mb : B
     (hB : AgentInv B) (hti : ti < B.tasks.length) (ht : B.tasks.getD ti default = t)
     (h3t : st3.s.tasks = B.tasks.set ti { t with wait := "" }) (h3k : Kept B st3.s)
     (hclaim : claimOf B t t.«at» = claim)
-    (hfree : ∀ b ∈ B.runningAgents, b.task ≠ t.id → b.childrenHeld = false →
+    (hfree : (stepAt t t.«at»).1.phase ≠ Merging → ∀ b ∈ B.runningAgents, b.task ≠ t.id → b.childrenHeld = false →
       agentsMatch (startIdentity B t (stepAt t t.«at»).1 claim) ⟨b.agent, b.claimAgent⟩ = false)
     (hh : (holdsStart st3 { t with wait := "" } mb c default reason).1 = false) :
     AgentInv (enterReady (holdsStart st3 { t with wait := "" } mb c default reason).2

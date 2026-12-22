@@ -5636,7 +5636,7 @@ func settleFixpointPre(joined string, t workflow.Task, rows []workflow.Row, evid
 				PassedHead: "hw", JoinedHead: "hw", JoinedInputs: []workflow.Input{{Key: "head:w", Head: "hw"}},
 				PullState: workflow.PullRequestMerged, PullHead: "hw"},
 			{ID: "u", Line: []workflow.LineStep{settleFixpointTest()}, At: 1, State: workflow.TaskRunning,
-				Wait: workflow.WaitAttestation, Needs: []string{"w"}, PassedHead: "hu", JoinedHead: joined,
+				Wait: workflow.WaitAttestation, Needs: []string{"w"}, AttestationTargets: []string{"w"}, PassedHead: "hu", JoinedHead: joined,
 				JoinedInputs: []workflow.Input{{Key: "w", Head: "hw"}}, PullState: workflow.PullRequestMerged, PullHead: joined},
 			t},
 		Rows: append([]workflow.Row{
@@ -5991,6 +5991,7 @@ func gateMergedUnread(shut bool) workflow.State {
 	if shut {
 		impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl", Implements: true}
 		s.Tasks = append(s.Tasks, workflow.Task{ID: "o", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskRunning})
+		s.Tasks[0].Needs = []string{"o"}
 	}
 	return s
 }
@@ -6556,11 +6557,7 @@ func lackingBothHead() workflow.State {
 // mergedShutGateHead is the copy's shutGate PullRequestMerged: m at its merge's gate with no read of h,
 // its own pull request merged to main and the issue's, while o, which implements, runs.
 func mergedShutGateHead() workflow.State {
-	s := gateMergedHead(false, true)
-	s.Tasks[1].JoinedInputs = nil
-	s.Tasks = append(s.Tasks, workflow.Task{ID: "o", At: 1, State: workflow.TaskRunning,
-		Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl", Implements: true}}})
-	return s
+	return gateMergedUnread(true)
 }
 
 // integrationWithD is the copy's integration PullRequestMerged: t implements nothing, reads a and c, both
@@ -6704,6 +6701,208 @@ func TestAgentWaitAgreesWithLean(t *testing.T) {
 	}
 }
 
+// severalMergesCases compare the report and release paths of the three core
+// cases in several_merges_merger_test.go. Check Go's answer independently so
+// a fixture that never reaches the intended branch cannot silently agree.
+func severalMergesCases() []stepCase {
+	const implA, implB, merger = "impl-a", "impl-b", "merger"
+	line := func(impl string) []workflow.LineStep {
+		return []workflow.LineStep{
+			{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: impl, Implements: true},
+			{Phase: workflow.Merging, Role: workflow.Merger, Claim: merger},
+		}
+	}
+	start := func() workflow.State {
+		return workflow.State{
+			Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner, LastEffect: 10,
+			PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "b1", Repo: "o/r", Number: 12, Task: "b"},
+			Tasks: []workflow.Task{
+				{ID: "a", Line: line(implA), At: 2, State: workflow.TaskRunning, PassedHead: "a1"},
+				{ID: "b", Line: line(implB), At: 1, State: workflow.TaskRunning, PullState: workflow.PullRequestOpen, PullHead: "b1"},
+			},
+			Runs: []workflow.Run{
+				{Task: "a", Place: 2, Role: workflow.Merger, Claim: merger, Entry: 1, Given: true},
+				{Task: "b", Place: 1, Role: workflow.Implementer, Claim: implB, Entry: 1, Given: true},
+			},
+		}
+	}
+	pass := workflow.NewReport(200, workflow.Report{
+		Key: "impl-b-pass", Claim: implB, Role: workflow.Implementer, Task: "b", Generation: 3, Serving: 3,
+		Entry: 1, Commit: "b1", Record: "rec-impl-b", Version: 1, Session: "s-impl-b", Body: caseImplBody,
+	})
+	mergerStarts := func(effects []workflow.Effect) int {
+		n := 0
+		for _, f := range effects {
+			if f.Kind == workflow.EffectOweTask && f.Owe.Task == "b" && f.Owe.Role == workflow.Merger {
+				n++
+			}
+		}
+		return n
+	}
+	var cases []stepCase
+	for _, known := range []bool{false, true} {
+		s := start()
+		if known {
+			s.RunningAgentsKnown = true
+			s.RunningAgents = []workflow.AgentOccupant{
+				{Task: "a", Place: 2, ClaimAgent: implA}, {Task: "b", Place: 1, ClaimAgent: implB},
+			}
+		}
+		cases = append(cases, stepCase{
+			name: fmt.Sprintf("several_merges_share_one_agent_snapshot_%t", known), start: s,
+			events: []workflow.Event{pass, workflow.NewAgentAvailable(300, 3), workflow.NewAgentAvailable(301, 3)},
+			between: func(s *workflow.State) {
+				s.Tasks = slices.Clone(s.Tasks)
+				s.Tasks[0].State = workflow.TaskDone
+				s.RunningAgents = slices.DeleteFunc(slices.Clone(s.RunningAgents), func(o workflow.AgentOccupant) bool { return o.Task == "a" })
+			},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if b := states[0].Tasks[1]; b.At != 2 || b.Wait != workflow.WaitAgent || mergerStarts(effects[0]) != 0 {
+					t.Fatalf("b must wait at its merge without starting while a holds the agent: task %+v, effects %+v", b, effects[0])
+				}
+				if b := states[1].Tasks[1]; b.Wait != "" || mergerStarts(effects[1]) != 1 || mergerStarts(effects[2]) != 0 {
+					t.Fatalf("releasing the agent must start b exactly once: task %+v, effects %+v", b, effects[1:])
+				}
+			},
+		})
+	}
+	for _, last := range []bool{false, true} {
+		s := start()
+		s.PullRequest.State = workflow.PullRequestMerged
+		b := &s.Tasks[1]
+		b.PullState, b.PullRepo, b.PullNumber = workflow.PullRequestMerged, "o/r", 12
+		s.Runs = append(s.Runs, workflow.Run{Task: "b", Place: 2, Role: workflow.Merger, Claim: merger, Entry: 2, Given: true})
+		want := workflow.TaskDone
+		if last {
+			s.Tasks[0].State = workflow.TaskDone
+			want = workflow.TaskVerifying
+		}
+		cases = append(cases, stepCase{
+			name: fmt.Sprintf("several_merges_take_last_%t", last), start: s, events: []workflow.Event{pass, pass},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if b := states[0].Tasks[1]; b.At != 2 || b.Wait != "" || b.State != want ||
+					!slices.Equal(states[0].MergerOwed, []workflow.MergerDebt{{Task: "b", Entry: 2}}) ||
+					!slices.ContainsFunc(effects[0], func(f workflow.Effect) bool {
+						return f.Kind == workflow.EffectTakeMerge && f.Step.Task == "b" && f.Merge.Number == 12
+					}) {
+					t.Fatalf("take must leave b %s at its merge, owing entry 2: task %+v, debts %+v, effects %+v",
+						want, b, states[0].MergerOwed, effects[0])
+				}
+				// This invokes core Step directly, not the runner's replay cache.
+				if !reflect.DeepEqual(states[0].Tasks, states[1].Tasks) ||
+					!slices.Equal(states[0].MergerOwed, states[1].MergerOwed) ||
+					len(effects[1]) != 1 || effects[1][0].Kind != workflow.EffectRefuse ||
+					effects[1][0].Refuse.Code != "HANDOFF_NOT_CURRENT_PHASE" {
+					t.Fatalf("an old implementer report must be refused without another take: effects %+v", effects[1])
+				}
+			},
+		})
+	}
+	for _, tc := range []struct {
+		name           string
+		occupied, owed bool
+	}{
+		{"no_occupant", false, false},
+		{"occupant", true, false},
+		{"old_owe", false, true},
+	} {
+		s := start()
+		s.Tasks = s.Tasks[1:]
+		s.Tasks[0].At = 2
+		s.Tasks[0].PullState, s.Tasks[0].PullRepo, s.Tasks[0].PullNumber = workflow.PullRequestMerged, "o/r", 12
+		s.PullRequest.State = workflow.PullRequestMerged
+		s.Runs = nil
+		s.RunningAgentsKnown = true
+		if tc.occupied {
+			s.RunningAgents = []workflow.AgentOccupant{{Task: "b", Place: 2, Agent: merger, ClaimAgent: merger}}
+		}
+		want := []workflow.EffectKind{workflow.EffectTakeMerge}
+		if tc.owed {
+			s.Owed = []workflow.Owed{{Task: "b", Place: 2, Role: workflow.Merger, Claim: merger, Entry: 1, Effect: 2}}
+			want = []workflow.EffectKind{workflow.EffectMoot, workflow.EffectTakeMerge}
+		}
+		event := workflow.NewAwaitAgent(200, workflow.Owe{
+			Task: "b", Place: 2, Phase: workflow.Merging, Role: workflow.Merger, Claim: merger,
+		})
+		cases = append(cases, stepCase{
+			name: "several_merges_handed_take_" + tc.name, start: s, events: []workflow.Event{event},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if states[0].Tasks[0].State != workflow.TaskVerifying || len(states[0].RunningAgents) != 0 ||
+					len(states[0].Owed) != 0 || !slices.Equal(kinds(effects[0]), want) {
+					t.Fatalf("handed merge must take, remove any occupant, and withdraw any old owe: state %+v effects %+v", states[0], effects[0])
+				}
+			},
+		})
+	}
+	for _, released := range []bool{false, true} {
+		s := start()
+		s.RunningAgentsKnown, s.Attests = true, true
+		s.Tasks[1].State, s.Tasks[1].PassedHead = workflow.TaskDone, "b1"
+		s.Tasks = append(s.Tasks, workflow.Task{
+			ID: "tester", At: 1, State: workflow.TaskDone, Needs: []string{"b"}, AttestationTargets: []string{"b"},
+			Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: merger, Attests: true}},
+		})
+		request := workflow.NewAwaitAgent(200, workflow.Owe{
+			Task: "tester", Place: 1, Role: workflow.Tester, Phase: workflow.Testing, Claim: merger,
+			AuxiliaryRead: &workflow.AuxiliaryRead{Head: "tester-head", Inputs: []workflow.Input{{Key: "b", Head: "b1"}}},
+		})
+		cases = append(cases, stepCase{
+			name: fmt.Sprintf("several_merges_auxiliary_releases_%t", released), start: s,
+			events: []workflow.Event{request, workflow.NewAgentAvailable(300, 3)},
+			between: func(s *workflow.State) {
+				if released {
+					s.Tasks = slices.Clone(s.Tasks)
+					s.Tasks[0].State = workflow.TaskDone
+				}
+			},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if len(states[0].AgentWaiters) != 1 || states[0].AgentWaiters[0].Start.AuxiliaryRead == nil ||
+					!slices.Equal(kinds(effects[0]), []workflow.EffectKind{workflow.EffectAwaitAgent, workflow.EffectOpen}) {
+					t.Fatalf("extra attestation must wait behind the already-running merger: effects %+v", effects[0])
+				}
+				issued := slices.ContainsFunc(effects[1], func(f workflow.Effect) bool {
+					return f.Kind == workflow.EffectOweTask && f.Owe.Task == "tester" && f.Owe.AuxiliaryRead != nil
+				})
+				if issued != released || (len(states[1].AgentWaiters) == 0) != released {
+					t.Fatalf("extra attestation wake: must start only when the merger releases, released=%t effects=%+v", released, effects[1])
+				}
+			},
+		})
+	}
+	s := start()
+	s.Tasks[0].State = workflow.TaskDone
+	s.Tasks[1].At, s.Tasks[1].State = 2, workflow.TaskVerifying
+	s.Runs[1] = workflow.Run{Task: "b", Place: 2, Role: workflow.Merger, Claim: merger, Entry: 2, Given: true}
+	s.MergerOwed = []workflow.MergerDebt{{Task: "a", Entry: 1}, {Task: "b", Entry: 2}}
+	a := workflow.Report{Key: "merge-a", Task: "a", Role: workflow.Merger, Claim: merger, Commit: "m1", Generation: 3, Serving: 3, Entry: 1}
+	b := a
+	b.Key, b.Task, b.Commit, b.Entry = "merge-b", "b", "m2", 2
+	retry := a
+	retry.Key, retry.Serving = "merge-a-repeat", 0
+	return append(cases, stepCase{
+		name: "several_merges_each_completion_clears_one_debt", start: s,
+		events: []workflow.Event{workflow.NewReport(210, a), workflow.NewReport(220, retry), workflow.NewReport(230, b)},
+		check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+			debtB := []workflow.MergerDebt{{Task: "b", Entry: 2}}
+			receipts := []workflow.MergerReceipt{
+				{Claim: merger, Commit: "m1", Generation: 3, Entry: 1, Task: "a"},
+				{Claim: merger, Commit: "m2", Generation: 3, Entry: 2, Task: "b"},
+			}
+			if !slices.Equal(states[0].MergerOwed, debtB) || !slices.Equal(states[0].Receipts, receipts[:1]) ||
+				!slices.Equal(states[1].MergerOwed, debtB) {
+				t.Fatalf("a's completion must keep b's debt and record a's receipt: states %+v", states[:2])
+			}
+			if len(effects[1]) != 1 || effects[1][0].Kind != workflow.EffectRefuse || effects[1][0].Refuse.Code != "HANDOFF_ALREADY_RECORDED" {
+				t.Fatalf("a's retry must be recognized from its receipt while b verifies: effects %+v", effects[1])
+			}
+			if len(states[2].MergerOwed) != 0 || !slices.Equal(states[2].Receipts, receipts) {
+				t.Fatalf("b's completion must clear its debt and keep both receipts: debts %+v, receipts %+v",
+					states[2].MergerOwed, states[2].Receipts)
+			}
+		},
+	})
+}
+
 // A start with duplicate IDs and an implementing merge place lies outside the loader's contract.
 // Its mismatch is not part of the copy's agreement claim; a distinct-ID control checks agreement.
 func TestSettleDuplicateIDOutsideLeanAgreement(t *testing.T) {
@@ -6786,7 +6985,7 @@ func TestSettleDuplicateIDOutsideLeanAgreement(t *testing.T) {
 func TestStepAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)
-	for _, c := range stepCases() {
+	for _, c := range append(stepCases(), severalMergesCases()...) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			states, effects := c.answers()
@@ -6955,6 +7154,12 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 
 	noCustomPull := ordered(3)
 	noCustomPull.PullRequest = workflow.PullRequest{}
+	closedCustomPull, otherHeadCustomPull := ordered(3), ordered(3)
+	closedCustomPull.PullRequest = workflow.PullRequest{State: workflow.PullRequestClosed, Repo: "o/r", Number: 7}
+	otherHeadCustomPull.PullRequest = workflow.PullRequest{State: workflow.PullRequestMerged, Head: "old", Repo: "o/r", Number: 7}
+	customNonImplementation := ordered(3)
+	customNonImplementation.Tasks[0].Line[2].Implements = false
+	customNonImplementation.PullRequest = closedCustomPull.PullRequest
 	stale := ordered(1)
 	stale.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Head: "another-head", Repo: "o/r", Number: 7}
 	stale.Linked = []workflow.PullRequest{{State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 9}}
@@ -7015,7 +7220,10 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 		}},
 		{"place zero accepts a target before the run", placeZero, zeroReport, 0, "", "", nil},
 		{"place zero rejects a target at the run", placeZero, zeroSelf, 0, "RETURN_REFUSED", "", nil},
-		{"pre-fix custom implementation passes without an own pull request", noCustomPull, custom, 4, "", "", nil},
+		{"custom implementation waits without an own pull request", noCustomPull, custom, 3, "", "", nil},
+		{"custom implementation refuses its closed pull request", closedCustomPull, custom, 3, "HANDOFF_NO_PULL_REQUEST", "", nil},
+		{"custom implementation refuses its merged pull request at another head", otherHeadCustomPull, custom, 3, "HANDOFF_NO_PULL_REQUEST", "", nil},
+		{"custom non-implementation passes without a pull request", customNonImplementation, custom, 4, "", "", nil},
 		{"built-in implementation takes the matching own head", ordered(1), builtIn, 2, "", "", nil},
 		{"built-in implementation waits for its own head despite a matching linked head", stale, builtIn, 1, "", "", func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
 			own := s.PullRequest

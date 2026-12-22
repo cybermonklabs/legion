@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -51,17 +52,26 @@ func reviewEndCommit(t *testing.T, pool *pgxpool.Pool) string {
 	return commitOf(end.EndCommit)
 }
 
-// reviewingRun is LEGION-208 on `implementer tester reviewer`, its pull request #42 open at head
-// (stepRoot), its reviewer at work: the implementer's step and the tester's moved it there.
+const stepCommitBranch = "legion/LEGION-208.a"
+
+func seedStepCommitPR(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
+	t.Helper()
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: root.Repo, Number: 42,
+		Branch: stepCommitBranch, HeadSHA: "head", Failing: []string{}})
+}
+
+// reviewingRun is LEGION-208 on `implementer tester reviewer`, with task a's pull request #42
+// open at head. The implementer's step and the tester's moved it to review.
 func reviewingRun(t *testing.T) (*pgxpool.Pool, *Engine) {
 	t.Helper()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
+	seedStepCommitPR(t, pool, root)
 	firstStep(t, pool, engine, root.Key)
-	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+	taskMoves(t, pool, engine, root.Key, "a", TriggerTesterPassed, "")
 	return pool, engine
 }
 
@@ -88,6 +98,7 @@ func TestAPlannerBeforeAnyPullRequestNamesNoStartCommit(t *testing.T) {
 		pool := migratedPool(t)
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "planner", "implementer", "reviewer")
+		seedStepCommitPR(t, pool, root)
 		firstStep(t, pool, returnEngine(), root.Key)
 		start, _ := runRecords(t, pool, 1, 1)
 		if start == nil || commitOf(start.StartCommit) != "head" {
@@ -104,7 +115,7 @@ func TestAPlannerBeforeAnyPullRequestNamesNoStartCommit(t *testing.T) {
 // reported, ends it at the task's head, Y.
 func TestAReviewDecisionEndsItsStepAtTheReviewedCommit(t *testing.T) {
 	t.Parallel()
-	pushed := intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: claim.IssueBranch("LEGION-208"), Before: "head", HeadSHA: headTwo}
+	pushed := intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: stepCommitBranch, Before: "head", HeadSHA: headTwo}
 
 	t.Run("a request for changes that read X after a push moved the head to Y", func(t *testing.T) {
 		t.Parallel()
@@ -128,7 +139,7 @@ func TestAReviewDecisionEndsItsStepAtTheReviewedCommit(t *testing.T) {
 		// wait on the merge state; the review App's footer names that head, which it must name as a
 		// commit.
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
-			Branch: claim.IssueBranch("LEGION-208"), HeadSHA: headOne, Failing: []string{}, Cancelled: []string{},
+			Branch: stepCommitBranch, HeadSHA: headOne, Failing: []string{}, Cancelled: []string{},
 			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 		applyRefusingNothing(t, pool, engine, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved",
 			CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: roundSubmitted(t, pool, reviewClaim, headOne)})
@@ -157,9 +168,17 @@ func TestARunNamesItsStepsCommits(t *testing.T) {
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+	seedStepCommitPR(t, pool, root)
 	firstStep(t, pool, engine, root.Key)
 
-	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, HandoffCommit: ended})
+	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		pr, err := engine.scopePullRequest(ctx, tx, s)
+		if err != nil {
+			return err
+		}
+		handoff := record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, HandoffCommit: ended}
+		return engine.transition(ctx, tx, s, TriggerImplementationReady, record.TaskPlace{}, handoff, pr, "")
+	})
 
 	_, end := runRecords(t, pool, 1, 1)
 	if end == nil || commitOf(end.EndCommit) != ended {
@@ -184,12 +203,13 @@ func TestAStepOfARoleOfAPlanEndsAtTheCommitItsCompletionReports(t *testing.T) {
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlanDefining(t, pool, root.Key, root.Generation, map[string]plan.Type{"prober": plan.TypeTesting}, "implementer", "prober")
+	seedStepCommitPR(t, pool, root)
 	firstStep(t, pool, engine, root.Key)
-	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
 
 	applyRefusingNothing(t, pool, engine, intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
-		Branch: claim.IssueBranch(root.Key), Before: "head", HeadSHA: headTwo})
+		Branch: stepCommitBranch, Before: "head", HeadSHA: headTwo})
 	reportsAtEntry(t, pool, engine, "probe-1", root.Key, root.Generation, "prober", "pass", "head",
 		roleEntryOf(t, pool, engine, root.Key, "prober").Entry.Entry)
 

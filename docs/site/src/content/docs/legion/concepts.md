@@ -267,9 +267,12 @@ Otherwise it uses the step role's own claim.
 The shared key records identity, but does not implement arbitrary cross-role session reuse.
 This release refuses every join written with `+`, through the same plan check used by the
 project loader for `default_steps`. The grammar and stored plans retain their join marks.
+
 A plan can name several tasks and their `needs`.
 A task starts after the tasks it needs pass their steps.
-Each task has its own branch; a later task can join the work of its needed tasks for testing and review.
+It takes `legion/<KEY>` for `default` if no other task holds that branch, or `legion/<KEY>.<task slug>` otherwise, so a check can name the branch before the task starts.
+A task keeps its recorded branch, including the branch of an existing pull request.
+A later task can join the work of its needed tasks for testing and review.
 
 An integration task has testing or review steps and no implementation step.
 Its steps attest only the tasks it lists in `attests`, in the same form as `needs`.
@@ -773,9 +776,8 @@ Legion uses GitHub's own review mechanisms rather than labels:
   naming the phase the issue stays in and the role asked. At the task's implementation step only
   its agent is told. A parent that waits in `awaiting_children` is asked nothing, and once it is
   back in a phase this rule reads it as any other issue.
-  A version of the plan that removes a task closes that task's pull request, so nobody owes its
-  merge forward: a claim whose last run is of that task is asked, held and told nothing at its
-  next launch or failure, and the daemon logs a warning naming the issue, the task and the claim.
+  A stored claim whose last run names a task no longer in the plan is not asked to merge forward.
+  Its launch or failure can still be replayed at boot without a refusal.
   When the merge lands, the phase's worker is told both heads and goes on at the new one, and a
   completion of the phase the issue stands in that names the replaced head, or that names no head,
   is refused (`HANDOFF_HEAD_MERGED_FORWARD`) and is made again at the new head; a completion of a
@@ -1063,7 +1065,7 @@ The restart raises the pass of a task whose work ran, not the issue generation.
 A replacement task starts at pass zero.
 That generation's merge resolves only the reports it carries, leaving unrelated reports open for later work.
 
-A next change for repository work opens a new pull request of the same issue, on the same branch `legion/<KEY>`.
+A next change for repository work opens a new pull request of the same issue, on the branch its task takes under the task branch rules above.
 Legion starts from the newest merge of the run in the issue's own repository. Where the run merged
 nothing there, Legion does not move the branch, and makes it at the default branch only where GitHub
 has none. The conditions for moving an existing branch are below.

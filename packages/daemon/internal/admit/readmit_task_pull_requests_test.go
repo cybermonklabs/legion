@@ -41,7 +41,7 @@ func TestAReadmittedOrphanCarriesEachTasksPullRequest(t *testing.T) {
 		{Issue: child, Generation: 1, Task: "b", Position: 1, Role: "tester", Type: "testing", Agent: "tester"},
 	}
 	pulls := []record.PullRequest{
-		{Issue: child, Repo: repo, Number: 42, Branch: "legion/LEGION-209", HeadSHA: "head-a", Generation: 30, Snapshot: "a-settled", State: record.PullRequestOpen},
+		{Issue: child, Repo: repo, Number: 42, Branch: "legion/LEGION-209.a", HeadSHA: "head-a", Generation: 30, Snapshot: "a-settled", State: record.PullRequestOpen},
 		{Issue: child, Repo: repo, Number: 43, Branch: "legion/LEGION-209.b", HeadSHA: "head-b", Generation: 40, Snapshot: "b-settled", State: record.PullRequestOpen},
 	}
 	inTx(t, pool, func(tx pgx.Tx) {

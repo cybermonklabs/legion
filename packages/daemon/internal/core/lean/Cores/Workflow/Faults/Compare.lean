@@ -126,9 +126,8 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
   if current && s.attests then
     st := keepAttestations st ti r kept
   if !current then
-    if r.role == Merger && stands == Verifying && s.mergerOwed then
-      st := { st with s.mergerOwed := false }
-      st := mergerCompleted st r entry
+    if r.role == Merger && (stands == Verifying || stands == Done) && owesMerger s t.id then
+      st := mergerCompleted st t r entry
     if row.record != "" then
       st := (emit st { (default : Effect) with
         kind := EffectReportStep
@@ -582,9 +581,8 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
   if current && s.attests then
     st := keepAttestations st ti r kept
   if !current then
-    if r.role == Merger && stands == Verifying && s.mergerOwed then
-      st := { st with s.mergerOwed := false }
-      st := mergerCompleted st r entry
+    if r.role == Merger && (stands == Verifying || stands == Done) && owesMerger s t.id then
+      st := mergerCompleted st t r entry
     if row.record != "" then
       st := (emit st { (default : Effect) with
         kind := EffectReportStep
@@ -698,7 +696,7 @@ def awaitAgentMovedBack (s : State) (at_ : Core.Time) (start : Owe) : State × L
       since := w.since
   let mut st : Stepping := { s, effects := [], «at» := at_ }
   if !startBusy s t step start.claim then
-    if s.owed.any (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role && o.claim == start.claim) then
+    if stillOwesStart s t step start.claim then
       return (s, [])
     st := enterReadyMovedBack st t step start.claim start.movedBack start.report start.reason default true
       start.failed start.fresh

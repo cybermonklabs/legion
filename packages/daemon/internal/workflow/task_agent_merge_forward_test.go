@@ -29,7 +29,7 @@ import (
 // twoAgentTasks seeds an issue at generation 1 with a and b running `implementer tester
 // reviewer` at the step of at, and c waiting for both. Each reached step has a stored run under
 // its own agent; b's runs raise entry 1 and a's raise entry 2. Earlier runs are ended, and each
-// current step's run stays open. a owns #42 on the issue branch and b owns #45 on its task branch,
+// current step's run stays open. a owns #42 on its task branch and b owns #45 on its own,
 // both confirmed conflicting with main. #45 holds ask, if non-nil. The fixture returns the engine.
 func twoAgentTasks(t *testing.T, pool *pgxpool.Pool, at phase.Phase, bAgents []claim.Agent, ask *record.MergeForward) *Engine {
 	t.Helper()
@@ -66,7 +66,7 @@ func twoAgentTasks(t *testing.T, pool *pgxpool.Pool, at phase.Phase, bAgents []c
 		number       int
 		branch, head string
 		ask          *record.MergeForward
-	}{{42, claim.IssueBranch(root.Key), ownTaskHeadA, nil}, {45, "legion/LEGION-208.b", ownTaskHeadB, ask}} {
+	}{{42, "legion/LEGION-208.a", ownTaskHeadA, nil}, {45, "legion/LEGION-208.b", ownTaskHeadB, ask}} {
 		pr := record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: row.number, Branch: row.branch,
 			Base: "main", HeadSHA: row.head, ConflictingHead: row.head, Failing: []string{}}
 		if row.ask != nil {

@@ -706,15 +706,16 @@ func TestAFirstStartsGivenWorkKeepsItsResolvedPullRequestThroughChildren(t *test
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
-	branch := claim.IssueBranch(root.Key)
+	branch := claim.TaskBranch(root.Key, "a")
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: x,
 		Branch: branch, Base: "release/a", HeadSHA: headX, Failing: []string{}})
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
-	// A version taken once the work is under way starts the waiting task through startReady with
-	// no open child, so the first start runs at once.
+	// A version taken once the work is under way starts the waiting task through startReady.
+	// With no open child, only the task's branch join holds the first run.
 	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 		return engine.startReady(ctx, tx, s.issue, s.plan, "", "the owner gave version 3 of the plan")
 	})
+	joinEnds(t, pool, engine, root.Key, "a")
 
 	first := latestStepOneRun(t, pool, root.Key, "a")
 	want := record.PullRequestSnapshot{Known: true, Repo: repo, Number: x}
@@ -809,6 +810,9 @@ func TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork(t 
 						keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskWaiting},
 						keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 					firstStepRaw(t, pool, engine, root.Key)
+					// Finish x's join first so it holds k when y finishes its own join.
+					seedTaskPRs(t, pool, root.Key, "x")
+					joinEnds(t, pool, engine, root.Key, "x")
 					tasks := tasksOf(t, pool, engine, root.Key)
 					assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitJoin)
 					if !tasks["y"].StartFirst {
@@ -968,7 +972,7 @@ func TestAFirstStepHeldOnChildrenKeepsThePullRequestItResolved(t *testing.T) {
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
-	branch := claim.IssueBranch(root.Key)
+	branch := claim.TaskBranch(root.Key, "a")
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: x,
 		Branch: branch, Base: "release/a", HeadSHA: headX, Failing: []string{}})
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")

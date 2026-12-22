@@ -354,10 +354,12 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 // (record.SlotRule.LinkWaitGivesBack): a rule whose link wait keeps the slot has its started issue
 // hold its row through that wait, so no release frees it, no mark is written and the line places
 // it in no record.LineWaitingOnIssue entry for it. The third is the declared wait that stands on
-// its worker's run (record.LineFacts.DeclaredWaits), which names no issue and is carried as its
-// text (record.StartedWait.WaitingOn): the worker said it waits, and on what, so the issue is not
-// at work while it does. It counts under every rule, as the children wait does. Under the
-// daemon's own rule all three give the slot back.
+// a worker's run while nothing the issue does beside its declared waits keeps a slot under the
+// facts' rule (record.LineFacts.DeclaredWait): no start it owes, and no running step whose run
+// declared no wait. It names no issue and is carried as its text (record.StartedWait.WaitingOn):
+// each worker that would need the slot said it waits, and on what, so the issue is not at work
+// while they do. It counts under every rule, as the children wait does. Under the daemon's own
+// rule all three give the slot back.
 //
 // An issue that keeps no slot where it stands (record.LineFacts.KeepsSlot, which reads
 // SlotRule.KeepsSlotAt) has no row to give back for a wait, whatever its links say. In accepting,
@@ -404,7 +406,7 @@ func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) re
 			waits.Issues = append(waits.Issues, child.Key)
 		}
 	}
-	if declared, stands := facts.DeclaredWaits[issue.Key]; stands {
+	if declared, stands := facts.DeclaredWait(issue); stands {
 		waits.WaitingOn = declared.WaitingOn
 	}
 	return waits

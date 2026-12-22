@@ -1843,7 +1843,7 @@ GROUPS = [
         "TestANextChangeStartWithNoHeadAnywhereWaitsAndTellsTheArchitectOnce",
         "TestANextChangeStartWithNoHeadOnItsRowTakesTheStartMergesHead",
         "TestANextChangeStartWithNoRecordedHeadReadsItFromGitHub",
-        "TestANextChangesTaskStartsAtItsBasesHeadNow",
+        "TestNextChangeReusesOnlyABranchWhoseHeadIsInItsStart",
         "TestANoAgentResumeLeavesAStepSuspendedClaimSuspended",
         "TestANoAgentStartDoesNotDropAHeldStepSuspension",
         "TestANoAgentStartThatMustActWaitsOnItsRolesStepAndActsWhenTheIssueHasMovedPast",

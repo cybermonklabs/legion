@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -1989,14 +1990,9 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				t.Fatalf("the repair has %d production checks and %d queued looks, want the predecessor's failed check, the passed assessment and no new look", checks, looks)
 			}
 
+			branch := claim.IssueBranch(r.key)
 			if scenario.held {
-				// A version that gives the stopped task new steps is the supported release; no store
-				// edit or forced execution stands in for the owner's decision. The task holds
-				// implementation work, so the version keeps it.
-				artifact := owner.document("plan.md", strings.Replace(planOf("implementer", "tester"), "#a ", "#default ", 1))
-				if status, body := owner.registerPlan(artifact, 1); status != http.StatusOK {
-					t.Fatalf("register_plan of %s's plan that gives task default new steps = %d %s, want 200", r.key, status, body)
-				}
+				owner.givePlanFor(planwords.DefaultTask, "implementer", "tester")
 			} else {
 				registerGate()
 				r.walkPlanning()
@@ -2008,10 +2004,10 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 			implementer := r.worker(claim.RoleImplementer)
 			r.taskOf(implementer)
 			base := r.standIn.head("main")
-			if head := r.standIn.head(claim.IssueBranch(r.key)); head != base {
+			if head := r.standIn.head(branch); head != base {
 				t.Fatalf("the repair's branch starts at %s, want main's %s before its new commit", head, base)
 			}
-			r.standIn.open(doneByChecksSecondPull, claim.IssueBranch(r.key), doneByChecksSecondHead)
+			r.standIn.open(doneByChecksSecondPull, branch, doneByChecksSecondHead)
 			opened := r.publishPull(doneByChecksSecondPull, "opened")
 			r.awaitProcessed("github", opened)
 			r.awaitIssue(r.key, "the repair's own nonempty pull request", func(issue api.Issue) error {

@@ -113,7 +113,7 @@ and does not hold its commit (`Settled`) is refused, with its reason, and the is
 pull request known yet is held, as on main, and not refused. Each records nothing. -/
 def attestCode (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) : String :=
   if current = true ∧ OwnOnMain t row r then "FAILED_INPUTS_ON_MAIN"
-  else if current = true ∧ standing t = Implementing ∧ Settled s.pullRequest r then
+  else if current = true ∧ implementationCompletion t (standing t) r.verdict = true ∧ Settled s.pullRequest r then
     "HANDOFF_NO_PULL_REQUEST"
   else if ¬ (current = true ∧ s.attests = true ∧ isStepPlace t t.«at» = true) then
     if r.failedTasks ≠ [] then "FAILED_TASKS_UNEXPECTED" else ""
@@ -430,7 +430,8 @@ theorem onMainFailure_iff (s : State) (failed : List String) : onMainFailure s f
   simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff, List.all_eq_true, ne_eq]
 
 theorem implementsOnSettledPullRequest_iff (s : State) (t : Task) (r : Report) :
-    implementsOnSettledPullRequest s t r = true ↔ standing t = Implementing ∧ Settled s.pullRequest r := by
+    implementsOnSettledPullRequest s t r = true ↔
+      implementationCompletion t (standing t) r.verdict = true ∧ Settled s.pullRequest r := by
   unfold implementsOnSettledPullRequest Settled
   simp [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, bne_iff_ne]
 
@@ -449,7 +450,7 @@ theorem attestationOf_code (s : State) (t : Task) (row : Row) (entry : Run) (r :
     simp only [Bool.and_eq_true] at h
     exact hO ⟨h.1, (ownOnMainFailure_iff t row r).mp h.2⟩
   rw [ite_f hb, ite_f hO]
-  by_cases hP : current = true ∧ standing t = Implementing ∧ Settled s.pullRequest r
+  by_cases hP : current = true ∧ implementationCompletion t (standing t) r.verdict = true ∧ Settled s.pullRequest r
   · have hb2 : (current && implementsOnSettledPullRequest s t r) = true := by
       simp only [Bool.and_eq_true]
       exact ⟨hP.1, (implementsOnSettledPullRequest_iff s t r).mpr hP.2⟩

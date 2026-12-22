@@ -1,15 +1,11 @@
 package api
 
-// 20261128211104 adoption-branch: the worker frame `adopt-working-copy`, which a daemon of this
-// entry up to the working-copy-command entry (20261221154702) sends a role's shim to set the author
-// of a working copy before a phase task's prompt, gains `branch`: the branch of the task whose
-// working copy the shim adopts. It is absent for the issue's own working copy, the shim's own
-// workspace, and otherwise names a branch of a task of the issue's plan, `legion/<KEY>.<part>`
-// (claim.TaskBranch, claim.TaskBranchOfGive); such a daemon refuses to send a branch that is the
-// branch of no issue and of no task (claim.BranchTask), since the shim decides from it which
-// working copy the adoption is of. Why: each task of an owner's plan is to work in a working copy of
-// its own, beside the issue's, and its worker's commits are authored in that working copy, so the
-// adoption must name it. From the working-copy-command entry on, the daemon sends no such frame.
+// 20261128211104 adoption-branch: the worker frame `adopt-working-copy` carried `branch` so
+// the role's shim set the author on the task's working copy before its prompt. An omitted
+// branch named the issue's own working copy. Otherwise the frame named the task's assigned
+// branch, `legion/<KEY>.<part>`, including an assigned numbered branch. The daemon rejected
+// names that were neither issue nor task branches rather than adopting the wrong working copy.
+// At contract 20261221154702 (working-copy-command), the daemon stops sending this frame.
 //
 // A frame with no branch is byte for byte the frame of the release before (the key is
 // `omitempty`), so a shim built before this entry reads it as it always has. At this entry the

@@ -268,13 +268,13 @@ theorem unread_start_says_no_run :
 
 /-! ## Row 7b -/
 
-/-- `o` implements and runs, so it keeps the merge's gate shut. -/
+/-- `o` is a running transitive input, so it holds the gate but not its direct-input read. -/
 def oRunning : Task := { (default : Task) with id := "o", line := [implStep], «at» := 1, state := TaskRunning }
 
-/-- `m` at its merge's gate with no read of `h`, its own pull request in state `pull`, while `o` runs. -/
+/-- `m` needs done `a`, which in turn needs running `o`. -/
 def shutGate (pull : String) : State :=
   let s := atGate [] pull false (mPull pull false)
-  { s with tasks := s.tasks ++ [oRunning] }
+  { s with tasks := s.tasks.set 0 { aTask with needs := ["o"] } ++ [oRunning] }
 
 def mergedShutOut : State × List Effect := step (shutGate PullRequestMerged) (NewSettle 100)
 

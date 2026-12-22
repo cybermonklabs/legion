@@ -274,10 +274,7 @@ func waitTreeNotices(t *testing.T, rig *waitRig, kind string) []string {
 // A task whose steps passed holds no completion, so its own pull request's event moves and tells
 // nothing, wherever its head goes: a synchronize to another head tells the architect no
 // pull-request-missing, and a reopen at the passed head, or a merge there into another issue's
-// branch, tells no phase-finished again and leaves the task passed. On main the engine raised the
-// core's pull_request event only where TaskScope.at reads implementing, and it reads a passed task
-// as done (record.PhaseAt). The workflow core now raises it in every phase and judges a passed task
-// itself (State's stepsPassed guard in pullRequestEvent).
+// branch, tells no phase-finished again and leaves the task passed.
 func TestAPassedTasksOwnPullRequestMovesAndTellsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -286,8 +283,8 @@ func TestAPassedTasksOwnPullRequestMovesAndTellsNothing(t *testing.T) {
 		fact intake.Fact
 	}{
 		{"a synchronize to another head", "pull-request-missing", intake.PullRequestSynchronized{Repo: waitRepo, Number: 45,
-			Branch: claim.IssueBranch(waitChild), Base: "main", Before: "head-b", HeadSHA: "head-b2", UpdatedAt: waitMergedAt}},
-		{"a reopen at the passed head", "phase-finished", intake.PullRequestOpened{Repo: waitRepo, Number: 45, Branch: claim.IssueBranch(waitChild),
+			Branch: claim.TaskBranch(waitChild, "b"), Base: "main", Before: "head-b", HeadSHA: "head-b2", UpdatedAt: waitMergedAt}},
+		{"a reopen at the passed head", "phase-finished", intake.PullRequestOpened{Repo: waitRepo, Number: 45, Branch: claim.TaskBranch(waitChild, "b"),
 			Base: "main", HeadSHA: "head-b", UpdatedAt: waitMergedAt.Add(time.Minute), Reopened: true}},
 		{"a merge at the passed head into another issue's branch", "phase-finished", intake.PullRequestMerged{Repo: waitRepo, Number: 45,
 			MergeSHA: "6666666666666666666666666666666666666666", HeadSHA: "head-b", Base: claim.IssueBranch(waitRoot), MergedAt: waitMergedAt.Add(time.Minute)}},
