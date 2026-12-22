@@ -226,8 +226,10 @@ The merge still needs evidence for that head.
 A conflicting head moves no phase (below).
 Red CI sends no work back: the review round and CI are separate rules.
 The round reads no check conclusion because the reviewer reads the code commit's checks before approval ([review signalling](#review-signalling)).
-An approved head reported `blocked` stays in `reviewing` while a check or commit status runs, mergeability is unknown, or a review request remains open.
-Once the head is mergeable, its own checks have concluded, nothing runs and no review is requested, approval ends the round even if GitHub still reports `blocked`.
+An approved head reported `blocked` stays in `reviewing` while an ordinary check or commit status is running, mergeability is unknown, or a review request remains open.
+The round leaves out check runs that Dispatch writes, such as `Dispatch verification`, `merge-window` and `merge-bot`, because they can depend on the round ending.
+A pending commit status still holds the round even with the same name: Dispatch writes these checks as check runs, not commit statuses.
+Once the head is mergeable, its checks have settled, none of the checks the round waits for is running, and no review is requested, approval ends the round even if GitHub still reports `blocked`.
 That state can reflect a rule about the reader or another pull request's checks on the same commit, rather than a rule holding this merge.
 The merger then attempts the merge and brings GitHub's refusal, if any, to the architect.
 A red-check message names each check and its conclusion to the owning architect and the current phase's worker.
