@@ -249,6 +249,8 @@ func TestALaterMigrationKeepsOffAMarkedBuildsIndex(t *testing.T) {
 			{row{name: "a unique index of a migration that is not marked, before the build", files: []string{tables + ";\ncreate unique index ib_t_ab_plain on ib_t (b, a)", build, fk}, want: []wantRefusal{atLine(3, 1, ibIndex)}}, target},
 			{row{name: "a plain unique build that a superseded entry names, under the build's own name, then the build",
 				files: []string{tables, "create unique index ib_t_ab on ib_t (a, b)", build, fk}, want: []wantRefusal{atLine(4, 1, ibIndex)}}, target},
+			{row{name: "a plain unique build that a superseded entry names, under the build's own name, then the build and an on conflict",
+				files: []string{tables, "create unique index ib_t_ab on ib_t (a, b)", build, upsert}, want: []wantRefusal{atLine(4, 1, ibIndex)}}, arbiter},
 			{row{name: "a plain unique build of the key under another name, then the build",
 				files: []string{tables, "create unique index ib_t_ab_plain on ib_t (a, b)", build, fk}, want: []wantRefusal{atLine(4, 1, ibIndex)}}, target},
 			{row{name: "a waived plain unique build of the key after the build",
