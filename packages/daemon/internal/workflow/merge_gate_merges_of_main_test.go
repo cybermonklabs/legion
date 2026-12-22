@@ -120,14 +120,19 @@ func TestAStaleReviewAndAcceptanceRunAgainAtAnOpenMerge(t *testing.T) {
 		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded,
 		ReadAt: stepClock.Add(2 * time.Minute),
 	}))
-	mustTake(t, "reviewer reports at the new head", apply("rerun-passes", intake.HandoffComplete{
+	report := intake.HandoffComplete{
 		Issue: f.issue.Key, Generation: f.issue.Generation, Task: "d", Role: rerun.Role, Claim: rerun.Claim, Entry: rerun.Entry.Entry,
 		Commit: pushed, Verdict: "pass", Summary: "rerun-passes", HandoffRecord: "rerun-passes", HandoffVersion: 1,
 		Report: `{"finding":"rerun-passes"}`, AttestationRead: &intake.AttestationRead{
 			Task: "d", Position: 2, Entry: rerun.Entry.Entry, Attempt: w.tasks()["d"].JoinAttempt, Head: pushed,
 			Inputs: map[string]string{"d": "head-d"},
 		},
-	}))
+	}
+	if got := apply("rerun-proof-of-replaced-head", report); got.Refusal == nil || got.Refusal.Code != "ATTESTATION_STALE_READ" {
+		t.Fatalf("review carried a proof of the replaced head: %+v, want ATTESTATION_STALE_READ", got)
+	}
+	report.AttestationRead.Inputs = map[string]string{"d": pushed}
+	mustTake(t, "reviewer reports at the new head", apply("rerun-passes", report))
 	checkStanding()
 	if queue := w.tasks()["d"].Reruns; len(queue) != 1 || queue[0] != 3 {
 		t.Fatalf("reruns after review = %v, want only the owner's acceptance", queue)

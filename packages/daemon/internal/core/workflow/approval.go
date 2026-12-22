@@ -442,6 +442,13 @@ func (st *stepping) resetOn(ti int, e ownEvent) {
 	}
 	if atMerge {
 		stale := stalePlaces(st.s, t, testing)
+		if len(stale) != 0 && st.s.Attests && implements(t) && rerunStanding(t) && e.new.Head != "" {
+			// A rewrite replaces the task's own work. The old evidence still names
+			// the old head. While the stale steps run, the task stays at its merge
+			// and cannot pass there on that evidence.
+			t.PassedHead, t.PassedHeadOnMain = e.new.Head, false
+			st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		}
 		for p := int64(1); p < t.At; p++ {
 			step, _ := stepAt(t, p)
 			if step.Phase == Accepting {

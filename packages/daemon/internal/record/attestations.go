@@ -385,7 +385,9 @@ func (p *StoredPlan) reads(from, to string) bool {
 	return visit(from)
 }
 
-// SetPassedHead records the implementation pass before a phase-row clear can erase its SHA.
+// SetPassedHead records the work that an attestation reads. It keeps an
+// implementation pass before the phase row is cleared, and at an open merge a
+// replacement head takes its place before the stale attesters read it.
 func (s *Postgres) SetPassedHead(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string) error {
 	if head == "" {
 		return fmt.Errorf("record the passed head of task %s of %s: no commit", task, issue)

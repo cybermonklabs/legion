@@ -26,9 +26,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A gate that carries every push misses both changes of work. A gate that treats every
-// two-parent commit as a merge of main misses the new work from a needed task. A gate
-// that rechecks the tree of a merge of main wrongly drops the conflict resolution's passes.
+// A gate that carries every push misses new work. A gate that requires the old
+// branch head in a rewrite refuses a valid rerun. A forward merge keeps every
+// pass even when its tree includes a conflict resolution.
 func TestRealGitHeadMovesAtAnOpenMerge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -36,9 +36,12 @@ func TestRealGitHeadMovesAtAnOpenMerge(t *testing.T) {
 		newWork  bool
 		incoming string
 		conflict bool
+		rewrite  bool
 	}{
 		{name: "single_parent", newWork: true},
 		{name: "needed_task_merge", newWork: true, incoming: "a"},
+		{name: "force_push_same_tree", newWork: true, rewrite: true},
+		{name: "rebase_on_main", newWork: true, incoming: "main", rewrite: true},
 		{name: "clean_main_merge", incoming: "main"},
 		{name: "conflict_resolving_main_merge", incoming: "main", conflict: true},
 	} {
@@ -133,22 +136,41 @@ func TestRealGitHeadMovesAtAnOpenMerge(t *testing.T) {
 			parents := []string{old}
 			switch tc.incoming {
 			case "":
+				if tc.rewrite {
+					parents = []string{r.lasts["a"]}
+					head = rewriteMergeHead(r, merge, old, parents)
+					break
+				}
 				head = r.repo.Commit(t, merge.branch, map[string]string{"ordinary.txt": "new work\n"}, "New work after acceptance")
 			case "a":
 				incoming := r.repo.Commit(t, input.branch, map[string]string{"a.txt": "new needed work\n"}, "New work on the needed task")
 				parents = append(parents, incoming)
 				head = mergeHeadInWorkingCopy(t, r, merge, input.branch, false)
 			case "main":
+				if tc.rewrite {
+					r.inPod(merge.dir, "push", "--quiet", "origin", r.lasts["a"]+":refs/heads/main")
+				}
 				files := map[string]string{"unrelated.txt": "main moved\n"}
 				if tc.conflict {
 					files["b.txt"] = "main independently added b.txt\n"
 				}
 				parents = append(parents, r.repo.Commit(t, "main", files, "Advance main"))
 				base = parents[1]
+				if tc.rewrite {
+					parents = []string{base}
+					r.inPod(merge.dir, "fetch", "--quiet", "origin")
+					r.inPod(merge.dir, "rebase", "--onto", "origin/main", r.lasts["a"])
+					head = r.inPod(merge.dir, "rev-parse", "HEAD")
+					pushReplacement(r, merge, old, head)
+					break
+				}
 				head = mergeHeadInWorkingCopy(t, r, merge, "main", tc.conflict)
 			}
 			if got := strings.Fields(r.git.Run(r.repo.Dir(), "git", "show", "-s", "--format=%P", head)); !slices.Equal(got, parents) {
 				t.Fatalf("parents of %s = %v, want %v", head, got, parents)
+			}
+			if tc.rewrite && (r.ancestor(old, head) || !r.ancestor(r.lasts["a"], head)) {
+				t.Fatalf("rewrite must discard %s but keep prerequisite %s: got %s", old, r.lasts["a"], head)
 			}
 			payload, err := json.Marshal(map[string]string{
 				"kind": "pr", "action": "synchronize", "repo": liveRepo, "number": strconv.Itoa(number),
@@ -290,6 +312,23 @@ func mergeHeadPull(t *testing.T, r *tasksRig, number int) *record.PullRequest {
 		t.Fatalf("read pull request #%d: %v, %v", number, pr, err)
 	}
 	return pr
+}
+
+func rewriteMergeHead(r *tasksRig, step taskStep, old string, parents []string) string {
+	r.inPod(step.dir, "fetch", "--quiet", "origin")
+	tree := r.inPod(step.dir, "rev-parse", old+"^{tree}")
+	args := []string{"commit-tree", tree, "-m", "Rewrite the same work"}
+	for _, parent := range parents {
+		args = append(args, "-p", parent)
+	}
+	head := r.inPod(step.dir, args...)
+	pushReplacement(r, step, old, head)
+	return head
+}
+
+func pushReplacement(r *tasksRig, step taskStep, old, head string) {
+	ref := "refs/heads/" + step.branch
+	r.inPod(step.dir, "push", "--quiet", "--force-with-lease="+ref+":"+old, "origin", head+":"+ref)
 }
 
 func mergeHeadInWorkingCopy(t *testing.T, r *tasksRig, step taskStep, incoming string, conflict bool) string {
