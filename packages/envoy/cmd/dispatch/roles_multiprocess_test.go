@@ -170,7 +170,6 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		tags[i] = fmt.Sprintf("role-boot-%d", i)
 		processes[i] = startTaggedRole(t, database, tags[i], setting.value, dispatchOptions{
 			SigningKey: multiprocessSigningKey,
-			Env:        map[string]string{"DISPATCH_PARENT_STATUS_RULE": "off"},
 			Without:    []string{"DISPATCH_TEST_HOOKS", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY"},
 		})
 	}
@@ -286,7 +285,7 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 		case "compaction":
 			name = "dispatch-compaction"
 		case "lease":
-			// The parent-status rule is off and rooms alone runs no other leased job.
+			// rooms reserves no lease caller, so its lease pool never opens.
 			if set == roomsRole {
 				continue
 			}

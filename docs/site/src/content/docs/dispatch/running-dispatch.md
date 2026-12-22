@@ -1098,12 +1098,12 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 
 | Role set | Connections at the default sizes | Lease callers |
 | --- | ---: | ---: |
-| `api` or `api,rooms` | 89 | 3 |
-| `rooms` | 83 | 1 |
-| `worker` or `rooms,worker` | 125 | 35 |
-| `api,worker` or `all` | 129 | 37 |
+| `api` or `api,rooms` | 88 | 2 |
+| `rooms` | 82 | 0 |
+| `worker` or `rooms,worker` | 124 | 34 |
+| `api,worker` or `all` | 128 | 36 |
 
-The lease callers are one for the parent status fix in every process, two more with `api`, the keyword fill's and its hold renewal's, and thirty-four more with `worker`, among them separate callers for the merge window reconcile and the merge window's evaluator.
+The lease callers are two with `api`, the keyword fill's and its hold renewal's, and thirty-four with `worker`, among them separate callers for the merge window reconcile and the merge window's evaluator.
 
 ### Delivery-rank cutover
 

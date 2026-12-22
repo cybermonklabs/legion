@@ -244,8 +244,8 @@ func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
 		{"below pool floor", `roles[1] "dispatch-worker": pool outbox (DISPATCH_POOL_SIZE_OUTBOX) size 1 is below its floor of 2`, func(a *gcp.DispatchArgs) {
 			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Outbox: pulumi.IntRef(1)}
 		}},
-		{"below lease callers", `roles[1] "dispatch-worker": pool lease (DISPATCH_POOL_SIZE_LEASES) size 34 is below its floor of 35`, func(a *gcp.DispatchArgs) {
-			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Leases: pulumi.IntRef(34)}
+		{"below lease callers", `roles[1] "dispatch-worker": pool lease (DISPATCH_POOL_SIZE_LEASES) size 33 is below its floor of 34`, func(a *gcp.DispatchArgs) {
+			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Leases: pulumi.IntRef(33)}
 		}},
 		{"above pool maximum", `roles[1] "dispatch-worker": pool shared (DISPATCH_POOL_SIZE_SHARED) size 2147483648 exceeds the maximum of 2147483647`, func(a *gcp.DispatchArgs) {
 			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(math.MaxInt32 + 1)}
@@ -324,50 +324,50 @@ func TestDispatchCountsEachEntrysPodsAtOneTime(t *testing.T) {
 		{"fixed entries roll", func(a *gcp.DispatchArgs) {
 			a.Roles[1].Autoscaler, a.Roles[1].Replicas = nil, pulumi.IntRef(3)
 		}, []gcp.DispatchRoleConnectionTerm{
-			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 89},
-			{Name: roleDispatchWorker, PodsAtOneTime: 7, ConnectionsPerPod: 125},
-		}, 1320},
+			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 88},
+			{Name: roleDispatchWorker, PodsAtOneTime: 7, ConnectionsPerPod: 124},
+		}, 1308},
 		{"autoscaler recreates at minimum one", func(a *gcp.DispatchArgs) {}, []gcp.DispatchRoleConnectionTerm{
-			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 89},
-			{Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: 125},
-		}, 945},
+			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 88},
+			{Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: 124},
+		}, 936},
 		{"autoscaler rolls at its maximum", func(a *gcp.DispatchArgs) {
 			a.Roles[1].Autoscaler.MinReplicas, a.Roles[1].Autoscaler.MaxReplicas = 2, 5
 		}, []gcp.DispatchRoleConnectionTerm{
-			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 89},
-			{Name: roleDispatchWorker, PodsAtOneTime: 11, ConnectionsPerPod: 125},
-		}, 1820},
+			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 88},
+			{Name: roleDispatchWorker, PodsAtOneTime: 11, ConnectionsPerPod: 124},
+		}, 1804},
 		{"hold prevents overlap", func(a *gcp.DispatchArgs) {
 			a.Roles[1].Autoscaler.MinReplicas, a.Roles[1].Autoscaler.MaxReplicas = 2, 5
 			a.ReplaceUnderHold = true
 		}, []gcp.DispatchRoleConnectionTerm{
-			{Name: roleDispatchName, PodsAtOneTime: 2, ConnectionsPerPod: 89},
-			{Name: roleDispatchWorker, PodsAtOneTime: 5, ConnectionsPerPod: 125},
-		}, 803},
+			{Name: roleDispatchName, PodsAtOneTime: 2, ConnectionsPerPod: 88},
+			{Name: roleDispatchWorker, PodsAtOneTime: 5, ConnectionsPerPod: 124},
+		}, 796},
 		{"hold recreates a surging entry", func(a *gcp.DispatchArgs) {
 			a.Roles[0].MaxSurge = pulumi.IntRef(2)
 			a.ReplaceUnderHold = true
 		}, []gcp.DispatchRoleConnectionTerm{
-			{Name: roleDispatchName, PodsAtOneTime: 2, ConnectionsPerPod: 89},
-			{Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: 125},
-		}, 678},
+			{Name: roleDispatchName, PodsAtOneTime: 2, ConnectionsPerPod: 88},
+			{Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: 124},
+		}, 672},
 		{"all beside worker", func(a *gcp.DispatchArgs) {
 			a.Roles[0].Roles = []string{"all"}
 		}, []gcp.DispatchRoleConnectionTerm{
-			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 129},
-			{Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: 125},
-		}, 1145},
+			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 128},
+			{Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: 124},
+		}, 1136},
 		{"worker shares 16 connections", func(a *gcp.DispatchArgs) {
 			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(16)}
 		}, []gcp.DispatchRoleConnectionTerm{
-			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 89},
-			{Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: 77},
-		}, 753},
+			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 88},
+			{Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: 76},
+		}, 744},
 		{"legacy mode accounts for all roles", func(a *gcp.DispatchArgs) {
 			a.Roles, a.Replicas = nil, pulumi.IntRef(2)
 		}, []gcp.DispatchRoleConnectionTerm{
-			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 129},
-		}, 645},
+			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 128},
+		}, 640},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchRoleArgs()
@@ -401,7 +401,7 @@ func TestDispatchRollsAndCountsAnEntryByItsMaxSurge(t *testing.T) {
 			args.Roles[0].MaxSurge = row.maxSurge
 			args.Roles[1].MaxSurge = pulumi.IntRef(3)
 			const workerPods = 4
-			api, worker := row.pods*89, workerPods*125
+			api, worker := row.pods*88, workerPods*124
 			args.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{
 				MaxConnections: api + worker + 3, // PostgreSQL reserves 3.
 				Roles:          map[string]int{"server": api, roleDispatchWorker: worker},
@@ -409,8 +409,8 @@ func TestDispatchRollsAndCountsAnEntryByItsMaxSurge(t *testing.T) {
 			terms, _, err := gcp.DispatchRoleConnections(args)
 			require.NoError(t, err)
 			require.Equal(t, []gcp.DispatchRoleConnectionTerm{
-				{Name: roleDispatchName, PodsAtOneTime: uint64(row.pods), ConnectionsPerPod: 89},
-				{Name: roleDispatchWorker, PodsAtOneTime: workerPods, ConnectionsPerPod: 125},
+				{Name: roleDispatchName, PodsAtOneTime: uint64(row.pods), ConnectionsPerPod: 88},
+				{Name: roleDispatchWorker, PodsAtOneTime: workerPods, ConnectionsPerPod: 124},
 			}, terms, "the count")
 
 			m := renderDispatchRoles(t, args)
