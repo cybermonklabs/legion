@@ -3431,11 +3431,12 @@ func (g rewindTurnRace) Write(ctx context.Context, sid uuid.UUID, epoch int64, e
 }
 
 func TestRewindWinsBeforeTurnStart(t *testing.T) {
-	t.Run("rewind", func(t *testing.T) { checkRewindWinsBeforeTurnStart(t, false) })
-	t.Run("cancel_then_rewind", func(t *testing.T) { checkRewindWinsBeforeTurnStart(t, true) })
+	t.Run("rewind", func(t *testing.T) { checkRewindWinsBeforeTurnStart(t, "") })
+	t.Run("cancel_then_rewind", func(t *testing.T) { checkRewindWinsBeforeTurnStart(t, event.KindCancelRequested) })
+	t.Run("close_then_rewind", func(t *testing.T) { checkRewindWinsBeforeTurnStart(t, event.KindCloseRequested) })
 }
 
-func checkRewindWinsBeforeTurnStart(t *testing.T, cancelFirst bool) {
+func checkRewindWinsBeforeTurnStart(t *testing.T, prior event.Kind) {
 	t.Helper()
 	r, sid, point, _ := rewindFixture(t)
 	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
@@ -3464,11 +3465,30 @@ func checkRewindWinsBeforeTurnStart(t *testing.T, cancelFirst bool) {
 	case <-testwait.Context(t).Done():
 		t.Fatal("driver did not reach turn_started")
 	}
-	if cancelFirst {
+	switch prior {
+	case event.KindCancelRequested:
 		cancel := mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel before rewind"})
 		if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, cancel, sessionlog.AppendOpts{}); err != nil {
 			t.Fatal(err)
 		}
+	case event.KindCloseRequested:
+		closeReq := mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "close before rewind"})
+		if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, closeReq, sessionlog.AppendOpts{}); err != nil {
+			t.Fatal(err)
+		}
+		rewind := mustEvent(t, event.KindRewindRequested, event.AuthorGateway, event.RewindRequested{
+			HeadSeq: r.head(sid).HeadSeq, ToSeq: point,
+		})
+		seq, dup, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, rewind, sessionlog.AppendOpts{})
+		release()
+		if !errors.Is(err, sessionlog.ErrEnded) || seq != 0 || dup {
+			t.Fatalf("rewind after close was not refused: seq=%d dup=%t err=%v", seq, dup, err)
+		}
+		end := decode[event.SessionEnded](t, r.await(sid, "session to close after refusing a new rewind", kind(event.KindSessionEnded)))
+		if end.Code != event.CodeClosed || slices.Contains(kinds(r.events(sid)), event.KindRewindRequested) {
+			t.Fatalf("session did not close without a new rewind: %+v", end)
+		}
+		return
 	}
 	request := requestRewind(t, r, sid, point)
 	release()
