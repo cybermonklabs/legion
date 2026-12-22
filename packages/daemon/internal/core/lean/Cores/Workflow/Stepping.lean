@@ -1034,4 +1034,123 @@ def endingOf (s : State) (t : Task) (stands : Phase) (row : Row) (entry : Run) :
     task := t.id, place := t.«at», role := ending.role, claim := row.claim, entry := entry.entry, record := row.record,
     commit := endCommit })
 
+namespace HandGroup
+
+/-- A line that holds a step place has a step. -/
+theorem length_succ_of_stepPlace {t : Task} {x : Int64} (h : isStepPlace t x = true) :
+    ∃ m, t.line.length = m + 1 := by
+  have hb := isStepPlace_toInt h
+  have hL := ofNat_length_toInt_le t.line.length
+  cases hlen : t.line.length with
+  | zero => rw [hlen] at hL hb; omega
+  | succ m => exact ⟨m, rfl⟩
+
+/-- Each place of the chain of `groupAfterLoop` from `x`, where the place before `x` is a step place, is a step place
+joined to the place before it, which is a step place too. -/
+theorem groupAfterLoop_prev {t : Task} : ∀ {n : Nat} {x y : Int64}, isStepPlace t (x - 1) = true →
+    y ∈ groupAfterLoop t n x →
+    isStepPlace t (y - 1) = true ∧ isStepPlace t y = true ∧ (stepAt t y).1.together = true
+  | 0, _, _, _, h => by simp [groupAfterLoop] at h
+  | n + 1, x, y, hx, h => by
+    unfold groupAfterLoop at h
+    by_cases hc : (isStepPlace t x && (stepAt t x).1.together) = true
+    · rw [if_pos hc] at h
+      have hc' := (Bool.and_eq_true _ _).mp hc
+      rcases List.mem_cons.mp h with h | h
+      · subst h
+        exact ⟨hx, hc'.1, hc'.2⟩
+      · exact groupAfterLoop_prev (by rw [Int64.add_sub_cancel]; exact hc'.1) h
+    · rw [if_neg hc] at h
+      simp at h
+
+/-- A chain that holds a place starts at a step joined to the one before it. -/
+theorem head_together_of_mem_groupAfterLoop {t : Task} : ∀ {n : Nat} {x y : Int64}, y ∈ groupAfterLoop t n x →
+    (stepAt t x).1.together = true
+  | 0, _, _, h => by simp [groupAfterLoop] at h
+  | n + 1, x, _, h => by
+    unfold groupAfterLoop at h
+    by_cases hc : (isStepPlace t x && (stepAt t x).1.together) = true
+    · exact ((Bool.and_eq_true _ _).mp hc).2
+    · rw [if_neg hc] at h
+      simp at h
+
+/-- A task at a step place whose next place is a step joined to it has an active group of two members at least. -/
+theorem groupOf_two {v : Task} (hs : isStepPlace v v.«at» = true) (hn : isStepPlace v (v.«at» + 1) = true)
+    (ht : (stepAt v (v.«at» + 1)).1.together = true) : 1 < (groupOf v).length := by
+  obtain ⟨m, hm⟩ := length_succ_of_stepPlace hn
+  have hl : groupAfterLoop v (m + 1) (v.«at» + 1) = (v.«at» + 1) :: groupAfterLoop v m (v.«at» + 1 + 1) := by
+    show (if (isStepPlace v (v.«at» + 1) && (stepAt v (v.«at» + 1)).1.together) = true then
+      (v.«at» + 1) :: groupAfterLoop v m (v.«at» + 1 + 1) else []) = _
+    rw [hn, ht]
+    rfl
+  unfold groupOf groupAfter
+  rw [hm, hl]
+  simp only [hs, Bool.not_true, Bool.false_eq_true, ↓reduceIte, List.length_cons]
+  omega
+
+/-- Each member of a group, read at its own place, stands in a group (`grouped`): a member's entry withdraws its own
+held starts alone (`enterReady`'s `mootAgentMember`), and leaves the other members'. -/
+theorem grouped_member {t : Task} (hs : isStepPlace t t.«at» = true) (hg : grouped t = true) {q : Int64}
+    (hq : q ∈ groupOf t) : grouped (memberView t q) = true := by
+  show grouped { t with «at» := q } = true
+  unfold groupOf at hq
+  simp only [hs, Bool.not_true, Bool.false_eq_true, ↓reduceIte, List.mem_cons] at hq
+  rcases hq with hq | hq
+  · subst hq
+    rw [grouped_congr (u := { t with «at» := t.«at» }) (t := t) rfl rfl]
+    exact hg
+  · unfold groupAfter at hq
+    obtain ⟨hq1, hq2, hq3⟩ := groupAfterLoop_prev (by rw [Int64.add_sub_cancel]; exact hs) hq
+    have hb1 := isStepPlace_toInt hq1
+    have hnext : q.toInt = (q - 1).toInt + 1 := by
+      have h := next_toInt (t := t) (x := q - 1) (by rw [Int64.sub_add_cancel]; exact hq2)
+      rwa [Int64.sub_add_cancel] at h
+    obtain ⟨m, hm⟩ := length_succ_of_stepPlace hq2
+    have hc : (q > 1 && isStepPlace t q && isStepPlace t (q - 1) && (stepAt t q).1.together) = true := by
+      simp only [Bool.and_eq_true, decide_eq_true_eq, hq1, hq2, hq3, eq_self_iff_true, and_true, gt_iff_lt]
+      rw [Int64.lt_iff_toInt_lt, Int64.toInt_one]
+      omega
+    have hstep : groupBackLoop t (m + 1) q = groupBackLoop t m (q - 1) := by
+      show (if (q > 1 && isStepPlace t q && isStepPlace t (q - 1) && (stepAt t q).1.together) = true then
+        groupBackLoop t m (q - 1) else q) = _
+      rw [if_pos hc]
+    have hw : wholeGroupOf { t with «at» := q } = groupOf { t with «at» := groupBackLoop t m (q - 1) } := by
+      unfold wholeGroupOf groupStart memberView
+      refine groupOf_congr rfl ?_
+      show groupBackLoop { t with «at» := q } t.line.length q = groupBackLoop t m (q - 1)
+      rw [groupBackLoop_congr (u := { t with «at» := q }) (t := t) rfl, hm, hstep]
+    unfold grouped
+    rw [hw]
+    simp only [decide_eq_true_eq, gt_iff_lt]
+    generalize hgd : groupBackLoop t m (q - 1) = g
+    rcases groupBackLoop_reaches (t := t) m (q - 1) with he | ⟨hgs, hgm⟩
+    · rw [he] at hgd
+      subst hgd
+      refine groupOf_two ?_ ?_ ?_
+      · show isStepPlace { t with «at» := q - 1 } (q - 1) = true
+        rw [isStepPlace_congr (u := { t with «at» := q - 1 }) (t := t) rfl]
+        exact hq1
+      · show isStepPlace { t with «at» := q - 1 } (q - 1 + 1) = true
+        rw [isStepPlace_congr (u := { t with «at» := q - 1 }) (t := t) rfl, Int64.sub_add_cancel]
+        exact hq2
+      · show (stepAt { t with «at» := q - 1 } (q - 1 + 1)).1.together = true
+        rw [stepAt_congr (u := { t with «at» := q - 1 }) (t := t) rfl, Int64.sub_add_cancel]
+        exact hq3
+    · rw [hgd] at hgs hgm
+      refine groupOf_two ?_ ?_ ?_
+      · show isStepPlace { t with «at» := g } g = true
+        rw [isStepPlace_congr (u := { t with «at» := g }) (t := t) rfl]
+        exact hgs
+      · show isStepPlace { t with «at» := g } (g + 1) = true
+        rw [isStepPlace_congr (u := { t with «at» := g }) (t := t) rfl]
+        exact head_of_mem_groupAfterLoop hgm
+      · show (stepAt { t with «at» := g } (g + 1)).1.together = true
+        rw [stepAt_congr (u := { t with «at» := g }) (t := t) rfl]
+        exact head_together_of_mem_groupAfterLoop hgm
+
+/-- info: 'Workflow.HandGroup.grouped_member' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms grouped_member
+
+end HandGroup
+
 end Workflow

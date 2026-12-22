@@ -1130,7 +1130,13 @@ def returnGroupAttested (st : Stepping) (ti : Nat) (reports : List MemberReport)
       let returned := r.2.2.foldl (fun acc f => returnFailedInput acc task f carried)
         { r.1 with carry := groupReportsOf reports }
       let returned := { returned with carry := [] }
-      let t := { returned.s.tasks.getD ti default with groupTaken := [], groupReturnTo := 0 }
+      let t := returned.s.tasks.getD ti default
+      -- A taken member's old wait must not revive beside a returned owe when the report marks clear.
+      -- Go: `core/workflow/group.go:964–973`.
+      let returned := mootAgentWaits returned (fun w =>
+        w.task == t.id && w.generation == returned.s.generation && tookReport t w.place &&
+          returned.s.owed.any (fun o => o.task == w.task && o.place == w.place)) Core.EntrySuperseded
+      let t := { t with groupTaken := [], groupReturnTo := 0 }
       (true, endMembersHeld t reports { returned with s.tasks := putTask returned.s.tasks ti t })
 
 /-- Go's `failedOwn`: the member whose run's end a group's return makes its own (`endGroupRuns`), which the return
@@ -1375,6 +1381,14 @@ def afterMemberReport (st : Stepping) (ti : Nat) (first : Int64) (inputWaiters :
   let st := if g.reported then settleGroup (forgetMember st t.id g.place) ti inputWaiters else st
   if g.settle then settleAttestations st else st
 
+def retireHeldMemberRun (st : Stepping) (worked : StepRecord) : Stepping × StepRecord :=
+  let over := fun r : OpenRun => r.generation == st.s.generation && namesRun worked r
+  let matched := st.s.openRuns.foldl (fun found r => if over r then some r else found) none
+  match matched with
+  | none => (st, worked)
+  | some r => ({ st with s.openRuns := st.s.openRuns.filter (fun r => !over r) },
+      { worked with claim := r.claim, generation := r.generation })
+
 /-- LEGION's rulings of 2026-12-18 16:29Z and 17:48Z (INFRA-3570): a held completion's pull request that can change no
 more and does not hold its commit (closed without merging, or merged, into any branch, at another head) ends the hold
 of the task at `ti` as the refusal the completion would have had then (`reason`, the words of that refusal). The
@@ -1386,7 +1400,10 @@ def endHold (st : Stepping) (ti : Nat) (reason : String) (worked : StepRecord) :
   let ended : Effect := { (default : Effect) with
     kind := EffectEndStep, step := { worked with result := ResultFailed, returnedTo := t.«at» } }
   if st.group.isSome then
-    return enterMember (emit st ended).2 t t.«at» true default reason default false default
+    -- A member that waits again still stands at its place, so a later settle cannot identify the old run.
+    -- Go: `core/workflow/held.go:114–121`.
+    let (st, last) := retireHeldMemberRun st ended.step
+    return enterMember (emit st { ended with step := last }).2 t t.«at» true default reason default false default
   let t := { t with wait := "", pass := t.pass + 1 }
   let mut st := { st with s.tasks := putTask st.s.tasks ti t }
   st := enter st t true default reason default
@@ -1608,6 +1625,8 @@ def reportOn (st0 : Stepping) (r : Report) : Stepping := Id.run do
         claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
         entry := entry.entry, movedBack := entry.movedBack }
       if runsFreeAt s entry.task entry.place && (st.group.isNone || r.claim != "" && s.runningAgentsKnown &&
+          !(s.agentWaiters.any (fun w => w.task == entry.task && w.place == entry.place &&
+            w.generation == s.generation && w.episode != 0)) &&
           s.runningAgents.any (fun a => a.task == t.id && a.place == entry.place && !a.childrenHeld &&
             a.claimAgent != "") && !memberBusy s t step r.claim) then
         if owes s.owed r.claim entry then
