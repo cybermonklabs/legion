@@ -262,8 +262,11 @@ func TestARunSelectionPassesOverAnExtraRunOfItsPlace(t *testing.T) {
 // run of its place as record.Store.PullRequestRowOfLatestRun reads it. Each task stands at its
 // first step: a's run there named #46 while its branch ranks #44 (a selection), b's run named none
 // while its branch ranks #45 (a run with no selection), and c's place has no run while its branch
-// ranks #47 (no run). The read keeps b and c apart: b's run is a known absence, which the core
-// takes as no merge, and c has none, where the core ranks the task's branch.
+// ranks #47 (no run). The read keeps b and c apart: b's run is a known absence, and c has none.
+// The runs of a and b ended at a step before the merge, which the core reads as no selection and
+// ranks the task's branch (corerun/workflowcore's
+// TestATasksSelectionBeforeItsMergeIsItsOpenRunsAndAtItsMergeItsLatestRuns); at a task's merge, or
+// while the run is open, b's known absence takes no merge.
 //
 // The control (s5-integ2/plant-plan-pulls-no-run.patch): ReadPlanPullRequests answering a run
 // that names none for a task whose place has no run, under which c reads as b does.
