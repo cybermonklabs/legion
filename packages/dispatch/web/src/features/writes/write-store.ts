@@ -559,8 +559,7 @@ export function pressFollowsWrite(
     const leftOpen = endingLeftOpen(end, mayHaveLanded);
     if (seen !== undefined) {
       seen.out -= 1;
-      if ("answer" in end) seen.mayHaveMade = true;
-      if (leftOpen) seen.mayHaveMade = true;
+      if ("answer" in end || leftOpen) seen.mayHaveMade = true;
     }
     if (leftOpen) holdHandOff(press);
     out();
@@ -570,9 +569,7 @@ export function pressFollowsWrite(
 /** The press a write that begins now begins under: `given`, the one its caller read as the reader
  *  made it, else the one armed now (`pressOfWrite`). */
 function pressAtStart(given: WritePress | undefined): WritePress {
-  let press = given ?? null;
-  if (given === undefined) press = pressOfWrite();
-  return press;
+  return given === undefined ? pressOfWrite() : given;
 }
 
 /**

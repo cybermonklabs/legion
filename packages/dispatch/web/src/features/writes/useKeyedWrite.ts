@@ -93,7 +93,7 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
    *  start at its landing (`onSuccess`): the hook starts it as the press lands, after `onSuccess`,
    *  and also as the press ends leaving open whether it was made (`endingLeftOpen`), where nothing
    *  else draws it in time. The press counts as out until that read ends, failed or not, so its
-   *  press stays the reader's through it (`outUntilSettled`). */
+   *  press stays the reader's through it (`madeUnder`). */
   readonly reread?: (variables: TVariables) => Promise<unknown>;
   /** `false` for a write that goes under no key whatever its method (`WriteSpec.keyed`). */
   readonly keyed?: false;
@@ -349,22 +349,18 @@ function endHold(context: MutationFunctionContext, refused = false): void {
 }
 
 /** The press each press of a keyed write was made under (`pressOfWrite`), read as the reader made
- *  it, for the write the store makes of it (`WriteSpec.press`). */
-const madeUnder = new WeakMap<object, WritePress>();
+ *  it, for the write the store makes of it (`WriteSpec.press`), and what keeps that press live
+ *  until TanStack settles it (`pressWriteOut`). TanStack waits for the read a surface's
+ *  `onSuccess` or `onSettled` returns before it settles the press, so the write stays out, and its
+ *  press the reader's, through that read too, past the write's end in the store
+ *  (`pressFollowsWrite`); the press's bound counts from that settling. */
+const madeUnder = new WeakMap<object, { readonly press: WritePress; readonly out: () => void }>();
 
-/** What keeps the press each press of a keyed write was made under live until TanStack settles it
- *  (`pressWriteOut`). TanStack waits for the read a surface's `onSuccess` or `onSettled` returns
- *  before it settles the press, so the write stays out, and its press the reader's, through that
- *  read too, past the write's end in the store (`pressFollowsWrite`); the press's bound counts
- *  from that settling. */
-const outUntilSettled = new WeakMap<object, () => void>();
-
-/** Notes the press armed now as the one `made` is made under (`madeUnder`), and keeps it live
- *  until TanStack settles `made` (`outUntilSettled`). */
+/** Notes the press armed now as the one `made` is made under, kept live until TanStack settles
+ *  `made` (`madeUnder`). */
 function madeNow(made: object): void {
   const press = pressOfWrite();
-  madeUnder.set(made, press);
-  outUntilSettled.set(made, pressWriteOut(press));
+  madeUnder.set(made, { out: pressWriteOut(press), press });
 }
 
 /** One press of a keyed write: the variables it was made with and, out of a surface's reach, the
@@ -640,7 +636,7 @@ function pressCallbacks<TData, TVariables, TContext>(
  * surface to say so, until the next press or `forgetUnanswered`.
  *
  * Each press keeps the press the reader made it under (`pressOfWrite`) live until TanStack
- * settles it (`outUntilSettled`): while the store has the write out (`pressFollowsWrite`), and
+ * settles it (`madeUnder`): while the store has the write out (`pressFollowsWrite`), and
  * then through the read its surface returns from `onSuccess` or `onSettled`, or its `reread`,
  * failed or not. The press's bound (`ACTION_BOUND_MS`) counts from that settling.
  *
@@ -723,7 +719,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         label: label(variables),
         made: typeof made === "function" ? made(variables) : made,
         presentation: "indicator",
-        press: madeUnder.get(press),
+        press: madeUnder.get(press)?.press,
         refreshesUnanswered: refreshesUnanswered?.(variables),
         subject: subject?.(variables),
       } as const;
@@ -778,19 +774,18 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     onSettled: async (data, error, press, result, context) => {
       try {
         // A read that fails shows as its own query's error; the press waits only for its end.
-        if (reread !== undefined && error === null) {
-          await reread(press.variables).catch(() => undefined);
-        }
         if (
           reread !== undefined &&
-          error !== null &&
-          endingLeftOpen({ refusal: error }, kind?.mayHaveLanded)
+          (error === null || endingLeftOpen({ refusal: error }, kind?.mayHaveLanded))
         ) {
           await reread(press.variables).catch(() => undefined);
         }
         return await onSettled?.(data, error, press.variables, result, context);
       } finally {
-        outUntilSettled.get(press)?.();
+        // A stopped press the hook still holds for `again` keeps no ended press alive.
+        const made = madeUnder.get(press);
+        madeUnder.delete(press);
+        made?.out();
       }
     },
     onSuccess:
@@ -830,33 +825,30 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         }),
   });
   const { mutate: makePress, mutateAsync: makePressAsync } = mutation;
+  const newPress = useCallback((variables: TVariables): Press<TVariables> => {
+    const press = { key: newSendKey(), variables };
+    ownKeys.current.add(press.key);
+    newestMade.current = press;
+    madeNow(press);
+    return press;
+  }, []);
   const mutate = useCallback(
     (
       ...[variables, callbacks]: Parameters<
         UseMutateFunction<TData | null, DefaultError, TVariables, TContext>
       >
     ) => {
-      const press = { key: newSendKey(), variables: variables as TVariables };
-      ownKeys.current.add(press.key);
-      newestMade.current = press;
-      madeNow(press);
-      makePress(press, pressCallbacks(callbacks));
+      makePress(newPress(variables as TVariables), pressCallbacks(callbacks));
     },
-    [makePress]
+    [makePress, newPress]
   );
   const mutateAsync = useCallback(
     (
       ...[variables, callbacks]: Parameters<
         UseMutateAsyncFunction<TData | null, DefaultError, TVariables, TContext>
       >
-    ) => {
-      const press = { key: newSendKey(), variables: variables as TVariables };
-      ownKeys.current.add(press.key);
-      newestMade.current = press;
-      madeNow(press);
-      return makePressAsync(press, pressCallbacks(callbacks));
-    },
-    [makePressAsync]
+    ) => makePressAsync(newPress(variables as TVariables), pressCallbacks(callbacks)),
+    [makePressAsync, newPress]
   );
   const stopped = useCallback(
     (wanted: (variables: TVariables) => boolean) =>

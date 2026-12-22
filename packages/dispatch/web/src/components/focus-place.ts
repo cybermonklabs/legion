@@ -1393,6 +1393,16 @@ interface ArmedPress {
    *  hold, and leaves this press the cause (`armHandOff`). It needs neither the press's control
    *  nor the list it was made in still in the page: the pick takes both away. */
   readonly holds: (pressed: Element) => boolean;
+  /** Where the focus went when it last moved away from where the press put it, else null: from
+   *  an element of the press's (`ownsElement`), still in the page and enabled, to one outside the
+   *  press's places that the press does not hold, by no pointer press on a control it holds
+   *  (`onFocus`). A hand-off moves the focus from a control that has gone or been disabled, so it
+   *  is no such move. While that element is still outside the press's places, the reader has left
+   *  the press (`leftPress`), even once the focus comes back: a focus moved back by a key or a
+   *  script grants nothing new. A component that moves the focus first and then makes its target
+   *  the press's own, as a pick's trigger becomes a root (`armPickFrom`) or a hand-off's landing
+   *  its redraw (`keepFocusThroughRedraw`), leaves nothing. */
+  left: Element | null;
   /** The focused element and the dialog, panel or selection bar around it (`PRESS_REGION`), read
    *  at the arm and at every focus while the press is armed, which `pressRegionOf` reads for an
    *  element that has left the page. */
@@ -2120,6 +2130,16 @@ function armPress(
     const pressed = pointed;
     pointed = null;
     if (pressed !== null && target.contains(pressed)) return;
+    if (
+      relatedTarget instanceof Element &&
+      relatedTarget.isConnected &&
+      !relatedTarget.matches(":disabled") &&
+      causedByReader(relatedTarget) &&
+      !causedByReader(target) &&
+      !holds(target)
+    ) {
+      press.left = target;
+    }
     if (!control.contains(target) && holds(target)) takeFocusFrom(relatedTarget);
     else press.takenFrom = null;
   };
@@ -2186,6 +2206,7 @@ function armPress(
       return redraw.target;
     },
     holds,
+    left: null,
     note: null,
     regionAtArm: madeIn,
     roots,
@@ -2277,11 +2298,38 @@ function pressPlaces(element: Element): Element[] {
   return places;
 }
 
+/** Whether `press` was made inside `place`: `place` is the press's control or holds it, or holds
+ *  a root the press was armed at (`ArmedPress`'s `roots`). */
+function madeInPlace(press: ArmedPress, place: Element): boolean {
+  if (place.contains(press.control)) return true;
+  for (const root of press.roots) {
+    if (place.contains(root)) return true;
+  }
+  return false;
+}
+
+/** Whether `element` is where `press` put the focus: the control a hand-off of that press put the
+ *  focus on (`redraw`, `followed`), or an element one of whose places (`pressPlaces`) - the
+ *  element, any row it was in, or the dialog, panel or selection bar it was lost from - holds the
+ *  press (`madeInPlace`). */
+function ownsElement(press: ArmedPress, element: Element): boolean {
+  return (
+    press.redraw === element ||
+    press.followed === element ||
+    pressPlaces(element).some((place) => madeInPlace(press, place))
+  );
+}
+
+/** Whether the reader has left `press`: the focus moved away from where it put it, to an element
+ *  still outside its places (`ArmedPress`'s `left`). */
+function leftPress(press: ArmedPress): boolean {
+  return press.left !== null && !ownsElement(press, press.left);
+}
+
 /**
  * Whether the reader caused the loss of `element`'s focus: the armed press (`armHandOff`) is
- * still live, and `element` is the control a hand-off of that press put the focus on (`redraw`,
- * `followed`), or one of `element`'s places (`pressPlaces`) - the element, any row it was in, or
- * the dialog, panel or selection bar it was lost from - holds the press (`pressMadeIn`), as a pick
+ * still live, the reader has not left it (`leftPress`), and `element` is where it put the focus
+ * (`ownsElement`) - a hand-off's landing, or an element in a place that holds the press, as a pick
  * in a list portalled out of the selection bar is a press in the bar. A loss the reader caused
  * keeps the hand-off that pulls the focus to the control now at the lost one's place; one they did
  * not - a live update taking a row away, a refetch emptying a bar - and every loss with nothing
@@ -2303,28 +2351,18 @@ function pressPlaces(element: Element): Element[] {
  * AskCard's is, is no move to another row.
  */
 export function causedByReader(element: Element): boolean {
-  return (
-    armed !== null &&
-    (armed.redraw === element ||
-      armed.followed === element ||
-      pressPlaces(element).some((place) => pressMadeIn(place)))
-  );
+  const press = armed;
+  return press !== null && !leftPress(press) && ownsElement(press, element);
 }
 
-/** Whether the armed press (`armHandOff`) is live and was made inside `place`: `place` is the
- *  press's control or holds it, or holds a root the press was armed at (`ArmedPress`'s `roots`).
- *  It reads `place` alone, never the places around it: where no focused element says where a
- *  press was - WebKit leaves the focus on the body after a click on a button - a component asks
- *  it of its own element, as the Inbox's anchor does of the page's control row
- *  (`ViewportAnchor`'s `pressedRow`). */
+/** Whether the armed press (`armHandOff`) is live, the reader has not left it (`leftPress`), and
+ *  it was made inside `place` (`madeInPlace`). It reads `place` alone, never the places around
+ *  it: where no focused element says where a press was - WebKit leaves the focus on the body after
+ *  a click on a button - a component asks it of its own element, as the Inbox's anchor does of the
+ *  page's control row (`ViewportAnchor`'s `pressedRow`). */
 export function pressMadeIn(place: Element): boolean {
   const press = armed;
-  if (press === null) return false;
-  if (place.contains(press.control)) return true;
-  for (const root of press.roots) {
-    if (place.contains(root)) return true;
-  }
-  return false;
+  return press !== null && !leftPress(press) && madeInPlace(press, place);
 }
 
 /** Whether a press is armed (`armHandOff`): with none, no place holds a press (`pressMadeIn`),

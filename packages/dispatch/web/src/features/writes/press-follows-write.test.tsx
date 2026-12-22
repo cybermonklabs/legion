@@ -9,8 +9,9 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, NetworkError, REQUEST_DEADLINE_MS } from "../../api/client";
+import { ApiError, NetworkError } from "../../api/client";
 import {
+  ACTION_BOUND_MS,
   ARM_ON_PRESS,
   armHeldControl,
   pressLive,
@@ -21,9 +22,6 @@ import { heldPress } from "../../components/held-press";
 import { SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
 import { useKeyedWrite } from "./useKeyedWrite";
 import { plainWrite, pressStillReaders, writesOf } from "./write-store";
-
-/** The press's bound from the end of its last write (`focus-place.ts`'s `ACTION_BOUND_MS`). */
-const BOUND_MS = SEND_DEADLINE_MS + REQUEST_DEADLINE_MS;
 
 /** Draws `ui` over an app's client with the reader signed in, as each write needs, and answers
  *  that client with the render. */
@@ -68,10 +66,22 @@ function Save({
   );
 }
 
-// The press stays live after a write that may have been made only until the bound counted from
-// the write's end: a write out 50 s, past the write deadline, that ends stopped, then a read
-// that takes Save away once that bound has passed, leaves the focus on the page.
-test("guard: a press whose write may have been made ends at its bound from the write's end, and a removal after it leaves the focus on the body", async () => {
+// The press stays live after a write that may have been made until the bound counted again from
+// the write's end, not from the press: a write out 50 s, past the write deadline, ends stopped,
+// then a read takes Save away. Read 30 s on, past the bound counted from the press, it hands the
+// focus on; read once the bound from the write's end has passed, it leaves the focus on the page.
+test.each([
+  [
+    "guard: a press whose write may have been made ends at its bound from the write's end, and a removal after it leaves the focus on the body",
+    ACTION_BOUND_MS,
+    false,
+  ],
+  [
+    "a press whose write may have been made stays live to its bound from the write's end, past its bound from the press",
+    30_000,
+    true,
+  ],
+] as const)("%s", async (_named, readAfter, handsOn) => {
   jest.useFakeTimers();
   const answer = Promise.withResolvers<never>();
   const attempt = () => answer.promise;
@@ -85,10 +95,12 @@ test("guard: a press whose write may have been made ends at its bound from the w
     await tick(50_000, 5_000);
     await act(async () => answer.reject(new SendStoppedError()));
     expect(save).toHaveFocus();
-    await tick(BOUND_MS, 5_000);
+    await tick(readAfter, 5_000);
+    expect(save).toHaveFocus();
     view.rerender(<Save attempt={attempt} shown={false} />);
     await act(async () => {});
-    expect(document.activeElement).toBe(document.body);
+    if (handsOn) expect(screen.getByRole("button", { name: "Back" })).toHaveFocus();
+    else expect(document.activeElement).toBe(document.body);
   } finally {
     disarm();
     view.unmount();
@@ -115,33 +127,6 @@ test("guard: a press whose write Dispatch refused with its verdict ends at once,
   } finally {
     disarm();
     view.unmount();
-  }
-});
-
-// The bound counts again from the write's end, not from the press: a write out 50 s that ends
-// stopped keeps its press live 60 s from that end, so a read 30 s on, past the bound counted from
-// the press, that takes Save away hands the focus on.
-test("a press whose write may have been made stays live to its bound from the write's end, past its bound from the press", async () => {
-  jest.useFakeTimers();
-  const answer = Promise.withResolvers<never>();
-  const attempt = () => answer.promise;
-  const view = drawn(<Save attempt={attempt} shown />);
-  try {
-    const user = userOnFakeClock();
-    const save = screen.getByRole("button", { name: "Save" });
-    act(() => save.focus());
-    await user.keyboard("{Enter}");
-    await tick(50_000, 5_000);
-    await act(async () => answer.reject(new SendStoppedError()));
-    await tick(30_000, 5_000);
-    expect(save).toHaveFocus();
-    view.rerender(<Save attempt={attempt} shown={false} />);
-    await act(async () => {});
-    expect(screen.getByRole("button", { name: "Back" })).toHaveFocus();
-  } finally {
-    disarm();
-    view.unmount();
-    realClock();
   }
 });
 
@@ -575,6 +560,39 @@ test("guard: a reader who moved the focus out of the list while the write was ou
   }
 });
 
+// A reader who leaves where the press put the focus has left it for good. They Tab from Save Two
+// to the field after the list while the save is out, which keeps the press live inside the main
+// region, and back to Save Two; the read the landing starts then takes the row away, and nothing
+// moves the focus, since coming back grants the press nothing.
+test("a reader who left the press's control by keyboard and came back is not moved when the write's landing takes it away", async () => {
+  const answer = Promise.withResolvers<{ readonly id: string }>();
+  const read = Promise.withResolvers<void>();
+  const attempt = () => answer.promise;
+  const list = (rows: readonly string[]) => (
+    <SaveList attempt={attempt} elsewhere read={read.promise} rows={rows} />
+  );
+  const view = drawn(list(["One", "Two"]));
+  try {
+    const user = userEvent.setup();
+    const save = screen.getByRole("button", { name: "Save Two" });
+    act(() => save.focus());
+    await user.keyboard("{Enter}");
+    expect(save).toHaveAttribute("aria-disabled", "true");
+    await user.tab();
+    expect(screen.getByRole("textbox", { name: "Elsewhere" })).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(save).toHaveFocus();
+    await act(async () => answer.resolve({ id: "saved" }));
+    view.rerender(list(["One"]));
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    await act(async () => read.resolve());
+    disarm();
+    view.unmount();
+  }
+});
+
 /** The dialog Rename opens. As it closes it gives the focus back to its opener and moves a press
  *  made in it there, as `useDialog` does. */
 function RenameDialog({
@@ -688,7 +706,7 @@ async function renameFromDialog() {
 test("a write begun in a dialog that closes at its press follows the press to the opener, and its landing past the press's bound hands the focus on", async () => {
   const rename = await renameFromDialog();
   try {
-    await tick(BOUND_MS + 10_000, 5_000);
+    await tick(ACTION_BOUND_MS + 10_000, 5_000);
     await rename.land();
     expect(screen.getByRole("button", { name: "Back" })).toHaveFocus();
   } finally {
@@ -703,7 +721,7 @@ test("guard: after a dialog's close moves the press to its opener, a reader who 
   try {
     const notes = screen.getByRole("textbox", { name: "Notes" });
     await rename.user.click(notes);
-    await tick(BOUND_MS + 10_000, 5_000);
+    await tick(ACTION_BOUND_MS + 10_000, 5_000);
     await rename.land();
     expect(notes).toHaveFocus();
   } finally {
