@@ -10,7 +10,7 @@ package api
 // fails answers `500 RECORD_UNAVAILABLE` with the version taken, a code register_plan did not
 // answer before, and a value of the refusal's `code`, which no reader enumerates; the same
 // registration given again reads it again. A caller below this entry is served each task without
-// `running` (shaping.go's AnswerPlanRegister case, `withoutRunningSteps`), the answer its reader
+// `running` (shaping.go's AnswerPlanRegister case), the answer its reader
 // read before. The plugin reads `kind` and `role` as strings, so no enumerated field arrives. A
 // version that removes a running task or changes more of it than its text is still
 // `409 PLAN_REFUSED`, whose reason now says that the task runs and that a later version can change

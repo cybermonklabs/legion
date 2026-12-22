@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/sjawhar/legion/daemon/internal/core/workflow/attesttarget"
 )
 
 // Attestation is one step's evidence about one implementation input, as task_attestations holds
@@ -379,9 +380,19 @@ func implementationInputs(tasks []Task, t Task) []string {
 	return inputs
 }
 
-// attestedInputs is the work the step at place of t attests: t's own where t implements and its
-// last implementation step is behind the step, since a step before it reads no implementation of
-// the task yet; else the implementation inputs t reads.
+func attestationTargets(tasks []Task, t Task, implementing bool) []string {
+	if targets := attesttarget.Direct(t.ID, implementing, t.AttestationTargets, t.Needs, func(yield func(string) bool) {
+		for i := range tasks {
+			if !yield(tasks[i].ID) {
+				return
+			}
+		}
+	}); targets != nil {
+		return targets
+	}
+	return implementationInputs(tasks, t)
+}
+
 func attestedInputs(s State, t Task, place int64) []string {
 	if !s.Attests {
 		return nil
@@ -389,13 +400,11 @@ func attestedInputs(s State, t Task, place int64) []string {
 	if step, ok := stepAt(t, place); !ok || !step.Attests {
 		return nil
 	}
-	if implements(t) {
-		if place < lastImplementation(t) {
-			return nil
-		}
-		return []string{t.ID}
+	last := lastImplementation(t)
+	if place < last {
+		return nil
 	}
-	return implementationInputs(s.Tasks, t)
+	return attestationTargets(s.Tasks, t, last != 0)
 }
 
 // lastImplementation is the place of t's last step of the type implementation, which a failed
@@ -1446,10 +1455,7 @@ func taskAttested(s State, task string) bool {
 			if !slices.ContainsFunc(attester.Line, func(step LineStep) bool { return step.Attests }) {
 				continue
 			}
-			inputs := []string{attester.ID}
-			if !implements(attester) {
-				inputs = implementationInputs(s.Tasks, attester)
-			}
+			inputs := attestationTargets(s.Tasks, attester, implements(attester))
 			if !slices.ContainsFunc(inputs, func(id string) bool { return slices.Contains(required, id) }) {
 				continue
 			}

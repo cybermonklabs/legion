@@ -52,7 +52,7 @@ func (g *codecGen) text() string {
 
 func (g *codecGen) flag() bool { return g.r.IntN(2) == 0 }
 
-// codecList draws nil first and an empty list second: the two encode the same.
+// codecList draws nil first and an empty list second. A plain list encodes both alike.
 func codecList[T any](g *codecGen, some func(*codecGen) T) []T {
 	shape := g.r.IntN(5)
 	if g.lists < 2 {
@@ -165,7 +165,7 @@ func (g *codecGen) task() workflow.Task {
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
 		PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(),
-		Forward: g.forward()}
+		Forward: g.forward(), AttestationTargets: codecList(g, (*codecGen).text)}
 }
 
 func (g *codecGen) forward() workflow.Forward {
@@ -441,6 +441,18 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			}
 		})
 	}
+	t.Run("AttestationTargets", func(t *testing.T) {
+		t.Parallel()
+		states := []workflow.State{
+			{Tasks: []workflow.Task{{ID: "c", Needs: []string{"a", "b"}}}},
+			{Tasks: []workflow.Task{{ID: "c", Needs: []string{"a", "b"}, AttestationTargets: []string{}}}},
+			{Tasks: []workflow.Task{{ID: "c", Needs: []string{"a", "b"}, AttestationTargets: []string{"a"}}}},
+			{Tasks: []workflow.Task{{ID: "c", Needs: []string{"a", "b"}, AttestationTargets: []string{"a", "z"}}}},
+		}
+		if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindState, states, leancopy.PutState, leancopy.GetState, leancopy.MarkState); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("Load", func(t *testing.T) {
 		t.Parallel()
 		for i, s := range codecValues((*codecGen).state) {

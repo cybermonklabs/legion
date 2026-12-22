@@ -16,8 +16,9 @@ var (
 )
 
 const (
-	SavedStartPullVersion = savedStartPullVersion
-	CoreAgentWaitVersion  = coreAgentWaitVersion
+	SavedStartPullVersion  = savedStartPullVersion
+	CoreAgentWaitVersion   = coreAgentWaitVersion
+	PlanTaskAttestsVersion = planTaskAttestsVersion
 )
 
 const PullRequestDraftVersion = 20261212225005
