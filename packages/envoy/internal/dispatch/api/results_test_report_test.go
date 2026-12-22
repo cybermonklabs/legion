@@ -315,7 +315,8 @@ func TestTheResultsReadNamesTheDecidingRunAndTests(t *testing.T) {
 		t.Fatalf("report = %+v, want the staging report before main reports", staged.Report)
 	}
 	readerTestReportKind(t, rig.database, eachHeadMerged, "legion/work", "main", 99,
-		readerReportBinding{rig.issue, "k1", "//:fresh-pass", "pass", initial.Version})
+		readerReportBinding{rig.issue, "k1", "//:fresh-pass", "pass", initial.Version},
+		readerReportBinding{rig.issue, "k1", "//:stale-fail", "pass", initial.Version})
 	merged := readAt(v1)
 	if merged.PassStands.Answer != "yes" || merged.Report.RunID != 99 || merged.Report.RunKind != "main" ||
 		merged.Report.RunURL != "https://github.com/example-org/example-repo/actions/runs/99/attempts/1" {
