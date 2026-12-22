@@ -291,7 +291,7 @@
   },
   "boundaries": {
     "warnOfALoneCR": "line_feeds.go:35-52",
-    "bearerSessionActor": "server.go:1833-1896 (unbound branch 2103-2119; warning 2106; accesslog.Note 2107; bound branch 1838-1877)",
+    "bearerSessionActor": "server.go:2053-2120 (unbound branch 2103-2119; warning 2106; accesslog.Note 2107; bound branch 2058-2101)",
     "actorFrom": "server.go:1987-1993",
     "recordedActor": "server.go:1998-2006",
     "requireActor": "server.go:2165-2172",
@@ -917,8 +917,8 @@
       "field": "actor.id",
       "branch": "broker-proven-bound-branch",
       "expected": "preserved-trim-and-compare",
-      "reason": "bearerSessionActor bound branch (server.go:1838-1877) trims and compares against the credential's proven session and never stores the body id; preserved unchanged (plan v27).",
-      "source": "server.go:1838-1877"
+      "reason": "bearerSessionActor bound branch (server.go:2058-2101) trims and compares against the credential's proven session and never stores the body id; preserved unchanged (plan v27).",
+      "source": "server.go:2058-2101"
     }
   ],
   "unchangedReaders": [
@@ -4854,7 +4854,7 @@
         "warningStatus": 403,
         "warningCode": "REPLY_FORBIDDEN"
       },
-      "noControl": "answerMessageDelivery answers 403 REPLY_FORBIDDEN unless message_deliveries.session_id is actor.ID or the listener names actor.ID the live holder of the attempt's role or a successor of its session (message_delivery.go:1444-1446, :1363-1365 at 6cece6d2; role_route_reply.go:106-136); a session it pins is that live role holder (keptRoleReplier.takes, comment_delivery.go:466-468), and a definition's side question is answered only by its writer, a live listener session (definitions.go:1165; rewrite_define.go:49-63). Every message target and delivery session passes model.ParseRoute and text.IsSessionID (events/broker.go:446; text/refs.go:106-109), and every session the listener names (a role's live holder, a session's successor) is a broker exchange name held to exchange.ValidSession (cipher/exchange/exchange.go:748,761-770); both refuse whitespace and control characters, so no delivery belongs to a lone-CR session. bearerSessionActor still warns first (server.go:2106) and the key is claimed before the handler. No warning-build or base-build form is accepted, so no accepted-and-stored negative control exists: W and B answer every control.forms value control.warningStatus control.warningCode.",
+      "noControl": "answerMessageDelivery answers 403 REPLY_FORBIDDEN unless message_deliveries.session_id is actor.ID or the listener names actor.ID the live holder of the attempt's role or a successor of its session (message_delivery.go:1444-1446, :1363-1365 at 6cece6d2; role_route_reply.go:106-136); a session it pins is that live role holder (keptRoleReplier.takes, comment_delivery.go:466-468), and a definition's side question is answered only by its writer, a live listener session (definitions.go:1165; rewrite_define.go:48-59). Every message target and delivery session passes model.ParseRoute and text.IsSessionID (events/broker.go:446; text/refs.go:106-109), and every session the listener names (a role's live holder, a session's successor) is a broker exchange name held to exchange.ValidSession (cipher/exchange/exchange.go:748,761-770); both refuse whitespace and control characters, so no delivery belongs to a lone-CR session. bearerSessionActor still warns first (server.go:2106) and the key is claimed before the handler. No warning-build or base-build form is accepted, so no accepted-and-stored negative control exists: W and B answer every control.forms value control.warningStatus control.warningCode.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -4892,7 +4892,7 @@
         "warningStatus": 403,
         "warningCode": "REPLY_FORBIDDEN"
       },
-      "noControl": "answerMessageDelivery answers 403 REPLY_FORBIDDEN unless message_deliveries.session_id is actor.ID or the listener names actor.ID the live holder of the attempt's role or a successor of its session (message_delivery.go:1444-1446, :1363-1365 at 6cece6d2; role_route_reply.go:106-136); a session it pins is that live role holder (keptRoleReplier.takes, comment_delivery.go:466-468), and a definition's side question is answered only by its writer, a live listener session (definitions.go:1165; rewrite_define.go:49-63). Every message target and delivery session passes model.ParseRoute and text.IsSessionID (events/broker.go:446; text/refs.go:106-109), and every session the listener names (a role's live holder, a session's successor) is a broker exchange name held to exchange.ValidSession (cipher/exchange/exchange.go:748,761-770); both refuse whitespace and control characters, so no delivery belongs to a lone-CR session. bearerSessionActor still warns first (server.go:2106) and the key is claimed before the handler. No warning-build or base-build form is accepted, so no accepted-and-stored negative control exists: W and B answer every control.forms value control.warningStatus control.warningCode.",
+      "noControl": "answerMessageDelivery answers 403 REPLY_FORBIDDEN unless message_deliveries.session_id is actor.ID or the listener names actor.ID the live holder of the attempt's role or a successor of its session (message_delivery.go:1444-1446, :1363-1365 at 6cece6d2; role_route_reply.go:106-136); a session it pins is that live role holder (keptRoleReplier.takes, comment_delivery.go:466-468), and a definition's side question is answered only by its writer, a live listener session (definitions.go:1165; rewrite_define.go:48-59). Every message target and delivery session passes model.ParseRoute and text.IsSessionID (events/broker.go:446; text/refs.go:106-109), and every session the listener names (a role's live holder, a session's successor) is a broker exchange name held to exchange.ValidSession (cipher/exchange/exchange.go:748,761-770); both refuse whitespace and control characters, so no delivery belongs to a lone-CR session. bearerSessionActor still warns first (server.go:2106) and the key is claimed before the handler. No warning-build or base-build form is accepted, so no accepted-and-stored negative control exists: W and B answer every control.forms value control.warningStatus control.warningCode.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -5167,7 +5167,7 @@
       "warningSince": "",
       "effects": ["workflow_nodes", "workflow_tuples"],
       "control": null,
-      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
+      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:444-452); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -5227,7 +5227,7 @@
       "warningSince": "",
       "effects": ["workflow_nodes", "workflow_tuples"],
       "control": null,
-      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
+      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:444-452); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -5287,7 +5287,7 @@
       "warningSince": "",
       "effects": ["workflow_nodes", "workflow_tuples"],
       "control": null,
-      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
+      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:444-452); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -5347,7 +5347,7 @@
       "warningSince": "",
       "effects": ["workflow_nodes", "workflow_tuples"],
       "control": null,
-      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
+      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:444-452); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -5407,7 +5407,7 @@
       "warningSince": "",
       "effects": ["workflow_nodes", "workflow_tuples"],
       "control": null,
-      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
+      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:444-452); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -5899,7 +5899,7 @@
       "warningSince": "",
       "effects": ["workflow_nodes", "workflow_tuples", "request_keys"],
       "control": null,
-      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
+      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:444-452); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -5959,7 +5959,7 @@
       "warningSince": "",
       "effects": ["workflow_nodes", "workflow_tuples", "request_keys"],
       "control": null,
-      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
+      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:444-452); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -6019,7 +6019,7 @@
       "warningSince": "",
       "effects": ["workflow_nodes", "workflow_tuples", "request_keys"],
       "control": null,
-      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
+      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:444-452); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -6079,7 +6079,7 @@
       "warningSince": "",
       "effects": ["workflow_nodes", "workflow_tuples", "request_keys"],
       "control": null,
-      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
+      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:444-452); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -6139,7 +6139,7 @@
       "warningSince": "",
       "effects": ["workflow_nodes", "workflow_tuples", "request_keys"],
       "control": null,
-      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:381-391); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
+      "noControl": "Only the issue's Legion daemon writes its records: on a credential that proves no session, isIssueDaemon (issue_role_holders.go:276-297) admits a body actor only when actor.ID equals legionDaemonSessionOf(key) exactly, so requireIssueDaemon refuses every lone-CR spelling 403 STEP_WRITER after the warning and before any write (steps.go:444-452); the only form (a lone CR alone) is 400 ACTOR_KIND first. The warning build accepts no form. Compat under plan v27 Decision 5.",
       "answeredBy": {},
       "unreachable": false,
       "compat": [
@@ -8576,7 +8576,7 @@
       "warningSince": "",
       "effects": ["agent_tokens", "request_keys"],
       "control": null,
-      "noControl": "No broker-issued token reaches this branch's ?session read: POST /api/v1/me/agent-tokens needs person and approve, route_api_v1_me_agent-tokens+post.go:16,19 (CreatesCredential; OAuthScopes person+approve; no ApproveOnly). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,318-328), so gateRouteScopes refuses both (server.go:2222-2235); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2090; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2094). The runtime guard still applies to the branch.",
+      "noControl": "No broker-issued token reaches this branch's ?session read: POST /api/v1/me/agent-tokens needs person and approve, route_api_v1_me_agent-tokens+post.go:16,19 (CreatesCredential; OAuthScopes person+approve; no ApproveOnly). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,318-328), so gateRouteScopes refuses both (server.go:2222-2235); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2319; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2327). The runtime guard still applies to the branch.",
       "answeredBy": {},
       "unreachable": true,
       "compat": [
@@ -8610,7 +8610,7 @@
       "warningSince": "",
       "effects": ["agent_tokens", "request_keys"],
       "control": null,
-      "noControl": "No broker-issued token reaches this branch's ?session read: POST /api/v1/me/agent-tokens needs person and approve, route_api_v1_me_agent-tokens+post.go:16,19 (CreatesCredential; OAuthScopes person+approve; no ApproveOnly). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,318-328), so gateRouteScopes refuses both (server.go:2222-2235); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2090; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2094). The runtime guard still applies to the branch.",
+      "noControl": "No broker-issued token reaches this branch's ?session read: POST /api/v1/me/agent-tokens needs person and approve, route_api_v1_me_agent-tokens+post.go:16,19 (CreatesCredential; OAuthScopes person+approve; no ApproveOnly). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,318-328), so gateRouteScopes refuses both (server.go:2222-2235); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2319; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2327). The runtime guard still applies to the branch.",
       "answeredBy": {},
       "unreachable": true,
       "compat": [
@@ -8688,7 +8688,7 @@
       "warningSince": "",
       "effects": ["agent_tokens", "request_keys"],
       "control": null,
-      "noControl": "No broker-issued token reaches this branch's ?session read: PATCH /api/v1/me/agent-tokens/{id} needs person and approve, route_api_v1_me_agent-tokens_{id}+patch.go:16,20 (CreatesCredential; OAuthScopes person+approve; no ApproveOnly). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,318-328), so gateRouteScopes refuses both (server.go:2222-2235); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2090; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2094). The runtime guard still applies to the branch.",
+      "noControl": "No broker-issued token reaches this branch's ?session read: PATCH /api/v1/me/agent-tokens/{id} needs person and approve, route_api_v1_me_agent-tokens_{id}+patch.go:16,20 (CreatesCredential; OAuthScopes person+approve; no ApproveOnly). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,318-328), so gateRouteScopes refuses both (server.go:2222-2235); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2319; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2327). The runtime guard still applies to the branch.",
       "answeredBy": {},
       "unreachable": true,
       "compat": [
@@ -8722,7 +8722,7 @@
       "warningSince": "",
       "effects": ["agent_tokens", "request_keys"],
       "control": null,
-      "noControl": "No broker-issued token reaches this branch's ?session read: PATCH /api/v1/me/agent-tokens/{id} needs person and approve, route_api_v1_me_agent-tokens_{id}+patch.go:16,20 (CreatesCredential; OAuthScopes person+approve; no ApproveOnly). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,318-328), so gateRouteScopes refuses both (server.go:2222-2235); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2090; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2094). The runtime guard still applies to the branch.",
+      "noControl": "No broker-issued token reaches this branch's ?session read: PATCH /api/v1/me/agent-tokens/{id} needs person and approve, route_api_v1_me_agent-tokens_{id}+patch.go:16,20 (CreatesCredential; OAuthScopes person+approve; no ApproveOnly). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,318-328), so gateRouteScopes refuses both (server.go:2222-2235); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2319; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2327). The runtime guard still applies to the branch.",
       "answeredBy": {},
       "unreachable": true,
       "compat": [
@@ -9568,7 +9568,7 @@
       "warningSince": "",
       "effects": ["agent_tokens", "request_keys"],
       "control": null,
-      "noControl": "No broker-issued token reaches this branch's ?session read: POST /api/v2/me/agent-tokens needs person and approve, route_api_v2_me_agent-tokens+post.go:12,26 (CreatesCredential; OAuthScopes v2SettlesScope = person+approve, routes_table.go:210; its /api/v1 predecessor is not ApproveOnly, so approveList stamps nothing on it). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,318-328), so gateRouteScopes refuses both (server.go:2222-2235); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2090; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2094). The runtime guard still applies to the branch.",
+      "noControl": "No broker-issued token reaches this branch's ?session read: POST /api/v2/me/agent-tokens needs person and approve, route_api_v2_me_agent-tokens+post.go:12,26 (CreatesCredential; OAuthScopes v2SettlesScope = person+approve, routes_table.go:210; its /api/v1 predecessor is not ApproveOnly, so approveList stamps nothing on it). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,318-328), so gateRouteScopes refuses both (server.go:2222-2235); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2319; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2327). The runtime guard still applies to the branch.",
       "answeredBy": {},
       "unreachable": true,
       "compat": [
@@ -9602,7 +9602,7 @@
       "warningSince": "",
       "effects": ["agent_tokens", "request_keys"],
       "control": null,
-      "noControl": "No broker-issued token reaches this branch's ?session read: POST /api/v2/me/agent-tokens needs person and approve, route_api_v2_me_agent-tokens+post.go:12,26 (CreatesCredential; OAuthScopes v2SettlesScope = person+approve, routes_table.go:210; its /api/v1 predecessor is not ApproveOnly, so approveList stamps nothing on it). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,318-328), so gateRouteScopes refuses both (server.go:2222-2235); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2090; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2094). The runtime guard still applies to the branch.",
+      "noControl": "No broker-issued token reaches this branch's ?session read: POST /api/v2/me/agent-tokens needs person and approve, route_api_v2_me_agent-tokens+post.go:12,26 (CreatesCredential; OAuthScopes v2SettlesScope = person+approve, routes_table.go:210; its /api/v1 predecessor is not ApproveOnly, so approveList stamps nothing on it). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,318-328), so gateRouteScopes refuses both (server.go:2222-2235); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2319; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2327). The runtime guard still applies to the branch.",
       "answeredBy": {},
       "unreachable": true,
       "compat": [
@@ -9680,7 +9680,7 @@
       "warningSince": "",
       "effects": ["agent_tokens", "request_keys"],
       "control": null,
-      "noControl": "No broker-issued token reaches this branch's ?session read: PATCH /api/v2/me/agent-tokens/{id} needs person and approve, route_api_v2_me_agent-tokens_{id}+patch.go:13,26 (CreatesCredential; OAuthScopes v2SettlesScope = person+approve, routes_table.go:210; its /api/v1 predecessor is not ApproveOnly, so approveList stamps nothing on it). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,318-328), so gateRouteScopes refuses both (server.go:2222-2235); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2090; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2094). The runtime guard still applies to the branch.",
+      "noControl": "No broker-issued token reaches this branch's ?session read: PATCH /api/v2/me/agent-tokens/{id} needs person and approve, route_api_v2_me_agent-tokens_{id}+patch.go:13,26 (CreatesCredential; OAuthScopes v2SettlesScope = person+approve, routes_table.go:210; its /api/v1 predecessor is not ApproveOnly, so approveList stamps nothing on it). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,318-328), so gateRouteScopes refuses both (server.go:2222-2235); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2319; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2327). The runtime guard still applies to the branch.",
       "answeredBy": {},
       "unreachable": true,
       "compat": [
@@ -9714,7 +9714,7 @@
       "warningSince": "",
       "effects": ["agent_tokens", "request_keys"],
       "control": null,
-      "noControl": "No broker-issued token reaches this branch's ?session read: PATCH /api/v2/me/agent-tokens/{id} needs person and approve, route_api_v2_me_agent-tokens_{id}+patch.go:13,26 (CreatesCredential; OAuthScopes v2SettlesScope = person+approve, routes_table.go:210; its /api/v1 predecessor is not ApproveOnly, so approveList stamps nothing on it). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,318-328), so gateRouteScopes refuses both (server.go:2222-2235); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2090; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2094). The runtime guard still applies to the branch.",
+      "noControl": "No broker-issued token reaches this branch's ?session read: PATCH /api/v2/me/agent-tokens/{id} needs person and approve, route_api_v2_me_agent-tokens_{id}+patch.go:13,26 (CreatesCredential; OAuthScopes v2SettlesScope = person+approve, routes_table.go:210; its /api/v1 predecessor is not ApproveOnly, so approveList stamps nothing on it). An ordinary person-scoped broker token holds person alone and a consented token never holds approve (broker_token.go:90,318-328), so gateRouteScopes refuses both (server.go:2222-2235); an approve-only token is refused 403 APPROVE_ONLY_TOKEN on a route that is not ApproveOnly (refuseLimitedToken, server.go:2319; approveList stamps only the /api/v1 ApproveOnly declarations and their successors, approve_policy.go:79-87,136-178); a confirmed box sign-in token is refused 403 BROWSER_SIGN_IN_REQUIRED on a CreatesCredential route (server.go:2327). The runtime guard still applies to the branch.",
       "answeredBy": {},
       "unreachable": true,
       "compat": [
@@ -15538,7 +15538,7 @@
       "ordinary": { "status": 200 },
       "boundary": "credential_requests.go noteActingAgent",
       "via": ["actingPerson", "noteActingAgent"],
-      "notes": "A broker-issued token holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). Deciding needs person and approve (route_api_v2_credential-requests_{id}_state+put.go:63-68). Only an approve-only broker token reaches this branch: route_api_v1_credential-requests_{id}_approve+post.go:16,20-21 and _deny+post.go:16,20-21 declare ApproveOnly and ApproveState with this route as Successor, and approveList with applyApprovePolicy stamp ApproveOnly and ApproveStates [approved, denied] on it when the table is built (approve_policy.go:79-87,136-178), so refuseLimitedToken admits the token (server.go:2090); it holds person and approve and proves its session (broker_token.go:318-319,349-353), so actingPerson reads ?session (TestAnApproveOnlyTokenDecidesACredentialRequestAndDismissesNone, approve_only_state_routes_test.go:92-127). An ordinary person-scoped or consented broker token holds no approve (broker_token.go:90,322-328; ciphertoken/consented.go:21-24), and a confirmed box sign-in token is refused these states 403 BROWSER_SIGN_IN_REQUIRED (gateCredentialCreationStates, approve_policy.go:247-266)."
+      "notes": "A broker-issued token holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). Deciding needs person and approve (route_api_v2_credential-requests_{id}_state+put.go:63-68). Only an approve-only broker token reaches this branch: route_api_v1_credential-requests_{id}_approve+post.go:16,20-21 and _deny+post.go:16,20-21 declare ApproveOnly and ApproveState with this route as Successor, and approveList with applyApprovePolicy stamp ApproveOnly and ApproveStates [approved, denied] on it when the table is built (approve_policy.go:79-87,136-178), so refuseLimitedToken admits the token (server.go:2319); it holds person and approve and proves its session (broker_token.go:318-319,349-353), so actingPerson reads ?session (TestAnApproveOnlyTokenDecidesACredentialRequestAndDismissesNone, approve_only_state_routes_test.go:92-127). An ordinary person-scoped or consented broker token holds no approve (broker_token.go:90,322-328; ciphertoken/consented.go:21-24), and a confirmed box sign-in token is refused these states 403 BROWSER_SIGN_IN_REQUIRED (gateCredentialCreationStates, approve_policy.go:248-268)."
     },
     {
       "id": "r02-put-api-v2-credential-requests-id-state-q-session-state-approved-broker-other-session",
@@ -15655,7 +15655,7 @@
       "ordinary": { "status": 200 },
       "boundary": "credential_requests.go noteActingAgent",
       "via": ["actingPerson", "noteActingAgent"],
-      "notes": "A broker-issued token holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). Deciding needs person and approve (route_api_v2_credential-requests_{id}_state+put.go:63-68). Only an approve-only broker token reaches this branch: route_api_v1_credential-requests_{id}_approve+post.go:16,20-21 and _deny+post.go:16,20-21 declare ApproveOnly and ApproveState with this route as Successor, and approveList with applyApprovePolicy stamp ApproveOnly and ApproveStates [approved, denied] on it when the table is built (approve_policy.go:79-87,136-178), so refuseLimitedToken admits the token (server.go:2090); it holds person and approve and proves its session (broker_token.go:318-319,349-353), so actingPerson reads ?session (TestAnApproveOnlyTokenDecidesACredentialRequestAndDismissesNone, approve_only_state_routes_test.go:92-127). An ordinary person-scoped or consented broker token holds no approve (broker_token.go:90,322-328; ciphertoken/consented.go:21-24), and a confirmed box sign-in token is refused these states 403 BROWSER_SIGN_IN_REQUIRED (gateCredentialCreationStates, approve_policy.go:247-266)."
+      "notes": "A broker-issued token holding the person scope. A CR before or after its own session trims to that session and is accepted; a lone CR alone trims to empty and keeps the proven session; an interior CR names another session (403). Deciding needs person and approve (route_api_v2_credential-requests_{id}_state+put.go:63-68). Only an approve-only broker token reaches this branch: route_api_v1_credential-requests_{id}_approve+post.go:16,20-21 and _deny+post.go:16,20-21 declare ApproveOnly and ApproveState with this route as Successor, and approveList with applyApprovePolicy stamp ApproveOnly and ApproveStates [approved, denied] on it when the table is built (approve_policy.go:79-87,136-178), so refuseLimitedToken admits the token (server.go:2319); it holds person and approve and proves its session (broker_token.go:318-319,349-353), so actingPerson reads ?session (TestAnApproveOnlyTokenDecidesACredentialRequestAndDismissesNone, approve_only_state_routes_test.go:92-127). An ordinary person-scoped or consented broker token holds no approve (broker_token.go:90,322-328; ciphertoken/consented.go:21-24), and a confirmed box sign-in token is refused these states 403 BROWSER_SIGN_IN_REQUIRED (gateCredentialCreationStates, approve_policy.go:248-268)."
     },
     {
       "id": "r02-put-api-v2-credential-requests-id-state-q-session-state-denied-broker-other-session",

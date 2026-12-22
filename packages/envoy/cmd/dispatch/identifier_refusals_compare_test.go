@@ -1736,13 +1736,13 @@ type identifierGETFraming struct {
 // pastAnswer, which a query naming as_of brings in, holds and rewrites the answer
 // (api/as_of_answer.go:233-314), so such a query reaches no framed route.
 var identifierFramedRoutes = map[string]string{
-	"/api/v2/settings/delivery":           "api/settings_delivery.go:26,32 getDeliverySettings",
+	"/api/v2/settings/delivery":           "api/settings_delivery.go:25,31 getDeliverySettings",
 	"/api/v1/references":                  "api/references.go:111 getReferences",
 	"/api/v1/projects/{key}/architecture": "api/architecture_tree.go:121 getArchitectureTree",
 	"/api/v2/projects/{key}/architecture": "api/v2_projects.go:345 getArchitectureTreeV2, through getArchitectureTree",
 	"/api/v1/projects/{key}/results":      "api/spec_results.go:264 listSpecCheckResults",
-	"/api/v1/delivery/timeline":           "api/delivery.go:191 getDeliveryTimeline",
-	"/api/v2/delivery/timeline":           "api/delivery.go:191 getDeliveryTimeline",
+	"/api/v1/delivery/timeline":           "api/delivery.go:190 getDeliveryTimeline",
+	"/api/v2/delivery/timeline":           "api/delivery.go:190 getDeliveryTimeline",
 	"/api/v1/delivery/measures":           "api/delivery_measures.go:62 getDeliveryMeasures",
 	"/api/v2/delivery/measures":           "api/delivery_measures.go:62 getDeliveryMeasures",
 	"/api/v1/delivery/pipeline":           "api/delivery_pipeline.go:71 getDeliveryPipeline",
@@ -3981,7 +3981,7 @@ func TestIdentifierClockWitnessesRejectUnalignedValues(t *testing.T) {
 				t.Fatalf("permitted bodies, each framed as its own bytes give it, did not compare: %v", result.Differences)
 			}
 			if !slices.ContainsFunc(result.Bindings, func(b identifierBindingRecord) bool {
-				return b.Kind == "derived-get-framing" && strings.Contains(b.Source, "right GET /api/v2/settings/delivery (api/settings_delivery.go:26,32 getDeliverySettings)")
+				return b.Kind == "derived-get-framing" && strings.Contains(b.Source, "right GET /api/v2/settings/delivery (api/settings_delivery.go:25,31 getDeliverySettings)")
 			}) {
 				t.Fatalf("the framing audit does not name the route and its writer: %+v", result.Bindings)
 			}
