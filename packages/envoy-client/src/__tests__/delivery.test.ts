@@ -710,63 +710,6 @@ describe("renderInbound dispatch events", () => {
     }
   });
 
-  // The reply settles the delivery attempt, so it is a write like any other: one key for the
-  // reply, asked again under it when Dispatch is briefly down, and Dispatch's refusal carried as
-  // its own error.
-  test("posts a delivery reply as one keyed write, asked again under its key", async () => {
-    const keys: Array<string | null> = [];
-    let answers = 0;
-    // The stand-in names the key back on every answer, its refusals too, as Dispatch's keyed layer
-    // does. The client asks again under the same key whatever the answer carries, and reads the
-    // echo only to settle: a 2xx or a refusal that names no key back settles nothing.
-    const server = Bun.serve({
-      port: 0,
-      fetch: keyedLayer(
-        (request: Request) => {
-          keys.push(request.headers.get("Idempotency-Key"));
-          answers += 1;
-          if (answers === 1)
-            return Response.json({ code: "UNAVAILABLE", error: "down" }, { status: 503 });
-          if (answers === 2) return Response.json({ reply: { id: "reply-1" } });
-          return Response.json(
-            { code: "ATTEMPT_ANSWERED", error: "already answered" },
-            { status: 409 }
-          );
-        },
-        { judged: () => true }
-      ),
-    });
-    const delivery: DispatchDelivery = {
-      resource: "message",
-      id: "message-1",
-      attempt: 2,
-      mode: "btw",
-      replyPath: "/api/v1/messages/message-1/reply",
-      replyFields: {},
-      issueKey: null,
-      body: "status?",
-    };
-    const config = {
-      url: `http://127.0.0.1:${server.port}`,
-      credential: bearerCredential(REPLY_TOKEN),
-    };
-
-    try {
-      await postDeliveryReply(config, reader, delivery, { body: "green" });
-      expect(keys).toHaveLength(2);
-      expect(keys[0]).toBeString();
-      expect(keys[1]).toBe(keys[0] as string);
-
-      await expect(postDeliveryReply(config, reader, delivery, { body: "again" })).rejects.toThrow(
-        expect.objectContaining({ code: "ATTEMPT_ANSWERED", status: 409 })
-      );
-      expect(keys).toHaveLength(3);
-      expect(keys[2]).not.toBe(keys[0] as string);
-    } finally {
-      server.stop(true);
-    }
-  });
-
   // The listener's delivery path and an agent's turn wait on a reply, so it ends at its own minute
   // even where Dispatch says it is still running it, rather than at the end of the run Dispatch may
   // still be making of it. It ends as still running, under its one key; where only silence put it

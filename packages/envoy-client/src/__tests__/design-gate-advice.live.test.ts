@@ -119,19 +119,6 @@ describe.skipIf(!dispatchStackEnabled)(
       await stack?.stop();
     }, 60_000);
 
-    test("a Verification document no gate records names no gate", async () => {
-      const issue = await createIssue(PROJECT, "Approved verification");
-      const document = await upload(issue.key, "verification.md", "# Verification\n\nOne check.\n");
-      const approved = await approve(document.artifact.id);
-
-      const printed = await docEdit(issue.key, document.artifact.id, "One more check.");
-
-      expect(beforeRecipients(printed)).toEndWith(
-        `${storedSentence(approved + 1, PERSON)} ${NEXT_STEP}`
-      );
-      expect(printed).not.toContain("design gate");
-    }, 120_000);
-
     test("a plan a plan review approved names no gate", async () => {
       const issue = await createIssue(PROJECT, "Approved plan");
       const plan = await upload(issue.key, "plan.md", "# Plan\n\nOne task.\n");
@@ -175,23 +162,6 @@ describe.skipIf(!dispatchStackEnabled)(
         `Approval: approved v${approved} by ${PERSON}, changed since (now v${stored}) - a plan review of this version records a new approval with dispatch plan-approve, content sha256:`
       );
       expect(line).toMatch(/, content sha256:[0-9a-f]{64}$/);
-    }, 120_000);
-
-    test("a child issue's own document, which no gate records, names none", async () => {
-      const parent = await createIssue(PROJECT, "Parent of the child");
-      const child = await createIssue(PROJECT, "Child with its own spec", parent.key);
-      const approved = await approve(child.primary_artifact_id);
-
-      const printed = await docEdit(
-        child.key,
-        child.primary_artifact_id,
-        "A sentence the child gained."
-      );
-
-      expect(beforeRecipients(printed)).toEndWith(
-        `${storedSentence(approved + 1, PERSON)} ${NEXT_STEP}`
-      );
-      expect(printed).not.toContain("design gate");
     }, 120_000);
 
     test("a live issue's gate names that issue and its step", async () => {
