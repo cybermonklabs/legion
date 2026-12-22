@@ -2,8 +2,8 @@
  * The pending records of a move in two transactions, which a page keeps between transactions for
  * the carry of structural edits (./structural-carry.ts), so the paste of a cut carries the page's
  * text the cut took. The page settles each plan `planCarry` returns into them (`settle`). They read
- * the time from the `now` they are given and hold each record for 60 s: the paste of a cut that
- * arrives later is left alone, as at `main`. They hold at most 200 records; a record dropped at
+ * the time from the `now` they are given and hold each record for 60 s: a later paste of the cut
+ * carries nothing. They hold at most 200 records; a record dropped at
  * that bound, and one that ages out, goes with a `console.warn` line.
  */
 
