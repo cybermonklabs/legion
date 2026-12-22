@@ -335,6 +335,7 @@ import {
 import { createRoleTopicFollows, ROLE_TOPICS_VAR, readRoleTopics } from "../src/role-topics";
 import { scrubbedHost, scrubbedLogger } from "../src/scrubbed-host";
 import { ServerClock } from "../src/server-clock";
+import { bindServiceRequester } from "../src/service-requester";
 import {
   ANSWERS_SENT_ENTRY,
   type CarriedAnswers,
@@ -968,6 +969,19 @@ const timedDispatchClient = async (ms: number, session: () => string = currentSe
  *  gate over it (`logger`, below), and only the stop's own lines are written to it directly
  *  (`releaseRoleClaims`). */
 const scrubbedHostLogger = scrubbedLogger(hostLogger);
+
+// Names this process in OMP_SERVICE_REQUESTER (`../src/service-requester`), over the value an omp
+// started from another session's shell inherits, so each service this session asks Oh My Pi's
+// service broker for names this process to agent-secrets-helper: Oh My Pi builds a service's
+// environment from the shell's snapshot of `process.env` (above), which it takes after every
+// extension has loaded and takes again from `process.env` at each refresh.
+const serviceRequesterUnnamed = bindServiceRequester();
+if (serviceRequesterUnnamed !== undefined) {
+  scrubbedHostLogger.warn(
+    "envoy: OMP_SERVICE_REQUESTER cannot name this process, so agent-secrets-helper signs for none of the services Oh My Pi's service broker runs for this session",
+    { detail: messageFor(serviceRequesterUnnamed) }
+  );
+}
 
 /** What `envoy_unsubscribe` answers once the session's stop has begun: it drops no topic. */
 const STOPPING_UNSUBSCRIBES_NOTHING = "this session is stopping, so it unsubscribes nothing";
