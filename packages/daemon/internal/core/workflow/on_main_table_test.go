@@ -69,8 +69,12 @@ func TestOnMainTable(t *testing.T) {
 				"evidence a<-t pass", "evidence c<-t pass",
 				"effect owe_task task=t place=1", "effect open", "effect notice",
 				"effect end_step task=t result=failed returnedTo=1"}},
-		// Sites 2a and 3: a task's own tester fails it where its work is on main.
-		{name: "an_own_testers_failure_of_work_on_main_is_refused", returnRule: true,
+		// Sites 2a and 3: a task's own tester fails it where its work is on main. The failure sends
+		// back only m's current head, so it reads onMain alone (CHECK 2026-12-22 17:10Z: a task's own
+		// failing report at its new head concerns new work, not work on main), and WasOnMain alone
+		// returns m as the control does (TestAnOwnFailureAtTheNewHeadOfATaskWhoseWorkWasOnMainReturnsIt
+		// on a plan that does not attest).
+		{name: "an_own_testers_failure_of_work_on_main_is_refused",
 			start: msImplementing(PullRequestOpen, implTest, 2, Tester, "t", ReviewDecision{}, nil, true), on: []string{"m"},
 			event: NewReport(200, msTesterReport("m", "m1", nil)),
 			want: []string{"task m: at=2 state=running wait= pass=0 pull=open joinAttempt=0",
@@ -243,6 +247,45 @@ func TestARejectionAtTheNewHeadOfATaskWhoseWorkWasOnMainReturnsIt(t *testing.T) 
 		if !c.fact && (m.At != 1 || m.Pass != 1 || toldMain) {
 			t.Errorf("%s: m is at %d with Pass %d, told failure on main %t, effects %v; want it returned to 1, Pass 1, nothing told",
 				c.name, m.At, m.Pass, toldMain, effectKinds(effects))
+		}
+	}
+}
+
+// A task's own failing report at its new head returns it as today (CHECK 2026-12-22 17:10Z: a
+// task's own failing report at its new head concerns new work, not work on main). m stands at its
+// testing step on a plan that does not attest, its own pull request open at m1, and its tester fails
+// it at m1. With the on-main fact (m1 on main) the failure is refused as main's (ownOnMainFailure)
+// and m stays at testing; with WasOnMain alone m1 is the new head, not on main, and m returns to its
+// implementation step as the control, never on main, does. TestOnMainTable's
+// an_own_testers_failure_of_work_on_main_is_refused is the same failure on a plan that attests.
+//
+// The fault it catches: ownOnMainFailure reading WasOnMain, so the own failure of the new head is
+// refused as main's and m waits at testing with nothing returned.
+func TestAnOwnFailureAtTheNewHeadOfATaskWhoseWorkWasOnMainReturnsIt(t *testing.T) {
+	t.Parallel()
+	line := []LineStep{msImplStep("i"), msTestStep}
+	for _, c := range []struct {
+		name      string
+		fact, was bool
+	}{
+		{name: "on main", fact: true},
+		{name: "WasOnMain alone", was: true},
+		{name: "never on main"},
+	} {
+		start := msImplementing(PullRequestOpen, line, 2, Tester, "t", ReviewDecision{}, nil, false)
+		changeTask(t, &start, "m", func(m *Task) { m.PassedHeadOnMain, m.WasOnMain = c.fact, c.was })
+		got, effects := Step(start, NewReport(200, msTesterReport("m", "m1", nil)))
+		m := taskIn(t, got, "m")
+		refused := slices.ContainsFunc(effects, func(f Effect) bool {
+			return f.Kind == EffectRefuse && f.Refuse.Code == "FAILED_INPUTS_ON_MAIN"
+		})
+		if c.fact && (m.At != 2 || m.Pass != 0 || !refused) {
+			t.Errorf("%s: m is at %d with Pass %d, refused as main's %t, effects %v; want it at its testing step, Pass 0, refused",
+				c.name, m.At, m.Pass, refused, effectKinds(effects))
+		}
+		if !c.fact && (m.At != 1 || m.Pass != 1 || refused) {
+			t.Errorf("%s: m is at %d with Pass %d, refused as main's %t, effects %v; want it returned to 1, Pass 1, nothing refused",
+				c.name, m.At, m.Pass, refused, effectKinds(effects))
 		}
 	}
 }
