@@ -210,11 +210,11 @@ func TestAPlanOfOneSinkStillMoves(t *testing.T) {
 // The hold cannot deadlock, and its words name a version the plan's rules take. The issue held for
 // its plan's unrecorded needs is refused a completion whose words name the stored tasks, a and b,
 // say that none of them has needs, and keep each with no needs while adding one task that needs a
-// and b. The version an architect would write from the plan's document, in which b needs a, is
-// refused: b is running, and a later version can change only its text. The version the words
-// name, a and b kept with no needs and c needing a and b, is taken and ends the hold, and b's
-// completion, refused while the hold stood and left unspent, is taken when sent again: b is done
-// at its last step, no longer the issue's merge, and c, whose needs are then done, starts.
+// and b. The version an architect would write from the plan's document, in which b needs a and c
+// needs b, is taken as well: a later version can give a running task a need, here one on a task
+// that is done, and b's open attempt goes on. It ends the hold, and b's completion, refused while
+// the hold stood and left unspent, is taken when sent again: b is done at its last step, no longer
+// the issue's merge, and c, whose need is then done, starts.
 func TestAVersionOfOneSinkEndsTheHoldAndTheRefusedCompletionIsTaken(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -231,15 +231,9 @@ func TestAVersionOfOneSinkEndsTheHoldAndTheRefusedCompletionIsTaken(t *testing.T
 		}
 	}
 	apply := applyFacts(t, pool, engine)
-	refused := apply("version-2-from-the-document", laterVersion(t, root.Key, root.Generation, 2,
+	mustTake(t, "version 2 from the document", apply("version-2-from-the-document", laterVersion(t, root.Key, root.Generation, 2,
 		keyed(t, "a", "", []string{"implementer"}), keyed(t, "b", "", []string{"implementer"}, "a"),
-		keyed(t, "c", "", []string{"tester"}, "b")))
-	if refused.Refusal == nil || !strings.Contains(refused.Refusal.Message, "task b is running, so a later version can change only its text") {
-		t.Fatalf("the version in which b needs a = %+v (refusal %+v), want it refused for b's change", refused, refused.Refusal)
-	}
-	mustTake(t, "version 2 as the words name it", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
-		keyed(t, "a", "", []string{"implementer"}), keyed(t, "b", "", []string{"implementer"}),
-		keyed(t, "c", "", []string{"tester"}, "a", "b"))))
+		keyed(t, "c", "", []string{"tester"}, "b"))))
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
 		t.Fatalf("%s after version 2 stands %s, want implementing with no hold", root.Key, sinksSeen(t, pool, engine, root.Key))
 	}

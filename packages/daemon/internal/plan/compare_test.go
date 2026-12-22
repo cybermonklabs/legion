@@ -2,7 +2,7 @@ package plan
 
 import (
 	"reflect"
-	"strings"
+	"slices"
 	"testing"
 )
 
@@ -89,15 +89,14 @@ func TestAChangedRoleChangesTheTasksThatNameIt(t *testing.T) {
 	}
 }
 
-// A running task takes a later version that changes its text alone, `serves`, which says what the
-// task is for, or `size`, the task's estimate: Legion carries out neither. Every other change of
-// its block, and its removal, is refused, with a reason that names the task and says that it runs.
-// So is a change of the block its `parent` names, from one requirement to another, and a parent
-// added or removed. A pin of the same parent (`@v<N>`) names a version of the same block and no
-// other block, so it changes nothing. A `needs` word added is refused wherever FromBlocks files it:
-// as a task of the version (Needs), as an element of it (ElementNeeds), or as a word that names
-// neither (Unresolved).
-func TestARunningTaskTakesAChangeOfItsTextAlone(t *testing.T) {
+// A task's change beside its text (sameBesideText) leaves out its text, `serves`, which says what
+// the task is for, and `size`, the task's estimate: Legion carries out neither. Every other change of
+// its block, and its removal, is a change beside its text. So is a change of the block its `parent`
+// names, from one requirement to another, and a parent added or removed. A pin of the same parent
+// (`@v<N>`) names a version of the same block and no other block, so it changes nothing. A `needs`
+// word added is a change wherever FromBlocks files it: as a task of the version (Needs), as an
+// element of it (ElementNeeds), or as a word that names neither (Unresolved).
+func TestATaskChangesBesideItsTextWhereLegionCarriesItOut(t *testing.T) {
 	attributes := func(changes ...string) map[string]string {
 		held := map[string]string{"steps": "implementer reviewer", "serves": "dispatch://ACME-1/spec#b-r1"}
 		for i := 0; i < len(changes); i += 2 {
@@ -115,8 +114,9 @@ func TestARunningTaskTakesAChangeOfItsTextAlone(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// held is the version in force, the plan held above where it holds no task.
-		held    Plan
-		next    Plan
+		held Plan
+		next Plan
+		// refused says that the version changes task a beside its text.
 		refused bool
 	}{
 		{name: "the text alone", next: planOf(t, 2, task(attributes(), "Text two."))},
@@ -144,18 +144,10 @@ func TestARunningTaskTakesAChangeOfItsTextAlone(t *testing.T) {
 			if from.Tasks == nil {
 				from = held
 			}
-			got := RunningChange(from, tc.next, "a")
-			if !tc.refused {
-				if got != nil {
-					t.Fatalf("RunningChange = %+v, want the change taken", *got)
-				}
-				return
-			}
-			if got == nil {
-				t.Fatal("RunningChange took the change, want it refused")
-			}
-			if got.Task != "a" || !strings.Contains(got.Reason, "task a is running") {
-				t.Fatalf("RunningChange = %+v, want a refusal of task a whose reason says that task a is running", *got)
+			at := slices.IndexFunc(from.Tasks, func(task Task) bool { return task.ID == "a" })
+			to := slices.IndexFunc(tc.next.Tasks, func(task Task) bool { return task.ID == "a" })
+			if got := at < 0 || to < 0 || !sameBesideText(from.Tasks[at], tc.next.Tasks[to]); got != tc.refused {
+				t.Fatalf("task a changed beside its text = %v, want %v", got, tc.refused)
 			}
 		})
 	}

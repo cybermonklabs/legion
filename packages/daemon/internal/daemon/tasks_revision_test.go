@@ -294,6 +294,28 @@ func TestRegisterPlanRevisesFutureStepsAndNextAttempt(t *testing.T) {
 		takeRevision(t, r, artifact, mergingRevisionPlan("planner", "implementer", "reviewer"), 2)
 		assertRevisionKeepsRun(t, r, active, planner)
 	})
+	t.Run("a new need and a changed future step while the implementer runs", func(t *testing.T) {
+		r := newTasksRig(t, false)
+		p := tasksPlan{
+			order: []string{"a", "b", "z"},
+			needs: map[string][]string{"z": {"a", "b"}},
+			steps: map[string]string{"a": "implementer tester:at", "b": "implementer tester:bt", "z": "tester acceptance:owner"},
+		}
+		artifact := startRevisionPlan(t, r, r.planText(p))
+		worker, step := revisionPrompt(r, "a", phase.Implementing)
+		active := revisionRun(t, r, "a", claim.RoleImplementer)
+		b, bStep := revisionPrompt(r, "b", phase.Implementing)
+		p.needs["a"] = []string{"b"}
+		p.steps["a"] = "implementer reviewer:ar"
+		takeRevision(t, r, artifact, r.planText(p), 2)
+		assertRevisionKeepsRun(t, r, active, worker)
+		r.implement(b, bStep)
+		bTester, bTest := revisionPrompt(r, "b", phase.Testing)
+		r.test(bTester, bTest)
+		r.implement(worker, step)
+		reviewer, review := revisionPrompt(r, "a", phase.Reviewing)
+		r.review(reviewer, review)
+	})
 }
 
 func TestALostSessionAfterARevisionRelaunchesWithTheAttemptsRole(t *testing.T) {

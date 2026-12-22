@@ -578,8 +578,8 @@ func planCriticHarness(t *testing.T, deployment plan.Deployment, read func(conte
 	return h, head
 }
 
-// A later version of the issue's plan changes the type of a role only once the task whose steps
-// name it has stopped (plan.RunningChange), and the task's next start hands the role a phase task
+// A later version of the issue's plan changes the type of a role, here once the task whose steps
+// name it has stopped, and the task's next start hands the role a phase task
 // of a new entry, which goes to the process its claim already runs: the critic's step reported
 // before the stop, so its process is idle, and nothing launches it again for the new version. That
 // task is decided by the type in force at its entry, not by the type the process was launched for,

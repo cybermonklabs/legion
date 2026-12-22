@@ -1139,7 +1139,8 @@ export function createLegionTool(deps: {
         "version adds the task, changes it (its steps, text, needs or merges, or a role its steps name) or takes away what attested it, removal of a task with " +
         "implementation work (its own branch, a pull request in any state or a run of it, or work an earlier run of the issue left under its id " +
         "and did not merge: a step run, its branch and an open pull request there), which needs a recorded disposition that this release cannot take, so keep that task in the plan, " +
-        "and a change to a running task beyond its text or to a role its steps name: stop that task with stop_task first. " +
+        "and a version that removes the last step of a running task while that step runs. A running task takes any other change of its steps, needs or text: " +
+        "its open attempt goes on, a removed running step's attempt ends with a message to its agent, and a changed step takes effect at its next attempt. " +
         "It also refuses a collision of an assigned claim slot with a pod volume or tmux GitHub directory, and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
         "not have (VERSION_NOT_IN_DISPATCH), a version Dispatch serves as a stored file's bytes rather than Markdown: give a " +

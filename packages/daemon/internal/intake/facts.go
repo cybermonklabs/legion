@@ -2423,7 +2423,7 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // issue's first step will run, as taken and writes nothing, but where that version names another
 // giver, whom it adds (record.Store.AddPlanGiver); it stores the plan (workflow's planGiven) where
 // its task has not started, and applies the rules of a later version. It answers PLAN_REFUSED
-// (plan.RunningChange; MergeMovedFromRunningTask; StartedBeforePlans for an issue that ran before
+// (plan.RunningTaskChanged; MergeMovedFromRunningTask; StartedBeforePlans for an issue that ran before
 // Legion took plans; or HeldPlanChanged for a plan in force that is no longer the one Held read),
 // PLAN_VERSION_OLD, PLAN_DOCUMENT_CHANGED, TASK_DONE (FinishedTask, ChangeOfTask),
 // PLAN_STALE_GENERATION, ISSUE_OUTSIDE_TREE, PLAN_NOT_TAKEN (a plan of an issue whose experiment's
@@ -3389,8 +3389,7 @@ type Refusal struct {
 // register_plan answers it for a plan that plan.FromBlocks cannot read, or that plan.Supported or
 // plan.Validate refuses, each naming the first plan.MostReasons causes of each kind and counting
 // the rest, and the workflow for a version that removes a task with implementation work
-// (TaskWorkRemoved), removes a running task or changes more of it than its text
-// (plan.RunningChange), moves the merge away from a running task (MergeMovedFromRunningTask), or
+// (TaskWorkRemoved), removes a running task (plan.RunningTaskChanged), moves the merge away from a running task (MergeMovedFromRunningTask), or
 // holds a task no step attests that is new or newly so (plan.Unattested, plan.UnattestedSince).
 // The message holds every reason given, in its order, so a reader of the sentence alone reads
 // every reason the list holds.

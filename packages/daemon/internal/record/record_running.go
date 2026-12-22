@@ -69,9 +69,9 @@ import (
 // (StoredPlan.Running), which fills Task, Place and Role, what that answer names, and leaves the
 // rest zero: the plan is read there with no issue, before the issue's first step may have run.
 type RunningStep struct {
-	Task        string
-	Place       TaskPlace
-	At          TaskPlace
+	Task  string
+	Place TaskPlace
+	At    TaskPlace
 	// RunAt is the place the runs and the phases row of At's plan step name (PlanStep.RunPlace),
 	// which a later version that moves that step keeps; At's position where no version moved it,
 	// and the retro's and the merge's place 0 (RunOfStep).

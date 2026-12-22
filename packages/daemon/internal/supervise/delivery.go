@@ -2626,10 +2626,11 @@ type rolePhase struct {
 }
 
 // roleEntry is the phase entry of the claim's pending task (Delivery.Entry), 0 where it has none:
-// what, beside the launch, a role's definition can change across. A later version of the plan
-// changes no role that a running task's steps name (plan.RunningChange), so the type of a plan's
-// role changes only once its task stopped, and the task's next start raises a new entry of the
-// role's step; that start goes to the process the claim already runs, which no launch replaces.
+// what, beside the launch, a role's definition can change across. A later version of the plan that
+// changes a role a running task's steps name leaves the open attempt on the role it started with
+// (its launch plan role), so the type of a plan's role reaches the step at its next start, which
+// raises a new entry of the role's step; that start goes to the process the claim already runs,
+// which no launch replaces.
 func (m *Machine) roleEntry() int64 {
 	if p := m.claim.Pending; p != nil {
 		return p.Entry

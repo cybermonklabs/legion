@@ -348,14 +348,14 @@ func StepRoleSQL(key, generation string) string {
 // stands at; Role itself for a step joined to none, and empty for a retro and a merge. It holds the
 // rows as the store keeps them and decides nothing: record.RunningOf reads the steps from them.
 type RunningRow struct {
-	Task          string `json:"task"`
-	Held          bool   `json:"held"`
-	Kind          string `json:"kind"`
-	Position      int    `json:"position"`
-	Role          string `json:"role"`
-	Key           string `json:"key"`
-	Agent         string `json:"agent"`
-	At            int    `json:"at"`
+	Task     string `json:"task"`
+	Held     bool   `json:"held"`
+	Kind     string `json:"kind"`
+	Position int    `json:"position"`
+	Role     string `json:"role"`
+	Key      string `json:"key"`
+	Agent    string `json:"agent"`
+	At       int    `json:"at"`
 	// RunAt is the place the runs of that step name (record.PlanStep.RunPlace), which a later
 	// version that moves the step keeps; At where no version moved it. A row built without it
 	// holds 0, which record.RunningOf reads as At.

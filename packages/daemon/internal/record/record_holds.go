@@ -149,8 +149,8 @@ func SinksHold(issue Issue, stored *StoredPlan) ([]string, bool) {
 // (HoldPlanSinks): the version of the plan, its tasks (sinks: with no needs recorded, each is
 // needed by no task), and the version that ends the hold, which its architect registers. It names
 // a version the plan's rules take: one that keeps every task of stored with its steps and no
-// needs, which a later version may not change for a task that started (plan.RunningChange) or
-// finished (intake.FinishedTask), and adds one task that needs every one of sinks, so that task
+// needs, which a later version may not change for a task that finished (intake.FinishedTask), and
+// adds one task that needs every one of sinks, so that task
 // alone is needed by no task. The needs are the rows' own, never the plan document's, whatever its
 // blocks say. The held notice to the architect carries it with what the hold does to the agents'
 // reports (PlanSinksNoticeWords), and the refusal of a completion with what its worker does

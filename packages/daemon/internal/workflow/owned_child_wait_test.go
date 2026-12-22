@@ -184,7 +184,7 @@ func ownerAndSibling(t *testing.T, pool *pgxpool.Pool) (record.Issue, record.Chi
 // and b's implementer starts once (ReturnFromChildren, ownerStart). Its subcases:
 //
 //   - owner-disposition-and-reuse: a later version that removes the running owner is refused
-//     (plan.RunningChange) and changes nothing; the architect's stop_task of the owner while a runs
+//     (plan.RunningTaskChanged) and changes nothing; the architect's stop_task of the owner while a runs
 //     ends the wait in the stop's transaction and starts nothing in its place; and a later version
 //     that gives task b again, by the same name, starts b at its first step as any changed stopped
 //     task starts, while the child is still open, holding no wait, so the return starts nothing

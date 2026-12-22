@@ -26,9 +26,6 @@ func TestQualifiedWorkflowBindingsAreReadButNeverExecuted(t *testing.T) {
 	if got := ChangedTasks(read, Plan{Tasks: []Task{after}}); !slices.Equal(got, []string{"child"}) {
 		t.Fatalf("changed = %v", got)
 	}
-	if RunningChange(read, Plan{Tasks: []Task{after}}, "child") == nil {
-		t.Fatal("changed a running task's workflow")
-	}
 
 	blocks = append([]Block{{ID: "top", Type: TaskBlockType, Text: "Build."}}, blocks...)
 	blocks[1].Attributes["parent"] = document + "#b-top"

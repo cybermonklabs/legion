@@ -186,7 +186,7 @@ func (e *Engine) firstPlanRefusal(ctx context.Context, tx pgx.Tx, fact *intake.P
 // of the plan in force, and why: TASK_DONE for a task that is done or left the workflow
 // (intake.FinishedTask), a reason naming the task's implementation work where it has any
 // (taskWorkRefusal), and a reason saying that it runs where it runs, is held or passed
-// (plan.RunningTaskChanged, which plan.RunningChange gives for a removed task). It judges the task
+// (plan.RunningTaskChanged). It judges the task
 // alone, whether or not the version names its id, so it also answers for a task a version replaces.
 func (e *Engine) removalRefusal(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact *intake.PlanGiven, task record.PlanTask, work *issueWork) (*intake.Refusal, plan.Refusal, error) {
 	if refusal := intake.FinishedTask(fact.Issue, task.Task, task.State, intake.ChangeOfTask); refusal != nil {

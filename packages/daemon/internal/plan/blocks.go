@@ -414,14 +414,13 @@ func sameBlock(a, b Task) bool {
 
 // sameBesideText says whether two tasks of one id say the same thing but for their text: the same
 // steps, `needs`, `owner`, `issue` and `merges`, the same task they are a part of, and the same
-// parent (sameParent). It is the one rule of a change that is only text: the change a running task takes
-// (RunningChange). Every `needs` word is compared, each where FromBlocks put it: a task it names
+// parent (sameParent). Every `needs` word is compared, each where FromBlocks put it: a task it names
 // (Needs), an element it names (ElementNeeds), a reference into another issue (OutsideIssue), and
 // a word that names none of these (Unresolved). register_plan's Validate refuses a version that
 // holds a word of the last three before the workflow compares it, and a held plan, whose needs are
 // read from stored rows and whose part, parent and owner alone from the blocks of its version
 // (the workflow's heldPlan), holds none, so in Legion the three compare empty with empty; a caller
-// of RunningChange on two versions FromBlocks read sees all four.
+// of it on two versions FromBlocks read sees all four.
 func sameBesideText(a, b Task) bool {
 	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.IssueRef == b.IssueRef && a.Owner == b.Owner && a.Merges == b.Merges &&
 		slices.Equal(a.Needs, b.Needs) && slices.Equal(a.ElementNeeds, b.ElementNeeds) &&
@@ -436,35 +435,16 @@ func sameParent(a, b string) bool {
 	return blockref.Unpinned(a) == blockref.Unpinned(b)
 }
 
-// RunningChange is the refusal of next's change of task, a task of held that runs: nil where next
-// keeps the task's block but for its text (sameBesideText) and keeps each role a step of it names
-// (sameRoles), which a running task takes, and RunningTaskChanged where next removes it, changes
-// any other part of its block that Legion carries out, or changes the type, the model or the prompt
-// of a role its steps name. A change of `serves`, or of `size`, the task's authored estimate and
-// document metadata rather than task data Legion runs, is no change of the task at all
-// (ChangedTasks). The task's agent works on the steps, and the text says what each step must do: a
-// later text reaches the later starts of the task, and leaves the work of the running step as it is.
-func RunningChange(held, next Plan, task string) *Refusal {
-	at := slices.IndexFunc(held.Tasks, func(t Task) bool { return t.ID == task })
-	to := slices.IndexFunc(next.Tasks, func(t Task) bool { return t.ID == task })
-	if at >= 0 && to >= 0 && sameBesideText(held.Tasks[at], next.Tasks[to]) &&
-		sameRoles(next.Tasks[to], rolesByName(held), rolesByName(next)) {
-		return nil
-	}
-	refusal := RunningTaskChanged(task)
-	return &refusal
-}
-
 // RunningTaskChanged is the reason a later version of the plan is refused when it removes task,
-// which is running, or changes more of it than its text (RunningChange): it names the task and says
-// that it runs, so a later version can change only its text.
+// which is running, held or passed: it names the task and says that it runs, so a later version
+// keeps it, whatever else of it the version changes.
 func RunningTaskChanged(task string) Refusal {
-	return Refusal{Task: task, Reason: fmt.Sprintf("task %s is running, so a later version can change only its text.", task)}
+	return Refusal{Task: task, Reason: fmt.Sprintf("task %s is running, so a later version must keep it: change its steps instead, or stop it with stop_task first.", task)}
 }
 
 // sameRoles says whether each role a step of t names is the same in both versions: defined by
-// neither, or by both with one type, one model and one prompt. ChangedTasks and RunningChange ask
-// it only of a task whose steps are the same in both versions, so t's steps are the steps of both.
+// neither, or by both with one type, one model and one prompt. ChangedTasks asks it only of a task
+// whose steps are the same in both versions, so t's steps are the steps of both.
 func sameRoles(t Task, held, next map[string]PlanRole) bool {
 	for _, step := range t.Steps {
 		was, inHeld := held[step.Role]

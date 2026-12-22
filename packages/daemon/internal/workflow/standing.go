@@ -438,7 +438,7 @@ const ownersSentence = ownersOpening + " (Legion wrote it for the task " + defau
 // was composed with (ownersPart), and today's opening sentence. What stands before that part and
 // the daemon's line after it (ownersPart) stay as they are. It is the one rewrite of a start's
 // task whose task's text a later version of the plan changed while the task ran
-// (plan.RunningChange takes such a version): a task a claim holds, rewritten at its send (the
+// (compareVersion takes such a version): a task a claim holds, rewritten at its send (the
 // daemon's send-time read of a held task, supervise's Deps.TaskText), which every start task sent
 // after the version passes, the stored task of an owed entry (record.PhaseRow.EntryTask) among
 // them; the task of the owner's acceptance an owner-step notice carries as its Reason (tellOwner),

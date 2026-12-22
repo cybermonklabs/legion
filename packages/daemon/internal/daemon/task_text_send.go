@@ -15,7 +15,7 @@ import (
 
 // taskText answers supervise's Deps.TaskText: a worker's held task with the text of its own task's
 // block as the plan of its run gives it now, at the moment the task is about to be sent. A
-// later version of the plan can change only the text of a running task (plan.RunningChange), and
+// later version of the plan can change the text of a running task while its step runs, and
 // the claim of the step that runs then holds the start task it was given: waiting for its send, or
 // taken back from a turn its process could not finish and sent again to the relaunched agent, a
 // fresh session among them. That send carries the text the plan holds now for the task the start

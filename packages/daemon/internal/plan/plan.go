@@ -3,7 +3,7 @@
 // what Legion cannot carry out in any release, and Supported, what this release does not carry
 // out yet. It reads the blocks of one version of the plan document, each task block in its place
 // and each need as the task it names (FromBlocks, Places), compares two versions (ChangedTasks),
-// judges a later version's change of a running task (RunningChange), and judges whether the one
+// and judges whether the one
 // that gives a version writes each task it changes (OwnershipRefusals); it holds no store and
 // calls nothing.
 //

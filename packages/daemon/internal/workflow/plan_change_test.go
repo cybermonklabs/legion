@@ -683,7 +683,7 @@ func planRowsOf(t *testing.T, pool *pgxpool.Pool, key string) [3]int {
 // The held plan a later version is compared with is the stored rows read back as task blocks
 // (record.PlanTask.Block), each with what its block said: its merges, its parent and its owner. So
 // a running task whose block says merges="true", names a parent and names an owner takes a later
-// version that changes its text alone, as any running task does (plan.RunningChange).
+// version that changes its text alone, as any running task does (compareVersion).
 //
 // The fault it catches is a field lost on the way to the held plan, under which the held task
 // differs from the later version beside its text and the version is refused as a change of the

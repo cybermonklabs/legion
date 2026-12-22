@@ -19,17 +19,15 @@ const requirementOne = "dispatch://ACME-1/spec#b-r1"
 // (intake.PlanGiven.Held), which heldPlan compares the later version with. Version 1 gives task a
 // the parent requirementOne. Version 2 gives a the same parent and a new text while its first step
 // runs, and it is taken: a goes on at its step on its steps with its counts and holds version 2's
-// text. Version 3 moves a under another block, and it is refused, naming a (plan.RunningChange),
-// with a's parent read from version 2 as the fact carries it. A give whose read is of version 1,
-// which is no longer in force, is refused as a plan in force that changed after the read
-// (intake.HeldPlanChanged), and changes nothing.
+// text. A give whose read is of version 1, which is no longer in force, is refused as a plan in
+// force that changed after the read (intake.HeldPlanChanged), and changes nothing. Version 3 moves a
+// under another block, and it is taken too, as any change of a running task is: a goes on at its
+// step with its counts.
 //
-// The faults it catches: a parent read from anywhere but the fact (its control: heldPlan taking no
-// tree from read, under which version 2 reads as a parent added to a running task and is
-// refused), and a read of a version no longer in force compared as if it were the plan in force
+// The faults it catches: a read of a version no longer in force compared as if it were the plan in force
 // (its control: compareVersion without its check of HeldPlan.Reads, under which the give of the
-// stale read is compared with version 2's rows and its read's tree, and refused as a parent moved
-// rather than as a plan in force that changed).
+// stale read is compared with version 2's rows and its read's tree, and taken rather than refused
+// as a plan in force that changed).
 func TestARunningTasksParentIsReadFromTheFactAndAStaleReadIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -72,14 +70,16 @@ func TestARunningTasksParentIsReadFromTheFactAndAStaleReadIsRefused(t *testing.T
 	moved := givenTask(t, second.Text, "implementer", "tester", "reviewer")
 	moved.ParentRef = "dispatch://ACME-1/spec#b-r2"
 	id := planID(key, gen, 3)
-	reason := plan.RunningTaskChanged("a").Reason
-	assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, ownersPlan(t, key, gen, 3, moved)), &intake.Refusal{Status: 409, Code: "PLAN_REFUSED",
-		Message: "Legion refused this plan and recorded nothing: " + reason, Reasons: []plan.Refusal{{Task: "a", Reason: reason}}}, after)
-
 	stale := ownersPlan(t, key, gen, 3, moved)
 	stale.Held = version2.Held
 	inForce := record.PlanVersion{ArtifactID: planArtifact, Version: 2}
 	changed := intake.HeldPlanChanged(key, stale.Held, inForce)
 	assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, stale), &intake.Refusal{Status: 409, Code: "PLAN_REFUSED",
 		Message: "Legion refused this plan and recorded nothing: " + changed.Reason, Reasons: []plan.Refusal{changed}}, after)
+
+	mustTake(t, "version 3, a under another block", apply(id, ownersPlan(t, key, gen, 3, moved)))
+	third := planStandingOf(t, pool, engine, key, gen)
+	if task := third.task(t); task.State != record.TaskRunning || task.Place != was.Place || !sameReturnCounts(task.Counts, was.Counts) {
+		t.Fatalf("task a after version 3 = %+v, want it running at %+v with its counts as they were", task, was.Place)
+	}
 }

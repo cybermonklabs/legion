@@ -958,7 +958,7 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 	}
 }
 
-// A later version that changes only the text of a running task is taken (plan.RunningChange): the
+// A later version that changes only the text of a running task is taken (compareVersion): the
 // task goes on at its step on its steps with its counts, the issue does not move, the one row
 // queued is the run's plan node, which sends the running agent nothing, and nothing else is
 // written for the running task: the stored start task of the implementer's entry is as it was, and
