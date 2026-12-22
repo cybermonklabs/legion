@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -47,7 +49,9 @@ func TestAPhaseTaskAdoptsTheRoleIdentityBeforeThePrompt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			var asked []string
-			h.deps.Identity = func(_ context.Context, role claim.Role, issue string) (runtime.GitIdentity, error) {
+			var kind string
+			h.deps.Identity = func(ctx context.Context, role claim.Role, issue string) (runtime.GitIdentity, error) {
+				kind = githubrate.CallerOf(ctx)
 				asked = append(asked, string(role)+" "+issue)
 				return bot, tc.mint
 			}
@@ -68,6 +72,9 @@ func TestAPhaseTaskAdoptsTheRoleIdentityBeforeThePrompt(t *testing.T) {
 			}
 			if want := string(h.claim().Role) + " " + h.claim().Issue; len(asked) != 1 || asked[0] != want {
 				t.Fatalf("identity asked for %v, want once for %q, the claim's role and issue", asked, want)
+			}
+			if kind != "adoption" {
+				t.Fatalf("the identity read ran under %q, want adoption", kind)
 			}
 			h.wantBudgets(tc.budgets)
 			if p := h.pending(); p.Task != "implement the plan" || !p.ConfirmedAt.IsZero() {

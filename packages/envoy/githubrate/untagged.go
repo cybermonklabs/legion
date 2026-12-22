@@ -51,11 +51,18 @@ func (c *Counter) SetUntaggedLog(log *slog.Logger) {
 // one UntaggedLimitMsg line, then nothing. The transport runs on its caller's goroutine
 // (http.Client.Do), so the stack holds the code that made the call.
 func (c *Counter) reportUntagged(request *http.Request, installation string) {
-	var stack [untaggedDepth]uintptr
-	depth := runtime.Callers(2, stack[:])
 	u := &c.untagged
 	u.mu.Lock()
-	if _, logged := u.seen[stack]; logged || u.limited {
+	if u.limited {
+		u.mu.Unlock()
+		return
+	}
+	var stack [untaggedDepth]uintptr
+	depth := runtime.Callers(2, stack[:])
+	var key [untaggedDepth]uintptr
+	var shown [untaggedShown]runtime.Frame
+	n := callerPath(stack[:depth], &key, &shown)
+	if _, logged := u.seen[key]; logged {
 		u.mu.Unlock()
 		return
 	}
@@ -69,10 +76,10 @@ func (c *Counter) reportUntagged(request *http.Request, installation string) {
 	if u.seen == nil {
 		u.seen = map[[untaggedDepth]uintptr]struct{}{}
 	}
-	u.seen[stack] = struct{}{}
+	u.seen[key] = struct{}{}
 	u.mu.Unlock()
 	logOf(log).Warn(UntaggedMsg, "method", request.Method, "path", request.URL.Path, "installation", installation,
-		"stack", callerFrames(stack[:depth]))
+		"stack", formatCallerFrames(shown[:n]))
 }
 
 func logOf(log *slog.Logger) *slog.Logger {
@@ -82,34 +89,39 @@ func logOf(log *slog.Logger) *slog.Logger {
 	return log
 }
 
-// callerFrames is the frames of stack that run no transport, at most untaggedShown of them from
-// the innermost out, each as "function file:line". Every frame inside the outermost RoundTrip
-// runs the call: a program may wrap the Counter's transport in its own, as a type or as a closure
-// a function type's RoundTrip runs, so those frames are left out whatever their names, and so is
-// each transportFrame (net/http's and the runtime's) above them.
-func callerFrames(stack []uintptr) []string {
-	all := make([]runtime.Frame, 0, len(stack))
+// callerPath uses the same non-transport frames for the key and the warning. A transport can
+// report an error and an answer from different instructions without creating a second caller.
+func callerPath(stack []uintptr, key *[untaggedDepth]uintptr, shown *[untaggedShown]runtime.Frame) int {
+	n := 0
 	frames := runtime.CallersFrames(stack)
-	for more := true; more; {
+	for more := len(stack) != 0; more; {
 		var frame runtime.Frame
 		frame, more = frames.Next()
-		all = append(all, frame)
-	}
-	start := 0
-	for at, frame := range all {
 		if strings.HasSuffix(frame.Function, ".RoundTrip") {
-			start = at + 1
-		}
-	}
-	var shown []string
-	for _, frame := range all[start:] {
-		if transportFrame(frame.Function) {
+			// Even frames from a caller-defined wrapper belong to the transport.
+			n = 0
 			continue
 		}
-		shown = append(shown, fmt.Sprintf("%s %s:%d", frame.Function, filepath.Base(frame.File), frame.Line))
-		if len(shown) == untaggedShown {
-			break
+		if frame.PC == 0 || transportFrame(frame.Function) || n == len(key) {
+			continue
 		}
+		key[n] = frame.PC
+		if n < len(shown) {
+			shown[n] = frame
+		}
+		n++
+	}
+	clear(key[n:])
+	return min(n, len(shown))
+}
+
+func formatCallerFrames(frames []runtime.Frame) []string {
+	if len(frames) == 0 {
+		return nil
+	}
+	shown := make([]string, len(frames))
+	for i, frame := range frames {
+		shown[i] = fmt.Sprintf("%s %s:%d", frame.Function, filepath.Base(frame.File), frame.Line)
 	}
 	return shown
 }

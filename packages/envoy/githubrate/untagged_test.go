@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -140,6 +141,50 @@ func TestAnUntaggedLineSkipsAClosureTransport(t *testing.T) {
 	if !strings.HasPrefix(first, "github.com/sjawhar/envoy/githubrate.sendIn ") {
 		t.Fatalf("the untagged-path line's first frame is %q, want the function that sent the request (githubrate.sendIn): %q", first, stack)
 	}
+}
+
+func TestAnUntaggedPathIsLoggedOnceAcrossTransportOutcomes(t *testing.T) {
+	reset := time.Now().Add(time.Hour).Truncate(time.Second)
+	_, server := newLimitServer(t, byPath(reset))
+	counter := NewCounter()
+	counter.Register("ghs_first", "101")
+	lines := untaggedLines(t, counter)
+	broken := errors.New("connection lost")
+	attempts := 0
+	client := &http.Client{Transport: counter.Transport(funcTransport(func(request *http.Request) (*http.Response, error) {
+		attempts++
+		if attempts == 1 {
+			return nil, broken
+		}
+		return http.DefaultTransport.RoundTrip(request)
+	}))}
+	const path = "/repos/acme/widgets/pulls/1"
+	for i := range 2 {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer ghs_first")
+		response, err := client.Do(request)
+		if i == 0 {
+			if !errors.Is(err, broken) {
+				t.Fatalf("first call: %v, want the transport error", err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("second call: status %d, want 200", response.StatusCode)
+		}
+	}
+	got := lines()
+	if len(got) != 1 {
+		t.Fatalf("one path with two transport outcomes logged %d warnings, want 1: %v", len(got), got)
+	}
+	wantUntaggedLine(t, got[0], path, "101", "TestAnUntaggedPathIsLoggedOnceAcrossTransportOutcomes")
 }
 
 // A call that carries no caller kind still counts under Other, and the Counter logs one WARN line

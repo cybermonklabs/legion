@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -21,6 +23,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
+
+// AdoptionCaller names the GitHub identity read that precedes adopting a task's working copy.
+const AdoptionCaller = "adoption"
 
 // CheckLook names one look of one production check: the look's number and the check instance the
 // look belongs to (record.ProductionCheck.OpenedAt, its id), as the start row that opens the look
@@ -2837,7 +2842,7 @@ func (m *Machine) adopt(ctx context.Context, role claim.Role, loc *runtime.Locat
 	if loc == nil {
 		return fmt.Errorf("adopt the working copy of %s: the claim has no locator", m.claim.Token)
 	}
-	id, err := m.deps.Identity(ctx, role, m.claim.Issue)
+	id, err := m.deps.Identity(githubrate.WithCaller(ctx, AdoptionCaller), role, m.claim.Issue)
 	if err != nil {
 		return fmt.Errorf("%w: the git identity of %s: %w", runtime.ErrIdentityUnavailable, m.claim.Token, err)
 	}

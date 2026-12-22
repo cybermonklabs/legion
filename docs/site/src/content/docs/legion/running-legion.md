@@ -441,7 +441,9 @@ intake fact's preparation, which reads the repository Dispatch resolves its issu
 rename pass, which reads a configured pair's installations), `credential_refresh` (the
 runtime's refresh of the pods' and panes' credentials), `orphan_sweep` (the repository cache pass
 after boot and at each orphan sweep tick), `controller_credential`
-(the API's build of an operator-run controller's GitHub credential), `handoff_pull_request`, `review_assign`,
+(the API's build of an operator-run controller's GitHub credential), `close_root_read` (the root
+close check's branch and pull request reads), `pod_update` (the update round's workspace reads),
+`adoption` (the task send's working-copy identity read), `handoff_pull_request`, `review_assign`, `review_submit`,
 `token_identity`, `leak_check`, `rate_reading`, and
 `other` for a call no code path names). An App on `token_command` is not read
 (below), so `token_identity`, the kind of the checks a released token is held to, shows on no line
