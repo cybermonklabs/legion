@@ -28,6 +28,7 @@ bun_script_test(
 bun_script_test(
     name = "build",
     size = "large",
+    archive_install = True,
     command = ["bash", "scripts/build-in-sandbox.sh"],
     data = glob(
         [

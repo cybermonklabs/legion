@@ -58,14 +58,10 @@ _PINS = [
     "//:bazel_pins",
 ]
 
-# The install a target runs on: its key (//:bun_install_key, whose srcs are the install's inputs,
-# so bazel-diff selects the target when one changes and bazel/test-inventory.sh finds them reaching
-# it), and the install's workspace list, which the runner finds node_modules beside and whose
-# bytes change only when the workspaces do.
-_INSTALL = [
-    "@bun_deps//:workspaces.txt",
-    "//:bun_install_key",
-]
+# The key reaches the lockfile and manifests even when their edits do not change the install.
+_INSTALL_KEY = "//:bun_install_key"
+_INSTALL_MANIFEST = "@bun_deps//:workspaces.txt"
+_INSTALL_ARCHIVE = "@bun_checkout//:install"
 
 # Each manifest of the install (//:bun_install_inputs), by the directory that holds it: a Bun test
 # holds the one of the directory it runs in, whose scripts `bun run` reads.
@@ -175,7 +171,7 @@ _RUNNER = "//bazel/bun:runner.sh"
 _WITH_TOOLS = "//bazel/tools:with-tools.sh"
 _DEADLINE = "//bazel/sh:deadline.sh"
 
-def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, **kwargs):
+def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, archive_install = False, **kwargs):
     options = []
     if junit:
         options.append("--junit")
@@ -204,6 +200,12 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         # These paths are literal: escape $ against Make-variable expansion too.
         options += ["--output-file", shell.quote(path.replace("$", "$$"))]
     env = dict(env or {})
+    if archive_install:
+        if not install:
+            fail("%s: archive_install requires install = True" % name)
+        data = data + [_INSTALL_ARCHIVE]
+        env["BUN_RUNNER_INSTALL_ARCHIVE"] = "$(rlocationpath %s)" % _INSTALL_ARCHIVE
+        before = 'LC_ALL=C TAR_OPTIONS= tar -xpf "$TEST_SRCDIR/$BUN_RUNNER_INSTALL_ARCHIVE"\n' + (before or "")
     if before:
         # A native test's env takes Make variables, so each $ of the script is written $$ for it; a
         # service_test's env takes only $(location)-style expansion (rules_itest's _compute_env), so
@@ -221,12 +223,13 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
     # The manifest of the directory the command runs in, where it is one of the install's.
     run_directory = (directory if directory != None else native.package_name()) or "."
     manifest = [_MANIFESTS[run_directory]] if install and run_directory in _MANIFESTS else []
+    install_data = [_INSTALL_KEY] + ([] if archive_install else [_INSTALL_MANIFEST]) + manifest if install else []
 
     # A file a target names twice (a package glob and a shared list both holding it, or the run
     # directory's manifest as a file of the package and as the label above) is named once: Bazel
     # refuses a label given twice in one attribute, however each is written.
     named = {}
-    for label in data + _PINS + (_INSTALL + manifest if install else []) + ([check] if check else []) + ([overlay] if overlay else []):
+    for label in data + _PINS + install_data + ([check] if check else []) + ([overlay] if overlay else []):
         named.setdefault(_canonical(label), label)
     data = list(named.values())
     for service in services:
@@ -280,7 +283,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         env[_RUNFILE_ONLY + "RUNFILE_KINDS"] = "$(rlocationpath :%s)" % kinds
     args = [
         "$(rlocationpath @bun//:bun)",
-        "$(rlocationpath @bun_deps//:workspaces.txt)" if install else "-",
+        "$(rlocationpath %s)" % _INSTALL_MANIFEST if install and not archive_install else "-",
         # The root is `.`: Bazel's tokenizing of args drops an empty word.
         (directory if directory != None else native.package_name()) or ".",
     ] + options + ["--"] + command
@@ -420,6 +423,7 @@ def bun_script_test(
         overlay = None,
         tools = [],
         git_index = False,
+        archive_install = False,
         **kwargs):
     """One step of a package that is no test run: `bun run <script>`, or command.
 
@@ -442,13 +446,15 @@ def bun_script_test(
         copy's root in place of the directory itself; it joins data.
       tools: names of bazel/tools/defs.bzl's TOOLS the step runs, as bun_test's.
       git_index: index the declared source files in the copy for a script that runs git ls-files.
+      archive_install: extract the declared install archive into the copy, without reading
+        node_modules beside the external repository's workspace manifest.
       **kwargs: passed to sh_test.
     """
     if command == None:
         command = ["bun", "run", script or name] + bun_args
     elif script or bun_args:
         fail("bun_script_test %s: command replaces script and bun_args" % name)
-    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, git_index = git_index, **kwargs)
+    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, git_index = git_index, archive_install = archive_install, **kwargs)
 
 # The memory a bun_build action reserves from Bazel's local resources, by its memory attribute:
 # Bazel reserves 250 MB for an action that names none, and a script such as a Vite build or a tsc
