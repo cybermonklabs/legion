@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -52,7 +53,7 @@ func TestTheMarkedStatusWriteSendsItsUUIDKeyedOnItsReadSequence(t *testing.T) {
 		_, _ = io.WriteString(w, `{"key":"ACME-1","status":"todo","last_seq":13}`)
 	}))
 	defer server.Close()
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 	read := Issue{Key: "ACME-1", Status: "testing", LastSeq: 12}
 
 	written, err := client.SetStatusMarked(context.Background(), read, "todo", markedWriteID, 2)
@@ -125,7 +126,7 @@ func TestTheRoutersAnswerToTheMarkedStatusWriteIsNoRoute(t *testing.T) {
 				_, _ = io.WriteString(w, answer.body)
 			}))
 			defer server.Close()
-			client := New(server.URL, BearerTransport(dispatchToken, nil))
+			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 
 			_, err := client.SetStatusMarked(context.Background(), Issue{Key: "ACME-1", Status: "testing", LastSeq: 12}, "todo", markedWriteID, 0)
 			if err == nil {

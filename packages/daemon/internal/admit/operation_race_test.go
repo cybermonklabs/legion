@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -24,7 +25,7 @@ import (
 func TestConcurrentFactsKeepAdmissionPassStateSeparate(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	counted := countedFixturePool(pool)
+	counted := testpg.ForProject(pool)
 	seedNoRankRoute(t, pool)
 	admission := newAdmission(t, 2, nil)
 	timer := timed(admission)

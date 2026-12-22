@@ -10,9 +10,8 @@
 // box load of about 1,100 a git behind a one-line script ran past `legion gh`'s 30 s for its
 // configuration read, and the row read the kill as a refusal. A program that never answers still
 // fails its row by name, at the end of the span from the moment its wait starts, or at the deadline
-// less a margin where that comes first. A binary such a test builds and runs carries the deadline
-// and the span in at link time (linkedDeadline, linkedSpan), which no environment or flag of a
-// released binary can set.
+// less a margin where that comes first. The standalone CLI and pre-push test fixtures read their
+// deadlines and spans from files that only their test builds know how to read.
 package programbound
 
 import (
@@ -27,14 +26,6 @@ import (
 // test's alarm panics the binary. It is testwait.Receive's.
 const Margin = 30 * time.Second
 
-// linkedDeadline is the deadline of the test binary that built this binary, in RFC 3339 with
-// nanoseconds, and linkedSpan the span of each wait under it, a time.ParseDuration text, linked in
-// together by the tests that build `legion` alone (`-ldflags "-X
-// github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline=<t> -X
-// github.com/sjawhar/legion/daemon/internal/programbound.linkedSpan=<d>"`): cmd/legion's
-// (legionLinkFlags); both empty in every other build, release and image builds included.
-var linkedDeadline, linkedSpan string
-
 var (
 	mu sync.RWMutex
 	// registered is each registered bound and the value it held when it was registered.
@@ -45,28 +36,6 @@ var (
 	// deadline is set.
 	span time.Duration
 )
-
-// init reads linkedDeadline and linkedSpan. A deadline that is set and does not parse, a deadline
-// linked with no span or a span that is no positive duration, or a span linked with no deadline, is
-// a broken link of the tests' build, which would quietly give the built binary bounds other than
-// the ones its test meant, so it panics.
-func init() {
-	if linkedDeadline == "" {
-		if linkedSpan != "" {
-			panic(fmt.Sprintf("programbound: linkedSpan %q is linked with no linkedDeadline", linkedSpan))
-		}
-		return
-	}
-	linked, err := time.Parse(time.RFC3339Nano, linkedDeadline)
-	if err != nil {
-		panic(fmt.Sprintf("programbound: linkedDeadline %q is no RFC 3339 time: %v", linkedDeadline, err))
-	}
-	linkedFor, err := time.ParseDuration(linkedSpan)
-	if err != nil || linkedFor <= 0 {
-		panic(fmt.Sprintf("programbound: linkedSpan %q beside linkedDeadline %q is no positive duration", linkedSpan, linkedDeadline))
-	}
-	deadline, span = linked, linkedFor
-}
 
 // Register records each of bounds, with the value it holds now as the product's own. A package
 // registers its bounds in an init, before any test can set one.
