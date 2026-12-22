@@ -2431,6 +2431,7 @@ function ComposerControls({
       )}
       <ComposerReplyRow
         cancelReply={cancelReply}
+        field={controls.field}
         footTone={tones.foot}
         replyQuote={replyQuote}
         sending={controls.sending}

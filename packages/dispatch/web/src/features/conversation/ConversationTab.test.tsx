@@ -2180,6 +2180,42 @@ test("a reply the docked composer holds refused is posted as a new comment after
   }
 });
 
+// The docked composer stays when the reader ends its reply: only the reply's line goes, Cancel
+// reply with it. The focus goes to the composer's field, which keeps the draft, and not to the
+// page's body.
+test("the docked composer's Cancel reply pressed from the keyboard hands the focus to its field", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const stub = stubLists({
+    comments: [comment("comment-a", { body: "Comment A", created_at: "2026-09-20T00:00:00Z" })],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+
+  try {
+    await screen.findByText("Comment A");
+    const turn = view.container.querySelector<HTMLElement>('[data-turn="comment:comment-a"]');
+    if (turn === null) throw new Error("expected comment-a's turn");
+    const reply = within(turn).getByRole("button", { name: "Reply" });
+    act(() => reply.focus());
+    await user.keyboard("{Enter}");
+    const composer = screen.getByRole("form", { name: "Comment composer" });
+    const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    const cancel = within(composer).getByRole("button", { name: "Cancel reply" });
+    act(() => cancel.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(cancel.isConnected).toBe(false));
+    await afterFrameAndTasks();
+    expect({
+      onBody: document.activeElement === document.body,
+      onField: document.activeElement === field,
+    }).toEqual({ onBody: false, onField: true });
+  } finally {
+    view.unmount();
+    stub.restore();
+    stopFocusFixup();
+  }
+});
+
 /** The Conversation at a phone width over one comment, `Comment A`, whose comment writes
  *  `createComment` answers. */
 function phoneOverCommentA(
