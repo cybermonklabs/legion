@@ -1,5 +1,4 @@
 import Cores.Workflow.Step
-import Cores.Workflow.ReviewHandler
 
 /-!
 # The engine's fact over one issue, as the runner applies it
@@ -63,6 +62,53 @@ instance (t : Task) : Decidable (Idle t) := by unfold Idle; infer_instance
 /-- The phase of the step a task stands at. -/
 def phaseAt (t : Task) : Phase := (stepAt t t.«at»).1.phase
 
+/-- The task stands idle at its merge, and the first of its stale steps, at place `p`, runs again in place there
+(INFRA-3570 R13, R24; LEGION 2026-12-17 23:31Z, points 1-3; `oweRerun`, `Step.lean`): the moves of that step stand at
+`p`, not at the task's place. -/
+def MergeRerunAt (t : Task) (p : Int64) : Prop := Idle t ∧ phaseAt t = Merging ∧ t.reruns.head? = some p
+
+instance (t : Task) (p : Int64) : Decidable (MergeRerunAt t p) := by unfold MergeRerunAt; infer_instance
+
+/-- M10's owed start: Legion owes the start of the stale step at `p` (`oweRerun`: `rerunStart`, then `enterReady`'s
+`owe_task`; Go `core/workflow/approval.go:131-145` at CoreDeletions' S3 51454527), which the delivery hands on as M1's
+(`daemon/outbox.go:5026-5038`; the run opens in its transaction, `corerun/workflowcore/carry.go:166-202`). -/
+def MergeRerunOwed (s : State) (t : Task) (p : Int64) : Prop := ∃ o ∈ s.owed, o.task = t.id ∧ o.place = p
+
+instance (s : State) (t : Task) (p : Int64) : Decidable (MergeRerunOwed s t p) := by
+  unfold MergeRerunOwed; infer_instance
+
+/-- M10's held start: the core's own held start of the stale step at `p`, keyed to that place (`holdRerun`,
+`rerunWaits`), of the issue's generation, valid and not held by children. The start pass starts it at its own place
+(Go `core/workflow/agent_wait.go:245-270`), as M2's held start. -/
+def MergeRerunHeld (s : State) (t : Task) (p : Int64) (i : Nat) : Prop :=
+  i < s.agentWaiters.length ∧ (s.agentWaiters.getD i default).task = t.id ∧
+    (s.agentWaiters.getD i default).place = p ∧ (s.agentWaiters.getD i default).generation = s.generation ∧
+    (s.agentWaiters.getD i default).episode ≠ 0 ∧ invalidAgentWait s (s.agentWaiters.getD i default) = "" ∧
+    (s.agentWaiters.getD i default).childrenHeld = false
+
+instance (s : State) (t : Task) (p : Int64) (i : Nat) : Decidable (MergeRerunHeld s t p i) := by
+  unfold MergeRerunHeld; infer_instance
+
+/-- Something starts or runs the stale step of `t` at `p` in the issue's generation: a start owed there, a start held
+there for its agent in the generation, an open run there of the generation, or a run raised there (Go `rerunStarted`,
+`core/workflow/settle.go` at CoreDeletions-2's 2938dfa5). -/
+def RerunStarted (s : State) (t : Task) (p : Int64) : Prop :=
+  (∃ o ∈ s.owed, o.task = t.id ∧ o.place = p) ∨
+    (∃ w ∈ s.agentWaiters, w.generation = s.generation ∧ w.task = t.id ∧ w.place = p) ∨
+    (∃ r ∈ s.openRuns, r.generation = s.generation ∧ r.task = t.id ∧ r.place = p) ∨
+    ∃ r ∈ s.runs, r.task = t.id ∧ r.place = p
+
+instance (s : State) (t : Task) (p : Int64) : Decidable (RerunStarted s t p) := by unfold RerunStarted; infer_instance
+
+/-- What a task carries at its merge while its first stale step runs again at `p`: that step's start owed, its run
+open, its held start, or nothing that starts it, so the next settle starts it (`oweCarriedReruns`: Go
+`core/workflow/settle.go` at CoreDeletions-2's 2938dfa5 owes, in place, the first stale step of each task standing at
+its merge that nothing starts; a re-admission carries the reruns into a new generation, `record/plan.go:1592-1616` at
+ee7c1f79, whose settle then starts them). -/
+def MergeRerunCarried (s : State) (t : Task) (p : Int64) : Prop :=
+  MergeRerunOwed s t p ∨ (∃ r ∈ s.openRuns, r.task = t.id ∧ r.place = p ∧ r.generation = s.generation) ∨
+    (∃ i, MergeRerunHeld s t p i) ∨ ¬ RerunStarted s t p
+
 /-- R7 and INFRA-6532 R7's `step` row: the core owes the start of the task's step at its place (`owe`,
 `Stepping.lean:343-350`); the owe stays in `owed` until its delivery, the report of its run, or its withdrawal. -/
 def StartOwed (s : State) (t : Task) : Prop := ∃ o ∈ s.owed, o.task = t.id ∧ o.place = t.«at»
@@ -112,9 +158,15 @@ instance (s : State) (u : Task) : Decidable (NeedDone s u) := by unfold NeedDone
 def withTask (s : State) (i : Nat) (t : Task) : State := { s with tasks := s.tasks.set i t }
 
 /-- The run `r` is over for the engine to end: it is of another generation, or no task of its id stands idle at its
-place, or that task is owed a new start there (the core ended the step it ran: `end_step`, and the step runs again). -/
+place, or that task is owed a new start there (the core ended the step it ran: `end_step`, and the step runs again).
+Since S3 a run is never over while its task stands idle at its merge with `r`'s place the first of its stale steps
+(the engine's `rerunsAt`, `workflow/steps.go`, read by `runOverByStanding`, `workflow/run_end.go`, at
+CoreDeletions-2's fa84a527): that step runs again in place there. Restated for S3 (old form: the first two
+disjuncts' clause alone). -/
 def RunOver (s : State) (r : OpenRun) : Prop :=
-  r.generation ≠ s.generation ∨ ∀ t ∈ s.tasks, t.id = r.task → Idle t → t.«at» = r.place → StartOwed s t
+  r.generation ≠ s.generation ∨ ∀ t ∈ s.tasks, t.id = r.task →
+    (Idle t → t.«at» = r.place → StartOwed s t) ∧
+    ¬ (Idle t ∧ (stepAt t t.«at»).1.phase = Merging ∧ t.reruns.head? = some r.place)
 
 /-- GitHub's state, as the engine writes it into the record: the own pull request, the linked ones, the review
 decisions of the rows and each task's own pull request. A pull request that merged stays merged, and where it merged
@@ -136,11 +188,16 @@ def GitHubWrite (s : State) (pr : PullRequest) (rows : List Row) (tasks : List T
       (t.pullState = PullRequestOpen ∨ t.pullState = PullRequestClosed →
         t'.pullState = PullRequestOpen ∨ t'.pullState = PullRequestClosed ∨ t'.pullState = PullRequestMerged))
 
-/-- The record's running steps (`pods.RunningColumn`, read by `corerun/workflowcore/load.go:99-107`): one occupant per
-task, in task order, each of a task that runs at a step and waits for nothing. -/
+/-- The record's running steps (`pods.RunningColumn`, read by `corerun/workflowcore/load.go:99-107`), and since S3's A2
+the running rerun of a task waiting at its merge for its join, at the rerun's place (`load.go:136-165` at c0164aad,
+`rerunAt`): one occupant per task, in task order, each of a task that runs at a step and waits for nothing, or waits
+at its merge for its join with its first stale step at the occupant's place. -/
 def SnapshotOf (s : State) (ra : List AgentOccupant) : Prop :=
   ra.Pairwise (fun a b => a.task < b.task) ∧
-    ∀ a ∈ ra, ∃ t ∈ s.tasks, t.id = a.task ∧ Idle t ∧ (stepAt t t.«at»).2 = true
+    ∀ a ∈ ra, ∃ t ∈ s.tasks, t.id = a.task ∧
+      (Idle t ∧ (stepAt t t.«at»).2 = true ∨
+        t.state = TaskRunning ∧ t.wait = WaitJoin ∧ (stepAt t t.«at»).1.phase = Merging ∧
+          t.reruns.head? = some a.place ∧ (stepAt t a.place).2 = true)
 
 /-- The starts a write leaves the fact to hand the core where it keeps the issue in the workflow (`wanted` with `out`
 false): each task of `s` that runs at a step and waits for nothing or for its agent (R36: "Returning the issue to
@@ -353,46 +410,28 @@ def foundInputs (t : Task) : List Input :=
   t.joinedInputs.filter fun x => !("head:".isPrefixOf x.key || "read:".isPrefixOf x.key)
 
 /-- What the loader leaves of a task whose read holds its digest alone, as a daemon that reads only the digest writes
-it (`record.ReadCompared`'s fallback). `digestMatch` is the loader's test that the digest of the inputs the answer
-found is the read's, which the copy holds opaque: where it holds, the found inputs (`foundInputs`), known; where it does
-not, the task as it was, its read unknown, which the loader reads by its digest at load instead. -/
-def loadedDigestOnly (t : Task) (digestMatch : Bool) : Task :=
-  if digestMatch then { t with readCompared := foundInputs t, readComparedKnown := true } else t
+it: the inputs the answer found (`foundInputs`), known, where their digest is the read's, which the loader tests and
+the copy holds opaque. A read whose found inputs have another digest keeps `readComparedKnown` false, and the loader
+reads it by its digest at load instead. -/
+def loadedDigestOnly (t : Task) : Task :=
+  { t with readCompared := foundInputs t, readComparedKnown := true }
 
 /-- The tasks that run at a step waiting for nothing, each at its place. -/
 def idleSteps (s : State) : List (String × Int64) :=
   (s.tasks.filter fun t => t.state == TaskRunning && t.wait == "" && (stepAt t t.«at»).2).map fun t => (t.id, t.«at»)
 
 /-- The starts a write hands off that the state before it did not hold: each task that runs at a step waiting for
-nothing in `s'` and did not so in `s` (a task returned to the place where it waited for its agent counts: it now
-waits for nothing). The engine's review moves follow Go's `transition`, which hands the new step's start off to the
-fact (`startWith`, `workflow/effects_starts.go:34-114` at 1f57adef), as `engineMove` leaves its start owed. -/
+nothing in `s'` and did not so in `s`. A task returned to the place where it waited for its agent counts because it
+now waits for nothing. -/
 def handedOff (s s' : State) : List (String × Int64) := (idleSteps s').filter fun p => p ∉ idleSteps s
 
-/-- The engine's settle of task `task`'s review round on the row the record holds, with no new decision
-(`settleRound`, `workflow/review.go:1733-1735`, its body `settleReview` at `:1737-1809`, at main e3ffe20cd5ea), on
-the engine's own copy of that body (`engineSettleReview`, `ReviewHandler.lean`): where the round is
-open, a request for changes rejects it (the engine's `rejectedAttestation` for a task on an attesting plan, then the
-return), an approval passes the review step and moves the task on, and a stuck round writes its told marks or clears its
-deferral. The engine settles a round so after a push, a draft change or a merge (`reaskRound`,
-`workflow/pullrequest.go:799-830`, called at `:627`, `:629`, `:710`, `:739`, `:1077`, `:1144` and
-`workflow/links.go:605`), after a held batch (`settleRoundsAfter`, `pullrequest.go:873-905`, called at `:663`, `:1886`
-and `workflow/resume.go:229`), at the read of a merge state (`review.go:433`, `:1354`) and at a retry in reviewing
-(`workflow/engine_retry.go:516-517`). The round as the fact found it (`before`), who the notice says acted (`said`)
-and whether the reviewer answered (`answered`) are the caller's, so the write admits any. Where Go errs the fact's
-transaction rolls back (`engineSettleReview` is `none`), and the record keeps `s`. -/
-def roundSettle (s : State) («at» : Core.Time) (task : String) (before : Round) (said : String) (answered : Bool) :
-    State × List Effect :=
-  let (ti, found) := taskIndex s.tasks task
-  if !found then (s, []) else
-  let t := s.tasks.getD ti default
-  match engineSettleReview { s, effects := [], «at» } ti (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer)
-      before said answered with
-  | some st => (st.s, st.effects)
-  | none => (s, [])
-
-/-- Every effect a step mints has an id above 0: the store's `check (id > 0)` on the effects the runner keeps. -/
-def IdsPositive (effects : List Effect) : Prop := ∀ f ∈ effects, 0 < f.id
+/-- Every effect a step mints has an id above 0 (the store's `check (id > 0)` on the effects the runner keeps), and
+every task's start it owes (`owe_task`) is owed at an entry above 0. Each is the wrap of an `Int64`: of the effect
+counter, and of a minted entry, which the core raises one above its role's highest (`enterReady`; Go
+`core/workflow/step.go:472, 477` at S3's head c4ff4dda), so it leaves 0 behind only past Int64's largest. Both are
+unreachable in practice, each 2^63 mints away, and Main's yes of 2026-12-21 names the entry's wrap the same exception
+as the counter's: the progress proof refutes both at an event's end from this premise (`ProgressEntry.Keeps.invAt`). -/
+def IdsPositive (effects : List Effect) : Prop := ∀ f ∈ effects, 0 < f.id ∧ (f.kind = EffectOweTask → 0 < f.owe.entry)
 
 /-- The task a ready task's start leaves waiting for the join of its needs: at its first step (place 1), running, its
 step waiting for its join at its next attempt, whose `task_branch` row the start queued (`EngineWrite.readyJoin`). -/
@@ -464,8 +503,8 @@ models (its rows G1-G31: the close hold, the engine's attestations, told marks, 
 re-plans, new runs, tree clears, ...) and constructors to widen (W1-W5). The writes the close makes are modelled (the
 move time, a ready task's start waiting for its join and its join attempt, the clear of a role's handoff, the stop of a
 lost role, the hold of a start on the issue's children: `moved`, `readyJoin`, `clearHandoff`, `stopTask`,
-`childrenHold`; G1On10082's close trace, 2026-12-19), and so are the engine's review handler and its settle of a
-review round (`reviewHandler`, `roundSettle`, `ReviewHandler.lean`). The other writes are the constructor `unlisted`,
+`childrenHold`; G1On10082's close trace, 2026-12-19). The core applies review completions and settles rounds through its
+events. The other engine writes are the constructor `unlisted`,
 which admits any state: the guarantee covers them, and each step of its proof that reads one is a `sorry` naming the
 gap (`ProgressWrites.lean`). -/
 inductive EngineWrite : State → State → List (String × Int64) → List (String × Int64) → Prop
@@ -491,12 +530,17 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   (`corerun/workflowcore/carry.go:166-202`), after a `SettleStart` (`workflow/steps.go:344-369`), and at a join's start
   (`taskJoined`'s `startWaited`). It gives the start of that task and place, where the task stands at that place
   running at that step, waiting for nothing (the engine starts the step its task stands at, `workflow/steps.go:319-369`
-  `standingStep`). -/
+  `standingStep`). Since S3 a task it starts at its merge while the first of its stale steps runs again at `p` carries
+  that rerun (`MergeRerunCarried`): the core owes the merge's start and the first rerun's start in the same output, its
+  `enter` then `afterEntry` (Go `core/workflow/approval.go:204-211` at CoreDeletions-2's 095e77b9; the test
+  `TestAMergeEntryOwesTheFirstRerunInTheSameOutput`, `approval_entry_rerun_test.go` on `infra-6532/s3-on-main-go`
+  7019b295, fails with `afterEntry` broken). A premise of the P1-P3 class, LEGION's yes of 2026-12-20 17:22Z. -/
   | startRun (s : State) (r : OpenRun) : r.generation = s.generation →
       (∀ t ∈ s.tasks, t.id = r.task → t.«at» = r.place →
         t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∧
           (phaseAt t = Merging → t.pullState = PullRequestMerged →
-            t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true)) →
+            t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true) ∧
+          (∀ p, MergeRerunAt t p → MergeRerunCarried s t p)) →
       EngineWrite s { s with openRuns := s.openRuns ++ [r] } [] [(r.task, r.place)]
   /-- The end of a run that is over (`RunOver`): the engine ends a run only when the core's `end_step` names it or the
   run is of another generation (`record.EndRun`, called by `workflow/steps.go:432-460` from
@@ -595,34 +639,6 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   | childrenHold (s : State) (i : Nat) (cw : ChildrenWait) (since : Core.Time) (mf : MergeForward) :
       i < s.tasks.length → Unstarted (s.tasks.getD i default) →
       EngineWrite s (childrenHeld s i cw since mf) [] []
-  /-- The engine's review handler on a deciding GitHub review of a task's own pull request or a linked one
-  (`Engine.review`, `workflow/engine.go:429`, `workflow/review.go:1049-1196` at main e3ffe20cd5ea;
-  `Workflow.reviewHandler`, `ReviewHandler.lean`, which reads the engine's standing, `enginePhaseAt` = `record.PhaseAt`,
-  so a passed task stands in done and no round of it is judged, and moves as Go's `transition` does, its start handed
-  off): the decision written on the reviewer's row, then the round settled. LEGION 2026-12-18 08:34Z, item (9). The
-  reviewed task's state is a state the loader gives outside a hold (`LoadedState`); the starts the write hands off are
-  left owed to the fact (`handedOff`). A request for changes on a task whose own pull request merged returns nothing:
-  no input returns, no fail or wait is written, and the reviewer is told once (the spec's work on main;
-  `engineRejectedAttestation`, `engineTellOwnOnMain`; Go `attestation.go:480-492`, `tellOwnWorkOnMain` `:587-614`). A
-  request for changes on a task the settle rejoined at its reviewer is applied as Go applies it (ClassifyJoinWait
-  2026-12-19, trigger (2a)): `returnAttested` writes the attestation wait over the join wait (`engineReturnAttested`,
-  `engineWait`; Go `attestation.go:257-259`, `waitAttestation` `:331-345`), and the core's settle rejoins it on its
-  rejected or unreported row (`settleAttestations`, `Step.lean`). An approval moves
-  no task that waits (trigger (2b): `approveAttestation` answers false while any wait stands, Go `attestation.go:169`,
-  the copy's `Review.lean` `approveAttestation`). On main the review path still has the linger guards, the children's
-  hold of a returned input and the stop of a task with no step to return to, which `ReviewHandler.lean` drops as
-  decided, pending t-g1-ho; a write of theirs leaves a hold or changes nothing, and the handler's write is main's
-  elsewhere. -/
-  | reviewHandler (s : State) («at» : Core.Time) (v : ReviewFact) :
-      LoadedState (s.tasks.getD (taskIndex s.tasks v.task).1 default) →
-      EngineWrite s (Workflow.reviewHandler s «at» v).1 (handedOff s (Workflow.reviewHandler s «at» v).1) []
-  /-- The engine's settle of a task's review round on the row the record holds (`roundSettle`): the task's state is
-  one the loader gives outside a hold (`LoadedState`), and the starts it hands off are left owed to the fact
-  (`handedOff`). -/
-  | roundSettle (s : State) («at» : Core.Time) (task : String) (before : Round) (said : String) (answered : Bool) :
-      LoadedState (s.tasks.getD (taskIndex s.tasks task).1 default) →
-      EngineWrite s (roundSettle s «at» task before said answered).1
-        (handedOff s (roundSettle s «at» task before said answered).1) []
   /-- A write of the engine that no constructor above models (the audit's rows G1-G31 and widenings W1-W5,
   `engine-writes-1f57.md`): it admits any state, and each step of the proof that reads it is a `sorry` naming that gap. -/
   | unlisted (s s' : State) : EngineWrite s s' [] []

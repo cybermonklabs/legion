@@ -3,23 +3,15 @@ import Cores.Workflow.Witnesses.UntimedReview
 /-!
 # UntimedReviewEarlier: a person's untimed review is read as of an earlier run
 
-`reviewOn` is the copy's with the person's fence before commit A: the line
-`if !rv.byApp && entry.raisedAt != 0 && rv.submitted + answerSkew < entry.raisedAt then return st`, without the copy's
-`rv.submitted != 0`, so a person's review with no submission time (`submitted` 0) reads as submitted at 0, before every
-run's start. `step` routes each widened pull request event through it. On `Witnesses/UntimedReview.lean`'s state (task
-`a` at its review, the reviewer's run raised at 50 000), a person's untimed request for changes at the head decides
-nothing under the plant: the reviewer's row holds no decision. The engine counts that review as of this run
-(`workflow/review.go` `earlierRound`: `review.SubmittedAt.IsZero()` answers not earlier).
-
-- `refutes`: `UntimedPersonDecides` refuses this step.
-- `copy_decides`: the copy meets it (`untimed_person_decides`).
-- `control`: the same review submitted at 100, more than 10 seconds before the run's start, decides nothing under the
-  plant and under the copy: the plant changes only the untimed review.
+The historical timestamp fault treated a person's untimed review as a review of an earlier run. The two historical
+observations retain that contrast against the former writer. Ignoring the untimed webhook is now correct, so the
+registered fault uses the former writer that accepts it. The current step leaves the whole state and effect list
+unchanged.
 -/
 
 namespace Workflow.Faults.UntimedReviewEarlier
 
-open Workflow Workflow.Witnesses.UntimedReview
+open Workflow Workflow.Witnesses.Round Workflow.Witnesses.UntimedReview
 
 /-- The copy's `reviewOn` with the person's fence that reads an untimed review as submitted at 0. -/
 def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
@@ -53,6 +45,7 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
   if !rv.byApp && entry.raisedAt != 0 && rv.submitted + answerSkew < entry.raisedAt then return st
   if !reviewFresh pr rv then return st
   if rv.byApp then
+    if pr.commentReviews then return st
     let reviewer := Workflow.reviewerClaim st.s t
     if reviewer == "" || rv.claim != reviewer then return st
     if rv.head != pr.head then
@@ -73,7 +66,7 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
       if standing t != Merging then
         return resetOn st ti (.review rv)
       if onMain t then
-        return tellRejection (startApproval st default rv) t (rowAt st.s.rows t.id place Reviewer) 0
+        return tellRejection (startApproval st default rv) t (rowAt st.s.rows t.id place Reviewer) 0 byOtherReview
       let st := startApproval st default rv
       let (merger, _) := entryRun st.s.runs t.id t.«at» Merger
       let st := clearReruns st ti
@@ -95,11 +88,13 @@ def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State �
   let (ti, found) := taskIndex s.tasks p.task
   if !found then return (s, [])
   let t := s.tasks.getD ti default
+  if roundOnly p.cause && !roundStands t && !roundHeld t then return (s, [])
   if standing t == Implementing && p.cause != CauseReview then
     return pullRequestEvent s «at» p
   let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
-  let answered := p.cause == CauseReview && p.review.byApp && p.review.claim == Workflow.reviewerClaim s t &&
-    p.review.claim != "" && row.completed != 0 && p.review.submitted > row.completed + answerSkew
+  let answered := p.cause == CauseReview && p.review.byApp && !s.pullRequest.commentReviews &&
+    p.review.claim == Workflow.reviewerClaim s t && p.review.claim != "" && row.completed != 0 &&
+    p.review.submitted > row.completed + answerSkew
   let st : Stepping := { s, effects := [], «at» }
   let st := if p.cause == CauseReview then reviewOn st ti p.review else changeOn st ti p
   let by_ := if p.cause == CauseReview then (if answered then byAnswer else byOtherReview) else p.cause
@@ -111,24 +106,29 @@ def step (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventPullRequest && e.pullRequest.cause != "" then roundEvent s e.«at» e.pullRequest
   else Workflow.step s e
 
-/-- The fault fires: under the plant, the person's untimed request for changes decides nothing; the reviewer's row
-holds no decision. -/
-theorem fires : decidedBy step (personReview 0) = "" := by
+/-- The earlier-run plant historically dropped the untimed webhook's decision. -/
+theorem historical_dropped : decidedBy step (personReview 0) = "" := by
   decide +kernel
 
-/-- CLOSED: `UntimedPersonDecides` refuses the planted step. -/
-theorem refutes : ¬ UntimedPersonDecides step := fun h => by
-  have f := fires
-  unfold UntimedPersonDecides at h
-  rw [h] at f
-  exact absurd f (by decide +kernel)
+/-- The historical writer did not drop the untimed review. -/
+theorem historical_decides :
+    decidedBy Workflow.Witnesses.Round.githubWrites (personReview 0) = DecisionChangesRequested := by
+  decide +kernel
 
-/-- The copy meets it: the person's untimed request for changes decides the round. -/
+/-- Accepting the untimed review in the old writer violates current webhook inertness. -/
+theorem fires : ¬ UntimedPersonDecides Workflow.Witnesses.Round.githubWrites := by
+  unfold UntimedPersonDecides
+  decide +kernel
+
+theorem refutes : ¬ UntimedPersonDecides Workflow.Witnesses.Round.githubWrites := fires
+
 theorem copy_decides : UntimedPersonDecides Workflow.step := untimed_person_decides
 
-/-- The control: submitted at 100, more than 10 seconds before the run's start at 50 000, the same review decides
-nothing under the plant and under the copy. -/
-theorem control : decidedBy step (personReview 100) = "" ∧ decidedBy Workflow.step (personReview 100) = "" := by
+/-- A timed earlier-run review is ignored by both historical writers and by the current workflow. -/
+theorem control :
+    decidedBy step (personReview 100) = "" ∧
+      decidedBy Workflow.Witnesses.Round.githubWrites (personReview 100) = "" ∧
+      Workflow.step state (reviewEvent (personReview 100) MergeStateClean) = (state, []) := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.UntimedReviewEarlier.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/

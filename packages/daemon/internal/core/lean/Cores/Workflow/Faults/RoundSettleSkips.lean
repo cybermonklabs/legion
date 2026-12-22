@@ -11,8 +11,8 @@ review step (2) owed again, waiting for attestation, its merger's row completed 
 planted loop body moves it on to done with the rerun of place 2 still owed, so the stale step never runs again and the
 merge it waited on is past (LEGION 2026-12-18 16:27Z: a task never leaves its merge while a rerun is owed; A8).
 
-The loop body is `SettleAttest.settleBody`, the copy's own words, which `SettleAttest.settleAttestations_eq` shows the
-copy runs for each task the rounds leave.
+The loop body is `SettleAttest.settleBody`, the copy's own words, which `SettleAttest.settlePass_eq` shows the copy's
+pass (`settlePass`) runs for each task the rounds leave.
 
 - `refutes`: `BodyKeepsMerge` refuses this body.
 - `control`: the copy's body meets it (`settleStep_keeps_merge`): the task stays as it stood, or a rejoin takes it out of
@@ -101,7 +101,7 @@ theorem rejoin_keeps (st : Stepping) (ti : Nat) (t : Task) (ht : st.s.tasks.getD
   · exact Or.inl ht
   · split
     all_goals
-      simp only [emit_tasks, mootOwed_tasks, putTask]
+      simp only [emit_tasks, clearRejoinedRound_eq, mootOwed_tasks, putTask]
       rcases Nat.lt_or_ge ti st.s.tasks.length with hi | hi
       · right
         rw [List.getD_eq_getElem?_getD, List.getElem?_set_self (by simpa using hi), Option.getD_some]

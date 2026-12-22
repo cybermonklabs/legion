@@ -59,16 +59,13 @@ theorem namedCode_ne_onMain (inputs : List String) (row : Row) (r : Report) :
 /-- The copy keeps it. -/
 theorem attestCode_takes_late : TakesLateReport attestCode := by
   intro s t row entry r current hown
-  unfold attestCode
-  repeat' split
-  all_goals first
-    | rfl
-    | exact namedCode_ne_onMain _ _ _
-    | (rename_i h; exact absurd h.2 hown)
-    | (rename_i h; exact absurd h.1 (by decide))
-    | (intro h; exact absurd h (by decide))
-    | decide
-    | simp_all
+  have branch {p : Prop} [Decidable p] {a b : String}
+      (ha : a ≠ "FAILED_INPUTS_ON_MAIN") (hb : b ≠ "FAILED_INPUTS_ON_MAIN") :
+      (if p then a else b) ≠ "FAILED_INPUTS_ON_MAIN" := by
+    split <;> assumption
+  simp [attestCode, attestCodeAt, hown]
+  refine branch (by decide) (branch (branch (by decide) (by decide)) ?_)
+  exact branch (branch (by decide) (by decide)) (namedCode_ne_onMain _ _ _)
 
 /-! ## ClassifyC's state: the reviewer's late report of a merged input -/
 
@@ -96,7 +93,8 @@ def cTask : Task :=
 def reviewerRow : Row :=
   { (default : Row) with
     task := "c", place := 1, role := Reviewer, record := "rec-rev",
-    decision := { (default : ReviewDecision) with state := DecisionChangesRequested, head := "c1", body := "fix a" } }
+    decision := { (default : ReviewDecision) with
+      state := DecisionChangesRequested, head := "c1", body := "fix a" } }
 
 def reviewerRun : Run :=
   { (default : Run) with task := "c", place := 1, role := Reviewer, claim := "v", entry := 1, given := true }
@@ -118,7 +116,7 @@ def lateState : State :=
 def lateReport : Report :=
   { (default : Report) with
     key := "rev-late", claim := "v", role := Reviewer, task := "c", generation := 3, serving := 3, entry := 1,
-    commit := "c1", summary := "review", body := "{\"review\":1}", record := "rec-rev",
+    commit := "c1", verdict := VerdictFail, summary := "review", body := "{\"review\":1}", record := "rec-rev",
     version := 1, session := "s-rev" }
 
 /-- The control: the same state with the row completed, so the report is not late and the refusal still holds. -/

@@ -2,7 +2,6 @@ import Cores.Workflow.Types
 import Cores.Workflow.Codec
 import Cores.Workflow.Words
 import Cores.Workflow.Step
-import Cores.Workflow.StepVerifying
 import Cores.Workflow.Link
 import Cores.Workflow.ProofsBase
 import Cores.Workflow.Proofs
@@ -67,7 +66,6 @@ import Cores.Workflow.Witnesses.NoFailedInputs
 import Cores.Workflow.Faults.EmptyFailedStays
 import Cores.Workflow.RevokeRules
 import Cores.Workflow.Witnesses.RevokeInputs
-import Cores.Workflow.Witnesses.ReviewHold
 import Cores.Workflow.Faults.RevokeLoop
 import Cores.Workflow.Faults.RevokeOnMain
 import Cores.Workflow.MergedRejectionRules
@@ -95,8 +93,6 @@ import Cores.Workflow.Faults.MergedHeadProves
 import Cores.Workflow.LackingRules
 import Cores.Workflow.Faults.LackingWaits
 import Cores.Workflow.Faults.GateWaits
-import Cores.Workflow.Faults.HeldWithoutWait
-import Cores.Workflow.SettleHolds
 import Cores.Workflow.Faults.OnMainHolds
 import Cores.Workflow.Witnesses.MergedGate
 import Cores.Workflow.MergedGate
@@ -160,7 +156,6 @@ import Cores.Workflow.StartAgentReport
 import Cores.Workflow.StartAgentWhole
 import Cores.Workflow.Faults.AttestWaitKeepsOwed
 import Cores.Workflow.Faults.RevokeWaitKeepsOwed
-import Cores.Workflow.Faults.RevokeWhileVerifying
 import Cores.Workflow.Faults.StartAlwaysWaits
 import Cores.Workflow.Faults.StartWhileBusy
 import Cores.Workflow.StartRunFrame
@@ -222,8 +217,18 @@ import Cores.Workflow.Witnesses.HeldReview
 import Cores.Workflow.Faults.HeldReviewDropped
 import Cores.Workflow.ClarifyFailure
 import Cores.Workflow.Faults.ClarifySilent
+import Cores.Workflow.Faults.OnMainOutsideMoves
+import Cores.Workflow.Faults.LastRerunIdles
+import Cores.Workflow.Faults.CarriedRerunsIdle
 import Cores.Workflow.Witnesses.ClearedEntryReview
 import Cores.Workflow.Faults.ClearedEntryMoves
+import Cores.Workflow.Faults.RoundOnlyGate
+import Cores.Workflow.Faults.ReturnKeepsState
+import Cores.Workflow.Faults.SupersededRunDelivered
+import Cores.Workflow.Faults.HoldReasonDropped
+import Cores.Workflow.Faults.CommentAppDecides
+import Cores.Workflow.Faults.WaitingRerunUnlisted
+import Cores.Workflow.Faults.ReadEntryOfClaim
 import Cores.Workflow.RoundMembers
 import Cores.Workflow.Witnesses.RoundMembers
 import Cores.Workflow.Faults.SharesOutsideRound
@@ -234,6 +239,27 @@ import Cores.Workflow.Faults.FinishOwed
 import Cores.Workflow.Faults.StaleJoinUnrejoined
 import Cores.Workflow.Faults.AttestationReleasable
 import Cores.Workflow.LackingOnce
+import Cores.Workflow.Faults.MergerHoldsWithoutReviewer
+import Cores.Workflow.Faults.MergerHoldsPreUpgrade
+import Cores.Workflow.Faults.HoldWhyNoReviewer
+import Cores.Workflow.Faults.ResetOnApprovedHead
+import Cores.Workflow.Faults.ApprovalHeadDropped
+import Cores.Workflow.Faults.OwnApprovalAnyReview
+import Cores.Workflow.Faults.ResetKeepsApprovedHead
+import Cores.Workflow.Faults.ResetNeedsReruns
+import Cores.Workflow.Faults.ReviewOutsideRoundDecides
+import Cores.Workflow.Faults.LegacyApprovalDropped
+import Cores.Workflow.Faults.ExpiryActsAsChange
+import Cores.Workflow.Faults.ExpiryMessagesReviewer
+import Cores.Workflow.Faults.LinkedMarksKept
+import Cores.Workflow.Faults.RejectionCarriesEmptyReport
+import Cores.Workflow.Faults.LinkedRejectionWordsDropped
+import Cores.Workflow.Faults.RoundOpenRouted
+import Cores.Workflow.Faults.RoundCloseRouted
+import Cores.Workflow.Faults.ApprovalUnbound
+import Cores.Workflow.Faults.SettleBindsTaskPull
+import Cores.Workflow.Faults.RerunRunMarked
+import Cores.Workflow.Faults.RecordedResetsApprovedHead
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

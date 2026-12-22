@@ -9,11 +9,9 @@ Two planted faults of G4 (INFRA-6532 R7, "Every wait has a time limit"; the owne
 - `resetApproval` resets the approval and owes nothing (#9524's B3): it drops the rerun of the first stale step
   (`oweRerun`). The task waits at its merge for a step nobody starts. `ResetOwesRerun` refuses it (`refutes_owes`;
   R13: "That step runs again at the new head while the task stays at its merge").
-- `openRound` names a program wait on GitHub's merge state as the work limit of a waiting round's effect (S3's removed
-  `review_wait` bound). `RoundNamesNoLimit` refuses the settle that reaches it (`refutes_limit`; the owner's ask
-  d5dc55fd, INFRA-6532 2026-12-19: no program wait on GitHub's merge state). Since INFRA-6532 spec R7, revised
-  2026-12-19, the copy asks no round effect at all for a round that waits on GitHub, so its control on the same round
-  reads no effect.
+- `openRound` opens an obligation for a round waiting on GitHub and gives it the old `review_wait` limit.
+  `RoundNamesNoLimit` refuses that limit (`refutes_limit`): a review-round obligation uses `Core.StartBound`.
+  A round waiting on GitHub opens no obligation at all, as the control shows on the same round.
 
 Each `control` is the copy's theorem; each `control_*_here` reads the copy on the same state.
 -/
@@ -23,23 +21,24 @@ namespace Workflow.Faults.RoundEndedWaits
 open Workflow Workflow.Round Workflow.Witnesses.Round
 
 /-- The copy's `resetApproval`, owing no rerun of a stale step. -/
-def resetApproval (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) : Stepping := Id.run do
+def resetApproval (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (_newCommit : Bool) : Stepping :=
+  Id.run do
   if !st.s.pullRequest.approval.yes then return st
   let st := { st with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := why }
   let t := st.s.tasks.getD ti default
   let st := { st with s.tasks := putTask st.s.tasks ti { t with reruns := joinReruns t stale } }
   return tellMerger st ti
 
-/-- The copy's `openRound` before the owner's ask d5dc55fd and spec R7's revision of 2026-12-19: where the round waits
-on GitHub it asks the round all the same, and its round effect names S3's removed `review_wait` bound as its work
-limit. The rest follows the copy: the guard on a standing round and the record of the episode. -/
-def openRound (st : Stepping) (ti : Nat) (worked : StepRecord) : Stepping :=
+/-- Plant the old `review_wait` limit on a round waiting on GitHub, using the current obligation effect. -/
+def openRound (st : Stepping) (ti : Nat) (_worked : StepRecord) : Stepping :=
   let t := st.s.tasks.getD ti default
   if roundDue st ti && roundStands t then
-    let f := roundEffect t worked
-    let (id, st) := emit st (if roundWaits st.s t then
-      { f with «open» := { (default : Core.Open) with workLimit := "review_wait" } } else f)
-    { st with s.tasks := putTask st.s.tasks ti { t with round := id } }
+    let episode := st.s.lastEffect + 1
+    let workLimit := if roundWaits st.s t then "review_wait" else Core.StartBound
+    let (_, st) := emit st { (default : Effect) with kind := EffectOpen,
+      «open» := { kind := ObligationRound, subject := roundSubject st.s.issue t.id, episode,
+                   owner := st.s.owner, workLimit, «until» := 0 } }
+    { st with s.tasks := putTask st.s.tasks ti { t with round := episode } }
   else st
 
 def roundOpens (st : Stepping) (ti : Nat) (by_ : String) (worked : StepRecord) : Stepping :=
@@ -53,14 +52,16 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : 
   let r := reviewRound st.s t row «at»
   if r.outcome == .roundRejected then
     if onMain t then
-      let told := tellRejection st t row r.other
+      let told := tellRejection st t row r.other by_
+      if by_ != byCompletion then
+        return told
       if reviewRerun t then
         return rerunPassed told ti (rolePlace t Reviewer) worked
       return moveOn told ti carried ended worked
     let (returns, st') := rejectedAttestation st t row
     st := st'
     if !returns then
-      return roundOpens (tellRejection st t row r.other) ti by_ worked
+      return roundOpens (tellRejection st t row r.other by_) ti by_ worked
     if reviewRerun t then
       st := clearReruns st ti
     return returnWork st ti 0 carried r.body ended worked
@@ -96,13 +97,13 @@ theorem fires_owes :
     (stepAt (atMergeApproved.s.tasks.getD 0 default) 2).2 = true ∧
     (stepAt (atMergeApproved.s.tasks.getD 0 default) 2).1.phase ≠ Merging ∧
     (atMergeApproved.s.tasks.getD 0 default).id = "a" ∧
-    ¬ OwesReview (resetApproval atMergeApproved 0 "a review was dismissed" [2]).effects := by
+    ¬ OwesReview (resetApproval atMergeApproved 0 "a review was dismissed" [2] false).effects := by
   decide +kernel
 
 /-- CLOSED: `ResetOwesRerun` refuses a reset that owes no rerun. -/
 theorem refutes_owes : ¬ ResetOwesRerun resetApproval := fun h => by
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := fires_owes
-  have e := h atMergeApproved 0 "a review was dismissed" [2] 2 h1 h2 h3 h4 h5 h6 h7
+  have e := h atMergeApproved 0 "a review was dismissed" [2] false 2 h1 h2 h3 h4 h5 h6 h7
   rw [h8] at e
   exact h9 e
 
@@ -110,48 +111,53 @@ theorem control_owes : ResetOwesRerun Workflow.resetApproval := resetApproval_ow
 
 /-- The control on the same state: the copy owes the start of the review step at place 2. -/
 theorem control_owes_here :
-    OwesReview (Workflow.resetApproval atMergeApproved 0 "a review was dismissed" [2]).effects := by
+    OwesReview (Workflow.resetApproval atMergeApproved 0 "a review was dismissed" [2] false).effects := by
   decide +kernel
 
-/-- The reviewer's approval at `h2`. -/
-def approved : ReviewDecision := { (default : ReviewDecision) with state := DecisionApproved, head := "h2" }
+/-- The approval recorded by the reviewer's first completion at `h2`. -/
+def approved : ReviewDecision :=
+  { (default : ReviewDecision) with state := DecisionApproved, head := "h2", entry := 1 }
 
-/-- Task `a` at its review, the reviewer completed and approved `h2`, GitHub's merge state of it not read yet. -/
-def waiting : Stepping := stepping (withRow (at_ 2 1 "") approved)
+def row : Row := { Workflow.Witnesses.Round.reviewRow approved with completed := 200, verdict := VerdictPass }
 
-def row : Row := reviewRow approved
+/-- Task `a` at its review, with approval standing at `h2` but GitHub's merge state not read yet. -/
+def waiting : Stepping :=
+  let s := at_ 2 1 ""
+  stepping { s with rows := [row], pullRequest.approval := { yes := true, head := "h2" } }
 
-/-- A round effect naming a program wait on GitHub as its work limit, among `effects`. -/
+/-- A review-round obligation with a work limit other than the start limit, among `effects`. -/
 def Bounded (effects : List Effect) : Prop :=
-  ∃ f ∈ effects, f.kind = EffectRound ∧ f.«open».workLimit ≠ ""
+  ∃ f ∈ effects, f.kind = EffectOpen ∧ f.«open».kind = ObligationRound ∧ f.«open».workLimit ≠ Core.StartBound
 
 instance (effects : List Effect) : Decidable (Bounded effects) := by unfold Bounded; infer_instance
 
 /-- What the planted settle leaves at the reviewer's completion. -/
 def settled : Stepping := settleRound waiting 0 row byCompletion 300 default default default
 
-/-- The fault fires: the round is open, it waits on GitHub after the settle, and the planted settle emits its round
-effect naming a program wait on GitHub. -/
+/-- The fault fires: with a completed, standing approval, the round waits on GitHub and the planted settle opens an
+obligation with the wrong limit. -/
 theorem fires_limit :
+    completionDecided row row.decision = true ∧
+    approvalStands waiting.s.pullRequest true row.commit = true ∧
     (reviewRound waiting.s (waiting.s.tasks.getD 0 default) row 300).outcome = .roundOpen ∧
     roundWaits settled.s (settled.s.tasks.getD 0 default) = true ∧
     Bounded (settled.effects.drop waiting.effects.length) := by
   decide +kernel
 
-/-- CLOSED: `RoundNamesNoLimit` refuses a round effect that names a program wait on GitHub. -/
+/-- CLOSED: `RoundNamesNoLimit` refuses a review-round obligation with the wrong work limit. -/
 theorem refutes_limit : ¬ RoundNamesNoLimit settleRound := fun h => by
-  obtain ⟨h1, -, f, hf, hk, hl⟩ := fires_limit
-  exact hl (h waiting 0 row 300 default default default (by unfold MovesNothing; exact Or.inl h1) f hf hk)
+  obtain ⟨-, -, hopen, -, f, hf, hk, hround, hlimit⟩ := fires_limit
+  exact hlimit (h waiting 0 row 300 default default default (by unfold MovesNothing; exact Or.inl hopen) f hf hk hround)
 
-theorem control_limit : RoundNamesNoLimit Workflow.settleRound := settleRound_round_names_no_limit
+theorem control_limit :
+    RoundNamesNoLimit (fun st ti r by_ at_ c n w => Workflow.settleRound st ti r by_ at_ c n w 0) :=
+  settleRound_round_names_no_limit
 
-/-- The control on the same round, which waits on GitHub: the copy asks no round effect (spec R7, revised 2026-12-19),
-so none names a program wait; the settle adds no effect. Restated from c2's control, where the copy's round effect named
-no work limit (changed by the rule). -/
+/-- The control on the same round: while it waits on GitHub, the settle adds no effect. -/
 theorem control_limit_here :
-    ¬ Bounded ((Workflow.settleRound waiting 0 row byCompletion 300 default default default).effects.drop
+    ¬ Bounded ((Workflow.settleRound waiting 0 row byCompletion 300 default default default 0).effects.drop
       waiting.effects.length) ∧
-    (Workflow.settleRound waiting 0 row byCompletion 300 default default default).effects.drop
+    (Workflow.settleRound waiting 0 row byCompletion 300 default default default 0).effects.drop
       waiting.effects.length = [] := by
   decide +kernel
 
