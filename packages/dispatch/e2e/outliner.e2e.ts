@@ -774,7 +774,8 @@ const top = async (locator: Locator) =>
 test("a comment on a block a fold hides stands at the fold in the margin, not beside the visible blocks below it", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 1440, height: 1200 });
+  // Keep both the long properties sidebar and the lower quote on screen during selection.
+  await page.setViewportSize({ width: 1440, height: 1800 });
   const leadIn = Array.from({ length: 24 }, (_, index) => `Intro paragraph ${index + 1}.`);
   const { editor, issue } = await openOutliner(
     page,
@@ -792,8 +793,9 @@ test("a comment on a block a fold hides stands at the fold in the margin, not be
   );
   await expect(page.locator(REVIEW_PROPERTIES)).toBeVisible();
   const item = editor.locator("li", { hasText: "Item three" });
-  // The lead-in puts the fold below Review's properties, not necessarily on screen at load.
-  await item.scrollIntoViewIfNeeded();
+  await expect(item, "the quote to select is inside the desktop viewport").toBeInViewport({
+    ratio: 1,
+  });
   const { card, mark, region } = await commentOnQuote(
     page,
     issue,
