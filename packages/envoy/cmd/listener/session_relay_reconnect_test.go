@@ -349,7 +349,7 @@ func TestAMessageStoredAfterAnInPlaceReconnectReachesTheSessionAtOnce(t *testing
 			t.Logf("the wait ended %s after the store: %d kept deliveries to the old pull's inbox %s on connection %d; the consumer's NumAckPending is %d", time.Since(start).Round(time.Millisecond), kept, oldInbox, oldPull.Conn, readConsumer().NumAckPending)
 			t.Logf("the proxy read the pull requests %+v, and the kept deliveries %+v", traffic.PullRequests, traffic.KeptDeliveries)
 			if frame.msg != nil {
-				t.Logf("the session was sent stream sequence %d (the message stored after the restart is %d) with %s %q", frame.seq, storedSeq, relayHeaderDelivered, frame.msg.Header.Get(relayHeaderDelivered))
+				t.Logf("the session was sent stream sequence %d (the message stored after the restart is %d) with %s %q", frame.seq, storedSeq, bus.RelayHeaderDelivered, frame.msg.Header.Get(bus.RelayHeaderDelivered))
 			}
 			if !sent {
 				t.Fatalf("session %s was not sent the message stored after the relay's restart before the consumer's ack wait passed (%s): the server made %d deliveries to the old pull's inbox %s, on the old connection the proxy kept open, where nothing reads them", sessionID, bus.SessionConsumerAckWait, kept, oldInbox)
@@ -357,8 +357,8 @@ func TestAMessageStoredAfterAnInPlaceReconnectReachesTheSessionAtOnce(t *testing
 			if frame.seq != storedSeq {
 				t.Fatalf("session %s was sent stream sequence %d first after the relay's restart, want %d, the message stored after it", sessionID, frame.seq, storedSeq)
 			}
-			if delivered := frame.msg.Header.Get(relayHeaderDelivered); delivered != "1" {
-				t.Fatalf("session %s was sent the message stored after the relay's restart with %s %q, want 1, its first delivery", sessionID, relayHeaderDelivered, delivered)
+			if delivered := frame.msg.Header.Get(bus.RelayHeaderDelivered); delivered != "1" {
+				t.Fatalf("session %s was sent the message stored after the relay's restart with %s %q, want 1, its first delivery", sessionID, bus.RelayHeaderDelivered, delivered)
 			}
 			next, _ := rig.storeEvent(t, agent)
 			requireFrames(t, []relayedFrame{frame, standIn.receive(t, 1)[0]}, stored, next)
