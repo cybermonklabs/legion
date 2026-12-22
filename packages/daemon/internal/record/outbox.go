@@ -342,10 +342,11 @@ func OutboxLanes() []OutboxLane {
 // approved design (design_changes), which reads Dispatch and writes the news record, the read of
 // an issue's checks for its close (close_read), the read of whether a closed issue's work merged
 // (merge_read), the read through Dispatch of whether a head seen in merging is a forward merge
-// alone (forward_merge_read), which records its answer and queues nothing, and the two reads of
-// GitHub for an issue's pull requests, of one its issue links
-// in Dispatch (pull_request_link_read) and of the open ones on each branch a task of it holds
-// (pull_request_branch_read), each of which applies what it read as a fact, a supervise
+// alone (forward_merge_read), which records its answer and queues nothing, and the three reads of
+// GitHub for an issue's pull requests, of one its issue links in Dispatch (pull_request_link_read),
+// of the open ones on each branch a task of it holds (pull_request_branch_read) and of whether a
+// merge into its default branch holds the change a done issue's production check waits for
+// (stacked_carry_read), each of which applies what it read as a fact, a supervise
 // row that stops a role (op `suspend`, `issue_close`, `tree_close`, a stopped task's `step_stop`,
 // and a project pause's `pause_stop`, which stops a live role and keeps its session, phase and
 // task, and stops nothing once its pause has ended), the retirement of the task of a look that

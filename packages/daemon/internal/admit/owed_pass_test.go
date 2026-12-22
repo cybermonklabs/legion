@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -1035,10 +1036,17 @@ func TestAPassLineCountsItsOwnFactsReadsWhileTheStateAndTheSweepsGateRead(t *tes
 			asked.Add(1)
 		}
 	})
-	stop := sync.OnceFunc(func() {
+	// stop runs on the test goroutine only (the defer and the call after the ticks), and not
+	// through sync.OnceFunc: Returns' t.FailNow inside a OnceFunc would panic the binary.
+	stopped := false
+	stop := func() {
+		if stopped {
+			return
+		}
+		stopped = true
 		close(done)
-		readers.Wait()
-	})
+		testwait.Returns(t, "the reader beside the facts to end", readers.Wait)
+	}
 	defer stop()
 
 	own := make([]int64, ticks)

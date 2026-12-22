@@ -204,7 +204,7 @@ func TestAnAppendOnlyStartRowBelowItsRolesEntryDeliversNothingAndStartsNoRole(t 
 	if !found {
 		t.Fatal("the start row of entry 2 created no claim for the implementer")
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	got := machine.Claim()
 	if got.Pending == nil || got.Pending.Entry != 2 || got.Pending.Task != second.request.Task || got.GivenEntry != 2 {
 		t.Fatalf("the claim after the start row of entry 2 = %+v, want it queued entry 2's task %q and given entry 2",
@@ -291,7 +291,7 @@ func TestTwoClaimsOfOneRoleEachStartAtTheirOwnStepsEntry(t *testing.T) {
 			t.Fatalf("task %s's start of entry %d created no claim %s, want it started: its own run stands at that entry",
 				s.task, s.entry, tokens[s.task])
 		}
-		machine.Wait()
+		testwait.Returns(t, "the decisions in flight of task "+s.task+"'s machine to end", machine.Wait)
 		got := machine.Claim()
 		if got.Pending == nil || got.Pending.Entry != s.entry || got.Pending.Task != s.text || got.Pending.PlanTask != s.task ||
 			got.GivenEntry != s.entry {
@@ -353,7 +353,7 @@ func TestAppendOnlyStartRowsLoseNoWorkWhenOneIsDeletedBeforeTheLaneRunsIt(t *tes
 	if !found {
 		t.Fatal("the start row written from the record created no claim for the implementer")
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	got := machine.Claim()
 	if got.Pending == nil || got.Pending.Task != deleted.request.Task || got.Pending.Entry != deleted.request.Entry {
 		t.Fatalf("the claim after the start = %+v, want it queued the task %q of entry %d, which the deleted row carried",
@@ -399,7 +399,7 @@ func TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds(t 
 		if err := rig.runner.execute(ctx, promoted.row); err != nil {
 			t.Fatalf("run the start row of entry 2: %v", err)
 		}
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 		held := machine.Claim().Pending
 		if held == nil || held.Entry != 2 || machine.Claim().GivenEntry != 2 {
 			t.Fatalf("the claim after the start row of entry 2 = %+v, want it holding entry 2's task and given entry 2: the case's own premise",
@@ -414,7 +414,7 @@ func TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds(t 
 		if err := rig.runner.execute(ctx, promoted.row); err != nil {
 			t.Fatalf("run the start row of entry 2 a second time: %v", err)
 		}
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 
 		got := machine.Claim()
 		if got.Pending == nil || got.Pending.ID != held.ID || got.Pending.Task != held.Task || got.Pending.Entry != 2 {
@@ -448,7 +448,7 @@ func TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds(t 
 		if err := rig.runner.execute(ctx, first.row); err != nil {
 			t.Fatalf("run the start row of entry 1: %v", err)
 		}
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 		if got := machine.Claim(); got.Pending == nil || got.Pending.Entry != 1 || got.GivenEntry != 1 {
 			t.Fatalf("the claim after the start row of entry 1 = %+v, want it holding entry 1's task and given entry 1: the case's own premise", got)
 		}
@@ -467,7 +467,7 @@ func TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds(t 
 		if err := rig.runner.execute(ctx, second.row); err != nil {
 			t.Fatalf("run the start row of entry 2: %v", err)
 		}
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 
 		got := machine.Claim()
 		if got.Pending == nil || got.Pending.ID != held.ID || got.Pending.Task != held.Task || got.Pending.Entry != 1 {
@@ -568,7 +568,7 @@ func TestAPhasesRetryReachesAWorkerThatFinishedTheEntrysTask(t *testing.T) {
 	if !found {
 		t.Fatal("the start row created no claim for the implementer")
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	generation := machine.Claim().Generation
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: rig.token, Generation: generation},
@@ -613,7 +613,7 @@ func TestAPhasesRetryReachesAWorkerThatFinishedTheEntrysTask(t *testing.T) {
 	if err := rig.runner.execute(ctx, retry.row); err != nil {
 		t.Fatalf("run the retry's start row: %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 
 	got := machine.Claim()
 	if got.Pending == nil || got.Pending.Task != retry.request.Task || got.Pending.Entry != 1 {
@@ -722,7 +722,7 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	if !found {
 		t.Fatal("the tester's start row created no claim")
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	generation := machine.Claim().Generation
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: tester, Generation: generation},
@@ -754,7 +754,7 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 		t.Fatalf("the start row of entry 2 = %+v, want it marked as the phase's resume task", second.request)
 	}
 	run("the start row of entry 2", second)
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if got := machine.Claim(); got.Pending == nil || got.Pending.ID != worked || got.Pending.Entry != 1 || got.GivenEntry != 1 {
 		t.Fatalf("the claim after the start row of entry 2 = %+v, want it still working entry 1's delivery %s and given entry 1", got, worked)
 	}
@@ -838,7 +838,7 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 
 	// The worker is given that task and completes it, which is the completion the daemon takes.
 	run("the start row the refusal queued", owed)
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if got := machine.Claim(); got.Pending == nil || got.Pending.Entry != 2 || got.Pending.Task != entry.Task || got.GivenEntry != 2 {
 		t.Fatalf("the claim after the sweep's start row = %+v, want it queued entry 2's task and given entry 2", got)
 	}
@@ -952,7 +952,7 @@ func assertTaskStart(t *testing.T, rig oneStartRig, token claim.Token, task stri
 	if !found {
 		t.Fatalf("task %s's current start created no claim %s", task, token)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	got := machine.Claim().Pending
 	if got == nil || got.PlanTask != task || got.Entry != entry {
 		t.Fatalf("task %s's current start queued %+v, want its task at entry %d", task, got, entry)
@@ -1108,7 +1108,7 @@ func TestTheSupervisorStartsATaskWhileItsSiblingWaitsForChildren(t *testing.T) {
 			if err != nil {
 				t.Fatalf("start b under the machine lock: %v", err)
 			}
-			m.Wait()
+			testwait.Returns(t, "b's machine's decisions in flight to end", m.Wait)
 			if got := m.Claim(); got.Locator == nil {
 				t.Fatalf("b's accepted start did not launch a process: %+v", got)
 			}

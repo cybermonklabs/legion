@@ -89,6 +89,8 @@ type selfResponse struct {
 	EnrollmentID string `json:"enrollment_id"`
 	// The session's live grants, soonest to expire first.
 	Grants []requests.Grant `json:"grants"`
+	// The enrollment's pending requests, oldest first.
+	PendingRequests []requests.PendingRequestSummary `json:"pending_requests"`
 	// "session" or "pod".
 	Kind string `json:"kind"`
 	// When the session's lease lapses unless it is renewed.
@@ -510,22 +512,20 @@ func (s *server) readSelf(w http.ResponseWriter, r *http.Request, id string) {
 	if s.deps.beforeLiveGrants != nil {
 		s.deps.beforeLiveGrants(ctx, id)
 	}
-	grants, err := s.deps.Machine.LiveGrants(ctx, id)
+	grants, pending, err := s.deps.Machine.EnrollmentRequests(ctx, id)
 	if err != nil {
-		writeInternal(w, "read live grants", err)
+		writeInternal(w, "read enrollment requests and grants", err)
 		return
 	}
-	if grants == nil {
-		grants = []requests.Grant{}
-	}
 	writeJSON(w, http.StatusOK, selfResponse{
-		EnrollmentID:   enr.ID.String(),
-		Grants:         grants,
-		Kind:           enr.Kind,
-		LeaseExpiresAt: enr.LeaseExpires,
-		Operator:       enr.Operator,
-		Slot:           strPtr(enr.Slot),
-		Projects:       nonNilProjects(enr.Projects),
+		EnrollmentID:    enr.ID.String(),
+		Grants:          grants,
+		PendingRequests: pending,
+		Kind:            enr.Kind,
+		LeaseExpiresAt:  enr.LeaseExpires,
+		Operator:        enr.Operator,
+		Slot:            strPtr(enr.Slot),
+		Projects:        nonNilProjects(enr.Projects),
 	})
 }
 
