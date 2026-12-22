@@ -661,7 +661,7 @@ func (l *ownerStepsLive) refused() {
 	if status == http.StatusConflict {
 		decodeInto(t, "the refusal of register_plan", body, &refusal)
 	}
-	want := api.PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither the deployment nor the plan defines."}
+	want := api.PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither Legion, the plan nor the repository's .legion/roles defines."}
 	if status != http.StatusConflict || refusal.Code != "PLAN_REFUSED" || !slices.Contains(refusal.Reasons, want) {
 		t.Fatalf("register_plan of the plan `implementer checker` = %d %s, want 409 PLAN_REFUSED with the reason %+v", status, body, want)
 	}

@@ -306,7 +306,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if !e.cfg.Deployment.PodSlots && len(e.cfg.Deployment.PodVolumes) == 0 && !e.cfg.Deployment.GHDirBesideFiles {
 		return given, nil, nil
 	}
-	slots := record.AssignedPlanSlots(ctx, given.steps, claims, e.cfg.Deployment, fact.Plan.Roles)
+	slots := record.AssignedPlanSlots(given.steps, claims, fact.Plan.Roles)
 	if refused := plan.AssignedSlotRefusals(fact.Plan, e.cfg.Deployment, slots); len(refused) != 0 {
 		return givenVersion{}, intake.PlanRefused(refused), nil
 	}
@@ -500,14 +500,11 @@ func mergeMovedToPassed(stored *record.StoredPlan, next plan.Plan, refused []pla
 
 // definesRefusedRole says whether fact's version changes task, a task of stored that runs, in
 // nothing but the definition of the role of the step it stands at, where the engine refused that
-// step's start because the deployment no longer defines the role or lists its model
-// (Walk.lostWork, refuseLostStart), and the version's definition lets the step start: no agent
-// works that step, so the version that defines its role under the same name is taken, and the
-// start the core owes starts once the version is written (afterVersion, CoreEvents.HandBack). The
-// definition is compared with the one held, the plan in force, gives the role, or none
-// (plan.RunningChange of the version with held's definition of the role). A version that runs the
-// step as another role still changes the running task beyond its text and is refused, since the
-// start the core owes names the role, and so is one whose definition leaves the step lost.
+// step's start because the deployment no longer lists its model (Walk.lostWork, refuseLostStart).
+// No agent works that step, so a version that keeps its role and replaces the unavailable model
+// is taken. It starts on the original obligation once the version is written (CoreEvents.HandBack).
+// Compare the rest of the plan with the current role definition restored: an owed start names
+// its role, so this exception must not allow the version to change the step's role.
 func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.StoredPlan, task record.PlanTask, held plan.Plan) bool {
 	if task.State != record.TaskRunning {
 		return false
@@ -663,6 +660,20 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 			return writtenVersion{}, err
 		}
 	}
+	if given.recorded {
+		for _, task := range tasks {
+			before, ok := given.stored.TaskOf(task.Task)
+			if !ok || before.Branch == "" || before.PullRequest.Same(task.PullRequest) {
+				continue
+			}
+			if bound := e.cfg.BoundPullRequest; bound != nil && !before.PullRequest.IsZero() {
+				bound(ctx, before.PullRequest.Repo.String(), int(before.PullRequest.Number), "")
+			}
+			if err := record.ClearTaskBranch(ctx, tx, before); err != nil {
+				return writtenVersion{}, err
+			}
+		}
+	}
 	if err := e.store.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 		return writtenVersion{}, err
 	}
@@ -700,8 +711,18 @@ func (e *Engine) closeRemovedPullRequests(ctx context.Context, tx pgx.Tx, fact i
 	if err != nil {
 		return err
 	}
+	stored, err := e.store.Plan(ctx, tx, fact.Issue, fact.Generation)
+	if err != nil {
+		return err
+	}
 	for _, pr := range prs {
 		if !slices.Contains(removed, pr.Task) {
+			continue
+		}
+		if stored.NamesPullRequest(pr.Repo, pr.Number) {
+			if bound := e.cfg.BoundPullRequest; bound != nil {
+				bound(ctx, pr.Repo, pr.Number, "")
+			}
 			continue
 		}
 		if pr.Branch == claim.IssueBranch(fact.Issue) && len(fact.Plan.Tasks) == 1 {
@@ -745,7 +766,7 @@ func (e *Engine) closeRemovedPullRequests(ctx context.Context, tx pgx.Tx, fact i
 func (e *Engine) removeTaskCopies(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, stored *record.StoredPlan, removed []string) error {
 	for _, task := range stored.Tasks {
 		branch := task.BranchOf(fact.Issue)
-		if !slices.Contains(removed, task.Task) || branch == claim.IssueBranch(fact.Issue) {
+		if !task.PullRequest.IsZero() || !slices.Contains(removed, task.Task) || branch == claim.IssueBranch(fact.Issue) {
 			continue
 		}
 		if err := e.enqueue(ctx, tx, fact.Issue, record.TaskCopyRemove{Task: task.Task, Branch: branch}); err != nil {
@@ -775,10 +796,8 @@ func (e *Engine) removeTaskCopies(ctx context.Context, tx pgx.Tx, fact intake.Pl
 // from the plan in force (standingPart), and every start task sent for it after the version, a
 // stored one among them, takes the text of its own task at its send (supervise's Deps.TaskText,
 // SentTask). Each other running task the version leaves as it was goes on as it stood too. Last,
-// once the work started, each start of a step that the engine refused because the deployment no
-// longer defined its role or model, and that the core still owes, starts where the version defines
-// that role so the step can start (definesRefusedRole, CoreEvents.HandBack), once, on the refused
-// start's own obligation.
+// once the work started, each refused start whose role has a listed model in the new version
+// can start on its original obligation (CoreEvents.HandBack).
 func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, written writtenVersion) error {
 	issue := *given.issue
 	ended := stopsEnded(fact, given, written)
@@ -792,6 +811,11 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		var err error
 		if stored, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
 			return err
+		}
+		if !given.stored.NeedsIssueBranch() && stored.NeedsIssueBranch() {
+			if err := e.enqueue(ctx, tx, issue.Key, record.IssueBranchOf(issue)); err != nil {
+				return err
+			}
 		}
 		if recordsSteps(issue) {
 			if err := e.writePlanOn(ctx, tx, issue, stored); err != nil {
@@ -999,13 +1023,17 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 	var steps []record.PlanStep
 	for _, task := range fact.Plan.Tasks {
 		tasks = append(tasks, record.PlanTask{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, PlanVersion: fact.Plan.Version,
-			BlockText: task.Text, Needs: task.Needs, Merges: task.Merges,
+			BlockText: task.Text, Needs: task.Needs, Merges: task.Merges, PullRequest: task.PullRequest,
 			StepsByDefault: !task.NamesSteps() && task.Owner == "", State: record.TaskWaiting})
 		if !given.writesAnew(task.ID) {
 			steps = append(steps, given.stored.Steps[task.ID]...)
 			continue
 		}
-		steps = append(steps, planSteps(roles, fact.Issue, fact.Generation, task.ID, plan.StepsOf(task, defaults))...)
+		effective := plan.StepsOf(task, defaults)
+		if !task.PullRequest.IsZero() && !task.NamesSteps() {
+			effective = plan.LessImplementation(effective, roles)
+		}
+		steps = append(steps, planSteps(roles, fact.Issue, fact.Generation, task.ID, effective)...)
 	}
 	return version, tasks, steps
 }

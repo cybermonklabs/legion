@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -51,7 +52,7 @@ func (e *Engine) recordChild(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	if resolution.Refusal != "" {
 		return e.refuseChild(ctx, tx, root, fact.Key, fact.Parent, fact.ResolvedRepo, resolution)
 	}
-	if err := e.enterChild(ctx, tx, root, fact, root.TreeRun(), false, resolution); err != nil {
+	if err := e.enterChild(ctx, tx, root, fact, root.TreeRun(), false, resolution, plan.PullRequest{}); err != nil {
 		return err
 	}
 	runs, err := factRunsOf(ctx)
@@ -155,7 +156,7 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	// move (intake.DispatchIssue.Requester): the count resets for a retry by a person or the
 	// controller alone, as the architect's retry of a held phase resets nothing.
 	readmitted := fact.Requester != claim.RoleArchitect
-	if err := e.enterChild(ctx, tx, *root, fact, next, readmitted, recordedResolution(child)); err != nil {
+	if err := e.enterChild(ctx, tx, *root, fact, next, readmitted, recordedResolution(child), child.OpenedFor); err != nil {
 		return err
 	}
 	if err := e.CarryOpenRequests(ctx, tx, child.Key, next); err != nil {
@@ -185,11 +186,11 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 // recordChild's, which draws that child's issue-unit experiments in this same transaction once
 // this has recorded it.
 func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue, generation uint64,
-	readmitted bool, at Resolution) error {
+	readmitted bool, at Resolution, openedFor plan.PullRequest) error {
 	parentKey := fact.Parent
 	child := record.Issue{Key: fact.Key, Tree: root.Tree, Project: root.Project, Title: fact.Title, Parent: &parentKey, OwnState: record.IssueAdmitted,
 		Generation: generation, Status: fact.Status, Rank: fact.Rank, Priority: fact.Priority, Resolved: fact.Resolved, HandedOver: fact.HandedOver, LastDispatchSeq: fact.Seq, DispatchStatus: fact.Status,
-		Repo: at.Repo, DefaultBranch: at.DefaultBranch, GitHubRepo: at.GitHubRepo}
+		Repo: at.Repo, DefaultBranch: at.DefaultBranch, GitHubRepo: at.GitHubRepo, OpenedFor: fact.OpenedForOr(openedFor)}
 	if readmitted {
 		child.ReadmittedGeneration, child.ReadmittedSeq = generation, fact.Seq
 	}

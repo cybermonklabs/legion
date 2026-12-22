@@ -104,18 +104,17 @@ func declinedHold(declined pods.IdleDecline) workflow.IdleHold {
 
 // podMadeList is how a pod-wait-held notice says the pod was made, from what the pod lacks of each
 // of waiters, as podMade says it of the wait of one start: "without " the names of each wait whose
-// claim's slot the pod lacks (runtime.PodLack.Names); "before the deployment defined " the role of
+// claim's slot the pod lacks (runtime.PodLack.Names); "before the issue's plan named " the role of
 // each wait whose role alone of those two names the pod lacks, where the wait runs in its role's
 // own slot or a reading that asked the plan judged its role (podWaiter.unasked is false); "before
 // it could prepare the recorded review commits of " the role of each wait for those commits
 // (podWaiter.reviewCommits); and, where the runtime read no lack of a wait (unownedPodWaiters), or
 // read the role alone of a wait the zero reading judged in a slot of another name
-// (podWaiter.unasked), whose role can be the plan's rather than the deployment's, "without a slot
-// or a role this start needs", which names no cause the runtime or the reading did not read. Each
-// is named once, the slots first, then the roles, then the review roles, then that, joined by ",
-// and ", so the words name something of every wait and are never empty. Two names of slots are
-// joined by "; ", since each holds commas of its own. Where the pod lacks the roles of the waits
-// alone, the words name those roles, as podMade names one.
+// (podWaiter.unasked), "without a slot or a role this start needs", which names no cause the
+// runtime or the reading did not read. Each is named once, the slots first, then the roles, then
+// the review roles, then that, joined by ", and ", so the words name something of every wait and
+// are never empty. Two names of slots are joined by "; ", since each holds commas of its own. Where
+// the pod lacks the roles of the waits alone, the words name those roles, as podMade names one.
 func podMadeList(waiters []podWaiter) string {
 	var slotMissing []string
 	var roleOnly, reviews []claim.Role
@@ -146,7 +145,7 @@ func podMadeList(waiters []podWaiter) string {
 		made = append(made, "without "+strings.Join(slotMissing, "; "))
 	}
 	if len(roleOnly) > 0 {
-		made = append(made, "before the deployment defined "+runtime.JoinRoles(roleOnly))
+		made = append(made, "before the issue's plan named "+runtime.JoinRoles(roleOnly))
 	}
 	if len(reviews) > 0 {
 		made = append(made, "before it could prepare the recorded review commits of "+runtime.JoinRoles(reviews))

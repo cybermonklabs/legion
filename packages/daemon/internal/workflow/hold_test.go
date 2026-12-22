@@ -513,11 +513,11 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 			}
 
 			// The same issue held again and written to todo again: the second release runs as the
-			// first did. The second todo is the daemon's own write whichever way the first
-			// arrived, because the in_progress the first release queued has not echoed back from
-			// Dispatch — the record still shows Dispatch at todo — and a route's own write is a
-			// status move whatever the record last saw Dispatch show.
-			apply("worker-failed-again", intake.ClaimFailed{Issue: root, Role: claim.RoleImplementer})
+			// first did. heldByFailure seeds the second hold. The daemon writes the second todo
+			// whichever way the first arrived: Dispatch has not echoed the queued in_progress,
+			// so the record still shows Dispatch at todo. A route's own write moves the status
+			// regardless of the last status it saw in Dispatch.
+			heldByFailure(t, pool, engine, root, claim.RoleImplementer, "")
 			if held := storedIssue(t, pool, root); held.Phase != phase.Held || held.Hold == nil || held.Hold.From != phase.Implementing {
 				t.Fatalf("the root after its worker failed again = %#v, want it held from implementing", held)
 			}
@@ -549,8 +549,9 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		pool := migratedPool(t)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		apply := applyFacts(t, pool, engine)
-		// The reviewer completed, its claim then failed, and its approval landed while the issue
-		// was held: the release finds both halves of the round in and ends it in accepting.
+		// The reviewer completed before the stored hold (heldByFailure). The approval arrives
+		// while the issue is held, so releasing it finds both halves of the round and moves
+		// the issue to accepting.
 		seedReview(t, pool, "green")
 		// GitHub reports the head one it would merge, which is what the settle asks of it: the
 		// release below decides the round rather than the merge state.
@@ -558,7 +559,7 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 		complete(t, pool, engine, "reviewer-completed", intake.HandoffComplete{Generation: 1, Issue: root, Role: claim.RoleReviewer, Claim: reviewClaim,
 			Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
-		apply("reviewer-failed", intake.ClaimFailed{Issue: root, Role: claim.RoleReviewer})
+		heldByFailure(t, pool, engine, root, claim.RoleReviewer, "")
 		apply("approved", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "approved", CommitID: headOne, Author: testReviewApp, Body: "the review", Submitted: reviewerSubmitted(headOne)})
 		if held := storedIssue(t, pool, root); held.Phase != phase.Held || held.Hold == nil || held.Hold.From != phase.Reviewing {
 			t.Fatalf("the root after the review = %#v, want it still held from reviewing: a held round decides nothing", held)
@@ -697,20 +698,21 @@ func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t
 		Author: testReviewApp, Body: "Name the rollback path.", Submitted: reviewerSubmitted(headOne)}
 	todo := intake.DispatchIssue{Key: root, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.updated", Status: "todo",
 		Title: "root", Rank: "U", HandedOver: true}
-	// The claim's failure dates the hold at testEngine's fixed clock. A review recorded while
-	// held must not replace that timestamp.
+	// heldByFailure dates the hold at testEngine's fixed clock. A review recorded while held
+	// must not replace that timestamp.
 	wantHold := &record.Hold{From: phase.Reviewing, Since: new(time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))}
 	// heldFromReviewing is the root in reviewing with the rounds before behind it, held from
-	// reviewing by its reviewer's failed claim, with its counts and its one slot read.
+	// reviewing with a stored failed-claim hold (heldByFailure), its counts and its one slot read.
 	heldFromReviewing := func(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact) intake.Result, record.Issue) {
 		t.Helper()
 		pool := migratedPool(t)
-		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		apply := applyFacts(t, pool, engine)
 		seedReview(t, pool, "green")
 		seedSlot(t, pool, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
 		seedPhase(t, pool, record.PhaseRow{Issue: root, Role: claim.RoleImplementer, Claim: "implement-claim"})
 		seedReturnCounts(t, pool, root, before)
-		apply("reviewer-failed", intake.ClaimFailed{Issue: root, Role: claim.RoleReviewer})
+		heldByFailure(t, pool, engine, root, claim.RoleReviewer, "")
 		held := storedIssue(t, pool, root)
 		if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, wantHold) {
 			t.Fatalf("the root after its reviewer failed stands in %s with hold %+v, want held with %+v", held.Phase, held.Hold, wantHold)

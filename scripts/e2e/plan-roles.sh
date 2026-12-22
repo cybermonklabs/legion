@@ -6,8 +6,8 @@
 # model, then the retro and the merge. The driver
 # (packages/daemon/internal/daemon/plan_roles_live_test.go, which this script builds with
 # `-tags e2e`) builds and starts the real Dispatch server from this checkout's packages/envoy on a
-# database of its own, boots the whole daemon with dispatch_url at it, no role of the deployment and
-# the listed models [prober-model], over three issues of one project, plays each role's pane over
+# database of its own, boots the whole daemon with dispatch_url at it and the listed models
+# [prober-model], over three issues of one project, plays each role's pane over
 # the daemon's worker stream and its routes, and writes and reads with the real `dispatch` CLI
 # (packages/envoy-client/bin/dispatch.ts under bun): the owner in its own session, the reader as a
 # person of the project with the personal token Dispatch minted for that person. Dispatch's

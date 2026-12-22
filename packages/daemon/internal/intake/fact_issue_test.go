@@ -1,6 +1,40 @@
 package intake
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+)
+
+func TestDispatchIssueEventReadsTheCreatorAndImportLink(t *testing.T) {
+	const creator = `"created_by":{"kind":"system","id":"pull-request-issues"},`
+	const link = `"external_links":[{"url":"https://github.com/acme/widgets/issues/41"}],`
+	for _, tc := range []struct {
+		name, fields string
+		known        bool
+		want         dispatch.OpenedFor
+	}{
+		{"import", creator + link, true, dispatch.OpenedFor{Repo: "acme/widgets", Number: 41}},
+		{"creator absent", link, true, dispatch.OpenedFor{}},
+		{"links absent", creator, false, dispatch.OpenedFor{}},
+		{"links explicitly empty", creator + `"external_links":[],`, true, dispatch.OpenedFor{}},
+		{"unread links", creator + `"external_links":false,`, false, dispatch.OpenedFor{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event := fmt.Sprintf(`{"id":100,"issue_key":"ACME-7","seq":3,"actor":{"kind":"user","id":"alice"},
+				"type":"issue.updated","notify":true,"payload":{%s"key":"ACME-7","resolved_repo":"ACME/Widgets","status":"todo"}}`, tc.fields)
+			decoded, err := decodeDispatchIssueEvent("ACME-7", "ACME", []byte(event))
+			if err != nil {
+				t.Fatal(err)
+			}
+			issue, ok := decoded.fact.(DispatchIssue)
+			if !ok || issue.OpenedFor != tc.want || issue.LinksKnown != tc.known || len(issue.Links) != 0 {
+				t.Fatalf("decoded issue = %+v; want OpenedFor %+v, LinksKnown %t and no ordinary pull request links", decoded.fact, tc.want, tc.known)
+			}
+		})
+	}
+}
 
 // Each fact names its issue, or names none: a fact that names one issue answers its key, and a
 // fact that names none or several answers false. Every fact type must answer it to be a Fact at

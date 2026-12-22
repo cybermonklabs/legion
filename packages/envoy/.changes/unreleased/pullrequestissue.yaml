@@ -1,0 +1,5 @@
+kind: Added
+body: The public pullrequestissue package defines the creator and link format that mark a Dispatch issue opened for an existing GitHub pull request.
+time: 2026-12-22T04:31:38Z
+custom:
+  Issue: INFRA-3570

@@ -73,6 +73,9 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if !ok || !AttestingStep(step) {
 		return nil
 	}
+	if row, ok := p.TaskOf(task); ok && !row.PullRequest.IsZero() {
+		return []string{task}
+	}
 	if p.Implements(task) {
 		if last, _ := StepOfPlace(p.Steps[task], TaskPlace{Kind: PlaceRetro}); position < last.Position {
 			return nil

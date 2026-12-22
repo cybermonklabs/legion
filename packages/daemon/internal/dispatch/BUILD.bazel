@@ -10,6 +10,7 @@ go_library(
         "forward_merges.go",
         "keyed.go",
         "keyed_generated.go",
+        "opened_for.go",
         "outage.go",
         "replies.go",
         "types.go",
@@ -21,6 +22,7 @@ go_library(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/redact",
         "//packages/envoy/httpoutage",
+        "//packages/envoy/pullrequestissue",
         "//packages/envoy/tlsalert",
     ],
 )

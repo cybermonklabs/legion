@@ -21,12 +21,102 @@ import (
 // of at most MostReasons needs, of two ids each (chainOf).
 
 // Refusals is every reason Legion does not take p whatever the plan in force: Supported's, what
-// this release does not carry out yet, then Validate's, what no release can. Each check bounds its
-// own kinds (reasons), and the two share none, so joining their reasons bounds each kind of the
-// refusal. Every caller that takes or refuses a plan reads it here: register_plan, whose workflow
-// then judges attestation (UnattestedSince), the loader's check of default steps, and CanMoveBack.
-func Refusals(p Plan, d Deployment) []Refusal {
-	return append(Supported(p, d), Validate(p, d)...)
+// this release does not carry out yet, then Validate's, what no release can, then roleFiles, one
+// reason for each role file of the issue's repository that defines no role (register_plan's read
+// of them). Each check bounds its own kinds (reasons), and the three share none, so joining their
+// reasons bounds each kind of the refusal. Every caller that takes or refuses a plan reads it here:
+// register_plan, whose workflow then judges attestation (UnattestedSince), the configuration
+// loader's check of a project's default steps, and CanMoveBack.
+func Refusals(p Plan, d Deployment, roleFiles ...Refusal) []Refusal {
+	var files reasons
+	for _, file := range roleFiles {
+		files.add(roleFile, file.Task, func() string { return file.Reason })
+	}
+	return slices.Concat(Supported(p, d), Validate(p, d), files.refusals())
+}
+
+// PullRequestRefusals is register_plan's refusal of the pull requests p's tasks name that this
+// release cannot run (pullRequestReasons): one of a repository that is neither repo, the issue's,
+// nor rename, repo's configured rename partner, which the issue's pod cannot read, and one that two
+// or more tasks name, since one pull request binds to one task. Its kinds are its own, so
+// register_plan joins its reasons to Refusals' and each kind stays bounded.
+func PullRequestRefusals(p Plan, repo, rename string) []Refusal {
+	var found reasons
+	pullRequestReasons(p.Tasks, repo, rename, &found)
+	return found.refusals()
+}
+
+// pullRequestReasons adds to found each task that names a pull request of a repository that is
+// neither repo nor rename, compared without case, and each pull request that two or more tasks
+// name, with its tasks in plan order.
+func pullRequestReasons(tasks []Task, repo, rename string, found *reasons) {
+	type identity struct {
+		repo   string
+		number int64
+	}
+	type assignment struct {
+		first   int
+		names   []string
+		omitted int
+	}
+	repoKey, renameKey := strings.ToLower(repo), strings.ToLower(rename)
+	var byPull map[identity]assignment
+	var shared []identity
+	firstAt := -1
+	var firstKey identity
+	for at := range tasks {
+		task := &tasks[at]
+		if task.PullRequest.IsZero() {
+			continue
+		}
+		named := strings.ToLower(task.PullRequest.Repo.String())
+		if repoKey != "" && named != repoKey && named != renameKey {
+			found.add(workOutsideRepository, task.ID, func() string {
+				return fmt.Sprintf("task %s names the pull request %s of the repository %s, which is not the issue's, %s: the issue's pod reads only the issue's repositories.",
+					task.ID, quoted(task.PullRequest.String()), quoted(task.PullRequest.Repo.String()), quoted(repo))
+			})
+		}
+		if named == renameKey {
+			named = repoKey
+		}
+		key := identity{repo: named, number: task.PullRequest.Number}
+		if firstAt == -1 {
+			firstAt, firstKey = at, key
+			continue
+		}
+		if byPull == nil {
+			byPull = map[identity]assignment{firstKey: {first: firstAt}}
+		}
+		a, seen := byPull[key]
+		if !seen {
+			byPull[key] = assignment{first: at}
+			continue
+		}
+		switch {
+		case len(a.names) == 0:
+			shared = append(shared, key)
+			a.names = []string{tasks[a.first].ID, task.ID}
+		case len(a.names) < MostReasons:
+			a.names = append(a.names, task.ID)
+		default:
+			a.omitted++
+		}
+		byPull[key] = a
+	}
+	for _, key := range shared {
+		a := byPull[key]
+		first := &tasks[a.first]
+		found.yet(workSharedPullRequest, first.ID, func() string {
+			var names string
+			if a.omitted == 0 {
+				names = wordList(a.names)
+			} else {
+				names = fmt.Sprintf("%s and %d more", strings.Join(a.names, ", "), a.omitted)
+			}
+			return fmt.Sprintf("tasks %s name the pull request %s: one pull request binds to one task, until a release in which several tasks share one branch.",
+				names, quoted(first.PullRequest.String()))
+		})
+	}
 }
 
 // MostReasons is the most causes of one kind that one refusal of a plan names; one more reason
@@ -107,10 +197,8 @@ const (
 	taskIssue
 	acceptanceNoKey
 	stepKey
-	roleTwice
 	noImplementer
 	readsBeforeImplementer
-	implementationAfter
 	joinOff
 	joinRole
 	noTaskBlock
@@ -133,6 +221,9 @@ const (
 	joinKey
 	needsItself
 	unattested
+	roleFile
+	workOutsideRepository
+	workSharedPullRequest
 	causes // how many kinds there are
 )
 
@@ -145,15 +236,13 @@ var causeWords = [causes]string{
 	taskIssue:              "tasks that bind another issue's workflow",
 	acceptanceNoKey:        "steps that name acceptance with no key",
 	stepKey:                "steps that name a key this release does not take",
-	roleTwice:              "roles a task names at two steps",
 	noImplementer:          "tasks with no step implementer that need no task or have a step of the type implementation",
-	readsBeforeImplementer: "steps that read a pull request before their task's step implementer",
-	implementationAfter:    "steps of the type implementation after the step implementer",
+	readsBeforeImplementer: "testing or review steps before the last implementation step",
 	joinOff:                "joins of steps",
 	joinRole:               "joins of a step of a role but the tester and the reviewer",
 	noTaskBlock:            "plans with no task block",
 	roleName:               "roles the plan defines whose name Dispatch's step record cannot hold",
-	roleTaken:              "roles the plan defines whose name the deployment or Legion defines already",
+	roleTaken:              "roles the plan defines whose name Legion defines already",
 	roleType:               "roles the plan defines whose type Dispatch's step record cannot hold",
 	numberedRole:           "roles the plan defines that share a name with an agent of another role",
 	slotName:               "agents of the plan whose names Kubernetes cannot use for a physical slot",
@@ -166,11 +255,14 @@ var causeWords = [causes]string{
 	elementNeed:            "needs that name an element",
 	unresolvedNeed:         "needs that name no task of this plan",
 	outsideIssueNeed:       "needs that name another issue",
-	undefinedRole:          "roles that neither the deployment nor the plan defines",
+	undefinedRole:          "roles that neither Legion, the plan nor the repository's .legion/roles defines",
 	longKey:                "keys longer than an agent's name",
 	joinKey:                "keys that two steps of one join name",
 	needsItself:            "sets of tasks that need each other",
 	unattested:             "tasks with a step of the type implementation that no step attests",
+	roleFile:               "role files of the issue's repository that define no role",
+	workOutsideRepository:  "tasks that name a pull request outside the issue's repositories",
+	workSharedPullRequest:  "pull requests that more than one task names",
 }
 
 // reasons is the reasons of one refusal of a plan, as Supported and Validate find them: of each
@@ -187,6 +279,29 @@ type reasons struct {
 	named []namedReason
 	found [causes]int // the causes of each kind found, named or not
 	last  [causes]int // the place in named of each kind's last reason
+	// defaultSteps is Deployment.DefaultSteps of the plan judged, which words the count of the
+	// roles nobody defines (undefinedRoleWords).
+	defaultSteps bool
+}
+
+// undefinedRoleWords is where a role a step names could come from, as a refusal of one nobody
+// defines says it: Legion, the plan or the repository's role files for a plan an owner gives, and
+// Legion's step roles alone for a project's default steps (Deployment.DefaultSteps).
+func undefinedRoleWords(defaultSteps bool) string {
+	if !defaultSteps {
+		return "which neither Legion, the plan nor the repository's .legion/roles defines"
+	}
+	return "which is none of the roles of Legion's a project's default steps may name (" + defaultStepRoleNames() + ")"
+}
+
+// defaultStepRoleNames is Legion's roles of a step, the roles a project's default steps may name,
+// as a refusal lists them, comma-separated.
+func defaultStepRoleNames() string {
+	names := make([]string, len(builtinRoles))
+	for i, role := range builtinRoles {
+		names[i] = role.Name
+	}
+	return strings.Join(names, ", ")
 }
 
 // namedReason is a reason the refusal names, with the kind of its cause.
@@ -221,17 +336,21 @@ func (r *reasons) refusals() []Refusal {
 	for at, named := range r.named {
 		refusals = append(refusals, named.Refusal)
 		if left := r.found[named.kind] - MostReasons; left > 0 && r.last[named.kind] == at {
+			words := causeWords[named.kind]
+			if named.kind == undefinedRole && r.defaultSteps {
+				words = "roles of no step a project's default steps may name (" + defaultStepRoleNames() + ")"
+			}
 			refusals = append(refusals, Refusal{Reason: fmt.Sprintf(
-				"Legion leaves out %d more of the %s: this answer names the first %d.", left, causeWords[named.kind], MostReasons)})
+				"Legion leaves out %d more of the %s: this answer names the first %d.", left, words, MostReasons)})
 		}
 	}
 	return refusals
 }
 
 // Validate is what Legion cannot carry out in any release: a plan with no task; each role the plan
-// defines whose name or type Dispatch's step record cannot hold, or whose name the deployment or
-// Legion holds already (IsLegionName), and each role the plan defines that would share a name with
-// an agent of another role (numberedRoleRefusals), in the order of its role blocks; each role whose
+// defines whose name or type Dispatch's step record cannot hold, or whose name Legion holds already
+// (IsLegionName), and each role the plan defines that would share a name with an agent of another
+// role (numberedRoleRefusals), in the order of its role blocks; each role whose
 // model the deployment does not list, at the first step of each task that names it, or for the
 // whole plan where no step names it; each agent (AgentOf) whose steps name roles of two models,
 // once, and each role the key owner does at a step of a task whose model is not the
@@ -246,24 +365,24 @@ func (r *reasons) refusals() []Refusal {
 // plan defines, refused once for each role at the first step of each task that names it, then each
 // key that two or more steps of one join name (joinKeyReasons); then one cycle of each set of tasks
 // that need each other (cycles), named by its first task in id order with the chain from that
-// task. A type no list holds, and a role with no type or no model, are taken. It refuses a plan for
-// no step the plan lacks: an implementation task that no step attests is the workflow's to judge
-// against the plan in force (Unattested, UnattestedSince). It holds a role's prompt to no bound of its own.
-// The key of a join is judged here although Supported refuses every public join in this release,
-// so that no release takes such a key. The other refusals of a plan no release carries out need an
-// attribute or a block that Supported refuses in this release, so the release that lifts that
-// refusal adds them here. Its reasons are bounded as reasons bounds each kind.
+// task. A type of that form, whatever word it is, and a role with no type or no model, are taken.
+// It refuses a plan for no step the plan lacks: an implementation task that no step attests is the
+// workflow's to judge against the plan in force (Unattested, UnattestedSince). It holds a role's
+// prompt to no bound of its own. The key of a join is judged here although Supported refuses every
+// public join in this release, so that no release takes such a key. The other refusals of a plan no
+// release carries out need an attribute or a block that Supported refuses in this release, so the
+// release that lifts that refusal adds them here. Its reasons are bounded as reasons bounds each kind.
 func Validate(p Plan, d Deployment) []Refusal {
-	var found reasons
+	found := reasons{defaultSteps: d.DefaultSteps}
 	if len(p.Tasks) == 0 {
 		found.add(noTaskBlock, "", func() string { return noTask })
 		return found.refusals()
 	}
 	roles := RolesOf(p, d)
-	roleReasons(p, d, &found)
+	roleReasons(p, &found)
 	numberedRoleRefusals(p, d, &found)
 	if d.PodSlots || len(d.PodVolumes) != 0 || d.GHDirBesideFiles {
-		agents := planAgents(p)
+		agents := planAgents(p, d)
 		slotReasons(agents, d, &found)
 		ghReasons(p, d, agents, &found)
 	}
@@ -293,6 +412,10 @@ func Validate(p Plan, d Deployment) []Refusal {
 				element.ID, element.Of, under, element.ID, wordList(element.Names))
 		})
 	}
+	unread := make(map[string]bool, len(d.Unread))
+	for _, name := range d.Unread {
+		unread[name] = true
+	}
 	for _, task := range p.Tasks {
 		for _, word := range task.ElementNeeds {
 			found.add(elementNeed, task.ID, func() string {
@@ -319,12 +442,12 @@ func Validate(p Plan, d Deployment) []Refusal {
 						i+1, task.ID, quoted(step.Key), MostKeyBytes)
 				})
 			}
-			if _, ok := roles[step.Role]; ok || refused[step.Role] {
+			if _, ok := roles[step.Role]; ok || refused[step.Role] || unread[step.Role] {
 				continue
 			}
 			refused[step.Role] = true
 			found.add(undefinedRole, task.ID, func() string {
-				return fmt.Sprintf("step %d of task %s names the role %s, which neither the deployment nor the plan defines.", i+1, task.ID, quoted(step.Role))
+				return fmt.Sprintf("step %d of task %s names the role %s, %s.", i+1, task.ID, quoted(step.Role), undefinedRoleWords(d.DefaultSteps))
 			})
 		}
 		joinKeyReasons(task, &found)
@@ -359,46 +482,54 @@ func UnattestedKept(p Plan, d Deployment, kept StepTypes) []Refusal {
 	return found.refusals()
 }
 
-// numberedRoleRefusals adds to found a refusal for each role the plan defines, in the order of its
-// role blocks, whose name is the name Legion gives a second or later agent of another role
-// (claim.NumberedAgentRole), of Legion's (claim.Roles), of the deployment's (d, Legion's roles of a
-// step among them) or of the plan's own, or a second or later agent of which Legion would name as
-// a role of the deployment: an agent of each role would hold one claim token, and so one slot and
-// one session. The settings loader refuses such a name among the deployment's own roles (config's
-// readRoles), so the deployment's roles alone give no refusal here.
+// numberedRoleRefusals adds to found a refusal for each role the plan defines or names unread
+// (roleNames), in that order, whose name is the name Legion gives a second or later agent of
+// another role (claim.NumberedAgentRoles, one pass over the names): of Legion's (claim.Roles, and
+// d's roles of a step) or of the plan's own. An agent of each role would hold one claim token, and
+// so one slot and one session.
 func numberedRoleRefusals(p Plan, d Deployment, found *reasons) {
-	if len(p.Roles) == 0 {
+	own := roleNames(p, d)
+	if len(own) == 0 {
 		return
 	}
-	const held = ", so an agent of each role would hold one claim."
-	deployment := slices.Sorted(maps.Keys(d.Roles))
-	names := make([]claim.Role, 0, len(claim.Roles)+len(deployment)+len(p.Roles))
+	stepRoles := slices.Sorted(maps.Keys(d.Roles))
+	names := make([]claim.Role, 0, len(claim.Roles)+len(stepRoles)+len(own))
 	names = append(names, claim.Roles...)
-	for _, name := range deployment {
+	for _, name := range stepRoles {
 		names = append(names, claim.Role(name))
 	}
-	for _, role := range p.Roles {
-		names = append(names, claim.Role(role.Name))
+	for _, name := range own {
+		names = append(names, claim.Role(name))
 	}
-	for _, role := range p.Roles {
-		if of, ok := claim.NumberedAgentRole(role.Name, names); ok {
+	numbered := claim.NumberedAgentRoles(own, names)
+	for i, name := range own {
+		if of, ok := numbered[name]; ok {
 			found.add(numberedRole, "", func() string {
-				return fmt.Sprintf("the plan defines the role %s, the name Legion gives a second or later agent of the role %s%s",
-					quoted(role.Name), quoted(string(of)), held)
+				return fmt.Sprintf("%s, the name Legion gives a second or later agent of the role %s, so an agent of each role would hold one claim.",
+					planRole(name, i >= len(p.Roles)), quoted(string(of)))
 			})
-			continue
-		}
-		own := []claim.Role{claim.Role(role.Name)}
-		for _, name := range deployment {
-			if _, ok := claim.NumberedAgentRole(name, own); ok {
-				found.add(numberedRole, "", func() string {
-					return fmt.Sprintf("the plan defines the role %s, whose second or later agent Legion would name %s, the deployment's role%s",
-						quoted(role.Name), name, held)
-				})
-				break
-			}
 		}
 	}
+}
+
+// roleNames is the name of each role p defines, in the order of its role blocks, then each role d
+// has not read yet (Deployment.Unread), in the order the steps name them: the roles whose names the
+// checks of a name judge. A name at a place of len(p.Roles) or later is one not read yet.
+func roleNames(p Plan, d Deployment) []string {
+	names := make([]string, 0, len(p.Roles)+len(d.Unread))
+	for _, role := range p.Roles {
+		names = append(names, role.Name)
+	}
+	return append(names, d.Unread...)
+}
+
+// planRole is how a reason names the role name: one the plan defines, or, where unread, one a step
+// names that the plan has not read yet (roleNames), for which no reason claims a definition.
+func planRole(name string, unread bool) string {
+	if unread {
+		return "the plan names the role " + quoted(name)
+	}
+	return "the plan defines the role " + quoted(name)
 }
 
 // planAgent is an agent a plan gives: the role it is an agent of, and its name.
@@ -407,13 +538,14 @@ type planAgent struct {
 	name claim.Agent
 }
 
-// planAgents is the first, role-named slot of each role p defines, in role-block order.
+// planAgents is the first, role-named slot of each role p defines or names unread (roleNames).
 // Pure validation cannot see the lasting names NameAgents reserves. The workflow checks the
 // actual effective slots after assigning names with AssignedSlotRefusals.
-func planAgents(p Plan) []planAgent {
-	agents := make([]planAgent, 0, len(p.Roles))
-	for _, role := range p.Roles {
-		agents = append(agents, planAgent{role: role.Name, name: claim.Agent(role.Name)})
+func planAgents(p Plan, d Deployment) []planAgent {
+	names := roleNames(p, d)
+	agents := make([]planAgent, 0, len(names))
+	for _, name := range names {
+		agents = append(agents, planAgent{role: name, name: claim.Agent(name)})
 	}
 	return agents
 }
@@ -447,43 +579,27 @@ func slotReasons(agents []planAgent, d Deployment, found *reasons) {
 }
 
 // ghReasons adds to found, where d's runtime keeps a claim's GitHub directory beside the claim's
-// files as `<claim>-gh` (Deployment.GHDirBesideFiles; claim.GHDirSuffix), a refusal for each
-// name of the issue that would take the path of another agent's directory, since the claim of the
-// role named so writes its own file there and the later of the two to launch fails: each role p
-// defines named `<n>-gh` where `<n>` is a built-in claim role, a deployment-defined role or one of
-// the supplied agents, in role-block order; then each supplied agent `<n>` where d defines a role
-// `<n>-gh`. Built-in step roles that hold no claim, such as acceptance, reserve no directory.
+// files as `<claim>-gh` (Deployment.GHDirBesideFiles; claim.GHDirSuffix), a refusal for each role
+// p defines named `<n>-gh` where `<n>` is a built-in claim role or one of the supplied agents, in
+// role-block order, since the claim of the role named so writes its own file at the path of `<n>`'s
+// directory and the later of the two to launch fails. Built-in step roles that hold no claim, such
+// as acceptance, reserve no directory.
 func ghReasons(p Plan, d Deployment, agents []planAgent, found *reasons) {
 	if !d.GHDirBesideFiles {
 		return
 	}
-	const fails = ": the claim of that role would write its file where the directory is, and the later of the two to launch fails."
 	others := map[string]bool{}
 	for _, role := range claim.Roles {
 		others[string(role)] = true
 	}
-	for name := range d.Roles {
-		if !IsLegionName(name) {
-			others[name] = true
-		}
-	}
 	for _, agent := range agents {
 		others[string(agent.name)] = true
 	}
-	for _, role := range p.Roles {
-		if n, ok := strings.CutSuffix(role.Name, claim.GHDirSuffix); ok && others[n] {
+	for i, name := range roleNames(p, d) {
+		if n, ok := strings.CutSuffix(name, claim.GHDirSuffix); ok && others[n] {
 			found.add(ghDirectory, "", func() string {
-				return fmt.Sprintf("the plan defines the role %s, the name of the GitHub directory the tmux runtime keeps for the agent %s beside its files%s",
-					quoted(role.Name), quoted(n), fails)
-			})
-		}
-	}
-	for _, agent := range agents {
-		taken := string(agent.name) + claim.GHDirSuffix
-		if _, ok := d.Roles[taken]; ok {
-			found.add(ghDirectory, "", func() string {
-				return fmt.Sprintf("the role %s has the agent %s, whose GitHub directory the tmux runtime keeps beside its files as %s, the name of the deployment's role %s%s",
-					quoted(agent.role), quoted(string(agent.name)), quoted(taken), quoted(taken), fails)
+				return fmt.Sprintf("%s, the name of the GitHub directory the tmux runtime keeps for the agent %s beside its files: "+
+					"the claim of that role would write its file where the directory is, and the later of the two to launch fails.", planRole(name, i >= len(p.Roles)), quoted(n))
 			})
 		}
 	}
@@ -505,18 +621,19 @@ func AssignedSlotRefusals(p Plan, d Deployment, slots map[claim.Agent]claim.Role
 }
 
 // roleReasons adds to found Validate's causes in the roles p defines, in the document's order and,
-// for each role, in this order: a name outside the record's form (claim.IsRoleName), a name of a
-// role of d or of Legion's (IsLegionName), and a type that is set and outside that form.
-func roleReasons(p Plan, d Deployment, found *reasons) {
+// for each role, in this order: a name outside the record's form (claim.IsRoleName), a name of
+// Legion's (IsLegionName), and a type that is set and outside that form. A type is a label: any
+// word of that form is taken.
+func roleReasons(p Plan, found *reasons) {
 	for _, role := range p.Roles {
 		if !claim.IsRoleName(role.Name) {
 			found.add(roleName, "", func() string {
 				return fmt.Sprintf("the plan defines the role %s, whose name %s", quoted(role.Name), recordForm)
 			})
 		}
-		if d.Defines(role.Name) || IsLegionName(role.Name) {
+		if IsLegionName(role.Name) {
 			found.add(roleTaken, "", func() string {
-				return fmt.Sprintf("the plan defines the role %s, which the deployment or Legion defines already; a role of a plan takes a name of its own.",
+				return fmt.Sprintf("the plan defines the role %s, which Legion defines already; a role of a plan takes a name of its own.",
 					quoted(role.Name))
 			})
 		}
@@ -603,7 +720,9 @@ func (m keyMismatch) reason() string {
 
 // agentReasons adds Validate's causes in the agents of p's steps in task and step order. It
 // refuses each key's first model mismatch once, and each task owner's first step of
-// each role on a model other than the owner's default. Undefined roles are refused separately.
+// each role on a model other than the owner's default. A step of a role roles lacks is passed over:
+// an undefined role is refused separately, and a role not read yet (Deployment.Unread) has a model
+// no one knows, so a key's steps of known roles are compared among themselves.
 func agentReasons(p Plan, roles map[string]RoleDef, found *reasons) {
 	first := map[string]keyStep{}
 	refused := map[string]bool{}

@@ -81,7 +81,6 @@ var (
 //     to start without its branch.
 func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log func(string)) error {
 	cloneDir := workspace.Clone
-	workspaceName := filepath.Base(workspace.Dir)
 	remote := workspace.Bookmark + "@origin"
 	rows, err := readBookmark(ctx, run, workspace, workspace.Bookmark)
 	if err != nil {
@@ -150,6 +149,11 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 				workspace.Bookmark, listed(setAside), workspace.Dir, workspace.DefaultBranch, cloneDir))
 		}
 	}
+	return addWorkspaceAt(ctx, run, workspace, revision)
+}
+
+func addWorkspaceAt(ctx context.Context, run Runner, workspace Workspace, revision string) error {
+	cloneDir, workspaceName := workspace.Clone, filepath.Base(workspace.Dir)
 	if err := os.MkdirAll(filepath.Dir(workspace.Dir), 0o700); err != nil {
 		return fmt.Errorf("create workspace parent: %w", err)
 	}

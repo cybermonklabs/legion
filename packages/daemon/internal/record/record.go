@@ -114,6 +114,10 @@ type Issue struct {
 	// makes for the record addresses the repository GitHub serves it under now
 	// (ghrepo.Renames.Serving) rather than this field.
 	GitHubRepo string
+	// OpenedFor is the pull request for which Dispatch opened the issue, because no issue owned it
+	// (dispatch.OpenedFor), the zero value for an issue Dispatch opened for none. With no plan of its
+	// owner, the issue's default task has it as its work (spec R30).
+	OpenedFor plan.PullRequest
 	// RepoCorrection is the newest correction of the issue's repository, nil for a record no
 	// correction has reached, which is every record written before the correction existed. Only
 	// Store.CorrectIssueRepository writes it: what a worker's next task names beside the new
@@ -738,7 +742,7 @@ func (i Issue) CarriesRun() bool {
 // TaskHolds says whether a task queued for token, a claim of role, for phase queuedFor on run
 // generation, is still the work of issue, read from the issue alone. An issue the record does not
 // hold holds it. Otherwise the issue stands in queuedFor (at phase.Step with a running step of role
-// there, since every role the deployment defines runs as that one phase) on the task's run
+// there, since every role the issue's plan defines runs as that one phase) on the task's run
 // (generation 0 for a task of no run); and, for the roles a join takes (the tester and the
 // reviewer, plan.Supported), that claim's step still runs at that phase: the running step whose
 // claim (RunningStep.RunsAsAgent) is the agent token names, or role's own agent where it names
@@ -781,7 +785,7 @@ func ParentOf(key string) *string {
 
 // stepPhases is every phase in which an issue whose task's place derives it (PlacedAt) stands at a
 // step of its task (standsAtStep): a step phase of today's line, its retro or its merge
-// (phase.Order), and a step of a role the deployment defines (phase.Step). An issue at admitted
+// (phase.Order), and a step of a role the issue's plan defines (phase.Step). An issue at admitted
 // has not started its task, one at awaiting_person or awaiting_children waits with no step of its
 // own under way, one at verifying waits for its close after its merge, a phase no place of a line
 // runs as, and one at done has left its task.

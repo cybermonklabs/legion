@@ -409,7 +409,7 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 		return intake.Result{}, e.refuseLinkAsOf(ctx, tx, *issue, *link, recorded.Issue)
 	}
 	if recorded == nil {
-		owner, err := e.issueForBranch(ctx, tx, fact.BaseRepo, fact.Branch)
+		owner, err := e.issueForBranch(ctx, tx, fact.BaseRepo, fact.Number, fact.Branch, nil)
 		if err != nil {
 			return intake.Result{}, err
 		}

@@ -151,7 +151,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 // (stopTask's step_stop): the role that works the step the task stands at while it stands stopped
 // (record.Store.StoppedStep of that task, read in tx on s, since a stopped task's step is no
 // running step), and for task "" the step of the first stopped task while a task-stopped hold holds
-// the issue, at step the role of the deployment that runs it, and no role for a task that is not
+// the issue, at step the role of the plan that runs it, and no role for a task that is not
 // stopped, for a stop at no act, and for a stop at accepting, whose architect is the owner itself
 // and runs no process of Legion's for the step. That role starts again only when its task does: a
 // later version of the plan that starts the task again, or a person's todo on a stopped root,
@@ -498,7 +498,13 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			"act", "task_released", "needs", s.walk.Needs, "reason", reason)
 		return nil
 	}
-	if err := e.startTaskCopy(ctx, tx, &s); err != nil {
+	if !row.PullRequest.IsZero() && row.Branch == "" {
+		if _, err := e.waitAtNoAct(ctx, tx, &s, reason); err != nil {
+			return err
+		}
+	}
+	copied, err := e.startTaskCopy(ctx, tx, &s)
+	if err != nil || !copied {
 		return err
 	}
 	first := steps[0]

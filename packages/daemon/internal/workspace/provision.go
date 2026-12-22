@@ -603,6 +603,8 @@ func TaskCopies(issue Workspace) ([]Workspace, error) {
 // (cmd/legion's newWorkingCopyCommand), holding no credential of provisioning's: the fetch goes
 // through the clone's own origin and its credential helper, which the issue's provisioning wrote,
 // and brings that one branch.
+// An imported ref selects the origin head instead. The task branch still names the directory,
+// and the import does not create or track a local bookmark for either name.
 //
 // It runs the steps of Provision that make a workspace of a clone that is there, and none that
 // make or configure the clone. A working copy that is there already is brought up to date as
@@ -647,7 +649,7 @@ func TaskCopies(issue Workspace) ([]Workspace, error) {
 // instead, for CheckoutTimeout: a whole checkout of a large repository outlives the bound of the
 // steps before it (CheckoutTimeout says how long one took), so the caller names a context that ends
 // with its own life, not with that bound.
-func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, branch string, log func(string)) (Workspace, error) {
+func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, branch, ref string, log func(string)) (Workspace, error) {
 	issue, err := locationOf(issueWorkspace)
 	if err != nil {
 		return Workspace{}, err
@@ -658,6 +660,9 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	}
 	if task.Dir == issue.Dir {
 		return Workspace{}, fmt.Errorf("branch %s is the issue's own, whose working copy %s is provisioned with the issue", branch, issue.Dir)
+	}
+	if ref != "" && !claim.ValidImportedRef(ref) {
+		return Workspace{}, fmt.Errorf("ref %q is not a literal Git branch name", ref)
 	}
 	if log == nil {
 		return Workspace{}, errors.New("the provision of a task's working copy names no log")
@@ -702,6 +707,13 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	}
 	store := &storeLock{locker: lock, held: true}
 	defer store.unlock()
+	var head string
+	if ref != "" {
+		head, err = importedTaskHead(ctx, run, task, ref)
+		if err != nil {
+			return Workspace{}, err
+		}
+	}
 	unfinished, marked, err := prepareCheckoutMarker(ctx, run, task, exists, nil)
 	if err != nil {
 		return Workspace{}, err
@@ -711,6 +723,10 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	}
 	if exists {
 		if err := restoreGitWorktree(ctx, run, task, log); err != nil {
+			return Workspace{}, err
+		}
+	} else if head != "" {
+		if err := addWorkspaceAt(ctx, run, task, head); err != nil {
 			return Workspace{}, err
 		}
 	} else {
@@ -734,10 +750,33 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 			return Workspace{}, err
 		}
 	}
+	if exists && head != "" {
+		if _, err := runCheckedInWithin(checkout, run, task, CheckoutTimeout, []string{"jj", "new", byCommitID(head)}); err != nil {
+			return Workspace{}, fmt.Errorf("check out %s at origin's %q: %w", task.Dir, ref, err)
+		}
+	}
 	if unfinished {
 		if err := finishCheckout(checkout, run, task, CheckoutTimeout, nil); err != nil {
 			return Workspace{}, err
 		}
 	}
 	return task, nil
+}
+
+func importedTaskHead(ctx context.Context, run Runner, task Workspace, ref string) (string, error) {
+	// A force-push must not abandon a parent that another working copy still uses.
+	if _, err := runCheckedOnClone(ctx, run, task.Clone, "git", "fetch", "--remote", "origin", "--branch", exactName(ref),
+		"--config", "git.abandon-unreachable-commits=false",
+		"--config", `remotes.origin.auto-track-bookmarks='exact:""'`); err != nil {
+		return "", err
+	}
+	rows, err := readBookmark(ctx, run, task, ref)
+	if err != nil {
+		return "", err
+	}
+	// A local bookmark may name unpushed work. Only the remote's own head is the task's work.
+	if !rows.origin.present || rows.origin.conflict {
+		return "", fmt.Errorf("origin does not name one head for ref %q; cannot check out %s", ref, task.Dir)
+	}
+	return rows.origin.added[0], nil
 }

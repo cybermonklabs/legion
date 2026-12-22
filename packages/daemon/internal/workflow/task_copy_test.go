@@ -117,8 +117,12 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					if err := engine.startTaskCopy(ctx, tx, &s); err != nil {
+					copied, err := engine.startTaskCopy(ctx, tx, &s)
+					if err != nil {
 						return err
+					}
+					if !copied {
+						t.Fatalf("ordinary task %s did not take its branch", task)
 					}
 					if err := engine.moveTask(ctx, tx, &s, phase.Implementing, stepPlace(1), record.TaskRunning); err != nil {
 						return err

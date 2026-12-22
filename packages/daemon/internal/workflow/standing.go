@@ -103,6 +103,22 @@ func taskWorkingCopy(issue record.Issue, at phase.Phase, branch string, dir Work
 	return standing, nil
 }
 
+func walkWorkingCopy(issue record.Issue, at phase.Phase, w Walk, dir WorkspaceDir) (Standing, error) {
+	if !w.PullRequestWork {
+		return taskWorkingCopy(issue, at, w.Branch, dir)
+	}
+	branch := record.PullRequestCopyBranch(issue.Key, w.Task)
+	name, ok := workingCopyName(issue.Key, branch)
+	if !ok || !claim.ValidImportedRef(w.Branch) {
+		return Standing{}, fmt.Errorf("task %s of %s cannot check out pull request head branch %q", w.Task, issue.Key, w.Branch)
+	}
+	standing := workingCopyOf(issue, at, name, dir)
+	standing.workingCopy = workingCopyLineOfRef(w.Branch, standing.where)
+	standing.offer = "`legion working-copy --branch " + branch + " --ref " + shellprefix.Word(w.Branch) +
+		"` checks out the pull request's head in this task's working copy without tracking the branch." + workingCopyEnd
+	return standing, nil
+}
+
 // workingCopyOffer is the line that offers a task's worker on branch, a branch of the task's own
 // whose working copy is named name (<KEY>.<part>, workingCopyName), the command that makes the
 // task's working copy: the daemon makes no working copy at a task's send, so the worker makes it in
@@ -209,10 +225,15 @@ func workingCopyWhere(name string, repo ghrepo.Repository, dir WorkspaceDir) str
 // when where is empty: the one writer of the line, for a composing (workingCopyOf, under
 // WorkingCopy and taskWorkingCopy) and for a send (workingCopyAt).
 func workingCopyLineOf(name, where string) string {
+	return workingCopyLineOfRef(claim.IssueBranch(name), where)
+}
+
+func workingCopyLineOfRef(ref, where string) string {
+	line := workingCopyBranch + ref
 	if where == "" {
-		return workingCopyOpening(name) + "."
+		return line + "."
 	}
-	return workingCopyOpening(name) + workingCopyDirectory + where + "."
+	return line + workingCopyDirectory + where + "."
 }
 
 // workingCopyOpening is how the working copy line of the working copy name begins, up to its
@@ -252,6 +273,29 @@ func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository) str
 		return task
 	}
 	return task[:start] + line + task[end:]
+}
+
+// WorkingCopyAtSendForBranch takes the import's directory name from branch, not from the
+// Working copy line. That line names the imported pull request's head.
+func (e *Engine) WorkingCopyAtSendForBranch(task, key string, repo ghrepo.Repository, branch string) string {
+	line, rest, ok := strings.Cut(task, workingCopyEnd)
+	if !ok || branch == "" || !strings.HasPrefix(rest, "`legion working-copy --branch "+branch+" --ref ") {
+		return e.WorkingCopyAtSend(task, key, repo)
+	}
+	name, named := workingCopyName(key, branch)
+	head, namesHead := strings.CutPrefix(line, workingCopyBranch)
+	if !named || !namesHead {
+		return task
+	}
+	ref, _, hasDirectory := strings.Cut(head, workingCopyDirectory)
+	if !hasDirectory {
+		ref = strings.TrimSuffix(ref, ".")
+	}
+	sent := workingCopyLineOfRef(ref, workingCopyWhere(name, repo, e.cfg.WorkspaceDir))
+	if sent == line {
+		return task
+	}
+	return sent + workingCopyEnd + rest
 }
 
 // keptWorkingCopy is the name of the working copy (workingCopyName) whose line task, a task kept
@@ -525,9 +569,8 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 	if pull, err = e.readTaskPull(ctx, tx, s, pull); err != nil {
 		return Standing{}, err
 	}
-	// A task's first start names no pull request in its text, whatever row its start resolved.
 	pr := pull.row
-	if pull.first {
+	if pull.first && !w.PullRequestWork {
 		pr = nil
 	}
 	at, err := standingText(issue, e.cfg.WorkspaceDir, w, rows, told, pr)
@@ -634,7 +677,7 @@ func (e *Engine) resolvedFirst(ctx context.Context, tx pgx.Tx, s TaskScope, pull
 		return taskPull{}, err
 	}
 	resolved := decidedPull(pr)
-	resolved.first = true
+	resolved.first = !s.walk.PullRequestWork
 	return resolved, nil
 }
 
@@ -764,7 +807,7 @@ func (e *Engine) acceptancePart(ctx context.Context, tx pgx.Tx, issue record.Iss
 // (pullRequestText); here the line of the task's pull requests names its own alone (Standing.pull).
 func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.PhaseRow, told planTold, pr *record.PullRequest) (Standing, error) {
 	works := w.workPhase(issue)
-	at, err := taskWorkingCopy(issue, works, w.Branch, dir)
+	at, err := walkWorkingCopy(issue, works, w, dir)
 	if err != nil {
 		return Standing{}, fmt.Errorf("the task of a start of %s in %s: task %s: %w", issue.Key, works, w.Task, err)
 	}
@@ -781,6 +824,9 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 		return Standing{}, fmt.Errorf("the task of a start of %s in %s: its task %s has no step, retro or merge in %s", issue.Key, works, w.Task, works)
 	}
 	lines := taskSentence(w)
+	if w.PullRequestWork {
+		lines += " Existing pull request work."
+	}
 	words := plan.Words(record.NamedSteps(w.Steps))
 	switch place.Kind {
 	case record.PlaceMerge:
@@ -1016,7 +1062,7 @@ func startsFrom(needs []string) string {
 // reportsBefore is one report line for each step of w's task before the step at place. A step of
 // Legion's own roles that runs as a phase ending with a handoff record (phase.Handoff) is
 // ` Step <j> (<step>) reported: <word> version <v>.`, the record its completion named, which
-// `dispatch handoff-read --phase <word> --version <v>` reads. A step of a role the deployment
+// `dispatch handoff-read --phase <word> --version <v>` reads. A step of a role the issue's plan
 // defines runs as step and writes no record, so its line is its verdict and summary
 // (deploymentStepReport). Each step is named as its plan writes it, its word of words (plan.Words),
 // and its role is the one that works its place (record.PlaceRole). Its report is that role's row of
@@ -1037,7 +1083,7 @@ func reportsBefore(rows []record.PhaseRow, w Walk, words []string, place int) st
 			continue
 		}
 		row, _ := record.StepRowOf(rows, role, w.Task, j)
-		if claim.IsDeploymentRole(role) {
+		if claim.IsPlanRoleName(role) {
 			if row.Verdict != "" {
 				text.WriteString(deploymentStepReport(j, words[j-1], row.Verdict, row.Summary))
 			}

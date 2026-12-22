@@ -137,6 +137,26 @@ func BranchName(branch string) (issue, name string, ok bool) {
 	return issue, strings.TrimPrefix(branch, issueBranchPrefix), true
 }
 
+// ValidImportedRef accepts a literal Git branch name, not a qualified ref or revision expression.
+func ValidImportedRef(ref string) bool {
+	if ref == "" || ref == "HEAD" || ref[0] == '-' || strings.HasPrefix(ref, "refs/") ||
+		strings.HasSuffix(ref, ".") || strings.Contains(ref, "..") || strings.Contains(ref, "@{") {
+		return false
+	}
+	for i := range len(ref) {
+		b := ref[i]
+		if b <= ' ' || b == 0x7f || strings.IndexByte("~^:?*[\\", b) >= 0 {
+			return false
+		}
+	}
+	for part := range strings.SplitSeq(ref, "/") {
+		if part == "" || part[0] == '.' || strings.HasSuffix(part, ".lock") {
+			return false
+		}
+	}
+	return true
+}
+
 // isTaskPart reports whether part, a task's branch after legion/<KEY>., is a slug (IsTaskSlug) or
 // a later give of one (laterGive).
 func isTaskPart(part string) bool {

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -159,11 +160,13 @@ type PhaseRetryResponse struct{}
 
 // SignOffRequest records the owning architect's acceptance of an issue in accepting. Task names
 // the task of the issue's plan it accepts (intake.SignOff.Task), optional: one that names none is
-// of the one task at accepting.
+// of the one task at accepting. Place is the place of the acceptance step the architect signs off,
+// from 1, optional: a request that names none is of the acceptance its task stands at.
 type SignOffRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
 	Task    string `json:"task,omitempty"`
+	Place   int    `json:"place,omitempty"`
 }
 
 // SignOffResponse confirms the sign-off fact committed.
@@ -214,7 +217,7 @@ func (s *server) phaseWorkerGrant(w http.ResponseWriter, r *http.Request, id str
 }
 
 // isPhaseWorker says whether role works a phase of an issue: every role but the architect, Legion's
-// five workers and each role the deployment defines, which works the issue's step. It reads the
+// five workers and each role the issue's plan defines, which works the issue's step. It reads the
 // role, never the settings.
 func isPhaseWorker(role claim.Role) bool {
 	return claim.IsRole(role) && role != claim.RoleArchitect
@@ -1667,7 +1670,8 @@ func recordedOutside(tree string, children []releasedChild) []intake.AdoptedChil
 // (intake.BackwardMove.PhaseEntry), which the workflow holds to the worker's phases row under the
 // fact's lock, since the phase can be handed to the role again between the turn's decision and the
 // fact; an architect's carries the run of accepting its read found (intake.BackwardMove.Entry),
-// which the workflow holds to the run that stands.
+// which the workflow holds to the run that stands. The reason is trimmed, and one that makes a post
+// Dispatch refuses is refused here, before any fact (backwardReasonRefused).
 func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 	var req PhaseBackwardRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
@@ -1677,6 +1681,7 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 	) {
 		return
 	}
+	req.Reason = strings.TrimSpace(req.Reason)
 	if !validPhase(req.To) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_PHASE", "to is not a phase")
 		return
@@ -1709,6 +1714,9 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		}
 		entry, ok := s.openStep(w, r, req.Issue, recorded.Generation, req.Task)
 		if !ok {
+			return
+		}
+		if s.backwardReasonRefused(w, r, phase.Accepting, req.To, claim.RoleArchitect, req.Reason) {
 			return
 		}
 		s.applyFact(w, r, requestFactID("phase/backward"),
@@ -1748,12 +1756,57 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 	if role == "" {
 		role = grant.Role
 	}
+	if s.backwardReasonRefused(w, r, longestPhase(), req.To, role, req.Reason) {
+		return
+	}
 	var entry int64
 	if machine, running := s.supervisor.Machine(grant.Claim); running {
 		entry = machine.Claim().ServingEntry(role)
 	}
 	s.applyFact(w, r, requestFactID("phase/backward"),
 		intake.BackwardMove{Issue: grant.Issue, Requester: role, To: req.To, Reason: req.Reason, ReturnTo: returnTo, By: grant.Claim, PhaseEntry: entry, Task: task}, PhaseBackwardResponse{})
+}
+
+// backwardReasonRefused writes the 409 refusal of a move back whose reason makes a post Dispatch
+// would refuse, and answers true; false, writing nothing, where Dispatch takes it. The move posts its
+// reason on the issue (the workflow core's post, coreworkflow.BackwardMoveReason), and Dispatch
+// refuses a body past the bounds it publishes, or one that holds an ask block, on every attempt:
+// refused at the post, the reason would reach no issue and the worker would never learn why. So the
+// route refuses it before the fact, as it does a close's reason (closeRoot). It measures the post
+// under its marker (record.LongestPost) with the server's own reader (dispatchbody.Check). For a
+// phase worker it uses the longest phase name, because the route does not read the current phase.
+func (s *server) backwardReasonRefused(w http.ResponseWriter, r *http.Request, from, to phase.Phase, by claim.Role, reason string) bool {
+	code, why := backwardReasonRefusal(from, to, by, reason)
+	if code == "" {
+		return false
+	}
+	s.writeFailure(w, r, http.StatusConflict, code, why)
+	return true
+}
+
+// backwardReasonRefusal is the code and message of the refusal of a move back whose post Dispatch
+// would refuse (backwardReasonRefused), and two empty strings for one it takes.
+func backwardReasonRefusal(from, to phase.Phase, by claim.Role, reason string) (string, string) {
+	over := dispatchbody.Check(record.LongestPost(coreworkflow.BackwardMoveReason(coreworkflow.Phase(from), coreworkflow.Phase(to), string(by), reason)))
+	if over == nil {
+		return "", ""
+	}
+	if dispatchbody.IsDecisionBlock(over) {
+		return "BACKWARD_REASON_DECISION_BLOCK", fmt.Sprintf("the reason holds an ask block, and the move posts the reason on the issue as a message, where nobody can answer one: %s; the move was not applied, so ask again with a reason that states what is wrong rather than asking a question", over)
+	}
+	return "BACKWARD_REASON_TOO_LONG", fmt.Sprintf("the reason makes a message Dispatch refuses: %s; the move was not applied, so ask again with a shorter reason", over)
+}
+
+// longestPhase is the phase of the longest name (phase.All), which a measure of a move back's post
+// names where the route does not read the phase the move leaves.
+func longestPhase() phase.Phase {
+	longest := phase.All[0]
+	for _, p := range phase.All {
+		if len(p) > len(longest) {
+			longest = p
+		}
+	}
+	return longest
 }
 
 // taskOfAgent reads the task and immutable role of the claim's stored run. It also reports
@@ -1832,8 +1885,21 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 	if !ok || !s.architectOwns(w, r, grant, recorded, "sign_off") {
 		return
 	}
+	if req.Place < 0 {
+		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_PLACE", "place is the place of the acceptance step the sign-off is of, from 1")
+		return
+	}
 	entry, ok := s.openStep(w, r, req.Issue, recorded.Generation, req.Task)
 	if !ok {
+		return
+	}
+	// One grant of the architect's spans every acceptance of its issue, so a sign-off of a task's
+	// first acceptance sent again once the task stands at a later one is told apart only by the
+	// place it names.
+	if req.Place > 0 && entry.Place.Kind != "" && (entry.Place.Kind != record.PlaceStep || entry.Place.Place != req.Place) {
+		s.writeFailure(w, r, http.StatusConflict, "SIGNOFF_STALE_ENTRY", fmt.Sprintf(
+			"the sign-off names step %d of task %s of %s, and %s stands at the %s at place %d of that task now. Read the evidence of the run that stands before you sign it off. This sign-off changed nothing.",
+			req.Place, entry.Place.Task, req.Issue, req.Issue, entry.Place.Kind, entry.Place.Place))
 		return
 	}
 	fact := intake.SignOff{Issue: req.Issue, By: grant.Claim, Generation: recorded.Generation, Entry: entry, Task: req.Task}

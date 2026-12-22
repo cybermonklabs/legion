@@ -86,7 +86,7 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	if c.WorkingRepository == nil {
 		return d.Task, d.News, nil
 	}
-	task := w.engine.WorkingCopyAtSend(d.Task, c.Issue, *c.WorkingRepository)
+	task := w.engine.WorkingCopyAtSendForBranch(d.Task, c.Issue, *c.WorkingRepository, d.Branch)
 	if len(d.News) == 0 {
 		return task, d.News, nil
 	}
@@ -94,7 +94,7 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	if err != nil {
 		return "", nil, err
 	}
-	own := w.engine.WorkingCopyAtSend(carried.Task, c.Issue, *c.WorkingRepository)
+	own := w.engine.WorkingCopyAtSendForBranch(carried.Task, c.Issue, *c.WorkingRepository, d.Branch)
 	if own == carried.Task {
 		return task, d.News, nil
 	}

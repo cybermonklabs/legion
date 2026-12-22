@@ -1807,6 +1807,14 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 	}
 	issue, at := s.issue, s.at()
 	r := e.reviewRound(s.roundAt(), row, pulls)
+	if s.walk.PullRequestWork {
+		if !row.Completed() || row.Decision == nil || pulls.own == nil || (r.outcome != roundApproved && r.outcome != roundRejected) {
+			return false, nil
+		}
+		at := e.now()
+		key := fmt.Sprintf("attest-existing:%s:%d:%d:%d:%s:%s", s.walk.Task, s.issue.Generation, row.Entry, row.CompletedAt.UnixNano(), row.Decision.State, row.Decision.Head)
+		return true, pastTheSinksHold(e.coreEvents.PullRequest(ctx, tx, s.issue.Key, key, s.taskID.String(), *pulls.own, false, at))
+	}
 	// At a join (tester+reviewer), the round's end, an approval or a request for changes, is the
 	// review step's report, which moves the task once each step of the join has reported
 	// (reportJoined).

@@ -657,6 +657,9 @@ func containsAttestationHeads(stored *record.StoredPlan, task record.PlanTask, e
 // queueAttestationRead asks the ancestry read of task's own head where no read of it stands for the
 // inputs it needs now, its needs are done, and its place has a run of its own.
 func (e *Engine) queueAttestationRead(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) error {
+	if !task.PullRequest.IsZero() {
+		return nil
+	}
 	if stored.ReadStands(task, evidence) {
 		return nil
 	}

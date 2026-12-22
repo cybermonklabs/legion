@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
@@ -28,9 +29,9 @@ const workingCopyEnv = "LEGION_WORKSPACE"
 // workspace at the issue's branch after the merge (startWorkingCopy). It prints the working copy's
 // directory on stdout, and what it did on stderr.
 func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command {
-	var branch, base, mergedHead string
+	var branch, ref, base, mergedHead string
 	command := &cobra.Command{
-		Use:   "working-copy --branch <branch> [--base <branch> --merged-head <commit>]",
+		Use:   "working-copy --branch <branch> [--ref <head-branch> | --base <branch> --merged-head <commit>]",
 		Short: "Make or bring up a task's working copy, or start the issue's at its branch after a merge, and print its directory (a role runs it, named in its task)",
 		Args:  noArguments,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -40,6 +41,14 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 			if (base == "") != (mergedHead == "") {
 				return usageError{fmt.Errorf("--base and --merged-head name the merge a next change starts from, and go together")}
 			}
+			if cmd.Flags().Changed("ref") {
+				if !legionclaim.ValidImportedRef(ref) {
+					return usageError{fmt.Errorf("--ref %q is not a literal Git branch name", ref)}
+				}
+				if base != "" {
+					return usageError{fmt.Errorf("--ref cannot be combined with --base or --merged-head")}
+				}
+			}
 			dir := ws.getenv(workingCopyEnv)
 			if dir == "" {
 				return fmt.Errorf("%s is not set, so there is no working copy to make or start; run this command in the role's own session", workingCopyEnv)
@@ -47,6 +56,9 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 			copyDir, err := workspace.TaskDir(dir, branch)
 			if err != nil {
 				return fmt.Errorf("the working copy of %s: %w", branch, err)
+			}
+			if ref != "" && copyDir == dir {
+				return usageError{fmt.Errorf("--ref requires a task's own working copy, not the issue's")}
 			}
 			jj, ok := lookpath.On(ws.getenv("PATH"), "jj")
 			if !ok {
@@ -56,7 +68,7 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 			case copyDir != dir && base != "":
 				return fmt.Errorf("--base starts the working copy of the issue's own branch for a next change, and %s is a task's branch: run this command with --branch %s alone", branch, branch)
 			case copyDir != dir:
-				if copyDir, err = makeTaskCopy(cmd, ws, jj, dir, branch); err != nil {
+				if copyDir, err = makeTaskCopy(cmd, ws, jj, dir, branch, ref); err != nil {
 					return err
 				}
 				if ws.getenv(shimwire.WarmCodegraphEnv) == "1" {
@@ -72,6 +84,7 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 		},
 	}
 	command.Flags().StringVar(&branch, "branch", "", "the branch of the working copy: the issue's own, or a task's")
+	command.Flags().StringVar(&ref, "ref", "", "check out this existing branch from origin without tracking it; --branch names only the task's directory")
 	command.Flags().StringVar(&base, "base", "", "the branch the merge this next change starts from went into")
 	command.Flags().StringVar(&mergedHead, "merged-head", "", "the final head of that merge's pull request")
 	return command
@@ -83,7 +96,7 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 // workspace.CheckoutTimeout, since a whole checkout outlives that budget. Its commands run with the
 // role's own environment, git configuration included, which in an issue pod routes the clone's
 // origin as the operator set it.
-func makeTaskCopy(cmd *cobra.Command, ws workspaceProcess, jj, dir, branch string) (string, error) {
+func makeTaskCopy(cmd *cobra.Command, ws workspaceProcess, jj, dir, branch, ref string) (string, error) {
 	git, ok := lookpath.On(ws.getenv("PATH"), "git")
 	if !ok {
 		return "", fmt.Errorf("git is not on PATH (%s), and the working copy of %s is made with git", ws.getenv("PATH"), branch)
@@ -93,7 +106,7 @@ func makeTaskCopy(cmd *cobra.Command, ws workspaceProcess, jj, dir, branch strin
 	defer cancel()
 	run := ws.runner(budget, map[string]string{"git": git, "jj": jj})
 	log := func(line string) { fmt.Fprintln(cmd.ErrOrStderr(), line) }
-	task, err := workspace.ProvisionTask(bounded, cmd.Context(), run, dir, branch, log)
+	task, err := workspace.ProvisionTask(bounded, cmd.Context(), run, dir, branch, ref, log)
 	if err != nil {
 		return "", fmt.Errorf("make the working copy of %s: %w", branch, err)
 	}

@@ -42,6 +42,34 @@ import (
 // repository a read of one pull request was made in. The whole-daemon tests of D3, D4 and D10 are
 // in linked_pull_requests_live_test.go.
 
+func TestTaskPullRequestReadUsesTheReviewAppAndTheRequestedNumber(t *testing.T) {
+	t.Parallel()
+	fixture := linkedPull{repo: "acme/widgets", number: 41, branch: "deps/widgets", base: "main", head: "head-41", state: "open"}
+	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer review-app-token-for-acme" {
+			t.Errorf("task pull request read: %s with authorization %q", r.Method, r.Header.Get("Authorization"))
+		}
+		switch r.URL.Path {
+		case "/repos/acme/widgets/pulls/41":
+			_ = json.NewEncoder(w).Encode((&linkedGitHub{}).pullAnswer(fixture))
+		case "/repos/acme/widgets/pulls/42":
+			http.NotFound(w, r)
+		default:
+			t.Errorf("unexpected request path: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}})
+	runtime := workflowRuntime{dispatchProject: "CAPTURE", repositories: newRepositories("CAPTURE", ghrepo.Renames{}), tokens: roleTokens{}, githubAPI: api}
+	read, err := runtime.readTaskPullRequest(t.Context(), "CAPTURE-1", fixture.repo, 41)
+	if err != nil || read.fact.Branch != fixture.branch || read.fact.HeadSHA != fixture.head || read.fact.Number != 41 || read.fact.State != record.PullRequestOpen {
+		t.Fatalf("open pull request read = %+v, %v", read, err)
+	}
+	missing, err := runtime.readTaskPullRequest(t.Context(), "CAPTURE-1", fixture.repo, 42)
+	if err != nil || !missing.fact.NotFound || missing.fact.Number != 42 {
+		t.Fatalf("missing pull request read = %+v, %v; want GitHub's 404 for #42", missing, err)
+	}
+}
+
 // linkedDeploy is the second repository of the tests that link a pull request of another
 // repository than the issue's own.
 const linkedDeploy = "acme/deploy"

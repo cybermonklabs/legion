@@ -696,6 +696,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	}
 	engineCfg.Repositories, engineCfg.NoteUnread = w, w.noteUnread
 	engineCfg.ReadMergeState, engineCfg.HearRepository, engineCfg.LinksTaken = w.queueMergeStateOf, w.hearRecorded, w.linksTaken
+	engineCfg.BoundPullRequest = w.boundPullRequest
 	engineCfg.FollowIssue = w.requestFollowOf
 	engineCfg.ReadBaseMergeStates, engineCfg.BasePushed = w.queueBaseMergeStates, w.roleFiles.pushed
 	w.keptFactsConfig(&engineCfg)
@@ -938,6 +939,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		if watch != nil {
 			if read, ok := watch.reads[summary.Key]; ok && read.Seq == fact.Seq {
 				fact.Links, fact.LinksKnown = read.Links, read.LinksKnown
+				fact.OpenedFor = read.OpenedFor
 			}
 		}
 		labelledTriageRoot := fact.LabelledTriageRoot()

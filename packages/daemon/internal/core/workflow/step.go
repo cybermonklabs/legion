@@ -28,6 +28,12 @@ func Step(s State, e Event) (State, []Effect) {
 		return settle(s, e.At)
 	case EventSettleStart:
 		return settleStart(s, e.At, e.Starting)
+	case EventBackward:
+		return backward(s, e.At, e.Backward)
+	case EventRetry:
+		return retry(s, e.At, e.Retry)
+	case EventWorkerLost:
+		return workerLost(s, e.At, e.WorkerLost)
 	case EventWorkPoint:
 		if e.Point.Kind == "start" {
 			return agentAvailable(s, e.At, s.Generation, &e.Point)
@@ -103,8 +109,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuse(409, "HANDOFF_NOT_THE_STEPS_WORKER", notTheStepsWorkerWords(r.Claim, r.Role, s.Issue, worker))
 	}
 	// A report read against a run whose entry is below a start the core owes the task at that place
-	// and role is of a superseded run: the record holds no run of the owed start, whose start was
-	// refused for a role or model the deployment lost. It is refused, unspent.
+	// and role is of a superseded run: for example, a start can be refused for an unlisted model
+	// before it opens a run. The old report is refused, unspent.
 	if superseding := supersedingEntry(s.Owed, t.ID, place, r.Role, entry.Entry); Superseded(superseding, entry.Entry) {
 		return st.refuse(409, "HANDOFF_RUN_SUPERSEDED", runSupersededWords(s.Issue, r.Role, stands, entry.Entry, superseding))
 	}
@@ -145,11 +151,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuseSpent(r, "TREE_LINGERING", lingeringWords(s.Tree, r.Role, reported, s.Issue))
 	}
 	if r.ReturnTo > 0 {
-		site := stepOfRole(t, r.Role)
-		if current {
-			site = t.At
-		}
-		if words := returnRefusal(s.Issue, t, site, reported, r.ReturnTo); words != "" {
+		if words := returnRefusal(s.Issue, t, place, reported, r.ReturnTo); words != "" {
 			return st.refuseSpent(r, "RETURN_REFUSED", words)
 		}
 	}
@@ -178,7 +180,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 
 	before := reviewRound(s, t, row, at)
-	row.Reviews = reviewHistory(s, t, row, r.Role)
+	row.Reviews = reviewHistory(s, t, row)
 	st.spend(r)
 	row.Claim, row.Commit, row.Verdict, row.Summary = r.Claim, r.Commit, r.Verdict, r.Summary
 	row.Record, row.Version, row.Report, row.Session = r.Record, r.Version, r.Body, r.Session
@@ -227,19 +229,19 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	ended, worked := endingOf(s, t, stands, row, entry)
 	pr := s.PullRequest
-	switch stands {
-	case Planning, Retro:
+	switch {
+	case stands == Planning || stands == Retro:
 		st.moveOn(ti, carried, ended, worked)
-	case Implementing:
+	case implementationCompletion(t, stands, r.Verdict):
 		switch {
 		case r.GitHubUnread && pr.State == PullRequestOpen && pr.Head != r.Commit:
-			st.tellPullRequestAtAnotherHead(t, r.Commit, pr)
+			st.tellPullRequestAtAnotherHead(t, stands, row, pr)
 		case appliesImplementation(pr):
 			st.moveOn(ti, carried, ended, worked)
 		}
-	case Testing, StepPhase:
+	case stands == Testing || stands == StepPhase:
 		if stands == StepPhase {
-			st.s.Rows = putRow(st.s.Rows, reviewedHead(s, row, entry, r))
+			st.s.Rows = putRow(st.s.Rows, reviewedHead(row, entry, r))
 		}
 		switch r.Verdict {
 		case VerdictPass:
@@ -247,7 +249,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		case VerdictFail:
 			st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
 		}
-	case Reviewing:
+	case stands == Reviewing:
 		st.settleRound(ti, row, before, at, carried, ended, worked)
 	}
 	if stands == Retro && r.Rating != 0 {
@@ -276,6 +278,15 @@ func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRe
 	}
 	return ended, StepRecord{Task: t.ID, Place: t.At, Role: ending.Role, Claim: row.Claim, Entry: entry.Entry,
 		Record: row.Record, Commit: endCommit}
+}
+
+func handoffOfRow(p Phase, row Row) Handoff {
+	word, writer := handoffOf(p)
+	if writer != row.Role {
+		word = ""
+	}
+	return Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
+		Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}
 }
 
 // moveOn moves the task at index ti to its next place and enters it, or finishes the task past its
@@ -312,12 +323,9 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
-// returnWork sends the work of the task at index ti back to the place returnPlace names, with
-// reason for its task, telling the owner the step it left finished (ended), and ends that step's run
-// failed, returning to that place (worked). A task that attests inputs returns the inputs its
-// failure failed instead (returnAttested), its run ending failed, returning nowhere, where it was not
-// already waiting for attestation. That comes before returnPlace. The core counts no review round:
-// the record's counts are the engine's.
+// returnWork returns ordinary work to its target and an integration task's failures to its inputs.
+// An attester of an existing pull request moves on with its failure report instead: no
+// implementation step can take the work back.
 //
 // returnPlace always names a place, t.At or one before it, since a fail is a report of a step its
 // task stands at; returnWork keeps target != 0 as a precondition it does not reach. A return to
@@ -325,7 +333,15 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 // longer wanted; a return to its own place, the step run again, leaves nothing, and its entry
 // withdraws the start owed there as any entry does.
 func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, ended Notice, worked StepRecord) {
-	waited := st.s.Tasks[ti].Wait == WaitAttestation
+	t := st.s.Tasks[ti]
+	if t.PullRequestWork {
+		if step, ok := stepAt(t, t.At); ok && step.Attests {
+			worked.Result = ResultFailed
+			st.moveOn(ti, carried, ended, worked)
+			return
+		}
+	}
+	waited := t.Wait == WaitAttestation
 	if st.returnAttested(ti, carried) {
 		if !waited {
 			worked.Result = ResultFailed
@@ -333,7 +349,6 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 		}
 		return
 	}
-	t := st.s.Tasks[ti]
 	target := returnPlace(t, returnTo)
 	if target == 0 {
 		return
@@ -352,10 +367,6 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
-// returnPlace is the place a fail of t's step at its place returns the work to: returnTo, where the
-// report names a step; else the first step before it of the type implementation (returnTarget);
-// else, where none stands before it, the step itself, which runs again. A failed fix with no step of
-// that type before it so returns to itself, as does a failed first step of a task.
 func returnPlace(t Task, returnTo int64) int64 {
 	if returnTo > 0 {
 		return returnTo
@@ -373,8 +384,15 @@ func returnPlace(t Task, returnTo int64) int64 {
 // no task: its run is kept, and the phase-finished notice of the move hands the architect the
 // acceptance.
 func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
+	st.enterFresh(t, movedBack, carried, reason, ended, false)
+}
+
+// enterFresh is enter whose start is fresh where fresh (Owe.Fresh): the retry of a step no run has
+// entered owes the step's start as enter does, in a session of its own where the retry asks for one
+// (retryJudge). Every move enters with fresh false.
+func (st *stepping) enterFresh(t Task, movedBack bool, carried Handoff, reason string, ended Notice, fresh bool) {
 	st.forgetRunningAgent(t.ID)
-	if st.holdsStart(t, movedBack, carried, ended) {
+	if st.holdsStart(t, movedBack, carried, reason, ended) {
 		st.rememberHeldRetroAgent(t.ID)
 		return
 	}
@@ -394,15 +412,17 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 			st.s.Rows = putRow(st.s.Rows, row)
 		}
 		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
-		st.waitAgent(t, step, Owe{Claim: claim, MovedBack: movedBack, Report: carried, Reason: reason}, st.at)
+		st.waitAgent(t, step, Owe{Claim: claim, MovedBack: movedBack, Report: carried, Reason: reason, Fresh: fresh}, st.at)
 		st.tellEnded(ended)
 		return
 	}
-	st.enterReady(t, step, claim, movedBack, carried, reason, ended, false, FailedInput{})
+	st.enterReady(t, step, claim, movedBack, carried, reason, ended, false, FailedInput{}, fresh)
 }
 
-// enterReady raises the entry only after the start's holds and agent wait have cleared.
-func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bool, carried Handoff, reason string, ended Notice, fromAgent bool, failed FailedInput) {
+// enterReady raises the entry only after the start's holds and agent wait have cleared. fresh is the
+// Fresh of the held start a release owes (agentAvailable, awaitAgent): a start held fresh is owed
+// fresh; every move's own entry passes false.
+func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bool, carried Handoff, reason string, ended Notice, fromAgent bool, failed FailedInput, fresh bool) {
 	if !fromAgent {
 		st.mootAgentTask(t.ID, core.EntrySuperseded)
 	}
@@ -432,7 +452,7 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 		st.s.Linked = withoutLinkedDecisions(st.s.Linked)
 	}
 	st.owe(EffectOweTask, Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
-		MovedBack: movedBack, Report: carried, Reason: reason, Failed: failed, FromAgentWait: fromAgent})
+		MovedBack: movedBack, Report: carried, Reason: reason, Failed: failed, FromAgentWait: fromAgent, Fresh: fresh})
 	st.rememberRunningAgent(t, step, claim)
 	st.tellEnded(ended)
 	if step.Phase == Merging && onMainByOwnPullRequest(t) {
@@ -599,6 +619,17 @@ func stepAt(t Task, place int64) (LineStep, bool) {
 	return t.Line[place-1], true
 }
 
+func implementationCompletion(t Task, stands Phase, verdict string) bool {
+	if stands == Implementing {
+		return true
+	}
+	if stands != StepPhase || verdict != VerdictPass {
+		return false
+	}
+	step, _ := stepAt(t, t.At)
+	return step.Implements
+}
+
 // stepRow is the row of the step t stands at: its role's row at t's place, or the zero row rowAt
 // answers where none is kept. The settle of the attestations reads the same row inline
 // (attest.go:1033), and a pull request event reads it through stepRow.
@@ -682,15 +713,6 @@ func rolePlace(t Task, role string) int64 {
 	return 0
 }
 
-func stepOfRole(t Task, role string) int64 {
-	for p := int64(1); p <= int64(len(t.Line)); p++ {
-		if t.Line[p-1].Role == role && isStepPlace(t, p) {
-			return p
-		}
-	}
-	return 0
-}
-
 func stepCount(t Task) int64 {
 	var n int64
 	for p := int64(1); p <= int64(len(t.Line)); p++ {
@@ -702,31 +724,50 @@ func stepCount(t Task) int64 {
 }
 
 func returnTarget(t Task) int64 {
-	for p := int64(1); p < t.At && p <= int64(len(t.Line)); p++ {
-		if t.Line[p-1].Implements && isStepPlace(t, p) {
-			return p
+	if t.At < 2 {
+		return 0
+	}
+	step, _ := stepAt(t, t.At)
+	return int64(ImplementationBefore(int(min(t.At-1, int64(len(t.Line)))), step.Attests, func(place int) bool {
+		return t.Line[place-1].Implements && isStepPlace(t, int64(place))
+	}))
+}
+
+// ImplementationBefore chooses from the n preceding steps. An attesting failure returns to the
+// last implementation; any other failure returns to the first. Zero means none.
+func ImplementationBefore(n int, attests bool, implements func(place int) bool) int {
+	place, advance := 1, 1
+	if attests {
+		place, advance = n, -1
+	}
+	for place >= 1 && place <= n {
+		if implements(place) {
+			return place
 		}
+		place += advance
 	}
 	return 0
 }
 
 // returnRefusal is why a fail that names step n to return to from site is refused, "" where it may.
 // The one task of an issue with no plan rows (ID "") has no step to name, as the engine's
-// returnStep reads an unstored walk.
+// returnStep reads an unstored walk. Each step is named as returnStep named it: by its plan's word
+// (stepWord) in "step N (word)", and in the list of the task's steps as its plan writes it, with its
+// key (stepListWord, plan.Words).
 func returnRefusal(issue string, t Task, site int64, reported Phase, n int64) string {
 	if t.ID == "" {
 		return returnNoPlanWords(n, issue)
 	}
 	if site == 0 {
-		var roles []string
+		var words []string
 		for p := int64(1); p <= int64(len(t.Line)); p++ {
 			if isStepPlace(t, p) {
-				roles = append(roles, t.Line[p-1].Role)
+				words = append(words, stepListWord(t.Line[p-1]))
 			}
 		}
-		return returnNoStepWords(n, t.ID, issue, reported, strings.Join(roles, " "))
+		return returnNoStepWords(n, t.ID, issue, reported, strings.Join(words, " "))
 	}
-	sent := fmt.Sprintf("step %d (%s)", site, t.Line[site-1].Role)
+	sent := fmt.Sprintf("step %d (%s)", site, stepWord(t.Line[site-1]))
 	switch t.Line[site-1].Phase {
 	case Retro:
 		sent = "retro"
@@ -738,7 +779,7 @@ func returnRefusal(issue string, t Task, site int64, reported Phase, n int64) st
 	case n > steps:
 		return returnPastWords(n, t.ID, issue, steps, sent)
 	case n >= site:
-		return returnNotBeforeWords(n, t.Line[n-1].Role, t.ID, issue, sent)
+		return returnNotBeforeWords(n, stepWord(t.Line[n-1]), t.ID, issue, sent)
 	}
 	return ""
 }
@@ -787,24 +828,33 @@ func reportedRun(s State, r Report) (Run, bool) {
 	if r.Claim == "" {
 		return Run{}, false
 	}
-	var found *Run
-	for i, run := range s.Runs {
-		if run.Claim == r.Claim && run.Role == r.Role && run.Entry == r.Entry && r.Entry > 0 {
-			found = &s.Runs[i]
-			break
-		}
+	if found := exactReportRun(s.Runs, r); found != nil {
+		return *found, true
 	}
-	if found == nil {
-		for i, run := range s.Runs {
-			if run.Claim == r.Claim && (found == nil || run.Entry > found.Entry) {
-				found = &s.Runs[i]
-			}
+	var found *Run
+	for i := range s.Runs {
+		run := &s.Runs[i]
+		if run.Claim == r.Claim && (found == nil || run.Entry > found.Entry) {
+			found = run
 		}
 	}
 	if found == nil {
 		return Run{}, false
 	}
 	return *found, true
+}
+
+func exactReportRun(runs []Run, r Report) *Run {
+	if r.Entry <= 0 || r.Claim == "" {
+		return nil
+	}
+	for i := range runs {
+		run := &runs[i]
+		if run.Claim == r.Claim && run.Role == r.Role && run.Entry == r.Entry {
+			return run
+		}
+	}
+	return nil
 }
 
 // ActivePlace says the place of task's line is one of t's active places, where t's current runs
@@ -878,11 +928,8 @@ type ReportSite struct {
 	Ran   bool
 }
 
-// ReportSiteOf is where r is read on s, as report reads it: the task r is read on (scopeTask), its
-// role's place there (rolePlace), and that place's row and run of the role (rowAt, entryRun); for a
-// role its task gives no place, the row and run of that role's run of the highest entry
-// (roleEntryRun). It is false where no task of s is r's. The workflow core's adapter reads a report
-// the step applied on the same site.
+// ReportSiteOf reads the task and place of a report and the latest row and run there.
+// For a role its task gives no place, it reads the row and run of the role's highest entry.
 func ReportSiteOf(s State, r Report) (ReportSite, bool) {
 	ti, found := taskIndex(s.Tasks, scopeTask(s, r))
 	if !found {
@@ -890,14 +937,32 @@ func ReportSiteOf(s State, r Report) (ReportSite, bool) {
 	}
 	t := s.Tasks[ti]
 	place := rolePlace(t, r.Role)
-	row := rowAt(s.Rows, t.ID, place, r.Role)
 	entry, ran := entryRun(s.Runs, t.ID, place, r.Role)
+	if entry.Entry != r.Entry || entry.Claim != r.Claim {
+		if exact := exactReportPlace(s.Runs, t, r); exact != 0 && exact != place {
+			place = exact
+			entry, ran = entryRun(s.Runs, t.ID, place, r.Role)
+		}
+	}
+	row := rowAt(s.Rows, t.ID, place, r.Role)
 	if place == 0 {
 		if entry, ran = roleEntryRun(s.Runs, r.Role); ran {
 			row = rowAt(s.Rows, entry.Task, entry.Place, r.Role)
 		}
 	}
 	return ReportSite{Task: ti, Place: place, Row: row, Entry: entry, Ran: ran}, true
+}
+
+func exactReportPlace(runs []Run, t Task, r Report) int64 {
+	run := exactReportRun(runs, r)
+	if run == nil || run.Task != t.ID {
+		return 0
+	}
+	step, found := stepAt(t, run.Place)
+	if !found || step.Role != run.Role {
+		return 0
+	}
+	return run.Place
 }
 
 func entryRun(runs []Run, task string, place int64, role string) (Run, bool) {

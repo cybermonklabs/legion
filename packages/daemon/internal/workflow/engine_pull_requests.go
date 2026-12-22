@@ -48,7 +48,14 @@ func (e *Engine) HearRepository(ctx context.Context, repo string) {
 // never a task's of <KEY> (dispatch://INFRA-5910 decision 22). It is nil where a task of the
 // issue's plan holds no such branch, or for an issue with no plan rows the branch is not its own
 // (record.StoredPlan.HoldsBranch).
-func (e *Engine) issueForBranch(ctx context.Context, tx pgx.Tx, repo, branch string) (*record.Issue, error) {
+func (e *Engine) issueForBranch(ctx context.Context, tx pgx.Tx, repo string, number int, branch string, recorded *record.PullRequest) (*record.Issue, error) {
+	if recorded != nil && recorded.Task != "" && recorded.Branch == branch {
+		issue, err := e.store.Issue(ctx, tx, recorded.Issue)
+		if err != nil || !record.HoldsPullRequest(issue, recorded, e.sameRepository) {
+			return nil, err
+		}
+		return issue, nil
+	}
 	key, ok := claim.BranchIssue(branch)
 	if !ok {
 		return nil, nil
@@ -61,7 +68,11 @@ func (e *Engine) issueForBranch(ctx context.Context, tx pgx.Tx, repo, branch str
 	if err != nil {
 		return nil, err
 	}
-	if !stored.HoldsBranch(*issue, issue.GitHubRepo, branch) {
+	held := stored.HoldsBranch(*issue, issue.GitHubRepo, branch)
+	if stored != nil {
+		_, held = stored.TaskOfPullRequest(*issue, issue.GitHubRepo, number, branch)
+	}
+	if !held {
 		e.logOnCommit(ctx, "workflow: a pull request on a branch no task of its issue holds is no task's",
 			"issue", issue.Key, "generation", issue.Generation, "branch", branch)
 		return nil, nil

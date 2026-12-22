@@ -154,6 +154,20 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	return nameRunsPullRequest(ctx, tx, issue, pr.Branch, describe)
 }
 
+func UpdateBoundTaskHead(ctx context.Context, tx pgx.Tx, pr PullRequest) error {
+	tag, err := tx.Exec(ctx, `update plan_tasks t set passed_head = $4 from issues i
+		where i.key = $1 and t.issue = i.key and t.generation = i.generation and t.work_number = $2
+		and t.branch = $3 and lower(i.github_repo) = lower($5) and t.passed_head <> $4`,
+		pr.Issue, pr.Number, pr.Branch, pr.HeadSHA, pr.Repo)
+	if err != nil {
+		return fmt.Errorf("update the head of bound pull request %s#%d: %w", pr.Repo, pr.Number, err)
+	}
+	if tag.RowsAffected() != 0 {
+		noteRecordWrite(ctx)
+	}
+	return nil
+}
+
 // nameRunsPullRequest names on each open run of issue's generation on branch the own pull request
 // of issue on that branch (ownOnBranch), by its repository and its number (Run.PullRequest), where
 // the run names another or none, and nothing where the branch holds no own pull request. An ended
@@ -166,6 +180,8 @@ func nameRunsPullRequest(ctx context.Context, tx pgx.Tx, issue, branch, describe
 	}
 	if _, err := tx.Exec(ctx, `update step_starts s set pr_repo = $3, pr_number = $4 from issues i
 		where i.key = $1 and s.issue = $1 and s.branch = $2 and s.run = 'open' and s.generation = i.generation
+			and not exists (select 1 from plan_tasks t where t.issue = s.issue and t.generation = s.generation and t.task = s.task
+				and t.work_number <> 0 and (t.work_number <> $4 or lower(t.work_repo) <> lower($3)))
 			and (s.pr_repo, s.pr_number) is distinct from ($3::text, $4::integer)`, issue, branch, own.Repo, own.Number); err != nil {
 		return fmt.Errorf("%s: name %s#%d on the open runs of %s: %w", describe, own.Repo, own.Number, branch, err)
 	}

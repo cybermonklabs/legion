@@ -52,20 +52,16 @@ func settle(s State, at core.Time) (State, []Effect) {
 // the current generation (unreadable); or it implements and its pass went stale (passMoved).
 // While a task verifies, the pass holds an eligible return instead (returnLacking).
 func returnsLacking(s State, t Task) bool {
-	return s.Attests && !s.Lingers && !onMain(t) &&
+	return s.Attests && !s.Lingers && !t.PullRequestWork && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
 		(readLacksInput(s, t) || implements(t) && unreadable(s, t) || implements(t) && passMoved(s, t))
 }
 
-// rejoinsUnread says whether the settle's last pass rejoins task t of s (rejoinAttester: a new join,
-// its own step runs again): the plan attests, the tree does not linger, t's work is not on main (it
-// stands as on main and holds no task), t passed, or merges and waits for attestation at the merge's
-// gate, implements nothing, and cannot be read (unreadable) or its pass went stale (passMoved).
-// While a task verifies, rejoinAttester holds an eligible rejoin instead.
+// Rejoining writes a branch, so it cannot repair a stale pass of an existing pull request.
 func rejoinsUnread(s State, t Task) bool {
 	return s.Attests && !s.Lingers && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
-		!implements(t) && (unreadable(s, t) || passMoved(s, t))
+		!ownsWork(t) && (unreadable(s, t) || passMoved(s, t))
 }
 
 // passMoved says whether t's pass went stale: t passed or waits at its merge's gate
@@ -297,7 +293,7 @@ func (st *stepping) releaseHeldRetro() {
 			st.holdRetro(ti, t, hold, Notice{})
 			continue
 		}
-		t.State = TaskRunning
+		t.State, t.RetroHeldMovedBack = TaskRunning, false
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		st.s.MovedAt = st.at
 		st.enter(t, false, lastReport(st.s, t), "", Notice{})
@@ -336,6 +332,9 @@ func (st *stepping) joinCarried() {
 	}
 	for ti := range st.s.Tasks {
 		t := st.s.Tasks[ti]
+		if t.PullRequestWork {
+			continue
+		}
 		step, ok := stepAt(t, t.At)
 		if !ok || t.State != TaskRunning || t.Wait != WaitJoin || !t.JoinUnqueued || t.AgentHeldByChildren {
 			continue

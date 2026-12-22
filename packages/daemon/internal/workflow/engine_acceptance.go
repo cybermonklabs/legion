@@ -102,16 +102,15 @@ const (
 
 // architectAct is an act a hold on an issue refuses, named as the request that makes it names it:
 // the sign-off (signOff) and the close of a root (closeRoot), which an acceptance hold refuses
-// (acceptanceHold.refusal), and the move back (backward, an architect's or a worker's) and the
-// owner's stop of a task (taskStopped), which a parent's wait on its children refuses with the
-// sign-off (waitingRefusal).
+// (acceptanceHold.refusal), and the owner's stop of a task (taskStopped), which a parent's wait on
+// its children refuses with the sign-off (waitingRefusal). The move back is the workflow core's to
+// refuse (its backward event).
 type architectAct string
 
 const (
-	actSignOff      architectAct = "sign_off"
-	actCloseRoot    architectAct = "close_root"
-	actBackwardMove architectAct = "request_backward_move"
-	actStopTask     architectAct = "stop_task"
+	actSignOff   architectAct = "sign_off"
+	actCloseRoot architectAct = "close_root"
+	actStopTask  architectAct = "stop_task"
 )
 
 // holdTexts is what one hold acceptanceHeld answers says wherever it is named. holding is the
@@ -310,23 +309,17 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	// The move into merging this sign-off owes takes the obligation (followsSignOff), wherever it
 	// comes: the next move, one past later steps, or a held parent's release. The obligation keeps
 	// this fact's moment, which the workflow core reads as the moment the acceptance step's work
-	// completed (the adapter's rows), at the acceptance's place (acceptedReport).
+	// completed, at the acceptance's own place.
 	if err := e.store.MarkSignedOff(ctx, tx, s.taskID, place, e.now()); err != nil {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.transition(ctx, tx, s, TriggerSignOff, record.TaskPlace{}, report, pr, "")
 }
 
-// acceptedReport is the place of the owner's acceptance on w, the walk of issue's run, the report
-// it accepts, and whether a step stands before the acceptance (acceptedRoleOn): the phases row of
-// the accepted step's role, or, where the acceptance is the task's first step, a row of no role
-// stamped with the issue alone, so the next step is told no report. A line that holds no
-// acceptance is an error, never a first step: the caller's task stands at accepting, so such a line
-// is a broken record, and a sign-off marked at no place binds no move.
 func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.TaskPlace, record.PhaseRow, bool, error) {
-	place, ok := w.PlaceOf(phase.Accepting)
+	place, ok := w.placeIn(phase.Accepting)
 	if !ok {
-		return record.TaskPlace{}, record.PhaseRow{}, false, fmt.Errorf("accept %s: task %s of its line %v has no acceptance", issue.Key, w.Task, w.Line)
+		return record.TaskPlace{}, record.PhaseRow{}, false, fmt.Errorf("accept %s: task %s of its line %v stands at no acceptance", issue.Key, w.Task, w.Line)
 	}
 	accepted, ok := acceptedRoleOn(w, place)
 	if !ok {
@@ -336,14 +329,8 @@ func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return place, report, true, err
 }
 
-// acceptedRoleOn is the role of the step the owner's acceptance at place, its place on w, accepts:
-// the step before that place, by place and never by type, so the step after the sign-off reads the
-// report the owner read. An issue with no plan rows walks today's line on today's steps
-// (todaysWalk), where the review stands before accepting. It is false where the acceptance is the
-// task's first step, as on the line of a task that implements nothing whose one step is the owner's
-// acceptance: the sign-off then accepts no step's report.
 func acceptedRoleOn(w Walk, place record.TaskPlace) (claim.Role, bool) {
-	if place.Position < 2 {
+	if place.Kind != record.PlaceStep || place.Position < 2 || place.Position > len(w.Steps)+1 {
 		return "", false
 	}
 	return claim.Role(w.Steps[place.Position-2].Role), true

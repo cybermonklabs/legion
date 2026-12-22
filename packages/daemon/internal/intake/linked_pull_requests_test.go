@@ -21,6 +21,66 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+func TestBindingReadPreparesAnEarlierKeptReview(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	const repo, number = "sjawhar/legion", 42
+	const project = "CAPTURE"
+	now := time.Now()
+	stream := now.Add(-time.Hour)
+	review := PullRequestReview{Repo: repo, Number: number, ID: 10, Author: "writer"}
+	ctx := WithStreamPositionForTests(t.Context(), project, StreamPoint{Created: stream, Seq: 1}, now)
+	if _, err := ApplyFact(ctx, countedFixturePool(pool), "github", "review-before-bind", review); err != nil {
+		t.Fatal(err)
+	}
+	handler := &holdDeliveryHandler{}
+	read := TaskPullRequestReadDone{PullRequestLinkReadDone: PullRequestLinkReadDone{
+		Issue: "CAPTURE-1", Repo: repo, Number: number, StreamAt: StreamPoint{Created: stream, Seq: 2},
+	}, Generation: 1, Task: "a"}
+	if _, err := ApplyFact(t.Context(), countedFixturePool(pool), "outbox", "bind", read, handler); err != nil {
+		t.Fatal(err)
+	}
+	if handler.reads != 1 {
+		t.Fatalf("the binding prepared %d kept reviews, want one", handler.reads)
+	}
+}
+
+func TestABoundHeadDecodesIndependentlyOfDispatchLinks(t *testing.T) {
+	t.Parallel()
+	const repo, branch = "acme/deploy", "deps/widgets"
+	const number = 6990
+	const prSubject = "notifications.github.acme.deploy.pr.6990"
+	const pushSubject = "notifications.github.acme.deploy.push.branch.deps"
+	consumers := &Consumers{links: newLinkIndex(ghrepo.Renames{})}
+	pr := githubEvent(t, "pr-synchronized.json", "synced-bound", map[string]string{"repo": repo, "head_repo": repo, "head_ref": branch, "number": "6990"})
+	push := githubEvent(t, "push.json", "pushed-bound", map[string]string{"repo": repo, "ref": "refs/heads/" + branch})
+	check := func(bound bool) {
+		t.Helper()
+		gotPR, err := decodeMessage(prSubject, "ACME", linkedRepositories, consumers.links, pr, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := gotPR.Fact.(PullRequestSynchronized); ok != bound {
+			t.Fatalf("bound=%t: pull request decoded as %T", bound, gotPR.Fact)
+		}
+		gotPush, err := decodeMessage(pushSubject, "ACME", linkedRepositories, consumers.links, push, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := gotPush.Fact.(Push); ok != bound {
+			t.Fatalf("bound=%t: push decoded as %T", bound, gotPush.Fact)
+		}
+	}
+	check(false)
+	consumers.SetBoundPullRequest(repo, number, branch)
+	consumers.ReplaceLinks(linkedIssue, []PullRequestLink{{Repo: repo, Number: number}})
+	consumers.SetLinkHead(repo, number, branch)
+	consumers.ReplaceLinks(linkedIssue, nil)
+	check(true)
+	consumers.SetBoundPullRequest(repo, number, "")
+	check(false)
+}
+
 // testdata/dispatch/issue-updated-link-own-repository.json and
 // testdata/dispatch/issue-updated-link-other-repository.json are real Dispatch events: an issue's
 // events of seq 3 (id 1154219, which links a pull request in the issue's own repository, #5481)

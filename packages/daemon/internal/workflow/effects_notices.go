@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/dispatchbody"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -54,7 +53,7 @@ func moveReason(trigger TriggerKind, from, to phase.Phase, by claim.Role, reason
 
 // backwardMoveReason is a worker's backward move as the issue shows it: the phase it left, the one
 // it went to, the role that asked, by (the role running the step left, which backward holds the
-// requester to: at step the role the deployment defines) and that role's own words, or that it
+// requester to: at step the role the issue's plan defines) and that role's own words, or that it
 // gave none.
 func backwardMoveReason(from, to phase.Phase, by claim.Role, reason string) string {
 	asked := fmt.Sprintf("Legion moved this issue from %s back to %s at the %s's request", from, to, by)
@@ -66,25 +65,6 @@ func backwardMoveReason(from, to phase.Phase, by claim.Role, reason string) stri
 		return asked + ": " + reason
 	}
 	return asked + ": " + reason + "."
-}
-
-// backwardReasonRefusal is the refusal code and message for a backward move whose post Dispatch
-// would refuse, and two empty strings for one it takes. The move posts its reason on the issue
-// (moveReason), and Dispatch refuses a body past the bounds it publishes, or one that holds an
-// ask block, on every attempt: refused at the post, the reason would reach no issue and the
-// worker would never learn why. So backward refuses it before anything moves, as closeRoot does a
-// close's reason (api's closeRoot). The text measured is the post the outbox makes, this move's
-// sentence under its marker (record.LongestPost), read by the server's own reader
-// (dispatchbody.Check), so the daemon refuses exactly what Dispatch refuses.
-func backwardReasonRefusal(from, to phase.Phase, by claim.Role, reason string) (string, string) {
-	over := dispatchbody.Check(record.LongestPost(backwardMoveReason(from, to, by, reason)))
-	if over == nil {
-		return "", ""
-	}
-	if dispatchbody.IsDecisionBlock(over) {
-		return "BACKWARD_REASON_DECISION_BLOCK", fmt.Sprintf("the reason holds an ask block, and the move posts the reason on the issue as a message, where nobody can answer one: %s; the move was not applied, so ask again with a reason that states what is wrong rather than asking a question", over)
-	}
-	return "BACKWARD_REASON_TOO_LONG", fmt.Sprintf("the reason makes a message Dispatch refuses: %s; the move was not applied, so ask again with a shorter reason", over)
 }
 
 // notice tells the architect that owns the issue; a notice of no kind (noticeFor's, for a move

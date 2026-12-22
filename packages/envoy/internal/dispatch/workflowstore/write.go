@@ -56,7 +56,7 @@ var (
 // comes with a run: the live hub listens on this channel to mark an open view of the issue's Legion
 // state owed, whose body carries the count IssueRunsRevision reads, and the Legion facts consumer
 // listens on it to compute the issue's stored row again, since a run of a step of a role the
-// deployment defines is an input of that row (legionfacts.WorkflowSignals). PutStep sends it inside
+// issue's plan defines is an input of that row (legionfacts.WorkflowSignals). PutStep sends it inside
 // the write's own transaction, so Postgres delivers it at the commit, to every Dispatch process
 // that listens, and never for a write rolled back; and only where the write appended a tuple, so a
 // write sent again, which sets nothing, sends nothing, and each signal comes with a rise of that

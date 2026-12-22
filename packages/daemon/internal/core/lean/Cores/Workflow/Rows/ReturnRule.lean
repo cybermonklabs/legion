@@ -5,9 +5,9 @@ import Cores.Workflow.Rows.InputsOf
 
 `ReturnRule` states the return of a failed step of a task that implements, a fix or not:
 
-- the work goes where R7 says (`ReturnsTo`): to the step the report names; else to the first step of the type
-  implementation before the failed one; else to the failed step itself, which runs again; its count of returns rises
-  by one;
+- the work goes to the step the report names; otherwise to the last preceding implementation for
+  an attesting step or the first for an ordinary step; if none precedes it, to the failed step itself;
+  the count of returns rises by one;
 - the destination's start is owed or held (one more start of the task among the effects);
 - the phase-finished notice is told, or the owner is told that the task awaits its children;
 - no other task changes, and the failed run ends failed, naming the destination.
@@ -21,12 +21,12 @@ open Workflow Workflow.Rows
 
 set_option linter.unusedSimpArgs false
 
-/-- Where a failure of `t`'s step that names `rt` sends the work, by R7: the step `rt` names where it names one;
-else the first step of the type implementation before `t`'s; else, where none stands before it, `t`'s own step,
-which runs again. -/
+/-- A named return goes to its explicit destination. The default is the preferred preceding
+implementation, or the failed step itself when none precedes it. -/
 def ReturnsTo (t : Task) (rt dest : Int64) : Prop :=
   (0 < rt → dest = rt) ∧
-  (¬ 0 < rt → (∃ j, ImplBefore t j) → ∃ j, dest = Int64.ofNat (j + 1) ∧ ImplBefore t j ∧ ∀ i < j, ¬ ImplBefore t i) ∧
+  (¬ 0 < rt → (∃ j, ImplBefore t j) → ∃ j, dest = Int64.ofNat (j + 1) ∧ ImplBefore t j ∧
+    ∀ i, PreferredImplementation (stepAt t t.«at»).1.attests i j → ¬ ImplBefore t i) ∧
   (¬ 0 < rt → (¬ ∃ j, ImplBefore t j) → dest = t.«at»)
 
 /-- The step's last effect ends its run failed, returning to `dest`. -/
@@ -144,10 +144,12 @@ theorem told_enterReady (n : Notice) (id : String) (st : Stepping) (t : Task) (s
            told_kinds
            omega)
 
-theorem holdsStart_told (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff)
+theorem holdsStart_told (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) {reason : String}
     (hn : (n.kind != "") = true) :
-    ((holdsStart st t mb c n).1 = true ∧ count (isTold n t.id) st < count (isTold n t.id) (holdsStart st t mb c n).2) ∨
-      ((holdsStart st t mb c n).1 = false ∧ count (isTold n t.id) (holdsStart st t mb c n).2 = count (isTold n t.id) st) := by
+    ((holdsStart st t mb c n reason).1 = true ∧
+        count (isTold n t.id) st < count (isTold n t.id) (holdsStart st t mb c n reason).2) ∨
+      ((holdsStart st t mb c n reason).1 = false ∧
+        count (isTold n t.id) (holdsStart st t mb c n reason).2 = count (isTold n t.id) st) := by
   unfold holdsStart holdRetro awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   repeat' split
@@ -163,14 +165,14 @@ set_option maxHeartbeats 2000000 in
 /-- Entering `t` tells the phase-finished notice `n`, or that `t` awaits its children. -/
 theorem told_enter (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
     (hn : (n.kind != "") = true) : count (isTold n t.id) st < count (isTold n t.id) (enter st t mb c reason n) := by
-  have hs := holdsStart_told n (forgetRunningAgent st t.id) t mb c hn
+  have hs := holdsStart_told n (forgetRunningAgent st t.id) t mb c (reason := reason) hn
   rw [show count (isTold n t.id) (forgetRunningAgent st t.id) = count (isTold n t.id) st from count_forget _ _ _] at hs
   have hw := fun x a b d e => told_waitAgent n t.id x a b d e
   have hr := fun a b c' d e f g h i => told_enterReady n t.id a b c' d e f g h i hn
   have hmo := fun x m b => count_mootOwed (isTold n t.id) (moot_not_told n t.id) x m b
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c n = p at hs ⊢
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c n reason = p at hs ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at hs ⊢
   rcases hs with ⟨rfl, hc⟩ | ⟨rfl, hc⟩

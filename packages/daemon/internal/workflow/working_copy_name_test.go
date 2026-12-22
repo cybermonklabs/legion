@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -77,4 +78,30 @@ func TestWorkingCopyNamesTheDirectoryOfItsName(t *testing.T) {
 		t.Errorf("WorkingCopyAtSend of a task branch's task = %q, want %q", got, want)
 	}
 	askedOnce("WorkingCopyAtSend of a task branch's task", question{"LEGION-208.b", repo})
+}
+
+func TestImportedWorkingCopyKeepsItsHeadBranchAtSend(t *testing.T) {
+	t.Parallel()
+	engine := stepEngine(nil)
+	engine.cfg.WorkspaceDir = func(name string, repo ghrepo.Repository) string {
+		return "/work/" + repo.String() + "/" + name
+	}
+	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", Phase: phase.Reviewing}
+	const branch = "legion/LEGION-208.b"
+	w := Walk{Task: "b", Branch: "deps/widgets#1", PullRequestWork: true}
+	at, err := walkWorkingCopy(issue, issue.Phase, w, engine.cfg.WorkspaceDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const offer = "`legion working-copy --branch legion/LEGION-208.b --ref 'deps/widgets#1'`"
+	if got := at.offer; !strings.HasPrefix(got, offer) {
+		t.Fatalf("imported checkout offer = %q, want %q", got, offer)
+	}
+	text := taskOpening(issue, at)
+	_, rest, _ := strings.Cut(text, "\n")
+	repo := ghrepo.MustParse("new/widgets")
+	want := "Working copy: branch deps/widgets#1, directory /work/new/widgets/LEGION-208.b.\n" + rest
+	if got := engine.WorkingCopyAtSendForBranch(text, issue.Key, repo, branch); got != want {
+		t.Fatalf("sent = %q, want %q", got, want)
+	}
 }

@@ -19,6 +19,13 @@ type LinkedPullRequest struct {
 	Branch string
 }
 
+type TaskPullRequestReadDone struct {
+	PullRequestLinkReadDone
+	Generation  uint64
+	Task        string
+	PlanVersion int
+}
+
 // linkIndex is the decoder's index of the pull requests the issues link (decision 17 of the plan
 // of dispatch://INFRA-5910), held in memory beside the repositories GitHub intake hears: each
 // linked pull request by its repository and number, with the issue that links it and its head
@@ -46,6 +53,7 @@ type linkIndex struct {
 	mu      sync.RWMutex
 	// pulls is each linked pull request, keyed by its canonical repository and its number.
 	pulls map[linkKey]linkEntry
+	bound map[linkKey]string
 	// heads counts the linked pull requests on each head branch, keyed by the canonical repository
 	// and the branch: a push names a branch and no number, and two pull requests may stand on one
 	// branch (D1 of dispatch://INFRA-5910).
@@ -101,6 +109,9 @@ func (l *linkIndex) load(linked []LinkedPullRequest) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.pulls, l.heads, l.answered = loaded.pulls, loaded.heads, loaded.answered
+	for key, branch := range l.bound {
+		l.heads[headKey{repo: key.repo, branch: branch}]++
+	}
 }
 
 // replace makes links the links of issue: each pull request issue linked that links does not name
@@ -188,10 +199,14 @@ func (l *linkIndex) drop(key linkKey) {
 	if answered := (linkKey{repo: entry.answered, number: key.number}); entry.answered != "" && l.answered[answered] == key {
 		delete(l.answered, answered)
 	}
-	if entry.branch == "" {
+	l.dropHead(key, entry.branch)
+}
+
+func (l *linkIndex) dropHead(key linkKey, branch string) {
+	if branch == "" {
 		return
 	}
-	head := headKey{repo: key.repo, branch: entry.branch}
+	head := headKey{repo: key.repo, branch: branch}
 	if l.heads[head] <= 1 {
 		delete(l.heads, head)
 		return
@@ -210,11 +225,14 @@ func (l *linkIndex) linked(repo string, number int) (string, bool) {
 	}
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	if len(l.pulls) == 0 {
+	if len(l.pulls) == 0 && len(l.bound) == 0 {
 		return "", false
 	}
 	key := linkKey{repo: l.canonical(repo), number: number}
 	if _, held := l.pulls[key]; held {
+		return repo, true
+	}
+	if _, held := l.bound[key]; held {
 		return repo, true
 	}
 	if held, answered := l.answered[key]; answered {
@@ -290,4 +308,22 @@ func (c *Consumers) SetLinkHead(repo string, number int, branch string) {
 // link: a read of a pull request the index does not hold changes nothing.
 func (c *Consumers) SetLinkRepository(repo string, number int, answered, branch string) {
 	c.links.setRepository(repo, number, answered, branch)
+}
+
+// SetBoundPullRequest keeps task work independent of Dispatch link replacements.
+func (c *Consumers) SetBoundPullRequest(repo string, number int, branch string) {
+	l := c.links
+	key := linkKey{repo: l.canonical(repo), number: number}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.dropHead(key, l.bound[key])
+	if branch == "" {
+		delete(l.bound, key)
+		return
+	}
+	if l.bound == nil {
+		l.bound = make(map[linkKey]string)
+	}
+	l.bound[key] = branch
+	l.heads[headKey{repo: key.repo, branch: branch}]++
 }

@@ -39,7 +39,7 @@ func TestAnUnpushedEditInATasksWorkingCopyHoldsTheIdleRelease(t *testing.T) {
 	}
 	const branch = "legion/WIDGETS-42.d"
 	pushRemoteBranch(t, run.remote, branch, "d.txt")
-	task, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log)
+	task, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, "", req.Log)
 	if err != nil {
 		t.Fatalf("ProvisionTask(%s): %v", branch, err)
 	}
@@ -518,7 +518,7 @@ func TestSnapshotTaskWorkingCopiesFailsWithoutWaitingWhenTaskCopyLockIsHeld(t *t
 	}
 	const branch = "legion/WIDGETS-42.d"
 	pushRemoteBranch(t, run.remote, branch, "d.txt")
-	task, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log)
+	task, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, "", req.Log)
 	if err != nil {
 		t.Fatalf("ProvisionTask(%s): %v", branch, err)
 	}

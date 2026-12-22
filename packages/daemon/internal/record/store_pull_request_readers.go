@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 // pullRequestColumns are the columns of a pull request row, with, in place of a task the table
@@ -35,7 +38,7 @@ const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinke
 // plan rows there reads tasks null, which json_agg gives for no row, so a read tells no plan from
 // a plan by its presence and never by its count of tasks (scanPullRequest).
 const pullRequestPlan = `(select json_build_object('githubRepo', i.github_repo, 'repo', i.repo, 'defaultBranch', i.default_branch, 'tasks',
-	(select json_agg(json_build_object('task', t.task, 'branch', t.branch, 'needs', t.needs, 'state', t.state,
+	(select json_agg(json_build_object('task', t.task, 'branch', t.branch, 'needs', t.needs, 'state', t.state, 'work_repo', t.work_repo, 'work_number', t.work_number,
 	'place', json_build_object('kind', t.running_kind, 'position', t.position)) order by t.task)
 	from plan_tasks t where t.issue = i.key and t.generation = i.generation))
 	from issues i where i.key = pull_requests.issue)`
@@ -67,11 +70,12 @@ type pullRequestRow struct {
 // and the rule of the issue's own branch (StoredPlan.HoldsBranch of a nil plan), and has a merge.
 func (row *pullRequestRow) classify(issue Issue, plan *StoredPlan) {
 	row.Task, row.mergeTask, row.hasMerge = "", "", true
-	if plan != nil {
-		row.Task, _ = plan.TaskOfBranch(issue, row.Repo, row.Branch)
+	if plan == nil {
+		row.held = plan.HoldsBranch(issue, row.Repo, row.Branch)
+	} else {
+		row.Task, row.held = plan.TaskOfPullRequest(issue, row.Repo, row.Number, row.Branch)
 		row.mergeTask, row.hasMerge = plan.MergingTask()
 	}
-	row.held = plan.HoldsBranch(issue, row.Repo, row.Branch)
 	row.ownRepo = inIssueRepository(issue, row.Repo)
 	row.noPlan = plan == nil
 	row.taskBase = issue.DefaultBranch
@@ -419,6 +423,23 @@ func (s *Postgres) PullRequestByNumber(ctx context.Context, tx pgx.Tx, repo stri
 		return nil, fmt.Errorf("read pull request %s#%d: %w", repo, number, err)
 	}
 	return pr, nil
+}
+
+// BoundPullRequests loads the heads intake cannot route by a Legion branch name.
+func BoundPullRequests(ctx context.Context, tx pgx.Tx, project string) ([]PullRequest, error) {
+	rows, err := tx.Query(ctx, `select p.issue, p.repo, p.number, p.branch
+		from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation
+		join pull_requests p on p.issue = t.issue and p.number = t.work_number and p.branch = t.branch
+		where i.project = $1 and t.work_number <> 0 and t.branch <> ''
+		and lower(p.repo) = lower(i.github_repo)`, project)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (PullRequest, error) {
+		var pr PullRequest
+		err := row.Scan(&pr.Issue, &pr.Repo, &pr.Number, &pr.Branch)
+		return pr, err
+	})
 }
 
 func (s *Postgres) OpenPullRequestsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch string) ([]PullRequest, error) {
@@ -1028,9 +1049,9 @@ func latestRunPullRequest(ctx context.Context, tx pgx.Tx, task TaskID, place Tas
 func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	var scanned pullRequestRow
 	pr := &scanned.PullRequest
-	var plan, failing, cancelled, checkRuns, statuses, pushes, moves, run, conflictRead, mergeForward, forwardRead, conflictNotice, reviewDecision []byte
+	var planJSON, failing, cancelled, checkRuns, statuses, pushes, moves, run, conflictRead, mergeForward, forwardRead, conflictNotice, reviewDecision []byte
 	var mergedAt, draftAt, draftChangedAt *time.Time
-	if err := row.Scan(&pr.Issue, &plan, &pr.Linked, &pr.Repo, &pr.Number, &pr.Branch, &pr.Base, &pr.BaseMoved, &pr.HeadSHA,
+	if err := row.Scan(&pr.Issue, &planJSON, &pr.Linked, &pr.Repo, &pr.Number, &pr.Branch, &pr.Base, &pr.BaseMoved, &pr.HeadSHA,
 		&pr.HeadUpdatedAt, &pr.Draft, &draftAt, &draftChangedAt, &failing, &cancelled, &checkRuns, &pr.Generation, &pr.Snapshot, &statuses,
 		&pushes, &moves, &run, &pr.ReviewSeen.ID, &pr.ReviewSeen.SubmittedAt, &pr.State,
 		&pr.CheckedHead, &pr.Mergeability, &pr.MergeState, &pr.ReviewsRequested, &pr.HeadChecks, &pr.NullMergeableReads,
@@ -1048,17 +1069,19 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 		Repo          string `json:"repo"`
 		DefaultBranch string `json:"defaultBranch"`
 		Tasks         *[]struct {
-			Task   string    `json:"task"`
-			Branch string    `json:"branch"`
-			Needs  []string  `json:"needs"`
-			State  TaskState `json:"state"`
-			Place  struct {
+			Task       string    `json:"task"`
+			Branch     string    `json:"branch"`
+			Needs      []string  `json:"needs"`
+			State      TaskState `json:"state"`
+			WorkRepo   string    `json:"work_repo"`
+			WorkNumber int64     `json:"work_number"`
+			Place      struct {
 				Kind     string `json:"kind"`
 				Position int    `json:"position"`
 			} `json:"place"`
 		} `json:"tasks"`
 	}
-	if err := json.Unmarshal(plan, &of); err != nil {
+	if err := json.Unmarshal(planJSON, &of); err != nil {
 		return nil, fmt.Errorf("decode the plan of %s: %w", pr.Issue, err)
 	}
 	var stored *StoredPlan
@@ -1067,6 +1090,13 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 		for i, task := range *of.Tasks {
 			tasks[i] = PlanTask{Task: task.Task, Branch: task.Branch, Needs: task.Needs, State: task.State,
 				Place: TaskPlace{Kind: task.Place.Kind, Position: task.Place.Position}}
+			if task.WorkNumber != 0 {
+				repo, err := ghrepo.Parse("task pull request", task.WorkRepo)
+				if err != nil {
+					return nil, err
+				}
+				tasks[i].PullRequest = plan.PullRequest{Repo: repo, Number: task.WorkNumber}
+			}
 		}
 		stored = &StoredPlan{Tasks: tasks}
 	}

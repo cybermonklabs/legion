@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -195,6 +196,9 @@ type DispatchIssue struct {
 	// links are replaced from an observation that named them alone.
 	Links      []PullRequestLink
 	LinksKnown bool
+	// OpenedFor is the pull request for which Dispatch opened the issue (dispatch.OpenedFor), read
+	// with the links: the zero value where the observation names none or does not name the links.
+	OpenedFor dispatch.OpenedFor
 	// Observed is a fact made from Dispatch's view of an issue the workflow did not record when the
 	// fact was prepared (ObservedIssue), not from one event, so no actor is known to have written
 	// its state. It reaches only an issue still unrecorded when it applies, and only while no later
@@ -364,23 +368,38 @@ func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 	return DispatchIssue{Key: issue.Key, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
 		Labels: issue.Labels, ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.Claim.Holder(),
-		ClaimKnown: !issue.ClaimUnread, Links: links, LinksKnown: linksKnown, Observed: true}
+		ClaimKnown: !issue.ClaimUnread, Links: links.Links, LinksKnown: linksKnown, OpenedFor: links.OpenedFor, Observed: true}
 }
 
-// DetailLinks is each pull request the external links of issue, Dispatch's row of it
-// (dispatch.Client.IssueRow), name (pullRequestLink), each once, in Dispatch's order, nil for
-// none, and whether the row named its links at all (dispatch.Issue.LinksKnown): the links an
-// event's decode reads from its external_links (issueEventLinks), read from the row. The boot
-// reads each running issue's links from it.
-func DetailLinks(issue dispatch.Issue) ([]PullRequestLink, bool) {
+// DetailLinks keeps the import marker beside the ordinary pull request links, since neither is
+// known when Dispatch did not read the issue's external links.
+func DetailLinks(issue dispatch.Issue) (IssueLinks, bool) {
 	if !issue.LinksKnown {
-		return nil, false
+		return IssueLinks{}, false
 	}
 	var links []PullRequestLink
 	for _, link := range issue.Links {
 		links = appendPullRequestLink(links, link.URL)
 	}
-	return links, true
+	return IssueLinks{Seq: issue.LastSeq, Links: links, OpenedFor: issue.OpenedFor}, true
+}
+
+func (i DispatchIssue) OpenedForOr(held plan.PullRequest) plan.PullRequest {
+	if !i.LinksKnown {
+		return held
+	}
+	return OpenedPullRequest(i.OpenedFor)
+}
+
+func OpenedPullRequest(opened dispatch.OpenedFor) plan.PullRequest {
+	if opened.Number == 0 {
+		return plan.PullRequest{}
+	}
+	repo, err := ghrepo.Parse("opened pull request repository", opened.Repo)
+	if err != nil {
+		return plan.PullRequest{}
+	}
+	return plan.PullRequest{Repo: repo, Number: opened.Number}
 }
 
 // OwnStatusWrite is the event the daemon's own status write makes, as the Dispatch consumer
@@ -2610,22 +2629,18 @@ func (f SignOff) StaleEntry(now record.StepEntry) *Refusal {
 	return staleEntry("SIGNOFF_STALE_ENTRY", "the sign-off", f.Issue, f.Entry, now, "Read the evidence of the run that stands before you sign it off. This sign-off changed nothing.")
 }
 
-// Request is the architect's move from accepting alone (Requester claim.RoleArchitect): a phase
-// worker's move is judged by its role (workflow's backwardRefusal).
+// Request is the architect's move from accepting alone (Requester claim.RoleArchitect), judged here
+// on its ownership of the issue alone: the workflow core fences its generation and the run of
+// accepting its route read (BACKWARD_STALE_GENERATION, BACKWARD_STALE_ENTRY), so the request names
+// no generation for requestRefusal to judge. A phase worker's move is judged by the core.
 func (f BackwardMove) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "request_backward_move"},
+	return Request{Issue: f.Issue, By: f.By, Owners: record.OwnerAbove, Operation: "request_backward_move"},
 		f.Requester == claim.RoleArchitect
 }
 
-func (f BackwardMove) StaleGeneration(now uint64) *Refusal {
-	return staleGeneration("BACKWARD_STALE_GENERATION", "the backward move", f.Issue, f.Generation, now, "Read the issue again before you move it back. This move changed nothing.")
-}
-
-func (f BackwardMove) ReadEntry() record.StepEntry { return f.Entry }
-
-func (f BackwardMove) StaleEntry(now record.StepEntry) *Refusal {
-	return staleEntry("BACKWARD_STALE_ENTRY", "the backward move", f.Issue, f.Entry, now, "Read the run that stands before you move it back. This move changed nothing.")
-}
+// StaleGeneration is never asked: the request names no generation (Request), and the workflow core
+// judges the move's own (Generation) in its words.
+func (f BackwardMove) StaleGeneration(uint64) *Refusal { return nil }
 
 // Request is the architect's retry_or_escalate; the operator's retry carries no claim (By "").
 func (f RetryOrEscalate) Request() (Request, bool) {
@@ -2761,6 +2776,12 @@ type ClaimFailed struct {
 	// newer look, and its zero look tells the workflow that, on an issue working its next change,
 	// the pending task, not the look the claim served, owns the failure.
 	PendingLook *supervise.CheckLook `json:",omitempty"`
+	// StartRow names the attempt that failed: the outbox start row the claim's launch ran for
+	// (supervise.Claim.LastStartRow), which a relaunch raises and every report of the same failure
+	// keeps, the boot's replay of it among them. The workflow core takes the failure once per attempt
+	// (workflow's workerLostKey); 0 for a claim no start row ran for, or a fact an older daemon
+	// recorded, each report of which is a failure of its own.
+	StartRow int64 `json:",omitzero"`
 }
 
 func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
@@ -2787,7 +2808,7 @@ func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 	}
 	return ClaimFailed{Issue: c.Issue, Role: c.Role, Claim: NamedClaim(c), Reason: c.Failure, PodEnd: c.PodEnd,
 		Death: c.LastDeathCause, StartFailure: c.LastStartFailure,
-		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook}
+		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook, StartRow: c.LastStartRow}
 }
 
 // NamedClaim is the claim a fact of c names beside its role (ClaimFailed.Claim, ClaimReady.Claim,
@@ -3066,8 +3087,9 @@ type BootLinks struct {
 // row of the issue (DetailLinks), at Seq, that row's last_seq: an event the record applied since,
 // at a higher sequence, keeps its own links.
 type IssueLinks struct {
-	Seq   int64
-	Links []PullRequestLink
+	Seq       int64
+	Links     []PullRequestLink
+	OpenedFor dispatch.OpenedFor
 }
 
 func (DaemonBooted) namedIssue() (string, bool) { return "", false }

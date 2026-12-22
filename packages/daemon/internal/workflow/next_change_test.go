@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -794,6 +795,71 @@ func TestADefectReportedInTheRetroStartsNothingBeforeTheMerge(t *testing.T) {
 	}
 }
 
+func TestLegacyRetroDefectsBelongToTheRecordedWorker(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Retro, "retro")
+	coder := wakeTokenOf(t, waitRoot, "coder")
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		if prior, found, err := records.LatestRun(t.Context(), tx, waitRoot, record.StepPlace{Task: "default", Kind: record.PlaceRetro}); err != nil {
+			return err
+		} else if found && prior.Mark == record.RunOpen {
+			if _, _, err := records.EndRun(t.Context(), tx, prior.Ref, ""); err != nil {
+				return err
+			}
+		}
+		task := storedTaskID(t, tx, records, waitRoot, waitGeneration, "default")
+		_, err := records.StartRun(t.Context(), tx, task, record.TaskPlace{Kind: record.PlaceRetro}, record.RunStart{
+			Claim: coder, StartedAt: rig.now,
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: "legacy-retro", Kind: record.PlaceRetro, Role: "coder", Task: "default",
+					Agent: string(coder), Generation: ref.Generation()}
+			},
+		})
+		return err
+	})
+	fact := intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: wakeTokenOf(t, waitRoot, claim.RoleImplementer),
+		Text: "The retry never stops.", Head: headOne}
+	if result := rig.fact(fact); result.Refusal == nil || result.Refusal.Code != "DEFECT_CALLER_NOT_ALLOWED" {
+		t.Fatalf("the earlier implementer reported %+v; want the recorded retro worker alone", result)
+	}
+	fact.Role, fact.By = "coder", coder
+	if result := rig.fact(fact); result.Refusal != nil || result.Defect == nil {
+		t.Fatalf("the recorded retro worker reported %+v; want the defect recorded", result)
+	}
+}
+
+func seedTaskRetroForDefect(t *testing.T, rig *waitRig, generation uint64, task string, worker claim.Role) claim.Token {
+	t.Helper()
+	token := wakeTokenOf(t, waitRoot, worker)
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		runs, err := records.OpenRuns(ctx, tx, []string{waitRoot})
+		if err != nil {
+			return err
+		}
+		// Replacing the default plan does not retire its already-started retro run.
+		for _, run := range runs {
+			if run.Ref.Generation() == generation && run.Ref.Kind() == record.PlaceRetro {
+				if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+					return err
+				}
+			}
+		}
+		id := storedTaskID(t, tx, records, waitRoot, generation, task)
+		_, err = records.StartRun(ctx, tx, id, record.TaskPlace{Kind: record.PlaceRetro}, record.RunStart{
+			Claim: token, StartedAt: rig.now,
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: "retro-" + task, Kind: record.PlaceRetro, Role: string(claim.RoleImplementer),
+					Task: task, Agent: string(token), Generation: ref.Generation()}
+			},
+		})
+		return err
+	})
+	return token
+}
+
 // An issue holds at most maxOpenDefects open reported defects. The report past them is refused
 // 409 DEFECT_LIMIT_REACHED and records nothing, since each open defect is rendered whole into
 // close-wait.md and carried by the next change, and no bound let a role grow both without end.
@@ -803,13 +869,14 @@ func TestAnIssueHoldsAtMostItsLimitOfOpenDefects(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Retro, "retro")
-	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"})
+	implementer := wakeTokenOf(t, waitRoot, claim.RoleImplementer)
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: implementer})
 	report := func(text string) intake.Result {
-		return rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: "implementer-claim", Text: text, Head: headOne})
+		return rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: implementer, Text: text, Head: headOne})
 	}
 	for n := 1; n <= maxOpenDefects; n++ {
 		if result := report(fmt.Sprintf("Defect number %d.", n)); result.Refusal != nil || result.Defect == nil {
-			t.Fatalf("report %d = %+v, want it recorded below the limit", n, result)
+			t.Fatalf("report %d = %+v (refusal %+v), want it recorded below the limit", n, result, result.Refusal)
 		}
 	}
 	if result := report("One defect too many."); result.Refusal == nil || result.Refusal.Code != "DEFECT_LIMIT_REACHED" || result.Refusal.Status != 409 {
@@ -1109,7 +1176,7 @@ func issuePhaseRow(t *testing.T, rig *waitRig, key string, role claim.Role) stru
 
 // A return carries each open defect reported in its generation for the task it returns, and each
 // start of that task's work names it until the generation's merge, which marks it merged. On a root
-// with no plan rows, the retro's return names the defect in the implementer's start, and the merge
+// running the default plan, the retro's return names the defect in the implementer's start, and the merge
 // marks it merged, so no next change starts and the issue closes when the rest of the close passes.
 // On a plan whose task a needs task b, done, and returns out of its retro: the owner's stop of a and
 // a version that changes it restart a, and that restart's start names the defect again; a version
@@ -1122,14 +1189,15 @@ func issuePhaseRow(t *testing.T, rig *waitRig, key string, role claim.Role) stru
 func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 	t.Parallel()
 	const text = "The retry never stops past its budget."
-	t.Run("a root with no plan rows", func(t *testing.T) {
+	t.Run("a root running the default plan", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, "")
 		rig.seedRoot(phase.Retro, "retro")
-		seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"})
-		if result := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: "implementer-claim", Text: text,
+		implementer := wakeTokenOf(t, waitRoot, claim.RoleImplementer)
+		seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: implementer})
+		if result := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: implementer, Text: text,
 			Head: headOne}); result.Refusal != nil || result.Defect == nil {
-			t.Fatalf("the report in retro = %+v, want it recorded", result)
+			t.Fatalf("the report in retro = %+v (refusal %+v), want it recorded", result, result.Refusal)
 		}
 
 		if result := rig.fact(intake.BackwardMove{Issue: waitRoot, Requester: claim.RoleImplementer, To: phase.Implementing,
@@ -1197,9 +1265,10 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 		rig := newWaitRig(t, "")
 		rig.seedRoot(phase.Retro, "retro")
 		planOfAB(t, rig, record.TaskPlace{Kind: record.PlaceRetro})
-		reported := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: "implementer-claim", Text: text, Head: headOne})
+		retroWorker := seedTaskRetroForDefect(t, rig, waitGeneration, "a", "impl-a")
+		reported := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: retroWorker, Text: text, Head: headOne})
 		if reported.Refusal != nil || reported.Defect == nil {
-			t.Fatalf("the report in a's retro = %+v, want it recorded", reported)
+			t.Fatalf("the report in a's retro = %+v (refusal %+v), want it recorded", reported, reported.Refusal)
 		}
 		mustTake(t, "the retro's return of a", rig.fact(intake.BackwardMove{Issue: waitRoot, Requester: claim.RoleImplementer, To: phase.Implementing,
 			Task: "a", Reason: "check c-after has no pass at the head"}))
@@ -1328,9 +1397,16 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 		mustTake(t, "the return out of the merge", rig.fact(intake.BackwardMove{Issue: waitRoot, Requester: claim.RoleMerger, To: phase.Implementing,
 			Task: "a", Reason: "the head GitHub shows is not the head this merger read"}))
 
-		starts = startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a")
+		// The merger's move back preserves the queued retro start (RetroRun) from a's move into
+		// merging. The return queues one implementation start for a alongside that retro start.
+		all := startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a")
+		retros := slices.DeleteFunc(slices.Clone(all), func(start record.SuperviseRequest) bool { return start.RetroRun == 0 })
+		starts = slices.DeleteFunc(all, func(start record.SuperviseRequest) bool { return start.RetroRun != 0 })
+		if len(retros) != 1 {
+			t.Fatalf("a's retro starts after the return = %+v, want the retro beside the merge's one: the merger's return ends no retro", retros)
+		}
 		if len(starts) != 1 || starts[0].Entry <= restarted {
-			t.Fatalf("a's implementer starts after the return = %+v, want the return's alone, past the restart's entry %d", starts, restarted)
+			t.Fatalf("a's implementer starts of its step after the return = %+v, want the return's alone, past the restart's entry %d", starts, restarted)
 		}
 		if !strings.Contains(starts[0].Task, named(first, text)) {
 			t.Fatalf("the return's start of a = %q, want it to name defect %d, which the restart carries for a", starts[0].Task, first)
@@ -1482,10 +1558,11 @@ func TestAReasonAfterTheLastStepWaitsForTheChangeAfter(t *testing.T) {
 	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 	rig.started(waitRoot, changeGeneration, 1)
 	rig.standIn(waitRoot, phase.Retro, "retro")
-	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"})
-	if result := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: "implementer-claim", Text: "The page is blank.",
+	implementer := wakeTokenOf(t, waitRoot, claim.RoleImplementer)
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: implementer})
+	if result := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: implementer, Text: "The page is blank.",
 		Head: headTwo}); result.Refusal != nil || result.Defect == nil {
-		t.Fatalf("the report in the change's retro = %+v, want it recorded", result)
+		t.Fatalf("the report in the change's retro = %+v (refusal %+v), want it recorded", result, result.Refusal)
 	}
 	rows := rig.defectRows(waitRoot)
 	if len(rows) != 2 || rows[1].kind != record.DefectKindDefect || rows[1].carriedBy != 0 {
@@ -3002,7 +3079,8 @@ func TestAProductionClaimFailureKeepsItsPendingWorkIdentity(t *testing.T) {
 // Nor can a failure naming a closed assessment, another merge's check, the check the change
 // started from, an unknown opening or another claim. Each leaves the assessment and phase alone.
 // The active issue's architect is told which look failed, but parked and lingering exits stay silent.
-// Pending non-look work owns its failure; a served phase also owns it with no pending delivery.
+// Pending non-look work owns its failure; a served phase also owns it with no pending delivery, and
+// a phase worker's failure does not create a hold (worker_lost).
 func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 	t.Parallel()
 	inTesting := func(t *testing.T, rig *waitRig) {
@@ -3076,12 +3154,13 @@ func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 				lingerTree(t, rig)
 				return &supervise.Delivery{CheckLook: supervise.CheckLook{Look: origin.Looks, OpenedAt: origin.OpenedAt}}
 			}},
-		{name: "a served phase with no pending delivery", want: phase.Held,
+		// worker_lost handles the served phase's failure without a hold, leaving it in testing.
+		{name: "a served phase with no pending delivery", want: phase.Testing,
 			pending: func(t *testing.T, rig *waitRig, _ record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
 				inTesting(t, rig)
 				return nil
 			}},
-		{name: "a pending phase delivery", want: phase.Held,
+		{name: "a pending phase delivery", want: phase.Testing,
 			pending: func(t *testing.T, rig *waitRig, _ record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
 				inTesting(t, rig)
 				return &supervise.Delivery{Phase: phase.Testing, Generation: changeGeneration, Entry: 1}

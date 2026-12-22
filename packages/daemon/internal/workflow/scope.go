@@ -454,7 +454,7 @@ func pullRequestScopeIn(issue record.Issue, stored *record.StoredPlan, pr record
 // record.PullRequest.Task). False where no one task of stored holds the branch, and for a pull
 // request of another repository (scopeOn).
 func pullRequestScopeOn(issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) (TaskScope, bool) {
-	task, ok := stored.TaskOfBranch(issue, pr.Repo, pr.Branch)
+	task, ok := stored.TaskOfPullRequest(issue, pr.Repo, pr.Number, pr.Branch)
 	if !ok {
 		return TaskScope{}, false
 	}
@@ -770,56 +770,6 @@ func actScopeWith(issue record.Issue, stored *record.StoredPlan, task string, at
 		return standing[0], true, nil
 	}
 	return TaskScope{}, false, intake.TaskRequired(issue.Key, ids, at)
-}
-
-// backwardScope is the scope a move back (fact) is read on: the owner's, at accepting, on the task
-// it names or the one task there (actScopeWith); a phase worker's on the task its route names
-// (intake.BackwardMove.Task), else the task of the run its claim runs (claimRunTask), else the
-// plan's task that merges. The owner's
-// move that names no task while none stands at accepting is read on the task that merges, whose
-// phase the table's guard (or waitingRefusal) refuses as before. A run with no plan rows is its
-// issue, which holds no task, so a move that names one, the owner's or a phase worker's, is refused
-// (intake.TaskOfNoPlan).
-func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.BackwardMove) (TaskScope, *intake.Refusal, error) {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	switch {
-	case err != nil:
-		return TaskScope{}, nil, err
-	case stored == nil && fact.Task != "":
-		return TaskScope{}, intake.TaskOfNoPlan(issue.Key, fact.Task), nil
-	case stored == nil:
-		return noPlanScope(issue), nil, nil
-	}
-	if fact.Requester == claim.RoleArchitect {
-		s, ok, refusal := actScopeWith(issue, stored, fact.Task, phase.Accepting)
-		if refusal != nil {
-			return s, refusal, nil
-		}
-		if ok {
-			s, err := scopeWithRun(ctx, e.store, tx, s)
-			return s, nil, err
-		}
-		s, err = mergingScopeOn(issue, stored)
-		s, err = scopeWithRunResult(ctx, e.store, tx, s, err)
-		return s, nil, err
-	}
-	task := fact.Task
-	if task == "" {
-		// The task of the run the mover's claim runs, its open run else its latest at the issue's
-		// generation (claimRunTask); a claim that runs none is read on the task that merges.
-		if task, _, err = claimRunTask(ctx, e.store, tx, issue, fact.By); err != nil {
-			return TaskScope{}, nil, err
-		}
-	}
-	if task != "" {
-		if s, ok := scopeOn(issue, stored, task); ok {
-			s, err := scopeWithRun(ctx, e.store, tx, s)
-			return s, nil, err
-		}
-	}
-	s, err := mergingScopeOn(issue, stored)
-	s, err = scopeWithRunResult(ctx, e.store, tx, s, err)
-	return s, nil, err
 }
 
 // heldScope is the scope of the held task an owner's decision on a hold is of (retryOrEscalate):
