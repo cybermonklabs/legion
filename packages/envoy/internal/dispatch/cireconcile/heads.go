@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/go-github/v93/github"
@@ -31,8 +33,11 @@ const maxPages = 100
 // (cistore's Writer.CarriesHead), which can leave uncarried a head one record carries, and names
 // the stop of a stopped record under the asked key. ReadHead reads the record under the one key the
 // pass's writes go to, before them and after them, for the repair log (noteRepair), and the start
-// read's records (readStart), each judged alone (cistore's HeadRecord); ReadMarks is what the pass
-// asks as it begins, to tell the listener it runs beside (Pass). HasRecord is whether the bucket
+// read's records (readStart), each judged alone (cistore's HeadRecord). ReadHeadFromLeader reads
+// that record after the writes from the bucket's leader where the answer could stamp the head,
+// since that read decides the stamp and a copy of the bucket can answer a direct get one write
+// behind (takeUpHead). ReadMarks is what the pass asks as it begins, to tell the listener it runs
+// beside (Pass). HasRecord is whether the bucket
 // holds a record of a head at all, and when its newest key was put, and MaxAge how long after its
 // latest put the bucket keeps a key: from the two the pass keeps when a head's record expires
 // (ci_record_expires_at, checkExpired), and a head whose record is gone marks its issues
@@ -49,6 +54,7 @@ type Writer interface {
 	RecordStatus(context.Context, contracts.StatusObservation) (bool, error)
 	CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error)
 	ReadHead(owner, repo, number, sha string) (cistore.HeadRecord, error)
+	ReadHeadFromLeader(owner, repo, number, sha string) (cistore.HeadRecord, error)
 	HasRecord(ctx context.Context, owner, repo, number, sha string) (exists bool, created time.Time, err error)
 	MaxAge() (time.Duration, error)
 	ReadMarks(ctx context.Context, now, since time.Time, cursor cistore.MarksCursor) (cistore.Marks, error)
@@ -124,6 +130,108 @@ type headAnswer struct {
 	runs     []github.CheckRun
 	suites   []github.CheckSuite
 	statuses []github.RepoStatus
+
+	statusesUnread bool
+}
+
+// namesPull reports whether GitHub's answer shows the listener's webhook route of repository
+// owner/repo attributing every one of this head's later check deliveries to its pull request
+// number: the answer holds a check run or a check suite, and each of them names that pull request.
+// Each is read in the listener's order (contracts' GithubCIObservations): the pull requests it
+// lists first, and its head branch only where it lists none. A check suite names the pull request
+// where it lists a pull request of that number whose base repository is owner/repo, or where it
+// lists no pull request and its head branch is refs/pull/<number>/head, a ref only the pull
+// request's own base repository holds; a check run names it where it lists such a pull request, or
+// where it lists no pull request and its own suite, found by id among the answer's suites, is on
+// that ref, whatever that suite lists: the listener reads a run's own pull_requests and then its
+// check_suite.head_branch, never its suite's pull requests, and GitHub's listing of check runs
+// names a run's suite by its id alone. A suite or run that lists pull requests, none of them this
+// one, does not name it, whatever its head branch: the listener records its deliveries under the
+// pull requests it lists. That is the listener's attribution rule (contracts' githubCIPullRequests
+// and githubCIHeadBranchPullRequest), narrowed to the repository read: on a fork GitHub lists the
+// parent repository's pull request on the fork's suites, and no delivery of the parent reaches the
+// listener, so only a pull request whose base is the repository the pass read counts. It asks every
+// run and suite, not one: a fork's head can hold a suite on refs/pull/<number>/head beside GitHub
+// Actions' suite on the fork's branch, which names no pull request, so a rerun there reaches the
+// listener attributed to nothing. owner/repo is the name GitHub gives the repository
+// (learnGitHubName); a base is compared with it without letter case, and a pull request with no
+// base repository URL does not count.
+func (a headAnswer) namesPull(owner, repo string, number int) bool {
+	branch := "refs/pull/" + strconv.Itoa(number) + "/head"
+	// names reports whether a run or a suite that lists pulls, on headBranch, names the pull
+	// request, in the listener's order.
+	names := func(pulls []*github.PullRequest, headBranch string) bool {
+		if len(pulls) > 0 {
+			return listsPullOf(pulls, owner, repo, number)
+		}
+		return headBranch == branch
+	}
+	// suiteBranch is the head branch of the answer's suite of that id, and "" where the answer
+	// holds no suite of that id.
+	suiteBranch := func(id int64) string {
+		for i := range a.suites {
+			if a.suites[i].GetID() == id {
+				return a.suites[i].GetHeadBranch()
+			}
+		}
+		return ""
+	}
+	named, unnamed := 0, 0
+	for i := range a.suites {
+		if names(a.suites[i].PullRequests, a.suites[i].GetHeadBranch()) {
+			named++
+		} else {
+			unnamed++
+		}
+	}
+	for i := range a.runs {
+		if names(a.runs[i].PullRequests, suiteBranch(a.runs[i].GetCheckSuite().GetID())) {
+			named++
+		} else {
+			unnamed++
+		}
+	}
+	return named > 0 && unnamed == 0
+}
+
+// listsPullOf reports whether pulls, the pull requests GitHub listed on a check run or a check
+// suite, holds pull request number of repository owner/repo: one of that number whose base
+// repository's API URL has a path that ends /repos/<owner>/<repo>, compared without letter case.
+func listsPullOf(pulls []*github.PullRequest, owner, repo string, number int) bool {
+	suffix := "/repos/" + owner + "/" + repo
+	for _, pull := range pulls {
+		if pull.GetNumber() != number {
+			continue
+		}
+		base, err := url.Parse(pull.GetBase().GetRepo().GetURL())
+		if err != nil {
+			continue
+		}
+		if path := base.Path; len(path) >= len(suffix) && strings.EqualFold(path[len(path)-len(suffix):], suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// empty reports whether GitHub answered no check run, no check suite and no commit status, the
+// statuses counted only where the read asked for them: a token that holds no Commit statuses asks
+// none (readWhole). A failed status listing is takeUpHead's own condition (statusesUnread), not
+// empty's.
+func (a headAnswer) empty() bool {
+	return len(a.runs) == 0 && len(a.suites) == 0 && len(a.statuses) == 0
+}
+
+// pending reports whether a commit status GitHub answered is pending: an end the record does not
+// hold, since the record keeps no pending status (recordStatuses), and which no webhook brings,
+// since the listener records no status.
+func (a headAnswer) pending() bool {
+	for i := range a.statuses {
+		if a.statuses[i].GetState() == "pending" {
+			return true
+		}
+	}
+	return false
 }
 
 // readWhole reads head from GitHub whole -- every page of its check runs and its check suites,
@@ -157,6 +265,7 @@ func (r *Reconciler) readWhole(ctx context.Context, head pullHead, c *counts) (h
 		}
 		r.statusesUnread(ctx, head, err)
 		answer.statuses = nil
+		answer.statusesUnread = true
 	}
 	return answer, nil
 }

@@ -471,7 +471,7 @@ pass setup "recorded a pass of k1 on $key at ${key_commits[*]} and on $fork_key 
 # 5. #97 opened at Y, delivered once A's intake has bound its durable, which takes new messages
 # only.
 await_line setup "process A's intake binds its durable" "${pid_of[a]}" "$work/process-a.log" \
-  'msg="dispatch delivery: NATS consumer bound".* subject=notifications\.github\.>'
+  'msg="dispatch delivery: NATS consumer bound".* name=delivery-events( |$)'
 deliver opened 97 "${sha[Y]}" open "Dispatch: $key"
 wait_value 30 "select ($(head_of 97)) || ' ' || (select (count(*) >= 1)::text from applied_deliveries where effect = 'pull_request_head')" \
   "open|${sha[Y]}|$key true" ||
