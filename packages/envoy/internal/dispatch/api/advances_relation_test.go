@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -364,7 +365,7 @@ func listedIssueKeys(t *testing.T, handler http.Handler, target string) []string
 	if response.Code != http.StatusOK {
 		t.Fatalf("list %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
-	rows := decodeBody[[]model.IssueSummary](t, response)
+	rows := decodeBody[[]displaymodel.IssueSummary](t, response)
 	keys := make([]string, 0, len(rows))
 	for _, row := range rows {
 		keys = append(keys, row.Key)
@@ -373,19 +374,19 @@ func listedIssueKeys(t *testing.T, handler http.Handler, target string) []string
 }
 
 // listedIssue is one row of a listing, by its key.
-func listedIssue(t *testing.T, handler http.Handler, target, key string) model.IssueSummary {
+func listedIssue(t *testing.T, handler http.Handler, target, key string) displaymodel.IssueSummary {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("list %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
-	for _, row := range decodeBody[[]model.IssueSummary](t, response) {
+	for _, row := range decodeBody[[]displaymodel.IssueSummary](t, response) {
 		if row.Key == key {
 			return row
 		}
 	}
 	t.Fatalf("%s answers no row for %s", target, key)
-	return model.IssueSummary{}
+	return displaymodel.IssueSummary{}
 }
 
 // advanceEntries writes each relation a read answered as "<priority> own" or "<priority>
