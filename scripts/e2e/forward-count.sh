@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Count the returns of the retro and the merge over a window of days and the projects a Legion
-# daemon runs (checks `c-forward-count-history` and `v-forward-count`). The count has two phases:
+# daemon runs (`c-forward-count-history`). The count has two phases:
 #
 #   bash scripts/e2e/forward-count.sh --from 2026-11-10 --to 2026-11-23 [--readings <file>]
 #   bash scripts/e2e/forward-count.sh --from <release day> --days 14 --readings <readings.jsonl>
