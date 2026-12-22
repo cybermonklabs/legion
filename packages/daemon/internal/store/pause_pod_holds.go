@@ -116,16 +116,13 @@ type PausePodHold struct {
 	// fields. A round can treat the hold as unused when all those claims await that round.
 	// Decline is the issue's decline on record (idle_release_declines, as the idle view reads it,
 	// with the newest confirmation of its pod) beside such a hold, and the zero pods.IdleDecline
-	// otherwise; LaunchWaitTold is whether that row is the keep of a held pod a launch waits on whose
-	// notice was queued: its role is LaunchWaitKeepRole, and its told pod is its pod (recordDecline).
-	// That notice is the issue's architect's update-stalled notice, or the controller's on a row an
-	// earlier release wrote. The sweep opens no round over the pod again while a read of its disk
-	// since the pause keeps it and that notice was queued (internal/daemon's
-	// podHolds.keptForWaitingLaunch), so no silent keep holds the round back unannounced.
+	// otherwise. Decline.LaunchWaitTold records that an update-stalled notice was queued for this
+	// pod. A recent keep with that notice or a no-reader decline can hold back another round;
+	// the caller also checks pause-stop coverage and whether consent can be used
+	// (internal/daemon's podHolds.keptForWaitingLaunch).
 	ClaimsOnlySince time.Time
 	ClaimsOnly      []claim.Token
 	Decline         pods.IdleDecline
-	LaunchWaitTold  bool
 	// RolesOnlySince is the end of the latest pause since this hold opened (holdEnded) when the
 	// hold still stands, no pause of the project stands, no held outbox row is queued, no claim
 	// records a process (pausePodNeededOnlyByRoles), and at least one role still needs the pod by
@@ -474,9 +471,7 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 					then `, holdEnded, ` end,
 				k.kept,
 				d.declined_at, d.checked_at, d.reason, d.started_row, d.pod_uid, d.commits > 0 or d.changed,
-				d.role = '`, string(LaunchWaitKeepRole), `' and d.told_pod is not null
-					and (d.told_pod = '' or d.pod_uid = '' or d.told_pod = d.pod_uid),
-				dc.id, dc.started_row, dc.turn_start
+				`, declineLaunchWaitTold, `, dc.id, dc.started_row, dc.turn_start
 			from candidate_holds candidate
 			cross join lateral (select * from project_pause_pod_holds h where h.id = candidate.id offset 0) h
 			cross join lateral (select * from project_pauses p where p.id = h.pause_id offset 0) p
@@ -525,9 +520,8 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 				}
 				if declinedAt != nil {
 					h.Decline = pods.IdleDecline{At: *declinedAt, CheckedAt: orZero(checkedAt), Reason: *reason,
-						StartedRow: *startedRow, PodUID: *declinePod, Work: *work,
+						StartedRow: *startedRow, PodUID: *declinePod, Work: *work, LaunchWaitTold: *launchWaitTold,
 						Confirmation: confirmationOfDecline(*declinePod, confirmation, confirmedRow, confirmedTurn)}
-					h.LaunchWaitTold = *launchWaitTold
 				}
 			}
 			return h, nil

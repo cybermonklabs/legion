@@ -229,6 +229,10 @@ const (
 	StallStoppedNotice NoticeKind = "stall-stopped"
 )
 
+// An earlier daemon would retry this notice instead of delivering later writes on its lane.
+// A rollback removes it first, as docs/rollbacks/sections/rolling-back-the-release-that-holds-a-production-check-its-closed-tree-cannot-start.md describes.
+const ProductionCheckHeldNotice NoticeKind = "production-check-held"
+
 // ArchitectStallArm names which reading raised an architect-stalled notice. It is part of the
 // mark that keeps one wake to one root, one run and one arm (ArchitectStall,
 // Store.TellArchitectsStalled), and the first words of the notice's reason, so a controller that

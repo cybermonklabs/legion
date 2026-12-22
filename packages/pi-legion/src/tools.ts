@@ -214,8 +214,8 @@ async function replacePod(
 /** confirm_pod_release, the controller's or an architect's: a person's confirmation that the
  * workspace of an issue pod may go, validated whole before `mint` mints the caller's grant. The
  * daemon records the person and the reference to their answer with the exact pod, so each is
- * required. A daemon older than the operation answers 404 with no code, which the tool names as
- * such. */
+ * required. A successful warning belongs in the tool's text, not in its records. A daemon older
+ * than the operation answers 404 with no code, which the tool names as such. */
 async function confirmPodRelease(
   client: LegionDaemonClient,
   parameters: Record<string, unknown>,
@@ -231,7 +231,10 @@ async function confirmPodRelease(
   };
   const grantId = await mint();
   try {
-    return jsonSuccess(await client.podReleaseConfirmation({ grantId, ...request }));
+    const { records, warning } = await client.podReleaseConfirmation({ grantId, ...request });
+    return warning === undefined
+      ? jsonSuccess(records)
+      : toolSuccess(`Warning: ${warning}\n\n${JSON.stringify(records)}`, records);
   } catch (error) {
     if (error instanceof LegionDaemonApiError && error.status === 404 && error.code === undefined) {
       throw new Error(
@@ -1349,6 +1352,9 @@ export function createLegionTool(deps: {
         "Use replace_pod when a notice about the pod tells you to ask for another update round. " +
         "Use confirm_pod_release only after a person answers Done in Dispatch on an ask that names the exact pod uid. " +
         "Do not confirm a release on your own judgment. " +
+        "A confirmation does not let idle release, an update round or a launch remove a pod covered by a recorded or owed pause stop. " +
+        "A recorded stop adds a warning while the workflow or a retro keeps the pod live. A stop still owed does not warn. " +
+        "Only a later left-pod close may use that confirmation once the issue leaves the workflow and no retro holds the pod. " +
         "Use resume_agent (issue, role, and claim if the role has multiple claims) when a notice about the pod tells you that no role of the issue runs in the pod, " +
         "or when your work needs a suspended agent of the issue. Your resume_agent lifts only a suspension the daemon placed " +
         "(the workflow's own suspend, a root's exit, an idle pod's release). It is refused for a suspension the controller " +
@@ -1392,8 +1398,9 @@ export function createLegionTool(deps: {
         "locator.sandbox.podUid): the same uid as before the request means that the round kept the pod. A " +
         "suspension by the operator or the controller over a role the round asks keeps the " +
         "pod past the bound, until a resume of that role lifts it. The controller's own suspension counts too, so a controller that " +
-        "suspended a role and then asks replace_pod waits on itself; the issue's architect is told of the round as update-stalled. " +
-        "replace_pod is the one way the controller or the architect removes an issue pod whose workspace can hold work. The " +
+        "suspended a role and then asks replace_pod waits on itself. The issue's architect gets an update-stalled notice. " +
+        "The controller or owning architect uses replace_pod to request replacement, not a direct Sandbox delete. " +
+        "Deleting the Sandbox directly, if your deployment permits it, takes the pod's disk and its unpushed work. The " +
         "answer names the round, its reasons, and opened, which is false when a round was already open over the pod. " +
         "The daemon refuses it for an issue of another project and for an issue with no claim that it supervises " +
         "(NO_CLAIM), for an issue whose claims run no worker in a pod (NO_POD), for an issue whose pod it replaces " +
@@ -1416,10 +1423,12 @@ export function createLegionTool(deps: {
         "that round, the issue's architect gets an update-stalled notice of the kept pod. A failed read can be retried after an hour. " +
         "Where no reader can read the pod, the issue's architect gets a workspace-no-reader notice, whose text gives its steps. " +
         "The end of a later pause can also permit another round. " +
+        "A recorded pause stop protects the pod even after its hold ends. The round must then use the launcher's read of every head. " +
+        "A release confirmation cannot substitute for that read. " +
         "The daemon also releases an unused held pod by itself after its idle period, and for a pod-owned disk only " +
         "through the same read of it. " +
         "confirm_pod_release (issue, pod_uid, reason, confirmed_by, source) records a person's confirmation that the " +
-        "workspace of the issue's exact pod may go. That confirmation lets the daemon delete a disk that no reader could read. " +
+        "workspace of the issue's exact pod may go. Recording consent does not delete the disk. " +
         "Run it only on a person's Done in Dispatch, on an ask that names that exact pod uid. " +
         "Give that person as confirmed_by. Give the reference to that answer as source, such as dispatch://<KEY>/ask/<id>. " +
         "All five arguments are required. The tool refuses a missing or blank argument before it asks the daemon. " +
@@ -1428,12 +1437,17 @@ export function createLegionTool(deps: {
         "It refuses a pod unless the daemon keeps that pod because no reader can read it (POD_NOT_NO_READER). " +
         "It also refuses with POD_NOT_NO_READER while the decline keeps work that an earlier read of that pod found. " +
         "A role must push that work, and a later read must find it gone. " +
+        "A recorded pause stop that covers the pod while the workflow or a retro keeps it live adds a visible warning, not a refusal. " +
+        "A stop still owed by a machine does not trigger the warning; neither kind lets idle release, an update round or a launch use the confirmation. " +
+        "Only a later left-pod close may use it once the issue has left the workflow and no retro holds the pod. " +
+        'To preserve work, follow docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md, "Carrying unpushed work out of an issue\'s pod". ' +
         "It refuses a request while a role of the issue is in a turn (POD_IN_TURN). Confirm once no role of the issue is in a turn. " +
         "It refuses a request that lacks a field the record needs (MISSING_FIELD). " +
         "It refuses an issue of another project (ISSUE_OF_ANOTHER_PROJECT) and a key that is no issue key (INVALID_ISSUE). " +
         "It refuses a request while the runtime cannot say which pod the issue has now (POD_UNREAD). Ask again later. " +
         "The answer is the issue's records: each read that found no reader, with its notices, and each confirmation. " +
-        "The same request again, before a later start or turn of a role of the issue, answers the same record. " +
+        "The same request for the same pod and fence answers the original record if the refusal checks still pass, with any applicable warning again. " +
+        "A pause stop recorded since the first request adds that warning without changing the original record. " +
         "A later start or turn of a role of the issue ends the confirmation. " +
         "After that, confirm again only on a person's Done that covers the work written since. " +
         "The operation stops no role and ends no turn. " +

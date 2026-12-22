@@ -50,7 +50,7 @@ func TestThePodNoticesSendTheArchitectToNoControllerForReplaceConfirmOrResume(t 
 		{name: "the_wait_on_a_pod_the_hold_of_an_ended_pause_keeps", text: podWaitPauseHeldWords(issue, pod, []podWaiter{{role: claim.RoleImplementer}}),
 			says: resumes,
 			not:  append([]string{"`legion claims resume`"}, toController...)},
-		{name: "the_wait_on_a_pod_a_decline_that_found_work_keeps", text: podWaitDeclinedWords(issue, pod, claim.RoleImplementer, "before the deployment defined implementer", workflow.IdleHoldUnownedUnpushedWork),
+		{name: "the_wait_on_a_pod_a_decline_that_found_work_keeps", text: podWaitDeclinedWords(issue, pod, claim.RoleImplementer, "before the deployment defined implementer", workflow.IdleHoldUnownedUnpushedWork, false),
 			says: resumes,
 			not:  append([]string{"`legion claims resume`"}, toController...)},
 	} {
