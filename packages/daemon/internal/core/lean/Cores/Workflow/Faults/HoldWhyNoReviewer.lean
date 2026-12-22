@@ -61,9 +61,9 @@ theorem control_here :
 #guard_msgs in #print axioms fires
 /-- info: 'Workflow.Faults.HoldWhyNoReviewer.refutes' depends on axioms: [propext] -/
 #guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.HoldWhyNoReviewer.control' depends on axioms: [propext] -/
+/-- info: 'Workflow.Faults.HoldWhyNoReviewer.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.HoldWhyNoReviewer.control_here' depends on axioms: [propext] -/
+/-- info: 'Workflow.Faults.HoldWhyNoReviewer.control_here' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control_here
 
 end Workflow.Faults.HoldWhyNoReviewer

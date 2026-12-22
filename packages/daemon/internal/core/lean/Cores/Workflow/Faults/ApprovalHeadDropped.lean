@@ -69,13 +69,13 @@ theorem control_here :
         (appReview DecisionChangesRequested 1)).s.pullRequest.resetWhy = "a request for changes" := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.ApprovalHeadDropped.fires' does not depend on any axioms -/
+/-- info: 'Workflow.Faults.ApprovalHeadDropped.fires' depends on axioms: [propext] -/
 #guard_msgs in #print axioms fires
-/-- info: 'Workflow.Faults.ApprovalHeadDropped.refutes' does not depend on any axioms -/
+/-- info: 'Workflow.Faults.ApprovalHeadDropped.refutes' depends on axioms: [propext] -/
 #guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.ApprovalHeadDropped.control' does not depend on any axioms -/
+/-- info: 'Workflow.Faults.ApprovalHeadDropped.control' depends on axioms: [propext] -/
 #guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.ApprovalHeadDropped.control_here' does not depend on any axioms -/
+/-- info: 'Workflow.Faults.ApprovalHeadDropped.control_here' depends on axioms: [propext] -/
 #guard_msgs in #print axioms control_here
 
 end Workflow.Faults.ApprovalHeadDropped

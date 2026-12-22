@@ -36,7 +36,8 @@ def runOverOld (s : State) (r : OpenRun) (starting : Option StartPlace) : Bool :
 
 /-- The reviewer's run at 2, in the state's generation, unmarked. -/
 def rerunRun : OpenRun :=
-  { generation := 3, task := "a", place := 2, role := Reviewer, claim := reviewerClaim, entry := 1, retroOpen := false }
+  { generation := 3, task := "a", place := 2, role := Reviewer, claim := Workflow.Witnesses.Round.reviewerClaim,
+    entry := 1, retroOpen := false }
 
 /-- Task `a` at its merge with its review step owed again in place, the tree lingering, its merge landing or not. -/
 def lingering (cannotLand : Bool) : State :=
@@ -67,13 +68,13 @@ theorem control : RerunEndsWhenMergeCannotLand runOver := by
 theorem control_here : runOver (lingering false) rerunRun none = false := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.RerunRunMarked.fires' depends on axioms: [propext] -/
+/-- info: 'Workflow.Faults.RerunRunMarked.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms fires
-/-- info: 'Workflow.Faults.RerunRunMarked.refutes' depends on axioms: [propext] -/
+/-- info: 'Workflow.Faults.RerunRunMarked.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.RerunRunMarked.control' depends on axioms: [propext] -/
+/-- info: 'Workflow.Faults.RerunRunMarked.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.RerunRunMarked.control_here' depends on axioms: [propext] -/
+/-- info: 'Workflow.Faults.RerunRunMarked.control_here' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control_here
 
 end Workflow.Faults.RerunRunMarked

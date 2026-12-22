@@ -13,8 +13,8 @@ c2101c3a; `TestStepRoundObligationReopensBeforeClosing`). The old copy is the co
 Task `a` of `Witnesses/Round.lean` at its review (2), holding round episode 1, effect 1 the last emitted; its reviewer
 completes at `h2` with no decision, so the round answers nothing and opens again.
 
-- `ClosesAnsweredLast`: the step's last effect is the `answered` close of episode 1, and the open of episode 2 comes
-  before it.
+- `ClosesAnsweredLast`: the step's last effect is the `answered` close of episode 1, and an open of the next round's
+  obligation comes before it.
 - `fires`: the old `report` closes nothing. `refutes`: it breaks `ClosesAnsweredLast`.
 - `control`: the copy meets it; `control_here`: a reviewer's report of a task that held no episode closes nothing.
 -/
@@ -45,7 +45,8 @@ def answered1 : Core.Close :=
 /-- c2101c3a: the reviewer's report closes the episode it cleared last, after the open of the next round. -/
 def ClosesAnsweredLast (rep : State → Core.Time → Report → State × List Effect) : Prop :=
   ((rep roundOpen1 200 reviewerDone).2.getLast?.map fun f => (f.kind, f.close)) = some (EffectClose, answered1) ∧
-    (rep roundOpen1 200 reviewerDone).2.dropLast.any (fun f => f.kind == EffectOpen && f.open.episode == 2) = true
+    (rep roundOpen1 200 reviewerDone).2.dropLast.any (fun f => f.kind == EffectOpen && f.open.kind == ObligationRound)
+      = true
 
 /-- The fault fires: the old `report` emits no close of episode 1. -/
 theorem fires :

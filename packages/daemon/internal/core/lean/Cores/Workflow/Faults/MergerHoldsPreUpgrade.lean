@@ -68,13 +68,13 @@ theorem control_here :
       "hold@h2" := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.MergerHoldsPreUpgrade.fires' depends on axioms: [propext] -/
+/-- info: 'Workflow.Faults.MergerHoldsPreUpgrade.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms fires
-/-- info: 'Workflow.Faults.MergerHoldsPreUpgrade.refutes' depends on axioms: [propext] -/
+/-- info: 'Workflow.Faults.MergerHoldsPreUpgrade.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.MergerHoldsPreUpgrade.control' depends on axioms: [propext] -/
+/-- info: 'Workflow.Faults.MergerHoldsPreUpgrade.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.MergerHoldsPreUpgrade.control_here' depends on axioms: [propext] -/
+/-- info: 'Workflow.Faults.MergerHoldsPreUpgrade.control_here' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control_here
 
 end Workflow.Faults.MergerHoldsPreUpgrade

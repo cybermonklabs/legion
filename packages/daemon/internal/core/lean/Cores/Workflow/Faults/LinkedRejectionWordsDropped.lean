@@ -46,26 +46,39 @@ def returnAttestedOld (st : Stepping) (ti : Nat) (carried : Handoff) (_reason : 
 
 /-- Input `a`: one implementation step, done at `a1`. -/
 def inputA : Task :=
-  { (default : Task) with id := "a", «at» := 1, state := TaskDone, passedHead := "a1",
-    line := [{ (default : LineStep) with phase := Implementing, role := Implementer, claim := "LEG-7/impl-a",
-                                         implements := true }] }
+  { (default : Task) with
+    id := "a", «at» := 1, state := TaskDone, passedHead := "a1",
+    line := [{ (default : LineStep) with
+      phase := Implementing, role := Implementer, claim := "LEG-7/impl-a", implements := true }] }
 
 /-- Attester `t`: one tester step that attests, needing `a`, at its first join attempt. -/
 def attesterT : Task :=
-  { (default : Task) with id := "t", «at» := 1, state := TaskRunning, needs := ["a"], joinAttempt := 1,
-    line := [{ (default : LineStep) with phase := Testing, role := Tester, claim := "LEG-7/tester", attests := true }] }
+  { (default : Task) with
+    id := "t", «at» := 1, state := TaskRunning, needs := ["a"], joinAttempt := 1,
+    line := [{ (default : LineStep) with
+      phase := Testing, role := Tester, claim := "LEG-7/tester", attests := true }] }
+
+/-- The implementer's run of entry 1 at `a`'s place. -/
+def implRun : Run :=
+  { (default : Run) with
+    task := "a", place := 1, role := Implementer, claim := "LEG-7/impl-a", entry := 1, given := true }
+
+/-- The tester's run of entry 2 at `t`'s place. -/
+def testerRun : Run :=
+  { (default : Run) with
+    task := "t", place := 1, role := Tester, claim := "LEG-7/tester", entry := 2, given := true }
+
+/-- The tester's read that failed `a` at `a1`. -/
+def failedRead : Attestation :=
+  { (default : Attestation) with
+    task := "a", attester := "t", position := 1, entry := 2, attempt := 1, sourceHead := "a1", readHead := "t1",
+    verdict := VerdictFail }
 
 /-- The plan, its tester's run of entry 2 holding the read that failed `a` at `a1`. -/
 def failedA : Stepping :=
   { s := { (default : State) with
       issue := "LEG-7", tree := "LEG-1", generation := 3, owner := "LEG-1/architect", attests := true,
-      tasks := [inputA, attesterT],
-      runs := [{ (default : Run) with task := "a", place := 1, role := Implementer, claim := "LEG-7/impl-a", entry := 1,
-                                      given := true },
-               { (default : Run) with task := "t", place := 1, role := Tester, claim := "LEG-7/tester", entry := 2,
-                                      given := true }],
-      evidence := [{ (default : Attestation) with task := "a", attester := "t", position := 1, entry := 2, attempt := 1,
-                                                  sourceHead := "a1", readHead := "t1", verdict := VerdictFail }] },
+      tasks := [inputA, attesterT], runs := [implRun, testerRun], evidence := [failedRead] },
     effects := [], «at» := 300 }
 
 /-- The reason of the return. -/

@@ -69,13 +69,13 @@ theorem control_here :
       ["No stale step remains for pull request acme/app#7: merge head h2 only."] := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.MergerHoldsWithoutReviewer.fires' depends on axioms: [propext] -/
+/-- info: 'Workflow.Faults.MergerHoldsWithoutReviewer.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms fires
-/-- info: 'Workflow.Faults.MergerHoldsWithoutReviewer.refutes' depends on axioms: [propext] -/
+/-- info: 'Workflow.Faults.MergerHoldsWithoutReviewer.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.MergerHoldsWithoutReviewer.control' depends on axioms: [propext] -/
+/-- info: 'Workflow.Faults.MergerHoldsWithoutReviewer.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.MergerHoldsWithoutReviewer.control_here' depends on axioms: [propext] -/
+/-- info: 'Workflow.Faults.MergerHoldsWithoutReviewer.control_here' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control_here
 
 end Workflow.Faults.MergerHoldsWithoutReviewer

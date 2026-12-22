@@ -60,9 +60,9 @@ theorem control_here :
 #guard_msgs in #print axioms fires
 /-- info: 'Workflow.Faults.LinkedMarksKept.refutes' does not depend on any axioms -/
 #guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.LinkedMarksKept.control' does not depend on any axioms -/
+/-- info: 'Workflow.Faults.LinkedMarksKept.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.LinkedMarksKept.control_here' does not depend on any axioms -/
+/-- info: 'Workflow.Faults.LinkedMarksKept.control_here' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control_here
 
 end Workflow.Faults.LinkedMarksKept

@@ -4449,24 +4449,27 @@ func c2101Change(at core.Time, head string, newWork bool) workflow.Event {
 		Cause: "synchronize", NewWork: newWork})
 }
 
-// c2101SettleBind is task a on a plan that attests, implement (1) then review (2), waiting for attestation at its
-// review with its reviewer's own approval of h2, its own pull request preferred as #7; the reviewer's run of entry 1
-// names the pull request pull, or no run is recorded where runs is false.
+// c2101SettleBind is Go's gate_read_asked_test.go fixture of TestReviewBindsApprovalOnlyWhenTheGateLetsItMove at
+// c2101c3a, with the gate open: task m of an attesting plan waits for attestation at its review step (1), which
+// implements, before its merge (2); its pull request is merged at approved-head and preferred as #42, the state's
+// focused pull request #41; the reviewer's row reports reported-head and approves approved-head by the review App; the
+// reviewer's run of entry 7 names the pull request pull, or no run is recorded where runs is false. Task o is done.
 func c2101SettleBind(pull int64, runs bool) workflow.State {
-	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer),
-		Implements: true}
-	review := workflow.LineStep{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer)}
-	s := workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner, Attests: true, MovedAt: 100,
-		PullRequest: c2101Pull("h2"),
-		Tasks: []workflow.Task{{ID: "a", Line: []workflow.LineStep{impl, review}, At: 2, State: workflow.TaskRunning,
-			Wait: workflow.WaitAttestation, PullState: workflow.PullRequestOpen, PullHead: "h2", PullRepo: "o/r", PullNumber: 7}},
-		Rows: []workflow.Row{{Task: "a", Place: 2, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer), Commit: "h2",
-			Record: "rec-review", Version: 1, Report: caseReviewBody, Session: "s-reviewer", Completed: 160,
-			Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}}}}
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Implements: true}
+	s := workflow.State{Issue: "LEG-7", Generation: 1, Attests: true,
+		PullRequest: workflow.PullRequest{Number: 41},
+		Tasks: []workflow.Task{
+			{ID: "m", At: 1, State: workflow.TaskRunning, Wait: workflow.WaitAttestation,
+				Line: []workflow.LineStep{{Phase: workflow.Reviewing, Role: workflow.Reviewer, Implements: true},
+					{Phase: workflow.Merging, Role: workflow.Merger}},
+				PullState: workflow.PullRequestMerged, PullHead: "approved-head", PullNumber: 42},
+			{ID: "o", At: 1, State: workflow.TaskDone, Line: []workflow.LineStep{impl}},
+		},
+		Rows: []workflow.Row{{Task: "m", Place: 1, Role: workflow.Reviewer, Commit: "reported-head", Completed: 1,
+			Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "approved-head"}}},
+	}
 	if runs {
-		run := caseRun("a", 2, workflow.Reviewer, 1)
-		run.PullRequest = pull
-		s.Runs = []workflow.Run{caseRun("a", 1, workflow.Implementer, 1), run}
+		s.Runs = []workflow.Run{{Task: "m", Place: 1, Role: workflow.Reviewer, Entry: 7, Given: true, PullRequest: pull}}
 	}
 	return s
 }
@@ -4654,35 +4657,37 @@ func c2101Cases() []stepCase {
 			},
 		},
 		{
-			// c2101c3a's settle binding: a run that names no pull request binds nothing.
+			// TestReviewBindsApprovalOnlyWhenTheGateLetsItMove, "a run that names no pull request does not bind the
+			// slot": the review moves on and binds nothing.
 			name:   "c2101_settle_run_without_pull_binds_nothing",
 			start:  c2101SettleBind(0, true),
 			events: []workflow.Event{workflow.NewSettle(300)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				if got := c2101Binds(effects[0]); len(got) != 0 {
-					t.Fatalf("the settle bound %+v, want nothing", got)
+				if got := c2101Binds(effects[0]); len(got) != 0 || states[0].Tasks[0].At != 2 {
+					t.Fatalf("the settle bound %+v and left m at %d, want nothing bound and m moved to 2", got,
+						states[0].Tasks[0].At)
 				}
 			},
 		},
 		{
-			// A run that names #9 binds #9, not the preferred #7.
+			// Its "App approval, gate open": the run's pull request #43 is bound, first among the move's effects.
 			name:   "c2101_settle_binds_runs_pull",
-			start:  c2101SettleBind(9, true),
+			start:  c2101SettleBind(43, true),
 			events: []workflow.Event{workflow.NewSettle(300)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				want := []workflow.ApprovalBinding{{Task: "a", Head: "h2", Entry: 1, PullRequest: 9}}
-				if got := c2101Binds(effects[0]); !slices.Equal(got, want) {
-					t.Fatalf("the settle bound %+v, want %+v", got, want)
+				want := []workflow.ApprovalBinding{{Task: "m", Head: "approved-head", Entry: 7, PullRequest: 43}}
+				if got := c2101Binds(effects[0]); !slices.Equal(got, want) || effects[0][0].Kind != workflow.EffectBindApproval {
+					t.Fatalf("the settle bound %+v (effects %v), want %+v first", got, kinds(effects[0]), want)
 				}
 			},
 		},
 		{
-			// With no run found the settle keeps the preferred #7, entry 0.
+			// Its "no run falls back to the task pull request": #42, entry 0.
 			name:   "c2101_settle_without_run_binds_preferred_pull",
 			start:  c2101SettleBind(0, false),
 			events: []workflow.Event{workflow.NewSettle(300)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				want := []workflow.ApprovalBinding{{Task: "a", Head: "h2", Entry: 0, PullRequest: 7}}
+				want := []workflow.ApprovalBinding{{Task: "m", Head: "approved-head", Entry: 0, PullRequest: 42}}
 				if got := c2101Binds(effects[0]); !slices.Equal(got, want) {
 					t.Fatalf("the settle bound %+v, want %+v", got, want)
 				}

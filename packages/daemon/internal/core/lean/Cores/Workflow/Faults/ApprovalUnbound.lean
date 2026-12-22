@@ -63,8 +63,9 @@ def decided (state : String) : ReviewDecision := { (default : ReviewDecision) wi
 def atReview (state : String) : Stepping := stepping (withRow (at_ 2 1 MergeStateClean) (decided state))
 
 /-- The reviewer's run of entry 1 that the move ends. -/
-def worked : StepRecord := { (default : StepRecord) with task := "a", place := 2, role := Reviewer,
-                                                          claim := reviewerClaim, entry := 1 }
+def worked : StepRecord :=
+  { (default : StepRecord) with
+    task := "a", place := 2, role := Reviewer, claim := Workflow.Witnesses.Round.reviewerClaim, entry := 1 }
 
 /-- The approvals the settle of `st` binds. -/
 def binds (st : Stepping) : List ApprovalBinding :=
@@ -88,7 +89,7 @@ theorem fires :
 theorem refutes : ¬ BindsApproval settleRoundOld := fun h => by
   have := h.1
   rw [fires] at this
-  exact List.noConfusion this
+  cases this
 
 /-- The control: the copy meets `BindsApproval`. -/
 theorem control : BindsApproval settleRound := by

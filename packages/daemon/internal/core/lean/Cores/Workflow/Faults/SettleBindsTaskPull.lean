@@ -11,13 +11,16 @@ named; the copy's settle names no pull request of its own, so the planted rule b
 preferred pull request stand in (Go `core/workflow/attest.go:1095-1107` at c2101c3a; the loader loads
 `Run.PullRequest` from the recorded run, `corerun/workflowcore/load.go`'s `runOf`).
 
-Issue `LEG-7` on a plan that attests: task `a`, implement (1) then review (2), waits for attestation at its review, its
-own pull request preferred as `#7` at `h2`, the reviewer's row approving `h2` by the reviewer's own review, the
-reviewer's run of entry 1 naming the pull request `pull`.
+Go's own fixture of `TestReviewBindsApprovalOnlyWhenTheGateLetsItMove` (`core/workflow/gate_read_asked_test.go` at
+c2101c3a), the gate open: issue `LEG-7` on a plan that attests; task `m` waits for attestation at its review step (1),
+which implements, before its merge (2); its pull request merged at `approved-head` and preferred as `#42`, the state's
+focused pull request `#41`; the reviewer's row reports `reported-head` and approves `approved-head` by the review App;
+the reviewer's run of entry 7 names the pull request `pull`. Task `o` is done.
 
-- `BindsRunsPull`: with the run naming no pull request the settle binds nothing; with the run naming `#9` it binds `#9`.
-- `fires`: the old settle binds `#7` where the run named none. `refutes`: it breaks `BindsRunsPull`.
-- `control`: the copy meets it; `control_here`: with no reviewer's run found, the copy binds the preferred `#7`.
+- `BindsRunsPull`: with the run naming no pull request the settle binds nothing; with the run naming `#43` it binds
+  `#43`.
+- `fires`: the old settle binds `#42` where the run named none. `refutes`: it breaks `BindsRunsPull`.
+- `control`: the copy meets it; `control_here`: with no reviewer's run found, the copy binds the preferred `#42`, entry 0.
 -/
 
 namespace Workflow.Faults.SettleBindsTaskPull
@@ -68,27 +71,34 @@ def settlePassOld (st : Stepping) : Stepping := Id.run do
                                      body := row.report } ended worked approvedHead pull
   return st
 
-/-- Task `a`: implement (1), review (2), waiting for attestation at its review, its own pull request `#7` at `h2`. -/
-def waiting : Task :=
-  { (default : Task) with id := "a", line := [implementer, reviewer], «at» := 2, state := TaskRunning,
-                          wait := WaitAttestation, pullState := PullRequestOpen, pullHead := "h2", pullNumber := 7 }
+/-- The review step of `m`, which implements. -/
+def reviewImpl : LineStep := { (default : LineStep) with phase := Reviewing, role := Reviewer, implements := true }
 
-/-- The reviewer's own approval of `h2`, completed. -/
+/-- Task `m`: review (1, implementing) then merge (2), waiting for attestation at its review, its pull request merged
+at `approved-head` and preferred as `#42`. -/
+def waiting : Task :=
+  { (default : Task) with
+    id := "m", line := [reviewImpl, merger], «at» := 1, state := TaskRunning, wait := WaitAttestation,
+    pullState := PullRequestMerged, pullHead := "approved-head", pullNumber := 42 }
+
+/-- Task `o`, done. -/
+def doneO : Task := { (default : Task) with id := "o", line := [implementer], «at» := 1, state := TaskDone }
+
+/-- The reviewer's row: reported at `reported-head`, approving `approved-head` by the review App. -/
 def approvedRow : Row :=
-  { (default : Row) with task := "a", place := 2, role := Reviewer, claim := reviewerClaim, commit := "h2",
-                         record := "rec", completed := 200,
-                         decision := { (default : ReviewDecision) with state := DecisionApproved, head := "h2" } }
+  { (default : Row) with
+    task := "m", place := 1, role := Reviewer, commit := "reported-head", completed := 1,
+    decision := { (default : ReviewDecision) with state := DecisionApproved, head := "approved-head" } }
 
 /-- The plan with the reviewer's runs `runs`. -/
 def plan (runs : List Run) : Stepping :=
   stepping { (default : State) with
-    issue := "LEG-7", tree := "LEG-7", generation := 3, owner := "LEG-7/architect", attests := true,
-    tasks := [waiting], runs, rows := [approvedRow], pullRequest := pull "h2" MergeStateClean }
+    issue := "LEG-7", generation := 1, attests := true, tasks := [waiting, doneO], runs, rows := [approvedRow],
+    pullRequest := { (default : PullRequest) with number := 41 } }
 
-/-- The reviewer's run of entry 1 naming the pull request `pull`. -/
+/-- The reviewer's run of entry 7 naming the pull request `pull`. -/
 def reviewRun (pullRequest : Int64) : Run :=
-  { (default : Run) with task := "a", place := 2, role := Reviewer, claim := reviewerClaim, entry := 1, given := true,
-                         pullRequest }
+  { (default : Run) with task := "m", place := 1, role := Reviewer, entry := 7, given := true, pullRequest }
 
 /-- The approvals the pass binds. -/
 def binds (st : Stepping) : List ApprovalBinding :=
@@ -97,12 +107,13 @@ def binds (st : Stepping) : List ApprovalBinding :=
 /-- c2101c3a: the settle binds the pull request the review run names, and nothing where it names none. -/
 def BindsRunsPull (pass : Stepping → Stepping) : Prop :=
   binds (pass (plan [reviewRun 0])) = [] ∧
-    binds (pass (plan [reviewRun 9])) = [{ task := "a", head := "h2", entry := 1, pullRequest := 9 }]
+    binds (pass (plan [reviewRun 43])) = [{ task := "m", head := "approved-head", entry := 7, pullRequest := 43 }]
 
-/-- The fault fires: where the run names no pull request the old settle binds the preferred `#7`. -/
+/-- The fault fires: where the run names no pull request the old settle binds the preferred `#42`. -/
 theorem fires :
     binds (settlePassOld (plan [reviewRun 0])) ≠ [] ∧
-      binds (settlePassOld (plan [reviewRun 0])) = [{ task := "a", head := "h2", entry := 1, pullRequest := 7 }] := by
+      binds (settlePassOld (plan [reviewRun 0])) =
+        [{ task := "m", head := "approved-head", entry := 7, pullRequest := 42 }] := by
   decide +kernel
 
 /-- CLOSED: `BindsRunsPull` refuses the old settle. -/
@@ -113,9 +124,9 @@ theorem control : BindsRunsPull settlePass := by
   unfold BindsRunsPull
   decide +kernel
 
-/-- The control: with no reviewer's run found the copy binds the task's preferred `#7`, entry 0. -/
+/-- The control: with no reviewer's run found the copy binds the task's preferred `#42`, entry 0. -/
 theorem control_here :
-    binds (settlePass (plan [])) = [{ task := "a", head := "h2", entry := 0, pullRequest := 7 }] := by
+    binds (settlePass (plan [])) = [{ task := "m", head := "approved-head", entry := 0, pullRequest := 42 }] := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.SettleBindsTaskPull.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
