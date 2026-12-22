@@ -189,8 +189,10 @@ const startQueuedBound = 30 * time.Second
 // (workflow.SessionEndedStartRow). While a start that brings the role work is already queued
 // (record.RoleRun.StartQueued) it queues none and answers a routine wait, so the core's start stays
 // owed and is read again: a queued start that is dropped before it runs is replaced at the row's
-// next attempt. A claim that is not queued (launching, running, failed) or keeps no session starts
-// nothing here.
+// next attempt. A claim whose kept session another claim's process holds (the publish gate's
+// holdsTopicSession refuses it) is not started in that session: the start answers a routine wait
+// and is read again, so it goes once the session is free. A claim that is not queued (launching,
+// running, failed) or keeps no session starts nothing here.
 func (r *outbox) startSessionEnded(ctx context.Context, token claim.Token, what string) error {
 	if r.pool == nil || r.records == nil {
 		return nil
@@ -201,6 +203,14 @@ func (r *outbox) startSessionEnded(ctx context.Context, token claim.Token, what 
 	}
 	if held.State != supervise.StateQueued || held.Session == "" {
 		return nil
+	}
+	if _, err := r.holdsTopicSession(ctx, token); err != nil {
+		var refusal claim.Refusal
+		if !errors.As(err, &refusal) {
+			return fmt.Errorf("%s: ask whether %s holds its session before starting it: %w", what, token, err)
+		}
+		return routineWaiting{err: wait.Until(r.now().UTC().Add(startQueuedBound),
+			fmt.Sprintf("%s waits to start %s, whose kept session another claim holds: %v", what, token, err))}
 	}
 	var waitsFor string
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {

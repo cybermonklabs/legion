@@ -121,8 +121,11 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		key := rowKey(t, pool, id)
 
 		drainAt(t, runner, 0, "the row's first attempt")
-		if attempts, stored := publisher.snapshot(); attempts != 1 || len(stored) != 0 || mergeForwardRowID(t, pool) != id {
-			t.Fatalf("the first attempt made %d publishes and stored %+v, want one keep and the original row %d still owed", attempts, stored, id)
+		// The implementer runs, so the core publishes to its topic and keeps nothing: the listener,
+		// which names no holder yet, refuses each try, and the row waits.
+		if attempts, stored := publisher.snapshot(); attempts == 0 || len(stored) != 0 || len(publisher.keptCopies()) != 0 || mergeForwardRowID(t, pool) != id {
+			t.Fatalf("the first attempt made %d publishes, stored %+v and kept %+v, want refused publishes and the original row %d still owed",
+				attempts, stored, publisher.keptCopies(), id)
 		}
 
 		publisher.setAbsent()
@@ -135,12 +138,14 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		if mergeForwardRowID(t, pool) != id {
 			t.Fatalf("the original ask row %d did not wait for its take", id)
 		}
-		if taken := takeWokenAsk(t, runner, publisher, ask, held, id); taken.key != key {
-			t.Fatalf("the woken implementer took the ask under %q, want %q", taken.key, key)
+		tries, delivered := publisher.snapshot()
+		if len(delivered) != 1 || delivered[0].key != key || delivered[0].topic != topic {
+			t.Fatalf("once the session holds the role the listener stored %+v, want the ask once under %q", delivered, key)
 		}
+		sessionsTakeDelivered(t, runner, delivered, time.Now().Add(10*time.Minute))
 		drainAt(t, runner, 20*time.Minute, "a later pass after the take")
-		if attempts, _ := publisher.snapshot(); attempts != 1 || outboxRowsOfKind(t, pool, "LEGION-208", record.OutboxKindMergeForward) != 0 {
-			t.Fatalf("after the take there were %d publish attempts or the ask is still queued; want only the original keep and no ask row", attempts)
+		if attempts, _ := publisher.snapshot(); attempts != tries || outboxRowsOfKind(t, pool, "LEGION-208", record.OutboxKindMergeForward) != 0 {
+			t.Fatalf("after the take there were %d publish attempts (%d before it) or the ask is still queued; want no further publish and no ask row", attempts, tries)
 		}
 		if lines := loggedLines(t, logs.String(), mergeForwardDelivered); len(lines) != 1 || lines[0]["step"] != string(record.MergeForwardAsk) ||
 			lines[0]["role"] != string(claim.RoleImplementer) || lines[0]["head"] != "sha-1" {
@@ -418,7 +423,7 @@ func TestAMergeForwardMessageQueuedBeforeARestartThatDroppedItsRoleEndsUndeliver
 			attempts, _ := publisher.snapshot()
 			still := machine.Claim()
 			if still.State != supervise.StateQueued {
-				t.Fatalf("the row left the checker %s, want it still suspended: a message starts no role", still.State)
+				t.Fatalf("the row left the checker %s, want it still queued: the message queues its start and does not run it", still.State)
 			}
 			if !tc.waits {
 				if attempts != 0 || outboxRows(t, pool) != 0 {
@@ -431,8 +436,11 @@ func TestAMergeForwardMessageQueuedBeforeARestartThatDroppedItsRoleEndsUndeliver
 				}
 				return
 			}
-			if attempts != 1 || outboxRows(t, pool) != 1 {
-				t.Fatalf("the row made %d publishes and left %d rows, want one publish and the row waiting for the role", attempts, outboxRows(t, pool))
+			// The notice core starts a role whose session ended: the row publishes once and waits,
+			// beside the one start it queued for the checker (startSessionEnded).
+			if starts := startRequestsOf(t, pool, "LEGION-208"); attempts != 1 || outboxRows(t, pool) != 2 || len(starts) != 1 {
+				t.Fatalf("the row made %d publishes, left %d rows and queued starts %+v, want one publish, the row waiting for the role and one start of it",
+					attempts, outboxRows(t, pool), starts)
 			}
 		})
 	}

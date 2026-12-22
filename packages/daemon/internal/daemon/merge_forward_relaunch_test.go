@@ -251,7 +251,16 @@ func TestASecondAskOfTheSameHeadChangesNothingTheDaemonHolds(t *testing.T) {
 	comesUp(t, machine, true)
 	publisher.setAbsent()
 	drainAt(t, runner, 10*time.Minute, "the attempt that delivers the first ask")
-	firstPublish := takeWokenAsk(t, runner, publisher, owedAsk, machine.Claim(), mergeForwardRowID(t, pool))
+	// The launch runs, so the core stores the ask for its session rather than keeping a copy, and
+	// the launch's take ends the row.
+	firstKey := rowKey(t, pool, mergeForwardRowID(t, pool))
+	_, sent := publisher.snapshot()
+	if len(sent) != 1 || sent[0].key != firstKey || sent[0].message != owedAsk.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false) {
+		t.Fatalf("the listener stored %+v, want the first ask once under %q", sent, firstKey)
+	}
+	firstPublish := sent[0]
+	reportNoticeTakenBy(t, runner, firstPublish, machine.Claim(), runner.now())
+	runNoticeRuntime(t, runner)
 	recorded := func() record.PullRequest {
 		t.Helper()
 		var pr *record.PullRequest
@@ -268,10 +277,10 @@ func TestASecondAskOfTheSameHeadChangesNothingTheDaemonHolds(t *testing.T) {
 	secondKey := rowKey(t, pool, mergeForwardRowID(t, pool))
 	drainAt(t, runner, 20*time.Minute, "the attempt that delivers the second ask")
 	_, delivered := publisher.snapshot()
-	if len(delivered) != 1 || delivered[0].key != secondKey || firstPublish.message != delivered[0].message || firstPublish.key == delivered[0].key {
-		t.Fatalf("the retained and fresh asks are %+v and %+v, want the same ask across two distinct keys", firstPublish, delivered)
+	if len(delivered) != 2 || delivered[1].key != secondKey || firstPublish.message != delivered[1].message || firstPublish.key == delivered[1].key {
+		t.Fatalf("the first and the fresh asks are %+v and %+v, want the same ask across two distinct keys", firstPublish, delivered)
 	}
-	sessionsTakeDelivered(t, runner, delivered, runner.now())
+	sessionsTakeDelivered(t, runner, delivered[1:], runner.now())
 	if second := recorded(); !reflect.DeepEqual(second.MergeForward, first.MergeForward) {
 		t.Errorf("after the second ask the record's ask is %+v, want it as the first ask left it, %+v", second.MergeForward, first.MergeForward)
 	}

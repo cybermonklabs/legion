@@ -24,10 +24,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A role message cannot use the session another claim holds. The running claim that
-// cannot hold its session waits; the retired claim's issue gets its fallback. A
-// correctly held claim takes its own message, and the publisher's gate does not
-// block a plain publish to a topic of no supervised claim.
+// A role message cannot use the session another claim holds. The running claim that cannot hold
+// its session waits, and so does the queued claim whose kept session another claim holds: the
+// notice core reads it as one Legion can start, and neither starts it in that session
+// (startSessionEnded) nor publishes to it until it holds its session. A correctly held claim takes
+// its own message, and the publisher's gate does not block a plain publish to a topic of no
+// supervised claim.
 func TestTheOutboxPublishesNothingToTheRoleOfAClaimThatDoesNotHoldItsSession(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -46,7 +48,7 @@ func TestTheOutboxPublishesNothingToTheRoleOfAClaimThatDoesNotHoldItsSession(t *
 	}{
 		{issue: "LEGION-942", token: unheld, waits: true},
 		{issue: "LEGION-941", token: held, waits: true},
-		{issue: "LEGION-944", token: retired},
+		{issue: "LEGION-944", token: retired, waits: true},
 	} {
 		putOutboxIssue(t, runner.pool, runner.records, rolePublisherIssue(tc.issue))
 		row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, tc.issue,
@@ -65,7 +67,7 @@ func TestTheOutboxPublishesNothingToTheRoleOfAClaimThatDoesNotHoldItsSession(t *
 			if err := runner.execute(ctx, row); err != nil {
 				t.Fatalf("settle the held role's take: %v", err)
 			}
-		case unheld:
+		case unheld, retired:
 			continue
 		}
 		if err := runner.finish(ctx, row); err != nil {
@@ -76,7 +78,7 @@ func TestTheOutboxPublishesNothingToTheRoleOfAClaimThatDoesNotHoldItsSession(t *
 	if got := publisher.topics(); !slices.Equal(got, want) {
 		t.Fatalf("the notice engine published to %v, want only %v", got, want)
 	}
-	outputs.requireCount(t, "LEGION-944", 1)
+	outputs.requireCount(t, "LEGION-944", 0)
 	if posts := outputs.board.postsOn("LEGION-942"); len(posts) != 0 {
 		t.Fatalf("the open retry fell back to its issue: %q", posts)
 	}

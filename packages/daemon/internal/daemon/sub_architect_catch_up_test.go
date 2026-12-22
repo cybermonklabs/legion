@@ -118,10 +118,14 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 					clock = clock.Add(2 * time.Minute)
 				}
 				// A held catch-up waits at the child's architect, kept for its next session, beside
-				// the root's own notice; any other catch-up is already on the child's issue.
+				// the root's own notice and the one start of the child's architect the core queued
+				// (startSessionEnded); any other catch-up is already on the child's issue.
 				rows := 1
 				if tc.held {
-					rows = 2
+					rows = 3
+					if starts := architectStartsOf(t, pool, "LEGION-2"); len(starts) != 1 {
+						t.Fatalf("starts of the child's architect = %+v, want the one the catch-up queued", starts)
+					}
 				}
 				_, delivered := publisher.snapshot()
 				if fmt.Sprint(deliveredKinds(t, delivered)) != "[design-approved to LEGION-1]" || outboxRows(t, pool) != rows {
