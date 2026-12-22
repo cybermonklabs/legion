@@ -20,12 +20,12 @@ import (
 const pausedV87Predecessor = "7a5969af083f634b7d189a758c6760cabd0dbead"
 
 // v87NoWayBackShapes are the migrations after legion-v28.13.1 whose headers say they carry no way
-// back, in version order: the answer loop's seven and the two claims-index migrations. The
-// documented ways back leave each one's schema, so the reference receives each one's own SQL in
-// this order and the schema diff allows nothing else.
+// back, in version order: the answer loop's seven, the two claims-index migrations and the project
+// release's 20261221094715. The documented ways back leave each one's schema, so the reference
+// receives each one's own SQL in this order and the schema diff allows nothing else.
 var v87NoWayBackShapes = []int{
 	20261202073000, 20261202073001, 20261202073002, 20261202073003, 20261202073004, 20261202073005,
-	20261202073007, 20261211045931, 20261212194018,
+	20261202073007, 20261211045931, 20261212194018, 20261221094715,
 }
 
 func proveV87EarlyWayBack(t *testing.T, db earlyV87Databases, pausedBefore v87Snapshot) {
