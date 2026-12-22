@@ -17,16 +17,18 @@ import (
 // /api/v1/comments/{id}, an ask through GET /api/v1/asks/{id}, an issue conversation through GET
 // /api/v1/issues/{key}/messages/{id}, an Agent conversation through GET
 // /api/v1/agents/{session_id}/messages?root=, and a decision block through GET
-// /api/v2/artifacts/{id}/blocks/{block_id}/readiness. Each must answer a reader as the read of the
-// thread's owner does, before and after the owner's project turns private, so opening a thread
-// shows nobody more, or less, than the owner's read would. Where the owner's read refuses, the
-// focused read answers as it answers an id no row holds (answerDifferences), so it tells the reader
-// nothing of whether the thread exists, and a reader that sees the project gets the thread from
-// both reads. An agent credential is held to what it reads itself (access.Resolve), as a browser
-// is: a personal token lists no project, so a person's token reads none of the private project's
-// document threads, the owner's included, and the owner's broker token reads them only where its
-// list names the project.
-func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoes(t *testing.T) {
+// /api/v2/artifacts/{id}/blocks/{block_id}/readiness. Each but an issue's ask must answer a reader
+// as the read of the thread's owner does, before and after the owner's project turns private, so
+// opening a thread shows nobody more, or less, than the owner's read would. Where the owner's read
+// refuses, the focused read answers as it answers an id no row holds (answerDifferences), so it
+// tells the reader nothing of whether the thread exists, and a reader that sees the project gets
+// the thread from both reads. An issue's ask read by its id answers a reader who cannot see the
+// private project as an id no ask holds (withinSeenTarget), though the issue's ask list still lists
+// it to that reader. An agent credential is held to what it reads itself (access.Resolve), as a
+// browser is: a personal token lists no project, so a person's token reads none of the private
+// project's document threads, the owner's included, and the owner's broker token reads them only
+// where its list names the project.
+func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoesAndAPrivateIssuesAskAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
@@ -86,6 +88,10 @@ func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoes(t *testing.T) {
 		// hidden says that the thread lives on the private project's document, which a reader that
 		// cannot see the project is refused once it is private.
 		hidden bool
+		// byID says that the thread is an issue's ask, whose read by its id answers a reader that
+		// cannot see the private project as an id no ask holds, whatever the issue's ask list
+		// answers.
+		byID bool
 	}
 	unheld := uuid.NewString()
 	read := func(name, owner, focused, id, missing, holds string, hidden bool) focusedRead {
@@ -97,10 +103,12 @@ func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoes(t *testing.T) {
 		read("a reply in a document's thread", documentPath+"/comments", "/api/v1/comments/"+documentReply, documentReply, unheld, documentReply, true),
 		read("a document ask", documentPath+"/asks", "/api/v1/asks/"+documentAsk, documentAsk, unheld, documentAsk, true),
 	}
+	issueAskRead := read("an issue ask", "/api/v1/issues/"+issue+"/asks", "/api/v1/asks/"+issueAsk, issueAsk, unheld, issueAsk, false)
+	issueAskRead.byID = true
 	reads := append([]focusedRead{
 		read("an issue comment", "/api/v1/issues/"+issue+"/comments", "/api/v1/comments/"+issueComment, issueComment, unheld, issueComment, false),
 		read("an issue message", "/api/v1/issues/"+issue+"/messages", "/api/v1/issues/"+issue+"/messages/"+message, message, unheld, message, false),
-		read("an issue ask", "/api/v1/issues/"+issue+"/asks", "/api/v1/asks/"+issueAsk, issueAsk, unheld, issueAsk, false),
+		issueAskRead,
 		read("a decision block", documentPath+"/text", readinessTarget(document.ID, readinessRouteBlock), document.ID, missingDocument, readinessRouteBlock, true),
 	}, documentThreads...)
 
@@ -137,10 +145,17 @@ func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoes(t *testing.T) {
 		for _, pair := range pairs {
 			owner, focused := who.send(pair.owner), who.send(pair.focused)
 			t.Logf("%s, %s as %s: owner %d, focused %d", state, pair.name, who.name, owner.Code, focused.Code)
+			asMissing := func() {
+				for _, difference := range answerDifferences(focused, who.send(pair.missing), pair.as) {
+					t.Errorf("%s, %s as %s: the focused read %s", state, pair.name, who.name, difference)
+				}
+			}
 			switch {
 			case answered && (owner.Code != http.StatusOK || focused.Code != http.StatusOK):
 				t.Errorf("%s, %s as %s: the owner's read answers %d (%s) and the focused read %d (%s), want both 200",
 					state, pair.name, who.name, owner.Code, owner.Body.String(), focused.Code, focused.Body.String())
+			case pair.byID && !answered:
+				asMissing()
 			case pair.hidden && !answered && owner.Code != http.StatusNotFound:
 				t.Errorf("%s, %s as %s: the owner's read answers %d, not the 404 of a document the reader cannot see, so this row compares nothing hidden",
 					state, pair.name, who.name, owner.Code)
@@ -152,9 +167,7 @@ func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoes(t *testing.T) {
 					t.Errorf("%s, %s as %s: the focused read answers 200 without %s: %s", state, pair.name, who.name, pair.holds, focused.Body.String())
 				}
 			default:
-				for _, difference := range answerDifferences(focused, who.send(pair.missing), pair.as) {
-					t.Errorf("%s, %s as %s: the focused read %s", state, pair.name, who.name, difference)
-				}
+				asMissing()
 			}
 		}
 	}
