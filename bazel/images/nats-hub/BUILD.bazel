@@ -1,4 +1,4 @@
-load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index", "oci_push")
+load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index")
 load("@tar.bzl", "tar")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
@@ -52,7 +52,8 @@ platform(
     ],
 )
 
-# The image for both CPU types the hub's nodes may have, which :push publishes.
+# The image for both CPU types the hub's nodes may have, which
+# .github/workflows/release-envoy-infra.yaml's nats_hub_publish job publishes.
 oci_image_index(
     name = "index",
     images = [":nats-hub"],
@@ -60,14 +61,6 @@ oci_image_index(
         ":linux_amd64",
         ":linux_arm64",
     ],
-)
-
-# Pushes :index to the CI package by digest, then tags it with each --tag given. Run only by
-# .github/workflows/release-envoy-infra.yaml's nats_hub_image job, on main.
-oci_push(
-    name = "push",
-    image = ":index",
-    repository = "ghcr.io/cybermonklabs/legion/ci",
 )
 
 # nats_hub_image_test.py: the image's server announces the release the Go modules replace
