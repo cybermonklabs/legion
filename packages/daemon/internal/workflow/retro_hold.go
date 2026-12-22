@@ -40,6 +40,13 @@ func (e *Engine) startTerminalChildWait(ctx context.Context, tx pgx.Tx, s TaskSc
 	if err != nil {
 		return err
 	}
+	// A wait the hold migration left (20261222065143_obsolete_holds) keeps no pull request
+	// selection, so savedPull answers the preceding release's lookup as legacy. Legacy work keeps an
+	// earlier renderer's text, which named the pull request in its report (startTaskOf); this task
+	// is composed now, from a report that names none, so the row read here is this start's decision.
+	if pull.legacy {
+		pull = decidedPull(pull.row)
+	}
 	s.issue.SetChildrenWait(nil)
 	status := PhaseStatus(into)
 	if err := e.status(ctx, tx, parent, status, ""); err != nil {
