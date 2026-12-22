@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -49,9 +50,9 @@ const (
 //  3. while the hub is still cut, it reads that the restart's read ended at the drop: the restart
 //     logs it as lost with its connection (sessionRelays.connectionLost), which a read whose own
 //     deadline fired first never is;
-//  4. it sends one registration for each of the 32 sessions, and reads each one in its consumer
-//     call (sessionDelivery.beforeRegister) and unanswered: that call goes on only on the
-//     session-consumer connection, which the hold refuses, so none can answer 200 yet;
+//  4. it sends one registration for each of the 32 sessions and observes the request budget
+//     start before restoring the hub. Registration must wait for the session bucket's authority
+//     read before entering the consumer call; no request may answer while the hub is cut;
 //  5. it restores the hub, reads when the listener's connections are up again, and reads each
 //     registration's answer.
 //
@@ -104,9 +105,8 @@ func TestFirstRegistrationsAfterAHeldHubReconnectAnswer200(t *testing.T) {
 	}
 }
 
-// heldReconnectListener is one run's listener (heldReplyListener) with its relays and its
-// registered sessions, and the count of registrations that have reached their consumer call
-// (sessionDelivery.beforeRegister).
+// heldReconnectListener holds the listener, its relays, and the count of registrations
+// that started their request budgets.
 type heldReconnectListener struct {
 	rig         *sessionConsumerRig
 	hold        *testnats.ReplyHold
@@ -123,6 +123,18 @@ type heldRegistration struct {
 	at     time.Time
 }
 
+type heldRegistrationStartedKey struct{}
+
+type heldRegistrationClock struct{ clock.Clock }
+
+func (c heldRegistrationClock) WithDeadline(ctx context.Context, deadline time.Time) (context.Context, context.CancelFunc) {
+	ctx, cancel := c.Clock.WithDeadline(ctx, deadline)
+	if started, ok := ctx.Value(heldRegistrationStartedKey{}).(func()); ok {
+		started()
+	}
+	return ctx, cancel
+}
+
 // heldReconnectRun makes the run-th run's trials on a listener of its own, and returns how many of
 // their first registrations answered other than 200.
 func heldReconnectRun(t *testing.T, run int) int {
@@ -135,8 +147,7 @@ func heldReconnectRun(t *testing.T, run int) int {
 	}
 	t.Cleanup(func() { testwait.Returns(t, "the session relays to stop", func() { relays.stop(testwait.Context(t)) }) })
 	l := &heldReconnectListener{rig: rig, hold: hold, client: client, relays: relays}
-	// Set before the first registration reads it.
-	rig.deps.consumers.beforeRegister = func() { l.registering.Add(1) }
+	rig.deps.clock = heldRegistrationClock{rig.deps.clk()}
 	// Registered while the listener holds no durable binding, so no relay runs until a trial
 	// starts them.
 	for i := range heldReconnectSessions {
@@ -211,9 +222,7 @@ func (l *heldReconnectListener) trial(t *testing.T, held string) int {
 			held, relayInterestsLost, relayInterestsRanOut)
 	}
 
-	// 4. One registration of each session, each read in its consumer call and unanswered. Each
-	// arrival is read before its request is handed to the route, which takes its budget's start
-	// after it.
+	// 4. Every registration starts its budget and cannot confirm its session while the hub is cut.
 	l.registering.Store(0)
 	arrived := make([]time.Time, len(l.sessions))
 	answers := make([]chan heldRegistration, len(l.sessions))
@@ -222,11 +231,18 @@ func (l *heldReconnectListener) trial(t *testing.T, held string) int {
 		arrived[i] = time.Now()
 		go func() {
 			recorder := httptest.NewRecorder()
-			l.rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(consumerRegistration(sessionID, "epoch-1"))))
+			var started atomic.Bool
+			ctx := context.WithValue(t.Context(), heldRegistrationStartedKey{}, func() {
+				if started.CompareAndSwap(false, true) {
+					l.registering.Add(1)
+				}
+			})
+			request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/interests/subscribe", strings.NewReader(consumerRegistration(sessionID, "epoch-1")))
+			l.rig.mux.ServeHTTP(recorder, request)
 			answers[i] <- heldRegistration{status: recorder.Code, body: recorder.Body.String(), at: time.Now()}
 		}()
 	}
-	testwait.Until(t, "each registration to reach its consumer call while the hub is cut (the last read is how many had)", func() (int64, bool) {
+	testwait.Until(t, "each registration to start its budget while the hub is cut", func() (int64, bool) {
 		reached := l.registering.Load()
 		return reached, reached >= int64(len(l.sessions))
 	})
