@@ -188,3 +188,7 @@ build:pulumilive --@rules_go//go/config:tags=pulumilive
 build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
+
+# PROOF HARNESS ONLY (not for landing): bazel-gazelle/v2 comes from no proxy and git may not fetch over https, as sg9's leg read it.
+test:ci --test_env=GOPRIVATE=github.com/bazel-contrib
+test:ci --test_env=GIT_ALLOW_PROTOCOL=file
