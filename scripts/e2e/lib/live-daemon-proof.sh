@@ -314,6 +314,11 @@ live_daemon_proof() {
     # A driver Bazel built names no directory of this tree in its compiled paths, so the run names
     # the checkout it reads (LEGION_E2E_CHECKOUT_ROOT, live_agent_proof_test.go's proofCheckoutRoot).
     export LEGION_E2E_CHECKOUT_ROOT="${LEGION_E2E_CHECKOUT_ROOT:-$root}"
+    # The `legion` a target hands the driver (buildProofLegion), which the driver opens by path.
+    if [ -n "${LEGION_E2E_LEGION_BINARY:-}" ]; then
+      LEGION_E2E_LEGION_BINARY=$(runfile "$LEGION_E2E_LEGION_BINARY")
+      export LEGION_E2E_LEGION_BINARY
+    fi
   fi
   proof_label=$1
   evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}

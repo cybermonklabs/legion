@@ -20,7 +20,7 @@ fixture_proof_test makes one entry script that judges committed fixtures a test:
 (consumer-lag-judge.sh, trees-in-flight-judge.sh) over scripts/e2e/testdata and needs jq alone.
 """
 
-load("//bazel/tools:defs.bzl", "tool_harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 
 _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
 _NATS_SERVER = "//bazel/tools:nats_server_2_15_4"
@@ -35,21 +35,38 @@ _ENVOY_COMMANDS = {
     "LEGION_TEST_BUILD_OIDC_ISSUER": "//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain",
 }
 
+# The `legion` a driver runs as the operator's command (buildProofLegion, LEGION_E2E_LEGION_BINARY).
+_LEGION = "//packages/daemon/cmd/legion"
+
+# What the `dispatch` command a driver runs under bun reads: its entry and the sources it imports,
+# the workspace packages among them.
+_DISPATCH_CLI = [
+    "//packages/envoy-client:dispatch_cli",
+    "//packages/envoy-client:srcs",
+]
+
 def _runfile(label):
     return "$(rlocationpath %s)" % label
 
-def daemon_proof_test(script, size = "large", deadline = 840, tools = [], data = [], env = {}, **kwargs):
+def daemon_proof_test(script, size, deadline, cli = False, legion = False, tools = [], data = [], env = {}):
     """The entry script scripts/e2e/<script> as the test <its name less .sh, - as _>_test.
+
+    A proof whose driver runs a program of the checkout under bun (cli) runs from the tree of its
+    declared files that with-tools.sh makes (the source_tree tool), into which the declared Bun
+    install is published (bun_checkout), by //bazel/sh:checkout.sh; every other proof runs from
+    harness.sh's copy of its runfiles. Both trees are under TEST_TMPDIR.
 
     Args:
       script: the entry script's file name in scripts/e2e.
       size: the test's Bazel size.
       deadline: the hard outer deadline of the run, in seconds (deadline_test).
-      tools: tools beyond jj (bazel/tools/defs.bzl's TOOLS).
-      data: files the script reads beyond lib/live-daemon-proof.sh's.
+      cli: its driver runs the `dispatch` command, or another program of the checkout, under bun.
+      legion: its driver runs the operator's `legion`.
+      tools: tools beyond jj, and beyond bun, bun_checkout and source_tree for cli.
+      data: files the script reads beyond lib/live-daemon-proof.sh's, and the CLI's for cli.
       env: variables beyond those that hand the run its inputs.
-      **kwargs: passed to tool_harness_test.
     """
+    name = script[:-len(".sh")].replace("-", "_") + "_test"
     given = {variable: _runfile(label) for variable, label in _ENVOY_COMMANDS.items()}
     given.update({
         "LEGION_E2E_DRIVER": _runfile(_DRIVER),
@@ -57,24 +74,40 @@ def daemon_proof_test(script, size = "large", deadline = 840, tools = [], data =
         "LEGION_E2E_NATS_BIN": _runfile(_NATS_SERVER),
         "LEGION_TEST_BUILD_BAZEL": "1",
     })
+    declared = [
+        _DRIVER,
+        _LOOPBACKHOST,
+        _NATS_SERVER,
+        # The checkout's go.work, which the driver reads to know its root.
+        "//:go_work",
+        "//scripts/e2e/lib:reads_live_daemon_proof",
+    ] + _ENVOY_COMMANDS.values()
+    if legion:
+        given["LEGION_E2E_LEGION_BINARY"] = _runfile(_LEGION)
+        declared.append(_LEGION)
     given.update(env)
-    tool_harness_test(
-        name = script[:-len(".sh")].replace("-", "_") + "_test",
-        src = "e2e/" + script,
+    if not cli:
+        tool_harness_test(
+            name = name,
+            src = "e2e/" + script,
+            size = size,
+            deadline = deadline,
+            data = declared + data,
+            env = given,
+            services = ["postgres"],
+            tools = ["jj"] + tools,
+        )
+        return
+    with_tools_test(
+        name = name,
+        test = "//bazel/sh:checkout.sh",
+        args = ["scripts/e2e/" + script],
         size = size,
         deadline = deadline,
-        data = [
-            _DRIVER,
-            _LOOPBACKHOST,
-            _NATS_SERVER,
-            # The checkout's go.work, which the driver reads to know its root.
-            "//:go_work",
-            "//scripts/e2e/lib:reads_live_daemon_proof",
-        ] + _ENVOY_COMMANDS.values() + data,
+        data = ["e2e/" + script, "//:bazel_pins"] + declared + _DISPATCH_CLI + data,
         env = given,
         services = ["postgres"],
-        tools = ["jj"] + tools,
-        **kwargs
+        tools = ["bun", "bun_checkout", "jj", "source_tree"] + tools,
     )
 
 # The entry scripts whose proof needs the daemon, its broker and its database alone: each runs the
@@ -98,6 +131,35 @@ DAEMON_PROOFS = {
     "retro-after-close.sh": "large",
     "sub-architect.sh": "medium",
     "task-copies.sh": "medium",
+}
+
+# The entry scripts whose driver also runs this checkout's `dispatch` command under bun, as a
+# person or a session runs it, on a scratch Dispatch it starts: what each reads beyond the CLI's
+# sources, and whether it runs the operator's `legion`.
+CLI_PROOFS = {
+    "experiment.sh": struct(legion = True),
+    "handoff-records.sh": struct(data = [
+        "e2e/completion-head.ts",
+        "//packages/pi-legion:package.json",
+        "//packages/pi-shared:srcs",
+    ]),
+    "issue-branch-after-merge.sh": struct(data = [
+        "e2e/issue-branch-after-merge.ts",
+        "//packages/pi-legion:package.json",
+        "//packages/pi-shared:srcs",
+    ]),
+    "left-session-claims.sh": struct(),
+    "owner-steps.sh": struct(),
+    "plan-ratings.sh": struct(data = [
+        "e2e/plan-ratings-read.sh",
+        "//scripts/e2e/lib:dispatch-read.sh",
+    ]),
+    "plan-roles.sh": struct(),
+    "review-head-relaunch.sh": struct(),
+    "review-range.sh": struct(),
+    "roles.sh": struct(),
+    "step-records.sh": struct(),
+    "tasks.sh": struct(),
 }
 
 # The hard deadline of each size a proof takes, within its Bazel timeout.
@@ -126,6 +188,15 @@ def live_proofs():
     """Declares a test for each entry script of the lists above, and the two fixture judges."""
     for script, size in DAEMON_PROOFS.items():
         daemon_proof_test(script = script, size = size, deadline = _DEADLINES[size])
+    for script, proof in CLI_PROOFS.items():
+        daemon_proof_test(
+            script = script,
+            size = "large",
+            deadline = _DEADLINES["large"],
+            cli = True,
+            legion = getattr(proof, "legion", False),
+            data = getattr(proof, "data", []),
+        )
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",
         judges = ["consumer-lag-judge.sh", "consumer-lag-sample.sh"],
