@@ -37,7 +37,7 @@ type heldCallerKey struct{}
 // outside every layer that resolves, reads what they resolved and resolves nothing again: no
 // second lookup of a personal token or a session, and no DPoP proof presented twice.
 type heldCaller struct {
-	// guard guards every field: a socket's heartbeat resolves its caller again on a goroutine of
+	// guard guards every field: a socket's check resolves its caller again on a goroutine of
 	// its own (whileCallerResolves) beside the handler's, which reads the holder when it answers.
 	// It is not named mu, the name the mention sender's lock-site guard reads as that sender's
 	// mutex (comment_mention_lock_sites_test.go).
