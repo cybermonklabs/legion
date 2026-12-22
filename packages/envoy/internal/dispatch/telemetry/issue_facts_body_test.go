@@ -1,6 +1,7 @@
 package telemetry_test
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -55,15 +56,17 @@ func TestIssueFactsKeepARepairCommentWhole(t *testing.T) {
 		t.Fatalf("control: events.issue_facts' body DEFAULT holds no %q: %s", repairRule, current)
 	}
 	admin := store.Client(telemetrytest.Admin)
-	alter := func(expression string) {
+	// alter runs under ctx: the cleanup's is context.Background, since Go cancels t.Context before
+	// a test's cleanups run, and the shared store must get its DEFAULT back even after a failure.
+	alter := func(ctx context.Context, expression string) {
 		t.Helper()
 		statement := "ALTER TABLE events.issue_facts MODIFY COLUMN body String DEFAULT " + expression
-		if err := admin.Exec(t.Context(), statement); err != nil {
+		if err := admin.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	alter(strings.Replace(current, repairRule, "", 1))
-	t.Cleanup(func() { alter(current) })
+	alter(t.Context(), strings.Replace(current, repairRule, "", 1))
+	t.Cleanup(func() { alter(context.Background(), current) })
 	insert("RC", 9300011)
 	controlWant := strings.Replace(want, "||VLX-165, VLX-197||python3 -I .legion/spec-change/route.py affected", "", 1)
 	if got := bodies("RC"); got != controlWant {
