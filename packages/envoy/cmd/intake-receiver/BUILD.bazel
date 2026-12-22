@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "intake-receiver_lib",
@@ -27,22 +26,23 @@ go_test(
     name = "intake-receiver_test",
     srcs = [
         "cli_test.go",
+        "cloudrun_test.go",
         "contract_test.go",
         "drain_test.go",
         "settings_test.go",
     ],
-    # These tests build the actual command with the host Go tool in the checkout (cmdtest.Build):
-    # its data are what that build reads, the command's sources (commands_go_srcs) and the
-    # workspace and module files (//:go_work).
-    data = [
-        ":commands_go_srcs",
-        "//:go_work",
-    ],  # keep
+    data = [":intake-receiver"],  # keep
     embed = [":intake-receiver_lib"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    # Its tests start the receiver Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build,
+    # against NATS servers they start in the process, so they run in the sandbox and Bazel can
+    # reuse their result.
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "envoy-intake-receiver",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath :intake-receiver)",
+        }],
+    })},  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
@@ -59,12 +59,4 @@ go_test(
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
     ],
-)
-
-# The sources of the command and of every package of this repository it imports, for the tests
-# that build it with the host go (bazel/go/srcs.bzl).
-# keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = [":intake-receiver"],
 )

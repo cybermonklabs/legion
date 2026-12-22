@@ -1,6 +1,6 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel:tree_files.bzl", "tree_files")
-load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:required_cases.bzl", "required_cases_check")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
@@ -31,11 +31,13 @@ harness_test(
 
 # The infra module's Go files for gofmt: every *.go file of its tree, test files and testdata among
 # them, the files gofmt -l reads (bazel/tree_files.bzl), so an edit to any other file of the module
-# leaves the check cached.
+# leaves the check cached. The check that every TestMain runs its tests through testwait.Run
+# (//packages/envoy/testwait:testwait_test) reads them too.
 tree_files(
     name = "gofmt_files",
     srcs = ["//packages/envoy/infra:tree"],
     name_suffixes = [".go"],
+    visibility = ["//packages/envoy/testwait:__pkg__"],
 )
 
 # The infra module's tree for gofmt: bazel/go/gofmt-check.sh over every file gofmt reads
@@ -78,19 +80,5 @@ required_cases_check(
     ],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
-
-# This package's files an image build's context keeps (bazel/go/defs.bzl, context_files).
-filegroup(
-    name = "context_files",
-    srcs = glob(
-        ["**"],
-        exclude = CONTEXT_EXCLUDED,
-    ),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

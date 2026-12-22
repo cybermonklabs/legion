@@ -377,9 +377,10 @@ func (l loadLine) confirmFailure() (loadConfirmFailure, error) {
 	return f, err
 }
 
-// confirmationsSettled is whether every claim of unconfirmed, whose task confirmation has not
-// committed since the boot at booted, had it fail since then (a loadConfirmFailedMsg line naming
-// the claim after booted), and whether no confirmation failed in the 5 s before now. The workflow
+// confirmationsSettled is whether every claim of unconfirmed, whose task confirmation has no
+// committed row (launchesUnsettled reads that row by the daemon's event id, whenever it
+// committed), had it fail since the boot at booted (a loadConfirmFailedMsg line naming the claim
+// after booted), and whether no confirmation failed in the 5 s before now. The workflow
 // runtime drops a failed confirmation for the next tick to decide, so a claim whose confirmation
 // failed is as settled as one whose confirmation committed.
 func confirmationsSettled(unconfirmed []string, failures []loadConfirmFailure, booted, now time.Time) bool {

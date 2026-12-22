@@ -33,8 +33,9 @@ import (
 // through the operator's sudo rule, where the end op is the one signal the daemon's user has on
 // that user's processes. The helpers run on the product's bounds of their own, so their
 // environment carries no deadline of this test binary's (legionCopyEnviron).
+//
+//nolint:paralleltest // each row gives the run op a bound of its own (paneusertest.Bound).
 func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
-	// Not parallel: each row gives the run op a bound of its own (paneusertest.Bound).
 	account, sudo, legion := paneUserForTheSwitch(t)
 	// One directory for the rows' files, which the helper must be able to walk into: testtmp.Dir
 	// makes it 0700, the test user's own, and under the Job's sudo the helper is another user.
@@ -76,7 +77,7 @@ func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
 			}()
 			testwait.Eventually(t, "the run's child to write the helper's pid and its own", func() bool { return len(pidsIn(t, pids)) >= 2 })
 			// A run that waits on a helper of the pane user's past the op's bound waits for ever,
-			// which the test binary's deadline catches; how long its end took is the machine's.
+			// which testwait.Receive catches; how long its end took is the machine's.
 			err := testwait.Receive(t, "the run's answer", done)
 			// The answer names whether the end of the helper failed, and why, which a row whose
 			// processes outlive it needs in its log.
@@ -124,7 +125,7 @@ func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
 // of 3 s, the stop's read of 0.7 s (paneusertest.Bound's grace and delay) and the wait for the
 // helper to go, 0.5 s; then the end, its bound of 2 s, its read of 0.7 s, its wait of 0.5 s, its
 // SIGCONT's wait of 0.7 s and its kill's of 0.5 s; then the run's SIGCONT's 0.7 s and its kill's
-// 0.5 s. The row waits for its answer until the test binary's deadline.
+// 0.5 s. The row waits for its answer with testwait.Receive.
 //
 // It runs only through a real sudo rule, where LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and
 // LEGION_TEST_LEGION are set: as this process's own user the daemon's child is the helper itself,
@@ -132,8 +133,9 @@ func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
 // what is read here is whether the daemon's user signals and reaps the sudo between.
 // scripts/e2e/pane-user-sudo.sh runs it as the daemon user in a throwaway container, whose procps
 // is the stopper's pkill (scripts/e2e/lib/pane-user-box.sh).
+//
+//nolint:paralleltest // it gives the run and the end ops bounds of their own (paneusertest.Bound).
 func TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails(t *testing.T) {
-	// Not parallel: it gives the run and the end ops bounds of their own (paneusertest.Bound).
 	if os.Getenv("LEGION_TEST_PANE_USER") == "" && os.Getenv("LEGION_TEST_SUDO") == "" && os.Getenv("LEGION_TEST_LEGION") == "" {
 		t.Skip("it reads the daemon's sudo between it and the pane user, so it runs only where LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION name a real sudo rule (scripts/e2e/pane-user-sudo.sh)")
 	}
@@ -175,7 +177,7 @@ func TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails(t *testing.T) {
 	}()
 	testwait.Eventually(t, "the run's child to write the helper's pid, its own and the stopper's", func() bool { return len(pidsIn(t, pids)) >= 3 })
 	// A run that waits on a helper of the pane user's, or on the daemon's own sudo, past the op's
-	// bound waits for ever, which the test binary's deadline catches.
+	// bound waits for ever, which testwait.Receive catches.
 	err = testwait.Receive(t, "the run's answer", done)
 	t.Logf("the run answered: %v", err)
 	paneusertest.NamesTheBound(t, err, paneuser.OpRun)
@@ -183,7 +185,7 @@ func TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails(t *testing.T) {
 		t.Errorf("the run answered %q, want it to say the helper could not be ended: its end failed at its bound", err)
 	}
 	// finish reaps a killed sudo whenever it ends where its exit outlasts the stop's delay, so the
-	// row waits for the processes the act started to go, until the test binary's deadline.
+	// row waits for the processes the act started to go, with testwait.Until.
 	testwait.Until(t, "the processes the act started to be continued, killed where they did not exit, and reaped (the last read lists those still there)", func() (string, bool) {
 		left := childrenOfThisProcess(t, "worker-shim")
 		return strings.Join(left, "; "), len(left) == 0

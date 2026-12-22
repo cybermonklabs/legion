@@ -14,14 +14,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // TestAPriorityListAnswersAsTheMergeBaseAnswers checks that the optimized listing gives the
-// same bytes as the merge base's text. Over the corpus of production's counts (seedListCorpus),
-// with component attachments of every kind (attachListCorpusComponents), each request below is
-// made of the server, and the listing statement it sends is run again with the same arguments
-// twice: in main's text of the same statement at 8d354c25, the commit this change is built on
+// same bytes as the merge base's text. Each request runs over a small graph with component
+// attachments of every kind (seedListGraph). The listing statement it sends is run again with the
+// same arguments twice: in main's text at 8d354c25, the commit this comparison uses
 // (mainListing, frozen in testdata letter for letter, so no part of this change is on both
 // sides), on a connection that plans each run for its arguments, and in its own text on one
 // generic plan. The answer the server wrote, and the generic plan's answer encoded as the server
@@ -31,22 +32,41 @@ import (
 //
 // The requests are the `advances` filter in every form the route takes (one id, two, none, any, a
 // keyword beside an id, the id of a priority that is gone and one no priority carries) and every
-// filter the existing listIssues tests drive, each alone and beside it, unpaged and on two pages,
-// and a page past the end. A comparison of two empty answers proves nothing, so each request
-// whose filter can match must answer an issue in main's text, and the counts the corpus was built
-// to must hold there: listCorpusLargest issues under the largest priority, listCorpusLargestOpen
-// of them open, listCorpusAdvancing under any and the rest under none.
+// filter the listing comparison covers, unpaged and on two pages, plus a page past the end.
+// The fixture counts rule out comparisons that agree only because the filter matched nothing
+// or omitted some rows. A separate plan witness reads the production-size corpus.
 //
 // /api/v2's texts are written over its own filters, which main's frozen texts do not cover, so
-// its requests' stored and resolved texts are held to its walking text on the same arguments
-// instead. Last, an issue parentDepthCap+1 links below an issue that states the same priority is
-// added to the corpus (seedOriginPastTheCap), which `own=true` must keep as main's text does, and a
+// its requests' stored and resolved texts are held to its walking text on the same arguments.
+// Last, an issue parentDepthCap+1 links below an issue that states the same priority is
+// added to the graph (seedOriginPastTheCap), which `own=true` must keep as main's text does, and a
 // chain of parentDepthCap+2 issues whose root alone holds a priority, a repository and a component
 // attachment (seedValuesPastTheCap), whose issue parentDepthCap links below the root takes all
 // three from it and whose issue one link deeper takes none, as main's walk answers.
 func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 	t.Parallel()
-	listAnswersAsTheMergeBaseAnswers(t, listingResolved)
+	t.Run("listing graph", func(t *testing.T) {
+		listAnswersAsTheMergeBaseAnswers(t, listingResolved)
+	})
+	t.Run("production corpus plan", func(t *testing.T) {
+		corpus := seedListCorpus(t)
+		t.Log(corpus.String())
+		const limit, offset = 50, 100
+		target := fmt.Sprintf("/api/v1/issues?advances=%s&limit=%d&offset=%d", corpus.priorities[0], limit, offset)
+		for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+			plan := newForcedPlan(t, corpus.database, mode)
+			response, sent := listingRequest(t, plan.handler, plan.trace, target)
+			if sent.sql != priorityPageTexts.resolved.atOffset {
+				t.Fatalf("%s did not send the resolved indexed page under %s", target, mode)
+			}
+			page := decodeBody[displaymodel.IssueSummaryPage](t, response)
+			if len(page.Issues) != limit || page.Total != listCorpusLargest || page.Offset != offset || page.NextAfter == "" {
+				t.Fatalf("%s under %s answers %d of %d issues at offset %d with cursor %q, want %d of %d at offset %d and a cursor",
+					target, mode, len(page.Issues), page.Total, page.Offset, page.NextAfter, limit, listCorpusLargest, offset)
+			}
+			requirePriorityPageRowsFromTheIndex(t, plan.explain(t, sent, 1), mode, offset+limit+1)
+		}
+	})
 }
 
 // TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill is the same comparison over a
@@ -77,19 +97,20 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill(t *testing.T) {
 // sends, and are held to the answer of main's text on it (compareWithMergeBase).
 func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 	t.Helper()
-	corpus := seedListCorpus(t)
+	began := time.Now()
+	database := seedListGraph(t)
+	t.Logf("cloned the listing graph in %s", time.Since(began))
+	began = time.Now()
 	ctx := context.Background()
 	membersDone, resolvedDone := source != listingWalk, source == listingResolved
-	if _, err := corpus.database.Pool.Exec(ctx, `update priority_members_fill set done = $1`, membersDone); err != nil {
+	if _, err := database.Pool.Exec(ctx, `update priority_members_fill set done = $1`, membersDone); err != nil {
 		t.Fatalf("write the fill of priority_members done = %t: %v", membersDone, err)
 	}
-	if _, err := corpus.database.Pool.Exec(ctx, `update issue_resolved_fill set done = $1`, resolvedDone); err != nil {
+	if _, err := database.Pool.Exec(ctx, `update issue_resolved_fill set done = $1`, resolvedDone); err != nil {
 		t.Fatalf("write the fill of issue_resolved done = %t: %v", resolvedDone, err)
 	}
-	attachListCorpusComponents(t, corpus)
-	t.Log(corpus.String())
 	trace := &speedTrace{}
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
 	if got := served.priorityMembersFilled(ctx); got != membersDone {
 		t.Fatalf("the server reads the fill of priority_members done = %t, want %t", got, membersDone)
 	}
@@ -98,7 +119,7 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 	}
 	wantPagedTextV2 := listingTextsV2.selectText(false, true, source)
 	// Single-priority listings share the indexed builder wherever membership is stored
-	// (priorityPageSource: the corpus's fields and order fills are done), complete or paged.
+	// (priorityPageSource: the graph's fields and order fills are done), complete or paged.
 	priorityList := listingTextsV1.selectText(false, false, source)
 	priorityPage := listingTextsV1.selectText(false, true, source)
 	if source != listingWalk {
@@ -110,8 +131,8 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 		source issueListingSource
 		text   string
 	}{
-		{"/api/v1/issues?advances=" + corpus.priorities[0], source, priorityList},
-		{"/api/v1/issues?advances=" + corpus.priorities[0] + "&limit=50", source, priorityPage},
+		{"/api/v1/issues?advances=" + listGraphLargest, source, priorityList},
+		{"/api/v1/issues?advances=" + listGraphLargest + "&limit=50", source, priorityPage},
 		// A request that names no `advances` key, `own=true` alone among them, filters nothing by
 		// the membership, so it sends the walking text at every state of the fills.
 		{"/api/v1/issues?limit=50", listingWalk, listingTextsV1.selectText(false, true, listingWalk)},
@@ -121,181 +142,75 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 			t.Fatalf("%s sent a statement that is not the text of source %d it must send where a request that names an `advances` key sends source %d's", check.target, check.source, source)
 		}
 	}
-	mergeBase := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)}}
-	generic := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4)}}
-
-	largest, second, third := corpus.priorities[0], corpus.priorities[1], corpus.priorities[2]
-	// The corpus starts thirty days before the run, so a moment's text changes from run to run. A
-	// subtest's name writes each moment as its distance from the corpus's start instead, so every
-	// leaf keeps one name across runs: moment records each moment's text beside that name.
-	var moments []string
-	moment := func(place int) string {
-		text := url.QueryEscape(corpus.start.Add(time.Duration(place) * time.Minute).Format(time.RFC3339))
-		moments = append(moments, text, fmt.Sprintf("start+%dm", place))
-		return text
-	}
-	filters := []struct {
-		query string
-		// total is the count the merge base's answer must carry, 0 for any count above none, and
-		// empty marks a filter that matches no issue.
-		total int
-		empty bool
-	}{
-		{query: ""},
-		{query: "project=PRD02"},
-		{query: "status=in_progress"},
-		{query: "status=todo&status=backlog"},
-		{query: "parent=" + corpus.parents[0]},
-		{query: "parent=" + corpus.parents[1]},
-		{query: "updated_since=" + moment(listCorpusIssues/2)},
-		{query: "label=alpha"},
-		{query: "label=alpha&label=beta"},
-		{query: "open=true"},
-		{query: "priority=1"},
-		{query: "priority=none"},
-		{query: "priority=0&priority=none"},
-		{query: "closed_since=" + moment(listCorpusIssues/3) + "&closed_before=" + moment(2*listCorpusIssues/3)},
-		{query: "advances=" + largest, total: listCorpusLargest},
-		{query: "advances=" + largest + "&open=true", total: listCorpusLargestOpen},
-		{query: "advances=" + second},
-		{query: "advances=" + second + "&open=true"},
-		{query: "advances=" + third},
-		{query: "advances=" + third + "&open=true"},
-		{query: "advances=" + largest + "&advances=" + second},
-		{query: "advances=none", total: listCorpusIssues - listCorpusAdvancing},
-		{query: "advances=any", total: listCorpusAdvancing},
-		{query: "advances=none&advances=" + third},
-		{query: "advances=any&advances=" + third, total: listCorpusAdvancing},
-		{query: "advances=none&advances=any", total: listCorpusIssues},
-		{query: "advances=" + corpus.gone, empty: true},
-		{query: "advances=no-such-priority", empty: true},
-		{query: "advances=" + largest + "&open=true&status=in_progress"},
-		{query: "advances=none&project=PRD03"},
-		{query: "advances=any&label=alpha&priority=2"},
-		{query: "advances=" + largest + "&parent=" + corpus.parents[0]},
-		{query: "advances=none&parent=" + corpus.parents[1]},
-		{query: "advances=" + largest + "&updated_since=" + moment(listCorpusIssues/2)},
-		{query: "advances=any&closed_since=" + moment(listCorpusIssues/3) + "&closed_before=" + moment(2*listCorpusIssues/3)},
-		{query: "pinned=true"},
-		{query: "pinned=true&advances=" + largest},
-		{query: "pinned=true&advances=none"},
-		{query: "moved=true&status=backlog&advances=" + largest},
-		{query: "advances=" + largest + "&own=true"},
-		{query: "advances=any&own=true"},
-		{query: "advances=none&own=true", empty: true},
-		{query: "advances=any&own=true&status=backlog&status=icebox&moved=true"},
-	}
-	// Each filter is a subtest of its own, its three pagings in turn, and so is the page past the
-	// end. The subtests run beside each other on the one corpus, since nothing they do writes a row
-	// a listing statement reads: building a server records alice and bob (seedPeople), a request
-	// records the person it acts as (headerIdentity), the boot mark a server takes writes no row
-	// (events.Horizon.Mark), and no listing statement reads a person. Each subtest makes its
-	// requests of a server of its own, because the trace a request's statement is read back from
-	// (listingRequest) holds every statement its server sent since the last read, and runs that
-	// statement again on pools of its own, because the package runs eight tests at once
-	// (apiTestParallelism) and a pool every subtest shared would hold four connections. The group
-	// returns once every subtest has, before the writes below change the corpus.
-	comparing := func(t *testing.T) func(target string) listAnswer {
+	mergeBase := &server{deps: Deps{Store: planCacheStore(t, database, "force_custom_plan", 1)}}
+	generic := &server{deps: Deps{Store: planCacheStore(t, database, "force_generic_plan", 1)}}
+	compare := func(t *testing.T, target string) listAnswer {
 		t.Helper()
-		trace := &speedTrace{}
-		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
-		mergeBase := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)}}
-		generic := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4)}}
-		return func(target string) listAnswer {
-			t.Helper()
-			want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target)
-			return want
-		}
+		want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target)
+		return want
 	}
-	stable := strings.NewReplacer(moments...)
+
+	largest, second, third := listGraphLargest, listGraphSecond, listGraphThird
 	t.Run("filters", func(t *testing.T) {
-		for _, filter := range filters {
-			name := "filter (none)"
-			if filter.query != "" {
-				name = "filter " + stable.Replace(filter.query)
+		// Serial requests reuse the server and prepared statements and keep the trace
+		// attributable to one request.
+		for _, filter := range listGraphFilters {
+			name := filter.query
+			if name == "" {
+				name = "unfiltered"
 			}
 			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				compare := comparing(t)
-				for _, paging := range []string{"", "limit=50", "limit=50&offset=100"} {
-					if filter.query == "" && paging == "" {
-						// Every issue resolved, three times over, proves nothing the paged reads do not.
+				var whole listAnswer
+				for _, paging := range []string{"", "limit=1", "limit=1&offset=1"} {
+					target := "/api/v1/issues?" + strings.Trim(filter.query+"&"+paging, "&")
+					want := compare(t, target)
+					if want.total != filter.total {
+						t.Errorf("%s answers %d issues, want the graph's %d", target, want.total, filter.total)
+					}
+					if paging == "" {
+						whole = want
+						if filter.query == "advances=none&advances=any" {
+							holdListGraphBoundaries(t, whole.body)
+						}
+						if filter.query == listGraphRankFilter && !slices.Equal(whole.keys, []string{"PRD01-5", "PRD01-10"}) {
+							t.Errorf("%s orders %v, want PRD01-5 before PRD01-10 by rank", target, whole.keys)
+						}
 						continue
 					}
-					target := "/api/v1/issues?" + strings.Trim(filter.query+"&"+paging, "&")
-					want := compare(target)
-					switch {
-					case filter.empty && want.total != 0:
-						t.Errorf("%s answers %d issues in the merge base's text, want none", target, want.total)
-					case !filter.empty && want.total == 0:
-						t.Errorf("%s answers no issue in the merge base's text, so its comparison proves nothing", target)
-					case filter.total != 0 && want.total != filter.total:
-						t.Errorf("%s answers %d issues in the merge base's text, want the corpus's %d", target, want.total, filter.total)
+					first := 0
+					if paging == "limit=1&offset=1" {
+						first = min(1, len(whole.keys))
+					}
+					keys := whole.keys[first:min(first+1, len(whole.keys))]
+					if !slices.Equal(want.keys, keys) {
+						t.Errorf("%s answers %v, want page %v from the complete listing", target, want.keys, keys)
 					}
 				}
 			})
 		}
 		t.Run("a page past the end", func(t *testing.T) {
-			t.Parallel()
-			compare := comparing(t)
-			if want := compare(fmt.Sprintf("/api/v1/issues?advances=%s&limit=50&offset=%d", largest, listCorpusLargest+2)); want.total != listCorpusLargest || len(want.keys) != 0 {
-				t.Errorf("a page past the end answers %d issues of %d in the merge base's text, want none of %d", len(want.keys), want.total, listCorpusLargest)
+			target := fmt.Sprintf("/api/v1/issues?advances=%s&limit=1&offset=%d", largest, listGraphLargestTotal+2)
+			if want := compare(t, target); want.total != listGraphLargestTotal || len(want.keys) != 0 {
+				t.Errorf("a page past the end answers %d issues of %d, want none of %d", len(want.keys), want.total, listGraphLargestTotal)
 			}
 		})
 	})
 
 	// Direct database writes can leave statuses outside the lifecycle. The complete listing
 	// must keep their place after every lifecycle status, on both plans and in every fill phase.
-	archivePriorityMembers(t, corpus.database, third, true)
-	thirdTotal := 0
-	for _, priority := range corpus.priorities[:3] {
+	archivePriorityMembers(t, database, third, true)
+	for _, priority := range []string{largest, second, third} {
 		for _, open := range []bool{false, true} {
 			target := fmt.Sprintf("/api/v1/issues?advances=%s&open=%t", priority, open)
 			want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target)
 			if want.total == 0 {
 				t.Fatalf("%s answers no issue, so its complete-listing comparison proves nothing", target)
 			}
-			if priority == third && !open {
-				thirdTotal = want.total
-			}
 		}
 	}
 
-	generalHandler, generalTrace := newGeneralListingServer(t, corpus.database)
-	for _, check := range []struct {
-		target  string
-		indexed bool
-	}{
-		{"/api/v2/issues?advances=" + largest + "&limit=50", true},
-		{"/api/v2/issues?advances=" + largest + "&open=true&limit=50", true},
-		{"/api/v2/issues?advances=" + largest, true},
-		{"/api/v2/issues?advances=" + second + "&limit=50", true},
-		{"/api/v2/issues?advances=" + second + "&open=true&limit=50", true},
-		{"/api/v2/issues?advances=" + third + "&limit=50", true},
-		{"/api/v2/issues?advances=" + third + "&open=true&limit=50", true},
-		{fmt.Sprintf("/api/v2/issues?advances=%s&limit=50&offset=%d", third, max(0, thirdTotal-4)), true},
-		// Every named filter keeps the general statement, even when its decoded value is zero.
-		{"/api/v2/issues?advances=" + largest + "&status=in_progress&limit=50", false},
-		{"/api/v2/issues?advances=" + largest + "&status=&limit=50", false},
-		{"/api/v2/issues?advances=" + largest + "&parent=" + corpus.parents[0] + "&limit=50", false},
-		{"/api/v2/issues?advances=" + largest + "&parent=&limit=50", false},
-		{"/api/v2/issues?advances=" + largest + "&label=alpha&limit=50", false},
-		{"/api/v2/issues?advances=" + largest + "&priority=1&limit=50", false},
-		{"/api/v2/issues?advances=" + largest + "&moved=true&limit=50", false},
-		{"/api/v2/issues?advances=" + largest + "&moved=false&limit=50", false},
-		{"/api/v2/issues?advances=" + largest + "&own=false&limit=50", false},
-		{"/api/v2/issues?advances=" + largest + "&pinned=false&limit=50", false},
-		{"/api/v2/issues?advances=" + largest + "&updated_from=" + moment(listCorpusIssues/2) + "&limit=50", false},
-		{"/api/v2/issues?advances=" + largest + "&updated_to=" + moment(listCorpusIssues/2) + "&limit=50", false},
-		{"/api/v2/issues?advances=" + largest + "&closed_from=" + moment(listCorpusIssues/3) + "&limit=50", false},
-		{"/api/v2/issues?advances=" + largest + "&closed_to=" + moment(2*listCorpusIssues/3) + "&limit=50", false},
-		{"/api/v2/issues?advances=" + largest + "&project=PRD02&limit=50", false},
-		{"/api/v2/issues?advances=" + largest + "&ref=" + corpus.parents[0] + "&limit=50", false},
-		{"/api/v2/issues?advances=" + largest + "&session=&limit=50", false},
-		{"/api/v2/issues?advances=" + largest + "&own=true&limit=50", false},
-		{"/api/v2/issues?advances=none&limit=50&offset=100", false},
-		{"/api/v2/issues?advances=" + largest + "&advances=" + second + "&limit=50", false},
-	} {
+	generalHandler, generalTrace := newGeneralListingServer(t, database)
+	for _, check := range listGraphV2Requests {
 		target := check.target
 		response, sent := listingRequest(t, handler, trace, target)
 		generalResponse, general := listingRequest(t, generalHandler, generalTrace, target)
@@ -317,6 +232,12 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 		if walked.total == 0 {
 			t.Errorf("%s answers no issue in the walking text, so its comparison proves nothing", target)
 		}
+		if target == "/api/v2/issues?advances="+listGraphLargest {
+			first, second := slices.Index(walked.keys, "PRD01-5"), slices.Index(walked.keys, "PRD01-10")
+			if first < 0 || second <= first {
+				t.Errorf("%s orders %v, want PRD01-5 before PRD01-10 by rank", target, walked.keys)
+			}
+		}
 		for _, plan := range []*server{mergeBase, generic} {
 			holdToAnswer(t, target, "the server's statement answer", "the walking text's",
 				listStatementAnswer(t, plan, sent.sql, sent.arguments, page, false), walked)
@@ -332,7 +253,7 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 		}
 	}
 
-	deepest, parent := seedOriginPastTheCap(t, corpus, third)
+	deepest, parent := seedOriginPastTheCap(t, database, third)
 	for _, target := range []string{
 		"/api/v1/issues?advances=" + third + "&own=true&parent=" + parent,
 		"/api/v1/issues?advances=any&own=true&parent=" + parent + "&limit=50",
@@ -342,20 +263,20 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 		}
 	}
 
-	chain := seedValuesPastTheCap(t, corpus, second)
+	chain := seedValuesPastTheCap(t, database, second)
 	for _, paging := range []string{"", "&limit=50"} {
 		target := "/api/v1/issues?advances=any&advances=none&project=" + valuesPastTheCapProject + paging
 		want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target)
 		if len(want.keys) != len(chain) {
 			t.Fatalf("%s answers %d issues in the merge base's text, want the chain's %d", target, len(want.keys), len(chain))
 		}
-		var issues []model.IssueSummary
+		var issues []displaymodel.IssueSummary
 		if paging == "" {
 			if err := json.Unmarshal(want.body, &issues); err != nil {
 				t.Fatalf("decode %s: %v", target, err)
 			}
 		} else {
-			var page model.IssueSummaryPage
+			var page displaymodel.IssueSummaryPage
 			if err := json.Unmarshal(want.body, &page); err != nil {
 				t.Fatalf("decode %s: %v", target, err)
 			}
@@ -364,12 +285,13 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 		holdValuesPastTheCap(t, target, chain, issues)
 	}
 	refuseRepoPastTheCap(t, handler, trace, mergeBase, generic, chain)
+	t.Logf("compared listing answers in %s", time.Since(began))
 }
 
 // valuesPastTheCapProject is the project of the chain seedValuesPastTheCap writes.
 const valuesPastTheCapProject = "DEEPV"
 
-// seedValuesPastTheCap writes into the corpus's database a project DEEPV of parentDepthCap+2
+// seedValuesPastTheCap adds a project DEEPV of parentDepthCap+2
 // issues in one chain, each DEEPV-n one link below DEEPV-(n-1), and answers their keys, the root
 // first. The root alone holds a priority (1), a repository (acme/deepv-root) and a component
 // attachment (`none`, with its reason), and states priority, so each issue of the chain is listed
@@ -379,12 +301,12 @@ const valuesPastTheCapProject = "DEEPV"
 // repository walk answers rather than refusing the chain (repoScan.resolve). No write builds a
 // chain that deep (refuseParentTooDeep), so the rows go in as SQL, as a direct database write
 // leaves them, and the triggers of issue_resolved keep that table as each write commits.
-func seedValuesPastTheCap(t *testing.T, corpus listCorpus, priority string) []string {
+func seedValuesPastTheCap(t *testing.T, database *store.Store, priority string) []string {
 	t.Helper()
 	ctx := context.Background()
 	length := parentDepthCap + 2
-	copySeededRows(t, corpus.database, "projects", seededProjectColumns, [][]any{seededProject(valuesPastTheCapProject, length, corpus.start)})
-	if _, err := corpus.database.Pool.Exec(ctx, `
+	copySeededRows(t, database, "projects", seededProjectColumns, [][]any{seededProject(valuesPastTheCapProject, length, listGraphStart)})
+	if _, err := database.Pool.Exec(ctx, `
 		insert into issues (key, project_key, number, title, parent_key, repo, priority, created_by, rank)
 		select $1::text || '-' || n, $1::text, n, 'Deep value ' || n, case when n > 1 then $1::text || '-' || (n - 1) end,
 		       case when n = 1 then 'acme/deepv-root' when n = $2::int then 'acme/deepv-deepest' end,
@@ -397,10 +319,10 @@ func seedValuesPastTheCap(t *testing.T, corpus listCorpus, priority string) []st
 	for n := 1; n <= length; n++ {
 		chain = append(chain, seededIssueKey(valuesPastTheCapProject, n))
 	}
-	if _, err := corpus.database.Pool.Exec(ctx, `insert into issue_components (issue_key, mode, reason) values ($1, 'none', 'The root of a chain past the cap')`, chain[0]); err != nil {
+	if _, err := database.Pool.Exec(ctx, `insert into issue_components (issue_key, mode, reason) values ($1, 'none', 'The root of a chain past the cap')`, chain[0]); err != nil {
 		t.Fatalf("attach the chain's root to no component: %v", err)
 	}
-	copySeededRows(t, corpus.database, "priority_tuples", seededTupleColumns, [][]any{seededAdvancesTuple(chain[0], priority, corpus.start)})
+	copySeededRows(t, database, "priority_tuples", seededTupleColumns, [][]any{seededAdvancesTuple(chain[0], priority, listGraphStart)})
 	return chain
 }
 
@@ -408,7 +330,7 @@ func seedValuesPastTheCap(t *testing.T, corpus listCorpus, priority string) []st
 // root's priority, repository and component attachment exactly when it sits at most
 // parentDepthCap links below the root, which is what main's walk answers the rows of
 // seedValuesPastTheCap.
-func holdValuesPastTheCap(t *testing.T, target string, chain []string, issues []model.IssueSummary) {
+func holdValuesPastTheCap(t *testing.T, target string, chain []string, issues []displaymodel.IssueSummary) {
 	t.Helper()
 	for _, issue := range issues {
 		depth := slices.Index(chain, issue.Key)
@@ -466,7 +388,7 @@ func refuseRepoPastTheCap(t *testing.T, handler http.Handler, trace *speedTrace,
 	}
 }
 
-// seedOriginPastTheCap writes into the corpus's database a project DEEP of parentDepthCap+2
+// seedOriginPastTheCap adds a project DEEP of parentDepthCap+2
 // issues in one chain, each DEEP-n one link below DEEP-(n-1), whose root and deepest issue each
 // state priority, and answers the deepest and its parent. The climb that decides whether an issue
 // above carries a relation stops parentDepthCap links up, as every walk of the chain does, so the
@@ -476,13 +398,13 @@ func refuseRepoPastTheCap(t *testing.T, handler http.Handler, trace *speedTrace,
 // priority_members keep that table as each write commits. The deepest names a repository of its
 // own, so its repository walk answers rather than refusing the chain (repoScan.resolve). It stops
 // the test unless priority_members holds the deepest's relation as its own and not inherited.
-func seedOriginPastTheCap(t *testing.T, corpus listCorpus, priority string) (deepest, parent string) {
+func seedOriginPastTheCap(t *testing.T, database *store.Store, priority string) (deepest, parent string) {
 	t.Helper()
 	ctx := context.Background()
 	const project = "DEEP"
 	length := parentDepthCap + 2
-	copySeededRows(t, corpus.database, "projects", seededProjectColumns, [][]any{seededProject(project, length, corpus.start)})
-	if _, err := corpus.database.Pool.Exec(ctx, `
+	copySeededRows(t, database, "projects", seededProjectColumns, [][]any{seededProject(project, length, listGraphStart)})
+	if _, err := database.Pool.Exec(ctx, `
 		insert into issues (key, project_key, number, title, parent_key, repo, created_by, rank)
 		select $1::text || '-' || n, $1::text, n, 'Deep ' || n, case when n > 1 then $1::text || '-' || (n - 1) end,
 		       case when n = $2::int then 'acme/deep' end, $3::jsonb, lpad(n::text, 8, '0')
@@ -491,12 +413,12 @@ func seedOriginPastTheCap(t *testing.T, corpus listCorpus, priority string) (dee
 		t.Fatalf("insert a chain of %d links: %v", length-1, err)
 	}
 	deepest, parent = seededIssueKey(project, length), seededIssueKey(project, length-1)
-	copySeededRows(t, corpus.database, "priority_tuples", seededTupleColumns, [][]any{
-		seededAdvancesTuple(seededIssueKey(project, 1), priority, corpus.start),
-		seededAdvancesTuple(deepest, priority, corpus.start),
+	copySeededRows(t, database, "priority_tuples", seededTupleColumns, [][]any{
+		seededAdvancesTuple(seededIssueKey(project, 1), priority, listGraphStart),
+		seededAdvancesTuple(deepest, priority, listGraphStart),
 	})
 	var own, inherited bool
-	if err := corpus.database.Pool.QueryRow(ctx, `select own, inherited from priority_members where priority_id = $1 and issue_key = $2`,
+	if err := database.Pool.QueryRow(ctx, `select own, inherited from priority_members where priority_id = $1 and issue_key = $2`,
 		priority, deepest).Scan(&own, &inherited); err != nil || !own || inherited {
 		t.Fatalf("priority_members holds %s's relation to %s as own = %t, inherited = %t (%v), want its own alone", deepest, priority, own, inherited, err)
 	}
@@ -612,42 +534,11 @@ func TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart(t *testing.T) {
 	}
 }
 
-// attachListCorpusComponents gives the corpus's issues component attachments of each kind the
-// listing's component terms resolve (issueComponentsTermsWith), so the comparison covers those
-// terms, which seedListCorpus leaves empty: each project a component model of four components,
-// and every fifth issue of a project an attachment of its own, which each issue below it in its
-// project inherits unless an issue between them has one. The corpus's parents are often of
-// another project, where the walk stops. Every tenth issue's attachment is `none` and the others'
-// explicit: with one to three of the model's components, but every thirty-fifth with none of
-// them, and every fifteenth with a component a re-import retired besides, an `unknown` id. Two of
-// the ids, web-ui and webapp, sort one way in byte order and the other way under a collation that
-// weighs punctuation last, such as glibc's en_US (CI's and production's), so an array sorted in the
-// wrong order shows. It first reads how the corpus's database sorts the pair, and fails, naming the
-// server's collation, where webapp does not sort first: there the pair cannot show an array sorted
-// in byte order. It vacuums and analyzes the five tables it writes, which seedListCorpus settled
-// empty, as settleSpeedCorpus does every table, and issue_resolved, whose rows the attachments'
-// triggers rewrite: left to autovacuum, a table analyzed in the middle of a reading changes the
-// plan that reading counts.
+// attachListCorpusComponents attaches every fifth issue; every tenth opts out. An explicit
+// attachment has no live IDs on every thirty-fifth issue and also names a retired ID on every fifteenth.
 func attachListCorpusComponents(t *testing.T, corpus listCorpus) {
 	t.Helper()
-	var weighsPunctuationLast bool
-	var collate, provider string
-	if err := corpus.database.Pool.QueryRow(context.Background(), `
-		select 'webapp' < 'web-ui', datcollate::text, datlocprovider::text
-		from pg_database where datname = current_database()`).Scan(&weighsPunctuationLast, &collate, &provider); err != nil {
-		t.Fatalf("read how the corpus's database sorts web-ui and webapp: %v", err)
-	}
-	if !weighsPunctuationLast {
-		t.Fatalf("the corpus's database (datcollate %s, datlocprovider %s) sorts web-ui before webapp, as byte order does, so the pair cannot show an array sorted in byte order", collate, provider)
-	}
-	t.Logf("the corpus's database (datcollate %s, datlocprovider %s) sorts webapp before web-ui, and byte order the other way", collate, provider)
-	for _, statement := range []string{
-		`insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
-			select key, 1, 'acme/' || lower(key), 'main', 1, '{"kind":"system","id":"test"}'::jsonb from projects`,
-		`insert into architecture_snapshots (project_key, commit, files) select key, 'c1', '{}'::jsonb from projects`,
-		`insert into components (project_key, id, title, prose, parent, snapshot_id, source_id)
-			select s.project_key, c.id, 'Component ' || c.id, '', null, s.id, 1
-			from architecture_snapshots s cross join unnest(array['api', 'daemon', 'web-ui', 'webapp']) c(id)`,
+	attachListingComponents(t, corpus.database,
 		`insert into issue_components (issue_key, mode, reason)
 			select key, case when number % 10 = 0 then 'none' else 'explicit' end,
 			       case when number % 10 = 0 then 'not architectural' end
@@ -660,15 +551,57 @@ func attachListCorpusComponents(t *testing.T, corpus listCorpus) {
 			union all
 			select i.key, i.project_key, 'retired-part'
 			from issues i join issue_components ic on ic.issue_key = i.key and ic.mode = 'explicit'
-			where i.number % 15 = 0`,
+			where i.number % 15 = 0`)
+}
+
+// attachListGraphComponents keeps a same-project inheritance, an override to none, an
+// explicit attachment with an unknown ID and one with only unknown IDs. The attachment of
+// PRD01-5 must not reach PRD02-1, its child in another project.
+func attachListGraphComponents(t *testing.T, database *store.Store) {
+	t.Helper()
+	attachListingComponents(t, database,
+		`insert into issue_components (issue_key, mode, reason) values
+			('PRD01-5', 'explicit', null), ('PRD01-10', 'none', 'not architectural'),
+			('PRD01-15', 'explicit', null), ('PRD01-35', 'explicit', null)`,
+		`insert into issue_component_members (issue_key, project_key, component_id) values
+			('PRD01-5', 'PRD01', 'web-ui'), ('PRD01-5', 'PRD01', 'webapp'), ('PRD01-5', 'PRD01', 'daemon'),
+			('PRD01-15', 'PRD01', 'webapp'), ('PRD01-15', 'PRD01', 'retired-part'),
+			('PRD01-35', 'PRD01', 'retired-part')`)
+}
+
+// The component IDs must sort differently in the database and in byte order, so the listing
+// comparison can detect the wrong order. Vacuum and analyze now so autovacuum cannot change
+// the plan mid-measurement by analyzing a table between reads.
+func attachListingComponents(t *testing.T, database *store.Store, attachments, members string) {
+	t.Helper()
+	var weighsPunctuationLast bool
+	var collate, provider string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select 'webapp' < 'web-ui', datcollate::text, datlocprovider::text
+		from pg_database where datname = current_database()`).Scan(&weighsPunctuationLast, &collate, &provider); err != nil {
+		t.Fatalf("read how the test database sorts web-ui and webapp: %v", err)
+	}
+	if !weighsPunctuationLast {
+		t.Fatalf("the test database (datcollate %s, datlocprovider %s) sorts web-ui before webapp, as byte order does, so the pair cannot show an array sorted in byte order", collate, provider)
+	}
+	t.Logf("the test database (datcollate %s, datlocprovider %s) sorts webapp before web-ui, and byte order the other way", collate, provider)
+	for _, statement := range []string{
+		`insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
+			select key, 1, 'acme/' || lower(key), 'main', 1, '{"kind":"system","id":"test"}'::jsonb from projects`,
+		`insert into architecture_snapshots (project_key, commit, files) select key, 'c1', '{}'::jsonb from projects`,
+		`insert into components (project_key, id, title, prose, parent, snapshot_id, source_id)
+			select s.project_key, c.id, 'Component ' || c.id, '', null, s.id, 1
+			from architecture_snapshots s cross join unnest(array['api', 'daemon', 'web-ui', 'webapp']) c(id)`,
+		attachments,
+		members,
 	} {
-		if _, err := corpus.database.Pool.Exec(context.Background(), statement); err != nil {
-			t.Fatalf("write the corpus's component attachments: %v", err)
+		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("write component attachments: %v", err)
 		}
 	}
-	if _, err := corpus.database.Pool.Exec(context.Background(),
+	if _, err := database.Pool.Exec(context.Background(),
 		"vacuum (analyze) architecture_sources, architecture_snapshots, components, issue_components, issue_component_members, issue_resolved"); err != nil {
-		t.Fatalf("vacuum and analyze the corpus's component tables: %v", err)
+		t.Fatalf("vacuum and analyze component tables: %v", err)
 	}
 }
 
@@ -723,7 +656,7 @@ func compareWithMergeBase(t *testing.T, handler http.Handler, trace *speedTrace,
 func listStatementAnswer(t *testing.T, s *server, statement string, arguments []any, page *issuePage, nextAfter bool) listAnswer {
 	t.Helper()
 	var (
-		issues []model.IssueSummary
+		issues []displaymodel.IssueSummary
 		total  int
 		more   bool
 		err    error
@@ -761,10 +694,10 @@ func listStatementAnswer(t *testing.T, s *server, statement string, arguments []
 // answerOf reads the bytes, keys and count of an answer the route wrote.
 func answerOf(t *testing.T, body []byte, paged bool) listAnswer {
 	t.Helper()
-	var issues []model.IssueSummary
+	var issues []displaymodel.IssueSummary
 	total := 0
 	if paged {
-		var page model.IssueSummaryPage
+		var page displaymodel.IssueSummaryPage
 		if err := json.Unmarshal(body, &page); err != nil {
 			t.Fatalf("decode a page of the listing: %v", err)
 		}

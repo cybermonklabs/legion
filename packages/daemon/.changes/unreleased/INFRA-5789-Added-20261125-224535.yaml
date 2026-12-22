@@ -9,7 +9,7 @@ body: |-
   The loader now refuses a `runtime.kubernetes.pod.service_account` that is not a ServiceAccount's name the same way, naming the key and the value, where until now the API server refused every pod that named it.
   The daemon makes a cache's pod again, keeping its Sandbox and volume and waiting until it serves no `/tar` stream, when the pair is turned on or off, when either key changes, and when the cache's pod runs as another account than the one a cache pod runs as now.
   Neither value is carried on `GET /legion/v1/state`.
-  Create the bucket, the ServiceAccount and the Google service account it is bound to before setting the keys (a ServiceAccount bound to none leaves `/packs` answering 503 and every provision on `/tar`), and remove both keys before rolling back to a daemon that does not know them (docs/kubernetes.md, The repository cache, "The bucket").
+  Create the bucket, the ServiceAccount and the Google service account it is bound to before setting the keys (a ServiceAccount bound to none leaves `/packs` answering 503 and every provision on `/tar`), and remove both keys before rolling back to a daemon that does not know them (docs/kubernetes/the-repository-cache.md, The repository cache, "The bucket").
 time: 2026-11-25T22:45:35Z
 custom:
     Issue: INFRA-5789

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -50,6 +51,9 @@ func TestARequestFromASessionWhoseIDHoldsNULIsTheClaimsOwnAfterARestart(t *testi
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
+	// supervise_test gives this test a Postgres of its own (services), so under Bazel a missing one
+	// fails here rather than skip in CloneStore, which would cache a pass with nothing run.
+	testdb.RequireUnderBazel(t)
 	st := testpg.CloneStore(t, "legion_supervise_test")
 	const project, tree, issue = "legion", "LEGION-208", "LEGION-209"
 	const session, stored = "ses_\x00implementer", "ses_\uFFFDimplementer"

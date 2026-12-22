@@ -1,6 +1,10 @@
 package daemon
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+)
 
 // A released role whose wake was refused for the round's pod, and which the daemon or the
 // operator then suspended before its launch reached any pod, is still named at the end of the
@@ -25,7 +29,7 @@ func TestAWokenReleasedRoleSuspendedBeforeAnyPodIsNamedWhereThePodWent(t *testin
 		for _, end := range []roundPodEnd{endPodGone, endRecreated, endRecreatedRefusing} {
 			t.Run(string(kind.suspendsWoken())+": "+end.String(), func(t *testing.T) {
 				rig := suspendedTo(t, end, kind)
-				wantRoundEnd(t, rig, end, kind, "implementer (suspended)")
+				wantRoundEnd(t, rig, end, kind, holdName(t, claim.RoleImplementer)+" (suspended)")
 			})
 		}
 	}

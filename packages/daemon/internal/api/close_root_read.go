@@ -116,7 +116,9 @@ func (s *server) refusedBeforeRead(w http.ResponseWriter, r *http.Request, fact 
 		return false
 	}
 	var refusal *intake.Refusal
-	if err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	// One snapshot for the whole judgement, as the plan route's read (plan.go): the close's fences,
+	// the plan's hold and the close's own refusals read the same record.
+	if err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		refusal, err = s.acceptance.CloseRootRefusal(ctx, tx, fact)
 		return err

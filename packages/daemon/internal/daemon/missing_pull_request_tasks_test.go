@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -24,7 +25,9 @@ import (
 // legion/CAPTURE-1 and the second legion/CAPTURE-1.b (record.Store.AssignTaskBranch). The task
 // reviewing stands at its review and each other task at its implementer's step, with a stored
 // run under that step's claim. The last implementing task's own phases row completed at
-// handoff-<task>. Each of prs is recorded.
+// handoff-<task>. Each of prs is recorded. A plan of several tasks ends with z, needing each of
+// them and never started, its one task that no task needs, as intake requires
+// (record.HoldPlanSinks).
 func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, prs ...record.PullRequest) {
 	t.Helper()
 	ctx := context.Background()
@@ -38,6 +41,11 @@ func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, p
 		steps = append(steps,
 			record.PlanStep{Issue: "CAPTURE-1", Generation: 1, Task: id, Position: 1, Role: "implementer", Type: "implementation", Agent: claim.Agent("implementer" + suffix)},
 			record.PlanStep{Issue: "CAPTURE-1", Generation: 1, Task: id, Position: 2, Role: "reviewer", Type: "review", Agent: claim.Agent("reviewer" + suffix)})
+	}
+	if len(ids) > 1 {
+		rows = append(rows, record.PlanTask{Issue: "CAPTURE-1", Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Task z.", State: record.TaskWaiting,
+			Needs: slices.Clone(ids)})
+		steps = append(steps, record.PlanStep{Issue: "CAPTURE-1", Generation: 1, Task: "z", Position: 1, Role: "reviewer", Type: "review", Agent: "reviewer-z"})
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPlan(ctx, tx, v, rows, steps); err != nil {

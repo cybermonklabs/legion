@@ -1,0 +1,5 @@
+package model
+
+// VersionSize is the SQL a version's Size is selected with, over artifact_versions aliased v. It
+// names no relation, so it is not a site: each statement that composes it is.
+const VersionSize = `coalesce(v.size, octet_length(v.markdown))`

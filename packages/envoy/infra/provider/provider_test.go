@@ -86,7 +86,7 @@ func TestSchemaTypes(t *testing.T) {
 		"envoy-infra:gcp:NatsUser", "envoy-infra:gcp:Permissions", "envoy-infra:gcp:HubListener", "envoy-infra:gcp:SessionUser",
 		"envoy-infra:gcp:ClusteredHubTailnet", "envoy-infra:gcp:ClusteredHubListener", "envoy-infra:gcp:ClusteredHubRouteAuthorization", "envoy-infra:gcp:ClusteredHubWebsocket",
 		"envoy-infra:gcp:TailnetIdentity",
-		"envoy-infra:gcp:DispatchCluster", "envoy-infra:gcp:DispatchLegionStateToken",
+		"envoy-infra:gcp:DispatchCluster", "envoy-infra:gcp:DispatchLegionStateToken", "envoy-infra:gcp:DispatchEventStore",
 		"envoy-infra:aws:DispatchPeer", "envoy-infra:aws:DispatchDatabaseServer", "envoy-infra:aws:DispatchListener",
 		"envoy-infra:aws:DispatchTailnet", "envoy-infra:aws:DispatchPrivateDns", "envoy-infra:aws:DispatchSignIn",
 		"envoy-infra:aws:DispatchBroker",
@@ -172,6 +172,9 @@ func TestSchemaServesTheNatsHubComponentWithASecretAuthKey(t *testing.T) {
 	require.Contains(t, user.Properties, "dispatchMachineId")
 	require.Contains(t, user.Properties, "listenerMachineId")
 	require.Equal(t, "boolean", user.Properties["daemon"].Type)
+	// clickHouse is one kind among the others, so a user that names another kind leaves it unset.
+	require.Equal(t, "boolean", user.Properties["clickHouse"].Type)
+	require.NotContains(t, user.Required, "clickHouse")
 	// githubWebhook goes with listenerMachineId alone, so the schema takes it as an optional flag.
 	require.Equal(t, "boolean", user.Properties["githubWebhook"].Type)
 	require.NotContains(t, user.Required, "githubWebhook")
@@ -397,6 +400,12 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.True(t, dispatch.InputProperties["issueCreateScope"].Plain)
 	require.False(t, dispatch.InputProperties["issueCreateScope"].Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "issueCreateScope")
+	// The native removal step is an optional plain boolean, so a stack that sets nothing sends no
+	// property, and the component renders off.
+	require.Equal(t, "boolean", dispatch.InputProperties["nativeRemovalStep"].Type)
+	require.True(t, dispatch.InputProperties["nativeRemovalStep"].Plain)
+	require.False(t, dispatch.InputProperties["nativeRemovalStep"].Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "nativeRemovalStep")
 	// existingCluster, the GKE cluster the component runs Dispatch in rather than one of its own,
 	// is an optional object, not secret: the component looks the cluster up before it registers
 	// anything, so it is a plain Go field, which Construct refuses as another resource's output
@@ -462,6 +471,23 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.False(t, databasePassword.Plain)
 	require.True(t, databasePassword.Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "databasePassword")
+	// eventStore, the ClickHouse Dispatch applies the event schema to, is an optional object, not
+	// secret, of type gcp:DispatchEventStore, whose three fields a consumer takes from the store's
+	// own outputs: url and schemaUser string Inputs, neither plain nor secret, and schemaPassword a
+	// secret string Input, all three required once the object is set (gcp's
+	// TestConstructTakesTheEventStoreFromAnotherResource).
+	eventStore := dispatch.InputProperties["eventStore"]
+	require.Equal(t, "#/types/envoy-infra:gcp:DispatchEventStore", eventStore.Ref)
+	require.False(t, eventStore.Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "eventStore")
+	store := s.Types["envoy-infra:gcp:DispatchEventStore"]
+	require.ElementsMatch(t, []string{"url", "schemaUser", "schemaPassword"}, slices.Collect(maps.Keys(store.Properties)))
+	require.ElementsMatch(t, []string{"url", "schemaUser", "schemaPassword"}, store.Required)
+	for field, secret := range map[string]bool{"url": false, "schemaUser": false, "schemaPassword": true} {
+		require.Equal(t, "string", store.Properties[field].Type, field)
+		require.False(t, store.Properties[field].Plain, field)
+		require.Equal(t, secret, store.Properties[field].Secret, field)
+	}
 	// region and hostname, which name every cloud resource, are the only inputs the schema
 	// requires: every other input configures Dispatch itself, which clusterOnly does not build.
 	require.ElementsMatch(t, []string{"region", "hostname"}, dispatch.RequiredInputs)

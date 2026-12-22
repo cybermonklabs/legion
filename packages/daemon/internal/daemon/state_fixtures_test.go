@@ -55,7 +55,7 @@ var apiGoldenFile = filepath.Join("..", "api", "state_golden_test.go")
 // that file's source, so each state fixture is composed on the very file internal/api's settings
 // tests hold the state's settings to. The settings text stays at its public path because the leak
 // guard the pushes run, the shared public leak check, published by tag from a repository the
-// deployment names (docs/kubernetes.md), honours no reviewed-lines row for a line that holds a
+// deployment names (docs/kubernetes/worker-image.md), honours no reviewed-lines row for a line that holds a
 // key format marker (its leak-check/public_leak_check.py, method Reviewed.marker), and a copy
 // would publish its credential-shaped lines at a new path. A read that fails fails the test,
 // naming the file and the constant (stringConstant).
@@ -486,6 +486,9 @@ func (s *seeding) openTrees(project string, trees ...string) {
 	s.must("the project token", err)
 	for _, tree := range trees {
 		s.in("the lifecycle of "+tree, func(ctx context.Context, tx pgx.Tx) error {
+			if err := testpg.TakeExclusive(ctx, tx); err != nil {
+				return err
+			}
 			_, err := s.records.OpenTreeLifecycle(ctx, tx, projectToken, tree, treelifecycle.AuthorityWorkflow)
 			return err
 		})

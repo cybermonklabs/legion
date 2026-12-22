@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/serviceboot"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/stretchr/testify/require"
 )
@@ -79,11 +78,7 @@ func TestAReceiverWritesStartStopAndAHeartbeatEvery5Seconds(t *testing.T) {
 		fake.AwaitArmedAt(t, "next heartbeat", next.Add(5*time.Second))
 	}
 	require.Len(t, intaketest.LinesOf(t, logs, receiver.HeartbeatLine), 3)
-	done := make(chan error, 1)
-	go func() { done <- s.Stop(testwait.Context(t)) }()
-	fake.AwaitArmedCountAt(t, "pre-stop and heartbeat waits", fake.Now().Add(5*time.Second), 2)
-	fake.Advance(5 * time.Second)
-	require.NoError(t, <-done)
+	require.NoError(t, s.Stop(t.Context()))
 	require.Len(t, intaketest.LinesOf(t, logs, receiver.StoppedLine), 1)
 }
 
@@ -120,13 +115,13 @@ func TestTheReceiverStopStateTable(t *testing.T) {
 				err := <-done
 				if row.stuck {
 					require.ErrorIs(t, err, context.DeadlineExceeded)
-					require.Equal(t, 13*time.Second, time.Since(before))
+					require.Equal(t, 8*time.Second, time.Since(before))
 				} else {
 					require.NoError(t, err)
-					require.Equal(t, 5*time.Second, time.Since(before))
+					require.Zero(t, time.Since(before))
 				}
 			})
 		})
 	}
-	require.Equal(t, 13*time.Second, receiver.DrainLimit)
+	require.Equal(t, 8*time.Second, receiver.DrainLimit)
 }
