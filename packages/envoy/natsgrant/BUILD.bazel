@@ -51,7 +51,6 @@ go_test(
         "//packages/contracts:fixtures/session-grant.json",  # keep
     ],
     embed = [":natsgrant"],
-    # Under --config=natslive its live tests start NATS containers through testcontainers.
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
@@ -108,10 +107,6 @@ go_tagged_test(
     name = "natsgrant_natslive_test",
     of = "natsgrant_test",
     deadline = 600,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
     tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    tools = ["nats_servers"],
 )

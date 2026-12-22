@@ -16,9 +16,7 @@ import (
 // The expiry notice's subject for the role these rows use, and the filter every notice matches,
 // spelled out rather than read from bus: these rows are the grant's preservation rows, which run at
 // a tree that has no expiry notice yet as well as at one that has, so they use only what both have
-// - natsgrant's sets, a raw subject, a plain publish and the stored-message read. The head's own
-// rows hold these strings to bus's (TestTheGrantRowsNameTheExpirySubjectBusWrites), so they cannot
-// drift from the subject the listener writes.
+// - natsgrant's sets, a raw subject, a plain publish and the stored-message read.
 const (
 	expiryNoticeRole     = "expiry-grant"
 	expiryNoticeSubject  = "notifications.envoy.kept.expired." + expiryNoticeRole
@@ -36,8 +34,8 @@ func seedEnvironment(seed string) bus.ConnectOption {
 	})
 }
 
-// expiryGrantHub is a hub on the hub's image whose users hold the sets the expiry notice's grant
-// rows test, each by its nkey seed, with the stream a listener's user owns.
+// expiryGrantHub is a release server whose users hold the grants under test, each by its nkey
+// seed, with the stream a listener's user owns.
 type expiryGrantHub struct {
 	uri                                               string
 	owner                                             *bus.Client
@@ -69,7 +67,7 @@ func startExpiryGrantHub(t *testing.T) expiryGrantHub {
 	own, err := natsgrant.Session("ses_expiry_grant")
 	require.NoError(t, err)
 	edge := edge(t, "m", "PRIV")
-	_, hub.uri = testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(
+	_, hub.uri = testnats.StartReleaseConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: listenerKey, Publish: listener.Publish, Subscribe: listener.Subscribe},
 		testnats.StaticUser{NKey: dispatchKey, Publish: dispatch.Publish, Subscribe: dispatch.Subscribe},
 		testnats.StaticUser{NKey: sessionKey, Publish: own.Publish, Subscribe: own.Subscribe},
@@ -79,7 +77,7 @@ func startExpiryGrantHub(t *testing.T) expiryGrantHub {
 		testnats.StaticUser{NKey: listenerHostKey, Publish: listenerHost.Publish, Subscribe: listenerHost.Subscribe},
 		testnats.StaticUser{NKey: hostKey, Publish: host.Publish, Subscribe: host.Subscribe},
 		testnats.StaticUser{NKey: readerKey, Publish: []string{"example.unused"}, Subscribe: []string{"notifications.>"}},
-	), []string{"-js"}, false)
+	), false)
 	hub.owner, err = bus.ConnectOwningStream([]string{hub.uri}, bus.WithName("listener"), seedEnvironment(listenerSeed))
 	require.NoError(t, err, "the listener's user creates the stream")
 	t.Cleanup(hub.owner.Close)
@@ -93,7 +91,7 @@ func startExpiryGrantHub(t *testing.T) expiryGrantHub {
 // Dispatch's stored-message read and by the subscription to every notification topic that
 // ListenerHost and Host hold, and by neither of a session's own sets (natsgrant.Session,
 // natsgrant.SessionPattern). A legacy host's sessions that share its Host user share that user's
-// reach. On the hub's image, with the stream a listener's user owns:
+// reach. On the release server, with the stream a listener's user owns:
 //   - the listener's user stores a message on the subject, and Dispatch's user reads it back with
 //     the stored-message read its outbox makes;
 //   - a publish on the subject by the listener's, Dispatch's, a listener host's and a host's users

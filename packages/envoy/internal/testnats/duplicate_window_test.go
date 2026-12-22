@@ -1,5 +1,3 @@
-//go:build natslive
-
 package testnats_test
 
 import (

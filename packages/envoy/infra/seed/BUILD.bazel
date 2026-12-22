@@ -49,9 +49,7 @@ go_test(
         "seededname_test.go",
         "store_contract_test.go",
     ],
-    # Its plain build runs the stores against fakes in the process, so it runs in the sandbox and
-    # Bazel can reuse its result. Its live tests, which start NATS containers through
-    # testcontainers, are seed_natslive_test's.
+    # The live tests that need the pinned broker run in seed_natslive_test.
     deadline = 1800,  # keep
     embed = [":seed"],
     race = "on",  # keep
@@ -92,10 +90,6 @@ go_tagged_test(
     name = "seed_natslive_test",
     of = "seed_test",
     deadline = 1500,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
     tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    tools = ["nats_servers"],
 )

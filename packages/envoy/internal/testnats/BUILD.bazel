@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
@@ -35,6 +35,7 @@ go_library(
         "procnet.go",
         "proxy.go",
         "relay.go",
+        "release.go",
         "replicating_write.go",
         "reply_hold.go",
         "responsetimer.go",
@@ -58,6 +59,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/testnats",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testport",
         "@com_github_docker_docker//api/types/container",
         "@com_github_docker_go_connections//nat",
@@ -157,7 +159,7 @@ go_test(
         "callout_test.go",
         "cluster_test.go",
         "consumerstate_test.go",
-        "duplicate_window_live_test.go",
+        "duplicate_window_test.go",
         "fixture_write_test.go",
         "grant_test.go",
         "handshake_attempt_test.go",
@@ -285,20 +287,6 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-)
-
-# The tests of testnats_test's //go:build natslive files, in its build with that tag.
-# keep
-go_tagged_test(
-    name = "testnats_natslive_test",
-    of = "testnats_test",
-    deadline = 600,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
-    tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
 )
 
 # The NATS image pin, which .github/scripts/check-ci-images.sh reads as a file of CI's reach, for
