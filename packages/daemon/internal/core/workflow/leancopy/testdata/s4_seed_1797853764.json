@@ -160,7 +160,12 @@
         "ReadCompared": null,
         "ReadComparedKnown": false,
         "PullRepo": "",
-        "PullNumber": 0
+        "PullNumber": 0,
+        "Forward": {
+          "From": "",
+          "To": "",
+          "Carries": false
+        }
       },
       {
         "ID": "c",
@@ -209,7 +214,12 @@
         "ReadCompared": null,
         "ReadComparedKnown": false,
         "PullRepo": "acme/widgets",
-        "PullNumber": 42
+        "PullNumber": 42,
+        "Forward": {
+          "From": "",
+          "To": "",
+          "Carries": false
+        }
       },
       {
         "ID": "d",
@@ -270,7 +280,12 @@
         "ReadCompared": null,
         "ReadComparedKnown": false,
         "PullRepo": "o/r",
-        "PullNumber": 42
+        "PullNumber": 42,
+        "Forward": {
+          "From": "",
+          "To": "",
+          "Carries": false
+        }
       },
       {
         "ID": "s",
@@ -343,7 +358,12 @@
         "ReadCompared": null,
         "ReadComparedKnown": false,
         "PullRepo": "acme/widgets",
-        "PullNumber": 42
+        "PullNumber": 42,
+        "Forward": {
+          "From": "",
+          "To": "",
+          "Carries": false
+        }
       }
     ],
     "Runs": [
@@ -738,7 +758,8 @@
             "ReviewHead": "",
             "ReviewBody": "",
             "Lacking": null,
-            "Unread": false
+            "Unread": false,
+            "Moved": ""
           },
           "Resent": false,
           "FromAgentWait": false,
@@ -1522,7 +1543,8 @@
           "ReviewHead": "",
           "ReviewBody": "",
           "Lacking": null,
-          "Unread": false
+          "Unread": false,
+          "Moved": ""
         },
         "Resent": false,
         "FromAgentWait": false,
@@ -1639,6 +1661,11 @@
         "To": "",
         "Role": "",
         "Body": ""
+      },
+      "Forward": {
+        "Task": "",
+        "From": "",
+        "To": ""
       }
     },
     {
@@ -1671,7 +1698,8 @@
           "ReviewHead": "",
           "ReviewBody": "",
           "Lacking": null,
-          "Unread": false
+          "Unread": false,
+          "Moved": ""
         },
         "Resent": false,
         "FromAgentWait": false,
@@ -1788,6 +1816,11 @@
         "To": "",
         "Role": "",
         "Body": ""
+      },
+      "Forward": {
+        "Task": "",
+        "From": "",
+        "To": ""
       }
     },
     {
@@ -1820,7 +1853,8 @@
           "ReviewHead": "",
           "ReviewBody": "",
           "Lacking": null,
-          "Unread": false
+          "Unread": false,
+          "Moved": ""
         },
         "Resent": false,
         "FromAgentWait": false,
@@ -1937,6 +1971,11 @@
         "To": "",
         "Role": "",
         "Body": ""
+      },
+      "Forward": {
+        "Task": "",
+        "From": "",
+        "To": ""
       }
     },
     {
@@ -1969,7 +2008,8 @@
           "ReviewHead": "",
           "ReviewBody": "",
           "Lacking": null,
-          "Unread": false
+          "Unread": false,
+          "Moved": ""
         },
         "Resent": false,
         "FromAgentWait": false,
@@ -2086,6 +2126,11 @@
         "To": "",
         "Role": "",
         "Body": ""
+      },
+      "Forward": {
+        "Task": "",
+        "From": "",
+        "To": ""
       }
     },
     {
@@ -2118,7 +2163,8 @@
           "ReviewHead": "",
           "ReviewBody": "",
           "Lacking": null,
-          "Unread": false
+          "Unread": false,
+          "Moved": ""
         },
         "Resent": false,
         "FromAgentWait": false,
@@ -2235,6 +2281,11 @@
         "To": "",
         "Role": "",
         "Body": ""
+      },
+      "Forward": {
+        "Task": "",
+        "From": "",
+        "To": ""
       }
     },
     {
@@ -2267,7 +2318,8 @@
           "ReviewHead": "",
           "ReviewBody": "",
           "Lacking": null,
-          "Unread": false
+          "Unread": false,
+          "Moved": ""
         },
         "Resent": false,
         "FromAgentWait": false,
@@ -2384,6 +2436,11 @@
         "To": "",
         "Role": "",
         "Body": ""
+      },
+      "Forward": {
+        "Task": "",
+        "From": "",
+        "To": ""
       }
     },
     {
@@ -2416,7 +2473,8 @@
           "ReviewHead": "",
           "ReviewBody": "",
           "Lacking": null,
-          "Unread": false
+          "Unread": false,
+          "Moved": ""
         },
         "Resent": false,
         "FromAgentWait": false,
@@ -2533,6 +2591,11 @@
         "To": "",
         "Role": "",
         "Body": ""
+      },
+      "Forward": {
+        "Task": "",
+        "From": "",
+        "To": ""
       }
     },
     {
@@ -2565,7 +2628,8 @@
           "ReviewHead": "",
           "ReviewBody": "",
           "Lacking": null,
-          "Unread": false
+          "Unread": false,
+          "Moved": ""
         },
         "Resent": false,
         "FromAgentWait": false,
@@ -2682,6 +2746,11 @@
         "To": "",
         "Role": "",
         "Body": ""
+      },
+      "Forward": {
+        "Task": "",
+        "From": "",
+        "To": ""
       }
     }
   ],

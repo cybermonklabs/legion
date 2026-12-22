@@ -285,6 +285,46 @@ func TestFirstStartAgreesWithChildrenFirstOnTheOwnersPlan(t *testing.T) {
 	}
 }
 
+func TestFirstStartAgreesWithChildrenFirstOnARetainedEarlierOwnersPlan(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := gatedStepEngine(config.DesignGateRootIssues, nil)
+	root := stepRoot(t, pool, phase.Admitted)
+	const child, former = "LEGION-209", "LEGION-210"
+	approved := 1
+	seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved})
+	seedMirrorChild(t, pool, child, "todo", root.Key)
+	seedIssue(t, pool, record.Issue{Key: former, Tree: former, Project: root.Project,
+		Repo: root.Repo, GitHubRepo: root.GitHubRepo, DefaultBranch: root.DefaultBranch,
+		Generation: 1, OwnState: record.IssueDone, Phase: phase.Done, Status: "backlog"})
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "b", steps: []string{"implementer:b", "tester"}, agents: []claim.Agent{"impl-b", "tester"}, state: record.TaskWaiting})
+	branch := claim.IssueBranch(root.Key)
+	seedTaskBranch(t, pool, root.Key, "b", branch)
+	seedPR(t, pool, record.PullRequest{Issue: root.Key, Repo: root.Repo, Number: 43, Branch: branch, Base: root.DefaultBranch,
+		HeadSHA: "head-b", State: record.PullRequestOpen})
+	execSQL(t, pool, `update issue_plans set given_by = $2 where issue = $1`,
+		root.Key, string(treeRoleToken(t, former, claim.RoleArchitect)))
+
+	var waits bool
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		facts, err := record.ReadLineFacts(t.Context(), tx, engine.store, root.Project, []record.Issue{root}, engine.GatedSteps())
+		if err == nil {
+			_, waits = record.ChildWaitsOf(facts)[root.Key]
+		}
+		return err
+	})
+	firstStep(t, pool, engine, root.Key)
+	stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+	if _, ok := stored.TaskOf("b"); !ok || !stored.Explicit() {
+		t.Fatalf("the first step did not keep the former owner's task with work: %+v", stored)
+	}
+	if waits == stored.Explicit() {
+		t.Fatalf("admission waits for %s: %t; first step took the former owner's explicit plan: %t; want both to judge the same plan",
+			child, waits, stored.Explicit())
+	}
+}
+
 type firstPlanReadCount struct {
 	record.Store
 	current, inForce, trees int
@@ -356,13 +396,16 @@ func TestFirstStepReadsAndJudgesItsOwnerPlansOnce(t *testing.T) {
 
 // An issue admitted in this release that its owner gave no plan holds the rows of the task
 // default from its first step, so a plan its owner gives later is judged as a later version over
-// them: while default runs it is refused with the running task's text, never with the text
-// of an issue that started its work before Legion took plans; once the owner stops default, the
-// same version is taken and its task starts. The twin: an issue that started its work before
-// the release, with no plan rows, is refused with that earlier release's text.
+// them, never with the text of an issue that started its work before Legion took plans: a version
+// that replaces default is refused while default runs, and still once the owner stopped it, since
+// default holds implementation work (its branch, the issue's pull request and the run of its step
+// 1) whose removal needs a recorded disposition; a version that keeps default and gives it new
+// steps is taken once it is stopped, and default starts again at its first step. The twin: an issue
+// that started its work before the release, with no plan rows, is refused with that earlier
+// release's text.
 func TestAnIssueOfThisReleaseJudgesALaterPlanAsALaterVersion(t *testing.T) {
 	t.Parallel()
-	t.Run("the default task running refuses it, and stopped takes it", func(t *testing.T) {
+	t.Run("the default task's work refuses its removal, running or stopped, and the stopped default takes new steps", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		apply := applyFacts(t, pool, engine)
@@ -370,21 +413,26 @@ func TestAnIssueOfThisReleaseJudgesALaterPlanAsALaterVersion(t *testing.T) {
 		key, gen := root.Key, root.Generation
 		firstStep(t, pool, engine, key)
 		id, version1 := planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))
+		refused := intake.PlanRefused([]plan.Refusal{intake.TaskWorkRemoved(plan.DefaultTask,
+			[]string{"the branch " + claim.IssueBranch(key), "pull request #42", "a run of step 1"})})
 
 		before := planStandingOf(t, pool, engine, key, gen)
-		reason := plan.RunningTaskChanged(plan.DefaultTask).Reason
-		assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, version1), &intake.Refusal{Status: 409, Code: "PLAN_REFUSED",
-			Message: "Legion refused this plan and recorded nothing: " + reason, Reasons: []plan.Refusal{{Task: plan.DefaultTask, Reason: reason}}}, before)
+		assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, version1), refused, before)
 
 		if result := apply("stop", ownersStop(t, root, plan.DefaultTask)); result.Refusal != nil {
 			t.Fatalf("the owner's stop of default was refused: %+v", result.Refusal)
 		}
-		mustTake(t, "version 1 given again after the stop", apply(id, version1))
+		stopped := planStandingOf(t, pool, engine, key, gen)
+		assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, version1), refused, stopped)
 
-		want := walkStanding{phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning, []string{"0 default", "1 owner"},
+		kept := givenTask(t, "Build the widget.", "implementer", "reviewer")
+		kept.ID = plan.DefaultTask
+		mustTake(t, "version 2, which keeps default with new steps", apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, kept)))
+
+		want := walkStanding{phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning, []string{"0 default", "2 owner"},
 			[]string{"implementer/implementation", "reviewer/review"}}
 		if got := walkStandingOf(t, pool, engine, key, gen); !reflect.DeepEqual(got, want) {
-			t.Fatalf("%s after version 1 stands at %+v, want %+v", key, got, want)
+			t.Fatalf("%s after version 2 stands at %+v, want %+v", key, got, want)
 		}
 	})
 

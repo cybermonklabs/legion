@@ -196,12 +196,9 @@ func givenOverTree(issue Issue, versions []PlanVersion) (bool, error) {
 
 // GivenByEarlierOwners says whether version, the plan in force of a generation of issue, is one
 // that only earlier owners gave: an owner's version (PlanSourceOwner) of which no giver is an
-// architect of issue's tree now (GivenByOwner). The owner of an issue changes where an orphan is
-// admitted again as a root of its own and where an adoption moves a member to another tree, and a
-// version that only earlier owners gave is not the new owner's to run: the issue's first step
-// passes it over (FirstStepPlansOf, workflow's planFirstStep). A give before that step therefore
-// treats the version as gone (workflow's versionRefusal), and a plan given at generation 0 still
-// waits while the issue's generation holds only such a version (workflow's waitsAtZero).
+// architect of issue's tree now (GivenByOwner). Adoption and an orphan's re-admission can change
+// the owners without changing the plan's givers. The first-step selection separately checks
+// whether passing over that plan would omit work.
 func GivenByEarlierOwners(ctx context.Context, store Store, tx pgx.Tx, version PlanVersion, issue Issue) (bool, error) {
 	if version.Source != PlanSourceOwner {
 		return false, nil
@@ -1183,7 +1180,7 @@ func (s *Postgres) AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, ge
 // workflow took that version, read back after any give of it, the version in force given again
 // among them. It is [] where the version added none, where it was taken before its write recorded
 // what it added (store migration 20261204223521_plan_added), and where the store holds no such
-// version: one a first step passed over since (workflow's passOverPlans deletes it).
+// version: for example, a version the first step passed over.
 func (s *Postgres) PlanAdded(ctx context.Context, tx pgx.Tx, issue string, generation uint64, artifactID string, version int) ([]string, error) {
 	added := []string{}
 	err := tx.QueryRow(ctx, `select added from issue_plans where issue = $1 and generation = $2 and version = $3 and artifact_id = $4`,
@@ -1192,6 +1189,53 @@ func (s *Postgres) PlanAdded(ctx context.Context, tx pgx.Tx, issue string, gener
 		return nil, fmt.Errorf("read the tasks version %d of the plan of %s at generation %d added: %w", version, issue, generation, err)
 	}
 	return added, nil
+}
+
+// TasksAdded is, for each task id a version of the plan of issue at generation added
+// (PlanVersion.Added), the highest such version: an id a version removed and a later version gave
+// again names a new task, whose rows and runs start at that later version. An id no recorded
+// version added, every id of a version taken before its write recorded what it added (store
+// migration 20261204223521_plan_added), is not in it.
+func (s *Postgres) TasksAdded(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (map[string]int, error) {
+	describe := fmt.Sprintf("read the versions that added the tasks of the plan of %s at generation %d", issue, generation)
+	rows, err := tx.Query(ctx, `select task, max(version) from issue_plans, unnest(added) as task
+		where issue = $1 and generation = $2 group by task`, issue, int64(generation))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	added := map[string]int{}
+	var task string
+	var version int
+	if _, err := pgx.ForEachRow(rows, []any{&task, &version}, func() error {
+		added[task] = version
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	return added, nil
+}
+
+// EarlierPlanTasks reads branch ownership before generation, newest plan first. As in branch
+// assignment, work from before the newest next change belongs to a merge, not to this run.
+func (s *Postgres) EarlierPlanTasks(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]PlanTask, error) {
+	rows, err := tx.Query(ctx, `select generation, task, branch, needs, state, running_kind, position
+		from plan_tasks where issue = $1 and generation > 0 and generation < $2
+		and generation >= coalesce((select newest_next_change from issues where key = $1 and newest_next_change <= $2), 0)
+		order by generation desc, task collate "C"`, issue, int64(generation))
+	if err != nil {
+		return nil, fmt.Errorf("read earlier plan tasks of %s: %w", issue, err)
+	}
+	tasks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PlanTask, error) {
+		var generation int64
+		task := PlanTask{Issue: issue}
+		err := row.Scan(&generation, &task.Task, &task.Branch, &task.Needs, &task.State, &task.Place.Kind, &task.Place.Position)
+		task.Generation = uint64(generation)
+		return task, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read earlier plan tasks of %s: %w", issue, err)
+	}
+	return tasks, nil
 }
 
 // Plan reads the highest version, its tasks, steps and roles at generation, or nil with no rows.
@@ -1639,8 +1683,7 @@ func newestOwnerPlanVersion(inForce []PlanVersion, ownersGave func(PlanVersion) 
 // FirstPlanVersion selects a stored version for the first step from the current
 // generation's newest version and the plans in force in giving order. A zero
 // result means the step must write the project's default plan.
-// The workflow's planFirstStep and the admission pass's children-first read (readChildWaits) both
-// ask it, so the plan admission judges a first start by is the plan that start takes.
+// Admission uses this selection to decide whether open children hold the first start.
 func FirstPlanVersion(issue Issue, usesDefault bool, current PlanVersion, inForce []PlanVersion,
 	ownersGave func(PlanVersion) (bool, error),
 ) (PlanVersion, error) {
@@ -1713,6 +1756,33 @@ func FirstStepPlansOf(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 	plans.Selected, err = FirstPlanVersion(issue, usesDefault, current, plans.Owners,
 		func(PlanVersion) (bool, error) { return true, nil })
 	return plans, err
+}
+
+func PlansOfEarlierOwners(ctx context.Context, store Store, tx pgx.Tx, issue Issue) ([]PlanVersion, error) {
+	return plansInForceWhere(ctx, store, tx, issue, GivenByEarlierOwners)
+}
+
+func PlansOfOwners(ctx context.Context, store Store, tx pgx.Tx, issue Issue) ([]PlanVersion, error) {
+	return plansInForceWhere(ctx, store, tx, issue, GivenByOwner)
+}
+
+func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
+	keep func(context.Context, Store, pgx.Tx, PlanVersion, Issue) (bool, error)) ([]PlanVersion, error) {
+	versions, err := store.PlansInForce(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	var plans []PlanVersion
+	for _, version := range versions {
+		kept, err := keep(ctx, store, tx, version, issue)
+		if err != nil {
+			return nil, fmt.Errorf("judge the giver of %s's plan at generation %d: %w", issue.Key, version.Generation, err)
+		}
+		if kept {
+			plans = append(plans, version)
+		}
+	}
+	return plans, nil
 }
 
 func firstPlanInputs(ctx context.Context, store Store, tx pgx.Tx, issue string) (PlanVersion, []PlanVersion, error) {

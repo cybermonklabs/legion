@@ -39,6 +39,12 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 			Message: "Legion refused this plan and recorded nothing: the plan has 2 tasks that no task needs (a, b), and this release allows only one such task. " +
 				"This release of Legion does not carry it out yet. task a is running, so a later version can change only its text.",
 			Reasons: reasons}},
+		{"a version that removes a task with implementation work", PlanRefused([]plan.Refusal{TaskWorkRemoved("b",
+			[]string{"the branch legion/LEGION-208.b", "pull request #2", "a run of step 1"})}), Refusal{Status: http.StatusConflict, Code: "PLAN_REFUSED",
+			Message: "Legion refused this plan and recorded nothing: task b has implementation work (the branch legion/LEGION-208.b, pull request #2, a run of step 1), " +
+				"and removing implementation work needs a recorded disposition of it, which this release of Legion cannot take yet. Keep task b in the plan.",
+			Reasons: []plan.Refusal{{Task: "b", Reason: "task b has implementation work (the branch legion/LEGION-208.b, pull request #2, a run of step 1), " +
+				"and removing implementation work needs a recorded disposition of it, which this release of Legion cannot take yet. Keep task b in the plan."}}}},
 		{"a version at or below the one in force", PlanVersionOld("LEGION-208", 3, 2), Refusal{Status: http.StatusConflict, Code: "PLAN_VERSION_OLD",
 			Message: "the plan in force of LEGION-208 is version 3, and Legion takes only a later version: version 2 changed nothing."}},
 		{"a version of another document", PlanDocumentChanged("LEGION-208", "6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80"), Refusal{Status: http.StatusConflict,

@@ -96,7 +96,6 @@ type Engine interface {
 	ReadMergeStateOnCommit(ctx context.Context, repo string, number int)
 	// LinkedPullRequests is each open linked pull request the issue's roles work beside own.
 	LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) ([]record.PullRequest, error)
-	RepositoryRenames() ghrepo.Renames
 	// PutLinkedDecision writes the review decision a linked pull request holds of its own.
 	PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision) error
 	// HeadChecks is the line of each check run GitHub reported on a pull request's head.
@@ -114,8 +113,15 @@ type Engine interface {
 	// CommentReviews is the project's `review_on_github: comment` (workflow.Config.CommentReviews),
 	// which the loader gives every pull request (workflow.PullRequest.CommentReviews).
 	CommentReviews() bool
+	// RepositoryRenames is the deployment's repository equivalence, under which Events.PullRequest
+	// finds the stored row of an event's pull request (storedPullRequest).
+	RepositoryRenames() ghrepo.Renames
 	// Enqueue queues payload for issue now, as the engine queues its own rows.
 	Enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error
+	// ReadForward queues the read a pass of task waits for (the core's read_forward): of its own
+	// open pull request at head to, whether only merges of main lead from from to it, unless the
+	// pull request already holds that observation (record.ForwardMergeRead.Carry).
+	ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, from, to string) error
 	// FactOpen says whether ctx carries one of the engine's facts already, a handler's.
 	FactOpen(ctx context.Context) bool
 	// AwaitChildren keeps the start on the core's selected children, without repeating its notice.

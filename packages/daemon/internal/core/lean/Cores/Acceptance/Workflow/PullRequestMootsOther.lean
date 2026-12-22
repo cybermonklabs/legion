@@ -45,8 +45,10 @@ open Workflow
 
 def s0 : State := C5Witness.owing (C5Witness.at_ 2) (C5Witness.owedAt 2 Implementer "i")
 
-/-- A pull request event that is not task `a`'s own. -/
-def e0 : Event := NewPullRequest 300 { task := "a", own := false, tells := false, pullRequest := default }
+/-- A pull request event that is not task `a`'s own: number 8, where `s0`'s PullRequest has number 0. Restated for S1:
+the event carries no Own, so "not `a`'s own" is a pull request other than the one `s0` holds. -/
+def e0 : Event := NewPullRequest 300
+  { task := "a", tells := false, pullRequest := { (default : PullRequest) with number := 8 } }
 
 def moot : Effect :=
   { (default : Effect) with
