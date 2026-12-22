@@ -219,26 +219,31 @@ func newRankFirstBuilds(t *testing.T) *twoBuilds {
 }
 
 // newTwoBuildsOf's pair runs on the lane's database for build (laneDatabaseAfter), and fails the
-// test unless build booted on it first (requireEarlierBuildFirst). This tree's server carries the
-// commit of this tree's current side (twoBuildCurrentSource: the checkout's, or the one the Bazel
-// target declares) unless build is that commit, as in dispatch_twobuild_same_test: stamped, both
-// servers would register one commit, each would count the other as its own build (docs'
-// tick.AnotherBuild compares those commits), and the pair would run none of the paths only a roll
-// reaches. There it is the unstamped same-source control, whose empty commit keeps the two servers
-// two builds; its binary keeps its current-build receipt, and its records name the control.
+// test unless build booted on it first (requireEarlierBuildFirst).
 func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	t.Helper()
-	var current twoBuildExecutable
-	if _, commit := twoBuildCurrentSource(t); build.commit != commit {
-		current = currentTwoBuildExecutable(t)
-	} else {
-		current = unstampedTwoBuildExecutable(t, "same-source-pair")
-		keepTwoBuildCurrentBuild(t, "envoy-dispatch", current.path, twoBuildServerBuilder("cmdtest.Build"), current.input.Directory, current.input.CheckoutCommit)
+	current := twoBuildCurrentBeside(t, build)
+	b := &twoBuilds{
+		dispatchPair: newPairOn(t, laneDatabaseAfter(t, build)),
+		build:        build,
+		executable:   current,
 	}
-	b := &twoBuilds{dispatchPair: newPairOn(t, laneDatabaseAfter(t, build)), build: build,
-		executable: current}
 	requireEarlierBuildFirst(t, b)
 	return b
+}
+
+// twoBuildCurrentBeside keeps the current server unstamped beside the same-source build.
+// Otherwise the rolling index tick's AnotherBuild check sees the same registered commit and
+// bypasses the paths that a rolling release needs. The unstamped server still records its
+// current-build receipt and names the same-source control.
+func twoBuildCurrentBeside(t *testing.T, build previousBuild) twoBuildExecutable {
+	t.Helper()
+	if _, commit := twoBuildCurrentSource(t); build.commit != commit {
+		return currentTwoBuildExecutable(t)
+	}
+	current := unstampedTwoBuildExecutable(t, "same-source-pair")
+	keepTwoBuildCurrentBuild(t, "envoy-dispatch", current.path, twoBuildServerBuilder("cmdtest.Build"), current.input.Directory, current.input.CheckoutCommit)
+	return current
 }
 
 // laneDatabaseAfter keeps this tree's migration-order control unstamped: the lane page must
@@ -252,53 +257,69 @@ func laneDatabaseAfter(t *testing.T, build previousBuild) *store.Store {
 		// The other pinned releases have no solo reference comparison.
 		return laneDatabase(t, key, earlier, later)
 	}
-	return laneDatabaseFromSolo(t, key, "solo previous "+build.dir, earlier, later)
+	return laneDatabaseFromSolo(t, key, earlier, later)
 }
 
-// laneDatabase starts from empty where the earlier executable has no matching solo fixture.
-// Use laneDatabaseFromSolo only for the same earlier executable, not a different stamp or a
-// migration overlay. Both paths seed through the earlier build before booting the later one.
+// laneDatabase is the database a row's two builds share: a clone of a template made once per key
+// in the test binary, in production's order, over rows the earlier build wrote. The earlier build
+// migrates the empty database, as the release before this tree migrated production's, and writes
+// rows through its own API (seedThroughTheEarlierBuild); the later one then migrates it forward
+// over those rows, as a rollout does (migrateLaneDatabase), so the earlier build boots on
+// what production would hold, and every row of the suite runs over the seeded rows. A database the
+// later build migrated from empty, as storetest.Open's is for this tree, records the later
+// build's text of every migration as applied, which an earlier build that judges the applied text
+// refuses wherever the later one edits a migration it holds: the lane would be red for every pull
+// request that edits a shipped migration, its replaces line in place
+// (TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration, which
+// migrates its own database in the same order).
 func laneDatabase(t *testing.T, key string, earlier, later twoBuildExecutable) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, key, func(url string) error {
-		migrateInOrderOverSeededRows(t, url, earlier, later)
+		migrateLaneDatabase(t, url, earlier, later)
 		return nil
 	})
 }
 
-func soloMigrationTemplate(t *testing.T, key string, binary twoBuildExecutable) storetest.Built {
+// soloMigrationTemplate keys the cold migration by the bytes the server will execute.
+// Build stamps and recorded migration identities can agree for different executables.
+func soloMigrationTemplate(t *testing.T, binary twoBuildExecutable) storetest.Built {
 	t.Helper()
+	file, err := twoBuildDigests.open(binary.path)
+	if err != nil {
+		t.Fatalf("measure solo migration executable: %v", err)
+	}
+	key := "solo " + file.sha256
+	t.Logf("solo template for %s is keyed %s", binary.path, key)
 	return storetest.Built{
 		Key: key, From: storetest.Template1,
 		Build: func(_ context.Context, url string) error {
+			file.requirePath(t, binary.path)
 			migrateInOrder(t, url, binary)
 			return nil
 		},
 	}
 }
 
-// laneDatabaseFromSolo copies the state the earlier build migrated from empty, before any
-// test writes. It seeds the copy through that same build and boots later only over those rows.
-// Starting from the later build's template would record the wrong applied texts when the
-// later build edits a migration in place.
-func laneDatabaseFromSolo(t *testing.T, key, soloKey string, earlier, later twoBuildExecutable) *store.Store {
+// laneDatabaseFromSolo seeds a copy of the earlier executable's cold template before
+// the later build migrates it. No seeded writes reach the solo template.
+func laneDatabaseFromSolo(t *testing.T, key string, earlier, later twoBuildExecutable) *store.Store {
 	t.Helper()
-	solo := soloMigrationTemplate(t, soloKey, earlier)
+	solo := soloMigrationTemplate(t, earlier)
 	return storetest.OpenBuilt(t, storetest.Built{
 		Key: key, From: &solo,
 		Build: func(ctx context.Context, url string) error {
 			if err := clearCopiedLanePublisher(ctx, url, earlier.stamp); err != nil {
 				return err
 			}
-			migrateInOrderOverSeededRows(t, url, earlier, later)
+			migrateLaneDatabase(t, url, earlier, later)
 			return nil
 		},
 	})
 }
 
-// clearCopiedLanePublisher checks which binary first booted the source, then removes that
-// receipt from the copy. An inherited receipt would let a later-first boot of the copy pass
-// requireEarlierBuildFirst. The seed must publish the lane page anew.
+// clearCopiedLanePublisher checks and removes the source's first-publisher receipt from the
+// copy. Otherwise a later-first boot could keep the inherited receipt and pass the order check.
+// The cold boot serves one dashboard distribution, so the build-keyed table has at most one match.
 func clearCopiedLanePublisher(ctx context.Context, url, commit string) error {
 	config, err := store.ConnConfig(url)
 	if err != nil {
@@ -327,8 +348,8 @@ const lanePageEntry = "/assets/index-twobuild-lane.js"
 // stops it as a deploy does once it serves: the first migrates the empty database, as a release
 // before this one migrated production's, and each after it migrates the database forward, as each
 // rollout does. It writes no row of its own, so the database holds only what the binaries' boots
-// write; the lane's database is migrateInOrderOverSeededRows', which carries the earlier build's
-// seeded rows.
+// write; the lane's database is migrateLaneDatabase's, which carries the earlier build's seeded
+// rows.
 func migrateInOrder(t *testing.T, url string, binaries ...twoBuildExecutable) {
 	t.Helper()
 	boot := laneBoots(t, url)
@@ -337,10 +358,8 @@ func migrateInOrder(t *testing.T, url string, binaries ...twoBuildExecutable) {
 	}
 }
 
-// migrateInOrderOverSeededRows is migrateInOrder of earlier and then later, with the earlier build
-// writing rows through its own API before it stops (seedThroughTheEarlierBuild): the later build's
-// migrations then run over those rows, as a rollout's run over what production holds.
-func migrateInOrderOverSeededRows(t *testing.T, url string, earlier, later twoBuildExecutable) {
+// migrateLaneDatabase boots earlier, seeds through its API, and boots later over those rows.
+func migrateLaneDatabase(t *testing.T, url string, earlier, later twoBuildExecutable) {
 	t.Helper()
 	boot := laneBoots(t, url)
 	process := boot(earlier)
@@ -401,7 +420,7 @@ func requireEarlierBuildFirst(t *testing.T, b *twoBuilds) {
 		t.Fatalf("read which build published the lane's page first: %v", err)
 	}
 	if len(commits) != 1 || commits[0] != b.build.commit {
-		t.Fatalf("the database the rows run on was not migrated first by the %s: its rows of the lane's page (%s in dashboard_builds) name the commits %q; want exactly %s, the build that boots first in production's order (laneDatabase)",
+		t.Fatalf("the database the rows run on was not migrated first by the %s: its rows of the lane's page (%s in dashboard_builds) name the commits %q; want exactly %s, the build that boots first in production's order",
 			b.previousName(), lanePageEntry, commits, b.build.commit)
 	}
 }

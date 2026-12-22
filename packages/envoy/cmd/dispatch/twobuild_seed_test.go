@@ -1,4 +1,4 @@
-// The rows the two-build suite's lane database carries (laneDatabase): the earlier build writes
+// The rows the two-build suite's lane database carries: the earlier build writes
 // them through its own API once its migrations have run, and this tree's migrations then run over
 // them, as a rollout's migrations run over what production holds. Each row has the shape the
 // earlier build's own code gives it, so a migration of this tree that cannot run over such rows,
@@ -11,7 +11,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -40,8 +42,13 @@ type seededTable struct {
 	table, write string
 }
 
-// seededTables names every table the seed must add a row to and the write that adds it.
-var seededTables = [...]seededTable{
+// seededTables is every table seedThroughTheEarlierBuild fails without a row added to: each table
+// that holds what one of its writes makes, beside that write, and that those writes fill on each
+// earlier build the suite runs as the earlier side. Each such build also fills tables of its own
+// bookkeeping, such as the search index, the related-item checks and, from the store on,
+// graph_nodes and graph_tuples, which the seed logs and does not require, since a later release
+// may keep that bookkeeping another way.
+var seededTables = []seededTable{
 	{"projects", "POST /api/v1/projects"},
 	{"people", "the test's person, whom the earlier build records at its first request (header identity)"},
 	{"issues", "POST /api/v1/issues, twice"},
@@ -65,9 +72,9 @@ var seededTables = [...]seededTable{
 // legion-envoy-v30.11.0, the oldest build build-dispatch-build.sh builds. No write mentions a
 // session or replies to one, so the rows leave no delivery owed. The earlier build publishes every
 // event the writes append before this returns, on the NATS server of the lane's boots (laneBoots),
-// so no process of a row publishes one onto that row's stream. The seed checks each table its
-// writes must fill. Background workers can drop other tables while the earlier build serves.
-// In particular, display tree retention can drop a retired partition during the seed.
+// so no process of a row publishes one onto that row's stream. The seed reads the row count of
+// every logical table of the public schema before and after, logs how many rows each table gained, and
+// fails when a table of seededTables gained none.
 func seedThroughTheEarlierBuild(t *testing.T, p *dispatchProcess, url string) {
 	t.Helper()
 	ctx := context.Background()
@@ -124,27 +131,53 @@ func seedThroughTheEarlierBuild(t *testing.T, p *dispatchProcess, url string) {
 	})
 
 	after := tableRowCounts(t, conn)
-	var empty []string
-	for i, seeded := range seededTables {
-		if added := after[i] - before[i]; added > 0 {
-			t.Logf("seeded rows: %s %d", seeded.table, added)
-		} else {
-			empty = append(empty, seeded.table+" ("+seeded.write+")")
+	for _, table := range slices.Sorted(maps.Keys(after)) {
+		if added := after[table] - before[table]; added > 0 {
+			t.Logf("seeded rows: %s %d", table, added)
 		}
 	}
-	if len(empty) > 0 {
+	if empty := seededTablesWithoutGrowth(before, after); len(empty) > 0 {
 		t.Fatalf("the earlier build's writes added no row to %s, each a table seededTables names as one the seed fills", strings.Join(empty, ", "))
 	}
 }
 
-func tableRowCounts(t *testing.T, conn *pgx.Conn) [len(seededTables)]int64 {
+func seededTablesWithoutGrowth(before, after map[string]int64) []string {
+	var empty []string
+	for _, seeded := range seededTables {
+		if after[seeded.table] <= before[seeded.table] {
+			empty = append(empty, seeded.table+" ("+seeded.write+")")
+		}
+	}
+	return empty
+}
+
+// tableRowCounts counts logical public tables, including rows reached through partitioned parents.
+// Display-tree retention can detach and drop its physical tables between the list and the count.
+// Exclude those names even after detach, when PostgreSQL no longer marks them as partitions.
+func tableRowCounts(t *testing.T, conn *pgx.Conn) map[string]int64 {
 	t.Helper()
 	ctx := context.Background()
-	var counts [len(seededTables)]int64
-	for i, seeded := range seededTables {
-		if err := conn.QueryRow(ctx, "select count(*) from "+pgx.Identifier{"public", seeded.table}.Sanitize()).Scan(&counts[i]); err != nil {
-			t.Fatalf("count the rows of %s: %v", seeded.table, err)
+	rows, err := conn.Query(ctx, `
+		select c.relname
+		from pg_catalog.pg_class c
+		join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+		where n.nspname = 'public' and c.relkind in ('r', 'p') and not c.relispartition
+		  and c.relname <> 'text_trees_legacy' and c.relname !~ '^text_trees_v[0-9]+$'
+	`)
+	if err != nil {
+		t.Fatalf("list the lane database's tables: %v", err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("list the lane database's tables: %v", err)
+	}
+	counts := make(map[string]int64, len(tables))
+	for _, table := range tables {
+		var count int64
+		if err := conn.QueryRow(ctx, "select count(*) from "+pgx.Identifier{"public", table}.Sanitize()).Scan(&count); err != nil {
+			t.Fatalf("count the rows of %s: %v", table, err)
 		}
+		counts[table] = count
 	}
 	return counts
 }
