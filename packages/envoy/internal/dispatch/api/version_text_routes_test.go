@@ -327,6 +327,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/me/asks/waiting-count", class: noVersion, handler: "(*server).getAsksWaitingCount"},
 	{route: "GET /api/v2/me/definitions", class: noVersion, handler: "(*server).listMyDefinitions"},
 	{route: "GET /api/v2/me/github-account", class: noVersion, handler: "(*server).getGitHubAccount"},
+	{route: "GET /api/v2/me/inbox", class: noVersion, handler: "(*server).listMyInboxV2"},
 	{route: "GET /api/v2/me/marks", class: noVersion, handler: "(*server).listMarksV2"},
 	{route: "GET /api/v2/me/marks/{kind}/{id}", class: noVersion, handler: "(*server).getMarkV2"},
 	{route: "GET /api/v2/me/signins", class: noVersion, handler: "(*server).listSignInsV2"},
