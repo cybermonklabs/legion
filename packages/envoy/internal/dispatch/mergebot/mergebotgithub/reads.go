@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -19,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -521,7 +521,7 @@ func (r Reads) MergeBotCheck(ctx context.Context, repo, head string) (string, er
 	if err != nil {
 		return "", err
 	}
-	runs, err := r.client.CheckRunsAt(ctx, token, owner, name, head, mergewindow.BotCheckRunName)
+	runs, err := r.client.CheckRunsAt(ctx, token, owner, name, head, checknames.MergeBotCheck)
 	if err != nil {
 		return "", err
 	}

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -41,7 +42,7 @@ func (f *lookFence) enterWorkflow() {
 	f.inWorkflow = true
 }
 
-func (f *lookFence) holds(_ context.Context, _ string, look CheckLook, lookID string) (bool, error) {
+func (f *lookFence) holds(_ context.Context, _ string, _ claim.Role, look CheckLook, lookID string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.inWorkflow || f.openID == "" || lookID == "" {
@@ -899,7 +900,7 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 		h.t.Helper()
 		var mu sync.Mutex
 		count, failing := 0, error(nil)
-		holds := func(ctx context.Context, issue string, look CheckLook, lookID string) (bool, error) {
+		holds := func(ctx context.Context, issue string, role claim.Role, look CheckLook, lookID string) (bool, error) {
 			mu.Lock()
 			count++
 			err := failing
@@ -907,7 +908,7 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 			if err != nil {
 				return false, err
 			}
-			return fence.holds(ctx, issue, look, lookID)
+			return fence.holds(ctx, issue, role, look, lookID)
 		}
 		h.deps.LookHolds = holds
 		h.m.mu.Lock()

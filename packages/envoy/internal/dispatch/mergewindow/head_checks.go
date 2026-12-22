@@ -3,6 +3,7 @@ package mergewindow
 import (
 	"slices"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -17,12 +18,18 @@ func RequiredHeadChecks(rules []string) []string {
 		}
 	}
 	for _, name := range rules {
-		if name == CheckRunName || name == OrderCheckRunName || name == BotCheckRunName || slices.Contains(checks, name) {
+		if IsMergeOutputCheck(name) || slices.Contains(checks, name) {
 			continue
 		}
 		checks = append(checks, name)
 	}
 	return checks
+}
+
+// IsMergeOutputCheck identifies checks written as outcomes of the merge window or merge bot.
+// Treating these outputs as inputs to the readiness decision would make that decision circular.
+func IsMergeOutputCheck(name string) bool {
+	return name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck || name == checknames.MergeBotCheck
 }
 
 // FirstUnsuccessfulCheck is the first of required, in its order, with no strict success at pr's

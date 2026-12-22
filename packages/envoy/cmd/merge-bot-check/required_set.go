@@ -13,17 +13,17 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"gopkg.in/yaml.v3"
 )
 
 const (
-	cutoverRulesetID          int64 = 12331919
-	githubActionsAppID        int64 = 15368
-	legionAppID               int64 = 5341240
-	dispatchAppID             int64 = 5341305 // DISPATCH_APP_ID in production.
-	ciWorkflowPath                  = ".github/workflows/ci.yaml"
-	dispatchVerificationCheck       = "Dispatch verification"
+	cutoverRulesetID   int64 = 12331919
+	githubActionsAppID int64 = 15368
+	legionAppID        int64 = 5341240
+	dispatchAppID      int64 = 5341305 // DISPATCH_APP_ID in production.
+	ciWorkflowPath           = ".github/workflows/ci.yaml"
 )
 
 // cutoverCheck identifies the App that must post a check and whether the ruleset must require it.
@@ -34,17 +34,17 @@ type cutoverCheck struct {
 
 // The split workflow's separate jobs must not let another check replace the aggregate verdict.
 var cutoverChecks = map[string]cutoverCheck{
-	mergebot.CIOKCheck:        {app: githubActionsAppID, required: true},
-	"pr-title":                {app: githubActionsAppID, required: true},
-	"merge-bot":               {app: legionAppID, required: true},
-	dispatchVerificationCheck: {app: dispatchAppID},
+	mergebot.CIOKCheck:                   {app: githubActionsAppID, required: true},
+	"pr-title":                           {app: githubActionsAppID, required: true},
+	checknames.MergeBotCheck:             {app: legionAppID, required: true},
+	checknames.DispatchVerificationCheck: {app: dispatchAppID},
 }
 
 var oneJobCutoverChecks = map[string]cutoverCheck{
-	mergebot.CICheck:          {app: githubActionsAppID, required: true},
-	"private-names":           {app: githubActionsAppID},
-	"merge-bot":               {app: legionAppID, required: true},
-	dispatchVerificationCheck: {app: dispatchAppID},
+	mergebot.CICheck:                     {app: githubActionsAppID, required: true},
+	"private-names":                      {app: githubActionsAppID},
+	checknames.MergeBotCheck:             {app: legionAppID, required: true},
+	checknames.DispatchVerificationCheck: {app: dispatchAppID},
 }
 
 func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *requiredSetRecord) error {
@@ -309,7 +309,7 @@ func checkMainProtection(out *result, protection *branchProtection) {
 
 func checkCutoverSet(out *result, source string, checks []requiredCheck, wants map[string]cutoverCheck) (requiresVerification bool) {
 	for _, check := range checks {
-		if check.Context == dispatchVerificationCheck && check.IntegrationID != nil && *check.IntegrationID == dispatchAppID {
+		if check.Context == checknames.DispatchVerificationCheck && check.IntegrationID != nil && *check.IntegrationID == dispatchAppID {
 			requiresVerification = true
 		}
 		// A missing layout does not change the approval rule, but it cannot tell us which CI checks to expect.

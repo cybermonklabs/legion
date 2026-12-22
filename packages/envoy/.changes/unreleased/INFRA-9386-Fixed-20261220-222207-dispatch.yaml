@@ -1,0 +1,29 @@
+kind: Fixed
+body: |-
+  Dispatch keeps the NATS bucket `envoy_private_projects` holding one key for each project its
+  database holds private, the project's key with the value `private`, and no other key but the
+  completion marker `synced`, whose value is the time of the last pass that changed the bucket and
+  which each pass puts once its other puts and deletes have landed, so a listener can tell a
+  finished list from an unfinished one; the listeners hold each session to the private projects its
+  broker token names.
+  The topology provisioning Job creates the bucket on file storage with one revision per key, no
+  TTL and three replicas.
+  Each Dispatch process binds the bucket on its own NATS connection (`envoybus.ConnectPrivateProjects`),
+  retries while it is missing, and puts and deletes project keys at boot, at each event commit and
+  every 5 seconds.
+  It lists the bucket only when the private projects or the bucket's stream changed.
+  Two processes converge with no lease:
+  a delete is fenced on the revision it listed, the private projects are read again after the list,
+  a list some write overtook is listed again, and a write that deleted a key reads the private
+  projects once more, lists the bucket after that read and puts each key of that read the bucket
+  lacks, so a project private at a write's last read holds its key once that write, and every write
+  that deleted the key before that read, has ended. The auth service now answers Dispatch with the
+  bucket's writes (`natsgrant.PrivateProjectsWrite`) and a listener and a webhook listener with its
+  reads (`natsgrant.PrivateProjectsRead`); no static grant holds either, so on a hub whose clients
+  connect as static users Dispatch logs the refusal once at INFO, asks again after a one-minute
+  backoff and serves on.
+  The provisioner, Dispatch and the listeners roll out in any order: a listener acts as before
+  until its first synced listing, then fails closed on a missing, unsynced or refused bucket.
+time: 2026-12-20T22:22:07Z
+custom:
+    Issue: INFRA-9386

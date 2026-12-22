@@ -19,10 +19,6 @@ func VerdictJobName(hasCIOK, onlyCI bool) string {
 
 const PrivateNamesCheck = "private-names"
 
-// LegionVerificationCheck is the check that carries an issue's design gate once the base's ruleset
-// requires it; until then the bot reads the gate's published verdict itself (Bot.readIssue).
-const LegionVerificationCheck = "Legion verification"
-
 // IssueResults is what the caller read of one pull request's Dispatch issue: its planned owner
 // acceptance and its Verification document's before_merge checks (api.GateReader.ResultsAt).
 // Read means the reads succeeded, including a Git-history proof where needed. A check whose
@@ -123,9 +119,8 @@ type Readiness struct {
 //   - Its checks were read at this head (LeftOutFactChecks), and a success stands there for each
 //     check main's ruleset requires (mergewindow.RequiredHeadChecks): ci-ok first where the ruleset
 //     requires it (LeftOutCIOKNotPassed), and any other (LeftOutCheckNotPassed, the check in Check),
-//     excluding the window's check by either name (mergewindow.CheckRunName,
-//     mergewindow.OrderCheckRunName) and mergewindow.BotCheckRunName. Counting any of them as a
-//     required check would make readiness circular. A check
+//     excluding the window's check by either name (merge-window or Legion merge order) and
+//     merge-bot. Counting any of them as a required check would make readiness circular. A check
 //     still running, one the record holds no conclusion of, a skipped one and a cancelled one are
 //     no success (the strict-success output of delivery.windowCheckResults). A check that apps
 //     pins to an App succeeds only by a run of that App: a commit status of its name, and a run

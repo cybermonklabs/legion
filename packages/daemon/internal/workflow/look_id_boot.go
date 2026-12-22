@@ -34,14 +34,11 @@ import (
 // hold of the operator's or the controller's waits for the resume, as a phase start does, and does
 // not end the look (the outbox's start executor).
 //
-// An open look that has an id of its own, of an issue whose work does not run again or whose
+// An open look with an id of its own, of an issue whose work does not run again or whose
 // current change it reassesses (record.ProductionCheck.Reassesses), gets a new id and the same
-// start row where a task of that look gives no look id or another one, as
-// lookTaskGivesAnotherID reads the tasks of the look. After a rollback the release before can
-// leave such a task: a delivery it writes, or a start row whose look id the way back took off
-// (docs/rollbacks/20261127171352_production_check_look_id.md, "Rolling back the release whose look report gives its look id", says
-// how). The send drops such a task and the fence finishes such a row unrun, so the look would end
-// at its bound with no task of this release. An ordinary rerun's old look keeps its id: its
+// start row if its saved task cannot be sent (lookTaskRepairReason). A rollback can leave a task
+// with a stale id or none. A task on a claim that cannot report the look is also unusable.
+// The new task uses the remaining time of the same look. An ordinary rerun's old look keeps its id:
 // checking role can hold that id from the look's task and report with it while the run holds the
 // issue (decision 7 of dispatch://INFRA-3518). Its leave, however it reaches the record (the
 // listing's reconcile after this pass among them), closes its check as not run
@@ -93,10 +90,10 @@ func (e *Engine) RepairOpenChecks(ctx context.Context, tx pgx.Tx) (looks, genera
 		case check.CurrentLookID() == "":
 			reissue, why = true, "the look has no look id of its own"
 		case !record.RunsAgain(*issue) || check.Reassesses(*issue):
-			if reissue, err = e.lookTaskGivesAnotherID(ctx, tx, issue, &check); err != nil {
+			if why, err = e.lookTaskRepairReason(ctx, tx, issue, &check); err != nil {
 				return 0, 0, err
 			}
-			why = "a task of the look gives another look id or none"
+			reissue = why != ""
 		}
 		if reissue {
 			giveLookID(&check)
@@ -129,58 +126,54 @@ func (e *Engine) RepairOpenChecks(ctx context.Context, tx pgx.Tx) (looks, genera
 	return looks, generations, nil
 }
 
-// lookTaskGivesAnotherID says whether a task of check's current look gives no look id or one that
-// is not the look's current id (record.LookGivesAnotherID) while no task of that look gives the
-// current id (record.LookHolds), which is when the boot gives the look a new id and a new task
-// (RepairOpenChecks). The tasks are each start row of the look queued for check's role on issue,
-// which carries its id and which the fence finishes unrun where the id does not hold (the
-// outbox's checkLookHolds), and the task held by the claim the look's start reaches, the claim of
-// the checking role's run at the check's generation (checkWorker, the rule lookStart reads: an
-// ended run after the merge included, else the role's own claim), whose delivery holds its id
-// and which the send drops where the id does not hold. A task that gives the current id reaches
-// the claim and takes the place of any other, as the boot's new task would, so a second boot
-// before such a row runs gives the look no other id. A task of no look, of another look or of
-// another check of the issue (no check at that opening) counts for neither: it gives no id of the
-// current look, and the release before writes a look's task only for the current look of the
-// check (its start fence), so such a task changes nothing of what the claim holds of the current
-// look. A claim the store does not hold holds no task. A key or role that cannot name a claim has
-// no pending task to read, as admission's resumeSlottedWorkers passes one over.
-func (e *Engine) lookTaskGivesAnotherID(ctx context.Context, tx pgx.Tx, issue *record.Issue, check *record.ProductionCheck) (bool, error) {
+// A usable task wins over stale or misrouted copies. Without one, the boot replaces an
+// unsendable task, but does not restart a look just because its worker already took the task.
+func (e *Engine) lookTaskRepairReason(ctx context.Context, tx pgx.Tx, issue *record.Issue, check *record.ProductionCheck) (string, error) {
+	const staleTask = "no task with the current id can reach the role that reports the look"
 	starts, err := e.store.QueuedLookStarts(ctx, tx, issue.Key, check.Role)
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	other := false
+	var why string
 	for _, start := range starts {
 		look := supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}
-		if record.LookHolds(issue, check, look, start.LookID) {
-			return false, nil
+		if record.LookHolds(issue, check, start.Role, look, start.LookID) {
+			return "", nil
 		}
-		other = other || record.LookGivesAnotherID(issue, check, look, start.LookID)
-	}
-	if !claim.IsRole(check.Role) {
-		return other, nil
-	}
-	// The claim the check's looks run on (checkWorker): the claim of the checking role's run at the
-	// check's generation, an ended one after a merge included, which holds the look's task.
-	token, err := checkWorker(ctx, e.store, tx, *issue, *check)
-	if err != nil {
-		return false, err
-	}
-	if token == "" {
-		return other, nil
-	}
-	held, err := e.store.RoleClaims(ctx, tx, []claim.Token{token})
-	if err != nil {
-		return false, err
-	}
-	if role := held[token]; role != nil && role.Pending != nil {
-		if record.LookHolds(issue, check, role.Pending.CheckLook, role.Pending.LookID) {
-			return false, nil
+		if record.LookNeedsNewTask(issue, check, start.Role, look, start.LookID) {
+			why = staleTask
 		}
-		other = other || record.LookGivesAnotherID(issue, check, role.Pending.CheckLook, role.Pending.LookID)
 	}
-	return other, nil
+	if !claim.IsRole(check.Role) || !claim.IsIssueKey(issue.Key) {
+		return why, nil
+	}
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", err
+	}
+	claims, err := e.store.IssueClaims(ctx, tx, project, issue.Key)
+	if err != nil {
+		return "", err
+	}
+	tokens := make([]claim.Token, len(claims))
+	for i, c := range claims {
+		tokens[i] = c.Token
+	}
+	held, err := e.store.RoleClaims(ctx, tx, tokens)
+	if err != nil {
+		return "", err
+	}
+	for _, c := range held {
+		if task := c.Pending; task != nil {
+			if record.LookHolds(issue, check, c.Role, task.CheckLook, task.LookID) {
+				return "", nil
+			}
+			if record.LookNeedsNewTask(issue, check, c.Role, task.CheckLook, task.LookID) {
+				why = staleTask
+			}
+		}
+	}
+	return why, nil
 }
 
 // bootGeneration is the generation the boot gives an open check that has none, read from its
