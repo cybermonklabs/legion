@@ -32,6 +32,7 @@ import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import {
+  IndependentReadTogether,
   MarginReadTogether,
   PageReadTogether,
   ReadTogether,
@@ -125,6 +126,47 @@ for (const outcome of ["failed", "empty", "unmounted"] as const) {
     }
   });
 }
+
+test("an independent batch opens while the page loader still holds its document's reads", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const reads = answerReads();
+  const tree = (loading: boolean) => (
+    <QueryClientProvider client={client}>
+      <PageReadTogether page="/issues/CORE-1/spec">
+        {loading ? <LoadingDocument /> : null}
+        <MarginReadTogether gathered>
+          <Record id="document-comment" />
+        </MarginReadTogether>
+        <IndependentReadTogether>
+          <Record id="list-first" />
+          <Record id="list-second" />
+        </IndependentReadTogether>
+      </PageReadTogether>
+    </QueryClientProvider>
+  );
+  const view = render(tree(true));
+  try {
+    await waitFor(
+      () => expect(view.getByLabelText("list-second")).toHaveTextContent("list-second"),
+      { timeout: 1_000 }
+    );
+    expect(view.getByLabelText("list-first")).toHaveTextContent("list-first");
+    expect(view.getByLabelText("document-comment")).toHaveTextContent("waiting");
+    expect(reads.mock.calls).toEqual([
+      [["/api/v1/comments/list-first", "/api/v1/comments/list-second"]],
+    ]);
+    view.rerender(tree(false));
+    await waitFor(() =>
+      expect(view.getByLabelText("document-comment")).toHaveTextContent("document-comment")
+    );
+    expect(reads.mock.calls.at(-1)).toEqual([["/api/v1/comments/document-comment"]]);
+  } finally {
+    view.unmount();
+    await afterLoaderTurn();
+    client.clear();
+    reads.mockRestore();
+  }
+});
 
 test("a page with no document opens its margin reads at mount", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
