@@ -82,7 +82,7 @@ func newPlanWorld(t *testing.T, recorded bool) planWorld {
 // needs none, and the act task a stands at where it runs (`running`, the contract entry
 // 20261125174555 running-step), running "" for a task a that does not run.
 func planAnswer(version int, added, running string) string {
-	task := `{"id":"a","steps":["implementer","reviewer"],"needs":[]`
+	task := `{"id":"a","steps":["implementer","reviewer"],"needs":[],"qualifiedNeeds":[]`
 	if running != "" {
 		task += `,"running":[` + running + `]`
 	}

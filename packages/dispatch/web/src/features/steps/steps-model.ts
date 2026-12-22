@@ -79,6 +79,7 @@ export type PlannedStep = { step: number; name: string } & ({ state: "not starte
 export interface StepTaskRows {
   task: string;
   needs: string[] | null;
+  qualifiedNeeds?: string[];
   planned: PlannedStep[];
   rows: StepRow[];
 }
@@ -167,6 +168,7 @@ function plannedStep(answered: AnsweredStep): PlannedStep {
 export function stepTasks(steps: IssueSteps): StepTaskRows[] {
   return (steps.tasks ?? []).map((task) => ({
     needs: task.needs ?? null,
+    ...(task.qualified_needs == null ? {} : { qualifiedNeeds: task.qualified_needs }),
     planned: (task.planned ?? []).map(plannedStep),
     rows: (task.steps ?? []).map(stepRow),
     task: task.task,

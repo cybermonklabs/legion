@@ -305,11 +305,20 @@ type PlanDocument struct {
 // release takes either form, so neither the daemon nor Dispatch need deploy first. A later release
 // writes the joined word (plan.Written) once every Dispatch it writes to takes it.
 type PlanRecordTask struct {
-	ID        string          `json:"id"`
-	BlockID   string          `json:"block_id,omitempty"`
-	Steps     []string        `json:"steps"`
-	Needs     *[]string       `json:"needs,omitempty"`
-	Attesters *[]PlanAttester `json:"attesters,omitempty"`
+	ID             string          `json:"id"`
+	BlockID        string          `json:"block_id,omitempty"`
+	Steps          []string        `json:"steps"`
+	Needs          *[]string       `json:"needs,omitempty"`
+	QualifiedNeeds []string        `json:"qualified_needs,omitempty"`
+	Attesters      *[]PlanAttester `json:"attesters,omitempty"`
+}
+
+func QualifiedNeedRefs(qualified []TaskRef) []string {
+	refs := make([]string, len(qualified))
+	for i, need := range qualified {
+		refs[i] = "dispatch://" + need.Issue + "/artifact/plan-md#b-" + need.Task
+	}
+	return refs
 }
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task and the place

@@ -927,15 +927,20 @@ func TestTask310RouteGoldens(t *testing.T) {
 // fact route. `@legion/contracts` parses both, so a field the daemon adds to either is caught
 // there.
 func TestOwnerPlanRouteGoldens(t *testing.T) {
-	golden(t, "plan-register.json", PlanRegisterResponse{Plan: registeredPlan(plan.Plan{
+	golden(t, "plan-register.json", registeredPlanFixture())
+	golden(t, "task-stop.json", EmptyResponse{})
+}
+
+func registeredPlanFixture() PlanRegisterResponse {
+	return PlanRegisterResponse{Plan: registeredPlan(plan.Plan{
 		ArtifactID: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
 		Version:    4,
 		Tasks: []plan.Task{{
 			ID:    "a",
 			Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}},
 		}},
-	}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}}, []string{"a"})})
-	golden(t, "task-stop.json", EmptyResponse{})
+	}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}}, []string{"a"},
+		&record.StoredPlan{Tasks: []record.PlanTask{{Task: "a", Qualified: []record.TaskRef{{Issue: "LEGION-209", Task: "build"}}}}})}
 }
 
 // The table of answers a plugin parses (answers.go): one row per response schema, the routes

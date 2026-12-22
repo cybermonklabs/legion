@@ -1536,7 +1536,8 @@ func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep
 	}
 	view := api.TaskView{
 		ID: task.Task, State: string(task.State), Needs: task.Needs,
-		Kind: task.Place.Kind, Position: task.Place.Position, StoppedReason: task.StoppedReason,
+		QualifiedNeeds: record.QualifiedNeedRefs(task.Qualified),
+		Kind:           task.Place.Kind, Position: task.Place.Position, StoppedReason: task.StoppedReason,
 		Counts: api.TaskCountsView{Pass: task.Counts.Pass},
 	}
 	if view.Needs == nil {

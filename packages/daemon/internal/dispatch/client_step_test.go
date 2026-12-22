@@ -182,9 +182,10 @@ func TestPutPlanWritesThePlanUnderTheDaemonSession(t *testing.T) {
 		{
 			name: "an owner's plan",
 			plan: PlanWrite{Generation: 3, Source: "owner", PlanDocument: &PlanDocument{ArtifactID: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", Version: 4},
-				Tasks: []PlanTask{{ID: "ui", Steps: []string{"tester", "implementer:ui"}, Needs: &[]string{}}}},
+				Tasks: []PlanTask{{ID: "ui", Steps: []string{"tester", "implementer:ui"}, Needs: &[]string{},
+					QualifiedNeeds: []string{"dispatch://LEG-3/artifact/plan-md#b-api", "dispatch://LEG-2/artifact/plan-md#b-api"}}}},
 			present: map[string]string{"generation": "3", "source": `"owner"`, "artifact_id": `"6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"`,
-				"version": "4", "tasks": `[{"id":"ui","steps":["tester","implementer:ui"],"needs":[]}]`},
+				"version": "4", "tasks": `[{"id":"ui","steps":["tester","implementer:ui"],"needs":[],"qualified_needs":["dispatch://LEG-3/artifact/plan-md#b-api","dispatch://LEG-2/artifact/plan-md#b-api"]}]`},
 			absent: []string{"id"},
 		},
 	} {

@@ -2792,7 +2792,7 @@ func (r *outbox) publishPlanRecord(ctx context.Context, row record.OutboxRow, pa
 	}
 	tasks := make([]dispatch.PlanTask, len(payload.Tasks))
 	for i, task := range payload.Tasks {
-		tasks[i] = dispatch.PlanTask{ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs}
+		tasks[i] = dispatch.PlanTask{ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs, QualifiedNeeds: task.QualifiedNeeds}
 		if task.Attesters != nil {
 			attesters := make([]dispatch.PlanAttester, len(*task.Attesters))
 			for j, attester := range *task.Attesters {

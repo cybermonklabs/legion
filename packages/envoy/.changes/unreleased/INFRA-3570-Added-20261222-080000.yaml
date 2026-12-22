@@ -1,0 +1,6 @@
+kind: Added
+body: |
+  Dispatch stores references to tasks in other issues with the plan. The Steps tab and History show them beside local needs, even before a task has run a step.
+time: 2026-12-22T08:00:00Z
+custom:
+    Issue: INFRA-3570

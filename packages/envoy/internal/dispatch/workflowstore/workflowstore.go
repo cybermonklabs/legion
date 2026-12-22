@@ -301,7 +301,8 @@ type PlanTask struct {
 	// them when it took the plan; [] for a task that needs none, and nil where the write carried
 	// no needs (a daemon of the release before), which stores no member and reads as not recorded.
 	// A Dispatch of the release before ignores the member, so a node it stored reads the same.
-	Needs *[]string `json:"needs,omitempty"`
+	Needs          *[]string `json:"needs,omitempty"`
+	QualifiedNeeds []string  `json:"qualified_needs,omitempty"`
 	// Attesters are the steps of the plan whose attested inputs hold this task, each its task and
 	// its place in that task, as the daemon's engine computes them when it takes the plan; [] for a
 	// task the plan requires no attestation of, and nil where the daemon does not record

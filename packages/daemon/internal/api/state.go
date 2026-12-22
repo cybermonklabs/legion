@@ -1208,7 +1208,8 @@ type Issue struct {
 // names the task the verifying stands over (AgentStepView.Task, record.StoredPlan.VerifyingTask),
 // which stays that task once a version makes a task it adds the plan's sink. A task that has
 // not started names no place, and a branch only once one was given to it.
-// Needs is empty when it has none. Claim is the token of the claim that works the task's current
+// Needs contains only task IDs in this issue. QualifiedNeeds contains references to tasks of
+// other issues, in the plan's order. Claim is the token of the claim that works the task's current
 // step: the claim its open run names, else the claim its start takes (record.StepRunClaim). It is
 // not Agent's where the step is of another role than its agent's own (record.PlaceAgents), and a
 // worker finds the task of its own step by it (packages/pi-shared/src/handoff-record.ts, stepCopy).
@@ -1230,6 +1231,7 @@ type TaskView struct {
 	ID             string           `json:"id"`
 	State          string           `json:"state"`
 	Needs          []string         `json:"needs"`
+	QualifiedNeeds []string         `json:"qualifiedNeeds,omitzero"`
 	Kind           string           `json:"kind,omitempty"`
 	Phase          string           `json:"phase,omitempty"`
 	Branch         string           `json:"branch,omitempty"`

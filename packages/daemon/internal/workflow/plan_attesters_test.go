@@ -85,3 +85,27 @@ func TestThePlanNodeCarriesEachTasksAttesters(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanNodeKeepsLocalAndQualifiedNeedsSeparate(t *testing.T) {
+	t.Parallel()
+	issue := record.Issue{Key: "LEGION-208", Generation: 1}
+	stored := &record.StoredPlan{Tasks: []record.PlanTask{
+		{Task: "build"},
+		{Task: "test", Needs: []string{"build"}, Qualified: []record.TaskRef{
+			{Issue: "LEGION-210", Task: "build", Block: "first-occurrence"},
+			{Issue: "LEGION-209", Task: "build", Block: "second-occurrence"},
+		}},
+	}}
+	node := planNode(issue, walksOf(issue.Key, stored), stored)
+	if len(node.Tasks) != 2 || node.Tasks[1].ID != "test" {
+		t.Fatalf("plan node tasks = %+v, want build then test", node.Tasks)
+	}
+	task := node.Tasks[1]
+	if task.Needs == nil || !reflect.DeepEqual(*task.Needs, []string{"build"}) {
+		t.Fatalf("local needs = %v, want [build]", task.Needs)
+	}
+	want := []string{"dispatch://LEGION-210/artifact/plan-md#b-build", "dispatch://LEGION-209/artifact/plan-md#b-build"}
+	if !reflect.DeepEqual(task.QualifiedNeeds, want) {
+		t.Fatalf("qualified needs = %v, want %v in plan order", task.QualifiedNeeds, want)
+	}
+}

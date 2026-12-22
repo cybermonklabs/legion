@@ -18,12 +18,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"experiment's group takes none from its owner, with neither; each task's id is unique in the plan and " +
 			"its steps are each a role or role:key, or such steps joined by + that run together (tester+reviewer), " +
 			"each step at a place of its own, the role one a step record's role takes, since each run of the " +
-			"step is a record of that role; its needs are the ids of the tasks of the plan it needs, [] for none, and " +
-			"a task written without needs answers them null, as not recorded; its attesters are the steps of the plan " +
+			"step is a record of that role; its needs are the ids of tasks it needs in this plan, [] for none, and " +
+			"a task written without needs answers them null. qualified_needs lists task references to other issues' plans, " +
+			"as dispatch://<KEY>/artifact/plan-md#b-<id>, omitted for none. Its attesters are the steps of the plan " +
 			"that attest its work, each {task, place}, the attesting task and the step's place in it from 1, [] for " +
 			"none required, and a task written without attesters answers them null, as not recorded. An optional block_id " +
 			"distinguishes different occurrences of the same task slug. A newer version replaces the plan. A write of the same " +
-			"version can fill missing attesters and block identities without overwriting held values. The default plan counts as " +
+			"version can fill missing task metadata without overwriting held values. The default plan counts as " +
 			"version 0. The first write sets the generation. An unchanged body " +
 			"answers the plan and writes nothing. The write makes the plan whatever id it names, so no plan is " +
 			"missing to it. The actor " +

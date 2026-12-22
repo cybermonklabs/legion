@@ -45,6 +45,7 @@ func ratingRecordOf() record.StepRecord {
 
 func TestAPlanRecordIsWrittenUnderItsIssueAndItsID(t *testing.T) {
 	t.Parallel()
+	const crossIssue = "dispatch://LEGION-209/artifact/plan-md#b-api"
 	for _, tc := range []struct {
 		name string
 		plan record.PlanRecord
@@ -60,10 +61,12 @@ func TestAPlanRecordIsWrittenUnderItsIssueAndItsID(t *testing.T) {
 		{
 			name: "an owner's plan of two tasks",
 			plan: record.PlanRecord{ID: planRecordID, Generation: 3, Source: "owner", PlanDocument: &record.PlanDocument{ArtifactID: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", Version: 4},
-				Tasks: []record.PlanRecordTask{{ID: "ui", BlockID: "LEGION-208/plan-md#ui@4", Steps: []string{"tester", "implementer:ui"}, Needs: &[]string{"api"}, Attesters: &[]record.PlanAttester{}},
+				Tasks: []record.PlanRecordTask{{ID: "ui", BlockID: "LEGION-208/plan-md#ui@4", Steps: []string{"tester", "implementer:ui"}, Needs: &[]string{"api"},
+					QualifiedNeeds: []string{crossIssue}, Attesters: &[]record.PlanAttester{}},
 					{ID: "api", BlockID: "LEGION-208/plan-md#api@1", Steps: []string{"reviewer", "implementer"}, Needs: &[]string{}, Attesters: &[]record.PlanAttester{{Task: "ui", Place: 1}}}}},
 			want: dispatch.PlanWrite{Generation: 3, Source: "owner", PlanDocument: &dispatch.PlanDocument{ArtifactID: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", Version: 4},
-				Tasks: []dispatch.PlanTask{{ID: "ui", BlockID: "LEGION-208/plan-md#ui@4", Steps: []string{"tester", "implementer:ui"}, Needs: &[]string{"api"}, Attesters: &[]dispatch.PlanAttester{}},
+				Tasks: []dispatch.PlanTask{{ID: "ui", BlockID: "LEGION-208/plan-md#ui@4", Steps: []string{"tester", "implementer:ui"}, Needs: &[]string{"api"},
+					QualifiedNeeds: []string{crossIssue}, Attesters: &[]dispatch.PlanAttester{}},
 					{ID: "api", BlockID: "LEGION-208/plan-md#api@1", Steps: []string{"reviewer", "implementer"}, Needs: &[]string{}, Attesters: &[]dispatch.PlanAttester{{Task: "ui", Place: 1}}}}},
 		},
 	} {

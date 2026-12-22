@@ -880,6 +880,10 @@ describe("dispatch steps", () => {
         {
           task: "b",
           needs: ["a"],
+          qualified_needs: [
+            "dispatch://LEG-3/artifact/plan-md#b-a",
+            "dispatch://LEG-2/artifact/plan-md#b-a",
+          ],
           document: null,
           planned: [{ step: 1, name: "tester", state: "not started" }],
           steps: [],
@@ -894,7 +898,7 @@ describe("dispatch steps", () => {
         "LEG-1: 1 steps in 2 tasks",
         "task a needs []: 1 implementer running, 2 reviewer not started",
         "a 1 step implementer implementation attempt 1 legion-leg-leg-1-implementer - 2026-11-16T09:00:00Z running running set - answered running",
-        "task b needs [a]: 1 tester not started",
+        "task b needs [a,dispatch://LEG-3/artifact/plan-md#b-a,dispatch://LEG-2/artifact/plan-md#b-a]: 1 tester not started",
       ].join("\n")
     );
     expect(result.details).toEqual({ issue: "LEG-1", tasks: answer.tasks });

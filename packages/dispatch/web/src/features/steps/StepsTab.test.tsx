@@ -461,6 +461,10 @@ test("the Steps tab draws each step of the plan with its state, and each task's 
       {
         document: null,
         needs: ["a"],
+        qualified_needs: [
+          "dispatch://CORE-3/artifact/plan-md#b-a",
+          "dispatch://CORE-2/artifact/plan-md#b-a",
+        ],
         planned: [{ name: "tester", state: "not started", step: 1 }],
         steps: [],
         task: "b",
@@ -486,7 +490,11 @@ test("the Steps tab draws each step of the plan with its state, and each task's 
     ).toEqual(["1"]);
 
     const b = screen.getByRole("region", { name: "Task b" });
-    expect(within(b).getByText("Needs a")).toBeDefined();
+    expect(
+      within(b).getByText(
+        "Needs a, dispatch://CORE-3/artifact/plan-md#b-a, dispatch://CORE-2/artifact/plan-md#b-a"
+      )
+    ).toBeDefined();
     expect(
       within(within(b).getByRole("list", { name: "Planned steps of task b" }))
         .getAllByRole("listitem")

@@ -207,14 +207,17 @@ function PlannedState({ step }: { step: PlannedStep }): ReactNode {
   return <StateLabel shown={step} />;
 }
 
-/** What a task's line of needs says, above its planned steps here and in Details: `Needs <task>,
- *  <task>` for the tasks of the plan it needs, `Needs not recorded` where its plan node recorded
- *  none (`needs` null while the plan gives it steps), and null - no line - for a task that needs
- *  none (`needs` []) or that the plan does not hold (`needs` null and no planned step). */
+/** Steps and History use one line so neither omits a dependency. An unrecorded list on an
+ *  older plan is not evidence that the task has no needs. */
 export function taskNeedsLine({
   needs,
   planned,
-}: Pick<StepTaskRows, "needs" | "planned">): string | null {
+  qualifiedNeeds,
+}: Pick<StepTaskRows, "needs" | "planned" | "qualifiedNeeds">): string | null {
+  if (qualifiedNeeds?.length) {
+    const local = needs?.length ? `${needs.join(", ")}, ` : "";
+    return `Needs ${local}${qualifiedNeeds.join(", ")}`;
+  }
   return needs === null
     ? planned.length === 0
       ? null
@@ -235,19 +238,17 @@ export function noRunLine(task: string): string {
   return `No step of task ${task} has run yet.`;
 }
 
-/** One task: the tasks of the plan it needs - nothing for a task that needs none or that the plan
- *  does not hold, and `Needs not recorded` where its plan node recorded none - each step the plan
- *  gives it with where it stands, then its runs, one row each, in the order the server read them.
- *  A task none of whose steps has run says so in place of the table. */
+/** Keep tasks without runs visible so a person can see the work that has not started. */
 function TaskSection({
   first,
-  task: { needs, planned, rows, task },
+  task: read,
 }: {
   /** The tab's first task, whose heading's paint is the tab's first screen. */
   first: boolean;
   task: StepTaskRows;
 }): ReactNode {
-  const needsLine = taskNeedsLine({ needs, planned });
+  const { planned, rows, task } = read;
+  const needsLine = taskNeedsLine(read);
   return (
     <section aria-label={`Task ${task}`} className="min-w-0 space-y-2">
       <h2
@@ -257,7 +258,7 @@ function TaskSection({
         Task {task}
       </h2>
       {needsLine === null ? null : (
-        <p className={`text-xs ${textSecondaryOnCanvas}`}>{needsLine}</p>
+        <p className={`break-words text-xs ${textSecondaryOnCanvas}`}>{needsLine}</p>
       )}
       {planned.length === 0 ? null : (
         <ol aria-label={plannedStepsName(task)} className="flex flex-wrap gap-2 text-xs">

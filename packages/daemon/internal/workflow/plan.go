@@ -55,6 +55,7 @@ func planNode(issue record.Issue, walks []Walk, stored *record.StoredPlan) recor
 		node.Tasks[i] = record.PlanRecordTask{ID: w.Task, Steps: plan.Words(record.NamedSteps(w.Steps)), Needs: &needs}
 		if task, ok := stored.TaskOf(w.Task); ok {
 			node.Tasks[i].BlockID = task.BlockID
+			node.Tasks[i].QualifiedNeeds = record.QualifiedNeedRefs(task.Qualified)
 		}
 		if attesterLists != nil {
 			attesterLists[i] = attestersByTask[w.Task]

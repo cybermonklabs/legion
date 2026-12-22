@@ -360,14 +360,21 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
 		}
 	case AnswerPlanRegister:
-		// The rows of the running-step and several-tasks entries. Every numbered contract reads
-		// this answer whole, so it stands among the numbered entries' identity answers
-		// (frozenIdentityAnswers), and this case, which shapeAnswer reads first, takes `needs` and
-		// `added` off a caller below the several-tasks entry, and `running` off a caller below the
-		// running-step entry.
+		// The rows of the running-step, several-tasks and qualified-needs entries. Every numbered
+		// contract reads this answer whole, so it stands among the numbered entries' identity
+		// answers (frozenIdentityAnswers), and this case, which shapeAnswer reads first, takes
+		// `qualifiedNeeds` off a caller below the qualified-needs entry, `needs` and `added` off a
+		// caller below the several-tasks entry, and `running` off a caller below the running-step
+		// entry.
 		taken, isTaken := body.(PlanRegisterResponse)
 		if !isTaken {
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
+		}
+		if strip < entryNumber(qualifiedNeedsContract) && slices.ContainsFunc(taken.Plan.Tasks, func(task RegisteredTask) bool { return task.QualifiedNeeds != nil }) {
+			taken.Plan.Tasks = slices.Clone(taken.Plan.Tasks)
+			for i := range taken.Plan.Tasks {
+				taken.Plan.Tasks[i].QualifiedNeeds = nil
+			}
 		}
 		if strip < entryNumber(severalTasksContract) {
 			taken = withoutNeedsOrAdded(taken)
@@ -2829,14 +2836,14 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 }
 
 // placedByPod is whether the answer id, written as body, places a caller that states no contract
-// by the claims of its pod: true for the release records, for a refusal whose body is a
-// PauseFailure or a PlanRefusal, for a registration, a role's or the controller's, that carries
-// `replaces`, for the controller's registration that carries `watchedWorkflows` or
+// by the claims of its pod: true for the release records, for register_plan's answer, for a refusal
+// whose body is a PauseFailure or a PlanRefusal, for a registration, a role's or the controller's,
+// that carries `replaces`, for the controller's registration that carries `watchedWorkflows` or
 // `repositorySkills`, and for an agent action's answer that carries `phaseNotRestarted`, and false
-// for every other answer. Those answers' shapes moved at pauseContract, at OwnerPlanContract, at
-// the replaces entry, at the claim start entry, at the watched-workflows entry and at the
-// repository-role entry, and their writers answer from no snapshot of their own, so writeAnswer
-// reads the claims for them (placingClaims). A registration
+// for every other answer. Those answers' shapes moved at pauseContract, at the qualified-needs
+// entry, at OwnerPlanContract, at the replaces entry, at the claim start entry, at the
+// watched-workflows entry and at the repository-role entry, and their writers answer from no
+// snapshot of their own, so writeAnswer reads the claims for them (placingClaims). A registration
 // that carries no such key is the same body at every contract, so it reads none. Every other
 // answer writeAnswer writes is the identity at every contract, and so is a plain refusal (a
 // claim.Refusal or a Failure), so a read of the claims for one of them would decide nothing. A
@@ -2845,7 +2852,7 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 // claims (writeAnswerFrom).
 func placedByPod(id AnswerID, body any) bool {
 	switch id {
-	case AnswerReleaseRecords, AnswerOwed:
+	case AnswerReleaseRecords, AnswerOwed, AnswerPlanRegister:
 		return true
 	case AnswerRefusal:
 		switch body.(type) {

@@ -487,7 +487,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			"memoryDrawMode": drawn.Mode,
 			"memoryDrawnAt":  drawn.DrawnAt,
 			"tasks": []api.TaskView{{
-				ID: "a", State: "running", Needs: []string{}, Kind: "step", Phase: "step",
+				ID: "a", State: "running", Needs: []string{}, QualifiedNeeds: []string{}, Kind: "step", Phase: "step",
 				Branch: "legion/" + issue.Key, Position: 2, Role: "checker", Agent: "checker", Claim: "legion-legion-legion-501-checker",
 			}},
 			"assignments": []map[string]any{{

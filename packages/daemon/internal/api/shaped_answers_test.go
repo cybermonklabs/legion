@@ -1376,14 +1376,72 @@ func TestTheServedContractsOfACallerBelowTheFloor(t *testing.T) {
 	}
 }
 
+func init() {
+	registerEntryTestRows(entryTestRows{
+		entry: qualifiedNeedsContract,
+		states: func(t *testing.T) []State {
+			state := taskStateFixture(t)
+			state.Issues[recordGoldenIssue].Tasks[0].QualifiedNeeds = []string{"dispatch://LEGION-209/artifact/plan-md#b-build"}
+			return []State{state}
+		},
+	})
+}
+
+func TestStateAndRecordServeQualifiedNeedsAtTheirEntry(t *testing.T) {
+	issue := Issue{}
+	if err := json.Unmarshal([]byte(`{"tasks":[{"id":"a","needs":["local"],"qualifiedNeeds":["dispatch://ACME-2/artifact/plan-md#b-build"]},{"id":"local","needs":[],"qualifiedNeeds":[]}]}`), &issue); err != nil {
+		t.Fatal(err)
+	}
+	at := entryNumber(qualifiedNeedsContract)
+	check := func(body []byte, qualified ...string) {
+		t.Helper()
+		var served struct {
+			Tasks []map[string]json.RawMessage `json:"tasks"`
+		}
+		if err := json.Unmarshal(body, &served); err != nil {
+			t.Fatal(err)
+		}
+		if len(served.Tasks) != 2 || string(served.Tasks[0]["needs"]) != `["local"]` {
+			t.Fatalf("want both tasks with local needs unchanged: %s", body)
+		}
+		for i, task := range served.Tasks {
+			if got := string(task["qualifiedNeeds"]); got != qualified[i] {
+				t.Errorf("task %s qualifiedNeeds = %q, want %q", task["id"], got, qualified[i])
+			}
+		}
+	}
+	state := State{Issues: map[string]Issue{"ACME-1": issue}}
+	for _, contract := range []int{at - 1, at} {
+		t.Run(strconv.Itoa(contract), func(t *testing.T) {
+			handler := shapedServer(t, state, nil, &bytes.Buffer{}, false)
+			wire := stateStating(t, handler, "192.0.2.1:41000", contract)
+			var served struct {
+				Issues map[string]json.RawMessage `json:"issues"`
+			}
+			if err := json.Unmarshal(wire, &served); err != nil {
+				t.Fatal(err)
+			}
+			record, _ := shapeAnswer(AnswerIssueRecord, issue, contract, contract)
+			recordWire, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"", ""}
+			if contract == at {
+				want = []string{`["dispatch://ACME-2/artifact/plan-md#b-build"]`, `[]`}
+			}
+			check(served.Issues["ACME-1"], want...)
+			check(recordWire, want...)
+		})
+	}
+}
+
 // Every answer of the table has a row in shapeAnswer: a shape change that lands with no row of
 // its own is an answer this names and that does not, which is a programming error rather than a
 // body served unshaped.
 //
 // Each row is handed a body its own route could write, because the eight rows that shape a body
-// of their own shape a State, an Issue, the release records, a refusal, the two registrations,
-// the agent actions' answer and the owed answer, and panic on anything else: a row handed the
-// wrong type would fail here as an answer with no row does, and never serve that body unshaped.
+// of their own panic on a body their routes could never write.
 func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 	state := populatedState(t)
 	for _, answer := range Answers() {

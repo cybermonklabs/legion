@@ -24,6 +24,12 @@
         "array"
       ]
     },
+    "qualified_needs": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "steps": {
       "items": {
         "type": "string"

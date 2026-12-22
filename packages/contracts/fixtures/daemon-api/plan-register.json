@@ -12,6 +12,9 @@
           "reviewer"
         ],
         "needs": [],
+        "qualifiedNeeds": [
+          "dispatch://LEGION-209/artifact/plan-md#b-build"
+        ],
         "running": [
           {
             "kind": "step",

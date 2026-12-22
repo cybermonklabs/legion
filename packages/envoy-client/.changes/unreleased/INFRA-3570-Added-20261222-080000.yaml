@@ -1,0 +1,6 @@
+kind: Added
+body: |
+  `dispatch steps` prints references to tasks in other issues beside local task IDs.
+time: 2026-12-22T08:00:00Z
+custom:
+    Issue: INFRA-3570

@@ -147,7 +147,12 @@ export async function stepsCommand(context: CommandContext): Promise<DispatchToo
     const runs = task.steps.map(stepLine);
     const planned = task.planned ?? [];
     if (planned.length === 0) return runs;
-    return [taskLine(task.task, task.needs ?? null, planned), ...runs];
+    const needs = task.needs ?? null;
+    const qualified = task.qualified_needs;
+    return [
+      taskLine(task.task, qualified?.length ? [...(needs ?? []), ...qualified] : needs, planned),
+      ...runs,
+    ];
   });
   return {
     text: [

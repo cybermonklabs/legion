@@ -12,9 +12,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Read: declaredRead("GET /api/v1/issues/{key}/steps"),
 		Description: "The tasks of the issue's workflow and the runs of their steps, one task an item. " +
 			"The tasks of the issue's newest plan come first, in the plan's order, " +
-			"whether a step of them ran or not, with needs and planned as GET /api/v1/issues/{key}/steps describes " +
-			"them: needs the ids of the tasks of that plan the task needs ([] for a task that needs none, and null " +
-			"where the plan's node recorded none), and planned each step the plan gives it, its " +
+			"whether a step of them ran or not. needs lists local task ids ([] for none and null if not recorded), " +
+			"qualified_needs lists task references to other issues' plans where recorded, and planned lists each step the plan gives it, its " +
 			"place from 1, its role or role:key (each step of a word that joins steps with + at a place of its own), " +
 			"and where it stands among the records of the plan's own run of the " +
 			"issue (its generation) - not started where none of them is a run of it, running while its newest run " +

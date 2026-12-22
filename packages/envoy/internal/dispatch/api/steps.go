@@ -646,6 +646,7 @@ func issueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workfl
 				needs := append([]string{}, (*task.Needs)...)
 				planned.Needs = &needs
 			}
+			planned.QualifiedNeeds = task.QualifiedNeeds
 			read.Tasks = append(read.Tasks, planned)
 		}
 	}

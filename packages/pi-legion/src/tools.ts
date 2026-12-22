@@ -1093,7 +1093,8 @@ export function createLegionTool(deps: {
         "takes a numbered name such as implementer-2. A step keeps its stored name when its agent belongs to that step's role, " +
         "unless another configured role reserves that name. Otherwise it uses the step role's own claim. " +
         "Shared keys do not reuse sessions across roles. Unkeyed steps have agents of their own. " +
-        "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task starts after each need " +
+        "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. It can name a task in this issue's plan or " +
+        "in the plan of a parent, child or sibling issue. A task starts after each local need " +
         "passes its own steps, from their joined work. That pass is not an attestation permitting merge. Independent tasks " +
         "run at one time. Exactly one task is needed by no other task. Only that task merges the issue's work and runs its " +
         "retro. If it has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +

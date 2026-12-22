@@ -347,11 +347,12 @@ type PlanDocument struct {
 // attest its work, [] for none required. A nil Needs or Attesters writes no member, which Dispatch
 // reads as not recorded.
 type PlanTask struct {
-	ID        string          `json:"id"`
-	BlockID   string          `json:"block_id,omitempty"`
-	Steps     []string        `json:"steps"`
-	Needs     *[]string       `json:"needs,omitempty"`
-	Attesters *[]PlanAttester `json:"attesters,omitempty"`
+	ID             string          `json:"id"`
+	BlockID        string          `json:"block_id,omitempty"`
+	Steps          []string        `json:"steps"`
+	Needs          *[]string       `json:"needs,omitempty"`
+	QualifiedNeeds []string        `json:"qualified_needs,omitempty"`
+	Attesters      *[]PlanAttester `json:"attesters,omitempty"`
 }
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task and the place

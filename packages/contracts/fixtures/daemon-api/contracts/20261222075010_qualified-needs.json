@@ -1,0 +1,28 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addKeyPaths": [
+        "tasks.*.qualifiedNeeds",
+        "tasks.*.qualifiedNeeds.*"
+      ]
+    },
+    {
+      "answer": "plan-register",
+      "addKeyPaths": [
+        "plan.tasks.*.qualifiedNeeds",
+        "plan.tasks.*.qualifiedNeeds.*"
+      ]
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "issues.*.tasks.*.qualifiedNeeds",
+        "issues.*.tasks.*.qualifiedNeeds.*"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

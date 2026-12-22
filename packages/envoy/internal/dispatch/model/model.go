@@ -4845,11 +4845,12 @@ type IssueAttestations struct {
 // Document is the document and version of the newest workflow plan for a task it holds, and null
 // for a task only runs name or a plan with no document.
 type StepTask struct {
-	Document *StepPlanDocument `json:"document"`
-	Task     string            `json:"task"`
-	Needs    *[]string         `json:"needs"`
-	Planned  []PlannedStep     `json:"planned,omitempty"`
-	Steps    []StepRecord      `json:"steps"`
+	Document       *StepPlanDocument `json:"document"`
+	Task           string            `json:"task"`
+	Needs          *[]string         `json:"needs"`
+	QualifiedNeeds []string          `json:"qualified_needs,omitempty"`
+	Planned        []PlannedStep     `json:"planned,omitempty"`
+	Steps          []StepRecord      `json:"steps"`
 }
 
 // PlannedStep is one step a plan gives a task, as the steps read answers it: its place in the task,
@@ -4888,11 +4889,12 @@ type IssueSteps struct {
 // the plan carried none, which no check reads as none required. It has the fields of
 // workflowstore.PlanTask, which the route converts it from.
 type PlanTask struct {
-	ID        string          `json:"id"`
-	BlockID   string          `json:"block_id,omitempty"`
-	Steps     []string        `json:"steps"`
-	Needs     *[]string       `json:"needs"`
-	Attesters *[]PlanAttester `json:"attesters"`
+	ID             string          `json:"id"`
+	BlockID        string          `json:"block_id,omitempty"`
+	Steps          []string        `json:"steps"`
+	Needs          *[]string       `json:"needs"`
+	QualifiedNeeds []string        `json:"qualified_needs,omitempty"`
+	Attesters      *[]PlanAttester `json:"attesters"`
 }
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task, by its id,

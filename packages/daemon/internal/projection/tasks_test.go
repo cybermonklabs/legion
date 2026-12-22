@@ -122,22 +122,22 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 	merge := &api.PullRequestView{Repo: repo, Number: 40, Head: "hm", State: "open", MergeState: "clean", ReviewDecision: "changes_requested"}
 	none := []string{}
 	want := []api.TaskView{
-		{ID: "a", State: "done", Needs: none, Kind: "step", Phase: "done", Branch: "legion/LEGION-208", Position: 2,
+		{ID: "a", State: "done", Needs: none, QualifiedNeeds: none, Kind: "step", Phase: "done", Branch: "legion/LEGION-208", Position: 2,
 			Counts: api.TaskCountsView{Pass: 1}},
-		{ID: "b", State: "running", Needs: none, Kind: "step", Phase: "reviewing", Branch: branches["b"], Position: 2, Role: "reviewer", Agent: "reviewer-b",
+		{ID: "b", State: "running", Needs: none, QualifiedNeeds: none, Kind: "step", Phase: "reviewing", Branch: branches["b"], Position: 2, Role: "reviewer", Agent: "reviewer-b",
 			Claim: "legion-legion-legion-208-reviewer-b", PhaseEntry: 1, PhaseEntryRole: claim.RoleReviewer,
 			PullRequest: &api.PullRequestView{Repo: repo, Number: 42, Head: "hb", State: "open", MergeState: "blocked", ReviewDecision: "approved"},
 			MergeWait:   &api.MergeWaitView{WaitsOn: "hb", MergeState: "blocked"}, Counts: api.TaskCountsView{Pass: 3}},
-		{ID: "c", State: "waiting", Needs: []string{"a", "b"}},
-		{ID: "d", State: "running", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["d"], Position: 1,
+		{ID: "c", State: "waiting", Needs: []string{"a", "b"}, QualifiedNeeds: none},
+		{ID: "d", State: "running", Needs: none, QualifiedNeeds: none, Kind: "step", Phase: "implementing", Branch: branches["d"], Position: 1,
 			Role: "implementer", Agent: "implementer-d", Claim: "legion-legion-legion-208-implementer-d", Wait: "join"},
-		{ID: "h", State: "held", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["h"], Position: 1,
+		{ID: "h", State: "held", Needs: none, QualifiedNeeds: none, Kind: "step", Phase: "implementing", Branch: branches["h"], Position: 1,
 			Role: "implementer", Agent: "implementer-h", Claim: "legion-legion-legion-208-implementer-h", HoldReason: "escalated"},
-		{ID: "m", State: "stopped", Needs: []string{"c", "d", "h", "x", "y"}, Kind: "step", Phase: "implementing", Branch: branches["m"], Position: 1,
+		{ID: "m", State: "stopped", Needs: []string{"c", "d", "h", "x", "y"}, QualifiedNeeds: none, Kind: "step", Phase: "implementing", Branch: branches["m"], Position: 1,
 			Role: "implementer", Agent: "implementer-m", Claim: "legion-legion-legion-208-implementer-m", StoppedReason: "its owner stopped it", PullRequest: merge},
-		{ID: "x", State: "running", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["x"], Position: 1,
+		{ID: "x", State: "running", Needs: none, QualifiedNeeds: none, Kind: "step", Phase: "implementing", Branch: branches["x"], Position: 1,
 			Role: "implementer", Agent: "k", Claim: "legion-legion-legion-208-k", Wait: "agent", WaitsFor: &api.AgentStepView{Agent: "k", Task: "y", Position: 1}},
-		{ID: "y", State: "running", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["y"], Position: 1, Role: "implementer", Agent: "k",
+		{ID: "y", State: "running", Needs: none, QualifiedNeeds: none, Kind: "step", Phase: "implementing", Branch: branches["y"], Position: 1, Role: "implementer", Agent: "k",
 			Claim: "legion-legion-legion-208-k", PhaseEntryRole: claim.RoleImplementer},
 	}
 	view := state.Issues[key]

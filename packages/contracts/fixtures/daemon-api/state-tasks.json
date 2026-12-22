@@ -131,6 +131,7 @@
             "d",
             "e"
           ],
+          "qualifiedNeeds": [],
           "kind": "step",
           "phase": "implementing",
           "branch": "legion/LEGION-208",
@@ -153,6 +154,7 @@
           "id": "b",
           "state": "running",
           "needs": [],
+          "qualifiedNeeds": [],
           "kind": "step",
           "phase": "reviewing",
           "branch": "legion/LEGION-208.b",
@@ -187,6 +189,7 @@
           "id": "c",
           "state": "running",
           "needs": [],
+          "qualifiedNeeds": [],
           "kind": "step",
           "phase": "implementing",
           "branch": "legion/LEGION-208.c",
@@ -208,6 +211,7 @@
           "id": "d",
           "state": "running",
           "needs": [],
+          "qualifiedNeeds": [],
           "kind": "step",
           "phase": "implementing",
           "branch": "legion/LEGION-208.d",
@@ -225,6 +229,7 @@
           "id": "e",
           "state": "held",
           "needs": [],
+          "qualifiedNeeds": [],
           "kind": "step",
           "phase": "implementing",
           "branch": "legion/LEGION-208.e",
@@ -281,6 +286,7 @@
           "id": "default",
           "state": "waiting",
           "needs": [],
+          "qualifiedNeeds": [],
           "counts": {
             "pass": 0
           }

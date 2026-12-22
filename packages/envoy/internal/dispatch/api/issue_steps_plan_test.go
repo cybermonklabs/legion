@@ -317,3 +317,34 @@ func TestAPlanWriteRecordsEachTasksNeeds(t *testing.T) {
 		t.Fatalf("the written plan's needs = %v, %v, %v, want &[], &[a], <nil>", written.Tasks[0].Needs, written.Tasks[1].Needs, written.Tasks[2].Needs)
 	}
 }
+
+func TestPlanQualifiedNeedsReachBothTaskStepReads(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createTestIssue(t, handler, "LEG", "An issue waiting for another plan")
+	id, doc := uuid.NewString(), uuid.NewString()
+	tasks := []map[string]any{
+		{"id": "a", "steps": []string{"implementer"}, "needs": []string{}},
+		{"id": "b", "steps": []string{"tester"}, "needs": []string{"a"}},
+	}
+	body := map[string]any{
+		"actor": daemonSessionOf("LEG"), "generation": 1, "source": "owner",
+		"artifact_id": doc, "version": 1, "tasks": tasks,
+	}
+	putPlanRecordOK(t, handler, issue, id, body)
+	qualified := []string{"dispatch://LEG-3/artifact/plan-md#b-a", "dispatch://LEG-2/artifact/plan-md#b-a"}
+	tasks[1]["qualified_needs"] = qualified
+	write := sessionRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/plans/"+id, body)
+	if write.Code != http.StatusOK {
+		t.Fatalf("fill qualified needs at the same version: %d %s", write.Code, write.Body)
+	}
+	tasks[1]["qualified_needs"] = []string{"dispatch://LEG-4/artifact/plan-md#b-a"}
+	putPlanRecordOK(t, handler, issue, id, body)
+	for _, path := range []string{"/api/v1/issues/" + issue + "/steps", "/api/v2/issues/" + issue + "/step-tasks"} {
+		read := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		const want = `"task":"b","needs":["a"],"qualified_needs":["dispatch://LEG-3/artifact/plan-md#b-a","dispatch://LEG-2/artifact/plan-md#b-a"]`
+		if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), want) {
+			t.Errorf("GET %s = %d %s, want %s", path, read.Code, read.Body, want)
+		}
+	}
+}

@@ -80,21 +80,22 @@ type planRecordInput struct {
 // fills the attesters or block ID of a task that holds none (workflowstore.PutPlan), so a daemon
 // that writes them for a plan it took before records them without a new version.
 //
+// Deploy Dispatch before writers of qualified_needs: a reader unaware of the field drops it.
+// Republishing that plan version to a reader of the field can fill the missing list.
+//
 // It has the fields of workflowstore.PlanTask and model.PlanTask, so a task converts between the
 // three, and a field added to one of them alone fails the build rather than being dropped on the
 // way.
 type planTaskInput struct {
-	ID        string                `json:"id" required:"true"`
-	BlockID   string                `json:"block_id,omitempty"`
-	Steps     []string              `json:"steps" required:"true"`
-	Needs     *[]string             `json:"needs"`
-	Attesters *[]model.PlanAttester `json:"attesters"`
+	ID             string                `json:"id" required:"true"`
+	BlockID        string                `json:"block_id,omitempty"`
+	Steps          []string              `json:"steps" required:"true"`
+	Needs          *[]string             `json:"needs"`
+	QualifiedNeeds []string              `json:"qualified_needs,omitempty"`
+	Attesters      *[]model.PlanAttester `json:"attesters"`
 }
 
-// putIssuePlan writes the plan of one run of an issue and answers it as it stands after the
-// write. A higher version replaces the plan fact. A write of the same version, source and
-// document can fill missing block IDs or attesters without replacing the other fields of the
-// fact (workflowstore.PutPlan).
+// A same-version write can fill missing task metadata without replacing the plan.
 func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 	var input planRecordInput
 	if err := decodeJSON(r, &input); err != nil {

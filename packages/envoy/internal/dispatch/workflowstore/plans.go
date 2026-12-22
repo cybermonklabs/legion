@@ -60,9 +60,8 @@ const PlansChannel = "dispatch_workflow_plans"
 // A higher document version replaces the source, document, version and tasks together (planFact).
 // A default plan has no document and counts as version zero, so an owner's plan replaces it
 // and a default plan cannot replace an owner's plan. A lower version leaves the fact intact.
-// A write of the same version, source and document can fill a recorded task's missing block ID
-// or attesters without changing its other fields (fillPlanTaskMetadata). This lets the daemon
-// record missing metadata without taking a new plan version.
+// A write of the same version, source and document can fill missing task metadata, so a daemon
+// can republish it without taking a new plan version.
 //
 // Every write names the generation, source and tasks, and an owner's plan also names its
 // document and version. A task's needs and its attesters each name tasks of the plan, and an
@@ -91,7 +90,7 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 			}
 			raw, holdsTasks := held[AttributeTasks]
 			if version != heldVersion || !holdsTasks || !slices.ContainsFunc(write.Tasks, func(task PlanTask) bool {
-				return task.BlockID != "" || task.Attesters != nil
+				return task.BlockID != "" || task.Attesters != nil || len(task.QualifiedNeeds) != 0
 			}) {
 				return nil, nil
 			}
@@ -295,6 +294,10 @@ func fillPlanTaskMetadata(held, incoming []PlanTask) bool {
 		}
 		if task.BlockID == "" && incomingTask.BlockID != "" {
 			task.BlockID = incomingTask.BlockID
+			changed = true
+		}
+		if len(task.QualifiedNeeds) == 0 && len(incomingTask.QualifiedNeeds) != 0 {
+			task.QualifiedNeeds = incomingTask.QualifiedNeeds
 			changed = true
 		}
 		if task.Attesters == nil && incomingTask.Attesters != nil &&

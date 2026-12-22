@@ -581,6 +581,8 @@ const legionTaskView = z.object({
   id: nonEmptyString.optional(),
   state: nonEmptyString.optional(),
   needs: z.array(nonEmptyString).optional(),
+  /** References to needs in other issues; absent below contract entry 20261222075010. */
+  qualifiedNeeds: z.array(nonEmptyString).optional(),
   kind: nonEmptyString.optional(),
   phase: nonEmptyString.optional(),
   branch: nonEmptyString.optional(),
@@ -3301,6 +3303,7 @@ export const LegionPlanRegisterResponse = z.object({
             id: nonEmptyString.optional(),
             steps: z.array(nonEmptyString).optional(),
             needs: z.array(nonEmptyString).optional(),
+            qualifiedNeeds: z.array(nonEmptyString).optional(),
             running: z
               .array(
                 z.object({

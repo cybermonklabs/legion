@@ -50,21 +50,15 @@ type RegisteredPlan struct {
 	Tasks   []RegisteredTask `json:"tasks"`
 }
 
-// RegisteredTask is one task of a plan register_plan took: its id, the steps its block names, each
-// as the plan writes them (`role` or `role:key`), and the tasks it needs, each by its id as
-// register_plan resolved it (plan.FromBlocks). A task whose block names no steps has no step
-// here, never null: it runs the project's default steps, which the workflow reads when the task's
-// work starts, so the answer names none rather than guessing what the project will run then. A
-// task that needs none has [] here, never null; Needs arrived at severalTasksContract, and a
-// caller below it is served none (shaping.go's withoutNeedsOrAdded). Running is the act the task
-// stands at once the version is taken (RunningStep), a list of one entry, and is left out for a
-// task that does not run: one that waits, is stopped or is done. It arrived at
-// runningStepContract.
+// RegisteredTask lists the task's steps as written in the plan, without guessing project defaults
+// for a task that names none. Needs holds local task IDs; QualifiedNeeds holds references to tasks
+// of other issues, in the plan's order. Running is absent if the task does not run.
 type RegisteredTask struct {
-	ID      string        `json:"id"`
-	Steps   []string      `json:"steps"`
-	Needs   *[]string     `json:"needs,omitempty"`
-	Running []RunningStep `json:"running,omitempty"`
+	ID             string        `json:"id"`
+	Steps          []string      `json:"steps"`
+	Needs          *[]string     `json:"needs,omitempty"`
+	QualifiedNeeds []string      `json:"qualifiedNeeds,omitzero"`
+	Running        []RunningStep `json:"running,omitempty"`
 }
 
 // RunningStep is the act a running task stands at once register_plan took the version, as the
@@ -203,12 +197,6 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// FromBlocks read each need as the task it names, so a need that names no task is Validate's,
-	// and the plan recorded and answered holds task ids, which every reader of a need reads. Both
-	// checks run, so a plan with two causes gets two reasons: what this release does not carry out
-	// yet, then what no release can, each check naming at most plan.MostReasons causes of each kind.
-	// Each judges the plan against the deployment the server is given (Options.Deployment), so a
-	// role the deployment defines is a role a step names.
 	refusals := plan.RegistrationRefusals(given, s.deployment)
 	if len(refusals) > 0 {
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
@@ -222,13 +210,13 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		intake.PlanGiven{Issue: req.Issue, Generation: generation, Plan: given, GivenBy: grant.Claim, Held: held, Adopting: adopting}) {
 		return
 	}
-	running, added, err := s.takenAt(r.Context(), req.Issue, generation, artifactID, req.Version)
+	taken, err := s.takenAt(r.Context(), req.Issue, generation, given)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf(
 			"Legion took version %d of the plan, but could not read what it added and where its tasks stand; give register_plan the same version again to read them", req.Version))
 		return
 	}
-	s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: registeredPlan(given, running, added)})
+	s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: taken})
 }
 
 // heldAt is the plan in force of issue at generation as register_plan reads it before the fact
@@ -280,26 +268,40 @@ func (s *server) versionInForce(ctx context.Context, issue string, generation ui
 		})
 }
 
-// takenAt reads running tasks and the tasks added by a plan version in one snapshot.
-func (s *server) takenAt(ctx context.Context, issue string, generation uint64, artifactID string, version int) ([]record.RunningStep, []string, error) {
+func (s *server) takenAt(ctx context.Context, issue string, generation uint64, given plan.Plan) (RegisteredPlan, error) {
 	if s.pool == nil || s.records == nil {
-		return nil, nil, errors.New("record dependencies are unavailable")
+		return RegisteredPlan{}, errors.New("record dependencies are unavailable")
 	}
-	var running []record.RunningStep
-	var added []string
+	var taken RegisteredPlan
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if added, err = s.records.PlanAdded(ctx, tx, issue, generation, artifactID, version); err != nil {
+		added, err := s.records.PlanAdded(ctx, tx, issue, generation, given.ArtifactID, given.Version)
+		if err != nil {
 			return err
 		}
 		stored, err := s.records.Plan(ctx, tx, issue, generation)
-		if err != nil || stored == nil {
+		if err != nil {
 			return err
 		}
-		running, err = stored.Running()
-		return err
+		var running []record.RunningStep
+		if stored != nil {
+			running, err = stored.Running()
+			if err != nil {
+				return err
+			}
+		}
+		// The task rows belong to the plan in force, not to a version since replaced.
+		if stored == nil || stored.Version.Version != given.Version || stored.Version.ArtifactID != given.ArtifactID {
+			stored = nil
+			for _, task := range given.Tasks {
+				if len(task.Qualified) > 0 {
+					return errors.New("qualified needs are unavailable for the plan version taken")
+				}
+			}
+		}
+		taken = registeredPlan(given, running, added, stored)
+		return nil
 	})
-	return running, added, err
+	return taken, err
 }
 
 // planOwner authorizes register_plan for an architect of the issue's tree, and answers the
@@ -464,17 +466,8 @@ func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
 	s.applyFact(w, r, requestFactID("tasks/stop"), intake.TaskStopped{Issue: req.Issue, Task: req.Task, By: grant.Claim, Generation: recorded.Generation}, EmptyResponse{})
 }
 
-// planAt is the plan in version of the document artifactID, which documentOfIssue already held
-// to issue: its blocks as Dispatch gives them for that version (dispatch.Client.PlanDocument),
-// read as a plan (plan.FromBlocks) against reference, the document as a reference to one of its
-// blocks names it (dispatch.DocumentRef). So a `parent` puts a block under a block of this
-// document alone, and a `needs` word names an element of this document alone. A block the plan's
-// grammar cannot read, a `parent` that is not one reference among them, is a refused plan whose
-// one reason names the block; a Dispatch that gives no blocks cannot show Legion a plan at all. A
-// version Dispatch serves as a stored file's bytes (dispatch.ErrStoredFile) is 409
-// PLAN_VERSION_STORED_FILE naming that version: a read of it again answers the same bytes, so the
-// refusal asks for a version written as Markdown, where a failed read asks for the same call again.
-// Every refusal records nothing.
+// A parent names a block of this document. A need can name a task of another issue's plan.
+// A stored-file version cannot supply blocks; its refusal asks for a Markdown version, not a retry.
 func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, reference string, version int, issue string) (plan.Plan, bool) {
 	document, err := s.dispatch.PlanDocument(r.Context(), artifactID, version)
 	switch {
@@ -507,17 +500,18 @@ func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, refe
 	return given, true
 }
 
-// registeredPlan is given as register_plan answers it: the tasks the version added (added, as the
-// store recorded them, [] for nil), each task with the tasks it needs, and each task that runs with
-// the act it stands at (record.StoredPlan.Running).
-func registeredPlan(given plan.Plan, running []record.RunningStep, added []string) RegisteredPlan {
+func registeredPlan(given plan.Plan, running []record.RunningStep, added []string, stored *record.StoredPlan) RegisteredPlan {
 	tasks := make([]RegisteredTask, len(given.Tasks))
 	for i, task := range given.Tasks {
 		needs := task.Needs
 		if needs == nil {
 			needs = []string{}
 		}
-		tasks[i] = RegisteredTask{ID: task.ID, Steps: plan.Words(task.Steps), Needs: &needs}
+		var qualified []record.TaskRef
+		if row, ok := stored.TaskOf(task.ID); ok {
+			qualified = row.Qualified
+		}
+		tasks[i] = RegisteredTask{ID: task.ID, Steps: plan.Words(task.Steps), Needs: &needs, QualifiedNeeds: record.QualifiedNeedRefs(qualified)}
 		for _, step := range running {
 			if step.Task == task.ID {
 				tasks[i].Running = append(tasks[i].Running, RunningStep{Kind: step.Place.Kind, Place: step.Place.Position, Role: string(step.Role)})
