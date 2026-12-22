@@ -141,8 +141,9 @@ for i in "${!parts[@]}"; do
   part=${parts[$i]} code=${codes[$i]}
   pkg=${part%-*}
   dir="$out/jobs/$part"
-  # daemon-go-job.sh exits 1 for a skipped test too, so a package's result is its go test's.
-  if [ "$code" -gt 1 ] || [ ! -f "$dir/run.json" ]; then
+  # The runner exits 4 for a named test that skipped. Judge the Go package's own
+  # exit code and pass event, not whether every selected test emitted a pass.
+  if { [ "$code" -ne 0 ] && [ "$code" -ne 1 ] && [ "$code" -ne 4 ]; } || [ ! -f "$dir/run.json" ]; then
     status="no verdict (daemon-go-job.sh exit $code)"
   else
     go_code=$(jq -r '.step_exit_codes[0]' "$dir/run.json")
