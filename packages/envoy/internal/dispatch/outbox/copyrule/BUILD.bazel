@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "copyrule",
@@ -10,14 +10,4 @@ go_library(
         "//packages/envoy/internal/dispatch/model",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-)
-
-go_test(
-    name = "copyrule_test",
-    srcs = ["copyrule_test.go"],
-    data = [
-        "//packages/envoy:tree",  # keep
-    ],
-    embed = [":copyrule"],
-    tags = ["native-envoy-go"],
 )

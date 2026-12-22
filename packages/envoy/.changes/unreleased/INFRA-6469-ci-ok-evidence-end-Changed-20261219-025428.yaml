@@ -1,0 +1,30 @@
+kind: Changed
+body: |-
+  Dispatch's results read and its check states settler derive no result from a ci-ok check run
+  that started at or after 2026-12-19T02:00:00Z, or whose start the read does not hold: the check
+  reads `case: absent`, never a pass and never a fail. A check names the job or the test target
+  that proves it, and ci-ok, which judges every job of its run, names neither, so from then its
+  runs prove no check. Of a head's ci-ok runs, the newest that started before then decides,
+  whatever later ci-ok run the head holds, so a label event's plain ci-ok at a head tested before
+  keeps that pass standing. Both names ci-ok's job posts a verdict under count: `ci-ok` and
+  `ci-ok (<why>)`. The start is the check run's own `started_at`; ci-ok starts once its run's
+  other jobs end, so a ci-ok whose tests ended after the instant proves nothing either. The
+  instant is in the code (`contracts.CIOKEvidenceEnd`), not a setting, so no deployment can leave
+  it unset.
+
+  The listener's CI record now keeps each check run's `started_at`, and, for ci-ok, the newest
+  completed run that began before the instant beside a later one (`before_ci_ok_end`), so the
+  settler reads the same run the results read does; taking that run re-arms the record. A listener
+  or Dispatch of an earlier release drops both at its next write, after which the settler judges a
+  run by the time the record observed it, and reads a check with no earlier run kept as absent.
+  The merge bot's own ci-ok gate reads the head's checks and is unchanged.
+
+  A document write that introduces a check whose `ci_check` names ci-ok, where the version before
+  it did not hold that `ci_check` on the block, is refused 400 INVALID_CI_CHECK, naming the block and
+  the rule. Settlement deletes, naming it in a `block.invalid`, every `ci_check` naming ci-ok that
+  the document's newest version from before the instant did not hold on that block, whoever wrote
+  it: a browser, or an API write a release before this one took. A check that carried ci-ok before
+  the instant keeps it.
+time: 2026-12-19T02:54:28Z
+custom:
+    Issue: INFRA-6469-ci-ok-evidence-end

@@ -37,6 +37,9 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 - The committed manifest declares no daemon API contract; the release writes one into `legion.daemonApiVersion` before it packs, so the boot gate refuses a plugin linked from a checkout.
 
+- The entry tells the phase reminder that a turn started only at `agent_start`, since Oh My Pi emits `message_start` also when it stores a message without starting a run.
+  Inbound messages and news start the reminder's count again when their `message_start` arrives, and the session's stop or a closed run's `agent_end` settles the reminder.
+
 ## Build and deploy
 
 `scripts/pi-plugin-prepack.sh`, shared with pi-envoy, bundles the entry into `dist/legion.js` with pi-shared, contracts and envoy-client inlined, and stages the Legion skills the role rows name; the tarball also carries the pinned community skill packages whole.

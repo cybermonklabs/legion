@@ -227,7 +227,7 @@ func TestBootRetriesTheCatchUpAttemptsOwnBoundWithoutRepeatingFinishedRoots(t *t
 			return root, root.Phase == phase.Admitted && root.Awaiting == nil
 		})
 	}
-	if status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, false); status != http.StatusOK {
+	if status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true); status != http.StatusOK {
 		t.Fatalf("GET /legion/v1/state after the retry = %d: %s", status, body)
 	}
 }
@@ -390,7 +390,9 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 	r.board.feed(later, 6)
 	confirmOutboxNeverMerged(t, r.st.Pool(), later)
 	readmitted := r.issueUpdated(later, "todo", 10)
-	laterReply := r.sessionReply(later, "ask-"+later, 11)
+	// The second generation's reply is numbered when it is stored, after the daemon's own write of
+	// the promotion where that came first (busRig.storeNext), as Dispatch numbers every event.
+	var laterReply busEvent
 
 	// 4. The old release's mark alone, and the root's cursor past it.
 	r.caughtUpRoot(deployed, phase.Admitted, 1, nil, 9)
@@ -460,12 +462,11 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 			root := r.recorded(later)
 			return root, root.Status == "in_progress"
 		})
+		laterReply = r.storeNext(later, func(seq int64) busEvent { return r.sessionReply(later, "ask-"+later, seq) })
 		if handed.HandoutSeq >= laterReply.Seq {
 			t.Fatalf("%s's second generation was handed its tree at %d, want below the reply's %d: the next boot's catch-up reads from the handout",
 				later, handed.HandoutSeq, laterReply.Seq)
 		}
-		r.store(laterReply)
-		r.board.feed(later, 11)
 		r.applied(laterReply)
 		if reads := r.board.idReadsOf(laterReply.ID); len(reads) != 1 {
 			t.Fatalf("the fake's reads of event %d = %v, want one", laterReply.ID, reads)
@@ -532,7 +533,7 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 		if !r.processedAs("dispatch", fmt.Sprintf("dispatch-%d", laterReply.ID)) {
 			t.Fatalf("processed_events holds no (dispatch, dispatch-%d), want the live delivery's mark", laterReply.ID)
 		}
-		if mark := catchUpMark(later, 2, 11); !r.processedAs("daemon", mark) {
+		if mark := catchUpMark(later, 2, laterReply.Seq); !r.processedAs("daemon", mark) {
 			t.Fatalf("processed_events holds no (daemon, %s) after the second boot, want the second generation's catch-up row of the event", mark)
 		}
 	})

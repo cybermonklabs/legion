@@ -11,7 +11,7 @@ A daemon at this release refuses to boot while either layout's work is still in 
   — one whose claim template is named `tree`, not `issue` (the tree root's own Sandbox, or that layout's controller Sandbox), or a controller Sandbox of that layout owning no template at all
   — is refused by the same census (`treeVolumeLayout` in `install.go`), each named with its reason: `Sandbox <name> owns no volume;
   it is of the tree-volume layout before per-issue volumes, so drain and remove it as
-  docs/kubernetes.md's "Upgrading a deployment with running trees" says`, or `Sandbox <name> owns a
+  docs/kubernetes/upgrading-a-deployment-with-running-trees.md's "Upgrading a deployment with running trees" says`, or `Sandbox <name> owns a
   volume claim template named "tree", not "issue"; it is of the tree-volume layout …`.
   Such a Sandbox is never adopted: a root's volume holds every clone and workspace of its tree, which only this drain may take apart.
   That layout's *issue* Sandboxes own no template, which is this release's own shape, so the census passes over them by their volumes;
@@ -47,7 +47,8 @@ No migration turns a per-claim Sandbox or locator into an issue pod's, and nothi
    Set `controller: operator` and boot the build that ran it once.
    It stops the controller its earlier boot launched, logging `controller: stopping the controller an earlier boot under controller: daemon launched; this
    daemon leaves the controller to its operator`:
-   the stop deletes the claim's Sandbox, and with it the controller's volume and session, and retires the claim, so `legion claims list` shows `legion-<project>-controller` `retired`.
+   The stop deletes the claim's Sandbox, and with it the controller's volume and session, and retires the claim.
+   Read the retired claim by token as described under [Switching back](daemon-launched-controller.md#daemon-launched-controller).
    That removes the controller Sandbox of either earlier layout, the per-claim one and the one owning a `tree` template, both of which the census refuses.
    In the cluster each of these boots is a configuration change of its own through the deploy path.
 

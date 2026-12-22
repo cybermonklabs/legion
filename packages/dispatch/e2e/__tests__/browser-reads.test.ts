@@ -1,5 +1,5 @@
 // e2e/browser-reads.bzl lists what a browser harness module reads by path beside its imports, and
-// packages/dispatch/BUILD.bazel gives each browser spec group the entries of every module its
+// each browser spec group's inputs (e2e/import-closure.bzl) hold the entries of every module its
 // import closure holds. A read the table misses is no input of the group's target, so Bazel would
 // serve a cached pass over a change to that file. These tests hold the table to every file of
 // this package that an e2e/ module names by `new URL("<path>", import.meta.url)`.
@@ -7,12 +7,13 @@ import { expect, test } from "bun:test";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
+import { harnessModules } from "../browser-imports";
 
-/** packages/dispatch, the directory the manifest and the table name paths from. */
+/** packages/dispatch, the directory the graph and the table name paths from. */
 const packageDir = fileURLToPath(new URL("../..", import.meta.url));
 
-/** A Starlark dict of strings and string lists, written as these two generated or hand-kept files
- *  write it, read as JSON: its comment lines and trailing commas dropped. */
+/** A Starlark dict of strings and string lists, written as the table writes it, read as JSON: its
+ *  comment lines and trailing commas dropped. */
 function starlarkDict(text: string, name: string): Record<string, string[]> {
   const start = text.indexOf(`${name} = {`);
   if (start < 0) throw new Error(`the file defines no ${name}`);
@@ -86,9 +87,7 @@ const realTree: Tree = {
     return existsSync(at) && statSync(at).isFile();
   },
 };
-const graph = Object.keys(
-  starlarkDict(readFileSync(join(packageDir, "e2e/browser-imports.bzl"), "utf8"), "_E2E_IMPORTS")
-);
+const graph = harnessModules(join(packageDir, "e2e"));
 const table = starlarkDict(
   readFileSync(join(packageDir, "e2e/browser-reads.bzl"), "utf8"),
   "E2E_READS"
@@ -107,7 +106,7 @@ test("every file of this package an e2e module reads by a literal URL is in the 
 test("each table entry names a module of the graph and inputs that exist", () => {
   const modules = new Set(graph);
   const stale = Object.entries(table).flatMap(([module, entries]) => [
-    ...(modules.has(module) ? [] : [`${module} is no module of e2e/browser-imports.bzl's graph`]),
+    ...(modules.has(module) ? [] : [`${module} is no module of the browser import graph`]),
     ...entries
       .filter((entry) => !entry.startsWith("//") && !entry.includes("*"))
       .filter((entry) => !realTree.isFile(entry))

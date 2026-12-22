@@ -107,7 +107,7 @@ type planNode struct {
 func (n planNode) asNode() Node {
 	found := Node{
 		Type: n.NodeType, Relation: n.RelationName, Index: n.IndexName,
-		CTE: n.CTEName, Alias: n.Alias, OrderBy: n.OrderBy, Subplan: n.subplan,
+		CTE: n.CTEName, Alias: n.Alias, OrderBy: n.OrderBy, Subplan: n.subplan, FunctionName: n.FunctionName,
 		Parent: n.parent, SubplanName: n.SubplanName, Output: n.Output,
 		Loops: n.ActualLoops, Rows: n.ActualRows,
 		Filter: n.Filter, RecheckCond: n.RecheckCond,
@@ -411,7 +411,9 @@ func ScanReads(t testing.TB, planJSON json.RawMessage) []ScanRead {
 // or recheck does. Alias is the name the statement gives the relation it reads, which a condition
 // of another node spells that relation's columns with. OrderBy is the "Order By" an index scan
 // prints for an ordered read of its index, as an HNSW index scan carries its distance there and no
-// index condition, and empty where the node prints none.
+// index condition, and empty where the node prints none. FunctionName is the function a Function
+// Scan of one function reads, and empty on a Function Scan of several, as one of
+// `unnest($1, $2)` is, and on every other node.
 //
 // SharedHitBlocks and SharedReadBlocks are the shared buffers the node and every node under it
 // hit in the cache and read into it, which a plan explained with the BUFFERS option carries, and
@@ -422,6 +424,7 @@ func ScanReads(t testing.TB, planJSON json.RawMessage) []ScanRead {
 // statement read them once (testdata/verbose_buffers.json).
 type Node struct {
 	Type, Relation, Index, CTE, Alias, OrderBy, Subplan string
+	FunctionName                                        string
 	Parent                                              int
 	SubplanName                                         string
 	Output                                              []string
@@ -435,11 +438,14 @@ type Node struct {
 }
 
 // String names the node as a failure message cites it: its type, and whichever of the relation,
-// the index and the CTE it names.
+// the index, the CTE and the function it names.
 func (n Node) String() string {
 	description := describeScan(n.Type, n.Relation, n.Index)
 	if n.CTE != "" {
 		description += " on " + n.CTE
+	}
+	if n.FunctionName != "" {
+		description += " on " + n.FunctionName
 	}
 	return description
 }

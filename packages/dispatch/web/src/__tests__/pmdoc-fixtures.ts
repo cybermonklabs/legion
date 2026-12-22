@@ -9,8 +9,8 @@
  *
  * `bun run check` in `packages/envoy/internal/dispatch/pmdoc/gen` is what keeps the table current:
  * it regenerates from the corpus and fails where the checked-in files differ, and CI runs it
- * (`ci.yaml`, the `envoy-go-build` job's "Check pmdoc fixtures are up to date"). A shape a test
- * needs is a new corpus file and a regenerated table, never a copy of its markdown in a test file.
+ * (`//packages/envoy/internal/dispatch/pmdoc/gen:check`). A shape a test needs is a new corpus file
+ * and a regenerated table, never a copy of its markdown in a test file.
  *
  * The table is 3.7 MB, so it is read and parsed once for the test process and selected by name.
  * The same cross-package read as `web/src/__tests__/setup.ts`'s and
@@ -84,13 +84,13 @@ export interface TaskFormPasteDifference {
 
 export interface TaskFormLiveFixture {
   readonly name: string;
-  readonly live_pm_json?: DocumentJSON;
-  readonly live_err?: string;
+  readonly live_pm_json: DocumentJSON;
 }
 
-export type TaskFormPasteFixture =
-  | { readonly name: string; readonly differences: readonly TaskFormPasteDifference[] }
-  | { readonly name: string; readonly refused: string; readonly unchanged: boolean };
+export interface TaskFormPasteFixture {
+  readonly name: string;
+  readonly differences: readonly TaskFormPasteDifference[];
+}
 
 /** The committed live-policy parse and the recorded changes that produce its placed paste. */
 export function taskFormPasteOracles(): {

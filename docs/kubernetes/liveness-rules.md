@@ -33,6 +33,41 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
   sighting.
   A pod that provisions for twenty minutes is one launch, not a launch failure per boot timeout,
   and a launcher that has not connected after provisioning ended still fails the launch.
+  A running sighting extends nothing while the repository cache cannot serve the pod's fill
+  (`cacheWontServe`, `internal/runtime/sandbox/relaunch.go`).
+  That reading applies only to a pod whose disk is new, not a kept volume, which may hold an
+  earlier pod's clone that `workspace-init` uses without the cache.
+  It also applies only while the cache's pod has not been ready at any moment since the running
+  `workspace-init` attempt began (for an attempt the kubelet restarted, since the pod started, as a
+  restart keeps a clone an earlier attempt filled), so that attempt can still be doing nothing but
+  asking the cache.
+  The cache cannot serve once the wait has seen it `failing` (its pod failed, or its container
+  waits on `CrashLoopBackOff` or another failure reason of the kubelet's), and stays so through the
+  moments a crash-looping container runs, until the cache is ready.
+  It also cannot serve once it has stayed `starting` (its pod not scheduled, or its volume not
+  bound) for `workspace.CacheStartTimeout`, 10 minutes.
+  The launch then fails `worker_boot_timeout_seconds` after its last running sighting with a cache
+  that could still serve, or at its start bound when it saw none, and names the cache.
+  The claim's three tries then fail within about three boot timeouts (30 minutes at a 600 s boot
+  timeout), and the claim fails.
+  A launch that finds the issue's pod still before its launchers and filling a clone of another
+  repository than the launch's replaces that pod.
+  No launcher of that pod has run since its init containers began, so no role's process runs in
+  it.
+  The pod in its place fills the issue's repository from that repository's cache.
+  The two names of a configured rename count as one repository.
+
+- An operator's or the controller's stop of a claim whose start is in flight cancels that start
+  before it waits for the claim's machine, as a suspension does, unless the stop cannot act: the
+  claim is a tree's root, which only its tree's close ends, or the stop is the controller's and the
+  operator's suspension holds the claim.
+  A stop of the controller's own claim cancels nothing either, because the runtime can refuse to
+  release the controller's pod.
+  The cut launch's error names the stop (`supervise.ErrStartStopped`), so an outbox start row whose
+  launch it cut finishes rather than being retried over the claim the stop retired.
+  A stop, suspension, resume or retry of theirs that does wait for a decision in progress logs
+  `supervise: this request waits for the decision the claim's machine is making`, naming the
+  request and the decision.
 
 - The wait runs inside whatever asked for the launch, and a start row asks from the outbox, on the issue's own lifecycle lane:
   only that issue's later lifecycle rows — its stops, suspensions and later starts
@@ -47,7 +82,7 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
   — three boot timeouts; the repository cache's waits, five more boot timeouts and the calls of one other ensure of the cache that may hold its turn ahead of the try;
   the launcher wait's backstop of twice the boot timeout plus `sandbox.Runtime.ProvisionBound`;
   the termination grace; and the try's client calls at their 30 s timeout
-  — about 6 h 7 min at the defaults for a pod of its roles alone, with one more slot's calls at their 30 s timeout (`tryBound`) for each slot the pod has beyond its roles; a try that reaches it is charged a launch failure and the next try runs, while a try the daemon's own stop ends is still charged nothing.
+  — about 6 h 15 min at the defaults for a pod of its roles alone, with one more slot's calls at their 30 s timeout (`tryBound`) for each slot the pod has beyond its roles; a try that reaches it is charged a launch failure and the next try runs, while a try the daemon's own stop ends is still charged nothing.
   Once the launch returns, the boot watchdog re-arms on the claim, bounded by its registration deadline (`worker_boot_timeout_seconds × worker_boot_registration_deadline_intervals`, default 360 s, 6 min):
   under Kubernetes, the deadline carries an added bound of `sandbox.Runtime.ProvisionBound` until the shim's first hello, and from there the daemon re-arms the base deadline alone, the same one a tmux pane runs under throughout.
   A pod that never says hello is retired at the launch's return plus the base deadline plus the bound, armed as one (301 min at the defaults);
@@ -123,9 +158,15 @@ The reaper frees that claim once nobody has answered for it inside the live wind
 A suspension whose own stop ends a live process sends the same read and the same delete: an idle release, any other suspension by the daemon, the operator or the controller, and a tree root's own exit, each once the runtime's stop of that process has returned (`supervise.Deps.SessionGone`).
 Its moment is when that stop returned, and both runtimes answer that stop only once the process has ended, so on clocks that agree the process's last heartbeat is stamped before that moment.
 A stop the runtime refused sends nothing, because that process may still be running, and a delete then would take a live session's registration away until its next heartbeat.
+Between the end of that process and the arrival of its stop the listener still reads the session `live`, so a direct send or a role publish in that time goes to the session's consumer.
+The listener does not acknowledge such a message at once: it holds it in the stream for 9 seconds (`consumerCopyHold`, `packages/envoy/cmd/listener/consumer_hold.go`) and then reads how far the session's consumer has acknowledged, or, once the stop has deleted that consumer, the floor its delete recorded.
+A message the consumer took ends with no wake; one it did not take gets the session's agent wake, keyed on the message's own dedupe key, whether the stop landed during the hold or not.
+Only a listener whose NATS user may read session consumers holds and reads: the listener beside envoy-dispatch (`natsgrant.Dispatch`) acknowledges such a message and decides a message to a gone session without that read, as before, so its wake for a message the session read before its stop still resumes the role.
+The daemon applies the wake as any agent wake: it marks a live claim for the message, and it starts only a released claim whose start is not queued already, which for a claim still in its release means once the release has recorded it (dispatch://INFRA-9190).
 Of the agents that the daemon, the operator or the controller suspended, a wake starts again only one suspended as `released` ([Idle release](idle-release.md#idle-release)).
 After a close, that agent must also be the worker of an open production check between looks (`CheckWakeOf`, `internal/workflow/check_wait.go`), or an agent that a retro after the close uses.
 Through a retro after a close, a wake also starts the agent of that retro and a closed tree root's architect that the close suspended (`retroWake`, `internal/workflow/retro.go`).
+A tree root's architect that its own exit suspended (`suspendedBy: exit`) is started again by the same wakes as a released claim: a message published to its role topic, a message to its session or on a topic it follows, a notice the daemon holds for it, and a task (`listenerWakeExited`, `internal/workflow/wake.go`; `exitWake`, `internal/daemon/wake.go`).
 After its stop, an Envoy direct message to that session is stored for the stopped session, and a person's targeted Dispatch message to it is recorded `queued`: the listener stores it, or Dispatch publishes it on the session's agent subject itself when no store of the listener's holds the session.
 The session reads either message if the claim is resumed within the stream's 72 hours.
 The delete names the ended process's own registration rather than a moment alone, because the claim can be relaunched under the same session id, after a death by the very decision that asks for the stop and after a suspension by a later wake or resume of the agent the claim records (a start that names another agent than the one the claim records leaves the session behind and starts one of its own):

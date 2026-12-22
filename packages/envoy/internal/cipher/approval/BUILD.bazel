@@ -20,6 +20,7 @@ go_library(
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/hold",
+        "//packages/envoy/internal/cipher/podperson",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/record",
@@ -43,29 +44,29 @@ go_test(
         "groups_test.go",
         "held_test.go",
         "judge_page_test.go",
+        "page_form_test.go",
         "policy_read_page_test.go",
         "profile_page_test.go",
         "project_page_test.go",
+        "project_profile_page_test.go",
         "proxied_page_test.go",
         "record_scope_test.go",
         "refusal_code_test.go",
         "refusal_outcome_test.go",
         "replaced_account_test.go",
         "rig_test.go",
+        "scope_binding_test.go",
         "signed_out_test.go",
         "signin_unavailable_test.go",
         "status_internal_test.go",
         "status_test.go",
         "unreadable_key_set_test.go",
     ],
+    # After its tests pass, the database-skip count over this run's log.
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
     embed = [":approval"],
-    # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = [
-        "external",
-        "native-envoy-go",
-        "requires-network",
-    ],  # keep
+    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
@@ -77,8 +78,10 @@ go_test(
         "//packages/envoy/internal/cipher/machine",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/podperson",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/cipher/proof",
@@ -93,6 +96,7 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testwait",
         "@org_golang_x_oauth2//:oauth2",

@@ -1,9 +1,7 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // waitRequestID is the one request waitBroker serves, and waitValue the value its grant releases
@@ -60,7 +57,7 @@ type waitRead struct {
 }
 
 // waitMark is a moment of the fake's: when it came, and how long the client's main thread, the
-// one thread that carries its steps (backoffHook), had waited to run by then
+// one thread that carries its steps (backoff_test_hook.go), had waited to run by then
 // (clientStepThreadDelay), so a span between two marks can be cleared of both processes'
 // hold-ups (requireClientStep).
 type waitMark struct {
@@ -197,10 +194,10 @@ func (b *waitBroker) now() time.Time {
 // (/proc/<pid>/task/<pid>/schedstat, its second field): the time the machine starved the thread
 // that carries the client's steps, which this process's stall meter cannot see. runWaiting's build
 // locks the client's main goroutine, which reads each status answer and sends the release, to that
-// thread (backoffHook). It is only that thread's: a sum over every thread of the client counts
-// threads that waited at once, and other threads' waits for work of their own, as the step's, and
-// so clears a step of more than the machine held it up. It is 0 where /proc does not say, as on
-// platforms other than Linux, so nothing is cleared.
+// thread (backoff_test_hook.go). It is only that thread's: a sum over every thread of the client
+// counts threads that waited at once, and other threads' waits for work of their own, as the
+// step's, and so clears a step of more than the machine held it up. It is 0 where /proc does not
+// say, as on platforms other than Linux, so nothing is cleared.
 func clientStepThreadDelay(pid int) time.Duration {
 	id := strconv.Itoa(pid)
 	data, err := os.ReadFile(filepath.Join("/proc", id, "task", id, "schedstat"))
@@ -280,205 +277,36 @@ const (
 // waitLimitEnv names the longest wait, in whole seconds, the build runWaiting makes asks the
 // broker to hold a status read for (pollWaitLimit), where it is set: a whole number from 1 to
 // record.MaxRequestWaitSeconds, the wire's range. The build refuses any other value before it asks
-// anything (backoffHook).
+// anything (backoff_test_hook.go).
 const waitLimitEnv = "AGENT_SECRETS_TEST_WAIT_LIMIT"
 
 // backoffVirtualEnv, set to 1 beside backoffLogEnv, puts the test build's exec-form wait on a
 // clock of the build's own (pollNow): it starts at the process's start and moves only by each
 // backoff the loop asks for, which the build records and then does not sleep. So a row reads the
 // whole schedule of a wait, each backoff and its cut at the deadline, in no time. The build refuses
-// any other value, and the variable without backoffLogEnv, before it asks anything (backoffHook).
+// any other value, and the variable without backoffLogEnv, before it asks anything
+// (backoff_test_hook.go).
 const backoffVirtualEnv = "AGENT_SECRETS_TEST_BACKOFF_VIRTUAL"
 
 // helperPatienceEnv sets how long the test build's register retries a helper it cannot reach
 // (helperConnectPatience), where it is set: a Go duration of at least 0. The build refuses any
-// other value before it asks anything (backoffHook).
+// other value before it asks anything (backoff_test_hook.go).
 const helperPatienceEnv = "AGENT_SECRETS_TEST_HELPER_PATIENCE"
 
-// backoffHook is the file the hooked build of agent-secrets (buildRecordingBackoff) adds to the
-// package. It locks the main goroutine to the process's main thread (runtime.LockOSThread in an
-// init function runs main on that thread), so the exec form's loop, which reads each status answer
-// and sends the release, runs on that one thread, whose run delay the fake reads
-// (clientStepThreadDelay). Where waitLimitEnv is set, it sets pollWaitLimit to it, or, for a value
-// that is not a whole number of seconds from 1 to record.MaxRequestWaitSeconds, names the variable
-// on stderr and exits 2 before the program asks anything. It reads backoffVirtualEnv and
-// helperPatienceEnv the same way before it looks at backoffLogEnv, and sets helperConnectPatience
-// to the latter, so a row that records no backoff still takes the patience. And where
-// backoffLogEnv is set, it makes pollBackoff record each requested sleep, the exec form's and
-// machine login's. A row on a fake clock replaces that sleep with a POST to backoffClockEnv's URL
-// (the virtual-clock row's broker moves its clock there, and tracedMachineLogin's server adds the
-// sleep to its trace), and a row that sets backoffVirtualEnv with a move of the build's own clock
-// (pollNow); without either, the build sleeps each backoff on the real clock. No build of
-// agent-secrets but this test's has the hook.
-const backoffHook = `package main
+// backoffTag is the build tag of agent-secrets' hooked build, which adds backoff_test_hook.go to
+// its package: that file locks the main goroutine to the process's main thread, takes
+// waitLimitEnv, backoffVirtualEnv and helperPatienceEnv, and records each backoff where
+// backoffLogEnv is set. No build of agent-secrets but this test's takes the tag.
+const backoffTag = "cipher_test_backoff"
 
-import (
-	"fmt"
-	"net/http"
-	"os"
-	"runtime"
-	"strconv"
-	"sync"
-	"time"
-
-	"github.com/sjawhar/envoy/internal/cipher/record"
-)
-
-func init() {
-	runtime.LockOSThread()
-	if limit, set := os.LookupEnv("` + waitLimitEnv + `"); set {
-		seconds, err := strconv.Atoi(limit)
-		if err != nil || seconds < 1 || seconds > record.MaxRequestWaitSeconds {
-			fmt.Fprintf(os.Stderr, "` + waitLimitEnv + `=%q: want a whole number of seconds from 1 to %d\n", limit, record.MaxRequestWaitSeconds)
-			os.Exit(2)
-		}
-		pollWaitLimit = seconds
-	}
-	virtual := false
-	if value, set := os.LookupEnv("` + backoffVirtualEnv + `"); set {
-		if value != "1" {
-			fmt.Fprintf(os.Stderr, "` + backoffVirtualEnv + `=%q: want 1\n", value)
-			os.Exit(2)
-		}
-		if os.Getenv("` + backoffLogEnv + `") == "" {
-			fmt.Fprintln(os.Stderr, "` + backoffLogEnv + ` is not set, and ` + backoffVirtualEnv + ` needs it")
-			os.Exit(2)
-		}
-		virtual = true
-	}
-	if value, set := os.LookupEnv("` + helperPatienceEnv + `"); set {
-		patience, err := time.ParseDuration(value)
-		if err != nil || patience < 0 {
-			fmt.Fprintf(os.Stderr, "` + helperPatienceEnv + `=%q: want a Go duration of at least 0\n", value)
-			os.Exit(2)
-		}
-		helperConnectPatience = patience
-	}
-	path := os.Getenv("` + backoffLogEnv + `")
-	if path == "" {
-		return
-	}
-	var moment struct {
-		sync.Mutex
-		at time.Time
-	}
-	if virtual {
-		moment.at = time.Now()
-		pollNow = func() time.Time {
-			moment.Lock()
-			defer moment.Unlock()
-			return moment.at
-		}
-	}
-	sleep := pollBackoff
-	clockURL := os.Getenv("` + backoffClockEnv + `")
-	pollBackoff = func(d time.Duration) {
-		if f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
-			fmt.Fprintln(f, d)
-			_ = f.Close()
-		}
-		if virtual {
-			moment.Lock()
-			moment.at = moment.at.Add(d)
-			moment.Unlock()
-			return
-		}
-		if clockURL != "" {
-			response, err := http.Post(clockURL+"?by="+d.String(), "", nil)
-			if err != nil {
-				fmt.Fprintln(os.Stderr, "advancing the test clock:", err)
-				os.Exit(1)
-			}
-			_ = response.Body.Close()
-			if response.StatusCode != http.StatusNoContent {
-				fmt.Fprintln(os.Stderr, "advancing the test clock:", response.Status)
-				os.Exit(1)
-			}
-			return
-		}
-		sleep(d)
-	}
-}
-`
-
-// backoffOverlay is the go build overlay that adds backoffHook to agent-secrets' package, and the
-// directory it and the hook are written into: once writes them one time for the test process
-// (writeBackoffOverlay), and err is why that failed. Every test hands cmdtest that one path in the
-// same flags. cmdtest's build key holds the flags and, with Command.Env nil, the process's
-// environment at the call, so it is the same for each hooked test while none has changed that
-// environment (a test that calls t.Setenv before it builds the hooked binary gets a second link),
-// and the process builds the hooked binary once. TestMain removes dir once the tests have ended
-// (removeBackoffOverlay).
-var backoffOverlay struct {
-	once      sync.Once
-	dir, path string
-	err       error
-}
-
-// buildRecordingBackoff builds agent-secrets with backoffHook added to its package, through go
-// build's -overlay flag naming backoffOverlay's one path for the process (cmdtest.Command's Flags).
-// It sets no variable of the process, so a parallel test takes it too.
+// buildRecordingBackoff builds agent-secrets with backoffTag (cmdtest.Build). cmdtest's build key
+// holds the flags and, with Command.Env nil, the process's environment at the call, so it is the
+// same for each hooked test while none has changed that environment (a test that calls t.Setenv
+// before it builds the hooked binary gets a second link), and the process builds the hooked binary
+// once. It sets no variable of the process, so a parallel test takes it too.
 func buildRecordingBackoff(t *testing.T) string {
 	t.Helper()
-	backoffOverlay.once.Do(func() { backoffOverlay.dir, backoffOverlay.path, backoffOverlay.err = writeBackoffOverlay() })
-	if backoffOverlay.err != nil {
-		t.Fatal(backoffOverlay.err)
-	}
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "agent-secrets", Flags: []string{"-overlay", backoffOverlay.path}})
-}
-
-// writeBackoffOverlay writes backoffHook, and an overlay that adds it to agent-secrets' package in
-// the directory cmdtest builds it in, the checkout's (testcheckout.Find: the working directory
-// under go test, and the checkout's own under Bazel, whose runfiles directory go build never
-// reads), joined with the overlay ENVOY_TEST_GO_OVERLAY names when it is set, into a directory it
-// makes: cmdtest passes that variable's -overlay before the command's flags, and go build takes
-// the last -overlay it is given, so a probe's overlay still reaches the hooked build through this
-// one. It answers that directory, made even where a later step failed, the overlay's path, and
-// why it failed.
-func writeBackoffOverlay() (dir, path string, err error) {
-	pkg, err := testcheckout.Find()
-	if err != nil {
-		return "", "", err
-	}
-	dir, err = os.MkdirTemp("", "agent-secrets-backoff-hook")
-	if err != nil {
-		return "", "", err
-	}
-	hook := filepath.Join(dir, "backoff_hook.go")
-	if err := os.WriteFile(hook, []byte(backoffHook), 0o600); err != nil {
-		return dir, "", err
-	}
-	overlay := struct {
-		Replace map[string]string
-	}{Replace: map[string]string{}}
-	if prior := os.Getenv("ENVOY_TEST_GO_OVERLAY"); prior != "" {
-		data, err := os.ReadFile(prior)
-		if err == nil {
-			err = json.Unmarshal(data, &overlay)
-		}
-		if err != nil {
-			return dir, "", fmt.Errorf("reading ENVOY_TEST_GO_OVERLAY %s: %w", prior, err)
-		}
-	}
-	overlay.Replace[filepath.Join(pkg, "zz_test_backoff_hook.go")] = hook
-	data, err := json.Marshal(overlay)
-	if err != nil {
-		return dir, "", err
-	}
-	path = filepath.Join(dir, "overlay.json")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		return dir, "", err
-	}
-	return dir, path, nil
-}
-
-// removeBackoffOverlay removes the directory writeBackoffOverlay made, where a test of this process
-// made it. TestMain calls it once the tests have ended.
-func removeBackoffOverlay() error {
-	if backoffOverlay.dir == "" {
-		return nil
-	}
-	return os.RemoveAll(backoffOverlay.dir)
+	return cmdtest.Build(t, "agent-secrets", backoffTag)
 }
 
 // runWaiting runs `agent-secrets WAIT_ME --wait 1m -- sh -c …` against b, built to record its

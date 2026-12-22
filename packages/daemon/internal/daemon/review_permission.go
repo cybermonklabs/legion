@@ -44,9 +44,11 @@ type permissionKey struct{ repository, login string }
 // GitHub's legacy summary of the role: `admin` or `write` is write access or higher - a maintainer
 // reads as `write` there - and `read`, `none` or anything else is not. An answer for another
 // account than the author (GitHub resolves some logins to another user) is not either, and logged.
+// Under github_apps.one_app_for_both_roles (oneApp) the answer must also give the author's account
+// the type `User`: an account of another type is an App, whose tokens agents can hold.
 //
-// GitHub is not asked about the review App's own reviews, which decide by its login and the
-// reviewer's recorded session (workflow's DecidesRound), nor about a review on a pull request the
+// GitHub is not asked about the review App's own reviews, which decide by the daemon's record of
+// submitting them (workflow's DecidesRound), nor about a review on a pull request the
 // daemon does not record, which the workflow drops; both are answered false. An account answered
 // no write access stands so for reviewPermissionTTL; write access is never kept
 // (reviewPermissionTTL's comment).
@@ -96,8 +98,8 @@ func (w *workflowRuntime) reviewerCanWrite(ctx context.Context, review intake.Pu
 }
 
 // reviewedRepository says whether the pull request review is on is recorded, and parses its
-// repository, the one lookup reviewerCanWrite and reviewBody both need before either reads
-// GitHub. Whether it is recorded is all either reads of the record, so it asks that alone
+// repository, the one lookup reviewerCanWrite needs before it reads GitHub. Whether it is
+// recorded is all it reads of the record, so it asks that alone
 // (record.PullRequestRecorded, PullRequestByNumber's lookup), in one read-only transaction for
 // every name it asks under. It asks under the name the review carries and then, when that finds
 // nothing, under the other name of the pair that names it (ghrepo.Under, repositories.renames): a
@@ -129,7 +131,7 @@ func (w *workflowRuntime) reviewedRepository(ctx context.Context, review intake.
 
 // rateLimitRefusal is the intake.RetryLater a read answers when GitHub's rate limit already
 // stands for left, so the read is never made: what names the read reviewerCanWrite's permission
-// read and reviewBody's body read each say for themselves.
+// read says.
 func rateLimitRefusal(left time.Duration, what string) *intake.RetryLater {
 	return &intake.RetryLater{After: left,
 		Err: fmt.Errorf("%s: GitHub's rate limit stands for another %s, so this read was not made", what, left)}
@@ -162,7 +164,7 @@ const tokenRefusedWait = 5 * time.Second
 
 // reviewAppClient mints the review App's installation token for the repository GitHub holds
 // repository under now (repositories.serving) and returns a githubrest.Client addressing that
-// repository, as reviewerCanWrite and reviewBody both need. It answers that repository too, even
+// repository, as reviewerCanWrite needs. It answers that repository too, even
 // when the mint failed, since it is the one the mint was made for and so the one its caller's log
 // lines and refusals name.
 //
@@ -171,8 +173,8 @@ const tokenRefusedWait = 5 * time.Second
 // daemon down or behind across the transfer, or its delivery redelivered across it — arrives
 // under the name the repository moved away from, whose owner's installation no longer covers it.
 // A token minted for that owner reaches the repository under neither name, and GitHub answers
-// the read 404, which reviewerCanWrite would take as the author having no write access and
-// reviewBody would nak and have redelivered. A repository GitHub already serves is
+// the read 404, which reviewerCanWrite would take as the author having no write access. A
+// repository GitHub already serves is
 // its own serving repository, so a review published after the transfer is read exactly as it is
 // today.
 //
@@ -221,6 +223,7 @@ func (w *workflowRuntime) readPermission(ctx context.Context, repository ghrepo.
 		Permission string `json:"permission"`
 		User       struct {
 			Login string `json:"login"`
+			Type  string `json:"type"`
 		} `json:"user"`
 	}
 	if err := client.Get(ctx, "/collaborators/"+url.PathEscape(login)+"/permission", &answer); err != nil {
@@ -250,6 +253,11 @@ func (w *workflowRuntime) readPermission(ctx context.Context, repository ghrepo.
 	if !strings.EqualFold(answer.User.Login, login) {
 		w.log.Warn("workflow: GitHub answered the repository permission of another account than the review's author, so the review decides nothing",
 			"repo", repository.String(), "login", login, "answered_login", answer.User.Login, "permission", answer.Permission)
+		return false, nil
+	}
+	if w.oneApp && answer.User.Type != "User" {
+		w.log.Info("workflow: GitHub gives the review's author no person's account, and under github_apps.one_app_for_both_roles only a person's review decides a round",
+			"repo", repository.String(), "login", login, "type", answer.User.Type, "permission", answer.Permission)
 		return false, nil
 	}
 	if answer.Permission != "admin" && answer.Permission != "write" {

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -220,7 +219,7 @@ func (c ProductionCheck) NamedBy(openedAt time.Time) bool {
 // CurrentLookID is the look id of the check's current look: LookID when it was made for this look
 // of this check instance (LookIDLook is Looks, and LookIDOpenedAt is the instant OpenedAt is, as
 // NamedBy compares them), and "" otherwise. An older binary writes none of the look id's columns,
-// so after a rollback (docs/kubernetes.md, "Rolling back the release whose look report gives its
+// so after a rollback (docs/rollbacks/20261127171352_production_check_look_id.md, "Rolling back the release whose look report gives its
 // look id") the record can hold the id of a look that a later look replaced, or of the check that
 // a later merge replaced. Such an id names no look (R6 of dispatch://INFRA-3518): the look has no
 // id of its own, and workflow.Engine.RepairOpenChecks says when the boot gives it one.

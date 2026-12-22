@@ -1,4 +1,4 @@
-/** The `test` every row of the real-stack browser suite takes: Playwright's own, with the two
+/** The `test` every row of the real-stack browser suite takes: Playwright's own, with the three
  *  things every one of those rows needs put on it once rather than written out in every file.
  *
  *  **The reset runs as an automatic fixture, not as a hook each file copies.** By default a row
@@ -13,14 +13,17 @@
  *  - one copy of one hook in each spec file: as many places to read it, and one chance to
  *  forget it in every spec written since. As an automatic fixture it runs by default for every
  *  row of every file that imports this `test`, so a new spec resets by importing from here, and
- *  a row goes without one only where its file overrides the fixture, as one file does (below).
+ *  a row goes without one only where its file overrides the fixture, as three files do (below).
  *  A file whose setup does more than the reset still writes a hook, for that extra work alone.
  *
- *  One file opts out, and only in its own serial group: the three rows of
- *  e2e/conversation-large.e2e.ts read one issue whose seed takes about a minute, so that group
- *  overrides `freshDatabase` with a fixture that resets nothing (`test.use`), and its
- *  `beforeAll` calls `resetDatabase` once before it seeds. Each of those rows still opens a
- *  browser context of its own.
+ *  Three kinds of group opt out, each only for its own rows. The serial group of
+ *  e2e/conversation-large.e2e.ts reads one issue whose seed takes about a minute, and a block that
+ *  calls `seedOncePerBlock` (e2e/block-seed.ts; e2e/accessibility.e2e.ts's blocks) holds rows that
+ *  only read one seed: each overrides `freshDatabase` with a fixture that resets nothing
+ *  (`test.use`), and its `beforeAll` calls `resetDatabase` once before it seeds. Each of those
+ *  rows still opens a browser context of its own. The rows of e2e/task-form.e2e.ts run in groups
+ *  whose `beforeAll` resets once, and whose pages the group's first row that reads each opens and
+ *  later rows reuse, since each row writes only issues of its own.
  *
  *  **The sign-in is the default context's, not the row's.** Most rows of this suite open contexts
  *  of their own - `asUser(browser, "alice")`, `withAlice(browser, ...)` (e2e/users.ts) - and those
@@ -51,6 +54,10 @@
  *  and it governs the default context alone. A row that opens its own context signs that one in
  *  itself, as it always has.
  *
+ *  **A Firefox launch makes its profile in memory.** The worker's `playwright` fixture makes
+ *  each Firefox launch put its profile on `/dev/shm`, for the reason e2e/browser-profiles.ts
+ *  gives.
+ *
  *  The stubbed layer takes no part in any of this: it reaches no server, no database and no
  *  sign-in, and declares a `test` of its own (e2e/stub/stub-test.ts). So does the containerised
  *  visual review (e2e/visual.e2e.ts), whose rows seed outside Playwright.
@@ -58,6 +65,7 @@
 
 import { test as base } from "@playwright/test";
 
+import { launchFirefoxInMemory } from "./browser-profiles";
 import { resetDatabase } from "./reset";
 import { signIn } from "./users";
 
@@ -72,8 +80,9 @@ type DispatchOptions = {
 type DispatchFixtures = {
   /** The emptied database a row starts from by default. It is automatic, so no row asks for it,
    *  and it carries no value: what a row takes from it is that it ran. The serial group of
-   *  e2e/conversation-large.e2e.ts overrides it with no reset, since its rows read the one seed
-   *  its `beforeAll` writes after a reset of its own. */
+   *  e2e/conversation-large.e2e.ts, each block of `seedOncePerBlock` (e2e/block-seed.ts) and the
+   *  groups of e2e/task-form.e2e.ts override it with no reset, since their `beforeAll` resets once
+   *  for the group (and the first two then write the one seed their rows read). */
   freshDatabase: undefined;
 };
 
@@ -97,6 +106,17 @@ export const test = base.extend<DispatchOptions & DispatchFixtures>({
     }
     await use(context);
   },
+  playwright: [
+    async ({ playwright }, use) => {
+      const undo = launchFirefoxInMemory(playwright.firefox);
+      try {
+        await use(playwright);
+      } finally {
+        undo();
+      }
+    },
+    { scope: "worker" },
+  ],
 });
 
 /** What a spec takes from Playwright beside this `test`, re-exported so a converted file has one

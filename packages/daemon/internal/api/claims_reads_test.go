@@ -67,7 +67,7 @@ func operatorTokens(list OperatorClaims) []claim.Token {
 }
 
 // The operator's list answers a keyset page of at most limit claims in Go's byte order, with next
-// until the last page, read with one ClaimsPage and no read of every claim; the pages put end to
+// until the last page, read with one ShownClaimsPage; the pages put end to
 // end are the answer a request with no parameter gets, in its order.
 func TestTheOperatorClaimsRouteAnswersAPage(t *testing.T) {
 	h := newHarness(t)
@@ -83,8 +83,8 @@ func TestTheOperatorClaimsRouteAnswersAPage(t *testing.T) {
 		}
 		page := listClaims(t, h, query)
 		pages++
-		if reads := h.supervisor.claimsReads(); len(reads) != 1 || !strings.HasPrefix(reads[0], "ClaimsPage(") {
-			t.Fatalf("page %d made the claims reads %q, want one ClaimsPage", pages, reads)
+		if reads := h.supervisor.claimsReads(); len(reads) != 1 || !strings.HasPrefix(reads[0], "ShownClaimsPage(") {
+			t.Fatalf("page %d made the claims reads %q, want one ShownClaimsPage", pages, reads)
 		}
 		paged = append(paged, operatorTokens(page)...)
 		if page.Next == "" {
@@ -156,8 +156,8 @@ func TestTheOperatorClaimsRouteAnswersOneTokenOrOneIssue(t *testing.T) {
 	if len(page.Claims) != 5 || page.Next == "" {
 		t.Errorf("a page of 5 over the poisoned fixture answered %d claims, next %q", len(page.Claims), page.Next)
 	}
-	if reads := h.supervisor.claimsReads(); len(reads) != 1 || !strings.HasPrefix(reads[0], "ClaimsPage(") {
-		t.Errorf("a page made the claims reads %q, want one ClaimsPage", reads)
+	if reads := h.supervisor.claimsReads(); len(reads) != 1 || !strings.HasPrefix(reads[0], "ShownClaimsPage(") {
+		t.Errorf("a page made the claims reads %q, want one ShownClaimsPage", reads)
 	}
 }
 
@@ -180,21 +180,19 @@ func TestTheOperatorClaimsRouteRefusesALimitPastItsBound(t *testing.T) {
 	}
 }
 
-// The request with no parameter, as the command-line tools already deployed send, answers every
-// claim of the project in one read of every claim (EveryClaimOfProject) and no page, over more
-// than two pages' worth, and over the fixture's retired history beside the project's live claims.
-func TestTheOperatorClaimsRouteWithNoParameterAnswersEveryClaim(t *testing.T) {
+// An unfiltered request reads the shown claims once, without paging.
+func TestTheOperatorClaimsRouteWithNoParameterAnswersShownClaims(t *testing.T) {
 	for name, seeds := range map[string][]string{"2,500 claims": {pagedListSeed}, "the fixture": {pgplan.ClaimsFixture}} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
 			seedClaims(t, h, seeds...)
 			list := listClaims(t, h, "")
-			if reads := h.supervisor.claimsReads(); !slices.Equal(reads, []string{"EveryClaimOfProject()"}) {
-				t.Errorf("the list with no parameter made the claims reads %q, want one EveryClaimOfProject", reads)
+			if reads := h.supervisor.claimsReads(); !slices.Equal(reads, []string{"ShownClaims()"}) {
+				t.Errorf("the list with no parameter made the claims reads %q, want one ShownClaims", reads)
 			}
-			var want int
-			if err := h.store.Pool().QueryRow(h.ctx, "select count(*) from claims where project = $1", testProject).Scan(&want); err != nil {
-				t.Fatal(err)
+			want := 2499
+			if name == "the fixture" {
+				want = pgplan.FixtureLive
 			}
 			if len(list.Claims) != want || list.Next != "" || list.PodUpdateRounds == nil {
 				t.Errorf("the list answered %d claims, next %q; want the project's %d, no next and the sweep's record", len(list.Claims), list.Next, want)

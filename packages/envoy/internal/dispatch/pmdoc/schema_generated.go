@@ -138,19 +138,20 @@ const (
 // alone (90): leading zeros read as the number they spell, and a unit, a fraction, a sign and a
 // space are refused. Every read of a stored document also takes ASCII digits followed by exactly
 // one `m` (90m) as that many minutes, and takes any whole count a document holds as that count. An
-// API or markdown write keeps a value it leaves unchanged and may remove one. It sets or changes a
-// value only where the build creates the attribute: there only to a whole number of minutes from 1
-// to MINUTES_ATTRIBUTE_MAX (@legion/contracts' dispatch-api-limits.ts), and it refuses the `m`
-// form, as any unit, and writes the plain integer. Where the build reads the attribute but does not
-// create it yet, as it reads a plan task's `size` before the block schema version that creates it,
-// every API or markdown write that sets or changes a value is refused, such a write may give a
-// value it keeps in either form, and the server writes each value back as its count followed by one
-// `m`. The document's room takes a browser's Yjs update unchecked, though, so a page of an earlier
-// build may set or change a value, and the server stores each as its count followed by one `m` too.
-// A stored document may hold the `m` form. JSON and Yjs store the number, and each API read of a
-// block's attributes gives it as a JSON number. An `issue` attribute names exactly one issue as
-// canonical `dispatch://<KEY>`, without a path, pin, query or fragment. It may name another issue;
-// writing it creates no execution assignment.
+// API or markdown write keeps a value it leaves unchanged and may remove one. Where the build
+// creates the attribute, a write sets or changes a value only to a whole number of minutes from 1
+// to MINUTES_ATTRIBUTE_MAX (@legion/contracts' dispatch-api-limits.ts), refuses the `m` form, as
+// any unit, and writes the plain integer. Where the build reads the attribute but does not create
+// it yet, as it reads a plan task's `size` before the block schema version that creates it, an API
+// or markdown write sets and changes a value in the grammar of the version-16 build that stored the
+// `m` form, whole hours, whole minutes or both (45m, 2h, 1h30m), and as the plain count (90), which
+// that build refuses, any whole count, and the server writes each value as its count followed by
+// one `m`, the form that build reads. The document's room takes a browser's Yjs update unchecked,
+// so a page of an earlier build may set or change a value too, and the server stores each as its
+// count followed by one `m`. A stored document may hold the `m` form. JSON and Yjs store the
+// number, and each API read of a block's attributes gives it as a JSON number. An `issue` attribute
+// names exactly one issue as canonical `dispatch://<KEY>`, without a path, pin, query or fragment.
+// It may name another issue; writing it creates no execution assignment.
 type BlockAttributeKind string
 
 const (

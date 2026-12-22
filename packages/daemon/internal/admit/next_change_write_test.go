@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -189,13 +190,15 @@ func (r *ncwRig) lastRow() int64 {
 }
 
 // queuedSince is every outbox row after mark, oldest first, as effects reads the outbox (no step
-// record, no task-less start of a phase, no row of the state lane), each named by its issue and
-// what it does: a status write by its kind, its status and the status it is written over, a notice
-// by its kind, its role and the reasons its text lists (noticeRow), a supervise request by its op,
-// role, phase and generation and whether it carries a task, and any other row by its kind.
+// record, no task-less start of a phase, no row of the state lane or the core point lane), each
+// named by its issue and what it does: a status write by its kind, its status and the status it is
+// written over, a notice by its kind, its role and the reasons its text lists (noticeRow), a
+// supervise request by its op, role, phase and generation and whether it carries a task, and any
+// other row by its kind.
 func (r *ncwRig) queuedSince(mark int64) []string {
 	r.t.Helper()
-	rows, err := r.pool.Query(context.Background(), `select id, kind, issue, payload from outbox where `+notStateRows+` and id > $1 order by id`, mark)
+	rows, err := r.pool.Query(context.Background(), `select id, kind, issue, payload from outbox where `+notStateRows+` and kind <> $2 and id > $1 order by id`,
+		mark, string(record.OutboxKindCorePoint))
 	if err != nil {
 		r.t.Fatalf("read the outbox after row %d: %v", mark, err)
 	}
@@ -443,8 +446,9 @@ func keptChange(key string, before changeMoveOutcome, seq int64) changeMoveOutco
 // person by name, since the event names no actor (the workflow's RequestOf). Its approved design is
 // kept, so admission's pass promotes it at once into planning with in_progress: the next-change
 // notice tells the architect, listing the request, the architect starts on the tree's run 1 with
-// the request's task, the planner starts on the change, and the move out of admitted is told with
-// no role.
+// the request's task, the move out of admitted is told with no role, and the planner starts on the
+// change. The planner's start is the last row: the engine hands it to the workflow core, which
+// makes it at the fact's settle, after the move's own rows.
 func requestedChange(key string, seq, request int64) changeMoveOutcome {
 	reason := fmt.Sprintf("- %d (request) person set %s to todo (issue.updated, Dispatch sequence %d)", request, key, seq)
 	return changeMoveOutcome{generation: 3, nextChange: 3, changes: 2, phase: phase.Planning, status: "in_progress", shown: "todo", seq: seq, tree: key,
@@ -455,8 +459,8 @@ func requestedChange(key string, seq, request int64) changeMoveOutcome {
 			superviseRow(key, "start", claim.RoleArchitect, "", 1, true),
 			key + " issue_branch",
 			key + " plan_record",
-			superviseRow(key, "start", claim.RolePlanner, phase.Planning, 3, true),
 			noticeRow(key, record.Notice{Kind: "phase-finished"}),
+			superviseRow(key, "start", claim.RolePlanner, phase.Planning, 3, true),
 		}}
 }
 
@@ -629,7 +633,7 @@ func (r *ncwRig) handOverWaits() {
 // up, so no summary is held.
 func (r *ncwRig) reconcile(listed ...intake.DispatchIssue) {
 	r.t.Helper()
-	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(r.pool), func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, r.admission)
 		if _, err := r.admission.Reconcile(ctx, tx, listed, 1, intake.DispatchConsumerPosition{Idle: true}); err != nil {
 			return err

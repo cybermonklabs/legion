@@ -114,7 +114,7 @@ func TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep(t *testing.T) {
 	}
 	slices.Sort(want)
 	runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", trees: st,
-		log: quietLogger(), backstop: time.Hour, now: time.Now}
+		log: quietLogger(), backstop: time.Hour, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	released, err := runner.issue(ctx, issue.Key)
 	if err != nil {
 		t.Fatalf("read %s as the teardown does: %v", issue.Key, err)
@@ -157,10 +157,13 @@ func TestABackstopUsesTheServingRoleEntryOfAKeyedClaim(t *testing.T) {
 				version := record.PlanVersion{Issue: pauseIssue, Generation: issue.Generation, Version: 1,
 					ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 					GivenBy: mustClaimToken(t, pauseIssue, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+				// b waits on a, so the plan has one task that no task needs, as intake requires
+				// (record.HoldPlanSinks).
 				tasks := []record.PlanTask{
 					{Issue: pauseIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Review task a.", State: record.TaskRunning,
 						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
-					{Issue: pauseIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Implement task b.", State: record.TaskWaiting},
+					{Issue: pauseIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Implement task b.", State: record.TaskWaiting,
+						Needs: []string{"a"}},
 				}
 				steps := []record.PlanStep{
 					{Issue: pauseIssue, Generation: issue.Generation, Task: "a", Position: 1, Role: "reviewer", Type: "review", Agent: "implementer"},
@@ -183,7 +186,7 @@ func TestABackstopUsesTheServingRoleEntryOfAKeyedClaim(t *testing.T) {
 			c.RoleEntries = supervise.RoleEntries{claim.RoleReviewer: {Given: tc.entry, Served: tc.entry}}
 			r.putClaim(c)
 			runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion",
-				backstop: time.Hour, now: time.Now, log: quietLogger()}
+				backstop: time.Hour, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			current, err := runner.issue(r.ctx, pauseIssue)
 			if err != nil {
 				t.Fatal(err)
@@ -290,7 +293,7 @@ func TestABackstopOfAOneTaskPlanReadsItsOwnStepsRow(t *testing.T) {
 	c.Token, c.GivenEntry, c.ServedEntry = token, 3, 3
 	r.putClaim(c)
 	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion",
-		backstop: time.Hour, now: time.Now, log: quietLogger()}
+		backstop: time.Hour, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	current, err := runner.issue(r.ctx, pauseIssue)
 	if err != nil {
 		t.Fatal(err)

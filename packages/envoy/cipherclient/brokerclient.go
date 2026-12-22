@@ -19,6 +19,7 @@ import (
 	"crypto/ecdsa"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	internal "github.com/sjawhar/envoy/internal/cipherclient"
 )
 
@@ -65,6 +66,15 @@ const (
 	IdentityMetadata              = internal.IdentityMetadata
 	IdentityPool                  = internal.IdentityPool
 	IdentityGitHubActions         = internal.IdentityGitHubActions
+)
+
+// Registered-session trades need the broker's protocol names without importing its internals.
+const (
+	TokenPath                         = internal.TokenPath
+	GrantTypeTokenExchange            = internal.GrantTypeTokenExchange
+	ExchangeClientID                  = oauthwire.ExchangeClientID
+	SubjectTokenTypeRegisteredSession = oauthwire.SubjectTokenTypeRegisteredSession
+	SubjectTokenTypeAccessToken       = oauthwire.SubjectTokenTypeAccessToken
 )
 
 // New forwards to internal/cipherclient.New.

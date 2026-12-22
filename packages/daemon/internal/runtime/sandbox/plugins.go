@@ -177,7 +177,7 @@ func installLockWait(boot time.Duration, intervals int) int {
 // `--backend=copyfile` governs only how files leave the cache. How many of the six fail is not a
 // property to rely on: four runs of the rendered pair left 3, 4, 2 and 3 of six failed, so the
 // failure is reliable and its rate is not (the one probe whose rate was measured, over chalk and
-// lodash, is scoped where it belongs, under "Sharing BUN_INSTALL_CACHE_DIR" in docs/kubernetes.md).
+// lodash, is scoped where it belongs, under "Sharing BUN_INSTALL_CACHE_DIR" in docs/kubernetes/anatomy-of-a-sandbox-pod.md).
 // This script is exposed to that race because the issue's roles share one install cache
 // (roleEnvironment, manifest.go) and an installing launch renders it for every role of a kept pod
 // whose recorded contract differs from the daemon's, so a plugin-version bump makes the pair cold
@@ -288,14 +288,29 @@ func claudeCodeGenDir(stateHome string, generation uint64) string {
 	return claudeCodeRoot(stateHome) + "/" + shimwire.GenerationDir(generation)
 }
 
-// claudeCodeBinary is the `claude` a generation's install leaves, and the one that generation's
-// agent command names (claudeArgv): the per-platform package's own executable, a self-contained
-// ELF that needs no node. Never node_modules/.bin/claude: that is the npm package's placeholder
-// stub, `bin/claude.exe`, which only the package's postinstall replaces, and the install runs no
-// scripts. The platform is linux-x64 because the worker image builds for linux/amd64 alone.
+// claudeCodeBinary is the `claude` a generation's agent command names (claudeArgv): a link
+// claudeCodeBlock makes, once the install has verified it, to the per-platform package's own
+// executable for the machine the pod runs on (claudeCodePlatform), a self-contained ELF that needs
+// no node. The daemon renders the command before the pod is scheduled, and the pod may land on an
+// x86_64 or an aarch64 node, so only the pod can tell which package's binary to run; the link
+// gives the command one path for both. Never node_modules/.bin/claude: that is the npm package's
+// placeholder stub, `bin/claude.exe`, which only the package's postinstall replaces, and the
+// install runs no scripts.
 func claudeCodeBinary(stateHome string, generation uint64) string {
-	return claudeCodeGenDir(stateHome, generation) + "/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
+	return claudeCodeGenDir(stateHome, generation) + "/claude"
 }
+
+// claudeCodePlatform is the shell claudeCodeBlock reads the machine with: it sets $platform to
+// the per-platform package `npm ci` installs on the machine `uname -m` names — linux-x64 on
+// x86_64, linux-arm64 on aarch64, the two the image probe holds the pin to locking
+// (capabilities.ReadClaudeCodePin) — and on any other machine, where npm would install no
+// package of the pin to run, prints a line naming the machine and exits before npm runs.
+const claudeCodePlatform = `machine=$(uname -m)
+  case "$machine" in
+    x86_64) platform=linux-x64 ;;
+    aarch64) platform=linux-arm64 ;;
+    *) printf 'legion claude-code: uname -m answered %s, and Claude Code is installed only on x86_64 and aarch64\n' "$machine"; exit 1 ;;
+  esac`
 
 // claudeCodeCheckScript is the node -e script claudeCodeBlock runs once the install has
 // succeeded: it reads the version the image's package.json pins for @anthropic-ai/claude-code
@@ -345,12 +360,15 @@ if (got.split(/\s+/)[0] !== want) {
 // on stderr, since the shim reads the child's stdout as the RPC frame stream, and its cd into the
 // generation's directory ends with it. It first drops every earlier generation's install under the
 // slot's root (claudeCodeRoot), so an old generation's copy — some hundreds of megabytes — never
-// accumulates on the issue's volume. It copies the image's package.json and package-lock.json
-// (claudeCodePin) into the generation's directory and runs `npm ci --ignore-scripts --omit=dev`
-// there: the lockfile pins @anthropic-ai/claude-code exactly and carries the sha512 integrity of
-// every tarball, which `npm ci` enforces, and with scripts off the per-platform package's binary
-// is what runs (claudeCodeBinary). npm is called by its image path, as bun is. Then
-// claudeCodeCheckScript holds the installed binary's --version to the pin. A failed copy or
+// accumulates on the issue's volume, and reads which per-platform package this machine runs
+// (claudeCodePlatform). It copies the image's package.json and package-lock.json (claudeCodePin)
+// into the generation's directory and runs `npm ci --ignore-scripts --omit=dev` there: the
+// lockfile pins @anthropic-ai/claude-code exactly and carries the sha512 integrity of every
+// tarball, which `npm ci` enforces, npm installs only the per-platform package whose os, cpu and
+// libc match the machine, and with scripts off that package's binary is what runs. npm is called
+// by its image path, as bun is. Then claudeCodeCheckScript holds that binary's --version to the
+// pin, by the package's own path, so each failure line names the package it checked, and only a
+// binary that passed is linked as the generation's `claude` (claudeCodeBinary). A failed copy or
 // install prints the failure line and exits 1, and a failed check prints its own; either exits
 // the subshell non-zero, which `set -e` makes the wrapper's own exit.
 //
@@ -386,6 +404,7 @@ func claudeCodeBlock(stateHome string, generation uint64, lockWait int) string {
 	failMsg := fmt.Sprintf("legion claude-code: installing the Claude Code %s pins into %s failed", lock, genDir)
 	return fmt.Sprintf(`(
   rm -rf -- %s/g*
+  %s
   mkdir -p -- %s
   cd -- %s
   cache="$XDG_CACHE_HOME/legion-claude-code"
@@ -393,16 +412,19 @@ func claudeCodeBlock(stateHome string, generation uint64, lockWait int) string {
   { cp -- %s %s . \
     && /usr/bin/flock -w %d -- "$cache" /usr/local/bin/npm ci --ignore-scripts --omit=dev --no-audit --no-fund --cache "$cache"; } \
     || { echo %s; exit 1; }
-  node -e %s %s %s
+  node -e %s %s %s/node_modules/@anthropic-ai/claude-code-"$platform"/claude
+  ln -s -- node_modules/@anthropic-ai/claude-code-"$platform"/claude %s
 ) 1>&2
 `,
 		shellprefix.Literal(root),
+		claudeCodePlatform,
 		shellprefix.Literal(genDir), shellprefix.Literal(genDir),
 		shellprefix.Literal(pin), shellprefix.Literal(lock),
 		lockWait,
 		shellprefix.Literal(failMsg),
 		shellprefix.Literal(claudeCodeCheckScript),
-		shellprefix.Literal(pin), shellprefix.Literal(claudeCodeBinary(stateHome, generation)),
+		shellprefix.Literal(pin), shellprefix.Literal(genDir),
+		shellprefix.Literal(claudeCodeBinary(stateHome, generation)),
 	)
 }
 

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `agent-secrets` and Dispatch retry grant requests and releases when the broker answers HTTP 503 `POLICY_STALE`. Dispatch's Go GitHub client retries replayable HTTPS requests when the airlock proxy confirms it did not forward them. The `git` fetches and pushes Dispatch's merge bot runs through the proxy are not retried. The clients log each retry, honor `Retry-After`, and use a five-minute budget per operation unless the caller's deadline is sooner. Set `CIPHER_POLICY_STALE_RETRY_BUDGET` to a duration from `3m` to `1h` to change the budget.
+time: 2026-12-21T08:50:53Z
+custom:
+  Issue: INFRA-7964

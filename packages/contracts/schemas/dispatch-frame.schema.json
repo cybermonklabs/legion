@@ -173,6 +173,32 @@
                 },
                 "id": {
                   "type": "string"
+                },
+                "proven": {
+                  "type": "boolean"
+                },
+                "act": {
+                  "type": "object",
+                  "properties": {
+                    "session": {
+                      "type": "string"
+                    },
+                    "session_proven": {
+                      "type": "boolean"
+                    },
+                    "token_id": {
+                      "type": "string"
+                    },
+                    "token_name": {
+                      "type": "string"
+                    },
+                    "scopes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
                 }
               },
               "required": [
@@ -193,6 +219,32 @@
             },
             "id": {
               "type": "string"
+            },
+            "proven": {
+              "type": "boolean"
+            },
+            "act": {
+              "type": "object",
+              "properties": {
+                "session": {
+                  "type": "string"
+                },
+                "session_proven": {
+                  "type": "boolean"
+                },
+                "token_id": {
+                  "type": "string"
+                },
+                "token_name": {
+                  "type": "string"
+                },
+                "scopes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
             }
           },
           "required": [
@@ -249,6 +301,9 @@
                         "session": {
                           "type": "string"
                         },
+                        "session_proven": {
+                          "type": "boolean"
+                        },
                         "token_id": {
                           "type": "string"
                         },
@@ -296,6 +351,9 @@
                     },
                     "project": {
                       "type": "string"
+                    },
+                    "proven": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -517,6 +575,32 @@
             },
             "id": {
               "type": "string"
+            },
+            "proven": {
+              "type": "boolean"
+            },
+            "act": {
+              "type": "object",
+              "properties": {
+                "session": {
+                  "type": "string"
+                },
+                "session_proven": {
+                  "type": "boolean"
+                },
+                "token_id": {
+                  "type": "string"
+                },
+                "token_name": {
+                  "type": "string"
+                },
+                "scopes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
             }
           },
           "required": [
@@ -547,6 +631,32 @@
                 },
                 "id": {
                   "type": "string"
+                },
+                "proven": {
+                  "type": "boolean"
+                },
+                "act": {
+                  "type": "object",
+                  "properties": {
+                    "session": {
+                      "type": "string"
+                    },
+                    "session_proven": {
+                      "type": "boolean"
+                    },
+                    "token_id": {
+                      "type": "string"
+                    },
+                    "token_name": {
+                      "type": "string"
+                    },
+                    "scopes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
                 }
               },
               "required": [
@@ -747,6 +857,9 @@
                         "session": {
                           "type": "string"
                         },
+                        "session_proven": {
+                          "type": "boolean"
+                        },
                         "token_id": {
                           "type": "string"
                         },
@@ -794,6 +907,9 @@
                     },
                     "project": {
                       "type": "string"
+                    },
+                    "proven": {
+                      "type": "boolean"
                     }
                   },
                   "required": [

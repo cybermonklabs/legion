@@ -362,7 +362,7 @@ class Reading(unittest.TestCase):
         fx = fixture()
         fresh = ["//pkg:b_test                                          PASSED in 31.0s",
                  "Executed 1 out of 1 test: 1 test passes.",
-                 "ci-leg: test-x86_64 leg 1: the fresh run exited 0 and the comparator 0; the verdict step judges both"]
+                 "ci-leg: test-x86_64 leg 1: the run from nothing exited 0 and the comparator 0; the verdict step judges both"]
         fx["logs"]["102"] = stamp(leg_lines("10.0", A_ORDINARY, "120.0", daily=fresh))
         p, _ = self.read(fx, 1)
         self.assertEqual(p.returncode, 0, p.stdout)
@@ -376,7 +376,7 @@ class Reading(unittest.TestCase):
         self.assertIn("`test-x86_64 leg 1`'s daily step has no end in the log (the log is cut)", p.stdout)
         shutil.rmtree(self.cache)
         fx["logs"]["102"] = stamp(leg_lines("10.0", A_ORDINARY, "120.0", daily=[
-            "ci-leg: test-x86_64 leg 1: the part holds no daily-compare target, so no fresh run and no comparison"]))
+            "ci-leg: test-x86_64 leg 1: the daily set is empty, so no run from nothing and no comparison"]))
         p, _ = self.read(fx, 1)
         self.assertEqual(p.returncode, 0, p.stdout)
         self.assertIn("**executed 3**, **2.2 test-minutes**", p.stdout)
@@ -408,6 +408,19 @@ class Reading(unittest.TestCase):
         p, _ = self.read(fx, 1)
         self.assertEqual(p.returncode, 1, p.stdout)
         self.assertIn("- `ci-ok`: UNKNOWN, no `ci-ok` job completed with success or failure.", p.stdout)
+
+    def test_only_ci_ok_and_its_dispatch_name_are_the_verdict(self):
+        # A pull request's run that tested nothing posts its verdict under a name the gate gives it, such as
+        # `ci-ok (not tested: …)`, which passes without judging a job, so it is no `ci-ok` result.
+        for case, name, want in (("gate", "ci-ok (not tested: needs an approving review at this head)",
+                                  "- `ci-ok`: UNKNOWN, no `ci-ok` job completed with success or failure."),
+                                 ("dispatch", "ci-ok (dispatch)",
+                                  "- `ci-ok (dispatch)` succeeded at 2026-12-16T03:06:00Z")):
+            with self.subTest(name=name):
+                fx = fixture()
+                fx["rest"][f"{RUNS}/1/jobs?filter=latest&per_page=100&page=1"]["jobs"][2]["name"] = name
+                p, _ = self.run_reading(fx, "1", "--cache-dir", os.path.join(self.tmp, case))
+                self.assertIn(want, p.stdout)
 
     def test_jobs_pages_short_of_their_count_are_unknown(self):
         fx = fixture()

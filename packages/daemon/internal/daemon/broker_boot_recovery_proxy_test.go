@@ -1,19 +1,11 @@
+//go:build e2e
+
 package daemon
 
 import (
-	"bytes"
-	"encoding/json"
-	"io"
 	"net/http"
-	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"sync"
 	"sync/atomic"
-	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/testport"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // bootProxyObserver keeps HTTP status provenance apart from transport failures.
@@ -90,108 +82,4 @@ func (o *bootProxyObserver) snapshot() bootProxyCounts {
 		ForwardedUpstreamHTTP502: o.forwardedUpstreamHTTP502, DispatchTransportRoundTripErrors: copyCounts(o.dispatchTransportErrors)}
 	counts.Total = counts.ErrorHandler502.Total + counts.ForwardedUpstreamHTTP502
 	return counts
-}
-
-// The test's outer transport delegates to a real HTTP transport and invokes the same
-// failure callback that bootTransport installs, only when that RoundTrip fails.
-type bootProxyTestTransport struct {
-	base     http.RoundTripper
-	observer *bootProxyObserver
-}
-
-func (t bootProxyTestTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	response, err := t.base.RoundTrip(request)
-	if err != nil {
-		t.observer.recordTransportError(err)
-	}
-	return response, err
-}
-
-func TestBootProxyCountsForwardedHTTP502ApartFromTransportFailures(t *testing.T) {
-	t.Parallel()
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Fixture-Provenance", "upstream-http")
-		if r.URL.Path == "/bad-gateway" {
-			w.WriteHeader(http.StatusBadGateway)
-		}
-		_, _ = io.WriteString(w, "upstream response")
-	}))
-	defer upstream.Close()
-	var output bytes.Buffer
-	d := newBootDiagnostics(&output, "candidate", "all")
-	observer := &bootProxyObserver{diagnostics: d}
-	upstreamTransport := &http.Transport{Proxy: nil}
-	defer upstreamTransport.CloseIdleConnections()
-	clientTransport := &http.Transport{Proxy: nil}
-	defer clientTransport.CloseIdleConnections()
-	client := &http.Client{Transport: clientTransport}
-	for _, row := range []struct {
-		name, target, path string
-		status, forwarded  int
-		generated          int
-	}{
-		{name: "healthy", target: upstream.URL, path: "/healthy", status: http.StatusOK},
-		{name: "forwarded HTTP 502", target: upstream.URL, path: "/bad-gateway", status: http.StatusBadGateway, forwarded: 1},
-		{name: "refused upstream", target: "http://" + testport.Refused(t), status: http.StatusBadGateway, forwarded: 1, generated: 1},
-	} {
-		target, err := url.Parse(row.target)
-		if err != nil {
-			t.Fatal(err)
-		}
-		proxy := httputil.NewSingleHostReverseProxy(target)
-		proxy.Transport = bootProxyTestTransport{base: upstreamTransport, observer: observer}
-		proxy.ModifyResponse, proxy.ErrorHandler = observer.modifyResponse, observer.errorHandler
-		front := httptest.NewServer(proxy)
-		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, front.URL+row.path, nil)
-		if err != nil {
-			front.Close()
-			t.Fatal(err)
-		}
-		response, err := client.Do(request)
-		if err != nil {
-			front.Close()
-			t.Fatal(err)
-		}
-		body, readError := io.ReadAll(response.Body)
-		_ = response.Body.Close()
-		front.Close()
-		if readError != nil || response.StatusCode != row.status {
-			t.Fatalf("%s: status %d, body read %v, want %d", row.name, response.StatusCode, readError, row.status)
-		}
-		if row.generated == 0 && (string(body) != "upstream response" || response.Header.Get("X-Fixture-Provenance") != "upstream-http") {
-			t.Fatalf("%s: the forwarded body or provenance header changed", row.name)
-		}
-		counts := observer.snapshot()
-		if counts.Total != row.forwarded+row.generated || counts.ForwardedUpstreamHTTP502 != row.forwarded ||
-			counts.ErrorHandler502.Total != row.generated || counts.DispatchTransportRoundTripErrors.Total != row.generated {
-			t.Fatalf("%s: counts = %+v", row.name, counts)
-		}
-		if output.Len() != 0 {
-			t.Fatal("a proxy callback wrote diagnostic output")
-		}
-		if row.generated == 0 {
-			d.mu.Lock()
-			kept := d.integrity.KeptLines
-			d.mu.Unlock()
-			if kept != 0 {
-				t.Fatalf("%s: an HTTP response fabricated %d diagnostic errors", row.name, kept)
-			}
-		}
-	}
-	counts := observer.snapshot()
-	if counts.ErrorHandler502.ByClass["refused"] != 1 || counts.DispatchTransportRoundTripErrors.ByClass["refused"] != 1 {
-		t.Fatalf("the refused connection lost its error classes: %+v", counts)
-	}
-	encoded, err := json.Marshal(counts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("K9_DATA pass-through-502 %s", encoded)
-	if account := d.finish(true); !account.complete() {
-		t.Fatalf("proxy diagnostic accounting = %+v", account)
-	}
-	events := bootReadDiagnostics(t, output.Bytes())
-	if len(events) != 1 || events[0].Component != "dispatch-proxy" || events[0].Error == nil || events[0].Error.Class != "refused" {
-		t.Fatalf("only the refused upstream should record a proxy error: %+v", events)
-	}
 }

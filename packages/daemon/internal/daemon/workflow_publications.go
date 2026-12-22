@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -40,20 +40,24 @@ func (w *workflowRuntime) enqueueProjectController(ctx context.Context, tx pgx.T
 }
 
 // queueRecordedGatesPublish queues one design-gates publication for each recorded issue that
-// holds a gate and that Dispatch does not show as done. Dispatch may not yet know a recorded
+// Dispatch does not show as done, an issue whose gates record no document among them, with its
+// tree's evaluated gate (record.DesignGatesPublish.Open, TreeGate.Open over its root's rows; nil
+// where the root is not recorded): the merge bot reads that verdict for every issue, so an issue
+// with no document of its own still carries its tree's. Dispatch may not yet know a recorded
 // gate, so this pass publishes it without waiting for its document set to change: a tree waiting
 // on approval may otherwise never change that set. A boot that cannot write the rows fails the
 // boot, as the project's gated-steps publication does.
 //
-// A done issue is left out, by the read itself (record.GatedIssues): Dispatch names a gate while
-// its issue is not done there (api.supersededApprovalGates), so a done issue's set is the one set
-// Dispatch would never name, and a closed issue never comes back. An issue in `triage`, `icebox`
-// or `backlog` is published, since Dispatch names its gate as it names a running one, and its tree
-// answers for it the moment a person brings it back. The status read is dispatch_status, what
-// Dispatch last showed, rather than status, which is what the daemon means by the issue.
+// A done issue is left out (record.PublicationIssues reads a done root only for its rows):
+// Dispatch names a gate while its issue is not done there (api.supersededApprovalGates), so a done
+// issue's set is the one set Dispatch would never name, and a closed issue never comes back. An
+// issue in `triage`, `icebox` or `backlog` is published, since Dispatch names its gate as it names
+// a running one, and its tree answers for it the moment a person brings it back. The status read
+// is dispatch_status, what Dispatch last showed, rather than status, which is what the daemon
+// means by the issue.
 //
 // It queues at every boot, as the project's list does, because the daemon keeps no record of what
-// it last published, so each boot does cost Dispatch one write for every live gated issue: the
+// it last published, so each boot does cost Dispatch one write for every unfinished issue: the
 // enqueue's payload comparison (EnqueueDesignGates) matches only a row still waiting in the
 // outbox, and a row the lane has delivered is gone. What it buys is a restart loop, where the
 // rows of the boot before are still pending and a second boot queues no row beside them. A boot
@@ -77,8 +81,8 @@ func (w *workflowRuntime) enqueueProjectController(ctx context.Context, tx pgx.T
 // carry their roots' generations, which the pass reads once (record.ReadIssuesAndTreeRoots, the
 // read the gate seeds below share) where any step waits so or any gate reads closed, and not at all
 // otherwise, and run on each root's lifecycle lane once the outbox attaches. An issue Dispatch
-// shows done is left out by the read (record.GatedIssues), as its gates are left out of the
-// publication. A restart loop that queues a second seed beside one still waiting costs one more
+// shows done is left out, as it is left out of the publication. A restart loop that queues a second
+// seed beside one still waiting costs one more
 // read of Dispatch: the seed's fact is the step, the request, the registration it reads for and
 // what the read found, so it applies once.
 //
@@ -98,18 +102,32 @@ func (w *workflowRuntime) queueRecordedGatesPublish(ctx context.Context) error {
 	now := time.Now().UTC()
 	queued, seeded := 0, 0
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		live, err := w.records.GatedIssues(ctx, tx, w.dispatchProject)
+		all, err := w.records.PublicationIssues(ctx, tx, w.dispatchProject)
 		if err != nil {
 			return err
 		}
-		gates, err := w.records.Gates(ctx, tx, live)
+		keysOfAll := make([]string, 0, len(all))
+		recorded := make(map[string]bool, len(all))
+		for _, issue := range all {
+			recorded[issue.Key] = true
+			keysOfAll = append(keysOfAll, issue.Key)
+		}
+		gates, err := w.records.Gates(ctx, tx, keysOfAll)
 		if err != nil {
 			return err
 		}
 		var pending, closed []record.DesignGate
 		var keys []string
-		for _, issue := range live {
-			publish := record.DesignGatesPublish{Issue: issue, Gates: record.GateDocuments(w.gatedSteps, gates[issue])}
+		for _, item := range all {
+			if item.DispatchStatus == record.DoneStatus {
+				continue
+			}
+			issue := item.Key
+			var open *bool
+			if recorded[item.Tree] {
+				open = new((record.TreeGate{Steps: w.gatedSteps, Rows: gates[item.Tree]}).Open())
+			}
+			publish := record.DesignGatesPublish{Issue: issue, Gates: record.GateDocuments(w.gatedSteps, gates[issue]), Open: open}
 			if err := w.records.EnqueueDesignGates(ctx, tx, publish, now); err != nil {
 				return err
 			}
@@ -286,7 +304,7 @@ const roleHoldersPublishWindow = 7 * 24 * time.Hour
 func (w *workflowRuntime) queueRoleHoldersPublish(ctx context.Context) error {
 	now := time.Now().UTC()
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		issues, err := w.records.RecentClaimIssues(ctx, tx, w.dispatchProject, now.Add(-roleHoldersPublishWindow))
+		issues, err := w.records.RecentClaimIssues(ctx, tx, w.dispatchProject, now.Add(-roleHoldersPublishWindow), now)
 		if err != nil {
 			return err
 		}
@@ -330,7 +348,7 @@ func (w *workflowRuntime) enqueueRoleHolders(ctx context.Context, tx pgx.Tx, iss
 	if _, err := store.EnqueueRoleHolders(ctx, tx, w.dispatchProject, issue, nextAt); err != nil {
 		return err
 	}
-	store.OnCommit(ctx, func() { w.wakeRoleHolders(issue) })
+	pg.OnCommit(ctx, func() { w.wakeRoleHolders(issue) })
 	return nil
 }
 

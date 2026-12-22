@@ -27,7 +27,7 @@
 -- read as the earlier release read it, by the one entry given_entry holds. Run it with every daemon
 -- that shares the database stopped, before an earlier image boots, in its place among the ways
 -- back the store's recorded application order determines ("The ways back a rollback runs" in
--- docs/kubernetes.md), only where recorded and absent from the destination release.
+-- docs/kubernetes/the-ways-back-a-rollback-runs.md), only where recorded and absent from the destination release.
 -- Rolling forward adds both columns again, empty.
 --
 -- begin;

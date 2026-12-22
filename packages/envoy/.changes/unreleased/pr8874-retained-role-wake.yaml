@@ -1,0 +1,5 @@
+kind: Added
+body: |-
+  A role message sent while no session holds the role raises one wake report once its keep is decided, marked kept when its copy was stored, in place of the report before the keep.
+custom:
+  Issue: pr8874

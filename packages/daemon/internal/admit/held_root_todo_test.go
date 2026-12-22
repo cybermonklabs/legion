@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The daemon applies one Dispatch event through both handlers, the engine first and admission
@@ -48,7 +49,7 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	newEngine := func() *workflow.Engine {
 		return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, quiet)
+			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, quiet, workflowtest.Core)
 	}
 	todo := func(key, parent, rank string, seq int64, handedOver bool) intake.DispatchIssue {
 		return intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
@@ -127,7 +128,9 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 	// carries.
 	handOverHeldChild := func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine *workflow.Engine) record.Hold {
 		t.Helper()
-		until := fixedNow.Add(time.Hour)
+		// The hand-over row stands only once the root's linger has ended: the linger's expiry
+		// writes it (workflow's lingerExpired).
+		until := fixedNow.Add(-time.Minute)
 		parent := root
 		hold := record.Hold{From: phase.Testing, Reason: record.HoldEscalated}
 		inTx(t, pool, func(tx pgx.Tx) {

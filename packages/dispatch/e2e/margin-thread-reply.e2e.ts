@@ -64,8 +64,7 @@ async function sendReply(card: Locator, body: string): Promise<{ field: Locator;
   return { field, form };
 }
 
-// @pr: A write on the wire: somebody else's Resolve under an open margin reply must keep that reply's draft and refusal.
-test("a margin thread someone else resolves while its reply is out keeps the reply's draft and refusal @pr", async ({
+test("a margin thread someone else resolves while its reply is out keeps the reply's draft and refusal", async ({
   browser,
 }) => {
   const { comments, first, issueKey } = await seed("Resolved under a margin reply");

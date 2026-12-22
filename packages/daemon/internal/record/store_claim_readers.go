@@ -7,9 +7,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -331,19 +331,26 @@ func (s *Postgres) ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Toke
 	return session, plan.AgentID(agent), nil
 }
 
-// IssueClaim is one stored claim of an issue: its token, which names its agent, and its stored
-// role, the role of the step its agent runs or ran last.
+// IssueClaim is one stored claim of an issue: its token, which names its agent, its stored role,
+// the role of the step its agent runs or ran last, and whether its agent began a turn (Turned): the
+// supervisor stamps each turn's start on the claim, in claims.turn_started_at, which only
+// Store.PutClaimStep writes and never clears, and in claims.last_turn_start, which each write of
+// the claim carries as its machine holds it. So a claim with neither ran no turn since store
+// migration 20261107052815_claim_step_record added turn_started_at.
 type IssueClaim struct {
 	Token        claim.Token
 	Role         claim.Role
 	SessionAgent plan.AgentID
+	Turned       bool
 }
 
 // IssueClaims is every stored claim of issue in project, the claims' project token as
-// claims.project holds it, in any state, with its stored role and session agent, ordered by token.
-// Several claims may work steps of the same role. Each is identified by its stored run's claim.
+// claims.project holds it, in any state, with its stored role, session agent and whether it ever
+// began a turn, ordered by token. Several claims may work steps of the same role. Each is
+// identified by its stored run's claim.
 func (s *Postgres) IssueClaims(ctx context.Context, tx pgx.Tx, project, issue string) ([]IssueClaim, error) {
-	rows, err := tx.Query(ctx, `select token, role, session_agent from claims where project = $1 and issue = $2 order by token`, project, issue)
+	rows, err := tx.Query(ctx, `select token, role, session_agent, (last_turn_start is not null or turn_started_at is not null)
+		from claims where project = $1 and issue = $2 order by token`, project, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the claims of %s: %w", issue, err)
 	}
@@ -351,10 +358,11 @@ func (s *Postgres) IssueClaims(ctx context.Context, tx pgx.Tx, project, issue st
 	var claims []IssueClaim
 	for rows.Next() {
 		var token, role, sessionAgent string
-		if err := rows.Scan(&token, &role, &sessionAgent); err != nil {
+		var turned bool
+		if err := rows.Scan(&token, &role, &sessionAgent, &turned); err != nil {
 			return nil, fmt.Errorf("read the claims of %s: %w", issue, err)
 		}
-		claims = append(claims, IssueClaim{Token: claim.Token(token), Role: claim.Role(role), SessionAgent: plan.AgentID(sessionAgent)})
+		claims = append(claims, IssueClaim{Token: claim.Token(token), Role: claim.Role(role), SessionAgent: plan.AgentID(sessionAgent), Turned: turned})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the claims of %s: %w", issue, err)
@@ -553,18 +561,36 @@ func SessionHeld(ctx context.Context, tx pgx.Tx, project string, token claim.Tok
 	return held == len(distinct), nil
 }
 
-// RecentClaimIssues is every issue of the Dispatch project whose key starts `<project>-` and
-// that has a claim that holds its role (roleHoldingStates), or a claim that changed at or after
-// since (claims.updated_at, which every claim write sets), in key order. The boot publishes each
-// of them, for what a release that published nothing, or published another set, left: the ones
-// whose role is held because a daemon that starts over their sessions has not published them yet,
-// a claim the idle release suspended under a release that left it out of the set among them, and
-// the recent ones because that release ended claims and published none of those ends.
-func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since time.Time) ([]string, error) {
-	rows, err := tx.Query(ctx, `select distinct issue from claims
-		where starts_with(issue, $1 || '-')
-			and (updated_at >= $2 or (state, suspended_by) in (select * from unnest($3::text[], $4::text[])))
-		order by issue`, dispatchProject, since, roleHoldingStates, roleHoldingSources)
+// RecentClaimIssues finds the shown claims' issues whose role is held or changed recently.
+// The issue-prefix range also includes claims held under another project token.
+func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since, now time.Time) ([]string, error) {
+	project, err := claim.ProjectToken(dispatchProject)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `with roots as materialized (select distinct key from (`+storetext.ShownRoots+`) selected_roots),
+			live_issues as materialized (
+				select c.issue from claims c
+				where not c.retired and strpos(c.issue, '-') > 0 and c.issue collate "C" >= ($2 || '-') collate "C"
+					and c.issue collate "C" < ($2 || '.') collate "C"
+					and (c.updated_at >= $4 or (c.state, c.suspended_by) in (select * from unnest($5::text[], $6::text[])))
+				order by c.issue collate "C"
+			)
+			select distinct issue from (
+				select issue from live_issues
+				union all
+				select c.issue from roots cross join lateral (
+					select key from issues where tree = roots.key and project = $2 offset 0
+				) i cross join lateral (
+					select issue, updated_at from claims where issue collate "C" = i.key collate "C"
+						and strpos(issue, '-') > 0 and retired offset 0
+				) c where starts_with(c.issue, $2 || '-') and c.updated_at >= $4
+				union all
+				select c.issue from tree_lifecycles l cross join lateral (
+					select issue, updated_at from claims where tree = l.tree and retired offset 0
+				) c where l.project = $1 and l.authority = 'operator' and l.cleanup_confirmed_at is null
+					and starts_with(c.issue, $2 || '-') and c.updated_at >= $4
+			) shown order by issue`, project, dispatchProject, now, since, roleHoldingStates, roleHoldingSources)
 	if err != nil {
 		return nil, fmt.Errorf("read the issues of %s with a recent claim: %w", dispatchProject, err)
 	}

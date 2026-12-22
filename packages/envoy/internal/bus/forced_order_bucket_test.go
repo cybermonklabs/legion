@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/forcedorder"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // forcedMetaParked is how long the bucket row keeps the meta leader's meta layer parked after the
@@ -125,7 +126,7 @@ func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *t
 		api = append(api, hold)
 		mu.Unlock()
 	}
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	id := "ses_forced_bucket_applied"
 	agent := contracts.LegacyAgentSubject(id)
 	seqs := r.publish(t, agent, 2)

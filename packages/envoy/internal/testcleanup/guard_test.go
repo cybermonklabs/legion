@@ -16,13 +16,16 @@ import (
 )
 
 // guarded are the directories, from the module root, whose Go files register every cleanup through
-// Add: the Dispatch API's tests, the document service's tests and the helpers they share. A cleanup
-// registered there with t.Cleanup is held by testing until the package's last parallel test ends,
-// with all it captured. Each directory is read with every directory below it.
+// Add: the Dispatch API's tests, the document service's tests and the helpers they share, the
+// broker and Google stand-ins among them. A cleanup registered there with t.Cleanup is held by
+// testing until the package's last parallel test ends, with all it captured. Each directory is read
+// with every directory below it.
 var guarded = []string{
+	"internal/ciphertoken/ciphertokentest",
 	"internal/dispatch/api",
 	"internal/dispatch/docs",
 	"internal/dispatch/store/storetest",
+	"internal/dispatch/xidwindowtest",
 }
 
 // The API and document tests and their helpers use no Cleanup method: they register a cleanup with

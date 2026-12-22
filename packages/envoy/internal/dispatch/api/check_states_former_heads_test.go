@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // check_states_former_heads_test.go holds the former heads of an issue's open pull requests
@@ -123,7 +124,7 @@ func (r *marksRig) settle(t *testing.T) []checkStatesEvent {
 // at it or that were at it.
 func (r *marksRig) subjects(t *testing.T, issue string) map[string][]int {
 	t.Helper()
-	computed, err := r.settler.compute(store.WithTransactionTracking(t.Context()), issue)
+	computed, err := r.settler.compute(poolguard.WithTransactionTracking(t.Context()), issue)
 	if err != nil {
 		t.Fatalf("compute the states of %s: %v", issue, err)
 	}
@@ -226,8 +227,8 @@ func abbreviated(commits []string) []string {
 // and one former head; and a result's commit alone makes none. Each record of a former head marks
 // the pull request's issue, and the settler computes and publishes the issue's states at exactly
 // the open head and the former heads, a head both being one subject. Each case runs in a rig of
-// its own, so no case's heads are another's. Each fails at main, where no write records a former
-// head and no settler publishes.
+// its own, so no case's heads are another's. Each fails where no write records a former head, and
+// each case that waits for a state fails at a settler that appends no check.state_changed.
 func TestAFormerHeadIsAHeadAPushEventNamed(t *testing.T) {
 	t.Parallel()
 	const repo = marksOwnRepo
@@ -342,8 +343,9 @@ func TestAFormerHeadIsAHeadAPushEventNamed(t *testing.T) {
 // former head another pull request's open head shares marks the issue from the reopen alone, and a
 // close of a pull request an issue links marks that issue; each publishes the head's new state
 // from that write alone. The settler computes and publishes states at exactly the heads each
-// write leaves. Each case runs in a rig of its own. Each fails at main, where no write records a
-// former head or bounds a lifetime, and no settler publishes.
+// write leaves. Each case runs in a rig of its own. Each fails where no write records a former head
+// or bounds a lifetime, and each case that waits for a state fails at a settler that appends no
+// check.state_changed.
 func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 	t.Parallel()
 	const repo = marksOwnRepo
@@ -601,8 +603,9 @@ func wantNoStateAt(t *testing.T, what string, database *store.Store, issue, repo
 // holds k3's run in progress when #70 moves; the run at H2 concludes with success, and k3 at H2 is
 // published yes while k3 at H1 stays no for not_completed: a later head's result never counts at a
 // former head. One pass of the CI reconcile then asks GitHub nothing about H1 and leaves its
-// record as it was, since H1 is no open pull request's head. It fails at main, where no settler
-// keeps a former head.
+// record as it was, since H1 is no open pull request's head. It fails where no settler keeps a
+// former head, and its cases that wait for a state fail at a settler that appends no
+// check.state_changed.
 //
 // With the delivery intake and the listener running, the rows after them hold the CI reconcile to
 // the former head too:
@@ -625,8 +628,7 @@ func wantNoStateAt(t *testing.T, what string, database *store.Store, issue, repo
 //     #71, open at H1, which holds another job: the settler schedules a mark at #70's key's expiry,
 //     and once it expires k3 at H1 is no longer yes.
 func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
-	// Not parallel: rows 5a and 5b must read their records before ciShortTTL.
-	// Every child calls t.Parallel() first and runs only beside this parent's other children.
+	t.Parallel()
 	t.Run("a fail at the tested head after a move", func(t *testing.T) {
 		t.Parallel()
 		rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -875,27 +877,28 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 	}
 	t.Run("5a the record of a published former head expires with no other write", func(t *testing.T) {
 		t.Parallel()
-		rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{ciTTL: ciShortTTL})
+		rig := newCheckStatesRig(t, checkStatesWithCI)
 		rig.ci.webhook(ciSettlementOwner, ciSettlementName, 70, eachHeadH1, checkStatesJob, 701, "completed", "success", ciRunCompletedAt)
 		pushHead(t, rig.database, ciJobRepository, 70, "", eachHeadH1, rig.issue, formerSecond(0))
 		wantCISuccess(t, "k3 at H1", eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1), eachHeadH1)
 		pushHead(t, rig.database, ciJobRepository, 70, eachHeadH1, eachHeadH2, rig.issue, formerSecond(10))
 		settleOwed(t, rig)
 		wantFutureMark(t, rig, rig.ci.expiresAt(ciSettlementOwner, ciSettlementName, 70, eachHeadH1).Add(time.Second))
+		rig.expireKey(t, ciSettlementOwner, ciSettlementName, 70, eachHeadH1)
 		wantEvents(t, "the former head H1 once its record expired", eventsOfCheck(settleWhenDue(t, rig), "k3", eachHeadH1),
 			stateWant{"k3", eachHeadH1, "unknown", "read_failed"})
 	})
 	t.Run("5b a former pull request's key expires beside an open one's at the same head", func(t *testing.T) {
 		t.Parallel()
-		rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{ciTTL: ciShortTTL})
+		rig := newCheckStatesRig(t, checkStatesWithCI)
 		rig.ci.webhook(ciSettlementOwner, ciSettlementName, 70, eachHeadH1, checkStatesJob, 701, "completed", "success", ciRunCompletedAt)
-		awaitPutsApart(t, rig.ci, ciSettlementOwner, ciSettlementName, 70, eachHeadH1)
 		rig.ci.webhook(ciSettlementOwner, ciSettlementName, 71, eachHeadH1, "other-job", 702, "completed", "success", ciRunCompletedAt)
 		pushHead(t, rig.database, ciJobRepository, 70, "", eachHeadH1, rig.issue, formerSecond(0))
 		pushHead(t, rig.database, ciJobRepository, 70, eachHeadH1, eachHeadH2, rig.issue, formerSecond(10))
 		pushHead(t, rig.database, ciJobRepository, 71, "", eachHeadH1, rig.issue, formerSecond(20))
 		wantCISuccess(t, "k3 at H1 from #70's key", eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1), eachHeadH1)
 		wantFutureMark(t, rig, rig.ci.expiresAt(ciSettlementOwner, ciSettlementName, 70, eachHeadH1).Add(time.Second))
+		rig.expireKey(t, ciSettlementOwner, ciSettlementName, 70, eachHeadH1)
 		at := eventsOfCheck(settleWhenDue(t, rig), "k3", eachHeadH1)
 		if len(at) != 1 || at[0].state() == "yes" {
 			t.Fatalf("k3 at H1 once #70's key expired: %v, want one event that is not yes", eventLines(at))
@@ -908,8 +911,8 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 // it (the attribution alone decides an issue's own repository's pull requests). A write that
 // changes only the repository the issue resolves to, to acme/widgets, marks the issue, and the
 // settler publishes its states at (acme/gadgets, H7), k3's from #71's record among them: through
-// the issue's own repo, its parent, its project and its project's default repository. It fails at
-// main, which has no settler.
+// the issue's own repo, its parent, its project and its project's default repository. It fails at a
+// settler that appends no check.state_changed.
 func TestARepositoryChangeAloneAdmitsALinkedHead(t *testing.T) {
 	t.Parallel()
 	const linked, h7 = "acme/gadgets", "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>...
+# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>...
 #
 # Runs the forced-order tests of each package on the hooked nats-server: every test named
 # TestForcedOrder…, built with -tags odatrace and -race, against a nats-server whose own code
@@ -11,10 +11,8 @@
 # a replace directive (go refuses an -overlay of a file in the module cache). A module of the
 # workspace (go.work) builds in a copy of the workspace file, with absolute `use` paths and the
 # replace added, so every other module version is the one CI's own build of it links, except
-# where the hooked version requires a later one: 2.10.29 adds go.uber.org/automaxprocs, and 2.15.3
-# raises github.com/antithesishq/antithesis-sdk-go, github.com/klauspost/compress,
-# github.com/nats-io/jwt/v2 and github.com/nats-io/nkeys to the releases its go.mod requires;
-# neither changes any other version. A workspace that does not use the module, or that replaces a
+# where the hooked version requires a later one: 2.10.29 adds go.uber.org/automaxprocs and
+# changes no other version. A workspace that does not use the module, or that replaces a
 # module with a directory, is refused. Replacements whose targets are module versions remain in
 # the copied workspace. A module whose go.mod replaces nats-server is refused because the hooked
 # copy would take the replacement's place.
@@ -27,8 +25,8 @@
 #   -C <module dir>  the Go module to test, as `go -C` takes it (relative to the caller's
 #                    directory); packages/envoy by default. The packages are relative to it.
 #   -server <v>      the nats-server the tests link; by default the version the build links
-#                    (2.15.1 today, the VM hub's), and 2.15.3, the clustered hub's, and
-#                    2.10.29 are the other hooked versions. A version testdata/hooked
+#                    (2.15.4 today, the clustered hub's), and 2.10.29 is the other hooked
+#                    version. A version testdata/hooked
 #                    has no directory for is refused, so a module that moves to a new
 #                    nats-server fails here until its hooks are ported, and so is an empty one,
 #                    so a step written `-server "$V"` with V unset does not test the default.
@@ -50,7 +48,7 @@
 # go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
 # never written. scripts/forced-order.test.sh holds it to these refusals.
 # The log shows Go's verbose output. The script keeps stdout from go test -json in
-# $RUNNER_TEMP/go-test-events/forced-order-*.jsonl for the job's artifact, or in its temporary
+# $RUNNER_TEMP/go-test-events/forced-order-*.jsonl where RUNNER_TEMP is set, or in its temporary
 # directory, removed on exit.
 set -euo pipefail
 
@@ -65,7 +63,7 @@ die() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>..." >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>..." >&2
   exit 2
 }
 
@@ -82,7 +80,7 @@ while [ $# -gt 0 ]; do
       ;;
     -server)
       [ $# -ge 2 ] || usage
-      [ -n "$2" ] || die "-server '' names no version: give 2.15.1, 2.15.3 or 2.10.29, or leave -server out for the version the build links"
+      [ -n "$2" ] || die "-server '' names no version: give 2.15.4 or 2.10.29, or leave -server out for the version the build links"
       server="$2"
       shift 2
       ;;
@@ -190,8 +188,8 @@ done
 # directory and fetches nothing. `go mod download` fetches the module's zip whenever the cache holds
 # none (cmd/go/internal/modcmd/download.go calls DownloadZip), and the CI caches are saved without
 # their zips (.github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips), so it would fetch
-# the zip on every run. It is the fallback, for a version no cache holds (-server 2.15.3 or
-# -server 2.10.29, which no build links). Both run from the work directory, where no go.mod is,
+# the zip on every run. It is the fallback, for a version no cache holds (-server 2.10.29, which
+# no build links). Both run from the work directory, where no go.mod is,
 # so the module's own go.sum is not touched.
 source_dir="$(cd "$work" && GOWORK=off go list -m -json "$nats_server@v$server" 2>/dev/null | jq -r '.Dir // empty')" ||
   source_dir=""
@@ -258,7 +256,6 @@ if [ -n "${RUNNER_TEMP:-}" ]; then
   events_dir="$RUNNER_TEMP/go-test-events"
   mkdir -p "$events_dir"
 fi
-# go_cpu_record.py's RANDOM_INVOCATIONS reads this filename's shape.
 events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
 run_forced_order_tests() {
   "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder' "$@"

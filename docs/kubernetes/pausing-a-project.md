@@ -34,7 +34,7 @@ Four gates hold the project's work:
 - no task leaves for a role but the controller, so a task that a claim holds stays with that claim, the retry of a turn that a provider refused included (`sendPending`, `internal/supervise/delivery.go`);
 
 - no outbox row that launches a role, hands it a task or a message, or starts or ends a production check's look is claimable (`pauseHolds`, `internal/record/outbox.go`).
-  These are the `supervise` rows whose op is `start`, and the rows of the kinds `notice`, `phase_ended`, `hook_prompt`, `cap_prompt` (a kept prompt to an agent of a task, the review round cap's among them), `role_message`, `update_ask`, `merge_forward`, `merge_queue_removal`, `check_wake`, `check_look` and `check_bound`.
+  These are the `supervise` rows whose op is `start`, and the rows of the kinds `notice`, `phase_ended`, `hook_prompt`, `cap_prompt` (a kept prompt to an agent of a task), `role_message`, `update_ask`, `merge_forward`, `merge_queue_removal`, `check_wake`, `check_look` and `check_bound`.
   A held row takes no lease, so it keeps its place and spends no retry.
 
 **What still runs.**
@@ -107,8 +107,9 @@ These rules pass over it:
   That read counts every visible jj commit, a side head that no working copy and no bookmark reaches among them.
   It counts every commit Git reaches from a ref outside jj's own `refs/jj/*` as well: a ref that jj never imported, each Git worktree's `HEAD`, and each entry of the `refs/stash` reflog.
   It counts no commit that origin's branches or tags reach, and no commit with no change and no description.
+  Git, which reads each commit's parents from the commit itself, decides which of jj's commits those refs reach, since jj records a commit it read while `.git/shallow` listed it with no parent; on a shallow clone whose Git lacks part of the history origin's refs reach, a read that still finds work cannot be made (`lessGitReaches` and `historyWhole`, `internal/workspace/work.go`).
   jj's hidden commits, the rewritten, abandoned and undone ones that only `refs/jj/*` keep, are not counted, and go with the disk.
-  A commit that a fetch left visible after origin rewrote or deleted a branch counts too, since the read cannot tell it from a side head a role made, so a disk that holds one keeps its pod (`unowned_unpushed_work`).
+  A commit that a fetch left visible after origin rewrote or deleted a branch counts too, since this read does not tell it from a side head a role made, so a disk that holds one keeps its pod (`unowned_unpushed_work`).
   The launcher runs Git's plumbing alone for that read, with no pager, no signature check, no file monitor and no lazy fetch, so no program that a role writes into the clone's Git configuration runs as the launcher.
   No replace ref, entry of `shallow` or commit-graph file in the clone changes which parents the read walks (`gitReadOptions`, `internal/workspace/work.go`), and no entry of `info/grafts` does either, since the read names a graft file that does not exist (`launcherReadEnv`, `internal/launcher/workspaceread.go`).
   The read trusts the rest of the clone, which a role can also write: its objects, its refs under `refs/remotes/origin` and jj's own view of the commits (`ReadAllWork` says what each could hide).

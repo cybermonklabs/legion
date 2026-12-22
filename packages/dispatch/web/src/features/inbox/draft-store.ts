@@ -62,6 +62,10 @@ export interface DraftStore<D = string> {
    *  since what a field hands it meanwhile - the shell going, its fields with it - is theirs too.
    *  Another person's drafts, and what the tab keeps for them, stay. */
   signedOut(login: string): void;
+  /** Calls `listener` whenever the key's draft changes, until the function it answers is called:
+   *  what a host that reads the draft at its own times (`answer-drafts.ts`, `AnswerWords`)
+   *  subscribes with. */
+  subscribe(key: string, listener: () => void): () => void;
   /** The key's draft and its setter; the component re-renders whenever any field for that key
    *  changes it. An updater reads the draft as it is now, so a text added when an upload lands
    *  never overwrites what another upload or a keystroke put there since the render that
@@ -443,6 +447,7 @@ export function draftStore<D>(
         }
       }
     },
+    subscribe,
     useDraft,
     useSelected,
   };

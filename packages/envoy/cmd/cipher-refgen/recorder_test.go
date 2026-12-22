@@ -12,10 +12,10 @@ import (
 )
 
 // refusalBase is a tree holding the three packages checkRefusalWrites reads, each declaring its
-// registered writers and, for proxy, the forwarding writes the rule leaves out, whose own
-// bodies write their status parameters. It writes no refusal outside them: the 201 and the 502
-// that served and unreachable pass as a status parameter are no 4xx, and Register's pointer to a
-// ServeMux builds none.
+// registered writers and, for api and proxy, the forwarding writes the rule leaves out, whose own
+// bodies write their status parameters, carried's a status no constant names. It writes no
+// refusal outside them: the 201 and the 502 that served and unreachable pass as a status
+// parameter are no 4xx, and Register's pointer to a ServeMux builds none.
 var refusalBase = map[string]string{
 	apiDir + "/server.go": `package api
 
@@ -33,7 +33,13 @@ func writeLifetimeRefusal(w http.ResponseWriter, status int, code, msg string, m
 
 func writeSuccessorRefusal(w http.ResponseWriter, status int, code, msg string, end any) { writeJSON(w, status) }
 
+func writeSessionRefusal(w http.ResponseWriter, status int, code, msg string, refusal any) { writeJSON(w, status) }
+
 func writeJSON(w http.ResponseWriter, status int) { w.WriteHeader(status) }
+
+func writeCarried(w http.ResponseWriter, status int) { w.WriteHeader(status) }
+
+func carried(w http.ResponseWriter, r *http.Request) { writeCarried(w, len(r.URL.Path)) }
 
 func served(w http.ResponseWriter) {
 	status := http.StatusCreated

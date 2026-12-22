@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -19,7 +20,7 @@ func TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0(t *testing.T) {
 	t.Parallel()
 	serverURL := strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv))
 	if serverURL == "" {
-		t.Skip(storetest.DatabaseURLEnv + " is not set")
+		testdb.SkipOutsideCI(t, "%s is not set", storetest.DatabaseURLEnv)
 	}
 	ctx := t.Context()
 	admin, err := pgx.Connect(ctx, testdb.WithConnectDeadline(t, serverURL))
@@ -73,7 +74,7 @@ func TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0(t *testing.T) {
 		return installed
 	}
 
-	options := dispatchOptions{Binary: cmdtest.Build(t, "envoy-dispatch")}
+	options := dispatchOptions{Binary: cmdtest.Build(t, "envoy-dispatch", serverTag)}
 	first := startDispatchProcessWith(t, databaseURL, options)
 	first.waitHealthy(t)
 	installed := readAfterBoot("first boot")
@@ -102,13 +103,13 @@ func TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds(t *testing.T) {
 		{
 			name:     "extension files missing",
 			variable: "DISPATCH_TEST_NO_TEXTSEARCH_DATABASE_URL",
-			sqlstate: "SQLSTATE 0A000",
+			sqlstate: "SQLSTATE " + pgerrcode.FeatureNotSupported,
 			postgres: "is not available",
 		},
 		{
 			name:     "library not preloaded",
 			variable: "DISPATCH_TEST_TEXTSEARCH_NOT_PRELOADED_DATABASE_URL",
-			sqlstate: "SQLSTATE P0001",
+			sqlstate: "SQLSTATE " + pgerrcode.RaiseException,
 			postgres: "pg_textsearch library not loaded",
 		},
 	} {

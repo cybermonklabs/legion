@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
@@ -280,19 +279,16 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	// The whole state shows the claims of every issue the daemon records, so it reads every claim
-	// of the project, in one statement through claims_project (store.EveryClaimOfProjectTx).
-	claims, err := s.store.EveryClaimOfProjectTx(ctx, tx, s.projectToken)
-	if err != nil {
-		return api.State{}, nil, err
-	}
-	records := projectRecords{Store: s.records, project: s.project}
-	// The state's now is the daemon's one clock, which the wakes' stuck clocks are judged against;
-	// a source a test builds by hand reads the wall clock.
+	// The clock used for the claim selection is the same clock the projection sees.
 	now := time.Now().UTC()
 	if s.now != nil {
 		now = s.now().UTC()
 	}
+	claims, err := s.store.ShownClaimsTx(ctx, tx, s.projectToken, s.project, now)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	records := projectRecords{Store: s.records, project: s.project}
 	// What nothing will wake, judged before the projection and handed to it: an issue whose
 	// claim is stranded carries that answer on its own view (api.WhyView), and the judgement is
 	// the daemon's own over the store, the gated steps and the released wakes, which
@@ -385,6 +381,22 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	for key, records := range releases {
 		if view, shown := state.Issues[key]; shown {
 			view.PodReleaseRecords = new(api.PodReleaseRecordsViewOf(records))
+			state.Issues[key] = view
+		}
+	}
+	// The reviews the daemon submitted for each shown issue's claims (record.SubmittedReview), one
+	// statement for them all, so an issue's entry here equals its record (Record).
+	keys := make([]string, 0, len(state.Issues))
+	for key := range state.Issues {
+		keys = append(keys, key)
+	}
+	submitted, err := s.records.SubmittedReviewsOf(ctx, tx, keys)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	for key, reviews := range submitted {
+		if view, shown := state.Issues[key]; shown {
+			view.SubmittedReviews = api.SubmittedReviewViewsOf(reviews)
 			state.Issues[key] = view
 		}
 	}
@@ -498,7 +510,7 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 		Experiments: s.experiments, Stranded: stranded, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
 		ClaimsOf: func(issues []record.Issue, live map[string]struct{}) ([]supervise.Claim, error) {
-			return s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.recordIssues(key, issues, live))
+			return s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.project, now, s.recordIssues(key, issues, live))
 		},
 	})
 	if err != nil {
@@ -529,6 +541,11 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 	if len(releases.Observations) > 0 || len(releases.Confirmations) > 0 {
 		view.PodReleaseRecords = new(api.PodReleaseRecordsViewOf(releases))
 	}
+	submitted, err := s.records.SubmittedReviewsOf(ctx, tx, []string{key})
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	view.SubmittedReviews = api.SubmittedReviewViewsOf(submitted[key])
 	state.Issues[key] = view
 	placing, err := s.placingClaims(ctx, tx, caller)
 	if err != nil {
@@ -609,13 +626,13 @@ func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []sup
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	claims, err := s.store.EveryClaimOfProjectTx(ctx, tx, s.projectToken)
-	if err != nil {
-		return api.State{}, nil, err
-	}
 	now := time.Now().UTC()
 	if s.now != nil {
 		now = s.now().UTC()
+	}
+	claims, err := s.store.ShownClaimsTx(ctx, tx, s.projectToken, s.project, now)
+	if err != nil {
+		return api.State{}, nil, err
 	}
 	observed, err := projection.Observe(ctx, projection.ObservedInputs{
 		Tx: tx, Store: projectRecords{Store: s.records, project: s.project}, Project: s.project,

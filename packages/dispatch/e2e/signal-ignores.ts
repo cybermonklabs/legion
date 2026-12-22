@@ -19,9 +19,8 @@ import { readFileSync } from "node:fs";
 import { constants } from "node:os";
 
 /** The `SigIgn` mask that `status`, the text of a `/proc/<pid>/status`, holds: bit N-1 set for each
- *  signal N the process ignores. Undefined where there is no text or no such line. Exported for
- *  e2e/__tests__/signal-ignores.test.ts. */
-export function ignoreMask(status: string | undefined): bigint | undefined {
+ *  signal N the process ignores. Undefined where there is no text or no such line. */
+function ignoreMask(status: string | undefined): bigint | undefined {
   const mask = status === undefined ? undefined : /^SigIgn:\s*([0-9a-f]+)\s*$/m.exec(status)?.[1];
   return mask === undefined ? undefined : BigInt(`0x${mask}`);
 }

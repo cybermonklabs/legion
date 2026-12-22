@@ -8,8 +8,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A role route's forward whose holder a mention of the comment delivered to carries that
@@ -49,7 +49,7 @@ func TestAForwardKeyedByADeliveredMentionSkipsTheWaitForAnUnnamedMention(t *test
 	const first = "mentioned-first-whose-attempt-is-past-its-lease"
 	const second = "mentioned-second-whose-attempt-is-past-its-lease"
 	const holder = "ses_holds_the_routed_role_and_its_mention_landed"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	firstTarget, secondTarget := "role:"+first, "role:"+second
 	holderTarget := "session:" + holder
 	route := "role:" + routed
@@ -150,7 +150,7 @@ func TestAForwardKeyedByAFailedMentionStillWaitsForAnUnnamedMention(t *testing.T
 	const first = "mentioned-first-whose-attempt-is-past-its-lease"
 	const second = "mentioned-second-whose-attempt-is-past-its-lease"
 	const holder = "ses_holds_the_routed_role_and_its_mention_failed"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	firstTarget, secondTarget := "role:"+first, "role:"+second
 	holderTarget := "session:" + holder
 	route := "role:" + routed

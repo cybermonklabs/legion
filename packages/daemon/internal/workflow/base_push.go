@@ -7,8 +7,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // PullRequestKey names one pull request by its repository, as the record's row spells it, and its
@@ -62,7 +62,13 @@ func keyOf(pr record.PullRequest) PullRequestKey {
 // Only the walk still has the previous base commit that distinguishes a new push from a
 // redelivery. It collects all the reads and queues them after the transaction commits so the
 // daemon reads the pull requests in GraphQL batches instead of one REST call per pull request.
+//
+// Every push it applies is told to Config.BasePushed on the commit, before the lookup, so a push to
+// a branch no pull request is on is told as well.
 func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) (intake.Result, error) {
+	if e.cfg.BasePushed != nil {
+		pg.OnCommit(ctx, func() { e.cfg.BasePushed(fact.Repo, fact.Branch, fact.Before, fact.After) })
+	}
 	open, err := e.store.OpenPullRequestsOnBase(ctx, tx, fact.Repo, fact.Branch)
 	if err != nil {
 		return intake.Result{}, err
@@ -113,7 +119,7 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 	}
 	if len(owed) > 0 {
 		repo, base := fact.Repo, fact.Branch
-		store.OnCommit(ctx, func() { e.cfg.ReadBaseMergeStates(repo, base, owed) })
+		pg.OnCommit(ctx, func() { e.cfg.ReadBaseMergeStates(repo, base, owed) })
 	}
 	return intake.Result{}, nil
 }

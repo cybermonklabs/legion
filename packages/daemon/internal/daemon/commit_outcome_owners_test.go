@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -175,7 +176,7 @@ func recordWakes(w *workflowRuntime, keys ...record.LaneKey) []func() int {
 		lanes[key] = lane
 		landed[i] = func() int { return len(lane.wake) }
 	}
-	w.outboxWake.Store(&outbox{running: true, lanes: lanes})
+	w.outboxWake.Store(&outbox{running: true, lanes: lanes, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now})
 	return landed
 }
 
@@ -413,7 +414,7 @@ func unownedReleaseUnknown(t *testing.T) {
 	fired := fault.Cut("insert into issue_releases", testdb.CutAfterCommitRefusing)
 	rig.w.releaseUnownedPods(context.Background())
 	testdb.Met(t, fired)
-	if !strings.Contains(logs.String(), store.ErrCommitOutcomeUnknown.Error()) {
+	if !strings.Contains(logs.String(), pg.ErrCommitOutcomeUnknown.Error()) {
 		t.Errorf("the pass's log names no unknown outcome: %q", logs.String())
 	}
 	if got := count(logs, "decided=1 released=0"); got != 1 {
@@ -448,7 +449,7 @@ func releaseCancelUnknown(t *testing.T) {
 		t.Fatalf("run the outbox: %v", err)
 	}
 	testdb.Met(t, fired)
-	if !strings.Contains(rig.logs.String(), store.ErrCommitOutcomeUnknown.Error()) {
+	if !strings.Contains(rig.logs.String(), pg.ErrCommitOutcomeUnknown.Error()) {
 		t.Errorf("the row's failure names no unknown outcome: %q", rig.logs.String())
 	}
 	if got := rig.holdRows(t); got != 1 {
@@ -522,7 +523,7 @@ func leftPodCloseUnknown(t *testing.T) {
 		t.Fatalf("run the outbox: %v", err)
 	}
 	testdb.Met(t, fired)
-	if !strings.Contains(rig.logs.String(), store.ErrCommitOutcomeUnknown.Error()) {
+	if !strings.Contains(rig.logs.String(), pg.ErrCommitOutcomeUnknown.Error()) {
 		t.Errorf("the row's failure names no unknown outcome: %q", rig.logs.String())
 	}
 	// The close's stop ends the planner's process, and its shim with it: a read made after that
@@ -639,8 +640,8 @@ func TestAWakeWhoseTakeOutcomeIsUnknownIsResumedByItsRetry(t *testing.T) {
 	fired := fault.Cut("insert into pod_resumes", testdb.CutAfterCommitRefusing)
 	_, _, err := rig.runner.wakeForDelivery(ctx, rig.token, "a notice of "+rig.issue.Key, 0)
 	testdb.Met(t, fired)
-	if !errors.Is(err, store.ErrCommitOutcomeUnknown) {
-		t.Fatalf("the wake whose take's outcome is unknown = %v, want store.ErrCommitOutcomeUnknown", err)
+	if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
+		t.Fatalf("the wake whose take's outcome is unknown = %v, want pg.ErrCommitOutcomeUnknown", err)
 	}
 	if got := rig.machine.Claim(); !got.Released() {
 		t.Fatalf("the claim after the failed wake = %s, want it still released", got.State)
@@ -886,7 +887,7 @@ func TestAPauseStopWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 		fired := r.fault.Cut(pauseStopMatch, testdb.CutAfterCommitRefusing)
 		err := r.stop()
 		testdb.Met(t, fired)
-		if !errors.Is(err, store.ErrCommitOutcomeUnknown) {
+		if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 			t.Fatalf("the stop whose outcome the store cannot say = %v, want ErrCommitOutcomeUnknown", err)
 		}
 		if !r.recorded() {

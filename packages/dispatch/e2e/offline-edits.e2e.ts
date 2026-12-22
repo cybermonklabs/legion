@@ -1,7 +1,9 @@
 /** @stack real document transport, IndexedDB recovery and read-only admissions */
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { createIssue, createProject, getArtifactText, patchIssue } from "./api";
+import { admittedSocket, lastSocket, socketAnswers } from "./document-checks";
 import { connectedDot, documentEditor, documentTransport, typeAtEnd } from "./editor";
+import { pendingEditRows } from "./kept-edits";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -26,6 +28,9 @@ async function reconnectNow(page: Parameters<typeof documentTransport>[0]): Prom
   await expect(connectedDot(page)).toHaveText("connected");
 }
 
+/** How many rows of the document `artifactId` the browser's store holds, in either key form: a
+ *  build before the kept rows keys a row by the document's id, and this tree's pages by `"\u0001"`
+ *  and the id (`packages/proof-editor/src/pending-edits.ts`). */
 async function pendingEditCount(page: Parameters<typeof documentTransport>[0], artifactId: string) {
   return page.evaluate(async (id) => {
     const database = await new Promise<IDBDatabase | undefined>((resolve, reject) => {
@@ -46,14 +51,15 @@ async function pendingEditCount(page: Parameters<typeof documentTransport>[0], a
       if (!database.objectStoreNames.contains("edits")) {
         return 0;
       }
-      return await new Promise<number>((resolve, reject) => {
-        const request = database
-          .transaction("edits", "readonly")
-          .objectStore("edits")
-          .count(IDBKeyRange.bound([id], [id, []]));
-        request.onerror = () => reject(request.error);
-        request.onsuccess = () => resolve(request.result);
+      const store = database.transaction("edits", "readonly").objectStore("edits");
+      const counts = [id, `\u0001${id}`].map((storedId) => {
+        const counted = Promise.withResolvers<number>();
+        const request = store.count(IDBKeyRange.bound([storedId], [storedId, []]));
+        request.onerror = () => counted.reject(request.error);
+        request.onsuccess = () => counted.resolve(request.result);
+        return counted.promise;
       });
+      return (await Promise.all(counts)).reduce((sum, count) => sum + count, 0);
     } finally {
       database.close();
     }
@@ -148,8 +154,7 @@ test("unsent edits are named, then cleared after acknowledgement and a connected
 
 // SLOW(>=2s): four document loads across two tabs, each with a Yjs restore of its own.
 // @webkit @firefox: IndexedDB-backed recovery, here two tabs' two connections to one store.
-// @pr: A two-context race: two disconnected tabs each restore their own held edit, once.
-test("two disconnected tabs restore each browser-held edit once @webkit @firefox @pr", async ({
+test("two disconnected tabs restore each browser-held edit once @webkit @firefox", async ({
   browser,
 }) => {
   const issue = await makeIssue();
@@ -202,10 +207,7 @@ test("two disconnected tabs restore each browser-held edit once @webkit @firefox
 });
 
 // SLOW(>=2s): three document loads, two status writes and two admissions decided at socket open.
-// @pr: The live document's admission: a read-only admission keeps the reader's edits until a later read-write reload.
-test("read-only admission preserves edits until a later read-write reload @pr", async ({
-  browser,
-}) => {
+test("read-only admission preserves edits until a later read-write reload", async ({ browser }) => {
   const issue = await makeIssue();
   const alice = await asUser(browser, "alice");
   const paragraph = "survives a read-only admission";
@@ -299,8 +301,15 @@ test("a reopened issue's page names no unsent edit before typing, and an edit ty
 });
 
 // SLOW(>=2s): two document loads with a Yjs sync each; the row's claim is about what the second
-// one finds in the tab's store, so neither load can go.
-test("an edit applied before its acknowledgement clears its row on reload", async ({ browser }) => {
+// one does with the rows the first left in the tab's store, so neither load can go.
+// The server applies the typed paragraph while the hold keeps every acknowledgement from the
+// page, the reloaded page's included. The reloaded page loads a document that already holds the
+// paragraph, but it cannot tell the server's copy from an edit of its own that a refusal may still
+// undo, so it sends each row's own bytes again and keeps the row until the server's answer to
+// those bytes reaches it.
+test("an edit applied before its acknowledgement keeps its row across a reload until the server answers the row's bytes", async ({
+  browser,
+}) => {
   const issue = await makeIssue();
   const alice = await asUser(browser, "alice");
   const paragraph = "applied before acknowledgement";
@@ -318,10 +327,32 @@ test("an edit applied before its acknowledgement clears its row on reload", asyn
     await expect
       .poll(() => pendingEditCount(page, issue.primary_artifact_id), PROBE)
       .toBeGreaterThan(0);
+    const rows = await pendingEditRows(page, issue.primary_artifact_id);
 
+    const socketBeforeReload = lastSocket(transport);
     await page.reload();
-    await expect.poll(() => pendingEditCount(page, issue.primary_artifact_id), PROBE).toBe(0);
+    const reloaded = await admittedSocket(transport, socketBeforeReload);
+    // The server has answered each row's bytes the reloaded page sent, and the hold keeps every
+    // answer from the page.
+    await expect
+      .poll(
+        () => {
+          const answered = new Set(
+            socketAnswers(transport, reloaded).flatMap(({ frame, status }) =>
+              status === undefined || frame.update === undefined
+                ? []
+                : [Buffer.from(frame.update).toString("hex")]
+            )
+          );
+          return rows.filter((row) => answered.has(Buffer.from(row.update).toString("hex"))).length;
+        },
+        { ...PROBE, message: "the server answered each row's bytes on the reloaded page's socket" }
+      )
+      .toBe(rows.length);
+    expect(await pendingEditCount(page, issue.primary_artifact_id)).toBeGreaterThan(0);
+
     await transport.releaseServerFrames();
+    await expect.poll(() => pendingEditCount(page, issue.primary_artifact_id), PROBE).toBe(0);
     expect((await getArtifactText(issue.primary_artifact_id)).markdown).toContain(paragraph);
   } finally {
     await alice.close();

@@ -72,7 +72,7 @@ func TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget(t *te
 	gate := hold.New(hold.Config{Access: keptBy(st, hanging.URL)})
 	base := introspector(served, held)
 	// introspect is base with the gate's verdict mapped onto it by oauth.HoldAnswer, the mapping
-	// oauth.Provider's withHold makes: withHold itself is reached only through Provider.Introspect
+	// oauth.Provider's withHold makes: withHold itself is reached only through Provider.IntrospectAs
 	// for a token the broker's own exchange stored, and the sessions here are this package's test
 	// sessions (introspector), which no broker store holds.
 	introspect := func(ctx context.Context, token string) (oauthwire.Introspection, error) {

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func TestAKeyedAgentsLookTaskEndsOnItsClaimWhenItsIssueRunsAgain(t *testing.T) {
@@ -65,7 +66,7 @@ func TestAStepStopSuspendsTheAgentThatRanTheStoppedStep(t *testing.T) {
 	}
 	seedStepWorker(t, pool, key, role, worker)
 	for _, token := range []claim.Token{worker, other} {
-		m, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key, Role: role,
+		m, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key, Role: role,
 			State: supervise.StateQueued}, "")
 		if err != nil {
 			t.Fatal(err)
@@ -75,7 +76,7 @@ func TestAStepStopSuspendsTheAgentThatRanTheStoppedStep(t *testing.T) {
 		}
 		readyClaimAs(t, sup, token, role, "ses-"+string(token))
 	}
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	result, err := intake.ApplyFact(ctx, pool, "test", "stop", intake.TaskStopped{Issue: key, Task: "a", By: architect}, engine)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("stop task = %+v, %v; want applied", result.Refusal, err)

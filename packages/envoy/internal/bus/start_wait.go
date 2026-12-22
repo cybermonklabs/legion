@@ -65,8 +65,8 @@ func (s streamStep) awaitsApply() bool {
 // its port answering "starting". No shorter bound decides the result: how long an election takes
 // depends on the machine and on the election's own timers.
 //
-// The guard is three times the slowest such wait measured under load, the sizing docs/testing.md
-// gives a bound of this kind. On 2026-11-17, on a dev box with 288 CPUs at a one-minute load of
+// The guard is three times the slowest such wait measured under load.
+// On 2026-11-17, on a dev box with 288 CPUs at a one-minute load of
 // 1,375 to 2,125, fresh three-member clusters of nats-server v2.15.1 were raised and created 64 at a
 // time. In 400 raises of a one-copy bucket to three copies, the stream had a leader and every copy
 // was current at most 5.1 s after the raise was answered, and a create of a three-copy bucket was
@@ -166,7 +166,7 @@ func leaderless(info *nats.StreamInfo) bool {
 // and nats.go sends it once, so its caller waits out its whole bound for an acknowledgement that
 // never comes and the stream holds nothing: the first publish after a raise to three copies failed
 // so (envoy-go-race job 139083337221). The four releases read for this, v2.11.12, v2.12.4,
-// v2.14.0 and v2.15.1 (the first of each line natsversion.FixedReleases admits, and the VM hub's),
+// v2.14.0 and v2.15.1 (the first of each line natsversion.FixedReleases admits),
 // set LeaderSince at that one point and nowhere else; v2.11.8's Raft node keeps no such time. The
 // wait assumes a server that sets it: a program checks its server against that floor only after
 // its bus start has run, so on a server that never reports LeaderSince a wait on a stream of more
@@ -445,8 +445,8 @@ func unansweredUntil(sends int, last, ended error) error {
 // STREAM.INFO) before it takes that read as lost and reads again (readAgain, awaitStream). A read
 // a member answers takes milliseconds, and a read it loses never gets an answer at all, so the
 // caller's own JetStream wait, ten seconds, held the start that long after the fact it waited for
-// was already true. It is three times the slowest answer measured, the sizing docs/testing.md gives
-// a bound of this kind: on 2026-11-17, on a dev box with 288 CPUs at a one-minute load of 566 to
+// was already true. It is three times the slowest answer measured:
+// on 2026-11-17, on a dev box with 288 CPUs at a one-minute load of 566 to
 // 685, 448 fresh three-member clusters of nats-server v2.15.1, 64 and then 128 at a time, each had
 // another start's three-copy create land with its first leader election held 11 s, and a start on
 // another member read the stream every 25 ms until it had had a leader for 2 s. Of 167,230 reads,

@@ -21,5 +21,4 @@ go_test(
     name = "benchtime_test",
     srcs = ["benchtime_test.go"],
     embed = [":benchtime"],
-    tags = ["native-envoy-go"],
 )

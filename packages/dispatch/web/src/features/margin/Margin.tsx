@@ -3,6 +3,7 @@ import { useLocation } from "react-router-dom";
 
 import { armOnPress } from "../../components/focus-place";
 import { abortOnReaderAct } from "../../components/reader-acts";
+import { useColumnSide } from "../../hooks/useColumnEdges";
 import { detailsBackdrop25, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderDefault,
@@ -60,8 +61,8 @@ export function Margin({
   const model = useMarginSheet(addressActs);
   const {
     columnShown,
+    draws,
     drawer,
-    hasMargin,
     isCompactViewport,
     railShown,
     width: marginWidth,
@@ -130,7 +131,7 @@ export function Margin({
   // preference is untouched, so it returns as they left it on the next issue or document.
   // `routeHasMargin` is the one answer the shell reserves its gutter from too. A send the margin
   // had out when the reader left is the held-send store's, which keeps it for their return.
-  if (!isCompactViewport && !hasMargin) {
+  if (!draws) {
     return null;
   }
 
@@ -277,6 +278,10 @@ function DetailsDrawer({
   const box = useRef<HTMLElement | null>(null);
   const { open, page, setOpen } = drawer;
   useDetailsFocusKeeper(box, open);
+  // Open beside the page, Details stands over its right side, which the page makes no room for:
+  // the page's column ends at Details' edge, so the floats placed against it cover none of
+  // Details (`useColumnSide`). On a phone it is a dialog over the whole page.
+  useColumnSide(box, open && !isPhoneViewport);
   // The shell hands a new `setOpen` whenever its drawer changes - a new `page` among them - so
   // the effects below read the latest through these refs and run on `open` alone: a drawer that
   // stays open neither moves the focus nor records a new opener.

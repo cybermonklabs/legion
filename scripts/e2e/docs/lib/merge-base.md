@@ -1,16 +1,13 @@
 # lib/merge-base.sh
 
-`merge_base_sha STATUS BODY` prints GitHub's `merge_base_commit.sha` only for HTTP `200` and a SHA of 40 lowercase hexadecimal digits.
-On any other answer it returns 1 with the status and the first 500 bytes of the response on stderr.
-It does not parse a non-`200` body.
+`merge_base_with_main ROOT HEAD WORK` prints the merge base of commit HEAD with `main`, as git reads it from the commits alone.
+It fetches `main`'s history and HEAD's without trees or files (`--filter=tree:0`) from ROOT's `origin` into a bare repository of its own, `WORK/merge-base.git`, so the checkout at ROOT stays as it was, shallow or not.
+HEAD must be on `origin`.
+A failed fetch or merge-base leaves git's words on stderr, prints nothing on stdout and returns git's status.
 
 `fetch_base_commit ROOT SHA` leaves the checkout at ROOT untouched when it already has commit SHA.
 Otherwise it fetches SHA from `origin`: `--depth=1` into a shallow checkout, and with its history into a full one, which stays full.
 It returns the fetch's status, so each caller prints its own refusal.
 
-[`lib/merge-base.test.ts`](../../lib/merge-base.test.ts) reads the [captured comparisons](../../testdata/github-compare/) for a branch head one empty commit ahead of its merge base with `main`, and for an unknown commit:
-
-```sh
-curl -sS -D pushed-head.headers -o pushed-head.json -H 'Accept: application/vnd.github+json' 'https://api.github.com/repos/cybermonklabs/legion/compare/main...7036b1cf0892c61f6e93dfdfac343c0361b3d4b7'
-curl -sS -D unknown-commit.headers -o unknown-commit.json -H 'Accept: application/vnd.github+json' 'https://api.github.com/repos/cybermonklabs/legion/compare/main...0000000000000000000000000000000000000001'
-```
+[`lib/merge-base.test.ts`](../../lib/merge-base.test.ts) runs it against a local bare repository served as GitHub serves one (`uploadpack.allowFilter`), from a one-commit-deep clone of a branch that left `main` two commits back, and for a head that is `main`'s own commit and one that `origin` does not have.
+It runs `fetch_base_commit` for `main`'s tip from that clone, which stays shallow and holds the commit one deep, and from a whole clone of the branch alone, which stays whole and holds the commit's history (INFRA-2257: a depth would make a shared clone shallow for every worktree of it).

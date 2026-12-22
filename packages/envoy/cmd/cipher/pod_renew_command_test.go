@@ -43,6 +43,13 @@ func TestThePrintedRenewalCommandRunsFromAnOutDirectory(t *testing.T) {
 	// word has to close, escape and reopen (shellword.Word): a command that pasted the path raw, or
 	// quoted it naively, names another directory and finds no key.
 	out := filepath.Join(t.TempDir(), "key d'ir")
+	// The built binary under the name the printed command runs it by: cmdtest names the binary
+	// for its command only where the host go builds it, and under Bazel hands the go_binary's
+	// runfile, cipher_/cipher.
+	onPath := t.TempDir()
+	if err := os.Symlink(binary, filepath.Join(onPath, "agent-secrets")); err != nil {
+		t.Fatal(err)
+	}
 
 	// The environment every command here runs in: this process's, with every AGENT_SECRETS_*
 	// and XDG_* variable dropped before the ones below are set. Dropping rather than overriding
@@ -77,9 +84,9 @@ func TestThePrintedRenewalCommandRunsFromAnOutDirectory(t *testing.T) {
 			"AGENT_SECRETS_URL="+broker.URL,
 			"AGENT_SECRETS_KEY_DIR=",
 			"AGENT_SECRETS_HELPER_SOCK=",
-			// PATH's first entry is the built binary's own directory, so `agent-secrets` in a
-			// printed command is this tree's.
-			"PATH="+filepath.Dir(binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
+			// PATH's first entry holds the built binary as agent-secrets (onPath), so
+			// `agent-secrets` in a printed command is this tree's.
+			"PATH="+onPath+string(os.PathListSeparator)+os.Getenv("PATH"))
 	}
 
 	enrolled := exec.Command(binary, "enroll", "--pod", "--service", testPodService, "--pod-token-file", tokenFile, "--out", out)

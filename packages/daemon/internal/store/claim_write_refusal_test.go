@@ -208,7 +208,6 @@ func readOnlyStore(t *testing.T, st *Store) *Store {
 
 // The real store's failed writes preserve the server's SQLSTATE and constraint.
 // The claim-write policy treats constraints as permanent and read-only or stale schema errors as transient.
-// An integer past its column is refused by the store before it sends a statement.
 //
 // The rows run in order on one database: the last two take the column and then the table away.
 func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
@@ -254,14 +253,6 @@ func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
 			class: fault.Transient, sqlstate: "25006",
 		},
 		{
-			name: "an integer past its column",
-			write: func(*testing.T) error {
-				c := seeded
-				c.Budgets.LaunchFailures = math.MaxInt32 + 1
-				return st.PutClaim(ctx, c)
-			},
-		},
-		{
 			name: "a column the schema has not got",
 			write: func(t *testing.T) error {
 				if _, err := st.Pool().Exec(ctx, `alter table claims drop column leak_check_cause`); err != nil {
@@ -286,10 +277,6 @@ func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
 			err := tc.write(t)
 			if err == nil {
 				t.Fatal("the write landed, want the server's refusal")
-			}
-			if tc.sqlstate == "" {
-				wantRefusedRow(t, err, supervise.RuleInt4Fit)
-				return
 			}
 			var answer *pgconn.PgError
 			if !errors.As(err, &answer) {

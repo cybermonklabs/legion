@@ -2176,6 +2176,8 @@ var (
 	errNoLauncherReader = errors.New("this runtime cannot have the pod's launcher read the issue workspace")
 )
 
+const roundWorkspaceReadMinimum = 30 * time.Minute
+
 // readPodWorkspace is the read of the issue's workspace before one of round's replacements, with
 // R5's count (R7 of #5285): through the shim of process, by its token, the claim whose process
 // in the round's pod the pod is replaced through (runtime.WorkspaceWorkReader), and through the
@@ -2195,17 +2197,14 @@ var (
 // (noReaderOfPod) are each an ordinary failed read, which no person's confirmation of the round's
 // pod lets go on. The read is sent the merged heads the issue's record names
 // (readWithMergedHeads), and a store that cannot answer them is an ordinary failed read too. The
-// read is bounded by slow_command_timeout_seconds, the budget the runtime gives the role's shim or
-// the pod's launcher (the adoption's, which snapshots the same working copy), and one sweep
-// interval more for the request and its answer; a read its bound ends is a read that failed. A read
-// holds its caller for as long as it runs. The sweep makes each replacement's read one after
-// another, after its walk
-// (reconcilePodUpdates), so the sweep's later passes (reconcileOrphans) wait up to N times this
-// bound for N reads. A launch into the round's pod makes the read under that pod's launch turn
-// (roundPodEndsAtLaunch).
+// read has at least 30 minutes to snapshot large working copies; a larger configured slow-command
+// budget is kept. One sweep interval is added for the request and answer. A read that runs out of
+// its bound fails. The sweep makes its reads one after another, so N reads can hold its later passes
+// for up to N times that bound; a launch reads under the pod's launch turn (roundPodEndsAtLaunch).
 func (s *supervision) readPodWorkspace(ctx context.Context, issue, round string, process runtime.Known, by roundReplacer, at time.Time, allHeads bool) workspaceRead {
 	read := workspaceRead{round: round, by: by, at: at, allHeads: allHeads}
-	limited, done := context.WithTimeout(ctx, s.cfg.SlowCommandTimeout+s.plan.orphanSweep)
+	budget := max(s.cfg.SlowCommandTimeout, roundWorkspaceReadMinimum)
+	limited, done := context.WithTimeout(runtime.WithWorkspaceReadBudget(ctx, budget), budget+s.plan.orphanSweep)
 	defer done()
 	pod := strings.TrimPrefix(round, supervise.PodRoundPrefix)
 	if process != (runtime.Known{}) && !allHeads {
@@ -2255,8 +2254,10 @@ func noReaderOfPod(pod string, failed error) error {
 // attrs is the read as the replacement's line names it (replacePodForRound) and as the line of a
 // round that keeps its pod names it (keepPodForRound): who made it, the role or the pod's
 // launcher, and what it found — the working-copy commit, whether it held a change, the first work
-// commits and how many there are in all — and the merged heads the read was sent, so a reader can
-// tell which commits kept the pod and against which heads; or the error it failed with.
+// commits and how many there are in all — the merged heads the read was sent, and the commits the
+// runtime left out because origin's branches or tags hold them (runtime.WorkspaceWork.OriginHeld),
+// so a reader can tell which commits kept the pod and against which heads; or the error it failed
+// with.
 func (r workspaceRead) attrs() []any {
 	by := "launcher"
 	if r.role != "" {
@@ -2275,7 +2276,7 @@ func (r workspaceRead) attrs() []any {
 	}
 	return []any{"workspaceRead", found, "workspaceReadBy", by, "workspaceHead", r.work.Head,
 		"workspaceChanged", r.work.Changed, "workspaceCommits", r.work.Commits, "workspaceCommitCount", r.work.Count,
-		"workspaceMergedHeads", r.work.MergedHeads}
+		"workspaceMergedHeads", r.work.MergedHeads, "workspaceOriginHeld", r.work.OriginHeld}
 }
 
 // boundPastReason opens every reason the late-round notice gives (tellLateRound,
@@ -2742,9 +2743,9 @@ func (s *supervision) useRoundConfirmation(ctx context.Context, issue, round str
 // the pod can go (workspaceRead.authorized), and nil otherwise: the check both last words make
 // under the pod's launch turn (replacementDue, issueReplacementDue), over the holds read again under
 // that turn (clockWithHoldsNow). A read of the ordinary scope, which a round makes where the holds
-// the replacement read before the turn showed no unused pod (replaceForRound), counts only the
-// commits a working copy or a bookmark reaches, so it is refused here as a read that found work
-// is, whatever confirmation it carries.
+// the replacement read before the turn showed no unused pod (replaceForRound), does not count every
+// visible or Git-referenced commit, so it is refused here as a read that found work is, whatever
+// confirmation it carries.
 func unusedDiskRefusal(issue string, clock roundClock, read workspaceRead) error {
 	if clock.holds.unused() && (!read.allHeads || !read.authorized()) {
 		return fmt.Errorf("%w: the unused post-pause disk of %s needs an all-head clean read, or a person's confirmation over an all-head read that found no reader", errReplacementNotDue, issue)
@@ -3596,11 +3597,11 @@ func (s *supervision) machinesGroup(issue string) []supervise.Claim {
 // The activity report is the one part of a claim read from the store's row in group and not from
 // the view. The activity route writes the store and posts nothing to the machine, and a machine
 // holds the report only as it read it at its own boot (store.ClaimActivity's doc), so the view's
-// report is as old as that boot. The four activity fields are copied from the row onto the view
+// report is as old as that boot. The five activity fields are copied from the row onto the view
 // only where the row is of the view's own launch (Generation). A view of another launch — a
 // relaunch made after the row was read, or one still in flight — is a process the row's report
-// does not describe: its four fields are cleared, and the background hold (backgroundClaims)
-// reads it as a claim with no report. The store clears the four columns at each launch
+// does not describe: its five fields are cleared, and the background hold (backgroundClaims)
+// reads it as a claim with no report. The store clears the five columns at each launch
 // (putClaim) and writes no report onto another launch than the one it names (PutClaimActivity),
 // so this check is for a row and a view read at two moments, which the store cannot see.
 //
@@ -3620,10 +3621,12 @@ func (s *supervision) roundGroup(group []supervise.Claim) (read []supervise.Clai
 			viewed = m.View().Claim
 			if viewed.Generation == c.Generation {
 				viewed.ActivityAt, viewed.ActivityBackground = c.ActivityAt, c.ActivityBackground
-				viewed.ActivityKinds, viewed.ActivityNextReminderAt = c.ActivityKinds, c.ActivityNextReminderAt
+				viewed.ActivityBackgroundSince, viewed.ActivityKinds = c.ActivityBackgroundSince, c.ActivityKinds
+				viewed.ActivityNextReminderAt = c.ActivityNextReminderAt
 			} else {
 				viewed.ActivityAt, viewed.ActivityBackground = time.Time{}, false
-				viewed.ActivityKinds, viewed.ActivityNextReminderAt = nil, time.Time{}
+				viewed.ActivityBackgroundSince, viewed.ActivityKinds = time.Time{}, nil
+				viewed.ActivityNextReminderAt = time.Time{}
 			}
 			busy = m.Deciding() != nil
 		}
@@ -5064,7 +5067,7 @@ func startPodLack(rt any, issue, pod string, slot claim.Agent, role claim.Role, 
 // startPodLack, or its review commits), the moment its row records (record.WaitingStart.Since), and
 // of each claim of group that records no process and whose launch waits on pod
 // (supervise.Claim.AwaitsPod) because the pod was built without its role or the slot its token
-// names (startPodLack, claimSlot) or lacks the recorded review commits of its role, a review role
+// names (startPodLack, supervise.Claim.Slot) or lacks the recorded review commits of its role, a review role
 // on the issue by plans (podPlanRoles.reviews, runtime.IssuePodReviewCommits), the moment that
 // wait began (AwaitsPodSince), and of each claim of group whose process runs in pod, whose role
 // lacks those commits there and for which a delivery is held on pod (holds, reviewRolePods.held),
@@ -5107,7 +5110,7 @@ func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, w
 		if podOf(c.AwaitsPod) != pod {
 			continue
 		}
-		waits := startPodLack(rt, issue, pod, claimSlot(c), c.Role, "", podPlanRoles{}).Any()
+		waits := startPodLack(rt, issue, pod, c.Slot(), c.Role, "", podPlanRoles{}).Any()
 		if !waits {
 			_, waits = reviewCommitsLack(rt, issue, pod, c.Role, plans)
 		}

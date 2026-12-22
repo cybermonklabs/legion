@@ -1,0 +1,229 @@
+import Cores.Workflow.ProgressClose
+import Cores.Workflow.ProgressStalls
+
+/-!
+# M2's blockers: well founded, and an earlier held start blocks with no running step (INFRA-6532)
+
+Main's decision of 2026-12-19 (G1On10082's relay): M2 needs a blocker (`Blocked`: a running step, or an earlier held
+start, holds the agent; Go's `agentWaitReady` is false, `Step.lean:160-175`), and a next move cannot be circular.
+
+- **No cycle.** An earlier held start that blocks the held start at `i` stands at a lower index (`EarlierHolds`:
+  `j < i`), so the relation is well founded (`earlier_wf`) and no chain of held starts blocking each other through
+  earlier held starts returns to its start (`earlier_chain_lt`, `no_self_block`); a running step's task waits for nothing
+  at a step or for its join (`Occupants`), so it holds no held start of a task that waits for its agent
+  (`occupant_not_held`), and no chain runs through a running step back to a held start. `NextMove` is inductive, so the
+  move M2 reads of each blocker's task is a smaller derivation.
+- **Every chain ends in a running step.** Where every held start is blocked (`HeldBlocked`, which the close's last
+  `AgentAvailable` leaves), each held start of a waiting task has a held start at or below it that a running step
+  blocks (`chain_ends`).
+- **The occupant-only form is false** (`EH`, the route G1On10082 took to Main on 2026-12-19): in a state `Inv` admits,
+  `t` waits for agent `{x, ct}` on held start 1, `u` for `{x, cu}` on held start 0, and `w` runs, waiting for its join,
+  as `{z, cu}`. `agentsMatch` is not transitive: `w`'s step holds `u`'s agent (claim `cu`) and `u`'s held start holds
+  `t`'s (planned `x`), but no running step holds `t`'s. The close with no acts changes nothing (`EH.route`), and every
+  move of `t` is M2 at held start 1, whose only blocker is the earlier held start (`EH.t_moves_only_held`): a form of M2
+  that needs a running step leaves `t` with no move. The blocker form gives every task its move (`EH.blocker_moves`):
+  `t` M2 behind `u`, `u` M2 behind `w`'s running step, `w` M5.
+-/
+
+namespace Workflow
+namespace Progress
+namespace HeldChain
+
+open Close Stalls
+
+/-! ## No cycle -/
+
+/-- **The earlier-held-start blockers are well founded**: an earlier held start stands at a lower index. -/
+theorem earlier_wf (s : State) : WellFounded (fun j i => EarlierHolds s i j) :=
+  Subrelation.wf (fun h => h.1) (measure id).wf
+
+/-- A chain of earlier-held-start blockers descends: each link is to a lower index. -/
+inductive Chain (s : State) : Nat → Nat → Prop
+  | one {i j : Nat} : EarlierHolds s i j → Chain s i j
+  | cons {i j k : Nat} : EarlierHolds s i j → Chain s j k → Chain s i k
+
+/-- Every chain of earlier-held-start blockers ends at a lower index than it starts. -/
+theorem earlier_chain_lt {s : State} {i k : Nat} (h : Chain s i k) : k < i := by
+  induction h with
+  | one h => exact h.1
+  | cons h _ ih => exact Nat.lt_trans ih h.1
+
+/-- **No held start blocks itself through a chain of earlier held starts.** -/
+theorem no_self_block (s : State) (i : Nat) : ¬ Chain s i i := fun h => Nat.lt_irrefl i (earlier_chain_lt h)
+
+/-- A running step's task waits for nothing at a step or for its join (`Occupants`): it holds no held start of a task
+that waits for its agent, so no chain of blockers runs through a running step back to a held start. -/
+theorem occupant_not_held {s : State} (hO : Occupants s) (hN : (s.tasks.map (·.id)).Nodup) {a : AgentOccupant}
+    (ha : a ∈ s.runningAgents) {u : Task} (hu : u ∈ s.tasks) (hid : u.id = a.task) : u.wait ≠ WaitAgent := by
+  obtain ⟨v, hv, hvid, hvs⟩ := hO.2 a ha
+  have : u = v := C5Frames.eq_of_ids_nodup hN hu hv (hid.trans hvid.symm)
+  subst this
+  rcases hvs with ⟨hi, -⟩ | ⟨-, hw⟩
+  · rw [hi.2]; decide
+  · rw [hw]; decide
+
+/-! ## Every chain ends in a running step -/
+
+/-- **Every chain of blockers ends in a running step**: where every held start is blocked and every held start is the
+core's own (episode ≠ 0, `Contract`), each held start of a task that waits for its agent has a held start at or below
+it that a running step blocks. -/
+theorem chain_ends {s : State} (hep : ∀ w ∈ s.agentWaiters, w.episode ≠ 0)
+    (hB : HeldBlocked s) :
+    ∀ i, ∀ t ∈ s.tasks, t.state = TaskRunning → t.wait = WaitAgent → HeldStart s t i →
+      ∃ k ≤ i, ∃ a, OccupantHolds s k a := by
+  intro i
+  induction i using Nat.strongRecOn with
+  | _ i ih =>
+    intro t ht hs hw hh
+    rcases hB t ht hs hw i hh with ⟨a, ha⟩ | ⟨j, hj⟩
+    · exact ⟨i, Nat.le_refl i, a, ha⟩
+    · obtain ⟨hji, hg, hch, hinv, hf, hrun, -, -⟩ := hj
+      obtain ⟨-, -, hwait, hat⟩ := invalidAgentWait_keeps hinv
+      obtain ⟨-, hm, hid⟩ := C5Frames.taskIndex_found hf
+      have hjl : j < s.agentWaiters.length := Nat.lt_trans hji hh.1
+      have hepj : (s.agentWaiters.getD j default).episode ≠ 0 := by
+        refine hep _ ?_
+        simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hjl, Option.getD_some]
+        exact List.getElem_mem hjl
+      obtain ⟨k, hk, a, ha⟩ := ih j hji _ hm hrun hwait ⟨hjl, hid.symm, hat.symm, hg, hepj, hinv, hch⟩
+      exact ⟨k, Nat.le_trans hk (Nat.le_of_lt hji), a, ha⟩
+
+/-! ## The occupant-only form is false: an earlier held start blocks with no running step -/
+
+namespace EH
+
+/-- `u`'s step: planned agent `x`, claim `cu`. -/
+def stepU : LineStep :=
+  { (default : LineStep) with phase := Implementing, role := Implementer, claim := "cu", agent := "x" }
+/-- `t`'s step: planned agent `x`, claim `ct`. -/
+def stepT : LineStep :=
+  { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "ct", agent := "x" }
+/-- `w`'s step: planned agent `z`, claim `cu`. -/
+def stepW : LineStep :=
+  { (default : LineStep) with phase := Implementing, role := Implementer, claim := "cu", agent := "z" }
+def u : Task := { (default : Task) with id := "u", line := [stepU], «at» := 1, state := TaskRunning, wait := WaitAgent }
+def t : Task := { (default : Task) with id := "t", line := [stepT], «at» := 1, state := TaskRunning, wait := WaitAgent }
+def w : Task := { (default : Task) with id := "w", line := [stepW], «at» := 1, state := TaskRunning, wait := WaitJoin }
+
+/-- The held start of `x` at place 1 on `step`, episode `ep`, recording the step's agents (`WantsWait`). -/
+def waitOf (x : Task) (step : LineStep) (ep : Int64) : AgentWaiter :=
+  { (default : AgentWaiter) with
+    generation := 3, task := x.id, place := 1, role := step.role, claim := step.claim, agent := step.agent,
+    claimAgent := step.claim, episode := ep, childrenHeld := false,
+    start := { (default : Owe) with task := x.id, place := 1, role := step.role, claim := step.claim,
+                                    phase := step.phase } }
+
+/-- `w`'s running step, as agent `z` and claim agent `cu`. -/
+def occW : AgentOccupant := { task := "w", place := 1, agent := "z", claimAgent := "cu", childrenHeld := false }
+
+/-- `u` holds its start (episode 1) for `{x, cu}`, `t` (episode 2) for `{x, ct}`; `w` runs, waiting for its join, as
+`{z, cu}`. -/
+def s : State :=
+  { (default : State) with
+    issue := "LEG-1", generation := 3, tasks := [t, u, w], runningAgentsKnown := true,
+    agentWaiters := [waitOf u stepU 1, waitOf t stepT 2], runningAgents := [occW] }
+
+/-- **The route**: `s` keeps the invariant and `Kept`; the fact with no acts meets its contract and its close changes
+nothing; `t` is open and waits for its agent on held start 1 alone, which no running step blocks and the earlier held
+start 0 (`u`'s) blocks; `w`'s running step blocks `u`'s held start. -/
+theorem route :
+    Inv s ∧ Kept s ∧ FactActs step 300 [] [] s [] [] ∧ factOf step s [] 300 [] [] = s ∧ s.outOfWorkflow = false ∧
+      OpenTask s t ∧ t.wait = WaitAgent ∧ HeldStart s t 1 ∧ (∀ i, HeldStart s t i → i = 1) ∧
+      (∀ a, ¬ OccupantHolds s 1 a) ∧ EarlierHolds s 1 0 ∧ OccupantHolds s 0 occW := by
+  refine ⟨by inv_dec (fun _ => 0), by decide +kernel, ?_, by decide +kernel, rfl, by decide +kernel, rfl,
+    by decide +kernel, fun i hi => ?_, fun a ha => ?_, by decide +kernel, by decide +kernel⟩
+  · simp only [FactActs, ActsOK, Progress.CloseOK]
+    decide +kernel
+  · have h1 := hi.1
+    have hl : s.agentWaiters.length = 2 := rfl
+    rcases (by omega : i = 0 ∨ i = 1) with rfl | rfl
+    · exact absurd hi.2.1 (by decide +kernel)
+    · rfl
+  · have hm : a = occW := by simpa [s] using ha.1
+    subst hm
+    exact absurd ha (by decide +kernel)
+
+/-- **Every move of `t` is M2 at held start 1, whose blocker is the earlier held start alone**: `t` runs and waits for
+its agent, so no other move applies. A form of M2 that needs a running step leaves `t` with no move. -/
+theorem t_moves_only_held (reaches : Notice → Prop) (h : NextMove reaches s t) :
+    Blocked s 1 ∧ ∀ a, ¬ OccupantHolds s 1 a := by
+  have hw : t.wait = WaitAgent := rfl
+  have hu : ¬ Unstarted t := fun h => absurd h.2.2 (by decide)
+  have hna : ¬ Attesting t := fun h => by
+    rcases h with h | h
+    · exact absurd h (by decide)
+    · exact absurd h.2 (by decide)
+  have hni : ¬ Idle t := fun h => absurd h.2 (by decide)
+  refine ⟨?_, route.2.2.2.2.2.2.2.2.2.1⟩
+  cases h with
+  | owed hi _ => exact absurd hi hni
+  | held i _ _ hH hB _ _ _ =>
+    have : i = 1 := route.2.2.2.2.2.2.2.2.1 i hH
+    subst this
+    exact hB
+  | report hi _ => exact absurd hi hni
+  | read ha _ => exact absurd ha hna
+  | join _ hj => exact absurd (hw.symm.trans hj) (by decide)
+  | waitsOn ha _ _ => exact absurd ha hna
+  | needsWait hu' _ _ _ _ => exact absurd hu' hu
+  | notice _ hn _ => cases hn <;> exact absurd ‹Idle t› hni
+  | mergeQueued hm => exact absurd hm.1 hni
+  | startReady _ hu' _ => exact absurd hu' hu
+  | heldByVerifying hv _ => exact absurd (hw.symm.trans hv) (by decide)
+
+/-- `w`'s move: M5, it waits for its join. -/
+theorem w_moves (reaches : Notice → Prop) : NextMove reaches s w := NextMove.join rfl rfl
+
+/-- `u`'s move: M2 at held start 0, which `w`'s running step blocks; no held start is earlier. -/
+theorem u_moves (reaches : Notice → Prop) : NextMove reaches s u := by
+  have hN : (s.tasks.map (·.id)).Nodup := by decide +kernel
+  refine NextMove.held 0 rfl rfl (by decide +kernel) (Or.inl ⟨occW, route.2.2.2.2.2.2.2.2.2.2.2⟩)
+    (fun a ha => ⟨w, by decide +kernel, ?_⟩) (fun a ha v hv hva => ?_) (fun j hj => absurd hj.1 (Nat.not_lt_zero j))
+  · have hm : a = occW := by simpa [s] using ha.1
+    subst hm; rfl
+  · have hm : a = occW := by simpa [s] using ha.1
+    subst hm
+    have : v = w := C5Frames.eq_of_ids_nodup hN hv (by decide +kernel) hva
+    subst this
+    exact w_moves reaches
+
+/-- **The blocker form gives every task its move**: `t` M2 behind `u`'s earlier held start, `u` M2 behind `w`'s running
+step, `w` M5. -/
+theorem blocker_moves (reaches : Notice → Prop) : Progressing reaches s := by
+  have hN : (s.tasks.map (·.id)).Nodup := by decide +kernel
+  have ht : NextMove reaches s t := by
+    refine NextMove.held 1 rfl rfl route.2.2.2.2.2.2.2.1 (Or.inr ⟨0, route.2.2.2.2.2.2.2.2.2.2.1⟩)
+      (fun a ha => absurd ha (route.2.2.2.2.2.2.2.2.2.1 a)) (fun a ha => absurd ha (route.2.2.2.2.2.2.2.2.2.1 a))
+      (fun j hj v hv hvj => ?_)
+    have hj0 : j = 0 := by have := hj.1; omega
+    subst hj0
+    have : v = u := C5Frames.eq_of_ids_nodup hN hv (by decide +kernel) hvj
+    subst this
+    exact u_moves reaches
+  intro _ x ⟨hx, _⟩
+  have hx' : x = t ∨ x = u ∨ x = w := by simpa [s] using hx
+  rcases hx' with rfl | rfl | rfl
+  · exact ht
+  · exact u_moves reaches
+  · exact w_moves reaches
+
+end EH
+
+/-- info: 'Workflow.Progress.HeldChain.earlier_wf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms earlier_wf
+/-- info: 'Workflow.Progress.HeldChain.no_self_block' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms no_self_block
+/-- info: 'Workflow.Progress.HeldChain.occupant_not_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms occupant_not_held
+/-- info: 'Workflow.Progress.HeldChain.chain_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms chain_ends
+/-- info: 'Workflow.Progress.HeldChain.EH.route' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EH.route
+/-- info: 'Workflow.Progress.HeldChain.EH.t_moves_only_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EH.t_moves_only_held
+/-- info: 'Workflow.Progress.HeldChain.EH.blocker_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EH.blocker_moves
+
+end HeldChain
+end Progress
+end Workflow

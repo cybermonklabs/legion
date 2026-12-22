@@ -86,7 +86,7 @@ import {
   verificationIssueRow,
   verificationUnreadable,
 } from "./issue-page-v";
-import { expect, type Route, test } from "./test";
+import { expect, type Request, type Route, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 
 /**
@@ -1140,19 +1140,23 @@ test("the Verification view keeps its rows when its document's blocks read fails
 // not load the verification document, in one line with a Retry, and draws no card, no row and
 // nothing its reads do not say; once the refusal is lifted, that Retry asks the read again and the
 // view settles on each statement's check.
-// SLOW(>=2s): a whole seeded issue loaded three times, two of them read for 1.5 s each while the
-// blocks read is held or refused, then the refused read asked again by Retry.
+// SLOW(>=2s): a whole seeded issue loaded three times: settled, with the blocks read held, and
+// with it refused, then asked again by Retry; each of the two watched over 1.5 s of its own clock.
 test("the Verification view says nothing of a check's statements before the Verification document's blocks are read", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
+    // The page's own clock, installed before its first load, so the two windows below spend the
+    // page's time rather than the run's; it keeps the wall clock's pace between them.
+    await page.clock.install();
     // The view once every read has answered: each of the six statements draws the one check
     // that serves it, and no check is drawn apart from a statement.
     const { ids, truth } = await openSettledView(page, seeded);
     expect(truth.loose, "the settled view draws a check that serves no statement").toEqual([]);
 
-    const blocksRoute = `**/api/v1/artifacts/${seeded.verificationArtifactId}/blocks`;
+    const blocksPath = `/api/v1/artifacts/${seeded.verificationArtifactId}/blocks`;
+    const blocksRoute = `**${blocksPath}`;
     const answered = (path: string) =>
       page.waitForResponse((response) => new URL(response.url()).pathname === path);
     const readsAnswered = () =>
@@ -1160,17 +1164,60 @@ test("the Verification view says nothing of a check's statements before the Veri
         answered(`/api/v1/issues/${seeded.key}/coverage`),
         answered(`/api/v1/issues/${seeded.key}/results`),
       ]);
-    // Every contradiction of the settled view the page draws over `ms`, read every 100 ms.
-    const contradictedOver = async (ms: number): Promise<string[]> => {
-      const end = Date.now() + ms;
+    // Every read under `/api/` the page has sent and not seen end, the Verification document's
+    // blocks read left out: the row holds that one, or refuses it. Emptied before each load, so a
+    // read of the document a load replaced, which may end with no event at all, holds nothing.
+    const out = new Set<Request>();
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (pathname.startsWith("/api/") && pathname !== blocksPath) out.add(request);
+    });
+    page.on("requestfinished", (request) => out.delete(request));
+    page.on("requestfailed", (request) => out.delete(request));
+    // Every contradiction of the settled view the page draws while every read but the held or
+    // refused one has ended: the view's tree is built from the issue's other reads too
+    // (`useIssueTree`), its statements from the spec's blocks among them, and a statement not
+    // drawn contradicts nothing (`contradictions`), so the window opens only once each of those
+    // has ended, read so in two polls in a row. It then reads the view every 100 ms of the
+    // page's clock for 1.5 s of it, each after an update of the browser's rendering, so a
+    // contradiction drawn at once, drawn a beat late on a timer of the page's, or drawn for a
+    // moment, is read; the held or refused read leaves the view as it is throughout.
+    const contradictedOver = async (): Promise<string[]> => {
+      let endedBefore = false;
+      await expect
+        .poll(
+          () => {
+            const twice = out.size === 0 && endedBefore;
+            endedBefore = out.size === 0;
+            return twice;
+          },
+          {
+            intervals: [20, 50, 100],
+            message: "a read of the view other than its Verification document's blocks never ended",
+          }
+        )
+        .toBe(true);
       const seen = new Set<string>();
-      while (Date.now() < end) {
-        // One reading at one instant is the point here: a contradiction drawn at any moment
-        // fails the row.
-        for (const one of contradictions(truth, await readServed(page, ids))) seen.add(one);
-        // The gap between two readings of the view: a contradiction must not be drawn at any reading of the window, and the held or refused read keeps one on screen for the whole window, so a reading every 100 ms cannot miss it.
-        await page.waitForTimeout(100);
+      for (let spent = 0; spent <= 1_500; spent += 100) {
+        // A fresh IntersectionObserver reports its first entry in the browser's next update of
+        // its rendering: under the page's clock `requestAnimationFrame` follows that clock
+        // (`nextFrames`), an observer does not.
+        await page.evaluate(() => {
+          const update = Promise.withResolvers<void>();
+          const probe = new IntersectionObserver(() => {
+            probe.disconnect();
+            update.resolve();
+          });
+          probe.observe(document.documentElement);
+          return update.promise;
+        });
+        // One instant on purpose: the row keeps every contradiction any reading of the window shows.
+        const served = await readServed(page, ids);
+        for (const one of contradictions(truth, served)) seen.add(one);
+        await page.clock.runFor(100);
       }
+      // The date goes back to the wall clock's, as `spendPageClock` (`round-trips.ts`) says why.
+      await page.clock.setSystemTime(Date.now());
       return [...seen];
     };
 
@@ -1182,10 +1229,11 @@ test("the Verification view says nothing of a check's statements before the Veri
     };
     await page.route(blocksRoute, hold);
     const heldReads = readsAnswered();
+    out.clear();
     await openPreset(page, seeded.key, "verification");
     await heldReads;
     expect(
-      await contradictedOver(1500),
+      await contradictedOver(),
       "the view draws what its reads do not say while the Verification document's blocks read is out"
     ).toEqual([]);
     held.resolve();
@@ -1201,6 +1249,7 @@ test("the Verification view says nothing of a check's statements before the Veri
     // holds no card and no row, and draws nothing its reads do not say.
     const blocksRead = await refuseBlocksRead(page, seeded.verificationArtifactId);
     const refusedReads = readsAnswered();
+    out.clear();
     await openPreset(page, seeded.key, "verification");
     await Promise.all([refusedReads, blocksRead.refused(3)]);
     const failedLine = verificationUnreadable(page, "blocks");
@@ -1219,7 +1268,7 @@ test("the Verification view says nothing of a check's statements before the Veri
       "the view draws a failed-read line for a read that answered"
     ).toHaveCount(1);
     expect(
-      await contradictedOver(1500),
+      await contradictedOver(),
       "the view draws what its reads do not say once the Verification document's blocks read failed"
     ).toEqual([]);
     await expect(

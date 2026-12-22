@@ -17,9 +17,9 @@
 #     placeholder in a plugin download URL, which Pulumi substitutes with the plugin version at
 #     install time, so this script must emit it uninterpolated - hence the single quotes around it
 #     below, and hence a caller must not pass it through a second round of shell expansion.
-#   * worker_image and envoy_image lowercase nothing. ghcr.io rejects an upper-case path, but the
-#     owner and name here are already lowercase, and $GITHUB_REPOSITORY carries the owner as
-#     GitHub spells it, so lowercasing would only hide the day an owner is not.
+#   * worker_image, envoy_image and frontdoor_tailscale_image lowercase nothing. ghcr.io rejects an
+#     upper-case path, but the owner and name here are already lowercase, and $GITHUB_REPOSITORY
+#     carries the owner as GitHub spells it, so lowercasing would only hide the day an owner is not.
 #   * repository_url spells the owner exactly as $GITHUB_REPOSITORY does, because npm matches a
 #     package's repository.url against the repository publishing it case-sensitively (npm docs,
 #     "Generating provenance statements", Prerequisites): a case-folded owner there fails the
@@ -28,8 +28,8 @@
 #     (https://cybermonklabs.github.io, never https://CyberMonkLabs.github.io).
 #
 # Run from anywhere: .github/scripts/repo-paths.sh [key]
-# CI runs its tests in ci.yaml's test job; the workflows and the docs build read it for the paths
-# above instead of carrying them as literals.
+# CI runs its tests as //.github/scripts:repo_paths_test, in a test leg of ci.yaml; the workflows
+# and the docs build read it for the paths above instead of carrying them as literals.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -47,6 +47,7 @@ name=${repository#*/}
 keys=(
   worker_image
   envoy_image
+  frontdoor_tailscale_image
   plugin_download_url
   repository_url
   docs_site
@@ -57,6 +58,7 @@ keys=(
 values=(
   "ghcr.io/${repository}-worker"
   "ghcr.io/${repository}/envoy"
+  "ghcr.io/${repository}/frontdoor-tailscale"
   "https://github.com/${repository}/releases/download/envoy-infra-v"'${VERSION}'
   "https://github.com/${repository}"
   "https://${owner,,}.github.io"

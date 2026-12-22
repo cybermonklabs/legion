@@ -119,17 +119,17 @@ describe("source state (spec item 6)", () => {
       )
     ).toBe("never-synced");
   });
-  test("fresh within two ticker intervals, stale after", () => {
+  test("fresh within an hour and two importer passes, stale after", () => {
     const fresh = {
       branch: "main",
       last_commit: "abc",
       last_error: null,
-      last_sync_at: "2026-09-17T11:51:00Z",
+      last_sync_at: "2026-09-17T10:51:00Z",
       repo: "r",
     };
     expect(sourceState(fresh, now)).toBe("fresh");
     expect(distrustedSources([fresh], now).has("r")).toBe(false);
-    const stale = { ...fresh, last_sync_at: "2026-09-17T11:49:59Z" };
+    const stale = { ...fresh, last_sync_at: "2026-09-17T10:49:59Z" };
     expect(sourceState(stale, now)).toBe("stale");
     expect(distrustedSources([stale], now).has("r")).toBe(true);
   });

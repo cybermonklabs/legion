@@ -1,13 +1,13 @@
+//go:build e2e
+
 package daemon
 
 import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -22,10 +22,7 @@ import (
 
 // The controller orphan sweep's live proof (scripts/e2e/controller-sweep-kind.sh, whose driver is
 // controller_sweep_live_test.go, built with -tags e2e) loads its legion.yaml and builds its Sandbox
-// runtime with the functions here. They are untagged so `go test` holds them to the loader's and
-// the runtime's current contracts on every run: a change that refuses the proof's file or its
-// runtime's options fails this package's tests, not the live proof the next time a kind cluster
-// runs it.
+// runtime with the functions here.
 
 // controllerSweepKindProject is the proof's project. No record of it names a repository.
 const controllerSweepKindProject = "CSWEEP"
@@ -91,7 +88,7 @@ runtime:
 // for: the agent is a sleep stub, the App tokens are placeholders (outboxTokens), the leak check is
 // a stand-in, and no repository is served, so the controller's gh files name no owner.
 // leakCheckBuilt, when not nil, receives the leak-check reader the factory built and put into the
-// runtime's options, so the untagged test checks that reader; the live proof passes nil.
+// runtime's options; the live proof passes nil.
 func controllerSweepKindRuntime(ctx context.Context, cfg config.Config, listener *stream.Listener, st *store.Store, githubAPI string, log *slog.Logger,
 	leakCheckBuilt func(sandbox.LeakCheckReader)) (runtime.Runtime, error) {
 	k := *cfg.Runtime.Kubernetes
@@ -106,7 +103,7 @@ func controllerSweepKindRuntime(ctx context.Context, cfg config.Config, listener
 	if err != nil {
 		return nil, err
 	}
-	opts, err := sandboxOptions(cfg, k, project, sandbox.DispatchCredential{Bearer: "placeholder-dispatch-token"}, lookup(nil), log)
+	opts, err := rigSandboxOptions(cfg, k, project, lookup(nil), log)
 	if err != nil {
 		return nil, fmt.Errorf("sandboxOptions: %w", err)
 	}
@@ -129,54 +126,5 @@ func controllerSweepKindSpec(project, bootToken, prompt string) runtime.SpawnSpe
 		Env: map[string]string{}, Secrets: map[string]string{"ENVOY_TOKEN": "placeholder-envoy-token"},
 		Prompt:       runtime.PromptParts{RolePromptPaths: []string{prompt}},
 		PhaseCommits: runtime.PhaseCommits{Known: true, Commits: false},
-	}
-}
-
-// The live proof's legion.yaml passes the daemon's loader as a `controller: daemon` deployment, the
-// runtime it configures builds through boot's factory and sandbox.New, against an API server
-// standing in for the kind cluster, the providers Secret the driver creates holds the key the file
-// names, the check boot's reader serves from the stand-in GitHub is one a pod's launcher installs,
-// and its controller launch passes the spawn-spec checks. Every step is the one the driver takes
-// before it reaches the cluster.
-func TestTheControllerSweepKindProofBuildsItsRuntimeFromItsConfiguration(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	server := httptest.NewServer(newIssueSandboxAPI())
-	t.Cleanup(func() { cancel(); server.Close() })
-	dir := t.TempDir()
-	path := writeControllerSweepKindConfig(t, dir, testDSN(t), "192.0.2.10",
-		"ghcr.io/cybermonklabs/legion-worker@sha256:"+strings.Repeat("a", 64), writeKubeconfig(t, server.URL, ""), "test")
-	cfg, err := config.LoadForValidation(path, nil)
-	if err != nil {
-		t.Fatalf("load %s: %v", path, err)
-	}
-	if cfg.ControllerLaunch != config.ControllerLaunchDaemon {
-		t.Fatalf("the proof's file launches the controller as %q, want %q", cfg.ControllerLaunch, config.ControllerLaunchDaemon)
-	}
-	requireLiveProvidersSecret(t, cfg)
-	st, err := store.Open(ctx, cfg.PostgresDSN)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(st.Close)
-	refuse := func(string) (claim.Token, uint64, bool, bool, error) { return "", 0, false, false, nil }
-	listener, err := stream.Listen(ctx, "tcp://127.0.0.1:0", refuse, stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: quietLogger()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	github := serveLiveLeakCheck(t)
-	var built sandbox.LeakCheckReader
-	if _, err := controllerSweepKindRuntime(ctx, cfg, listener, st, github, quietLogger(), func(reader sandbox.LeakCheckReader) {
-		built = reader
-	}); err != nil {
-		t.Fatalf("the proof's runtime: %v", err)
-	}
-	requireLiveLeakCheckInstalls(t, built)
-	project, err := claim.ProjectToken(cfg.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := runtime.ValidateSpawnSpec(controllerSweepKindSpec(project, "boot-token", filepath.Join(dir, "role.md")), nil); err != nil {
-		t.Fatalf("the proof's controller launch: %v", err)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
@@ -81,8 +82,6 @@ analyze plan_steps`
 
 // The counts of the claims pgplan.ClaimsFixture and planSeed hold.
 const (
-	// planTable is every claim of the table.
-	planTable = pgplan.FixtureLegion + pgplan.FixtureOther + 6
 	// planLive is the live claims of project legion.
 	planLive = pgplan.FixtureLive + 4
 	// planTreeLive is the live claims of the tree LEGION-5: its four issues' twenty, LEGION-44's
@@ -129,7 +128,7 @@ func seedDatabase(t *testing.T, dsn string, seeds ...string) {
 // meteredStore is a store on dsn whose pool holds one connection with tracer on it.
 func meteredStore(t *testing.T, dsn string, tracer pgx.QueryTracer) *Store {
 	t.Helper()
-	config, err := PoolConfig(dsn)
+	config, err := pg.PoolConfig(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +177,7 @@ func newWriteFixture(t *testing.T, seeds ...string) *planFixture {
 // through a pool of the store's own configuration that the measuring test closes.
 func writesOnCopiesOf(template string) pgplan.Option {
 	return pgplan.WritesOn(func(tb testing.TB) *pgxpool.Pool {
-		config, err := PoolConfig(pgplan.Copy(tb, template))
+		config, err := pg.PoolConfig(pgplan.Copy(tb, template))
 		if err != nil {
 			tb.Fatal(err)
 		}
@@ -331,12 +330,13 @@ func readInventory(t *testing.T) []inventoryLine {
 }
 
 // storeInventory is the keys of the inventory's internal/store lines, in the file's order,
-// excluding migration sends, which are not runtime reads.
+// excluding migration sends and Store.BuildClaimIndexes' concurrent index statements, which are
+// not runtime reads; the index build's own tests hold it.
 func storeInventory(t *testing.T) []string {
 	t.Helper()
 	var keys []string
 	for _, line := range readInventory(t) {
-		if strings.HasPrefix(line.key, "internal/store ") && line.kind != "migration" {
+		if strings.HasPrefix(line.key, "internal/store ") && line.kind != "migration" && line.kind != "index-build" {
 			keys = append(keys, line.key)
 		}
 	}
@@ -348,9 +348,10 @@ func storeInventory(t *testing.T) []string {
 // bitmap, and reads no more rows of claims than the keys it names hold, in its generic and its
 // custom plan, on the fixture of
 // 10,000 retired claims of other issues and trees. The rows of kind project and project-page run
-// on the project fixture, and the writes of claims on copies of a roomy template; the rows' lines
-// equal the inventory's. A Tx read that a standalone read runs in a read-only transaction of its
-// own (LiveClaims and LiveClaimsTx, for one) has a row of each call, both under the Tx's line,
+// on the project fixture, the writes of claims on copies of a roomy template, and the boot's replay
+// of unapplied launches on the fixture with a launch row of every claim (launchSeed); the rows'
+// lines equal the inventory's. A Tx read that a standalone read runs in a read-only transaction of
+// its own (LiveClaims and LiveClaimsTx, for one) has a row of each call, both under the Tx's line,
 // since both send its statement.
 func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	t.Parallel()
@@ -363,6 +364,9 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	})
 	t.Run("the writes", func(t *testing.T) {
 		keys = append(keys, runPlanRows(t, newWriteFixture(t, pgplan.ClaimsFixture, planSeed), writeRows())...)
+	})
+	t.Run("the launches", func(t *testing.T) {
+		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ClaimsFixture, planSeed, launchSeed), launchReplayRows())...)
 	})
 	if t.Failed() {
 		return
@@ -483,8 +487,7 @@ func fixtureRows(t *testing.T) []planRow {
 			_, _, err := f.st.GrantClaim(ctx, "legion", planIssue, planTree, "ses-32")
 			return err
 		}),
-		one("internal/store Store.HasLegacySandboxClaims 1",
-			pgplan.Bound{SeqRows: planTable, Scans: []pgplan.Scan{{Index: "claims_project", Key: []string{"project"}, Rows: pgplan.FixtureLegion + 6}}},
+		one("internal/store Store.HasLegacySandboxClaims 1", liveOf(planLive),
 			func(ctx context.Context, f *planFixture) error {
 				_, err := f.st.HasLegacySandboxClaims(ctx, "legion")
 				return err
@@ -571,7 +574,7 @@ func fixtureRows(t *testing.T) []planRow {
 		one("internal/store Store.RecordClaimsTx 1",
 			scans(pgplan.Scan{Index: "claims_live", Key: []string{"project"}, Rows: planLive}, byIssueScan(3)),
 			tx(func(ctx context.Context, tx pgx.Tx, f *planFixture) error {
-				_, err := f.st.RecordClaimsTx(ctx, tx, "legion", []string{"LEGION-44", "LEGION-46"})
+				_, err := f.st.RecordClaimsTx(ctx, tx, "legion", "LEGION", time.Now().UTC(), []string{"LEGION-44", "LEGION-46"})
 				return err
 			})),
 		// The live claims of the project, read through claims_live, or the claims of the issues the
@@ -731,27 +734,30 @@ func fixtureRows(t *testing.T) []planRow {
 }
 
 func projectRows() []planRow {
-	page := scans(pgplan.Scan{Index: "claims_project", Key: []string{"project"}, Range: "token", Rows: ClaimsPageLimit + 1})
+	shown := scans(
+		pgplan.Scan{Index: "claims_live", Key: []string{"project"}, Rows: pgplan.ProjectLegion},
+		pgplan.Scan{Index: "claims_tree", Key: []string{"tree"}, Rows: pgplan.ProjectLegion},
+		pgplan.Scan{Index: "claims_issue", Key: []string{"issue", "project"}, Rows: pgplan.ProjectLegion},
+		pgplan.Scan{Index: "claims_issue_lifecycle", Key: []string{"issue", "project"}, Rows: pgplan.ProjectLegion},
+		pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: pgplan.ProjectLegion})
 	return []planRow{
-		one("internal/store Store.ClaimsPage 1", page, func(ctx context.Context, f *planFixture) error {
-			_, _, err := f.st.ClaimsPage(ctx, "legion", "", ClaimsPageLimit)
+		one("internal/store Store.ShownClaimsPage 1", shown, func(ctx context.Context, f *planFixture) error {
+			_, _, err := f.st.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), "", ClaimsPageLimit)
 			return err
 		}),
-		one("internal/store Store.EveryClaimOfProjectTx 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.EveryClaimOfProject(ctx, "legion")
+		one("internal/store Store.ShownClaimsTx 1", shown, func(ctx context.Context, f *planFixture) error {
+			_, err := f.st.ShownClaims(ctx, "legion", "LEGION", time.Now().UTC())
 			return err
 		}),
-		one("internal/store Store.EveryClaimOfProjectTx 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
+		one("internal/store recordedNames 1", shown, func(ctx context.Context, f *planFixture) error {
 			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := f.st.EveryClaimOfProjectTx(ctx, tx, "legion")
+				_, _, _, err := recordedNames(ctx, tx, "legion", "LEGION", time.Now().UTC())
 				return err
 			})
 		}),
-		one("internal/store recordedNames 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
-			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				_, _, _, err := recordedNames(ctx, tx, "legion")
-				return err
-			})
+		one("internal/store Store.LongClaimIssues 1", shown, func(ctx context.Context, f *planFixture) error {
+			_, err := f.st.LongClaimIssues(ctx, "legion", "LEGION", time.Now().UTC(), 63)
+			return err
 		}),
 	}
 }
@@ -812,6 +818,23 @@ func writeRows() []planRow {
 				return err
 			})
 		}),
+		{
+			// The claim holds a standing mark earlier than the one asked for, so the update writes
+			// nothing and the mark that stands is read in a statement of its own.
+			keys:   []string{"internal/store MarkClaimMessageTx 1", "internal/store MarkClaimMessageTx 2"},
+			bounds: []planBound{{Bound: byToken()}, {Bound: byToken()}},
+			call: func(ctx context.Context, f *planFixture) error {
+				if _, err := f.st.pool.Exec(ctx, `update claims set message_mark_at = $2, last_turn_start = null where token = $1`,
+					string(planToken), at.Add(-time.Minute)); err != nil {
+					return err
+				}
+				f.meter.Reset()
+				return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := MarkClaimMessageTx(ctx, tx, planToken, at)
+					return err
+				})
+			},
+		},
 		one("internal/store Store.PutClaimActivity 1", byToken(), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.PutClaimActivity(ctx, planToken, 0, claim.SessionActivity{At: at})
 			return err
@@ -835,6 +858,22 @@ func writeRows() []planRow {
 				return err
 			})
 		}),
+		{
+			// The claim holds a newer row's mark, so the update writes nothing and the mark the claim
+			// holds is read in a statement of its own.
+			keys:   []string{"internal/store markClaimSignOffTx 1", "internal/store markClaimSignOffTx 2"},
+			bounds: []planBound{{Bound: byToken()}, {Bound: byToken()}},
+			call: func(ctx context.Context, f *planFixture) error {
+				if _, err := f.st.pool.Exec(ctx, `update claims set sign_off_mark_row = 200 where token = $1`, string(planToken)); err != nil {
+					return err
+				}
+				f.meter.Reset()
+				return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := markClaimSignOffTx(ctx, tx, planToken, 100, at, 1)
+					return err
+				})
+			},
+		},
 		one("internal/store upsertClaim 1", pgplan.Bound{Allowance: 1}, upsert(existing)),
 		one("internal/store upsertClaim 1", pgplan.Bound{}, upsert(fresh)),
 	}

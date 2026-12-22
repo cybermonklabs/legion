@@ -1515,7 +1515,7 @@ test.each([false, true])(
 
 // The park is the hand-off's own move of the focus, so the landing still comes after it, from the
 // mark the park put the focus on. Here the press moves the row marked last, as the Inbox's Snooze
-// moves an ask into an open Later band, rather than taking it away, so that mark is still drawn
+// moves an ask into an open Snoozed band, rather than taking it away, so that mark is still drawn
 // once the press's rows have gone, and the target the page names (`land`'s `to`, R8's row of the
 // Inbox) takes the focus then.
 test("a landing on the page's named target, with the focus parked on the row marked last, which the press then moves, is made on that target once the rows have gone", () => {

@@ -228,6 +228,29 @@ func TestShippedLegionYAMLExamplesCommitIssueTrailerReposPassesCheckConfig(t *te
 	}
 }
 
+// The example's commented review_on_github, uncommented, passes the same check with the same
+// stdout, and leaves the project's reviewer approving on GitHub: the word the example ships is
+// the one this release takes.
+func TestShippedLegionYAMLExamplesReviewOnGitHubPassesCheckConfig(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (checkShippedExample).
+	config := checkShippedExample(t, func(example string) string {
+		example = uncommentExample(t, example,
+			"  # WIDGETS:",
+			"  #   review_on_github: approve",
+		)
+		// The example's two forms of the project entry are alternatives, as the memory test says:
+		// the active empty one is commented out so the uncommented one is the project's whole entry.
+		return strings.Replace(example, "\n  WIDGETS: {}", "\n  # WIDGETS: {}", 1)
+	})
+	cfg, err := configpkg.LoadForValidation(config, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Projects["WIDGETS"].CommentReviews {
+		t.Error("the WIDGETS review_on_github uncommented gives comment reviews, want the approving reviews of approve")
+	}
+}
+
 // The example's commented watched_workflows, uncommented, passes the same check, whose stdout is
 // the shipped example's with the one line naming the project's two workflows, each with the
 // events it resolved to: the entry that names none watches schedule runs alone. The list is a
@@ -326,13 +349,13 @@ func TestShippedLegionYAMLExampleRefusesAWorkerSilenceUnderTheFloor(t *testing.T
 	// Not parallel: it sets environment variables of the whole process (stageShippedExample).
 	config := stageShippedExample(t, func(example string) string {
 		example = uncommentExample(t, example, "# worker_silence_minutes: 30")
-		return strings.Replace(example, "worker_silence_minutes: 30", "worker_silence_minutes: 15", 1)
+		return strings.Replace(example, "worker_silence_minutes: 30", "worker_silence_minutes: 5", 1)
 	})
 
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	want := "legion config check: worker_silence_minutes (15m0s) is below the 16m0s floor under it: a healthy phase worker that answers its reminder with a WAITING line is quiet for the 15m that reply buys before the reminder comes again (DEFAULT_STALL_LIMITS.waitingMs), so a shorter bound would send a second task for work the worker already holds, to a worker whose own reminder is about to start a turn\n"
+	want := "legion config check: worker_silence_minutes (5m0s) is below the 6m0s floor under it: a healthy phase worker that has not completed its phase is quiet for the 5m its phase reminder waits before it comes again (DEFAULT_STALL_LIMITS.reminderMs), so a shorter bound would send a second task for work the worker already holds, to a worker whose own reminder is about to start a turn\n"
 	if code != 1 || out.Len() != 0 || errb.String() != want {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1, nothing, and %q", code, out.String(), errb.String(), want)
 	}

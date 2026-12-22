@@ -109,7 +109,7 @@ func (s *Service) RevokePersonSubject(ctx context.Context, person, issuer, subje
 		return SubjectRevoked{}, err
 	}
 	for _, id := range signIns {
-		ended, tokens, err := endSignIn(ctx, tx, id, person, SubjectReplacedActor, subjectReplacedReason)
+		ended, tokens, err := s.endSignIn(ctx, tx, id, person, SubjectReplacedActor, subjectReplacedReason)
 		if err != nil {
 			return SubjectRevoked{}, err
 		}
@@ -123,7 +123,7 @@ func (s *Service) RevokePersonSubject(ctx context.Context, person, issuer, subje
 		return SubjectRevoked{}, err
 	}
 	for _, login := range logins {
-		tokens, err := endCredential(ctx, tx, login.id, login.host, nil, SubjectReplacedActor, subjectReplacedReason)
+		tokens, err := s.endCredential(ctx, tx, login.id, login.host, nil, SubjectReplacedActor, subjectReplacedReason)
 		if err != nil {
 			return SubjectRevoked{}, err
 		}

@@ -2,6 +2,7 @@ package ratelimit
 
 import (
 	"fmt"
+	"math"
 	"testing"
 	"time"
 )
@@ -233,6 +234,9 @@ func TestKeyedWaitAt(t *testing.T) {
 
 	if seconds := RetryAfterSeconds(time.Nanosecond); seconds != 1 {
 		t.Fatalf("RetryAfterSeconds(1ns) = %d, want 1", seconds)
+	}
+	if got := int64(RetryAfterSeconds(math.MaxInt64)); got != 9_223_372_036 {
+		t.Fatalf("RetryAfterSeconds(MaxInt64) = %d, want 9223372036", got)
 	}
 }
 

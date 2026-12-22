@@ -43,14 +43,15 @@ func compactJSON(t *testing.T, body []byte) string {
 // question map and the names read of an address. So are the reads whose single read answers no
 // text of their record: a comment and a message each posted with known text and then deleted,
 // whose reads answer the deleted post with its body cleared, as the names read of the comment's
-// address does, a deleted project document, whose summary answers 410 ARTIFACT_DELETED and whose
-// names read answers the delete's mark, an ask id no ask holds and an issue key no issue holds,
-// each the 404 its single read answers. The known text of the two deleted posts is nowhere in the
-// answer. Both versions of the route answer the same members, and a read named twice is answered
-// twice.
+// address does, a project document a database holds marked deleted (markDeleted: no route of this
+// build writes the mark, and it removes no project document), whose summary answers 410
+// ARTIFACT_DELETED and whose names read answers the delete's mark, an ask id no ask holds and an
+// issue key no issue holds, each the 404 its single read answers. The known text of the two
+// deleted posts is nowhere in the answer. Both versions of the route answer the same members, and
+// a read named twice is answered twice.
 func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 	t.Parallel()
-	handler, _ := blockIndexHandler(t)
+	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", "First paragraph.\n\nSecond paragraph.\n")
 	other := createReferenceAPIIssue(t, handler, "CORE")
@@ -71,7 +72,10 @@ func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 	deletedMessage := createIssueMessage(t, handler, other.Key, map[string]any{"body": deletedMessageText}, "alice")
 	asOfWrite(t, handler, http.MethodDelete, "/api/v1/messages/"+deletedMessage.ID, nil, "alice")
 	deletedDocument := createProjectDocument(t, handler, "CORE", "Old notes", "# Old notes\n")
-	removedDocument(t, handler, deletedDocument.ID)
+	markDeleted(t, database, deletedDocument.ID, 1)
+	if response := listRead(t, handler, "/api/v1/projects/CORE/artifacts/"+deletedDocument.Slug+"/summary", listReadOptions{trees: true}); response.Code != http.StatusGone {
+		t.Fatalf("the summary of the project document marked deleted answered status=%d body=%s, want 410 ARTIFACT_DELETED", response.Code, response.Body.String())
+	}
 	namesRead := func(address string) string {
 		return "/api/v1/reference-targets?" + url.Values{"ref": {address}}.Encode()
 	}

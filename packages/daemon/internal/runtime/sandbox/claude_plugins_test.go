@@ -333,7 +333,7 @@ func checkClaudePluginLayout(t *testing.T, row claudePluginLayoutRow, role claim
 	}
 	want := []string{
 		recorder.path, "claude-bridge", "--",
-		"/legion/scratch/state/" + string(role) + "/legion-claude-code/g3/node_modules/@anthropic-ai/claude-code-linux-x64/claude",
+		"/legion/scratch/state/" + string(role) + "/legion-claude-code/g3/claude",
 		"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
 		"--replay-user-messages", "--thinking-display", "summarized",
 		"--permission-mode", "bypassPermissions",

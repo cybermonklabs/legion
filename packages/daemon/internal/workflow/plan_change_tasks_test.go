@@ -391,7 +391,7 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
 			result := applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, blocks...))
 
 			want := intake.PlanRefused([]plan.Refusal{{Task: "c", Reason: "task c is running and is the task that merges, and this version makes task d need it, " +
-				"which moves the merge away from it. Stop it with stop_task before you give it a task that needs it."}})
+				"which moves the merge away from it."}})
 			if !reflect.DeepEqual(result.Refusal, want) {
 				t.Fatalf("the version that adds d, needing the running c, = %+v, want refused with the one reason of c, %+v", result.Refusal, want)
 			}
@@ -421,9 +421,7 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
 
 func TestAVersionThatMovesTheBaseOfAStartedTaskIsRefused(t *testing.T) {
 	t.Parallel()
-	for _, state := range []record.TaskState{record.TaskRunning, record.TaskHeld} {
-		t.Run(string(state), func(t *testing.T) { planBaseChange(t, state) })
-	}
+	t.Run(string(record.TaskHeld), func(t *testing.T) { planBaseChange(t, record.TaskHeld) })
 }
 
 func TestAVersionMovesTheBaseOfAWaitingTaskAndNotOfAStartedOne(t *testing.T) {

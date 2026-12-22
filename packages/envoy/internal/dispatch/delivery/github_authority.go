@@ -106,6 +106,7 @@ func (in *Intake) endGitHubAuthority(ctx context.Context, change store.GitHubAut
 	if len(change.RepositoryIDs) > 0 || change.EveryRepository {
 		payload := model.GitHubRepositoryInvalidatedEventPayload{RepositoryIDs: []string{}, EveryRepository: change.EveryRepository}
 		if !change.EveryRepository {
+			payload.RepositoryIDs = make([]string, 0, len(change.RepositoryIDs))
 			for _, id := range change.RepositoryIDs {
 				payload.RepositoryIDs = append(payload.RepositoryIDs, strconv.FormatInt(id, 10))
 			}

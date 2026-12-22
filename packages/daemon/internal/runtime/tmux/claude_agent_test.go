@@ -10,6 +10,7 @@ import (
 
 // A Claude Code pane on an agent's second role keeps the agent's transcripts.
 func TestATmuxClaudeAgentOnItsSecondRoleKeepsItsDirectory(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	host := Host{StateDir: stateDir, Legion: "/opt/legion"}
 	spec := testSpec()

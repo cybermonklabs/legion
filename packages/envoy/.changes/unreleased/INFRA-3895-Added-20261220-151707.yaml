@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  An uploaded file's page in Dispatch shows the file under its header. A text file, a patch, a log,
+  a settings or code file and a JSON file show their text in a fixed-width font, up to 5 MiB; a
+  larger one, or one whose bytes are not UTF-8, shows one line that says which. An SVG or a BMP file
+  shows as a picture, whatever type its upload declared, and an SVG's scripts do not run; a picture
+  file the browser cannot draw shows one line that says so. Every other file shows one line that
+  names its stored type, above its Download link.
+time: 2026-12-20T15:17:07Z
+custom:
+    Issue: INFRA-3895

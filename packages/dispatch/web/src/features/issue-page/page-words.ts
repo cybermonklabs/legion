@@ -83,14 +83,9 @@ import {
   NOT_YET_DUE_LABEL,
   NOT_YET_DUE_REASON,
 } from "./check-facts";
-import {
-  freeze,
-  HELP_LINES,
-  KEY_REPORTS,
-  MARGIN_SECTION_NAMES,
-  PROPERTY_LABELS,
-} from "./page-structure";
+import { freeze, HELP_LINES, KEY_REPORTS, MARGIN_SECTION_NAMES } from "./page-structure";
 import { joinWords, PART_ANSWER_SOURCES, PART_UNASKED_SOURCES } from "./page-words-parts";
+import { NO_VALUE_WORD, PROPERTY_LABELS } from "./property-labels";
 
 export * from "./page-words-dashboard";
 export * from "./page-words-j";
@@ -1109,7 +1104,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   new_document: "New document",
   /** What a row of Details says of a property the issue has no value for (R13): the row is
    *  drawn, and the one add control lists the property. */
-  none: "None",
+  none: NO_VALUE_WORD,
   /** What the approval control says of a document nobody has asked anyone to approve: no
    *  approval, or a draft one (R31). The gated steps' entries say the same word. */
   not_requested: "Not requested",
@@ -1239,12 +1234,12 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
    *  `#composer`), and what it says while it is empty and writes a new comment or question on
    *  the issue. */
   write: "Write to the conversation",
-  write_placeholder: "Write at the top of the conversation…  (Enter sends)",
+  write_placeholder: "Write at the top of the conversation…",
   /** What the line says while it is empty and replies to a row: where the words go, as the
    *  answering line says of an answer. */
-  reply_placeholder: "Your reply, under the row it answers…  (Enter sends)",
+  reply_placeholder: "Your reply, under the row it answers…",
   /** What the line says while it is empty and edits the reader's own comment. */
-  edit_placeholder: "Your comment, as it should read…  (Enter saves)",
+  edit_placeholder: "Your comment, as it should read…",
   /** Sets the line back from the row it replies to, or the question it answers, to a new comment
    *  on the issue (the prototype's `.tgt .x`). */
   write_on_issue: "Write on the issue instead",
@@ -1298,8 +1293,8 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   /** The CI run whose conclusion at the pull request's head is a check's result, read in place
    *  of one a role records. "CI" keeps its capitals: it is an initialism, not a word. */
   ci_check: "CI check",
-  /** The GitHub repository, as `owner/repo`, whose CI run proves a check (`ci_repo`, read from
-   *  block schema version 14). */
+  /** The GitHub repository, as `owner/repo`, at whose pull request heads a check is read
+   *  (`ci_repo`, read from block schema version 14 and created from version 19). */
   ci_repo: "CI repository",
   copied_from: "copied from",
   copied_from_document: "copied from document",

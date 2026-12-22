@@ -60,7 +60,7 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	env["DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT"] = quickShutdownProbe.String()
 	stepDone("fixtures, GitHub stand-in and App key")
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Binary: cmdtest.BuildStamped(t, "envoy-dispatch-nats-down", natsDownCommit), Env: env,
+		Binary: cmdtest.BuildStamped(t, "envoy-dispatch-nats-down", natsDownCommit, serverTag), Env: env,
 	})
 	stepDone("process start: slot, connection ceiling, stamped build, exec")
 	process.waitHealthy(t)

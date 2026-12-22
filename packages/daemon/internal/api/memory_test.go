@@ -123,7 +123,7 @@ var (
 	recordFieldKeys      = slices.Concat(recordFieldClaimKeys, recordFieldIssueKeys)
 )
 
-// The route authenticates nobody, so it knows a plugin by the pod the request came from: a pod
+// A credential shapes no answer, so it knows a plugin by the pod the request came from: a pod
 // whose claims record a contract below memoryContract is served issues with only the keys the last
 // strict reader before it knows, and the rest of the body as it is, save that, being below
 // deploymentRolesContract too, it is served an issue at step as implementing and no claim or wake

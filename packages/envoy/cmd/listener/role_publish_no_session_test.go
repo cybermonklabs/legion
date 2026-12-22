@@ -348,6 +348,9 @@ func TestANoSessionResolutionNeverJudgesTheCachedHolder(t *testing.T) {
 		}
 		return start.Add(2 * time.Millisecond)
 	}
+	// The session registry's clock counts its reads, so the interest registry keeps the harness's
+	// own clock rather than add to them; the row's claim is written by the interest registry itself
+	// (claimRoleFor), and so stamped and judged on that one clock.
 	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t), session.WithSessionClock(clock))
 	const holder, role = "ses_cache_lapse", "cache-lapse"
 	claimRoleFor(t, harness.registry, harness.sessions, holder, role, nil)

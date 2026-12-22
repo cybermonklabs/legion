@@ -356,11 +356,14 @@ func unordered(commit string, ids []string, why string) error {
 // of segments, none included, and a trailing one matches everything under the directory before
 // it, but not that directory itself.
 func Match(pattern, p string) bool {
-	if !strings.ContainsAny(pattern, "*?[") {
+	if !IsGlob(pattern) {
 		return Under(p, pattern)
 	}
 	return matchSegments(strings.Split(pattern, "/"), strings.Split(p, "/"))
 }
+
+// IsGlob reports whether p holds a glob character, *, ? or [, so that Match reads it as a pattern.
+func IsGlob(p string) bool { return strings.ContainsAny(p, "*?[") }
 
 func matchSegments(pattern, p []string) bool {
 	for len(pattern) > 0 {

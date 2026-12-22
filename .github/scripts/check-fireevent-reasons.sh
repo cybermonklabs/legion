@@ -42,7 +42,8 @@
 # Both forms of the API count: `fireEvent.click(node)` and the direct `fireEvent(node, event)`.
 #
 # Run from anywhere: .github/scripts/check-fireevent-reasons.sh
-# CI runs it in ci.yaml's lint job.
+# CI runs it as //.github/scripts:check_fireevent_reasons, and its tests as
+# //.github/scripts:check_fireevent_reasons_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

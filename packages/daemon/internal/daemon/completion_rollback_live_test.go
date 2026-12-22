@@ -107,11 +107,11 @@ func proveCompletionRollbackTrace(t *testing.T, backend runtime.Backend, input *
 	r.step("head-data-and-held-new-pane", func() {
 		r.implementerCompletes()
 		firstTest := r.heldTurn(claim.RoleTester, phase.Testing, r.testerCall)
-		r.testRecord = r.writeRecord(firstTest.Session, "test")
-		r.testerCall.input = map[string]any{"op": "handoff_complete", "summary": "A second implementation run is needed.", "verdict": "fail", "return_to": 2}
+		r.testerCall.input = map[string]any{"op": "handoff_complete", "summary": "A second implementation run is needed.", "verdict": "fail", "return_to": 2,
+			"report": r.report("test")}
 		r.implementerCall = r.panes[r.token(claim.RoleImplementer)].arm("Phase: implementing.",
-			map[string]any{"op": "handoff_complete", "summary": "The returned implementation is complete at its pushed head."}, true)
-		r.rollbackReleaseCompletion(r.testerCall, claim.RoleTester, r.testRecord, phase.Implementing, claim.RoleImplementer)
+			map[string]any{"op": "handoff_complete", "summary": "The returned implementation is complete at its pushed head.", "report": r.report("implement")}, true)
+		r.testRecord = r.rollbackReleaseCompletion(r.testerCall, claim.RoleTester, firstTest.Session, "test", phase.Implementing, claim.RoleImplementer)
 		r.heldTurn(claim.RoleImplementer, phase.Implementing, r.implementerCall)
 		original = r.twoTree.pane(r.token(claim.RoleImplementer))
 		if original.Claim.PluginContract != input.Client.Contract || len(original.PluginDigests) == 0 {
@@ -125,7 +125,6 @@ func proveCompletionRollbackTrace(t *testing.T, backend runtime.Backend, input *
 			t.Fatal(err)
 		}
 		r.rollbackCapture("head-pane.json", body)
-		r.implementRecord = r.writeRecord(original.Session, "implement")
 		r.rollbackRecord(claim.RoleImplementer, phase.Implementing, "head-record")
 		starts := stepStartRows(t, r.rollbackRows(stepRecordsStartRows))
 		var ended, open bool
@@ -155,8 +154,8 @@ func proveCompletionRollbackTrace(t *testing.T, backend runtime.Backend, input *
 	})
 	if subcase == "rollback-reviewer" || subcase == "rollback-merger" {
 		r.testerCall = r.panes[r.token(claim.RoleTester)].arm("Phase: testing.",
-			map[string]any{"op": "handoff_complete", "summary": "The returned implementation passes.", "verdict": "pass"}, true)
-		r.rollbackReleaseCompletion(r.implementerCall, claim.RoleImplementer, r.implementRecord, phase.Testing, claim.RoleTester)
+			map[string]any{"op": "handoff_complete", "summary": "The returned implementation passes.", "verdict": "pass", "report": r.report("test")}, true)
+		r.implementRecord = r.rollbackReleaseCompletion(r.implementerCall, claim.RoleImplementer, original.Session, "implement", phase.Testing, claim.RoleTester)
 		r.finishedImplementerRepeats()
 		r.testerCompletes()
 		r.finishedTesterRepeats()
@@ -210,8 +209,8 @@ func proveCompletionRollbackTrace(t *testing.T, backend runtime.Backend, input *
 	r.step("support-record-completion-and-next-start", func() {
 		r.rollbackRecord(claim.RoleImplementer, phase.Implementing, "support-record")
 		r.testerCall = r.panes[r.token(claim.RoleTester)].arm("Phase: testing.",
-			map[string]any{"op": "handoff_complete", "summary": "The rolled-forward work passes.", "verdict": "pass"}, true)
-		r.rollbackReleaseCompletion(r.implementerCall, claim.RoleImplementer, r.implementRecord, phase.Testing, claim.RoleTester)
+			map[string]any{"op": "handoff_complete", "summary": "The rolled-forward work passes.", "verdict": "pass", "report": r.report("test")}, true)
+		r.implementRecord = r.rollbackReleaseCompletion(r.implementerCall, claim.RoleImplementer, original.Session, "implement", phase.Testing, claim.RoleTester)
 		r.heldTurn(claim.RoleTester, phase.Testing, r.testerCall)
 		r.rollbackDelivered(claim.RoleTester, phase.Testing)
 		supportTester = r.twoTree.pane(r.token(claim.RoleTester))
@@ -219,9 +218,8 @@ func proveCompletionRollbackTrace(t *testing.T, backend runtime.Backend, input *
 	if subcase == "rollback-r-continuation" {
 		r.step("r-replacement-record-completion-and-next-start", func() {
 			held := r.heldTurn(claim.RoleTester, phase.Testing, r.testerCall)
-			r.testRecord = r.writeRecord(held.Session, "test")
 			r.rollbackRecord(claim.RoleTester, phase.Testing, "r-served-test-record")
-			r.rollbackReleaseCompletion(r.testerCall, claim.RoleTester, r.testRecord, phase.Reviewing, claim.RoleReviewer)
+			r.testRecord = r.rollbackReleaseCompletion(r.testerCall, claim.RoleTester, held.Session, "test", phase.Reviewing, claim.RoleReviewer)
 			reviewerToken := r.token(claim.RoleReviewer)
 			// Native pacing precedes registration; a queued launch can outlast its registration bound.
 			if !testwait.Holds(testwait.Remaining(t), time.Second, func() bool {
@@ -236,7 +234,7 @@ func proveCompletionRollbackTrace(t *testing.T, backend runtime.Backend, input *
 			}) {
 				t.Fatalf("r-served-next-start: R never launched the reviewer its tester completion started\n%s", r.twoTree.logs.String())
 			}
-			r.heldTurn(claim.RoleReviewer, phase.Reviewing, r.reviewerCall)
+			r.heldTurn(claim.RoleReviewer, phase.Reviewing, r.reviewerApproval)
 			r.rollbackDelivered(claim.RoleReviewer, phase.Reviewing)
 			reviewer := r.twoTree.pane(r.token(claim.RoleReviewer))
 			if reviewer.PluginCommit != input.Server.Commit || reviewer.Claim.PluginContract != input.Server.Contract {
@@ -273,10 +271,9 @@ func proveCompletionRollbackTrace(t *testing.T, backend runtime.Backend, input *
 		r.rollbackRetained("retained-support-turn-at-reapply", supportTester)
 		r.retainedTurns = map[claim.Token]int{supportTester.Claim.Token: supportTester.Claim.PluginContract}
 		held := r.heldTurn(claim.RoleTester, phase.Testing, r.testerCall)
-		r.testRecord = r.writeRecord(held.Session, "test")
 		r.rollbackRecord(claim.RoleTester, phase.Testing, "reapplied-record")
-		r.rollbackReleaseCompletion(r.testerCall, claim.RoleTester, r.testRecord, phase.Reviewing, claim.RoleReviewer)
-		r.heldTurn(claim.RoleReviewer, phase.Reviewing, r.reviewerCall)
+		r.testRecord = r.rollbackReleaseCompletion(r.testerCall, claim.RoleTester, held.Session, "test", phase.Reviewing, claim.RoleReviewer)
+		r.heldTurn(claim.RoleReviewer, phase.Reviewing, r.reviewerApproval)
 		r.rollbackDelivered(claim.RoleReviewer, phase.Reviewing)
 		if got := r.dispatch.latest(r.key, "implement"); got.ID != r.implementRecord.ID || got.Version != r.implementRecord.Version || recordHeadOf(got.Body) != r.head {
 			t.Fatalf("reapplied-record-completion-and-next-start: implementing handoff changed: %+v", got)
@@ -493,7 +490,7 @@ func (r *lateCompletionLive) rollbackRetained(checkpoint string, before twoTreeP
 func (r *lateCompletionLive) rollbackRecord(role claim.Role, want phase.Phase, name string) {
 	r.t.Helper()
 	path := "/legion/v1/issues/" + r.key + "/record?claim=" + url.QueryEscape(string(r.token(role)))
-	status, body := r.d.request(http.MethodGet, path, nil, false)
+	status, body := r.d.request(http.MethodGet, path, nil, true)
 	r.rollbackCapture(name+".json", body)
 	r.note("GET %s = %d %s", path, status, body)
 	var issue api.Issue
@@ -546,7 +543,9 @@ func (r *lateCompletionLive) rollbackRecord(role claim.Role, want phase.Phase, n
 	})
 }
 
-func (r *lateCompletionLive) rollbackReleaseCompletion(call *paneCall, role claim.Role, handoff handoffRecord, next phase.Phase, started claim.Role) {
+// rollbackReleaseCompletion releases call, a completion of role carrying its word report, and
+// answers the record the daemon wrote for it under session.
+func (r *lateCompletionLive) rollbackReleaseCompletion(call *paneCall, role claim.Role, session, word string, next phase.Phase, started claim.Role) handoffRecord {
 	r.t.Helper()
 	before := r.claim(r.token(role))
 	mark := time.Now()
@@ -569,11 +568,11 @@ func (r *lateCompletionLive) rollbackReleaseCompletion(call *paneCall, role clai
 		r.t.Fatalf("completion response: %s made %d actual requests, want one", token, len(lines))
 	}
 	answer := lines[0].Attrs
-	if result.isError || answer["status"] != float64(http.StatusOK) || answer["handoffId"] != handoff.ID ||
-		answer["handoffVersion"] != float64(handoff.Version) || answer["commit"] != r.head || answer["started"] != string(started) {
-		r.t.Fatalf("completion response: %s answered %s; tool error=%t result=%s; want 200 naming record %s version %d at %s and queued start %s",
-			token, answeredLine(lines[0]), result.isError, result.text, handoff.ID, handoff.Version, r.head, started)
+	if result.isError || answer["status"] != float64(http.StatusOK) || answer["commit"] != r.head || answer["started"] != string(started) {
+		r.t.Fatalf("completion response: %s answered %s; tool error=%t result=%s; want 200 at %s and queued start %s",
+			token, answeredLine(lines[0]), result.isError, result.text, r.head, started)
 	}
+	handoff := r.recorded(session, word, lines[0])
 	issue := r.waitPhase(next)
 	r.twoTree.captureServerObservations()
 	r.twoTree.observe("rollback-completion", map[string]any{
@@ -581,6 +580,7 @@ func (r *lateCompletionLive) rollbackReleaseCompletion(call *paneCall, role clai
 		"handoff": map[string]any{"id": handoff.ID, "version": handoff.Version, "head": recordHeadOf(handoff.Body)},
 		"phase":   issue.Phase, "handoffRecord": issue.Workers[role].HandoffRecord,
 	})
+	return handoff
 }
 
 // DeliveredAt is the prompt's acknowledgement, not proof that the task arrived

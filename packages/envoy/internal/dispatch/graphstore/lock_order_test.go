@@ -3,16 +3,14 @@ package graphstore
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -21,10 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// deadlockDetected is the SQLSTATE Postgres answers the transaction it killed to break a lock
-// cycle. Nothing this store does may ever produce one.
-const deadlockDetected = "40P01"
 
 // racingRounds is how many times requireNoDeadlockBetweenOppositeOrders races two writes over one
 // pair, and lockOrderIssue and lockOrderProj are the issue and the project every write of this
@@ -78,12 +72,12 @@ var nodePairs = []nodePair{
 // invariants written on api/inbox_read.go's markInboxReadThreads, which is where this
 // repository's lock order lives. It proves them against a real Postgres: that two writes handed
 // the same nodes in opposite orders both commit, over two nodes of one kind and over two
-// projected kinds, that a write waits at each step of the order and not at a later one, that the
-// projections' foreign key orders nothing, and that the order is written down where every other
-// writer reads it, the revision fence's step among it.
+// projected kinds, that a write waits at each step of the order and not at a later one, and that
+// the projections' foreign key orders nothing. That the order is written down where every other
+// writer reads it, the revision fence's step among it, is the code-rule analyzer lockorderdoc
+// (internal/lint/lockorderdoc).
 func TestEveryStoreWriteTakesOneLockOrder(t *testing.T) {
 	ctx := context.Background()
-	requireTheWrittenLockOrder(t)
 	fixture := newLockOrderFixture(t)
 
 	for _, pair := range nodePairs {
@@ -689,75 +683,6 @@ func requireOneChangedByRunBehindTheNodeRow(t *testing.T, ctx context.Context, f
 	}
 }
 
-// --- the written order -------------------------------------------------------------------
-
-// lockOrderComment is where this repository's lock order is written: the doc comment on
-// markInboxReadThreads, which every other writer points at rather than saying it again.
-const lockOrderComment = "../api/inbox_read.go"
-
-// lockOrderFunction is the declaration the comment sits on.
-const lockOrderFunction = "func (s *server) markInboxReadThreads("
-
-// storeLockOrderClauses are this store's five invariants as that comment has to state them, plus
-// the three things it has to say beside them. A phrase missing is the order being written in two
-// places, or in none: a writer that reads the comment would not find this store's steps in it.
-// The revision fence's step is two phrases, the step named and its two locks in their order,
-// because the order of the two is the step: a pass that took the document_block_versions row
-// before its owner would hold the fence while it waited for a writer that holds the owner and
-// waits for the fence. A frame of a run of the command bar takes a node's own row first, in place
-// of the owner row a run does not have. A write made for a run reads the changed_by_run its nodes
-// hold only behind the rows that order it (requireOneChangedByRunBehindTheNodeRow).
-var storeLockOrderClauses = []string{
-	"the owner's lock comes first, through store.lockowner (store/ownerlock.go) or lockartifactowner (docs/service.go)",
-	"a node's graph_nodes row is written before any projection row whose foreign key names it",
-	"the event is appended before the tuples whose cause it is",
-	"a graph_nodes write touching several nodes takes them in ascending (kind, id)",
-	"a writer under the revision fence",
-	"takes the document's owner lock, through lockartifactowner or events.lockownerrows, then the document's document_block_versions row `for no key update`",
-	"appending a tuple locks no row of another table",
-	"takes no owner lock at all",
-	"a frame of a run takes the run's interaction graph_nodes row `for no key update` first",
-	"two writes of one node for one run are ordered by what each holds before it reads",
-}
-
-// requireTheWrittenLockOrder reads the lock order off markInboxReadThreads' own doc comment and
-// fails when this store's steps are not in it. The order lives in one place on purpose, and an
-// invariant this test holds the code to but the comment does not state is an invariant the next
-// writer breaks without reading anything that told it not to.
-func requireTheWrittenLockOrder(t *testing.T) {
-	t.Helper()
-	source, err := os.ReadFile(lockOrderComment)
-	if err != nil {
-		t.Fatalf("read %s: %v", lockOrderComment, err)
-	}
-	comment := docCommentAbove(t, string(source), lockOrderFunction)
-	for _, clause := range storeLockOrderClauses {
-		if !strings.Contains(comment, clause) {
-			t.Errorf("the lock order on %s does not say %q; this store's steps belong in the one place the order is written (%s)",
-				lockOrderFunction, clause, lockOrderComment)
-		}
-	}
-}
-
-// docCommentAbove is the doc comment immediately above declaration in source, as one lower-case
-// line: the comment wraps its sentences over many lines, so a clause is looked for in the text
-// rather than in the lines it happens to be laid out over.
-func docCommentAbove(t *testing.T, source, declaration string) string {
-	t.Helper()
-	at := strings.Index(source, declaration)
-	if at < 0 {
-		t.Fatalf("%s holds no %s", lockOrderComment, declaration)
-	}
-	lines := strings.Split(source[:at], "\n")
-	first := len(lines) - 1
-	for first > 0 && strings.HasPrefix(strings.TrimSpace(lines[first-1]), "//") {
-		first--
-	}
-	comment := strings.Join(lines[first:len(lines)-1], " ")
-	comment = strings.ReplaceAll(comment, "//", " ")
-	return strings.ToLower(whitespaceRun.ReplaceAllString(comment, " "))
-}
-
 // --- the shared steps --------------------------------------------------------------------
 
 // beginHolder opens a transaction that holds rows for the writer under test to queue behind, and
@@ -864,10 +789,10 @@ func tablesLocked(t *testing.T, ctx context.Context, database *store.Store, pid 
 
 // deadlockNote names a deadlock in a failure, since that is the one failure this whole test is
 // about and its SQLSTATE says nothing to a reader on its own.
+// Nothing this store does may produce a deadlock.
 func deadlockNote(err error) string {
-	var pgError *pgconn.PgError
-	if errors.As(err, &pgError) && pgError.Code == deadlockDetected {
-		return " (SQLSTATE " + deadlockDetected + ": Postgres broke a lock cycle, which is the lock order being wrong)"
+	if store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+		return " (SQLSTATE " + pgerrcode.DeadlockDetected + ": Postgres broke a lock cycle, which is the lock order being wrong)"
 	}
 	return ""
 }

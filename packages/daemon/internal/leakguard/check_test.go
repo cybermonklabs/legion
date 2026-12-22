@@ -26,6 +26,7 @@ import (
 // guard's own Check option in front of all three, and it answers nothing where none of them
 // names a check that is there.
 func TestResolveFindsTheCheckInTheDocumentedOrder(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	onPath := leakguardtest.Write(t, t.TempDir(), passes)
 	named := leakguardtest.Write(t, t.TempDir(), passes)
@@ -99,6 +100,7 @@ func TestResolveFindsTheCheckInTheDocumentedOrder(t *testing.T) {
 // Resolve runs at every call rather than once at start: the shared check is published often, and
 // a guard that kept the first answer would keep running a copy the rules have moved past.
 func TestResolveReadsTheCheckAgainAtEveryCall(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	check := filepath.Join(dir, checkName)
 	if err := testexec.WriteFile(check, []byte("#!/bin/sh\n"+passes), 0o700); err != nil {
@@ -122,6 +124,7 @@ func TestResolveReadsTheCheckAgainAtEveryCall(t *testing.T) {
 // deployment's digest and under none, and nothing of the check's name runs, neither the copy in
 // the working directory nor the one on PATH.
 func TestACheckNamedByARelativePathIsABrokenSetup(t *testing.T) {
+	// Not parallel: t.Chdir, which moves the whole process's working directory.
 	work, bin, home := t.TempDir(), t.TempDir(), t.TempDir()
 	record := filepath.Join(t.TempDir(), "record")
 	leakguardtest.Write(t, work, leakguardtest.Recording(passes))
@@ -162,7 +165,7 @@ func TestACheckNamedByARelativePathIsABrokenSetup(t *testing.T) {
 					t.Fatalf("Resolve = %v, want a broken setup at %s", resolved, checkName)
 				}
 				failed := setupFailure(t, guard.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"}))
-				says(t, failed, whyNoCheck, source.said+" names "+checkName+", which is no absolute path")
+				says(t, failed, WhyNoCheck, source.said+" names "+checkName+", which is no absolute path")
 				if ran, _ := os.ReadFile(record); len(ran) != 0 {
 					t.Fatalf("a check of the name ran: %q", ran)
 				}
@@ -177,6 +180,7 @@ func TestACheckNamedByARelativePathIsABrokenSetup(t *testing.T) {
 // role may reach it. That the copy is made there and not under TMPDIR is
 // TestACheckUnderTheDigestRunsFromAPrivateCopyThatIsGoneAfter's.
 func TestThePrivateCopyIsMadeUnderTheRolesOwnDirectory(t *testing.T) {
+	t.Parallel()
 	own, fallback := t.TempDir(), t.TempDir()
 	file := filepath.Join(t.TempDir(), "a-file")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
@@ -213,6 +217,7 @@ func TestThePrivateCopyIsMadeUnderTheRolesOwnDirectory(t *testing.T) {
 // has its mode exactly, whatever the umask took off the create's: under a umask that takes the
 // owner's read off, the launcher is still 0500, so it runs, and each file it reads 0400.
 func TestACopyFileIsWrittenOnlyWhereNothingIsAndOfItsModeExactly(t *testing.T) {
+	// Not parallel: syscall.Umask in its umask row, which takes the owner's read off every file the process and its children make while it is set.
 	held := aHeldCheck()
 	const kept = "a file outside the copy\n"
 	for _, tc := range []struct {
@@ -293,6 +298,7 @@ func aHeldCheck() heldCheck {
 // variable, so that the exemption `legion gh` makes for the check's own read covers this one too
 // and a pod's gh, which is `legion gh`, cannot call the guard again.
 func TestTheVisibilityReadIsTheOneTheSharedCheckMakes(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	record := filepath.Join(dir, "record")
 	gh := "#!/bin/sh\n{\n  echo \"argv=$*\"\n  echo \"read=${PUBLIC_LEAK_CHECK_VISIBILITY_READ}\"\n  echo \"host=${GH_HOST}\"\n} > \"" + record + "\"\necho public\n"
@@ -325,6 +331,7 @@ func TestTheVisibilityReadIsTheOneTheSharedCheckMakes(t *testing.T) {
 // slug the parser refuses is a setup failure where the write is, which is where the recursion
 // is broken, and the gh of the pod is never started.
 func TestADestinationTheParserRefusesReadsNoVisibility(t *testing.T) {
+	t.Parallel()
 	var asked []string
 	guard := New(Options{
 		Check:      leakguardtest.Write(t, t.TempDir(), passes),
@@ -346,6 +353,7 @@ func TestADestinationTheParserRefusesReadsNoVisibility(t *testing.T) {
 // a terminal, and the askpass programs both name one that answers nothing, so a check whose git
 // cannot find a credential fails rather than waiting for a person who is not there.
 func TestAChildCannotBeAskedForACredential(t *testing.T) {
+	t.Parallel()
 	record := filepath.Join(t.TempDir(), "record")
 	reports := `{
   echo "prompt=${GIT_TERMINAL_PROMPT}"
@@ -460,7 +468,7 @@ func answered(t *testing.T, what string, call func()) {
 	testwait.Receive(t, what, done)
 }
 
-// sleepEnded waits, with the test binary's deadline as its only bound (testwait.Receive), for the
+// sleepEnded waits, with the test binary's deadline as its only bound (testwait.Eventually), for the
 // sleep whose pid the stand-in check wrote to pids to be gone: the kill the guard sends the
 // check's process group reaches it. A sleep the kill missed would run on for a day, past any
 // deadline, so the wait fails the row by name; it is killed when the test ends, whatever the wait
@@ -480,14 +488,7 @@ func sleepEnded(t *testing.T, pids string) {
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
 	})
-	gone := make(chan struct{})
-	go func() {
-		defer close(gone)
-		for sleepRunning(pid) {
-			time.Sleep(testwait.Poll)
-		}
-	}()
-	testwait.Receive(t, fmt.Sprintf("the stand-in check's sleep (pid %d) to end with the check's process group", pid), gone)
+	testwait.Eventually(t, fmt.Sprintf("the stand-in check's sleep (pid %d) to end with the check's process group", pid), func() bool { return !sleepRunning(pid) })
 }
 
 // sleepRunning is whether pid is a sleep that has not exited: its /proc entry names sleep and its
@@ -701,6 +702,7 @@ func TestAStopSaysASecondOrMoreInSecondsAndLessInMilliseconds(t *testing.T) {
 // left when the pid file was written, less 50 ms for that file's coarser clock. Both comparisons
 // use the sentence's rounding (asSaid). The stop must also end the sleep's process group.
 func TestASharedCheckStoppedByItsBoundNamesTheCheckItsTimeAndItsBound(t *testing.T) {
+	t.Parallel()
 	ctx, pass, cancel := testwait.StandInDeadline(testwait.Context(t))
 	t.Cleanup(cancel)
 	failed, _, pids, began := stoppedPush(t, ctx, func() { pass(nil) })
@@ -729,6 +731,7 @@ func TestASharedCheckStoppedByItsBoundNamesTheCheckItsTimeAndItsBound(t *testing
 // and the row reads the kill reaching that sleep in every run. The run is read between that floor
 // (stoppedByACancel) and the push's own time, never for an exact count.
 func TestASharedCheckKilledByACancelSaysSoWithItsTime(t *testing.T) {
+	t.Parallel()
 	const after = 2 * time.Second
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -749,6 +752,7 @@ func TestASharedCheckKilledByACancelSaysSoWithItsTime(t *testing.T) {
 // not be run, with the signal and what the check printed before it beneath: the check may have said
 // why first. Read as a status, it was "exited -1, which it does not document", with that output.
 func TestASharedCheckASignalEndedKeepsWhatItPrinted(t *testing.T) {
+	t.Parallel()
 	killsItself := "cat >/dev/null\necho 'LEAK CHECK ERROR: out of memory reading the history' >&2\nkill -KILL $$\n"
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), killsItself), Public)
 	err := guard.Push(bound(t), PushRequest{
@@ -773,6 +777,7 @@ func TestASharedCheckASignalEndedKeepsWhatItPrinted(t *testing.T) {
 // on PATH, printing and killing itself; the curl read runs Guard.curl, never PATH's, so it is
 // pointed at the stand-in.
 func TestAReadASignalEndedKeepsWhatItPrinted(t *testing.T) {
+	t.Parallel()
 	const slug = "invented-org/invented-repo"
 	killsItself := func(t *testing.T, name, script string, env ...string) *Guard {
 		t.Helper()
@@ -833,6 +838,7 @@ func TestAReadASignalEndedKeepsWhatItPrinted(t *testing.T) {
 //     repos/invented-org/invented-repo --include --jq .visibility through the pod's gh (legion gh)
 //     with LEGION_GH_OWNERS_DIR=/var/run/legion/gh (exit 2).
 func TestEveryReadOfTheGuardAnswersFromItsStandardOutputAlone(t *testing.T) {
+	t.Parallel()
 	const slug = "invented-org/invented-repo"
 	standIn := func(t *testing.T, name, script string, env ...string) *Guard {
 		t.Helper()
@@ -933,6 +939,7 @@ func TestEveryReadOfTheGuardAnswersFromItsStandardOutputAlone(t *testing.T) {
 // none of it, but later work before the stopped read can. The line is held to the stop beneath it,
 // and the stop to that first query and the caller's deadline (stopSaid), without rounding.
 func TestAReadStoppedByItsBoundNamesItsProgramItsTimeAndItsBound(t *testing.T) {
+	t.Parallel()
 	// neverAnswers is the PATH entry of a directory whose one program is name, which sleeps past
 	// any test binary's deadline, in front of the test's own PATH: the guard's lookup finds it
 	// before the real one, and the check's bash still finds everything else.
@@ -953,8 +960,11 @@ func TestAReadStoppedByItsBoundNamesItsProgramItsTimeAndItsBound(t *testing.T) {
 		says(t, setupFailure(t, err), "could not be read: "+stopSaid(t, ctx, err, "gh"))
 	})
 	t.Run("a git read of the push's records", func(t *testing.T) {
+		// The read of the clone's promisor remotes, before the shared check, finds none (exit 1,
+		// no key matches), so the push is read after the check, as in a clone that is not partial.
 		guard := gitFirst(t, `case " $* " in
 *" ls-remote "*) exit 0 ;;
+*" config "*) exit 1 ;;
 esac
 exec sleep 86400
 `)

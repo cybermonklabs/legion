@@ -405,10 +405,16 @@ func FailedConclusion(conclusion string) bool {
 
 // namingTest is the label of the first failed target of cause that number's change alone reaches.
 func namingTest(cause Cause, number int) string {
+	return namingTarget(cause, number).Label
+}
+
+// namingTarget is the first failed target of cause that number's change alone reaches, the zero
+// CauseTarget for none.
+func namingTarget(cause Cause, number int) CauseTarget {
 	for _, t := range cause.Targets {
 		if len(t.Members) == 1 && t.Members[0] == number {
-			return t.Label
+			return t
 		}
 	}
-	return ""
+	return CauseTarget{}
 }

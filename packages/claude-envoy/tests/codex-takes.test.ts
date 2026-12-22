@@ -1,154 +1,273 @@
-import { expect, test } from "bun:test"
-import { existsSync } from "node:fs"
+import { expect, spyOn, test } from "bun:test"
+import { existsSync, readFileSync } from "node:fs"
 import { appendFile, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import type { CodexCommand } from "../src/codex/codex-cli"
 import { createCodexDelivery } from "../src/codex/codex-delivery"
-import { codexInboxDirectory, putInbox, takeInbox } from "../src/codex/codex-inbox"
-import { codexTakes } from "../src/codex/codex-takes"
-import { followTranscript, transcriptEvents } from "../src/codex/codex-transcript"
-import {
-  queuedTakesDirectory,
-  takenMarkerName,
-  takenMessagesDirectory,
-} from "../src/taken-messages"
+import { followRollout } from "../src/codex/codex-history"
+import { codexInboxDirectory, putInbox, takeInbox, uuidV7Time } from "../src/codex/codex-inbox"
+import { type CodexTakes, codexTakes } from "../src/codex/codex-takes"
+import type { TranscriptFollower } from "../src/codex/codex-transcript"
+import { takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { recordedTakes } from "./recorded-takes"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const scratch = temporaryDirectories("codex-takes")
 
-function userLine(id: string, text: string): string {
-  return JSON.stringify({
-    // All rows deliberately share one timestamp: correlation must use journal order instead.
+/** A completed UserMessage of `text`, with the client id `clientId` where it has one. */
+function userLine(id: string, text: string, clientId?: string): string {
+  return `${JSON.stringify({
     timestamp: "2026-12-09T00:00:00.000Z",
     type: "event_msg",
     payload: {
       type: "item_completed",
-      item: { type: "UserMessage", id, content: [{ type: "text", text }] },
+      item: {
+        type: "UserMessage",
+        id,
+        ...(clientId === undefined ? {} : { client_id: clientId }),
+        content: [{ type: "text", text }],
+      },
     },
-  })
+  })}\n`
 }
 
-function user(id: string, text: string) {
-  return transcriptEvents(userLine(id, text))
-}
+/** The version-4 client id a message typed at Codex's terminal carries. */
+const TYPED = "8b73ada1-99dd-4315-9f41-a8da79cae2a5"
+
+/** What a stand-in `codex` writes during its run: a version-7 client id made then, as `codex
+ *  queue` makes the one of the message it queues, and its `--message=` argument. */
+const STAND_IN_RUN = `
+const time = Date.now().toString(16).padStart(12, '0');
+const clientId = time.slice(0, 8) + '-' + time.slice(8) + '-7d5e-9a41-6c0e3b2f8a17';
+const argument = process.argv.find((word) => word.startsWith('--message=')).slice('--message='.length);
+`
 
 /** A stand-in `codex` in `directory` that answers `codex queue` as Codex does once it has stored
- *  the message, which writes no transcript row, and keeps the `--message=` argument it was handed,
- *  which `argument` reads back. */
+ *  the message, which writes no transcript row, and keeps what its run wrote (`STAND_IN_RUN`),
+ *  which `run` reads back and `latestClientId` reads as it is now; then exits `exitCode`. Every
+ *  stand-in of one directory keeps its run in one file, written whole by a rename. */
 async function storingCodex(
   directory: string,
-): Promise<{ readonly command: CodexCommand; readonly argument: () => Promise<string> }> {
-  const binary = join(directory, "codex")
-  const kept = join(directory, "queued-argument")
+  exitCode = 0,
+): Promise<{
+  readonly command: CodexCommand
+  readonly run: () => Promise<{ readonly argument: string; readonly clientId: string }>
+  readonly latestClientId: () => string | undefined
+}> {
+  const binary = join(directory, exitCode === 0 ? "codex" : `codex-exit-${exitCode}`)
+  const kept = join(directory, "queued-run.json")
   await writeFile(
     binary,
     `#!${process.execPath}
-import { writeFileSync } from 'node:fs';
-const word = process.argv.find((each) => each.startsWith('--message='));
-writeFileSync(${JSON.stringify(kept)}, word.slice('--message='.length));
+import { renameSync, writeFileSync } from 'node:fs';
+${STAND_IN_RUN}
+writeFileSync(${JSON.stringify(`${kept}.tmp`)}, JSON.stringify({ argument, clientId }));
+renameSync(${JSON.stringify(`${kept}.tmp`)}, ${JSON.stringify(kept)});
+process.exit(${exitCode});
 `,
     { mode: 0o700 },
   )
   return {
     command: { executable: binary, codexHome: directory, env: {} },
-    argument: () => readFile(kept, "utf8"),
+    run: async () => JSON.parse(await readFile(kept, "utf8")),
+    latestClientId: () =>
+      existsSync(kept) ? JSON.parse(readFileSync(kept, "utf8")).clientId : undefined,
   }
 }
 
-test("queue receipts stay absent; each transcript user event restores exactly one identical message, including after restart", async () => {
-  const directory = scratch()
-  const warnings: string[] = []
-  // Ten bytes of transcript before the queue: a row that can take a queued message starts at
-  // byte 10 or after.
-  const journal = join(directory, "rollout.jsonl")
-  await writeFile(journal, "0123456789")
-  const { command } = await storingCodex(directory)
-  const before = codexTakes(directory, (text) => warnings.push(text))
-  for (const messageId of ["first", "second"]) {
-    await before.queue(
-      command,
-      "thread",
-      { content: "identical body", take: { sessionId: "recipient", messageId } },
-      journal,
-    )
-  }
-  for (const event of user("historical-identical", "identical body"))
-    before.observe("thread", event, 0)
-  expect(await recordedTakes(directory, "recipient")).toEqual(new Set())
-  const firstEvent = user("user-1", "identical body")
-  for (const event of firstEvent) before.observe("thread", event, 10)
-  await until("the first transcript take", async () =>
-    (await recordedTakes(directory, "recipient")).has("first"),
-  )
-  expect(await recordedTakes(directory, "recipient")).toEqual(new Set(["first"]))
-  // Model a crash after the journal take but before its marker survived.
-  await rm(join(takenMessagesDirectory(directory, "recipient"), takenMarkerName("first")))
-  const after = codexTakes(directory, (text) => warnings.push(text))
-  await after.restore("thread")
-  // Loading pending attribution itself is no take. Replaying the first event must not take second.
-  expect(await recordedTakes(directory, "recipient")).toEqual(new Set())
-  for (const event of user("historical-identical", "identical body"))
-    after.observe("thread", event, 0)
-  for (const event of firstEvent) after.observe("thread", event, 10)
-  for (const event of firstEvent) after.observe("thread", event, 10)
-  await until("the reconciled first take after restart", async () =>
-    (await recordedTakes(directory, "recipient")).has("first"),
-  )
-  await after.restore("thread")
-  expect(await recordedTakes(directory, "recipient")).toEqual(new Set(["first"]))
-  for (const event of user("user-2", "identical body")) after.observe("thread", event, 20)
-  await until("the second transcript take", async () =>
-    (await recordedTakes(directory, "recipient")).has("second"),
-  )
-  expect(warnings).toEqual([])
-})
+/** How long, in real milliseconds, `holdClockAtEachId` keeps the clock on one millisecond. */
+const HELD_MS = 100
 
-test("a fitted long queue matches its real transcript argument and keeps the original recipient across /new", async () => {
-  const directory = scratch()
-  const takes = codexTakes(directory, (warning) => {
-    throw new Error(warning)
+/**
+ * Holds this process's clock (`Date.now`), from its first read after a run of the stand-in
+ * `codex` kept a new client id (`latestClientId`), on the millisecond that run made the id in,
+ * for `HELD_MS` of real time, and then runs it on at the real rate. This is the case where `codex
+ * queue` exits and the server reads the clock again within the millisecond the run made its id
+ * in. The clock never reads earlier than it did, nor later than the real one. `held` lists the
+ * ids the clock was held at, in order; `restore` gives back the real clock.
+ */
+function holdClockAtEachId(latestClientId: () => string | undefined): {
+  readonly held: readonly string[]
+  readonly restore: () => void
+} {
+  const real = Date.now.bind(Date)
+  const held: string[] = []
+  let made = 0
+  let from = 0
+  const clock = spyOn(Date, "now").mockImplementation(() => {
+    const clientId = latestClientId()
+    if (clientId !== undefined && clientId !== held.at(-1)) {
+      const time = uuidV7Time(clientId)
+      if (time === undefined) throw new Error(`the stand-in made ${clientId}, no version-7 id`)
+      held.push(clientId)
+      made = time
+      from = performance.now()
+    }
+    if (held.length === 0) return real()
+    return made + Math.max(0, Math.floor(performance.now() - from - HELD_MS))
   })
+  return { held, restore: () => clock.mockRestore() }
+}
+
+/** Follows the rollout at `path` of thread `thread` as the server does, each take a row carries
+ *  recorded by `takes`. */
+function follow(
+  directory: string,
+  thread: string,
+  path: string,
+  takes: CodexTakes,
+): TranscriptFollower {
+  return followRollout({
+    inboxDirectory: codexInboxDirectory(directory, thread),
+    onEvent: (event) => takes.observe(event),
+    path,
+    stream: undefined,
+    warn: (warning) => {
+      throw new Error(warning)
+    },
+  })
+}
+
+function refuseWarnings(warning: string): never {
+  throw new Error(warning)
+}
+
+test("a queue's return is no take: each run's own row takes its message, among identical words, and a restart's read of the rollout takes it again", async () => {
+  const directory = scratch()
   const journal = join(directory, "rollout.jsonl")
   await writeFile(journal, "")
-  const { command, argument } = await storingCodex(directory)
-  const original = "long message ".repeat(10_000)
-  await takes.queue(
-    command,
-    "thread-after-new",
-    { content: original, take: { sessionId: "original-recipient", messageId: "long" } },
-    journal,
-  )
-  const fitted = await argument()
-  expect(fitted).not.toBe(original)
-  expect(fitted).toContain("the whole of it is in")
-  for (const event of user("wrong-thread", fitted)) takes.observe("thread-before-new", event, 0)
-  for (const event of user("unfitted", original)) takes.observe("thread-after-new", event, 0)
-  expect(await recordedTakes(directory, "original-recipient")).toEqual(new Set())
-  const restored = codexTakes(directory, (warning) => {
-    throw new Error(warning)
-  })
-  await restored.restore("thread-after-new")
-  expect(await recordedTakes(directory, "original-recipient")).toEqual(new Set())
-  for (const event of user("actual-fitted-row", fitted))
-    restored.observe("thread-after-new", event, 0)
-  await until("the fitted queue take", async () =>
-    (await recordedTakes(directory, "original-recipient")).has("long"),
-  )
-  expect(await recordedTakes(directory, "thread-after-new")).toEqual(new Set())
+  const codex = await storingCodex(directory)
+  const takes = codexTakes(directory, refuseWarnings)
+  const runs: { readonly argument: string; readonly clientId: string }[] = []
+  // The server reads the clock after each run in the millisecond that run made its client id in.
+  const clock = holdClockAtEachId(codex.latestClientId)
+  try {
+    for (const messageId of ["first", "second"]) {
+      await takes.queue(
+        codex.command,
+        "thread",
+        { content: "identical body", take: { sessionId: "recipient", messageId } },
+        journal,
+      )
+      runs.push(await codex.run())
+    }
+  } finally {
+    clock.restore()
+  }
+  const [first, second] = runs
+  if (first === undefined || second === undefined) throw new Error("a queue run kept nothing")
+  expect(clock.held[0]).toBe(first.clientId)
+  expect(await recordedTakes(directory, "recipient")).toEqual(new Set())
+  let follower = follow(directory, "thread", journal, takes)
+  try {
+    await appendFile(journal, userLine("typed", "identical body", TYPED))
+    await follower.read()
+    expect(await recordedTakes(directory, "recipient")).toEqual(new Set())
+    await appendFile(journal, userLine("first-row", first.argument, first.clientId))
+    await follower.read()
+    expect(await recordedTakes(directory, "recipient")).toEqual(new Set(["first"]))
+  } finally {
+    follower.stop()
+  }
+  // A crash after the row but before its take's marker survived: the next owner reads the
+  // rollout again from its first line.
+  await rm(join(takenMessagesDirectory(directory, "recipient"), takenMarkerName("first")))
+  follower = follow(directory, "thread", journal, codexTakes(directory, refuseWarnings))
+  try {
+    await follower.read()
+    expect(await recordedTakes(directory, "recipient")).toEqual(new Set(["first"]))
+    await appendFile(journal, userLine("second-row", second.argument, second.clientId))
+    await follower.read()
+    expect(await recordedTakes(directory, "recipient")).toEqual(new Set(["first", "second"]))
+  } finally {
+    follower.stop()
+  }
 })
 
-test("a failed queue cannot turn a later identical user row into a take", async () => {
+test("a run that failed after Codex stored its message keeps its row's take apart from the next run of the same words", async () => {
+  const directory = scratch()
+  const journal = join(directory, "rollout.jsonl")
+  await writeFile(journal, "")
+  const failing = await storingCodex(directory, 1)
+  const codex = await storingCodex(directory)
+  const takes = codexTakes(directory, refuseWarnings)
+  const item = (messageId: string) => ({
+    content: "identical body",
+    take: { sessionId: "recipient", messageId },
+  })
+  // The server reads the clock after each run in the millisecond that run made its client id in.
+  const clock = holdClockAtEachId(codex.latestClientId)
+  let first: { readonly argument: string; readonly clientId: string }
+  let second: { readonly argument: string; readonly clientId: string }
+  try {
+    await expect(takes.queue(failing.command, "thread", item("first"), journal)).rejects.toThrow(
+      "queue exited 1",
+    )
+    first = await failing.run()
+    await takes.queue(codex.command, "thread", item("second"), journal)
+    second = await codex.run()
+  } finally {
+    clock.restore()
+  }
+  expect(clock.held[0]).toBe(first.clientId)
+  const follower = follow(directory, "thread", journal, takes)
+  try {
+    await appendFile(journal, userLine("first-row", first.argument, first.clientId))
+    await follower.read()
+    expect(await recordedTakes(directory, "recipient")).toEqual(new Set(["first"]))
+    await appendFile(journal, userLine("second-row", second.argument, second.clientId))
+    await follower.read()
+    expect(await recordedTakes(directory, "recipient")).toEqual(new Set(["first", "second"]))
+  } finally {
+    follower.stop()
+  }
+})
+
+test("a fitted long queue's row takes the message of the recipient it was sent for, across /new, and the whole words take nothing", async () => {
+  const directory = scratch()
+  const codex = await storingCodex(directory)
+  const takes = codexTakes(directory, refuseWarnings)
+  const beforeNew = join(directory, "rollout-before-new.jsonl")
+  const afterNew = join(directory, "rollout-after-new.jsonl")
+  await writeFile(beforeNew, "")
+  await writeFile(afterNew, "")
+  const original = "long message ".repeat(10_000)
+  await takes.queue(
+    codex.command,
+    "thread-after-new",
+    { content: original, take: { sessionId: "original-recipient", messageId: "long" } },
+    afterNew,
+  )
+  const { argument, clientId } = await codex.run()
+  expect(argument).not.toBe(original)
+  expect(argument).toContain("the whole of it is in")
+  const followers = [
+    follow(directory, "thread-before-new", beforeNew, takes),
+    follow(directory, "thread-after-new", afterNew, takes),
+  ]
+  try {
+    await appendFile(beforeNew, userLine("wrong-thread", argument, clientId))
+    await appendFile(afterNew, userLine("unfitted", original, clientId))
+    for (const follower of followers) await follower.read()
+    expect(await recordedTakes(directory, "original-recipient")).toEqual(new Set())
+    await appendFile(afterNew, userLine("actual-fitted-row", argument, clientId))
+    for (const follower of followers) await follower.read()
+    expect(await recordedTakes(directory, "original-recipient")).toEqual(new Set(["long"]))
+    expect(await recordedTakes(directory, "thread-after-new")).toEqual(new Set())
+  } finally {
+    for (const follower of followers) follower.stop()
+  }
+})
+
+test("a failed queue's words typed later take nothing", async () => {
   const directory = scratch()
   const binary = join(directory, "codex")
   const journal = join(directory, "rollout.jsonl")
   await writeFile(binary, `#!${process.execPath}\nprocess.exit(1)\n`, { mode: 0o700 })
   await writeFile(journal, "")
-  const takes = codexTakes(directory, (warning) => {
-    throw new Error(warning)
-  })
+  const takes = codexTakes(directory, refuseWarnings)
   await expect(
     takes.queue(
       { executable: binary, codexHome: directory, env: {} },
@@ -157,12 +276,27 @@ test("a failed queue cannot turn a later identical user row into a take", async 
       journal,
     ),
   ).rejects.toThrow("queue exited 1")
-  const afterRestart = codexTakes(directory, (warning) => {
-    throw new Error(warning)
-  })
-  await afterRestart.restore("thread")
-  for (const event of user("typed-later", "failed queue")) afterRestart.observe("thread", event, 0)
-  expect(await recordedTakes(directory, "recipient")).toEqual(new Set())
+  const follower = follow(directory, "thread", journal, takes)
+  try {
+    await appendFile(journal, userLine("typed-later", "failed queue", TYPED))
+    await follower.read()
+    expect(await recordedTakes(directory, "recipient")).toEqual(new Set())
+  } finally {
+    follower.stop()
+  }
+})
+
+test("a queue with no transcript says that no take can be recorded", async () => {
+  const directory = scratch()
+  const codex = await storingCodex(directory)
+  const warnings: string[] = []
+  await codexTakes(directory, (warning) => warnings.push(warning)).queue(
+    codex.command,
+    "thread",
+    { content: "ephemeral", take: { sessionId: "recipient", messageId: "ephemeral" } },
+    null,
+  )
+  expect(warnings).toEqual(["the Codex queue has no transcript path; no take can be recorded"])
 })
 
 test("the inbox's taken rename is not take evidence", async () => {
@@ -246,68 +380,82 @@ Bun.write = async (destination, value, ...rest) => {
 }
 
 for (const path of ["idle", "turn-end-sweep"] as const) {
-  test(`${path} stores queue attribution before spawn and records no take until a transcript user event`, async () => {
-    const directory = scratch()
-    const queued = join(directory, "queue-observed.json")
-    const binary = join(directory, "codex")
-    const journal = join(directory, "rollout.jsonl")
-    const content = path === "idle" ? "long queue message ".repeat(10_000) : "actual queue body"
-    // A prior row with identical words and timestamp is not this delivery. Non-ASCII text
-    // before it also checks that follower positions count bytes, not JavaScript characters.
-    await writeFile(journal, `${userLine("unicode", "é漢")}\n${userLine("historical", content)}\n`)
-    await writeFile(
-      binary,
-      `#!${process.execPath}
-import { readdirSync, writeFileSync } from 'node:fs';
-const argument = process.argv.find((word) => word.startsWith('--message=')).slice('--message='.length);
-const pending = readdirSync(${JSON.stringify(queuedTakesDirectory(directory, "thread"))});
-writeFileSync(${JSON.stringify(queued)}, JSON.stringify({argument, pending}));
+  for (const kind of ["person's Send", "card"] as const) {
+    test(`${path} keeps a ${kind}'s take with what it hands codex queue before the run, and records it only at the run's own row`, async () => {
+      const directory = scratch()
+      const kept = join(directory, "queue-observed.json")
+      const binary = join(directory, "codex")
+      const journal = join(directory, "rollout.jsonl")
+      const inbox = codexInboxDirectory(directory, "thread")
+      const take = { sessionId: "recipient", messageId: "message" }
+      const content = path === "idle" ? "long queue message ".repeat(10_000) : "actual queue body"
+      // A row of the very words from before the run, with no client id, is not this delivery.
+      await writeFile(journal, userLine("historical", content))
+      // The run reads what the inbox kept of it, which was kept before the run started.
+      await writeFile(
+        binary,
+        `#!${process.execPath}
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+${STAND_IN_RUN}
+const sent = join(${JSON.stringify(inbox)}, 'sent');
+const records = readdirSync(sent).map((name) => JSON.parse(readFileSync(join(sent, name), 'utf8')).sent);
+writeFileSync(${JSON.stringify(kept)}, JSON.stringify({ argument, clientId, records }));
 `,
-      { mode: 0o700 },
-    )
-    const takes = codexTakes(directory, (warning) => {
-      throw new Error(warning)
-    })
-    const follower = followTranscript(journal, (line, byteStart) => {
-      for (const event of transcriptEvents(line)) takes.observe("thread", event, byteStart)
-    })
-    const inbox = codexInboxDirectory(directory, "thread")
-    const delivery = createCodexDelivery({
-      inboxDirectory: () => inbox,
-      sessionId: () => "thread",
-      queue: (item) =>
-        takes.queue({ executable: binary, codexHome: directory, env: {} }, "thread", item, journal),
-      warn: (warning) => {
-        throw new Error(warning)
-      },
-    })
-    try {
-      if (path === "turn-end-sweep") delivery.turnStarted()
-      const written = delivery.deliver({
-        content,
-        dispatchMessageId: "message",
-        take: { sessionId: "recipient", messageId: "message" },
+        { mode: 0o700 },
+      )
+      const takes = codexTakes(directory, refuseWarnings)
+      const follower = follow(directory, "thread", journal, takes)
+      const delivery = createCodexDelivery({
+        inboxDirectory: () => inbox,
+        sessionId: () => "thread",
+        queue: (item) =>
+          takes.queue(
+            { executable: binary, codexHome: directory, env: {} },
+            "thread",
+            item,
+            journal,
+          ),
+        warn: refuseWarnings,
       })
-      if (path === "turn-end-sweep") {
-        await until("the line entering the running-turn inbox", () =>
-          existsSync(join(inbox, "waiting")),
+      try {
+        if (path === "turn-end-sweep") delivery.turnStarted()
+        const written = delivery.deliver({
+          content,
+          ...(kind === "card" ? { eventId: "event" } : { dispatchMessageId: "message" }),
+          take,
+        })
+        if (path === "turn-end-sweep") {
+          await until("the line entering the running-turn inbox", () =>
+            existsSync(join(inbox, "waiting")),
+          )
+          await delivery.turnEnded()
+        }
+        await written
+        const run = JSON.parse(await readFile(kept, "utf8"))
+        expect(run.argument).toEqual(
+          path === "idle" ? expect.stringContaining("the whole of it is in") : content,
         )
-        await delivery.turnEnded()
+        expect(run.records).toEqual([
+          [
+            {
+              at: expect.any(Number),
+              ...(path === "idle" ? { cut: true } : {}),
+              ...(kind === "card" ? { eventId: "event" } : { dispatchMessageId: "message" }),
+              take,
+            },
+          ],
+        ])
+        await follower.read()
+        expect(await recordedTakes(directory, "recipient")).toEqual(new Set())
+        await appendFile(journal, userLine("queue-user-row", run.argument, run.clientId))
+        await until("the queued input entering the transcript", async () =>
+          (await recordedTakes(directory, "recipient")).has("message"),
+        )
+      } finally {
+        follower.stop()
+        await delivery.stop()
       }
-      await written
-      const observed = JSON.parse(await readFile(queued, "utf8"))
-      expect(observed.pending).toHaveLength(1)
-      expect(observed.argument).toEqual(
-        path === "idle" ? expect.stringContaining("the whole of it is in") : content,
-      )
-      expect(await recordedTakes(directory, "recipient")).toEqual(new Set())
-      await appendFile(journal, `${userLine("queue-user-row", observed.argument)}\n`)
-      await until("the queued input entering the transcript", async () =>
-        (await recordedTakes(directory, "recipient")).has("message"),
-      )
-    } finally {
-      follower.stop()
-      await delivery.stop()
-    }
-  })
+    })
+  }
 }
