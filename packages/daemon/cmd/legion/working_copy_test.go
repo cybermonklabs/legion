@@ -405,7 +405,7 @@ func TestWorkingCopyStartsOnceTheRefusalsBookmarkSavesTheWork(t *testing.T) {
 	if !found || !closed || !strings.Contains(remedy, "'<name>'") {
 		t.Fatalf("the refusal %q names no `jj bookmark create '<name>' …` to save the work", stderr)
 	}
-	save := exec.Command("sh", "-c", "jj bookmark create "+strings.Replace(remedy, "'<name>'", name, 1))
+	save := exec.CommandContext(testwait.Context(t), "sh", "-c", "jj bookmark create "+strings.Replace(remedy, "'<name>'", name, 1))
 	save.Dir, save.Env = ws, v.process().environ
 	if out, err := save.CombinedOutput(); err != nil {
 		t.Fatalf("the refusal's command `jj bookmark create %s` with the name %s = %v (%s), want the work saved", remedy, name, err, out)
