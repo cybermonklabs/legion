@@ -59,9 +59,10 @@ import (
 // holdings ("<function> writes <table>", "<function> writes unread"), since such a write can make
 // a row that a later insert meets as 23505. There it reads a parameter at the calls it came
 // through, as on the capability route's walk, so a helper beneath the stop runs only what the
-// stop's own path hands it; it follows a call of a Deps field as any other call, since Census.Calls
-// judges only the capability route's own; and a statement whose table its code builds at run time
-// writes a table it cannot read (runtimeTable).
+// stop's own path hands it, and a parameter of a route stop's own function at the calls its
+// route's walk makes (walk.cameFrom); it follows a call of a Deps field as any other call, since
+// Census.Calls judges only the capability route's own; and a statement whose table its code
+// builds at run time writes a table it cannot read (runtimeTable).
 
 const (
 	checkWrites = "writes"
@@ -330,9 +331,12 @@ func (c *checker) writes(r *run, table Census, judges map[string]judge) []findin
 
 // dropWrites is each write, and each statement whose SQL the census cannot read, that the reader
 // finds beneath nodes, a Drops stop's functions, off any transaction: "<function> writes <table>"
-// and "<function> writes unread", with its count.
-func (c *checker) dropWrites(r *run, nodes []*node) map[string]int {
+// and "<function> writes unread", with its count. route is the walk from the handler of a route
+// stop's route, whose calls into nodes are what their parameters are read at (walk.cameFrom); nil
+// for a walk stop.
+func (c *checker) dropWrites(r *run, nodes []*node, route *walk) map[string]int {
 	w := c.newWritesWalk(r, Census{}, true)
+	w.reach.cameFrom(route, nodes)
 	for _, n := range nodes {
 		w.visit(n)
 	}

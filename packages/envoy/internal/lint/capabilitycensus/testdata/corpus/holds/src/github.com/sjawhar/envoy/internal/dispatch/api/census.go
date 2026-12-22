@@ -89,6 +89,8 @@ func declareCapabilityJudge(route string, judge any) {}
 
 func init() {
 	declareCapabilityJudge("POST /api/v2/holds/main", (*server).judgeHolds)
+	declareCapabilityJudge("POST /api/v2/holds/shared", (*server).judgeShared)
+	declareCapabilityJudge("POST /api/v2/holds/other", (*server).judgeOther)
 }
 
 func (s *server) routeLayers(route apiRoute) http.HandlerFunc {

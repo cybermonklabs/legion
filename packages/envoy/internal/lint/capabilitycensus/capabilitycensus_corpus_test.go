@@ -863,6 +863,8 @@ var corpusRows = []corpusRow{
 	{task: "r3-corpus", kind: "holds", form: "refusal-moved", check: ckHeld},
 	{task: "r3-corpus", kind: "holds", form: "unread-code", check: ckHeld},
 	{task: "r3-corpus", kind: "holds", form: "route-new-refusal", check: ckHeld},
+	// What another route hands a committer two routes share is no part of this route's stop on it.
+	{task: "r3-corpus", kind: "holds", form: "admitted-route-param-at-call", check: ckAdmitted},
 	{task: "r3-sink", kind: "holds", form: "status-written", check: ckHeld},
 	{task: "r3-drops", kind: "holds", form: "caller-filter-removed", check: ckHeld},
 	{task: "r3-drops", kind: "holds", form: "caller-filter-indirect", check: ckHeld},
@@ -1232,7 +1234,9 @@ var corpusTables = map[string]corpusTable{
 			"api.refuseThroughMap":       {kind: corpusHolds, reason: "a corpus row of the holds tree"},
 		},
 		routes: map[string]map[string]corpusStop{
-			"POST /api/v2/holds/main": {"api.stampRouted": {kind: corpusHolds, reason: "a corpus row of the holds tree"}},
+			"POST /api/v2/holds/main":   {"api.stampRouted": {kind: corpusHolds, reason: "a corpus row of the holds tree"}},
+			"POST /api/v2/holds/shared": {"api.commitShared": {kind: corpusHolds, reason: "a corpus row of the holds tree"}},
+			"POST /api/v2/holds/other":  {"api.commitShared": {kind: corpusHolds, reason: "a corpus row of the holds tree"}},
 		},
 	},
 	"drops": {

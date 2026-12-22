@@ -358,7 +358,8 @@ func pinnedHoldings(held string) (holdings, []finding) {
 // those refusals carries, or each where one of them has a code the census cannot read, by
 // function, form and sentinel or type; and for a Drops stop, each panic and send of its function's
 // own body (leaves). The returns of a Holds stop's function hold each unread origin of an error it
-// returns (stopReturns), and nothing else.
+// returns (stopReturns), and nothing else. A route stop's walks read a parameter of its functions
+// at the calls its route's walk makes into them (cameFrom), not at every call of the program.
 func (r *run) heldBy(stop heldStop) map[string]int {
 	items := map[string]int{}
 	if stop.returns {
@@ -372,6 +373,7 @@ func (r *run) heldBy(stop heldStop) map[string]int {
 	w := r.walkFrom(stop.route)
 	w.pinning = true
 	maps.Copy(w.converted, r.routeTypes)
+	w.cameFrom(r.walks[stop.route], stop.nodes)
 	// The walk stops at a literal a walk stop's function declares (run.stopped), and such a literal,
 	// a wrapper the function returns among them, is beneath the stop all the same.
 	var enter func(n *node)
@@ -419,11 +421,31 @@ func (r *run) heldBy(stop heldStop) map[string]int {
 		for item, count := range r.leaves(stop) {
 			items[item] += count
 		}
-		for item, count := range r.c.dropWrites(r, stop.nodes) {
+		for item, count := range r.c.dropWrites(r, stop.nodes, r.walks[stop.route]) {
 			items[item] += count
 		}
 	}
 	return items
+}
+
+// cameFrom gives w, the walk beneath a route stop, the calls route, the walk from that route's
+// handler, made into each function of nodes, so a call through one of their parameters reads what
+// those calls pass (paramCallees) and not what every call of the program passes: another route's
+// call of a shared function hands it what this route never does. A function route entered by a
+// call whose arguments it does not read there (one through a stored or a startup value, which
+// runs it with no argument the walk names), or by none, keeps no calls, so its parameters are still
+// read at every call of the program. A nil route, a walk or a writer stop's, gives none.
+func (w *walk) cameFrom(route *walk, nodes []*node) {
+	if route == nil {
+		return
+	}
+	took := route.arguments().incoming
+	for _, n := range nodes {
+		unread := slices.ContainsFunc(route.edges, func(e edge) bool { return e.callee == n && !slices.Contains(took[n], e) })
+		if len(took[n]) > 0 && !unread {
+			w.arguments().incoming[n] = slices.Clone(took[n])
+		}
+	}
 }
 
 // callerTest is one test of an error a function's own body makes against a package-level error

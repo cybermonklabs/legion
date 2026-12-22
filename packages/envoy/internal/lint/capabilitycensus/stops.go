@@ -88,9 +88,12 @@ type Census struct {
 	// is "walk <name>", "route <METHOD pattern> <name>", "writer <name>", "atcall <rule>" (a rule a
 	// judge names with ruleAtCallOf, which counts as reached), "notfound <name>" or "returns
 	// <name>". The item is "<function> <code>", the refusals of that code the function makes in or
-	// beneath the stop, a status it writes (sink.go) among them. A route stop and an at-call rule
-	// hold no read's not-found: the not-found stop of their function ("notfound <name>") holds the
-	// reads' not-founds beneath it, once for it whatever routes stop at it or name it at-call, and
+	// beneath the stop, a status it writes (sink.go) among them; beneath a route stop, a func
+	// parameter of the stopped function runs what the route's own calls of it pass, and what every
+	// call of the program passes only where the route reaches it by a call whose arguments the walk
+	// does not read (a stored or a startup value). A route stop and an at-call rule hold no read's
+	// not-found: the not-found stop of their function ("notfound <name>") holds the reads'
+	// not-founds beneath it, once for it whatever routes stop at it or name it at-call, and
 	// nothing else. A walk, a writer and a not-found stop hold a read's not-found only where it
 	// reaches a writer through the stop (a function beneath the stop hands the writer the read's
 	// error, or the stop's own function returns it), once for each place it is read. Other items
@@ -2421,7 +2424,11 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 			Callers:  map[string][]string{"api.artifactRemovalClears": {"api.server.removeArtifact"}},
 		}},
 	"docs.Ledger.Commit": {Kind: Holds, Reason: "the ledger's commit of the reopen's follow of stored versions (docs.Service.FollowClosedIssueVersions), graph writes over " +
-		"nodes and words the server builds from stored versions; and " + newerContentReason},
+		"nodes and words the server builds from stored versions; of the close's and the reopen's writes of the issue's ask states into its documents " +
+		"(docs.Service.WriteIssueAskStates), whose refusals the judge answers at-call with this commit where the issue holds an ask to write, and " +
+		"which write nothing where it holds none (issueAskStatesAtCall); of the close's sweep of its asks' blocks, which runs once the close has " +
+		"committed and logs its failure, so it is never the call's answer (sweepClosedIssueAsks); of a status change's comment of Dispatch's system " +
+		"actor, which has no anchor and writes no document (statusChangeRun.finish, queueIssueComment); and " + newerContentReason},
 	"api.SpecForm.approvedSpecTexts": {Kind: Holds, Reason: reopenSpecFormReadsReason},
 	"api.specFormMarkdown":           {Kind: Holds, Reason: reopenSpecFormReadsReason},
 	"api.artifactMetadata": {Kind: Holds, Reason: "the read of each document a withdrawn approval request names, which a reopen's judgment of the request " +
@@ -2498,9 +2505,11 @@ const specFormParseReason = "its one error is the UnreadableError of a stored te
 // issue its advances name, which the create inserted before, and the outage route's join, which
 // only the hooks of an outage create reach.
 var issueCreateStops = map[string]RouteStop{
-	"graphstore.QueueNodes":       {Kind: Holds, Reason: issueCreateNodesReason + "; and " + documentNodesReason},
-	"graphstore.QueueCaused":      {Kind: Holds, Reason: issueCreateNodesReason},
-	"docs.Ledger.Commit":          {Kind: Holds, Reason: "it commits an empty document for a create with no spec, which it cannot refuse"},
+	"graphstore.QueueNodes":  {Kind: Holds, Reason: issueCreateNodesReason + "; and " + documentNodesReason},
+	"graphstore.QueueCaused": {Kind: Holds, Reason: issueCreateNodesReason},
+	"docs.Ledger.Commit": {Kind: Holds, Reason: "it commits an empty document for a create whose body holds no spec, which it cannot refuse, and for one " +
+		"whose body holds a spec the spec's seed, whose refusals the judge answers at-call with this commit (judgeIssueCreateWrite, which names " +
+		"docs.Service.SeedText and docs.Ledger.Commit); and " + newerContentReason},
 	"api.requireIssueForAdvances": {Kind: Holds, Reason: "the create inserts the issue before it writes the priorities the issue advances, so the issue this reads always exists"},
 	"docs.documentOwner": {Kind: Holds, Reason: "the one document a create seeds is its spec, which the create registers pending " +
 		"(Ledger.RegisterPendingArtifact) before SeedText, so documentOwner answers its owner from the ledger and reads no row"},
@@ -2587,7 +2596,10 @@ var askCreateStops = map[string]RouteStop{
 const (
 	askCreateNodesReason      = "the ask's node and the asker's follow, which the server builds from the ask it draws, the owner the path names and the writer it resolves; the ask's body sets no value of either"
 	askTransitionCommitReason = "the ledger's commit of a transition's copies of a block ask's block and of an approval's reviews, whose own refusals are those over a stored " +
-		"document no write of this server produces; " + newerContentReason
+		"document no write of this server produces; a block ask's write of its state into its block, which the document's bounds can refuse, the judge " +
+		"answers at-call with this commit (blockStateAtCall); and a closed owner the transition refuses under the owner's lock before it writes " +
+		"(requireOpenOwner), which the close takes too, and the judge refuses first by the same check (judgeAskUnderOwner, openOwnerRefusal), so " +
+		"the commit never writes into a closed issue's document; " + newerContentReason
 	askFollowReason = "the follower's node and the followed_by the follow states on the ask's node, which the server builds from the path's ask and session; the route's body sets no value of either"
 )
 
