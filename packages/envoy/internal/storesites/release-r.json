@@ -97,7 +97,7 @@
         {
           "setting": "DISPATCH_NATS_DISABLED",
           "value": "1",
-          "reason": "a server with no NATS opens no store"
+          "reason": "a server with no NATS opens no Store"
         }
       ]
     },
