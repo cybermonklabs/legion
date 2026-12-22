@@ -581,32 +581,6 @@ test(
       );
     }
 
-    for (const createStaged of ["1", 1, null]) {
-      const badCreateStaged = await fetch(`${controlUrl}/start/a`, {
-        body: JSON.stringify({ createStaged }),
-        headers: { "Content-Type": "application/json" },
-        method: "POST",
-      });
-      expect(badCreateStaged.status).toBe(400);
-      expect(await badCreateStaged.text()).toBe(
-        `POST /start/a field createStaged must be true or false, not ${JSON.stringify(createStaged)}.`
-      );
-    }
-
-    for (const field of ["declarationPeriod", "processHeartbeat"]) {
-      for (const value of ["", "0s", "-1s", "60", "1 s", 60, null]) {
-        const badDuration = await fetch(`${controlUrl}/start/a`, {
-          body: JSON.stringify({ [field]: value }),
-          headers: { "Content-Type": "application/json" },
-          method: "POST",
-        });
-        expect(badDuration.status).toBe(400);
-        expect(await badDuration.text()).toBe(
-          `POST /start/a field ${field} must be a positive Go duration such as "${field === "declarationPeriod" ? "60s" : "1s"}", not ${JSON.stringify(value)}.`
-        );
-      }
-    }
-
     // With no control port (reuse mode or one-process mode), helpers refuse with a sentence saying why.
     delete process.env[stacksVariable];
     delete process.env[controlPortVariable];

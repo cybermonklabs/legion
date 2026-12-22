@@ -110,30 +110,6 @@ func TestAnEditPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	}
 }
 
-// An edit past the decode cap whose tree introduces a content shape, a list in a requirement this
-// process creates (stageCreation), stores the document's read floor in the transaction that stores
-// the rebuilt seed in place of the history (recordLiveOperation), so the seed commits with its
-// floor already stored, and the storage guard refuses a write of an earlier build to it from then.
-//
-//nolint:paralleltest // it holds a history of a million items, and the edit creates the list (stageCreation), which is the whole process's.
-func TestAnEditPastTheDecodeCapStoresTheFloorFirst(t *testing.T) {
-	stageCreation(t)
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	appendEditHistory(t, service, artifactID)
-	history := historyCountOf(t, service, artifactID)
-	saved := savedVersionsOf(t, service, artifactID)
-	requireReadFloor(t, service.persistence, artifactID, 0, "before the edit")
-
-	list := model.EditOp{Op: "insert", After: "end", Markdown: ":::requirement{#requirement}\nRequired.\n\n- Listed past the decode cap.\n:::"}
-	edit, err := applyEditPastDecodeCap(service, artifactID, nil, list)
-	if err != nil || !edit.Changed || edit.Applied != 2 {
-		t.Fatalf("edit past the decode cap with a list: changed %t, applied %d, error %v; want two applied edits", edit.Changed, edit.Applied, err)
-	}
-	requireRebuiltEditHistory(t, service, artifactID, history, []crdt.ClientID{docstest.CapHistoryClient}, saved)
-	requireStoredWithItsFloor(t, service, artifactID, true)
-}
-
 // A rebuild is refused wherever a room may be open and while another rebuild holds the document.
 // Each refusal leaves the history unchanged. Once the last room is evicted, the same edit rebuilds.
 //

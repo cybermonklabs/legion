@@ -26,7 +26,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -123,11 +122,8 @@ func readVersions(path string) ([]int, error) {
 	return versions, nil
 }
 
-// migrate applies versions of migrationFS as a server's runner does, its connections declaring
-// this build's block schema version (store.WithSchemaVersion), so the storage guard refuses none of
-// a migration's writes to a document whose read floor this build reads.
 func migrate(ctx context.Context, databaseURL string, migrationFS fs.FS, versions []int, out io.Writer) error {
-	database, err := store.Open(ctx, databaseURL, store.WithSchemaVersion(pmdoc.SchemaVersion()))
+	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}

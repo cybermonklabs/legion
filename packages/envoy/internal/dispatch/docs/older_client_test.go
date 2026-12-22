@@ -19,7 +19,7 @@ const previousRelease = 19
 // document that held no widened content. The older client presents the previous release's schema
 // version and creatable version, which the fleet admits read-only; it stays open and read-only
 // through the commit that lands the list, and receives the list. Its reconnect, once the document
-// holds the list and its read floor, is admitted read-only again and syncs the list.
+// holds the list, is admitted read-only again and syncs the list.
 //
 //nolint:paralleltest // the writer's list is one this process creates (stageCreation), which is the whole process's.
 func TestAnOlderClientStaysAdmittedReadOnlyWhileAListLands(t *testing.T) {

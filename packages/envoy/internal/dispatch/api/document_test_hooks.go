@@ -175,9 +175,8 @@ type holdPersistenceInput struct {
 
 // holdRoomPersistence takes {"duration": "<Go duration>"} and holds, for that long from now, every
 // append of a browser update this process's rooms of the document make, or with "until_flush"
-// until another process's flush query for the document arrives, if that comes first; a zero
-// duration ("0s") releases the hold instead, so every append it holds goes on at once. 204 once
-// the hold is set or released.
+// until another process's flush query for the document arrives, if that comes first. 204 once the
+// hold is set.
 func (s *server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {
@@ -189,19 +188,15 @@ func (s *server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	duration, err := time.ParseDuration(input.Duration)
-	if err != nil || duration < 0 {
-		writeError(w, r, apicode.DurationInput, `duration must be a Go duration that is not negative, such as "300ms", or "0s" to release the hold`)
+	if err != nil || duration <= 0 {
+		writeError(w, r, apicode.DurationInput, `duration must be a positive Go duration, such as "300ms"`)
 		return
 	}
-	switch {
-	case duration == 0:
-		err = hooks.ReleaseRoomPersistence(r.PathValue("id"))
-	case input.UntilFlush:
-		err = hooks.HoldRoomPersistenceUntilFlush(r.PathValue("id"), duration)
-	default:
-		err = hooks.HoldRoomPersistence(r.PathValue("id"), duration)
+	hold := hooks.HoldRoomPersistence
+	if input.UntilFlush {
+		hold = hooks.HoldRoomPersistenceUntilFlush
 	}
-	if err != nil {
+	if err := hold(r.PathValue("id"), duration); err != nil {
 		writeDocumentTestHookError(w, r, err)
 		return
 	}

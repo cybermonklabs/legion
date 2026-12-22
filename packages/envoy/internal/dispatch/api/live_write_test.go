@@ -770,9 +770,9 @@ func (d *postApplyFailureDocs) ProjectMark(ctx context.Context, artifactID, mark
 	return errors.New("forced post-projection failure")
 }
 
-func (d *postApplyFailureDocs) ReplaceTextFrom(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition, fromPage bool) (docs.Stored, error) {
+func (d *postApplyFailureDocs) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (docs.Stored, error) {
 	d.waitBeforeApply()
-	_, err := d.API.ReplaceTextFrom(ctx, artifactID, markdown, actor, precondition, fromPage)
+	_, err := d.API.ReplaceText(ctx, artifactID, markdown, actor, precondition)
 	if err != nil {
 		return docs.Stored{}, err
 	}

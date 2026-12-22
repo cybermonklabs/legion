@@ -56,7 +56,7 @@ func issueRecords(ctx context.Context, args []string, databaseURL string, stdout
 		fmt.Fprintln(stderr, "issue-records: DATABASE_URL is required")
 		return 1
 	}
-	database, err := openStore(ctx, databaseURL)
+	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		fmt.Fprintf(stderr, "issue-records: open database: %v\n", err)
 		return 1

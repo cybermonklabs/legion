@@ -66,10 +66,10 @@ func insertList(tx *crdt.Transaction, parent *crdt.YXmlElement, index int, text 
 }
 
 // gateRoom is a document holding seed, stored as a creator build stores it (readable kinds this
-// build does not create among them) with no read floor, served over HTTP by a service of its own on
-// a database of its own whose settlement waits an hour. No page has dialed it and its room is not
-// loaded. configure, where not nil, sets the service's test seams before it serves; logs holds its
-// lines at level and above.
+// build does not create among them), served over HTTP by a service of its own on a database of its
+// own whose settlement waits an hour. No page has dialed it and its room is not loaded. configure,
+// where not nil, sets the service's test seams before it serves; logs holds its lines at level and
+// above.
 func gateRoom(t *testing.T, seed string, level slog.Level, configure func(*Service)) (s *Service, room, serverURL string, logs *storetest.LockedLog) {
 	t.Helper()
 	logs, logger := testLogger(level)
@@ -213,8 +213,7 @@ func useUncreatableShapes(t *testing.T) {
 }
 
 // commitListInRoom puts a list reading text into the first block of type parent of room's resident
-// document, in one commit of the server's own (Server.Apply), which no apply check judges and which
-// stores no read floor.
+// document, in one commit of the server's own (Server.Apply), which no apply check judges.
 func commitListInRoom(s *Service, room, parent, text string) error {
 	var missing error
 	err := s.srv.Apply(context.Background(), room, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {

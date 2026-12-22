@@ -174,7 +174,6 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 // A call with no cursor takes no mark and is not gated: an update no class was recorded for
 // names no instance.
 func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit, given []BrowserUpdate, owes bool) (first persistence.Version, err error) {
-	defer func() { err = storageGuardError(err) }()
 	conn, ctx, release, err := p.holdRoom(ctx, room, true, func(ctx context.Context) (*pgxpool.Conn, error) {
 		appends, err := p.store.Pool.RoomAppends()
 		if err != nil {

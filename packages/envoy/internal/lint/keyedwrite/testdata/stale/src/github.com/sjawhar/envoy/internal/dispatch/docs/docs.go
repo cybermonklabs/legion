@@ -22,12 +22,6 @@ func (s *Service) releaseConditionalEdit(ctx context.Context) {
 	_ = s.pool.Exec(ctx, "update edit_queue set count = count - 1")
 }
 
-type PgVersioned struct{ pool *store.Pool }
-
-func (p *PgVersioned) RaiseReadFloor(ctx context.Context) {
-	_ = p.pool.Exec(ctx, "insert into document_read_floors (artifact_id, read_version) values ($1, $2)")
-}
-
 // Settle reads the rooms and fails one.
 func (s *Service) Settle(ctx context.Context) {
 	_ = s.documentRooms(ctx)

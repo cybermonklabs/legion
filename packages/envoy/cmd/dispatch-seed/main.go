@@ -57,7 +57,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -184,9 +183,7 @@ func Seed(ctx context.Context, options Options) error {
 	if out == nil {
 		out = io.Discard
 	}
-	// Its connections declare this build's block schema version, as a server's do, so the storage
-	// guard takes the seed's writes to a document whose read floor this version reads.
-	database, err := store.Open(ctx, options.DatabaseURL, store.WithSchemaVersion(pmdoc.SchemaVersion()))
+	database, err := store.Open(ctx, options.DatabaseURL)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}

@@ -166,7 +166,7 @@ func replacementRendering(database *store.Store, documentService docs.API, artif
 	defer tx.Rollback(ctx)
 	joined, ledger := documentService.Join(ctx, tx)
 	defer ledger.Discard()
-	stored, err := documentService.ReplaceTextFrom(joined, artifactID, markdown, actor, precondition, false)
+	stored, err := documentService.ReplaceText(joined, artifactID, markdown, actor, precondition)
 	return stored.Markdown, err
 }
 

@@ -585,38 +585,6 @@ DISPATCH_URL=https://dispatch.internal.example DISPATCH_TOKEN_FILE=<file holding
 `cd packages/dispatch && bun test e2e/__tests__/priorities-production.test.ts` runs it against
 stand-ins of `curl`, `gh`, `gcloud`, `sleep` and `date` that reach nothing past the host.
 
-`e2e/acceptance/c-daemons-first-read.sh` keeps what the check `c-daemons-first` judges of production, and `e2e/acceptance/c-daemons-first-judge.ts` judges it.
-A look reads Dispatch's clock from the Date header of its answer to `GET /api/v2/server-processes`, the process registry, and reads production Dispatch's own lines with `gcloud logging read`, from `FROM` to ten minutes before that clock, since Logging can take an entry in after a read of its time.
-It filters them by the stack's cluster, namespace, container and log, because staging and test stacks write the same lines into the same project.
-The lines it reads are the declaration, landing and storage guard lines (`dispatch-daemon-declaration/v1`, `dispatch-first-widened-content/v1`, `dispatch-storage-guard-refused/v1`), each process's opening `github-native-cost-receipt/v1` receipt, which names the commit its pod runs, and the access lines that carry the daemon note.
-It refuses a `FROM` more than 25 days before Dispatch's clock, past which the 30-day log no longer holds every line.
-For each daemon `DAEMONS` names, it also reads the daemon's `BROKER_EXCHANGE_ACCOUNTS` entry from the secrets broker's Deployment, its pods with `kubectl get pods` in the namespace of the ServiceAccount that entry names, its deploy record from `GET /api/v1/deploys?repo=cybermonklabs/legion`, and the start of the run attempt that record names with `gh run view`.
-GitHub's compare tells whether each commit a Dispatch process ran carries `MERGE_SHA` and whether each commit a daemon's record names carries `CONTRACT_MERGE_SHA`.
-`e2e/acceptance/c-daemons-first-keep.ts` keeps of each line only what the check judges and the entry's pod, each time as Dispatch wrote it.
-It puts every project `VISIBLE_PROJECTS` does not name under a placeholder, `hidden-` and the first 16 hex digits of its HMAC-SHA256 under `PLACEHOLDER_KEY`, so the placeholder is the same in every look.
-The key is in no kept file and in no command's arguments.
-The look writes the kept file to `EVIDENCE_PATH` as `c-daemons-first-look-<FROM>-<to>.jsonl` and ends on `next look: FROM=<to>, by <to + 25 days>`.
-`READ=route` reads the hold's read route, `GET /api/v2/block-schema/creation`, six times, five minutes apart (the daemons' declaration period), each time beside a read of every daemon's exchange entry and pods, and writes `c-daemons-first-route-<first read>.jsonl`.
-Its inputs, each required: `DISPATCH_URL` and `DISPATCH_TOKEN` or `DISPATCH_TOKEN_FILE`; `DAEMONS`, a `PROJECT=program` pair for each daemon `legion_settings` names; `VISIBLE_PROJECTS`, the project keys the issue's readers see, or `none`; `PLACEHOLDER_KEY`, at least 32 characters, which the secrets broker puts in the script's environment; `EVIDENCE_PATH`, a `gs://` folder ending in `/`; and `BROKER_NAMESPACE` and `BROKER_DEPLOYMENT`.
-A look also takes `LOGGING_PROJECT`, `LOGGING_CLUSTER`, `LOGGING_NAMESPACE`, `LOGGING_CONTAINER`, `LOGGING_LOG`, `FROM`, `MERGE_SHA` and `CONTRACT_MERGE_SHA`.
-This public repository names none of the deployment's values.
-It exits 0 when it kept a file, 2 when it cannot read (an input unset or malformed, a `FROM` past the 25 days, a read that failed or answered what it cannot read), and 3 when the span from `FROM` has nothing to read yet.
-`bun e2e/acceptance/c-daemons-first-judge.ts --contract <N> --since <time> <kept files>` judges every look's kept file together, from `--since`, the start of the first production process whose commit holds the merge.
-It prints `fail: <clause>: <line>` and exits 1 as soon as a fail clause fires; otherwise `unprovable: no kept look covers <from> to <to>` for each span no look read (exit 4), `pending: <what it waits on>` (exit 3), or `pass: ...` (exit 0).
-A first look, from the repository root:
-
-```bash
-DISPATCH_URL=https://dispatch.internal.example DISPATCH_TOKEN_FILE=<file holding the bearer> \
-  DAEMONS='<PROJECT>=<program> ...' VISIBLE_PROJECTS='<PROJECT> ...' \
-  EVIDENCE_PATH=gs://<bucket>/<folder>/ BROKER_NAMESPACE=<namespace> BROKER_DEPLOYMENT=<deployment> \
-  LOGGING_PROJECT=<project> LOGGING_CLUSTER=<cluster> LOGGING_NAMESPACE=<namespace> \
-  LOGGING_CONTAINER=<container> LOGGING_LOG=<log> FROM=<time> MERGE_SHA=<commit> \
-  CONTRACT_MERGE_SHA=<commit> \
-  agent-secrets <placeholder key>=PLACEHOLDER_KEY -- bash packages/dispatch/e2e/acceptance/c-daemons-first-read.sh
-```
-
-`cd packages/dispatch && bun run test:harness e2e/__tests__/c-daemons-first.test.ts` runs it over the fixtures `e2e/acceptance/fixtures/c-daemons-first-*.txt`, captured from the real systems, and over `creation-hold-lines.jsonl`, against stand-ins of `curl`, `gcloud`, `kubectl`, `gh` and `sleep` that reach nothing past the host, and runs the judge's clauses.
-
 `e2e/acceptance/model-aid-timing.sh` reads in production how soon Rewrite and Define showed people their words, by build, for each aid a file of `e2e/acceptance/model-aid-timing.d/` names (`<aid>.env`: the aid's value in the page's RUM action and in the server's run record, the run record's outcome of a run whose words were stored, and how many shown presses make an after window ready, 10 for Rewrite and 5 for Define).
 Its mode `visible` reads the page's RUM action `dispatch.model-aid` with `pup rum events` in the RUM environment `RUM_ENV`, split by its `web_build`; its mode `server` reads the run records, the lines `msg="dispatch: model aid run"` of Dispatch's container logs, with `gcloud logging read` in `LOGGING_PROJECT`, split by their `build`.
 `AFTER_BUILD` names the after window's builds and `BEFORE_BUILD` the before window's, each one build or several split by commas, and `BEFORE_BUILD` may be `none`; each read covers the last `DAYS` days (30 unless set), and `AID` reads one aid alone.

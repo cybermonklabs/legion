@@ -1003,17 +1003,12 @@ const DocumentDeletedCloseReason = ${JSON.stringify(DOCUMENT_DELETED_CLOSE_REASO
 // close a browser whose update the document refuses. The server sends only the update-refused
 // reason, for a page update whose own apply inserts a node, mark or attribute the Proof schema
 // never admits at its place, including the node-depth and decoded attribute-value nesting bounds,
-// introduces a content shape this build reads but does not create into a document that holds
-// none, or gives a document its first widened content while the creation hold holds it. It does
-// not send that refusal for a deletion, a child count or order rule, an update that only waits for
-// a predecessor, or a value the decoder could not decode. A later refusal of a parked part closes
-// no page. No server sends the other reasons yet.
-// DocumentBusyCloseCode, 4503, is transient: with DocumentBusyCloseReason it closes a browser
-// Dispatch cannot serve for now, and the page sends its update again. The server sends it for a
-// page update that introduces a content shape whose document's read floor could not be stored
-// first, or whose read of the creation hold failed, and for one whose part would wait for an
-// earlier edit and may hold a block other than a paragraph while creation is held or that read or
-// floor fails.
+// or introduces a content shape this build reads but does not create into a document that holds
+// none. It does not send that refusal for a deletion, a child count or order rule, an update that
+// only waits for a predecessor, or a value the decoder could not decode. A later refusal of a
+// parked part closes no page. No server sends the other reasons yet.
+// DocumentBusyCloseCode, 4503, is transient: with DocumentBusyCloseReason it is to close a browser
+// Dispatch cannot serve for now. No server sends that code yet.
 // Generated from DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_TOO_LARGE_CLOSE_REASON,
 // DOCUMENT_TOO_TANGLED_CLOSE_REASON, DOCUMENT_NEEDS_REBUILD_CLOSE_REASON,
 // DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,

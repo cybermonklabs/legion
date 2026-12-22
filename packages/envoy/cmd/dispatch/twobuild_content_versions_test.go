@@ -5,11 +5,8 @@
 // ordinary document as it was (TestTheReaderProcessesRollBackToMainWithOrdinaryDocumentsUnchanged);
 // and the store migration of the four types' content_versions entries and their creation version,
 // applied by this build's runner at boot over a database an earlier release migrated, serves the
-// capability creatable at this release's version, installs the read floor table and the storage
-// guard, whose triggers refuse a floored document's guarded writes from a connection below its
-// floor, and leaves the earlier build reading the store and refusing the shape
-// (TestTheContentVersionsMigrationThroughTheRunnerServesTheCapabilityCreatable). What a roll does
-// with first widened content is twobuild_creation_hold_test.go's.
+// capability creatable at this release's version and leaves the earlier build reading the store
+// and refusing the shape (TestTheContentVersionsMigrationThroughTheRunnerServesTheCapabilityCreatable).
 
 package main
 
@@ -458,9 +455,7 @@ func widenedBlocks(tree *pmdoc.Node) []string {
 	return found
 }
 
-// expectNothingWidenedStored reports each of documents whose stored load holds a widened block, and
-// each read floor the store holds for one: a floor is raised only by a write that introduced a
-// content shape.
+// expectNothingWidenedStored reports each of documents whose stored load holds a widened block.
 func expectNothingWidenedStored(t *testing.T, database *store.Store, documents []string) {
 	t.Helper()
 	for _, id := range documents {
@@ -473,15 +468,6 @@ func expectNothingWidenedStored(t *testing.T, database *store.Store, documents [
 		if widened := widenedBlocks(tree); len(widened) > 0 {
 			t.Errorf("the stored load of %s holds %v, blocks whose children break their type's paragraph+", id, widened)
 		}
-	}
-	var floors []string
-	if err := database.Pool.QueryRow(context.Background(),
-		`select coalesce(array_agg(artifact_id::text || '@' || read_version), '{}') from document_read_floors where artifact_id = any($1::uuid[])`,
-		documents).Scan(&floors); err != nil {
-		t.Fatalf("read the documents' read floors: %v", err)
-	}
-	if len(floors) > 0 {
-		t.Errorf("the store holds read floors %v for the row's documents: a write introduced a content shape", floors)
 	}
 }
 
@@ -607,22 +593,20 @@ func elementNumbers(schema pmdoc.BlockSchema, typ, attribute string) (pmdoc.Bloc
 	return pmdoc.BlockElementVersions{Since: declared.Since, CreatableSince: declared.CreatableSince}, ok
 }
 
-// The store migrations of the four types' content_versions entries, their creation version, the
-// read floors and the storage guard run through this build's runner: a database a build of the
-// release before migrates first (DISPATCH_RELEASE_BEFORE_BUILD, else the previous build) stands at
-// that release's migrations, this build boots on it and its runner applies the pending ones,
-// schema_migrations before and after and the runner's lines recorded. The block schema it serves is
-// at this build's version, E is one above main's, the version of the previous build's blocks.json,
-// and the first build's store stands at main's version or below it, since the rollout migrates the
-// store of a release at or before main. The four types hold content paragraph+ and content_versions
+// contentVersionsCreatableMigration is 20261221193200_content_versions_creatable, which makes the
+// four types' content_versions entries creatable from their since.
+const contentVersionsCreatableMigration = 20261221193200
+
+// The store migrations of the four types' content_versions entries and their creation version run
+// through this build's runner: a database a build of the release before migrates first
+// (DISPATCH_RELEASE_BEFORE_BUILD, else the previous build) stands at that release's migrations,
+// this build boots on it and its runner applies the pending ones, schema_migrations before and
+// after and the runner's lines recorded. The block schema it serves is at this build's version, E
+// is one above main's, the version of the previous build's blocks.json, and the first build's
+// store stands at main's version or below it, since the rollout migrates the store of a release at
+// or before main. The four types hold content paragraph+ and content_versions
 // {"block+":{"since":E,"creatable_since":E}}, and plan_role, check's ci_repo and branches and
 // plan_task's size and issue are served at the numbers main gives them, created at main's version.
-// The read floor table and the storage guard exist, and no down script sits beside the guard's
-// migration. On that database, for a document whose floor is this release's version, every guarded
-// write is refused from a connection that declares no version and from one that declares main's,
-// and taken from one that declares this release's; the owed marks, the stale-excerpt marking, an
-// excerpt record with nothing owed and the embedding claim and vector columns are taken from the
-// undeclared connection; a document with no floor takes every write from each (storageGuardWrites).
 // Then a process of the previous build boots on the same database, serves a document of each type
 // and refuses a list in a requirement. The row skips, naming it, beside a previous build that reads
 // this build's block schema version (skipBesideThisRelease), and where the build that migrated the
@@ -675,7 +659,7 @@ func TestTheContentVersionsMigrationThroughTheRunnerServesTheCapabilityCreatable
 	}
 	after := migrationRows(t, database)
 	logMigrations(t, "after this build's boot", after, before)
-	for _, migration := range []int64{contentVersionsMigration, readFloorsMigration, storageGuardMigration, contentVersionsCreatableMigration} {
+	for _, migration := range []int64{contentVersionsMigration, contentVersionsCreatableMigration} {
 		if _, held := after[migration]; !held {
 			t.Errorf("this build's runner did not apply migration %d", migration)
 		}
@@ -750,29 +734,7 @@ func TestTheContentVersionsMigrationThroughTheRunnerServesTheCapabilityCreatable
 		}
 	})
 
-	// This build's process stops before the guard's writes: its own excerpt pass would record the
-	// owed mention rows they seed, at the floor's version, which leaves main's record nothing to write.
 	stop(t, booted)
-
-	t.Run("the read floors and the storage guard", func(t *testing.T) {
-		var floors, guard bool
-		if err := database.Pool.QueryRow(context.Background(), `
-			select to_regclass('public.document_read_floors') is not null,
-			       exists (select 1 from pg_proc where proname = 'dispatch_storage_guard_refuses')`).Scan(&floors, &guard); err != nil {
-			t.Fatalf("read the migrated store's catalog: %v", err)
-		}
-		if !floors || !guard {
-			t.Errorf("the migrated store holds the read floor table %t and the storage guard %t, want both", floors, guard)
-		}
-		migrations := filepath.Join("..", "..", "internal", "dispatch", "store", "migrations")
-		if _, err := os.Stat(filepath.Join(migrations, storageGuardMigrationName+".up.sql")); err != nil {
-			t.Fatalf("the guard's migration: %v", err)
-		}
-		if _, err := os.Stat(filepath.Join(migrations, storageGuardMigrationName+".down.sql")); !os.IsNotExist(err) {
-			t.Errorf("a down script sits beside the guard's migration %s (%v)", storageGuardMigrationName, err)
-		}
-		storageGuardWrites(t, url, database, mainSchema.Version)
-	})
 
 	t.Run("the previous build reads it and still refuses a list", func(t *testing.T) {
 		options := options

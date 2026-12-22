@@ -37,19 +37,10 @@ func isGuardedLanding(origin any) bool {
 	return landing
 }
 
-// readFloorWriteTimeout bounds the page apply check's store of what an introduction of a content
-// shape needs first (storeIntroduction): the read of the creation hold and the store of the
-// document's read floor together, each with its wait for a rooms-pool connection, since the check
-// runs on whatever goroutine applies the frame, under the room's write lock, and has no request
-// context. It runs on the service's clock (Deps.Clock), so a test that holds the write ends it by
-// moving a fake past it.
-const readFloorWriteTimeout = 5 * time.Second
-
 // installPageUpdateCheck runs after the room's trusted load. The judged-origin predicate, guarded
 // queue and page apply check therefore never see that load. The check reads rendering's facts
 // (roomFacts) and the counts it admits as held (roomRendering.sizeHolds), which the room's commit
-// note keeps under the same lock, and stores what an introduction needs first through
-// storeIntroduction.
+// note keeps under the same lock.
 func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc, rendering *roomRendering) {
 	fragment := doc.GetXmlFragment(fragmentName)
 	rendering.sizeHolds = heldSizesOf(doc, fragment)
@@ -305,77 +296,38 @@ type roomFacts interface {
 	holdsShape(pmdoc.Element) bool
 }
 
-// floorWriteFailure is the page apply check's refusal of a page's frame that introduces a content
-// shape of read version since, whose read floor the store did not take (err). onPeerUpdate closes
-// the page with the transient DOC_BUSY, and its next try writes the floor again.
-type floorWriteFailure struct {
-	since int
-	err   error
-}
-
-func (f floorWriteFailure) Error() string {
-	return fmt.Sprintf("store the document's read floor at %d before the update that introduces its content: %v", f.since, f.err)
-}
-
-func (f floorWriteFailure) Unwrap() error { return f.err }
-
 // pageCheck is the page apply check, which ygo runs for each judged apply under the document's
 // write lock, after the update's delete set applies and before the commit; its refusal rolls the
 // whole apply back. It is shared by live page applies and scratch reads of guarded history. Its
 // membership step reads only inserted items and their parent chains, never a block's children or
 // the whole document. holds is the counts outside the bound of a `minutes` attribute this build
 // creates (pmdoc.SetOutsideBound) that the membership step admits as held (heldSizes), nil for
-// none. store stores what an introduction of a content shape needs before the apply commits (the
-// room's storeIntroduction: the creation hold's read where the room's content holds none, then
-// the read floor), nil for a scratch, which stores none. judged is nil in production; a test
-// records exactly the items the check visits.
+// none. judged is nil in production; a test records exactly the items the check visits.
 type pageCheck struct {
 	fragment *crdt.YXmlFragment
 	room     roomFacts
 	holds    *heldSizes
-	store    func(introduction) error
 	judged   func(crdt.InsertedItem)
 }
 
-// check judges one apply, in this order: a drain of the ordinary pending queue passes; every
-// inserted item the schema never admits is refused, and so is a content shape this build does not
-// create into a room that holds none (pmdoc.AdmitsChildHolding), and a count outside a `minutes`
-// attribute's bound that holds does not name; and an apply that inserts a content shape the room
-// does not hold stores what that introduction needs before it commits (store), or is refused: a
-// page's frame the creation hold holds with the hold's refusal (creationHeldRefusal, which ygo
-// answers as it answers the membership step's), a page's frame whose hold could not be read or
-// whose floor could not be stored with floorWriteFailure, and a guarded landing that cannot be
-// stored with a plain error, on which ygo keeps its structs guarded for a later try rather than
-// dropping them as it drops a refusal's items.
-func (c pageCheck) check(origin any, view *crdt.ApplyView) error {
+// check judges one apply: a drain of the ordinary pending queue passes; every inserted item the
+// schema never admits is refused, and so is a content shape this build does not create into a room
+// that holds none (pmdoc.AdmitsChildHolding), and a count outside a `minutes` attribute's bound
+// that holds does not name.
+func (c pageCheck) check(_ any, view *crdt.ApplyView) error {
 	if view.Drained() {
 		// An ordinary drain contains only legacy or already durable, unjudged bytes. Guarded
 		// content lands in a separate transaction, whose view is not a drain.
 		return nil
 	}
-	introduced, items, err := c.membership(view)
-	if err != nil || introduced == 0 || c.store == nil {
-		return err
-	}
-	err = c.store(introduction{origin: origin, since: introduced, items: items})
-	var refused *crdt.RefusedItemsError
-	var failure floorWriteFailure
-	var landing landingNotStored
-	switch {
-	case err == nil, errors.As(err, &refused), errors.As(err, &failure), errors.As(err, &landing):
-		return err
-	case isGuardedLanding(origin):
-		return fmt.Errorf("store the document's read floor at %d before a guarded landing that introduces its content: %w", introduced, err)
-	}
-	return floorWriteFailure{since: introduced, err: err}
+	return c.membership(view)
 }
 
 // membership judges every item the apply inserts against the schema's alphabets, and answers the
-// highest read version among the content shapes it inserts that the room does not hold, 0 where it
-// inserts none, with each item that inserts such a shape, or the refusal of the items it does not
-// admit. A count an update writes outside the bound of a `minutes` attribute this build creates
-// (pmdoc.SetOutsideBound) is refused unless holds says the block held it (heldSizes).
-func (c pageCheck) membership(view *crdt.ApplyView) (introduced int, items []introducingItem, err error) {
+// refusal of the items it does not admit. A count an update writes outside the bound of a
+// `minutes` attribute this build creates (pmdoc.SetOutsideBound) is refused unless holds says the
+// block held it (heldSizes).
+func (c pageCheck) membership(view *crdt.ApplyView) error {
 	locations := membershipLocations{view: view, root: c.fragment, memo: make(map[crdt.SharedType]membershipLocation)}
 	var refusal pageUpdateRefusal
 	seen := make(map[crdt.SharedType]bool)
@@ -618,8 +570,7 @@ var scratchSizes sync.Map
 // durable row unblocks is judged against the counts that row left. Every later call on doc judges
 // against that one index, which the note has kept (scratchSizes). Durable bytes applied before or
 // after it stay unjudged, and an incomplete group stays out of the scratch document's encodes. doc
-// is a copy no room serves, so it has no commit note of its own. A scratch stores no read floor:
-// the live room's landing of the same bytes does.
+// is a copy no room serves, so it has no commit note of its own.
 func restoreGuardedScratch(doc *crdt.Doc, guarded []byte) error {
 	if len(guarded) == 0 {
 		return nil

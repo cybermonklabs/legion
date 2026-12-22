@@ -22,7 +22,6 @@ import {
   userHeaders,
 } from "./api";
 import { answerAndAddReadings, withoutAskReadings } from "./content-shapes-corpus";
-import { readFloorOf } from "./creation-hold-pages";
 import { routedPage } from "./document-checks";
 import { insertMenu } from "./document-pages";
 import {
@@ -879,8 +878,8 @@ function paragraphOnlyMarkdown(type: string, words: string): RegExp {
   return new RegExp(`(^|\\n):::${type}\\{#[^}\\n]+\\}\\n${escaped}\\n:::(\\n|$)`, "u");
 }
 
-// SLOW(>=2s): four pastes and edits on the document page, then the store and its floor
-test("a paragraph-only block of each type is made, edited and stored as the previous release stores it, and its document gets no read floor", async ({
+// SLOW(>=2s): four pastes and edits on the document page, then the store
+test("a paragraph-only block of each type is made, edited and stored as the previous release stores it", async ({
   context,
 }) => {
   test.setTimeout(120_000);
@@ -927,5 +926,4 @@ test("a paragraph-only block of each type is made, edited and stored as the prev
       .toEqual([["paragraph"]]);
   }
   expect(widenedIn(await storedShapesOf(id)), "the store holds no widened block").toEqual([]);
-  expect(await readFloorOf(id), "a paragraph-only document gets no read floor").toBeNull();
 });

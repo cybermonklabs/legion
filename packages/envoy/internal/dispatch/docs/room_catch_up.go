@@ -98,36 +98,28 @@ const catchUpStatement = catchUpBounds + `
 // guardedCatchUpStatement is catchUpStatement for a room that holds a guarded range: the same
 // bounds and rows, read in one snapshot of its own, whose fifth column is, from that snapshot, the
 // JSON array of the [client, clock, length] triples of the guarded ranges that name the row, null
-// for none (splitGuardedBlob), whose sixth is the same ranges' reads of the creation hold, each
-// range with the read its marker carries (partMarkersOf), and whose seventh, the same on every
-// row, is whether room $1 holds any guarded range in that snapshot, as catchUpStatement's fifth
-// is. A range names the smallest stored row at or above its version, as readGuardedCuts resolves
-// it, so a row's ranges are those whose version is above the stored row before it and at or below
-// the row itself: two index reads for each row the catch-up returns, and none for a range that
-// names a row at or below $2. That form plans in less time than one that resolves every range of
-// the room and joins them to the rows, and Postgres plans a prepared statement again on each of a
-// connection's first five runs. It reads its parameters as catchUpStatement does, each through a
-// subquery of its own, so a session keeps one plan of it too.
+// for none (splitGuardedBlob), and whose sixth, the same on every row, is whether room $1 holds
+// any guarded range in that snapshot, as catchUpStatement's fifth is. A range names the smallest
+// stored row at or above its version, as readGuardedCuts resolves it, so a row's ranges are those
+// whose version is above the stored row before it and at or below the row itself: two index reads
+// for each row the catch-up returns, and none for a range that names a row at or below $2. That
+// form plans in less time than one that resolves every range of the room and joins them to the
+// rows, and Postgres plans a prepared statement again on each of a connection's first five runs.
+// It reads its parameters as catchUpStatement does, each through a subquery of its own, so a
+// session keeps one plan of it too.
 const guardedCatchUpStatement = catchUpBounds + `
-	select bounds.low, bounds.high, stored.version, stored.update, marked.ranges, marked.reads,
+	select bounds.low, bounds.high, stored.version, stored.update,
+	       (select jsonb_agg(array[g.client, g.clock, g.length]) from doc_guarded_ranges g
+	        where g.artifact_id = (select $1::uuid) and g.version <= stored.version
+	          and g.version > coalesce((select max(p.version) from doc_updates p where p.artifact_id = (select $1::uuid) and p.version < stored.version), 0)),
 	       exists (select 1 from doc_guarded_ranges h where h.artifact_id = (select $1::uuid))` + catchUpRows + `
-	left join lateral (
-		select jsonb_agg(array[g.client, g.clock, g.length]) as ranges,
-		       jsonb_agg(jsonb_build_object('client', g.client, 'clock', g.clock, 'length', g.length,
-		                 'rows', g.read_rows, 'declared', g.read_declared, 'at', g.read_at)) as reads
-		from doc_guarded_ranges g
-		where g.artifact_id = (select $1::uuid) and g.version <= stored.version
-		  and g.version > coalesce((select max(p.version) from doc_updates p where p.artifact_id = (select $1::uuid) and p.version < stored.version), 0)
-	) marked on true
 	order by stored.version`
 
-// storedRow is one stored update a catch-up read, with the guarded ranges its snapshot names and
-// their reads.
+// storedRow is one stored update a catch-up read, with the guarded ranges its snapshot names.
 type storedRow struct {
 	version int64
 	update  []byte
 	markers []byte
-	reads   []byte
 }
 
 // guardedRooms holds each document whose last catch-up read on this process found it holding a

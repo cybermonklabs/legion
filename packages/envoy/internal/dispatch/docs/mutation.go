@@ -136,10 +136,6 @@ type liveOperation struct {
 	//
 	// kept for one release: decisions-step
 	decisionsStep bool
-	// floor is the read version of the content shape the operation's change introduces, which
-	// raises the document's content since (pmdoc.ContentSince), 0 where it introduces none: the
-	// read floor its record raises in its transaction (recordLiveOperation).
-	floor int
 	// logger is the logger of the service that opened the operation (Service.logger), which a
 	// panic of its change is logged to (recoverMutation).
 	logger *slog.Logger
@@ -222,13 +218,11 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 // transaction (writeVersionTx). An upload or an edit (liveOperation.capRebuild), or a write of the
 // decisions step (applyDecisionsStep), whose live state refuseUndecodable refuses is stored as a
 // fresh history in place of the append, unless a room of the document may be open (rebuildUpload).
-// A change that introduces a content shape (liveOperation.floor) raises the document's read floor
-// after its append or rebuild, in the same transaction (RaiseReadFloorTx), so the update and its
-// floor commit together or not at all. Only once all of that is done is op recorded, so a refusal
-// anywhere in it leaves abandon to drop the fork and the rendering. rendering is recorded beside
-// the update, index for index (liveWrite.renderings), so the two cannot fall out of step: it is
-// what the room's commit note may take in place of rendering the room after the update
-// (publishedRendering), the zero value for a fork read cold and for a margin write.
+// Only once all of that is done is op recorded, so a refusal anywhere in it leaves abandon to drop
+// the fork and the rendering. rendering is recorded beside the update, index for index
+// (liveWrite.renderings), so the two cannot fall out of step: it is what the room's commit note
+// may take in place of rendering the room after the update (publishedRendering), the zero value
+// for a fork read cold and for a margin write.
 func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, rendered renderedTree, contentChanged bool, rendering publishedRendering) error {
 	// Every write is refused when the live state it leaves could not be decoded, the one check
 	// that decodes a whole second copy of the document, except an upload, an edit or the decisions
@@ -259,11 +253,6 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 		}
 		if version, err = s.persistence.AppendUpdateTx(ctx, op.tx, op.write.artifactID, update, contentChanged); err != nil {
 			return fmt.Errorf("append transactional live document update: %w", err)
-		}
-	}
-	if op.floor > 0 {
-		if err := s.persistence.RaiseReadFloorTx(ctx, op.tx, op.write.artifactID, op.floor); err != nil {
-			return fmt.Errorf("raise the read floor of a live document write: %w", err)
 		}
 	}
 	if len(op.write.versions) == 0 {
@@ -1071,13 +1060,6 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	if _, err := s.persistence.AppendUpdateTx(appendCtx, tx, artifactID, update, true); err != nil {
 		return Stored{}, fmt.Errorf("seed live document: %w", err)
 	}
-	// A seed that holds a content shape introduces it: the document's read floor is raised in the
-	// same transaction, so the seed and its floor commit together or not at all.
-	if since := pmdoc.ContentSince(seeded.tree); since > 0 {
-		if err := s.persistence.RaiseReadFloorTx(ctx, tx, artifactID, since); err != nil {
-			return Stored{}, fmt.Errorf("seed live document: %w", err)
-		}
-	}
 	// The seeding actor is the caller's own first version author (written directly by the
 	// caller, never through writeVersionTx), so it must not join `pending` - only the
 	// settlement that indexes the seeded ask blocks needs to know who wrote them. The ledger
@@ -1113,21 +1095,13 @@ type textRefusalError struct{ error }
 
 func (e *textRefusalError) Unwrap() error { return e.error }
 
-// ReplaceText is ReplaceTextFrom for a replacement no page sent.
-func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (Stored, error) {
-	return s.ReplaceTextFrom(ctx, artifactID, markdown, actor, precondition, false)
-}
-
-// ReplaceTextFrom replaces the entire live document tree so connected clients
+// ReplaceText replaces the entire live document tree so connected clients
 // receive document uploads as a regular server-side transaction. The precondition names the
 // token of the version the caller believes it is replacing and is checked under the write's own
-// locks; a replacement that names none is taken unchecked (see below). fromPage says a page sent
-// it, which only the upload route can tell from its request. A replacement of a document that has
-// a read floor or holds widened content is refused with the roll's conflict where a page sent it
-// with no precondition, and while the roll holds (refuseFlooredReplacement). A replacement whose
-// live state would pass the decode cap, because of the items earlier versions deleted, is stored
-// as a fresh history of the document while no room of it is open (rebuildUpload).
-func (s *Service) ReplaceTextFrom(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition, fromPage bool) (Stored, error) {
+// locks; a replacement that names none is taken unchecked (see below). A replacement whose live
+// state would pass the decode cap, because of the items earlier versions deleted, is stored as a
+// fresh history of the document while no room of it is open (rebuildUpload).
+func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (Stored, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return Stored{}, errUnjoined
@@ -1179,21 +1153,20 @@ func (s *Service) ReplaceTextFrom(ctx context.Context, artifactID, markdown stri
 		if repairing {
 			current = nil
 		}
-		if err := s.refuseFlooredReplacement(ctx, tx, artifactID, current, precondition != nil, fromPage); err != nil {
-			return err
-		}
 		// The token the upload names is checked here, inside the write's own locks and before
 		// the replacement is parsed, so no other writer can land between the check and the
 		// write, as a conditional edit checks it (ApplyOps). A replacement that names no token
-		// is taken unchecked, since not every `dispatch` client that uploads can name one; the
-		// upload route counts and logs each one it stores (api's noteUnguardedReplacement). A
-		// repair turns the check around: the live tree is outside the Proof schema, so it renders
-		// no markdown and has no token at all, and this upload is the only way to repair the
-		// document, so a repair names no token, and one that names a token names a token this
-		// document has never had. That token is refused rather than dropped, since a dropped
-		// guard tells the caller its write was conditional when nothing had checked it. The upload
-		// route counts a repair it stores apart from the replacements that name no token (api's
-		// noteDocumentRepair, WrittenText.Repaired).
+		// is taken unchecked, as every replacement was before #3000: no deployed `dispatch`
+		// client can name one on `dispatch artifact`, so refusing it refused every agent's
+		// replacement (INFRA-4980). The upload route counts and logs each one it stores (api's
+		// noteUnguardedReplacement), and the refusal comes back in a later change, once every
+		// deployed client sends the token. A repair turns the check around: the live tree is
+		// outside the Proof schema, so it renders no markdown and has no token at all, and this
+		// upload is the only way to repair the document, so a repair names no token, and one
+		// that names a token names a token this document has never had. That token is refused
+		// rather than dropped, since a dropped guard tells the caller its write was conditional
+		// when nothing had checked it. The upload route counts a repair it stores apart from the
+		// replacements that name no token (api's noteDocumentRepair, WrittenText.Repaired).
 		if repairing {
 			if precondition != nil {
 				return ErrPreconditionUnavailable

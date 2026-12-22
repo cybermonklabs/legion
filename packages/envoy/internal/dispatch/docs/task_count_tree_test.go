@@ -27,7 +27,7 @@ const taskCountWritten = ":::ask{#plan urgency=\"med\" multiple=\"false\" state=
 
 // taskCountWrites is the document service WriteDocumentText writes through. It brackets the stage
 // between the write and the index with two reads of pmdoc.ScanWork, which every markdown parse
-// adds to (its scan of the source for a tab): before is read the moment SeedText or ReplaceTextFrom
+// adds to (its scan of the source for a tab): before is read the moment SeedText or ReplaceText
 // returns, after when IndexDocumentReferences, the next call WriteDocumentText makes on it,
 // begins. Between the two stand the version's queue and the task count, and nothing else. stored
 // is what the write answered.
@@ -44,8 +44,8 @@ func (w *taskCountWrites) SeedText(ctx context.Context, artifactID, markdown str
 	return stored, err
 }
 
-func (w *taskCountWrites) ReplaceTextFrom(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition, fromPage bool) (Stored, error) {
-	stored, err := w.API.ReplaceTextFrom(ctx, artifactID, markdown, actor, precondition, fromPage)
+func (w *taskCountWrites) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (Stored, error) {
+	stored, err := w.API.ReplaceText(ctx, artifactID, markdown, actor, precondition)
 	w.stored, w.before = stored, pmdoc.ScanWork()
 	return stored, err
 }

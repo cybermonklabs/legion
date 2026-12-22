@@ -1018,14 +1018,6 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 // the last byte of a message completed after the socket ends (awarenessLimitConn.Read). A message
 // whose last byte reached ygo before the end can still reach this hook after it; the refusal
 // covers that window.
-// The page apply check refuses a frame introducing a content shape whose read floor the store did
-// not take, or whose creation hold it could not read, which closes the page with the transient
-// DOC_BUSY (closeFloorWriteFailure). That close must be a *websocket.PeerClose: any other error
-// only answers SyncStatus(0) and leaves the socket open. A part this frame parked that storeParked
-// refuses while creation is held closes the page with that same close.
-//
-// Before the apply the hook finds the frame's items that a part the room stores carries with that
-// part's own content (storedPartItems), which the check reads for this apply (pageApply).
 func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error) error {
 	if refusal := refuseClosedSocket(info.Context); refusal != nil {
 		return refusal
@@ -1033,51 +1025,16 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	if refusal := s.refuseRetiredClients(info); refusal != nil {
 		return refusal
 	}
-	connection := peerConnection(info)
-	pageApply := &pageApply{connection: connection}
-	if rendering := s.renderingOf(info.Doc); rendering != nil {
-		pageApply.parts = s.storedPartItems(info.Doc, rendering, info.Update)
-	}
 	// The origin is visible to the document's judged-origin predicate for this apply alone: ygo
 	// applies the update once, and reads the peer's next frame only after the hook returns. The
 	// delete is deferred so that an apply check's panic, which ygo raises again once the commit is
 	// done, does not leave the origin, a peer with its connection, in pageApplies for the life of
 	// the process.
-	s.pageApplies.Store(info.Origin, pageApply)
+	s.pageApplies.Store(info.Origin, struct{}{})
 	defer s.pageApplies.Delete(info.Origin)
 	err := apply()
-	if refused := s.storeParked(info.Room, connection); refused != nil {
-		return refused
-	}
-	var floor floorWriteFailure
-	if errors.As(err, &floor) {
-		return s.closeFloorWriteFailure(info, connection, floor)
-	}
+	s.storeParked(info.Room)
 	return s.refusePageUpdate(info, err)
-}
-
-// peerConnection is the connection state a peer's update carries on its socket's context, nil for
-// a direct call, which passes no context, and for a context that carries none.
-func peerConnection(info websocket.PeerUpdateInfo) *connectionState {
-	if info.Context == nil {
-		return nil
-	}
-	connection, _ := info.Context.Value(connectionContextKey{}).(*connectionState)
-	return connection
-}
-
-// closeFloorWriteFailure answers a frame the page apply check refused because the read floor of
-// the content shape it introduces could not be stored: nothing of it was stored or relayed, and the
-// page is closed with the transient DOC_BUSY, which keeps its edit and reconnects on its backoff,
-// so it sends the frame again and that try stores the floor.
-func (s *Service) closeFloorWriteFailure(info websocket.PeerUpdateInfo, connection *connectionState, floor floorWriteFailure) error {
-	var id uint64
-	if connection != nil {
-		id = connection.id
-	}
-	s.log().Warn("dispatch: close a page whose update introduces content before its document's read floor could be stored",
-		"room", info.Room, "connection", id, "since", floor.since, "error", LoggedError(floor.err))
-	return &websocket.PeerClose{Code: contracts.DocumentBusyCloseCode, Reason: contracts.DocumentBusyCloseReason}
 }
 
 // refuseClosedSocket is the refusal of an update that arrives on a socket whose request context
@@ -1186,24 +1143,14 @@ func (s *Service) armDrainedSettle(room string, outcome drainedOutcome) {
 // them. Bytes wait for an edit the room lacks and can build on the update the store never takes
 // as well; the browser that reconnects to the room loaded after the close sends them again with
 // the edit they wait for.
-//
-// A guarded part that may hold a block other than a paragraph (partMayHoldBlock) is judged first
-// (judgeParkedPart): it is stored only once a read of the creation hold allows it and the
-// document's read floor is stored, with that read on its markers, which the room records
-// (partReads). Held, or where the read or the floor fails, nothing of it is stored, whether or not
-// the document holds widened content, and it leaves the room: the socket of the page whose frame
-// parked it is closed with the transient DOC_BUSY, before the room fails (refuseParkedPart), so
-// the room loads again from the store, which lacks the part, and the page sends the frame again.
-// storeParked answers that close where it is from's own socket's, nil otherwise.
-func (s *Service) storeParked(room string, from *connectionState) error {
-	var refused error
+func (s *Service) storeParked(room string) {
 	for {
 		state := s.lockExistingState(room)
 		if state == nil || len(state.parked) == 0 {
 			if state != nil {
 				s.unlockState(room, state)
 			}
-			return refused
+			return
 		}
 		next := state.parked[0]
 		state.parked = slices.Delete(state.parked, 0, 1)

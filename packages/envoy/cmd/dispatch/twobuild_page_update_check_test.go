@@ -146,12 +146,12 @@ func TestAHeadProcessAppliesAMainProcesssOutOfSchemaUpdateAsStored(t *testing.T)
 	}
 }
 
-// This tree's process stores a page update U that parks on a predecessor P, with its marker, and
-// stores the document's read floor before it. The earlier build then boots alone: the storage guard
-// refuses its boot sweep's fold of the document's rows (DSG01), so they stay as stored, and it
-// serves the document without U's list item. This tree boots again, loads that history, still
-// keeps U apart by its marker, which names U's own row, and when a page sends P it refuses U, keeps
-// the page open and removes U's client from the store.
+// This tree's process stores a page update U that parks on a predecessor P, with its marker. The
+// earlier build then boots alone, its boot's compaction sweep folds the document's rows, U's
+// bytes among them, into one row, and it serves the document without U's list item. This tree
+// boots again, loads the compacted history, still keeps U apart by its marker, which now names the
+// folded row, and when a page sends P it refuses U, keeps the page open and removes U's client
+// from the store.
 func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 	b := newTwoBuilds(t)
 	current := b.startCurrent(t, checkedPageSettleEnv)
@@ -211,25 +211,16 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 	}
 	earlier := b.startPrevious(t, checkedPageSettleEnv)
 	checkedPageLogBuild(t, b.previousName(), earlier)
-	refused := testwait.Until(t, "the storage guard to refuse the earlier build's compaction of the document", func() ([]string, bool) {
-		lines := earlier.logLines("dispatch: compact a document", "room="+id)
-		return lines, len(lines) > 0
+	folded := testwait.Until(t, "the earlier build's compaction sweep to fold the document", func() ([]checkedPageRow, bool) {
+		folded := checkedPageRows(t, b.database, id)
+		return folded, len(folded) == 1
 	})
-	if !strings.Contains(refused[0], "DSG01") {
-		t.Fatalf("the earlier build's compaction of the document failed with no refusal of the storage guard: %s", refused[0])
+	logCheckedPageRows(t, b.database, id, "after the earlier build's compaction")
+	if folded[0].version != rows[len(rows)-1].version || folded[0].version <= markerVersion {
+		t.Fatalf("the compaction folded the rows into version %d (marker at %d), want the head %d above the marker", folded[0].version, markerVersion, rows[len(rows)-1].version)
 	}
-	t.Logf("the earlier build's refused compaction: %s", refused[0])
-	kept := logCheckedPageRows(t, b.database, id, "after the earlier build's refused compaction")
-	if len(kept) != len(rows) || kept[len(kept)-1].version != rows[len(rows)-1].version {
-		t.Fatalf("the document holds %d rows to version %d after the earlier build's sweep, want its %d rows to version %d as stored",
-			len(kept), kept[len(kept)-1].version, len(rows), rows[len(rows)-1].version)
-	}
-	ownRow := int64(0)
-	for _, row := range rows {
-		if row.version >= markerVersion {
-			ownRow = row.version
-			break
-		}
+	if !checkedPageHasClient(t, folded[0].update, checkedPageInvalidClient) {
+		t.Fatal("the earlier build's compaction dropped U's bytes")
 	}
 	var named int64
 	if err := b.database.Pool.QueryRow(ctx, `

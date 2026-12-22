@@ -109,7 +109,7 @@ var NonRoomCommitSites = map[string]string{
 	"issueRestore.writeDecisionsDocument":         "the decisions step's write's fork (applyDecisionsStep)",
 	"issueRestore.writeSpec":                      "the decisions step's write's fork (applyDecisionsStep)",
 	"issueRestore.writePresentDocuments":          "the decisions step's write's fork (applyDecisionsStep)",
-	"Service.ReplaceTextFrom":                     "a scratch document of the replacement",
+	"Service.ReplaceText":                         "a scratch document of the replacement",
 	"Service.storedWithUpdates":                   "a stored document's decode with the room's unstored updates",
 	"refuseUpdateItemCap":                         "a fresh copy of the update it checks",
 	"roomShadow.applyLocked":                      "a write's shadow, a fork of the room",

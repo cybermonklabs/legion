@@ -530,82 +530,16 @@ export const DOCUMENT_CLIENT_ID_MESSAGE_PREFIX = "dispatch.client_id:";
 /** The start of the Hocuspocus stateless message the server sends after earlier answers and before
  *  `SyncStatus(0)` and the close with `DOCUMENT_UPDATE_REFUSED_CLOSE_REASON`. The payload after
  *  this prefix is a JSON array of numeric `[client, clock]` pairs. Each Yjs client with a refused
- *  item appears once, at its smallest refused clock. A refusal because creation of the document's
- *  first widened content is held carries an object instead, `{"items": <those pairs>, "held":
- *  <CreationHoldShown>}`, so the page keeps the refused edit with what holds creation; every other
- *  refusal keeps the array, which pages of every build read. Pages from older builds ignore the
- *  message. proof-editor's `transport.ts` (`refusalSeed`) reads both forms. Generated into Go as
- *  `contracts.DocumentUpdateRefusedMessagePrefix`. */
+ *  item appears once, at its smallest refused clock. Pages from older builds ignore the message.
+ *  Generated into Go as `contracts.DocumentUpdateRefusedMessagePrefix`. */
 export const DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX = "dispatch.update_refused:";
 
-/** The start of the Hocuspocus stateless message the server sends right after Authenticated, in
- *  one write series with it, on each document socket it admits. The payload after this prefix is
- *  the JSON of `CreationHoldShown`: whether creation of a document's first widened content is held
- *  for this page at its admission, and why. A process of the release before sends no such message,
- *  so a page that reads any other frame right after Authenticated takes creation as held by the
- *  roll; a later stateless message with this prefix is another peer's broadcast and decides
- *  nothing. A re-check closes a socket whose word the hold no longer gives with
- *  `DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE`, and the reconnect's admission sends the new word.
- *  proof-editor's `transport.ts` reads it into the connection's creation state
- *  (`creation-hold.ts`). Generated into Go as `contracts.DocumentCreationMessagePrefix`. */
-export const DOCUMENT_CREATION_MESSAGE_PREFIX = "dispatch.creation:";
-
-/** N, the number of the daemon contract entry `gate-blocks-from-dispatch`
- *  (`packages/daemon/internal/api/contract_20261221072851_gate-blocks-from-dispatch.go`): the
- *  first contract whose daemon reads requirements and checks only from Dispatch's own block reads,
- *  and so reads a typed block that holds a list. The daemon numbers an entry by its place in main's
- *  first-parent order of entries, after `LastNumberedContract`
- *  (`packages/daemon/internal/api/contracts.go`, `scripts/daemon-contract-order.sh`), and no file
- *  of the daemon holds the number, so this is the number main's order gives the entry. A named
- *  Legion daemon whose declared contract is below it holds creation (`CreationHoldCause` `below`),
- *  and the page names it beside the daemon's own. Generated into Go as
- *  `contracts.GateBlocksFromDispatchContract`. */
-export const GATE_BLOCKS_FROM_DISPATCH_CONTRACT = 388;
-
-/** Why a named Legion daemon holds creation: `none` for no declaration on record or a request with
- *  no contract header, `below` for a declared contract below the one widened content needs, and
- *  `lapsed` for a declaration of that contract or above that no request renewed in time. */
-export type CreationHoldCause = "none" | "below" | "lapsed";
-
-/** A holding daemon as a caller that sees its project is shown it. */
-export interface CreationHoldDaemon {
-  readonly project: string;
-  readonly cause: CreationHoldCause;
-  /** The contract the daemon declared, present only for `below`. */
-  readonly declared?: number;
-}
-
-/** The creation hold's one tagged form, wherever it travels: the admission's message
- *  (`DOCUMENT_CREATION_MESSAGE_PREFIX`), a hold refusal's payload
- *  (`DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX`), the `CREATION_HELD` conflict and the hold's read
- *  route. `unread` is a hold that could not be read, which holds creation as `held` does. In
- *  `held`, `roll` says a live server process reads below this release, `daemons` names each
- *  holding daemon of a project the caller sees, and `hidden` says a daemon of a project the caller
- *  does not see holds creation too. Go's `creationhold.Shown` writes it. */
-export type CreationHoldShown =
-  | { readonly state: "allowed" }
-  | { readonly state: "unread" }
-  | {
-      readonly state: "held";
-      readonly roll: boolean;
-      readonly daemons: readonly CreationHoldDaemon[];
-      readonly hidden: boolean;
-    };
-
 /**
- * The close code the document websocket (`/ws/doc/{room}`) closes a page with, with
- * `DOCUMENT_BUSY_CLOSE_REASON`, when the server cannot judge or store its update now, storing and
- * relaying nothing of it, and the page's reconnect sends it again. The server sends it for an
- * update that introduces a content shape (a typed block's children that keep a wider rule its
- * `content_versions` entry declares) into a document that holds none where it could not store the
- * document's read floor first, within its bound, or could not read the creation hold; and for an
- * update whose part would wait for an earlier edit and may hold a block other than a paragraph,
- * while the creation hold holds creation or where its read or the floor fails. It is also to
- * refuse when the memory budget over the documents it holds open is full and no room can be
- * closed: a browser asking for
+ * The close code the document websocket (`/ws/doc/{room}`) is to refuse with when the memory
+ * budget over the documents it holds open is full and no room can be closed: a browser asking for
  * one more document is to be closed with it before any room is made, and an update that would
  * grow a document already open is to be closed with it too, while an update that shrinks one must
- * still apply. A browser asking for a document is to be closed with
+ * still apply. No server sends this code yet. A browser asking for a document is to be closed with
  * it as well where its person holds the 64 client ids no edit has landed under that one document
  * allows a person, and each is held by a socket still open, and so is an update under an id from
  * 2^32 up that Dispatch would store for that person then. It is also to be the close of an update

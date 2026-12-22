@@ -3627,10 +3627,10 @@ func TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState(t *testing.T) {
 }
 
 // A room whose commit note fails knows its facts again only once a whole render counts them: the
-// panic leaves the content since at this build's version and the room holding no shape it knows,
-// so a frame that then inserts a list this process creates stores the read floor before it
-// applies, as an introduction does. That commit renders whole, and a published write after it
-// takes the note's taken path with the facts known and a fold of the room's blocks.
+// panic leaves the room holding no shape it knows (holdsShape), so the page apply check admits
+// beside it only the shapes this process creates. A frame that then inserts a list this process
+// creates applies, and its commit renders whole; a published write after it takes the note's taken
+// path with the facts known and a fold of the room's blocks.
 //
 //nolint:paralleltest // the page's list is one this process creates (stageCreation), which is the whole process's.
 func TestARoomWhoseCommitNoteFailedFailsClosed(t *testing.T) {

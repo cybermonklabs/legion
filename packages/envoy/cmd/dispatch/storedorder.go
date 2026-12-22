@@ -66,7 +66,7 @@ func storedOrder(ctx context.Context, args []string, databaseURL string, out io.
 		fmt.Fprintln(out, "stored-order: DATABASE_URL is required")
 		return 1
 	}
-	database, err := openStore(ctx, databaseURL)
+	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		fmt.Fprintf(out, "stored-order: open database: %v\n", err)
 		return 1

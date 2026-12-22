@@ -364,7 +364,7 @@ func TestAPageUpdateThatInsertsWhatTheSchemaNeverAdmitsHasNoEffect(t *testing.T)
 	// a second list in the held requirement, typing in its list item, and one update that deletes
 	// the document's only widened block and inserts it at another top-level place, as a native drop
 	// does, which the check judges against the shapes the room held before the update, apply; the
-	// room holds the shape once still, and no read floor is stored for a shape it already held.
+	// room holds the shape once still.
 	for _, row := range []struct {
 		name   string
 		change func(*testing.T, *crdt.Doc) []byte
@@ -393,7 +393,6 @@ func TestAPageUpdateThatInsertsWhatTheSchemaNeverAdmitsHasNoEffect(t *testing.T)
 			if held != 1 {
 				t.Fatalf("the room counts %d blocks holding the requirement's widened shape, want 1", held)
 			}
-			requireReadFloor(t, s.persistence, room, 0, "after an edit beside a shape the room held")
 			if lines := logs.Lines("dispatch: refuse"); lines != "" {
 				t.Fatal(lines)
 			}
@@ -403,10 +402,6 @@ func TestAPageUpdateThatInsertsWhatTheSchemaNeverAdmitsHasNoEffect(t *testing.T)
 	// creation again, which this build refuses.
 	t.Run("a list into a document that held one and deleted it", func(t *testing.T) {
 		s, room, serverURL, _ := gateRoom(t, listSeed, slog.LevelWarn, nil)
-		// The list's introduction stored the document's read floor, as a creator build's write does.
-		if err := s.persistence.RaiseReadFloor(context.Background(), room, listVersion); err != nil {
-			t.Fatal(err)
-		}
 		p := dialPageAt(t, serverURL, room, listVersion, true)
 		requireAdmitted(t, p, true)
 		requirement := elementOfType(t, p.doc.GetXmlFragment(fragmentName), "requirement")
@@ -1417,11 +1412,9 @@ func TestTheCheckJudgesOnlyWhatTheUpdateInserts(t *testing.T) {
 // none (useUncreatableShapes): a list into a requirement, which only the wider rule the manifest
 // declares admits, is refused while the room holds no such shape, and applies where the room holds
 // one; a heading under a check, the same. A shape this process creates (pmdoc.CreateStagedForTest)
-// into a room that holds none applies once its read floor is stored, before the check returns, and
-// a floor that cannot be stored refuses the page's frame (floorWriteFailure) and, for a guarded
-// landing, answers a plain error, so ygo keeps its structs guarded.
+// applies into a room that holds none.
 //
-//nolint:paralleltest // the manifest and the rows that make this process create what it stages (pmdoc.CreateStagedForTest) are the whole process's.
+//nolint:paralleltest // the manifest and the row that makes this process create what it stages (pmdoc.CreateStagedForTest) are the whole process's.
 func TestTheCheckRefusesAnUncreatableShape(t *testing.T) {
 	useUncreatableShapes(t)
 	seed, err := pmdoc.Parse(pageCheckSeed)
@@ -1433,25 +1426,18 @@ func TestTheCheckRefusesAnUncreatableShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	held := func(typ string) map[pmdoc.Element]bool { return map[pmdoc.Element]bool{widenedShape(typ): true} }
-	errFloor := errors.New("the read floor's store is down")
 	for _, row := range []struct {
-		name       string
-		change     func(*testing.T, *crdt.Doc) []byte
-		landing    bool
-		room       stubRoom
-		create     bool
-		floorErr   error
-		refused    bool
-		floorWrite bool
-		floor      int
+		name    string
+		change  func(*testing.T, *crdt.Doc) []byte
+		room    stubRoom
+		create  bool
+		refused bool
 	}{
 		{name: "a list into a requirement while the room holds none", change: pageChild("requirement", "bullet_list"), refused: true},
 		{name: "a list into a requirement while the room holds one", change: pageChild("requirement", "bullet_list"), room: stubRoom{held: held("requirement")}},
 		{name: "a heading under a check while the room holds none", change: pageChild("check", "heading"), refused: true},
 		{name: "a heading under a check while the room holds a requirement's", change: pageChild("check", "heading"), room: stubRoom{held: held("requirement")}, refused: true},
-		{name: "a list this process creates into a room that holds none", change: pageChild("requirement", "bullet_list"), create: true, floor: listVersion},
-		{name: "a list this process creates whose floor cannot be stored", change: pageChild("requirement", "bullet_list"), create: true, floorErr: errFloor, floorWrite: true, floor: listVersion},
-		{name: "a guarded landing of a list this process creates whose floor cannot be stored", change: pageChild("requirement", "bullet_list"), landing: true, create: true, floorErr: errFloor, floor: listVersion},
+		{name: "a list this process creates into a room that holds none", change: pageChild("requirement", "bullet_list"), create: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if row.create {
@@ -1460,39 +1446,17 @@ func TestTheCheckRefusesAnUncreatableShape(t *testing.T) {
 			}
 			update := row.change(t, copyPageDocument(t, base, 826))
 			live := copyPageDocument(t, base, 827)
-			var raised []int
-			store := func(in introduction) error {
-				raised = append(raised, in.since)
-				return row.floorErr
-			}
-			live.SetApplyCheck(pageCheck{fragment: live.GetXmlFragment(fragmentName), room: row.room, store: store}.check)
-			var err error
-			if row.landing {
-				live.SetJudgedOrigins(isGuardedLanding)
-				err = live.ApplyGuardedUpdateV1(update)
-			} else {
-				err = crdt.ApplyUpdateV1(live, update, "page")
-			}
+			live.SetApplyCheck(pageCheck{fragment: live.GetXmlFragment(fragmentName), room: row.room}.check)
+			err := crdt.ApplyUpdateV1(live, update, "page")
 			var refused *crdt.RefusedItemsError
 			if errors.As(err, &refused) != row.refused {
 				t.Errorf("apply = %v, want the membership check's refusal %t", err, row.refused)
 			}
-			var floor floorWriteFailure
-			if errors.As(err, &floor) != row.floorWrite || (row.floorWrite && (floor.since != row.floor || !errors.Is(err, errFloor))) {
-				t.Errorf("apply = %v, want the floor write's failure %t at %d, wrapping the store's error", err, row.floorWrite, row.floor)
+			if (err == nil) == row.refused {
+				t.Errorf("apply = %v, want it applied %t", err, !row.refused)
 			}
-			if want := row.floor != 0; (len(raised) == 1 && raised[0] == row.floor) != want || len(raised) > 1 {
-				t.Errorf("the check raised the read floor to %v, want %d", raised, row.floor)
-			}
-			applies := !row.refused && row.floorErr == nil
-			if (err == nil) != (applies || row.landing) {
-				t.Errorf("apply = %v, want it applied %t", err, applies)
-			}
-			if row.landing && live.PendingStats().Guarded == 0 {
-				t.Error("the guarded landing whose floor could not be stored left no struct guarded, want them kept for a later try")
-			}
-			if holds := pageHolds(t, live, update); holds != applies {
-				t.Errorf("the document holds the update %t after the apply, want %t", holds, applies)
+			if holds := pageHolds(t, live, update); holds == row.refused {
+				t.Errorf("the document holds the update %t after the apply, want %t", holds, !row.refused)
 			}
 		})
 	}
@@ -1540,14 +1504,14 @@ func TestThePageUpdateCheckMakesNoQuery(t *testing.T) {
 	if counter.Count() != before+1 {
 		t.Fatal("statement counter did not observe its control query")
 	}
-	// On a live room, a compatible frame takes the note's incremental path, renders the document
-	// no whole time, and asks the read floor's store nothing: the gate's facts are the room's own.
+	// On a live room, a compatible frame takes the note's incremental path and renders the document
+	// no whole time: the check's facts are the room's own.
 	t.Run("a live room", func(t *testing.T) {
-		s, store, _, room, serverURL, _ := floorStoreRoom(t)
+		s, room, serverURL, _ := gateRoom(t, pageCheckSeed, slog.LevelWarn, nil)
 		p := dialPageAt(t, serverURL, room, listVersion, true)
 		requireAdmitted(t, p, true)
 		waitForLandedAppends(t, s, room)
-		paths, calls := readRenderPaths(s), store.floorCalls.Load()
+		paths := readRenderPaths(s)
 		text := firstPageText(t, elementOfType(t, p.doc.GetXmlFragment(fragmentName), "requirement"))
 		p.sendSync(ygsync.EncodeUpdate(docspeer.Transact(p.doc, func(tx *crdt.Transaction) { text.Insert(tx, 0, "Typed ", nil) })))
 		p.readUntil("the room's answer to the page's typing", func() bool { return len(p.statuses) == 3 })
@@ -1556,9 +1520,6 @@ func TestThePageUpdateCheckMakesNoQuery(t *testing.T) {
 		}
 		if took := readRenderPaths(s).minus(paths); took.noteIncremental != 1 || took.noteRendered != 0 {
 			t.Errorf("the compatible frame's commit took the note's paths %+v, want one incremental and no whole render", took)
-		}
-		if asked := store.floorCalls.Load() - calls; asked != 0 {
-			t.Errorf("the compatible frame asked the read floor's store %d times, want none", asked)
 		}
 	})
 }
