@@ -27,31 +27,30 @@ const (
 // IntakeWriteDeadline is the write deadline of every NATS connection of an intake's client
 // (bus.WithWriteDeadline): the GitHub intakes', the CI record watch's, which StartIntakes connects
 // alone where there is no GitHub App key, and the Legion state intake's, each of which cmd/dispatch
-// connects with it. A write to a socket that takes no byte holds nats.go's connection lock until
-// its deadline (timeoutWriter, nats.go v1.55.0), and the client's Close and nats.go's ping timer
-// wait for that lock, so at nats.go's default of a minute each write to a frozen link would hold the
-// stop of the process, and the standby with it, for a minute. With 5 s, the close that StartIntakes'
-// stop makes, and so the release of a pending hand-back's hold that waits for it (stopIntakes),
-// waits for the write that holds the lock, then for each write queued on the lock ahead of the
-// close, then for the close's own flush, under the lock and to the same socket, of what was queued
-// behind them (close, nats.go:6277-6281). Each of those writes lasts up to 5 s while the socket takes
-// no byte: every write to the socket gets a deadline of its own (timeoutWriter, nats.go:7026-7031),
-// and a write the deadline ends with no byte sent leaves the socket open (natsWriter.flush closes it
-// only after a write that sent part of its bytes, nats.go:2389-2395). The ping timer's PING is one
-// of them, written under the lock as the timer fires (processPingTimer and sendPing,
-// nats.go:6081-6101 and 6071-6076), every second on cmd/dispatch's clients
-// (bus.WithSilentCutDetection). So no fixed time bounds that release: the number of writes queued
-// ahead of the close decides it, until a write that sent part of its bytes, or the ping timer
-// finding the connection stale (nats.go:6089-6096, processOpErr at 3664-3666), has nats.go close
-// the socket, after which each write fails at once. A reconnect attempt through a frozen link holds
-// the lock through its dial and its handshake, each bounded by the bus's connect timeout. A write
-// the deadline ends has failed on its socket, which the bus resets rather than closes, as it resets
-// one that carries a hand-back no flush has confirmed (bus.Client.MarkUnconfirmed), so what the
-// kernel still holds of it is discarded rather than sent after the hold is released. nats.go's ping
-// timer, which notices a silent cut, waits behind the same writes. The intakes' clients publish
-// acknowledgements and hand-backs, a few hundred bytes each, beside the JetStream API requests of
-// their durables' checks and take-overs, so a link that takes none of them within this deadline
-// is not one that is merely slow.
+// connects with it. In the nats.go that packages/envoy/go.mod pins, a write to a socket that takes
+// no byte holds nats.go's connection lock until its deadline (timeoutWriter), and the client's
+// Close and nats.go's ping timer wait for that lock, so at nats.go's default of a minute each write
+// to a frozen link would hold the stop of the process, and the standby with it, for a minute. With
+// 5 s, the close that StartIntakes' stop makes, and so the release of a pending hand-back's hold
+// that waits for it (stopIntakes), waits for the write that holds the lock, then for each write
+// queued on the lock ahead of the close, then for the close's own flush, under the lock and to the
+// same socket, of what was queued behind them (Conn.close). Each of those writes lasts up to 5 s
+// while the socket takes no byte: every write to the socket gets a deadline of its own
+// (timeoutWriter.Write), and a write the deadline ends with no byte sent leaves the socket open
+// (natsWriter.flush closes it only after a write that sent part of its bytes). The ping timer's
+// PING is one of them, written under the lock as the timer fires (processPingTimer and sendPing),
+// every second on cmd/dispatch's clients (bus.WithSilentCutDetection). So no fixed time bounds that
+// release: the number of writes queued ahead of the close decides it, until a write that sent part
+// of its bytes, or the ping timer finding the connection stale (processPingTimer, then
+// processOpErr), has nats.go close the socket, after which each write fails at once. A reconnect
+// attempt through a frozen link holds the lock through its dial and its handshake, each bounded by
+// the bus's connect timeout. A write the deadline ends has failed on its socket, which the bus
+// resets rather than closes, as it resets one that carries a hand-back no flush has confirmed
+// (bus.Client.MarkUnconfirmed), so what the kernel still holds of it is discarded rather than sent
+// after the hold is released. nats.go's ping timer, which notices a silent cut, waits behind the
+// same writes. The intakes' clients publish acknowledgements and hand-backs, a few hundred bytes
+// each, beside the JetStream API requests of their durables' checks and take-overs, so a link that
+// takes none of them within this deadline is not one that is merely slow.
 // The stop's drain wait and its hand-backs read the connection alike (intakeDelivery.natsConnected),
 // and intakeDelivery.awaitDrain says when that read takes a frozen link as down.
 const IntakeWriteDeadline = 5 * time.Second
