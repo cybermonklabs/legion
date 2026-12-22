@@ -3,7 +3,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
-load(":test_groups.bzl", "GROUPS", "KEPT_PROPERTY", "NATS_GRANT_SERVERS", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
+load(":test_groups.bzl", "GROUPS", "KEPT_PROPERTY", "NATS_GRANT_SERVERS", "PLUGIN_PACK", "PROJECT_MOVE", "STEP_MODELS_CHAIN")  # keep
 
 # gazelle:build_tags e2e
 
@@ -164,7 +164,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
 
 go_test(
     name = "daemon_test",
-    size = "large",  # keep
+    size = "medium",  # keep
     # Every _test.go file of the directory: a test file added later is in daemon_test with no edit
     # here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
@@ -175,10 +175,10 @@ go_test(
     # (main_test.go), as every group part's do.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + GROUPS[4] + PLUGIN_PACK + KEPT_PROPERTY + NATS_GRANT_SERVERS),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + GROUPS[4] + PLUGIN_PACK + KEPT_PROPERTY + NATS_GRANT_SERVERS + PROJECT_MOVE),
     ],  # keep
     data = _DAEMON_TEST_DATA,  # keep
-    deadline = 840,  # keep
+    deadline = 300,  # keep
     embed = [":daemon"],
     # Its pool is the target's nats_jetstream_pool service (testnats), eight servers, since its
     # tests hold servers at once (four at a time, daemonTestParallelism). Its Postgres is the
@@ -396,12 +396,26 @@ go_test_part(
     visibility = ["//packages/daemon:__pkg__"],
 )
 
+# The cross-cluster move is serial. Run it separately from the sharded remainder
+# so its boot, release and restart sequence does not delay another shard.
+# keep
+go_test_part(
+    name = "daemon_project_move_test",
+    size = "medium",
+    of = "daemon_test",
+    args = ["-test.run", anchored(PROJECT_MOVE)],
+    deadline = 300,
+    shared = True,
+    tools = ["tmux"],
+)
+
 # Like every group, it runs daemon_test's race binary (shared), with daemon_test's tags and data.
 # Every race group declares tmux. A daemon boot resolves it before installing the fake runtime,
 # and rebalancing can move a boot test to a different group.
 # keep
 go_test_part(
     name = "daemon_group1_test",
+    size = "large",
     timeout = "eternal",
     of = "daemon_test",
     args = [
@@ -416,6 +430,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group2_test",
+    size = "large",
     timeout = "eternal",
     of = "daemon_test",
     args = [
@@ -438,6 +453,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group3_test",
+    size = "large",
     timeout = "eternal",
     of = "daemon_test",
     args = [
@@ -457,6 +473,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group4_test",
+    size = "large",
     timeout = "eternal",
     of = "daemon_test",
     args = [
@@ -476,6 +493,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group5_test",
+    size = "large",
     timeout = "eternal",
     of = "daemon_test",
     args = [
@@ -500,6 +518,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_kept_property_test",
+    size = "large",
     timeout = "eternal",
     of = "daemon_test",
     args = [
@@ -586,6 +605,7 @@ _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
 # keep
 go_test_part(
     name = "daemon_plugin_pack_test",
+    size = "large",
     timeout = "eternal",
     of = "daemon_test",
     args = [

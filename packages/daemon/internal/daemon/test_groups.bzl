@@ -2884,6 +2884,11 @@ KEPT_PROPERTY = [
     "TestKeptDecisionsReachTheCurrentArchitectOnce",
 ]
 
+# The cross-cluster move has its own serial action over the shared race binary.
+PROJECT_MOVE = [
+    "TestAProjectMovesToAnotherClusterAndBack",
+]
+
 # The step-models chain, the late-completion proof and the stand-ins' unit tests, all in
 # //go:build e2e files (daemon_step_models_chain_test).
 STEP_MODELS_CHAIN = [

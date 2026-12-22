@@ -126,6 +126,7 @@ A test you rename or delete that a group names needs the same edit in `test_grou
 rule 1 of `.github/scripts/go_name_lists.py`, which `.github/scripts/graph-checks.sh` runs in leg 1 of `test-arm64` (or in `targets` on the routes with no arm64 leg), fails on a name the package does not declare.
 A test you move to another group leaves the one it was in: rule 5 fails a name two groups list, or one a group runs that the shards' skip does not take.
 To run the remainder as CI does, test `daemon_test` and `daemon_test_shard_2` through `daemon_test_shard_28`. Each shard has its own PostgreSQL and NATS servers.
+`daemon_project_move_test` runs the serial cross-cluster move on its own with that same binary.
 On a busy machine it takes longer still (908 s under `-race` on a shared devbox), so a command that runs the whole package, alone or in a pattern that includes it, passes `-timeout 30m`.
 Outside Bazel its NATS tests have no `nats_jetstream_pool` service to give them servers (`internal/testnats`), so such a command also names a running nats-server with JetStream, 2.15.3 or later, in both `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`; without them each of those tests fails naming the services and the variables:
 
