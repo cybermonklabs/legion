@@ -121,13 +121,15 @@ func (c *Client) buildREST() error {
 			return counted.RoundTrip(req)
 		}
 		if call.bounded == nil {
-			if !call.pastHold {
-				if held := c.heldLimit(call.caller, call.scope, Limits.Wait); held != nil {
-					if req.Body != nil {
-						_ = req.Body.Close()
-					}
-					return nil, held
+			read := Limits.Wait
+			if call.pastHold {
+				read = Limits.SharedWait
+			}
+			if held := c.heldLimit(call.caller, call.scope, read); held != nil {
+				if req.Body != nil {
+					_ = req.Body.Close()
 				}
+				return nil, held
 			}
 			call.bounded, call.cancel = c.requestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
 			githubreads.NoteSent(call.caller)

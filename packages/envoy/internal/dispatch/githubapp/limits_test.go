@@ -793,8 +793,13 @@ func TestA200LimitALoopNotesWrappedBeforeTheClientNeverCarriesTheQuerysData(t *t
 // which GitHub shares between the two, holds them for its own wait, however long a primary REST
 // limit beside it lasts; GitHub's secondary wording makes a limit secondary with no requests
 // remaining too. A limit whose kind no reader can tell, one the build before this one recorded,
-// holds them as well. That build reads the installation's row before every REST call and every
-// query, and a limit of either kind that this build records holds it there.
+// holds them as well. That build reads the installation's row before its REST calls and its
+// queries, and a limit of either kind that this build records holds it there.
+//
+// Each row runs twice: on an empty ledger, and on a row of the installation that the build before
+// this one recorded and whose limit has passed, as a roll can leave it. A passed limit of unknown
+// kind holds nothing. A live one holds B's query whatever this build met: the build before this
+// one records it while A's 429 primary limit is on its way, or after it is recorded.
 func TestAnInstallationsLimitMetByOneProcessHoldsTheOthersReads(t *testing.T) {
 	const query = "query { viewer { login } }"
 	const path = "/repos/acme/web/pulls/1"
@@ -806,15 +811,21 @@ func TestAnInstallationsLimitMetByOneProcessHoldsTheOthersReads(t *testing.T) {
 			githubtest.WriteSecondaryLimit(w, stagedRetryAfter)
 		}
 	}
+	primary429 := func(w http.ResponseWriter) {
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("Retry-After", stagedRetryAfter)
+		w.WriteHeader(http.StatusTooManyRequests)
+		fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
+	}
 	for _, row := range []struct {
 		name string
-		// meet leaves a limit of installation 7 in the ledger: A meets it, or the build before
-		// this one recorded it.
+		// meet leaves a limit of installation 7 in the ledger: A meets it, the build before this
+		// one recorded it, or both.
 		meet func(t *testing.T, fake *limitGitHub, database *store.Store, a *Client, tokenA string)
 		// queries is whether B's query with the installation's token is sent inside the limit.
 		queries bool
 		// queryWait, where set, is the longest wait B's held query may have left, shorter than
-		// what B's REST read has left.
+		// what B's REST read has left, and the wait the installation's shared end was recorded with.
 		queryWait time.Duration
 	}{{
 		name: "a primary limit on a REST read",
@@ -826,12 +837,7 @@ func TestAnInstallationsLimitMetByOneProcessHoldsTheOthersReads(t *testing.T) {
 	}, {
 		name: "a primary limit GitHub answers 429",
 		meet: func(t *testing.T, fake *limitGitHub, _ *store.Store, a *Client, tokenA string) {
-			fake.limitWith(path, func(w http.ResponseWriter) {
-				w.Header().Set("X-RateLimit-Remaining", "0")
-				w.Header().Set("Retry-After", stagedRetryAfter)
-				w.WriteHeader(http.StatusTooManyRequests)
-				fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
-			})
+			fake.limitWith(path, primary429)
 			readLimited(t, a, tokenA, http.StatusTooManyRequests)
 		},
 		queries: true,
@@ -862,59 +868,88 @@ func TestAnInstallationsLimitMetByOneProcessHoldsTheOthersReads(t *testing.T) {
 	}, {
 		name: "a limit the build before this one recorded",
 		meet: func(t *testing.T, _ *limitGitHub, database *store.Store, _ *Client, _ string) {
-			ratelimittest.RecordAsTheEarlierRelease(t, database, InstallationScope(7), stagedAhead)
+			ratelimittest.RecordAsTheEarlierRelease(t, database.Pool, InstallationScope(7), stagedAhead)
+		},
+	}, {
+		name: "a primary limit GitHub answers 429 while a limit the build before this one recorded is live",
+		meet: func(t *testing.T, fake *limitGitHub, database *store.Store, a *Client, tokenA string) {
+			fake.limitWith(path, func(w http.ResponseWriter) {
+				ratelimittest.RecordAsTheEarlierRelease(t, database.Pool, InstallationScope(7), stagedAhead)
+				primary429(w)
+			})
+			readLimited(t, a, tokenA, http.StatusTooManyRequests)
+		},
+	}, {
+		name: "a primary limit GitHub answers 429, then a limit the build before this one recorded",
+		meet: func(t *testing.T, fake *limitGitHub, database *store.Store, a *Client, tokenA string) {
+			fake.limitWith(path, primary429)
+			readLimited(t, a, tokenA, http.StatusTooManyRequests)
+			ratelimittest.RecordAsTheEarlierRelease(t, database.Pool, InstallationScope(7), stagedAhead)
 		},
 	}} {
-		t.Run(row.name, func(t *testing.T) {
-			fake := startLimitGitHub(t)
-			database, a, b := twoProcesses(t, fake)
-			ctx := context.Background()
-			tokenA, err := a.Token(ctx, 7)
-			if err != nil {
-				t.Fatalf("A's token: %v", err)
+		for _, passed := range []bool{false, true} {
+			name := row.name
+			if passed {
+				name += ", over a limit the build before this one recorded that passed"
 			}
-			tokenB, err := b.Token(ctx, 7)
-			if err != nil {
-				t.Fatalf("B's token: %v", err)
-			}
-
-			row.meet(t, fake, database, a, tokenA)
-			_, _, _, err = b.Read(ctx, tokenB, "/repos/acme/web/issues/2")
-			requireHeld(t, err, "B's read under the same installation")
-			read, _ := AsRateLimit(err)
-			_, status, _, err := b.GraphQL(ctx, tokenB, query, nil)
-			queries := 0
-			if row.queries {
-				queries = 1
-				if err != nil || status != http.StatusOK {
-					t.Fatalf("B's query inside a primary REST limit: status %d, %v; want GitHub's 200", status, err)
+			t.Run(name, func(t *testing.T) {
+				fake := startLimitGitHub(t)
+				database, a, b := twoProcesses(t, fake)
+				ctx := context.Background()
+				tokenA, err := a.Token(ctx, 7)
+				if err != nil {
+					t.Fatalf("A's token: %v", err)
 				}
-			} else {
-				requireHeld(t, err, "B's query under the same installation")
-			}
-			if held, _ := AsRateLimit(err); row.queryWait > 0 && (held.Wait > row.queryWait || read.Wait <= row.queryWait) {
-				t.Fatalf("B's query is held %s and its REST read %s; want the query held at most the secondary limit's %s, and the read longer",
-					held.Wait, read.Wait, row.queryWait)
-			}
-			if got, sent := fake.count("Bearer "+tokenB), fake.count("POST /graphql", "Bearer "+tokenB); got != queries || sent != queries {
-				t.Fatalf("GitHub got %d requests under B's token inside the installation's limit, %d of them queries; want %d, a query", got, sent, queries)
-			}
-			if wait, _, err := ratelimit.New(database.Pool).Wait(ctx, InstallationScope(7)); err != nil || wait <= 0 {
-				t.Fatalf("the installation's row holds %s, %v; want the limit, which the build before this one reads before every REST call and every query", wait, err)
-			}
-			if _, err := b.ListInstallations(ctx); err != nil {
-				t.Fatalf("B's App call inside an installation's limit: %v, want GitHub's answer", err)
-			}
+				tokenB, err := b.Token(ctx, 7)
+				if err != nil {
+					t.Fatalf("B's token: %v", err)
+				}
+				if passed {
+					ratelimittest.RecordAsTheEarlierRelease(t, database.Pool, InstallationScope(7), time.Minute)
+					ratelimittest.PassLimits(t, database)
+				}
 
-			fake.limit("")
-			ratelimittest.PassLimits(t, database)
-			if _, status, _, err := b.Read(ctx, tokenB, "/repos/acme/web/issues/2"); err != nil || status != http.StatusOK {
-				t.Fatalf("B's read once the limit passed: status %d, %v; want GitHub's 200", status, err)
-			}
-			if got := fake.count("GET /repos/acme/web/issues/2 Bearer " + tokenB); got != 1 {
-				t.Fatalf("GitHub got B's read %d times once the limit passed, want once", got)
-			}
-		})
+				row.meet(t, fake, database, a, tokenA)
+				_, _, _, err = b.Read(ctx, tokenB, "/repos/acme/web/issues/2")
+				requireHeld(t, err, "B's read under the same installation")
+				read, _ := AsRateLimit(err)
+				_, status, _, err := b.GraphQL(ctx, tokenB, query, nil)
+				queries := 0
+				if row.queries {
+					queries = 1
+					if err != nil || status != http.StatusOK {
+						t.Fatalf("B's query inside a primary REST limit: status %d, %v; want GitHub's 200", status, err)
+					}
+				} else {
+					requireHeld(t, err, "B's query under the same installation")
+				}
+				if held, _ := AsRateLimit(err); row.queryWait > 0 && (held.Wait > row.queryWait || read.Wait <= row.queryWait) {
+					t.Fatalf("B's query is held %s and its REST read %s; want the query held at most the secondary limit's %s, and the read longer",
+						held.Wait, read.Wait, row.queryWait)
+				}
+				if recorded := ratelimittest.RecordedSharedWait(t, database, InstallationScope(7)); row.queryWait > 0 && recorded != row.queryWait {
+					t.Fatalf("the installation's shared end was recorded with a wait of %s; want exactly the secondary limit's %s", recorded, row.queryWait)
+				}
+				if got, sent := fake.count("Bearer "+tokenB), fake.count("POST /graphql", "Bearer "+tokenB); got != queries || sent != queries {
+					t.Fatalf("GitHub got %d requests under B's token inside the installation's limit, %d of them queries; want %d, a query", got, sent, queries)
+				}
+				if wait := ratelimittest.WaitAsTheEarlierRelease(t, database, InstallationScope(7)); wait <= 0 {
+					t.Fatalf("the build before this one reads a wait of %s on the installation's row; want the limit, which holds its REST calls and queries", wait)
+				}
+				if _, err := b.ListInstallations(ctx); err != nil {
+					t.Fatalf("B's App call inside an installation's limit: %v, want GitHub's answer", err)
+				}
+
+				fake.limit("")
+				ratelimittest.PassLimits(t, database)
+				if _, status, _, err := b.Read(ctx, tokenB, "/repos/acme/web/issues/2"); err != nil || status != http.StatusOK {
+					t.Fatalf("B's read once the limit passed: status %d, %v; want GitHub's 200", status, err)
+				}
+				if got := fake.count("GET /repos/acme/web/issues/2 Bearer " + tokenB); got != 1 {
+					t.Fatalf("GitHub got B's read %d times once the limit passed, want once", got)
+				}
+			})
+		}
 	}
 }
 

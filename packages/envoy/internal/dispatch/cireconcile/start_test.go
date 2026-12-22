@@ -514,7 +514,7 @@ func TestARollupQueryThatFailsLeavesTheFirstPassInTheStartOrderAndDropsNoHead(t 
 // A REST call's primary limit in force on the installation leaves the first pass's rollup query
 // going: GitHub counts an installation's REST requests apart from its GraphQL points. The pass
 // sends the query, which GitHub answers, and no REST read of a head, which the limit holds. A
-// limit recorded as a secondary limit is holds the query too, and the rollups line names it.
+// limit of another kind holds the query too, and the rollups line names it.
 func TestARESTPrimaryLimitLeavesTheRollupQueryGoing(t *testing.T) {
 	t.Parallel()
 	noCI, completed, uncarried := head(411), head(412), head(413)

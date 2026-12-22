@@ -785,14 +785,18 @@ its first reading, and after GitHub no longer has the repository it read before.
   that GitHub charged up to that answer.
 
 A reading of an installation that has used its whole budget still carries the counters. Its reads
-are sent even while the server holds back its other reads of that installation, and GitHub names
-the counter in a refusal too: about 6 + 2N core calls an hour of each such installation from each
-server, N being the App's installations. A secondary limit is different: GitHub asks a client to
-send nothing while one holds, and may ban an integration that goes on. So once GitHub answers one
-of this server's calls with an installation's token with a secondary limit, the server sends that
-installation's reading nothing for the full wait GitHub names: `Retry-After`, else until
-`x-ratelimit-reset` when the answer has no requests remaining, else one minute. The line carries
-the hold as its `error`. A reading that fails carries
+are sent even while every server holds back its other REST calls of that installation for that
+primary limit, and GitHub names the counter in a refusal too: about 6 + 2N core calls an hour of
+each such installation from each server, N being the App's installations. A secondary limit is
+different: GitHub asks a client to send nothing while one holds, and may ban an integration that
+goes on. So once GitHub answers one of this server's calls with an installation's token with a
+secondary limit, the server sends that installation's reading nothing for the full wait GitHub
+names: `Retry-After`, else until `x-ratelimit-reset` when the answer has no requests remaining,
+else one minute. The line carries the hold as its `error`. While `github_rate_limits` keeps a hold
+on every transport of the installation, the reading sends nothing with the installation's token
+either, and its line carries that hold as its `error`: a secondary limit another server met, or a
+limit a release before migration `20261222141451` recorded, whose kind no server can tell. A
+reading that fails carries
 `error` in place of the counters: when GitHub refuses the installation's token mint (a limit that
 refusal names is still recorded in `github_rate_limits`, under the App's scope), the core read
 gets no answer or an answer without the counter, `GET /rate_limit` is refused, or a counter resets

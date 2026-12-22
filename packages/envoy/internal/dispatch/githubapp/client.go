@@ -1569,18 +1569,19 @@ func (c *Client) SecondaryUntil(installationID int64) time.Time {
 }
 
 // ReadPastHold is Read for the rate reading (githubrate): GET path with an installation token,
-// sent whatever limit the shared ledger holds the token's installation to. The reading reads an
-// installation's counter, and GitHub names the counter in every answer it gives, a refusal at the
-// limit among them, so a hold would keep the reading from the hour it is most needed for: one in
-// which the installation spent its budget, whose reading before the reset would otherwise be an
-// error with no count. GitHub asks that a client send nothing while limited, and this read does
-// send past a primary limit: one core request of a held installation a pass (two at its first pass
-// and after a 404, when its repository is listed again), and a pass every ten minutes and before
-// each counter reset of every installation, so about 6 + 2N core requests of a held installation
-// an hour from each process reading, N being the App's installations. The reading sends nothing
-// while a secondary limit holds the installation (SecondaryUntil), since GitHub may ban an
-// integration that goes on through one. The REST transport still records and notes any limit
-// GitHub answers, and the body, status and headers are returned as data, as in Read.
+// sent past a REST call's primary limit the shared ledger holds the token's installation to. The
+// reading reads an installation's counter, and GitHub names the counter in its answers,
+// a refusal at the limit among them, so that hold would keep the reading from the hour it is most
+// needed for: one in which the installation spent its budget, whose reading before the reset would
+// otherwise be an error with no count. GitHub asks that a client send nothing while limited, and
+// this read does send past a primary limit: one core request of a held installation a pass (two at
+// its first pass and after a 404, when its repository is listed again), and a pass every ten
+// minutes and before each counter reset of every installation, so about 6 + 2N core requests of a
+// held installation an hour from each process reading, N being the App's installations. The part
+// of a hold that holds every transport (Limits.SharedWait), a secondary limit or one whose kind no
+// reader can tell, holds it as it holds Read, since GitHub may ban an integration that goes on
+// through a secondary limit. The REST transport still records and notes any limit GitHub answers,
+// and the body, status and headers are returned as data, as in Read.
 func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, int, http.Header, error) {
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey

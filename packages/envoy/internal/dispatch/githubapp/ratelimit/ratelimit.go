@@ -45,25 +45,27 @@ type Limit struct {
 	// between: the run the doubling wait is taken from.
 	Strikes int
 	// updatedAt is the database's now() at the row's last write (every write of a limit), which
-	// Clear matches so it deletes only the row as read, and which Wait answers as the limit's
-	// identity.
+	// Wait answers as the limit's identity.
 	updatedAt time.Time
+	// revision is the row's revision as read (migration 20261222141451), zero on a row no write
+	// has touched since that migration.
+	revision int64
 }
 
 // columns is what a read or write returns, in Limit's order, but where it reads sharedColumns.
-const columns = `scope, until, extract(epoch from until - now()), strikes, updated_at`
+const columns = `scope, until, extract(epoch from until - now()), strikes, updated_at, coalesce(revision, 0)`
 
 // sharedEnd is the end of the part of a row's hold that holds every transport (migration
 // 20261222141451): until on a row whose shared_until no write has set.
 const sharedEnd = `coalesce(shared_until, until)`
 
 // sharedColumns is columns with the hold that holds every transport in until's place.
-const sharedColumns = `scope, ` + sharedEnd + `, extract(epoch from ` + sharedEnd + ` - now()), strikes, updated_at`
+const sharedColumns = `scope, ` + sharedEnd + `, extract(epoch from ` + sharedEnd + ` - now()), strikes, updated_at, coalesce(revision, 0)`
 
 func scan(row pgx.Row) (Limit, error) {
 	var limit Limit
 	var seconds float64
-	err := row.Scan(&limit.Scope, &limit.Until, &seconds, &limit.Strikes, &limit.updatedAt)
+	err := row.Scan(&limit.Scope, &limit.Until, &seconds, &limit.Strikes, &limit.updatedAt, &limit.revision)
 	// At the duration limit, rounding the database's seconds to float64 can push
 	// the nanoseconds just past MaxInt64. Saturate before converting to Duration.
 	nanos := seconds * float64(time.Second)
@@ -275,9 +277,10 @@ func (s *Store) PreviewStrike(ctx context.Context, scope string, wait time.Durat
 }
 
 // Clear deletes limit's row only if nothing has written it since it was read: a limit another
-// process recorded meanwhile stands.
+// process recorded meanwhile stands. It matches the row's revision, which every write of any
+// release moves, and not updated_at, which two writes can share.
 func (s *Store) Clear(ctx context.Context, limit Limit) error {
-	if _, err := s.pool.Exec(ctx, `delete from github_rate_limits where scope = $1 and updated_at = $2`, limit.Scope, limit.updatedAt); err != nil {
+	if _, err := s.pool.Exec(ctx, `delete from github_rate_limits where scope = $1 and coalesce(revision, 0) = $2`, limit.Scope, limit.revision); err != nil {
 		return fmt.Errorf("clear the GitHub rate limit of %s: %w", limit.Scope, err)
 	}
 	return nil
