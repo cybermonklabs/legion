@@ -310,7 +310,7 @@ func releaseOneTableDigests(t *testing.T, database *store.Store) map[string]stri
 func releaseOneQuietTables(t *testing.T, database *store.Store, span time.Duration) map[string]string {
 	t.Helper()
 	first := releaseOneTableDigests(t, database)
-	time.Sleep(span)
+	testwait.Span(t, span, "a table a serving process writes on its own clock shows only as a change between two digests: nothing announces the write, and the processes' timers run in other processes, which synctest does not reach")
 	second := releaseOneTableDigests(t, database)
 	quiet := map[string]string{}
 	for table, digest := range second {

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
@@ -51,6 +52,36 @@ func releaseOneBrokerEnv(t *testing.T, broker *ciphertokentest.StubBroker) map[s
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "agent-secrets-account-token", "dispatch-account-token\n"),
 		"DISPATCH_SERVER_URL":                       releaseOneBrokerOrigin,
 	}
+}
+
+// releaseOneMaintenanceLease is the lease each pass of a process's maintenance sweep runs under
+// (internal/dispatch/api's maintenanceLease), the pass that settles owed deliveries, in both builds.
+const releaseOneMaintenanceLease = "suggestion-outcomes"
+
+// releaseOneAwaitPasses waits until lease's leased duty, on whichever process serving database ran
+// it, has served a period that began passes-1 of its periods after the call, as duty_passes records
+// each pass when it ends: so the duty ran whole after the call, over what the row wrote before it,
+// and through passes periods. A pass records its period under the lease's name and under
+// <name>/<period_ns> (internal/dispatch/duty's recordPass), and both are read.
+func releaseOneAwaitPasses(t *testing.T, database *store.Store, lease string, passes int, what string) {
+	t.Helper()
+	var since time.Time
+	if err := database.Pool.QueryRow(context.Background(), `select now()`).Scan(&since); err != nil {
+		t.Fatalf("%s: read the database's clock: %v", what, err)
+	}
+	testwait.Until(t, fmt.Sprintf("%s: %d periods of %s's passes after %s", what, passes, lease, since.Format(time.RFC3339Nano)), func() (string, bool) {
+		var boundary *time.Time
+		var period *int64
+		if err := database.Pool.QueryRow(context.Background(), `
+			select max(boundary), min(period_ns) from duty_passes where lease = $1 or lease like $1 || '/%'`, lease).Scan(&boundary, &period); err != nil {
+			t.Fatalf("%s: read %s's passes: %v", what, lease, err)
+		}
+		if boundary == nil || period == nil {
+			return "no pass recorded", false
+		}
+		return "the last period served began at " + boundary.Format(time.RFC3339Nano),
+			!boundary.Before(since.Add(time.Duration(passes-1) * time.Duration(*period)))
+	})
 }
 
 // The senders the listener stand-in tells apart: each build's processes deliver through a front
@@ -249,31 +280,28 @@ func (l *releaseOneListener) keysOf(post string) map[string]int {
 	return keys
 }
 
-// awaitSends waits until the stand-in has answered at least count sends of post.
+// awaitSends waits until the stand-in has answered at least count sends of post, and fails the
+// test where that took longer than within.
 func (l *releaseOneListener) awaitSends(t *testing.T, post string, count int, within time.Duration, what string) []releaseOneSend {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for {
+	began := time.Now()
+	sends := testwait.Until(t, fmt.Sprintf("%s: the listener to answer %d sends of %s", what, count, post), func() ([]releaseOneSend, bool) {
 		sends := l.sendsOf(post, "")
-		if len(sends) >= count {
-			return sends
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: the listener answered %d sends of %s within %v, want %d: %+v", what, len(sends), post, within, count, sends)
-		}
-		time.Sleep(100 * time.Millisecond)
+		return sends, len(sends) >= count
+	})
+	if took := time.Since(began); took > within {
+		t.Fatalf("%s: the listener answered %d sends of %s after %v, want within %v: %+v", what, count, post, took, within, sends)
 	}
+	return sends
 }
 
-// requireNoSend fails the test when the stand-in answered a send of post during the next span.
+// requireNoSend fails the test when the stand-in answered a send of post by the end of the next
+// span.
 func (l *releaseOneListener) requireNoSend(t *testing.T, post string, span time.Duration, what string) {
 	t.Helper()
-	deadline := time.Now().Add(span)
-	for time.Now().Before(deadline) {
-		if sends := l.sendsOf(post, ""); len(sends) > 0 {
-			t.Fatalf("%s: the listener answered a send of %s: %+v", what, post, sends)
-		}
-		time.Sleep(200 * time.Millisecond)
+	testwait.Span(t, span, "a send that is never made leaves no state to wait on, and the builds' relays and sweeps run on their own timers in other processes, which synctest does not reach; so only a span of their passes shows that none of them sent "+post)
+	if sends := l.sendsOf(post, ""); len(sends) > 0 {
+		t.Fatalf("%s: the listener answered a send of %s: %+v", what, post, sends)
 	}
 }
 

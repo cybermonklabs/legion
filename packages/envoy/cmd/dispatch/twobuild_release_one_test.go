@@ -131,22 +131,38 @@ func releaseOneOutboxCopies(t *testing.T, roll *releaseOneRoll, session, post st
 // of post to session, and no send of it failed, within within.
 func requireReleaseOneDeliveredOnce(t *testing.T, roll *releaseOneRoll, post, session string, within time.Duration, what string) releaseOneSend {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for {
+	began := time.Now()
+	stored := testwait.Until(t, what+": the listener to store one send of "+post+" to "+session, func() ([]releaseOneSend, bool) {
 		var stored []releaseOneSend
 		for _, send := range roll.listener.sendsOf(post, "") {
 			if send.target == session && !send.duplicate && !send.kept {
 				stored = append(stored, send)
 			}
 		}
-		if len(stored) == 1 {
-			return stored[0]
+		if len(stored) > 1 {
+			t.Fatalf("%s: the listener stored %d sends of %s to %s, want one: %+v", what, len(stored), post, session, roll.listener.sendsOf(post, ""))
 		}
-		if len(stored) > 1 || time.Now().After(deadline) {
-			t.Fatalf("%s: the listener stored %d sends of %s to %s within %v, want one: %+v", what, len(stored), post, session, within, roll.listener.sendsOf(post, ""))
-		}
-		time.Sleep(100 * time.Millisecond)
+		return stored, len(stored) == 1
+	})
+	if took := time.Since(began); took > within {
+		t.Fatalf("%s: the listener stored the send of %s to %s after %v, want within %v", what, post, session, took, within)
 	}
+	return stored[0]
+}
+
+// awaitReleaseOneClaimsLapsed waits until no attempt or intent of the posts holds a claim younger
+// than model.DeliveryClaimLapse, as the database's clock reads it: from then on a sweep may take an
+// attempt whose claimant went away.
+func awaitReleaseOneClaimsLapsed(t *testing.T, database *store.Store, what string, posts ...string) {
+	t.Helper()
+	testwait.Until(t, what+": the claims on the posts' attempts and intents to lapse", func() (int, bool) {
+		held := releaseOneCount(t, database, "count the claims not lapsed yet", `
+			select (select count(*) from comment_deliveries where comment_id = any($1::uuid[]) and claimed_at > now() - make_interval(secs => $2))
+			     + (select count(*) from message_deliveries where message_id = any($1::uuid[]) and claimed_at > now() - make_interval(secs => $2))
+			     + (select count(*) from delivery_intents where post_id = any($1::uuid[]) and claimed_at > now() - make_interval(secs => $2))`,
+			posts, model.DeliveryClaimLapse.Seconds())
+		return held, held == 0
+	})
 }
 
 // requireReleaseOneNoFailedAttempt fails the test naming each attempt of the posts that reads
@@ -220,7 +236,7 @@ func TestTheBaseFailsAndDoublesNoReleaseOnePost(t *testing.T) {
 	if settled.State != "failed" {
 		t.Errorf("the undeliverable attempt settled %q, want failed: %+v", settled.State, settled)
 	}
-	time.Sleep(3 * releaseOneSweep)
+	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps over release 1's posts while the base held the publisher")
 	for _, post := range append(slices.Clone(posts), crowded...) {
 		if sends := roll.listener.sendsOf(post, ""); len(sends) > 0 {
 			t.Errorf("release-1 post %s was sent while the base held the publisher: %+v", post, sends)
@@ -256,7 +272,7 @@ func TestTheBaseFailsAndDoublesNoReleaseOnePost(t *testing.T) {
 	awaitReleaseOnePublisher(t, rolledBack, "the base after the rollback")
 	again := releaseOneDirectMessage(t, rolledBack, s, "The base's direct message after the rollback.", "steer", nil)
 	requireReleaseOneDeliveredOnce(t, roll, again, s, releaseOneOnTime, "the base's direct message after the rollback")
-	time.Sleep(3 * releaseOneSweep)
+	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the base's sweeps after the rollback")
 	for _, send := range roll.listener.sends()[sentBefore:] {
 		if slices.Contains(posts, send.post()) || slices.Contains(crowded, send.post()) {
 			t.Errorf("after the rollback the base sent release-1 post %s again: %+v", send.post(), send)
@@ -381,7 +397,7 @@ func TestABaseWriteAfterTheMigrationShowsAtOnceOnReleaseOne(t *testing.T) {
 		t.Errorf("release 1 does not read the base's withdrawal of %s at once", withdrawn)
 	}
 
-	time.Sleep(3 * releaseOneSweep)
+	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the base's writes")
 	for _, post := range []string{sent, withdrawn} {
 		requireReleaseOneKeysOnce(t, roll, post, "a base write after the migrations")
 	}
@@ -418,7 +434,7 @@ func TestABaseDeliveryIsNotHeldBehindAReleaseOneIntentInBackOff(t *testing.T) {
 	awaitReleaseOnePublisher(t, base, "the base")
 	sent := releaseOneDirectMessage(t, base, s, "The base's post behind the release-1 intent.", "steer", nil)
 	requireReleaseOneDeliveredOnce(t, roll, sent, s, releaseOneOnTime, "the base's post behind the release-1 intent")
-	time.Sleep(3 * releaseOneSweep)
+	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the base's sweeps behind the release-1 intent")
 	if sends := roll.listener.sendsOf(post, releaseOneBaseSender); len(sends) > 0 {
 		t.Errorf("the base sent release 1's post: %+v", sends)
 	}
@@ -450,7 +466,7 @@ func TestTheBaseRelaysAReleaseOneReplyInAMovedIssueThreadOnce(t *testing.T) {
 	requireReleaseOneDeliveredOnce(t, roll, reply, claimant, releaseOneRelayWait, "release 1's reply, the base holding the publisher")
 	later := releaseOneMention(t, base, issue, "A later base event for the claimant.", "session:"+claimant)
 	requireReleaseOneDeliveredOnce(t, roll, later, claimant, releaseOneOnTime, "the later base event")
-	time.Sleep(3 * releaseOneSweep)
+	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the moved thread's sends")
 	requireReleaseOneKeysOnce(t, roll, reply, "release 1's reply in the moved thread")
 }
 
@@ -546,7 +562,7 @@ func TestACarriedPendingAttemptIsSentOnceUnderItsMessageKey(t *testing.T) {
 					}
 				}
 			}
-			time.Sleep(3 * releaseOneSweep)
+			releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the carried attempts' sends")
 			for post := range want {
 				requireReleaseOneKeysOnce(t, roll, post, "the carried attempt")
 			}
@@ -589,7 +605,7 @@ func TestReleaseOneHoldsABaseMessageUntilTheBaseEnds(t *testing.T) {
 	stop(t, base)
 	requireReleaseOneDeliveredOnce(t, roll, message, s, releaseOneRelayWait, "the base's direct message once the base ended")
 	requireReleaseOneDeliveredOnce(t, roll, carried.pending, carried.sessions[0], releaseOneRelayWait, "the carried attempt once the base ended")
-	time.Sleep(3 * releaseOneSweep)
+	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the base ended")
 	requireReleaseOneKeysOnce(t, roll, message, "the base's direct message")
 	requireReleaseOneKeysOnce(t, roll, carried.pending, "the carried attempt")
 }
@@ -624,7 +640,8 @@ func TestAKilledHeadsSendsAreFinishedOnceAfterARollback(t *testing.T) {
 
 	base := roll.startBase(t)
 	awaitReleaseOnePublisher(t, base, "the base after the rollback")
-	time.Sleep(model.DeliveryClaimLapse + 3*releaseOneSweep)
+	awaitReleaseOneClaimsLapsed(t, roll.database, "the killed head's claims", post, retried, carried.pending)
+	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the base alone's sweeps after the killed head's claims lapsed")
 	for _, of := range []string{post, retried} {
 		if sends := roll.listener.sendsOf(of, releaseOneBaseSender); len(sends) > 0 {
 			t.Errorf("the base alone sent release 1's attempt of %s: %+v", of, sends)
@@ -640,7 +657,7 @@ func TestAKilledHeadsSendsAreFinishedOnceAfterARollback(t *testing.T) {
 	requireReleaseOneDeliveredOnce(t, roll, post, s, releaseOneRelayWait, "the killed head's direct post")
 	requireReleaseOneDeliveredOnce(t, roll, carried.pending, carried.sessions[0], releaseOneRelayWait, "the carried attempt")
 	roll.listener.awaitSends(t, retried, 1, releaseOneRelayWait, "the killed head's retry")
-	time.Sleep(3 * releaseOneSweep)
+	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the killed head's sends were finished")
 	for _, of := range []string{post, retried, carried.pending} {
 		requireReleaseOneKeysOnce(t, roll, of, "a killed head's send finished after the rollback")
 	}
@@ -661,7 +678,7 @@ func releaseOneSendsSince(roll *releaseOneRoll, post string, count int) []releas
 // one send was stored, by sender where it is set, and every send was under the one key want.
 func requireReleaseOneRetryOnce(t *testing.T, roll *releaseOneRoll, post string, count int, sender, want, what string) {
 	t.Helper()
-	time.Sleep(3 * releaseOneSweep)
+	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, what)
 	sends := releaseOneSendsSince(roll, post, count)
 	stored := 0
 	for _, send := range sends {
@@ -751,7 +768,7 @@ func TestReleaseOneRelaysABaseMessageIntentAt48HoursWhileTheBaseServes(t *testin
 	if send.sender != releaseOneHeadSender {
 		t.Errorf("the %s build relayed the 48-hour intent, want release 1", send.sender)
 	}
-	time.Sleep(3 * releaseOneSweep)
+	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the 48-hour relay")
 	requireReleaseOneKeysOnce(t, roll, message, "the base message intent at 48 hours")
 }
 
@@ -797,7 +814,7 @@ func TestAnIntentPastItsBoundIsFailedAndNeverSent(t *testing.T) {
 		return state, state == "failed"
 	})
 	t.Logf("the base's intent past its bound settled %s", failed)
-	time.Sleep(3 * releaseOneSweep)
+	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the base failed its intent past the bound")
 	if sends := roll.listener.sendsOf(message, ""); len(sends) > 0 {
 		t.Errorf("the base published its intent past the bound: %+v", sends)
 	}
@@ -1931,7 +1948,8 @@ func TestABaseReplyInAMovedThreadAfterARollbackIsSentOnce(t *testing.T) {
 		map[string]any{"body": "A base tab's reply in the moved thread.", "reply_to": root, "mentions": []map[string]string{{"target": "session:" + s}}},
 		asReleaseOnePerson()), http.StatusCreated)
 	requireReleaseOneDeliveredOnce(t, roll, reply, s, releaseOneOnTime, "the base tab's reply")
-	time.Sleep(model.DeliveryClaimLapse + 3*releaseOneSweep)
+	awaitReleaseOneClaimsLapsed(t, roll.database, "the base tab's reply", reply)
+	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the base's sweeps after the reply's claims lapsed")
 	requireReleaseOneKeysOnce(t, roll, reply, "the base tab's reply")
 	for _, send := range roll.listener.sendsOf(reply, "") {
 		if send.key == reply+":steer" {
@@ -1965,10 +1983,11 @@ func TestBaseWritesBetweenTheTriggersAndTheCopyAreEqualAfterIt(t *testing.T) {
 	requireReleaseOneDeliveredOnce(t, roll, written, s, releaseOneOnTime, "the base's new message")
 	requireReleaseOneStatus(t, "S settles the base's new message with an answer", releaseOneCall(t, base, http.MethodPost, "/api/v1/messages/"+written+"/reply",
 		releaseOneSessionAnswer(s, "S answers between the triggers and the copy.", 1), agentBearer()), http.StatusCreated)
-	releaseOneID(t, "the base's comment-route reply to a carried post", releaseOneCall(t, base, http.MethodPost, "/api/v1/issues/"+carried.issue+"/comments",
+	routed := releaseOneID(t, "the base's comment-route reply to a carried post", releaseOneCall(t, base, http.MethodPost, "/api/v1/issues/"+carried.issue+"/comments",
 		map[string]any{"body": "A base comment-route reply to the carried post, citing " + carried.issue + ".", "reply_to": carried.shapes[storetest.ShapeIssueMessage][0],
 			"mentions": []map[string]string{{"target": "session:" + s}}}, asReleaseOnePerson()), http.StatusCreated)
-	time.Sleep(3 * releaseOneSweep)
+	requireReleaseOneDeliveredOnce(t, roll, routed, s, releaseOneOnTime, "the base's comment-route reply")
+	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 1, "the base's sweep over its writes before the copy")
 	stop(t, base)
 	if err := roll.database.Migrate(testwait.Context(t)); err != nil {
 		t.Fatalf("run the copy migrations: %v", err)
@@ -2301,7 +2320,8 @@ func TestTheCarriedHistoryReadsOnTheHeadAlone(t *testing.T) {
 		t.Errorf("a carried record: %s", diff)
 	}
 
-	time.Sleep(model.DeliveryClaimLapse + 3*releaseOneSweep)
+	awaitReleaseOneClaimsLapsed(t, roll.database, "the carried attempts", shapes.IDs()...)
+	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "release 1's sweeps after the carried attempts' claims lapsed")
 	for _, id := range shapes.IDs() {
 		sends := roll.listener.sendsOf(id, "")
 		if settled[id] && len(sends) > 0 {
@@ -2346,7 +2366,12 @@ func TestTheKeywordFillPausesAtADirectPostOnTheBase(t *testing.T) {
 	event := releaseOneEventOf(t, roll.database, post)
 	later := releaseOneMention(t, base, issue, "A comment after the direct post.")
 	laterEvent := releaseOneEventOf(t, roll.database, later)
-	time.Sleep(10 * time.Second)
+	before := int64(releaseOneCount(t, roll.database, "read the newest event before the direct post's", `select coalesce(max(id), 0) from events where id < $1`, event))
+	testwait.Until(t, "the base's keyword fill to read up to the event before the direct post's", func() (int64, bool) {
+		cursor := textversionstest.Cursor(t, roll.database)
+		return cursor, cursor >= before
+	})
+	testwait.Span(t, 3*releaseOneSweep, "a fill stopped at the direct post's event writes no version and moves no cursor, so no state changes to wait on, and its ticks run in the base process, which synctest does not reach; so only a span of its ticks once it reached the event before shows it stays there")
 	if cursor := textversionstest.Cursor(t, roll.database); cursor >= event {
 		t.Errorf("the base's keyword fill moved its cursor to %d, at or past the direct post's event %d", cursor, event)
 	}
@@ -2581,7 +2606,12 @@ func TestTheMigrationCarriesTheIndexDebtOfEachMovedPost(t *testing.T) {
 	}
 
 	head := roll.startIndexedHead(t)
-	time.Sleep(model.DeliveryClaimLapse)
+	testwait.Until(t, "the base's claim on Z2's window to lapse, so release 1's scan may take its twin", func() (int, bool) {
+		claimed := releaseOneCount(t, roll.database, "count Z2's twins still claimed", `
+			select count(*) from embeddings
+			where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1 and embedding is null and next_attempt_at > now()`, z2)
+		return claimed, claimed == 0
+	})
 	releaseZ2()
 	releaseIndex()
 	awaitReleaseOneDrained(t, roll.database, "release 1 to index and embed X, Y, Z and Z2", x, y, z, z2)
@@ -2742,7 +2772,8 @@ func TestABaseSettleSettlesTheComment(t *testing.T) {
 	headCalls := len(roll.fake.callsOf("release-one-" + releaseOneHeadSender))
 	stop(t, base)
 	head := roll.startIndexedHead(t)
-	time.Sleep(5 * releaseOneSweep)
+	releaseOneAwaitPasses(t, roll.database, docs.BlockIndexLease, 1, "release 1's index tick once it took the leases")
+	testwait.Span(t, 3*releaseOneSweep, "an embed scan that finds nothing owed claims no row and calls no embedder, so it leaves no state to wait on, and it runs in release 1's process on its own timer, which synctest does not reach; so only a span of its scans shows it made no call for A and B")
 	stop(t, head)
 	for _, diff := range releaseOneMovedDiffs(t, roll.database) {
 		t.Error(diff)

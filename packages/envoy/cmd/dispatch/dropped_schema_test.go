@@ -351,7 +351,8 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 		owed := releaseOneCountDropped(t, dropped.database, `select count(*) from refs_forms_owed where kind = 'comment' and id = '`+settled+`'::uuid`)
 		return owed, owed == 0
 	})
-	time.Sleep(3 * releaseOneSweep)
+	releaseOneAwaitPasses(t, dropped.database, docs.BlockIndexLease, 1, "the head's index tick, the texts arm among its arms, on the dropped schema")
+	releaseOneAwaitPasses(t, dropped.database, releaseOneMaintenanceLease, 2, "the head's maintenance sweeps on the dropped schema")
 	if lines := releaseOneErrorLines(dropped.process); len(lines) > 0 {
 		t.Errorf("the head on the dropped schema logged errors:\n%s", strings.Join(lines, "\n"))
 	}
