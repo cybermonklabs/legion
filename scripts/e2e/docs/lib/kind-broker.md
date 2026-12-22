@@ -8,7 +8,7 @@ The secrets broker of a kind proof, run in the proof's kind cluster over https u
 ```
 
 Each proof's daemon is on `dispatch_token_broker`, which boot requires beside `dispatch_url`.
-With the fake broker, the daemon trades its own Dispatch token at its driver's broker, as every proof's daemon does.
+With the fake broker, the daemon trades its own Dispatch token at its driver's broker.
 With the real broker, the daemon trades its own Dispatch token at that broker, with the exchange identity `kind_broker_start_cipherd` writes (below).
 This broker is its `runtime.kubernetes.agent_secrets`, whose `exchange_audience` makes the daemon register each role's session for its pod (`POST /v1/oauth/exchange/pod-sessions`, and `.../release` when it frees the names) and makes each role trade its pod's exchange identity for its own token (`POST /v1/oauth/token`).
 The daemon also logs in with its own ServiceAccount token (`POST /v1/launcher-credentials/token`) and enrols each pod's key under that login (`POST /v1/enrollments`, `DELETE /v1/enrollments/{id}`, `POST /v1/enrollments/carried`); a pod renews and reads its enrolment (`POST /v1/enrollments/{id}/renew`, `GET /v1/enrollments/self`).

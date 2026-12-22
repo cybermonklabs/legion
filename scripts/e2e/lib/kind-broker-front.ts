@@ -1,7 +1,7 @@
 // The https front of a kind proof's real secrets broker (lib/kind-broker.sh's
 // kind_broker_start_cipherd): the broker serves plain http on the pod's loopback, as it does behind
 // a deployment's load balancer, and this front ends the TLS of every caller on the kind network
-// under the run's certificate and sends each request on unchanged. The broker checks each DPoP
+// under the run's certificate and passes each request to the broker. The broker checks each DPoP
 // proof against BROKER_PUBLIC_URL, which names this front, and never against the address it binds.
 //
 // KIND_BROKER_FRONT_PORT is the port it serves on, KIND_BROKER_FRONT_UPSTREAM the broker's
