@@ -1354,14 +1354,6 @@ type handoffRecord struct {
 	} `json:"author"`
 }
 
-// writtenForStep says whether a handoff record of key is one the issue's daemon wrote as itself
-// for session's step: its author is the session of the daemon of key's project
-// (dispatch.DaemonSession), which only that daemon's broker token proves, and it names session as
-// its step_session.
-func writtenForStep(kind, author, stepSession, key, session string) bool {
-	return kind == "session" && author == dispatch.DaemonSession(key) && stepSession == session
-}
-
 // handoffs is GET /api/v1/issues/<key>/handoffs, newest first: what Conversation lists.
 func (d *handoffDispatch) handoffs(key string) []handoffRecord {
 	var listed []handoffRecord

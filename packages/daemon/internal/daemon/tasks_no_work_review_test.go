@@ -37,8 +37,12 @@ func TestRegisteredNoWorkReviewFinishesOnItsVerdict(t *testing.T) {
 			reviewer.endTurn()
 			r.waitPhase(phase.Accepting)
 
-			if row := r.phaseOf(claim.RoleReviewer); !row.Completed() || row.Verdict != tc.verdict || row.HandoffRecord == "" {
-				t.Fatalf("the reviewer's row = %+v, want a completed %s verdict with a saved handoff", row, tc.verdict)
+			handoff, err := r.handoffRecorded(r.key, "review", reviewer.session, report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row := r.phaseOf(claim.RoleReviewer); !row.Completed() || row.Verdict != tc.verdict || row.HandoffRecord != handoff.ID {
+				t.Fatalf("the reviewer's row = %+v, want a completed %s verdict with handoff %s", row, tc.verdict, handoff.ID)
 			}
 			notice := r.waitArchitectNotices(r.key, string(record.OwnerStepNotice), 1)[0]
 			if task := string(notice.Payload); !strings.Contains(task, report) || !strings.Contains(task, "Reviewer's verdict: "+tc.verdict) {
