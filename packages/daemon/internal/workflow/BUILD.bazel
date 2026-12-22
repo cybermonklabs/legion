@@ -219,11 +219,16 @@ go_test(
         "claims_of_a_task_test.go",
         "clear_generation_test.go",
         "cleared_merge_test.go",
+        "close_agent_status_test.go",
+        "close_boot_entry_test.go",
         "close_doors_test.go",
         "close_events_test.go",
+        "close_judge_doors_test.go",
         "close_root_held_test.go",
         "close_root_test.go",
         "close_test.go",
+        "close_unmerged_change_test.go",
+        "close_upgrade_entry_test.go",
         "close_wait_failed_read_test.go",
         "close_wait_test.go",
         "closed_check_failed_test.go",
@@ -623,6 +628,8 @@ go_test(
     check = ":held_merge_close_check",  # keep
     data = [
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
+        "//packages/daemon/internal/admit:admit.go",  # keep
+        "//packages/daemon/internal/corerun/workflowcore:sources_for_close_census",  # keep
         "//packages/daemon/internal/intake:all_files",  # keep
     ],
     deadline = 900,  # keep

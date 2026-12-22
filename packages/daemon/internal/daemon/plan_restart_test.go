@@ -1145,6 +1145,7 @@ func (r *ownerStepsRig) seedMergedChildForChange() (string, int64) {
 			Rank: child.Rank, LastDispatchSeq: child.LastSeq, HandedOver: true, MergerCompletionOwed: false,
 			Merge: record.Merge{Repo: liveRepo, Number: r.number + 1, Base: "main", Head: stepRecordsHead,
 				SHA: strings.Repeat("6", 40), MergedAt: now}}
+		issue.CloseWait, _ = json.Marshal(record.StoredWait{Entered: now, EnteredGeneration: issue.Generation})
 		var err error
 		defect, err = r.putSeededChild(ctx, tx, issue, child.PrimaryArtifactID,
 			record.PlanVersion{Issue: child.Key, Generation: 1, Version: 1, Source: record.PlanSourceOwner, GivenBy: r.token(claim.RoleArchitect), GivenAt: now},
@@ -1191,6 +1192,7 @@ func (r *ownerStepsRig) seedRunningChildChange() (string, int64) {
 			Rank: child.Rank, LastDispatchSeq: child.LastSeq, HandedOver: true,
 			Merge: record.Merge{Repo: liveRepo, Number: r.number + 1, Base: "main", Head: stepRecordsHead,
 				SHA: strings.Repeat("6", 40), MergedAt: now.Add(-time.Hour)}}
+		issue.CloseWait, _ = json.Marshal(record.StoredWait{Entered: now, EnteredGeneration: issue.Generation})
 		var err error
 		defect, err = r.putSeededChild(ctx, tx, issue, child.PrimaryArtifactID,
 			record.PlanVersion{Issue: child.Key, Generation: 2, Version: 1, ArtifactID: artifact,

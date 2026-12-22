@@ -1051,7 +1051,11 @@ func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.I
 		return err
 	}
 	now := e.now()
-	view, err := e.closeWaitFrom(ctx, tx, issue, now)
+	entering, err := enteredAt(issue, now)
+	if err != nil {
+		return err
+	}
+	view, err := e.closeWaitFrom(ctx, tx, issue, entering)
 	if err != nil {
 		return err
 	}

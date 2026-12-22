@@ -217,6 +217,7 @@ go_test(
         "tree_quiet_test.go",
         "tree_run_reads_test.go",
         "tree_stalled_test.go",
+        "unslotted_close_wait_test.go",
         "unslotted_test.go",
         "verifying_test.go",
         "wait_log_test.go",
@@ -341,4 +342,13 @@ go_test_part(
 go_srcs(
     name = "record_go_srcs",
     deps = ["//packages/daemon/internal/record"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    ["admit.go"],
+    visibility = [
+        "//packages/daemon/internal/workflow:__pkg__",
+    ],
 )
