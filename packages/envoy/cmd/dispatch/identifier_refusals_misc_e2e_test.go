@@ -767,25 +767,25 @@ func (l *famMiscWriterLog) setUp(t *testing.T, s *identifierRoleStack, build, pr
 }
 
 // famMiscContinuationStart is what a step's continuation wait reads of its database as the step
-// begins (famMiscReadContinuationStart): the newest event's id, and the projects that hold no
-// search_term_totals row, whose first related-item check starts a term-statistics refresh.
+// begins (famMiscReadContinuationStart): the newest event's id, and the projects that hold a
+// search_term_totals row. Any other project, one the step creates among them, has its first
+// related-item check start a term-statistics refresh.
 type famMiscContinuationStart struct {
-	events   int64
-	noTotals map[string]bool
+	events int64
+	totals map[string]bool
 }
 
 func famMiscReadContinuationStart(t *testing.T, label string, s *identifierRoleStack) famMiscContinuationStart {
 	t.Helper()
 	var events int64
-	var noTotals []string
+	var totals []string
 	if err := s.Pool.QueryRow(context.Background(), `select coalesce((select max(id) from events), 0),
-		coalesce((select array_agg(p.key) from projects p
-			where not exists (select from search_term_totals t where t.project_key = p.key)), '{}')`).Scan(&events, &noTotals); err != nil {
+		coalesce((select array_agg(project_key) from search_term_totals), '{}')`).Scan(&events, &totals); err != nil {
 		t.Fatalf("%s: read %s's database as the step begins: %v", label, s.Role, err)
 	}
-	start := famMiscContinuationStart{events: events, noTotals: map[string]bool{}}
-	for _, project := range noTotals {
-		start.noTotals[project] = true
+	start := famMiscContinuationStart{events: events, totals: map[string]bool{}}
+	for _, project := range totals {
+		start.totals[project] = true
 	}
 	return start
 }
@@ -850,14 +850,14 @@ type famMiscRelatedCheck struct {
 	project, reason string
 }
 
-// famMiscTermStatsOwed is, in order, each project of noTotals, those without a search_term_totals
-// row as the step began, whose term-statistics refresh one of checks started
-// (famMiscRelatedCheckStarts). A check there whose reason does not show whether it started one,
-// or whose reason no class names, is an error naming it.
-func famMiscTermStatsOwed(noTotals map[string]bool, checks []famMiscRelatedCheck) ([]string, error) {
+// famMiscTermStatsOwed is, in order, each project without a search_term_totals row as the step
+// began (not in totals, so one the step created too) whose term-statistics refresh one of checks
+// started (famMiscRelatedCheckStarts). A check there whose reason does not show whether it
+// started one, or whose reason no class names, is an error naming it.
+func famMiscTermStatsOwed(totals map[string]bool, checks []famMiscRelatedCheck) ([]string, error) {
 	owed := map[string]bool{}
 	for _, c := range checks {
-		if !noTotals[c.project] {
+		if totals[c.project] {
 			continue
 		}
 		switch famMiscRelatedCheckStarts[c.reason] {
@@ -1043,16 +1043,17 @@ func (l *famMiscWriterLog) awaitContinuations(t *testing.T, label string, s *ide
 	return after, closed
 }
 
-// termStatsOwed reads the related_checks rows window wrote on s's database of the projects start
-// found without term statistics, and answers the projects whose refresh they started
+// termStatsOwed reads the related_checks rows window wrote on s's database, and answers the
+// projects without term statistics as the step began whose refresh they started
 // (famMiscTermStatsOwed), failing the case naming a check that does not show whether it started one.
 func (l *famMiscWriterLog) termStatsOwed(t *testing.T, label string, s *identifierRoleStack, window identifierXactWindow, start famMiscContinuationStart) []string {
 	t.Helper()
-	if len(start.noTotals) == 0 {
-		return nil
+	before, _, ok := window.bounds()
+	if !ok {
+		t.Fatalf("%s: the window of the step on %s's database is unread: %+v", label, s.Role, window)
 	}
-	rows, err := s.Pool.Query(context.Background(), `select project_key, coalesce(reason, ''), xmin::text from related_checks where project_key = any($1)`,
-		slices.Collect(maps.Keys(start.noTotals)))
+	rows, err := s.Pool.Query(context.Background(), `select project_key, coalesce(reason, ''), xmin::text from related_checks where xmin::text::bigint >= $1`,
+		int64(before.xmin&0xffffffff))
 	if err != nil {
 		t.Fatalf("%s: read %s's related checks: %v", label, s.Role, err)
 	}
@@ -1070,7 +1071,7 @@ func (l *famMiscWriterLog) termStatsOwed(t *testing.T, label string, s *identifi
 	if err := rows.Err(); err != nil {
 		t.Fatalf("%s: read %s's related checks: %v", label, s.Role, err)
 	}
-	owed, err := famMiscTermStatsOwed(start.noTotals, checks)
+	owed, err := famMiscTermStatsOwed(start.totals, checks)
 	if err != nil {
 		t.Fatalf("%s: %v", label, err)
 	}
@@ -5942,34 +5943,35 @@ func TestFamMiscLateContinuationNamesItsStepAndWriter(t *testing.T) {
 
 // TestFamMiscTermStatsOwedFollowsTheCheckReasons holds the term-statistics wait to the reason each
 // related check records (famMiscRelatedCheckStarts): on a project with no totals row as the step
-// began, a check that reached the refresh's start is waited for and one that returned before it
-// adds no wait; a project that held its totals row adds none; and a check whose reason does not
-// show whether it started a refresh, or whose reason no class names, fails the step by name.
+// began, one the step created among them, a check that reached the refresh's start is waited for
+// and one that returned before it adds no wait; a project that held its totals row adds none; and
+// a check whose reason does not show whether it started a refresh, or whose reason no class
+// names, fails the step by name.
 func TestFamMiscTermStatsOwedFollowsTheCheckReasons(t *testing.T) {
 	t.Parallel()
-	noTotals := map[string]bool{"P": true, "Q": true}
+	totals := map[string]bool{"R": true}
 	for _, reason := range []string{"", "keywords_only_requested", "no_embedder", "meaning_failed", "meaning_timeout", "embed_failed"} {
-		if owed, err := famMiscTermStatsOwed(noTotals, []famMiscRelatedCheck{{"Q", reason}, {"R", reason}}); err != nil || !slices.Equal(owed, []string{"Q"}) {
+		if owed, err := famMiscTermStatsOwed(totals, []famMiscRelatedCheck{{"Q", reason}, {"R", reason}}); err != nil || !slices.Equal(owed, []string{"Q"}) {
 			t.Errorf("a check with reason %q reached the refresh's start, so its project without totals must be waited for and no other: owed=%v err=%v", reason, owed, err)
 		}
 	}
 	for _, reason := range []string{"blank_text", "project_unresolved", "too_many_blocks"} {
-		if owed, err := famMiscTermStatsOwed(noTotals, []famMiscRelatedCheck{{"Q", reason}}); err != nil || len(owed) != 0 {
+		if owed, err := famMiscTermStatsOwed(totals, []famMiscRelatedCheck{{"Q", reason}}); err != nil || len(owed) != 0 {
 			t.Errorf("a check with reason %q returned before the refresh's start, so it must add no wait: owed=%v err=%v", reason, owed, err)
 		}
 	}
 	for _, reason := range []string{"search_failed", "timeout", "cancelled"} {
-		_, err := famMiscTermStatsOwed(noTotals, []famMiscRelatedCheck{{"P", ""}, {"Q", reason}})
+		_, err := famMiscTermStatsOwed(totals, []famMiscRelatedCheck{{"P", ""}, {"Q", reason}})
 		if err == nil || !strings.Contains(err.Error(), "project Q whose record (reason "+reason+") does not show whether it started a term-statistics refresh") {
 			t.Errorf("a check with reason %q on a project without totals must fail the step by name: %v", reason, err)
 			continue
 		}
 		t.Logf("must-fail control a check with reason %s: %v", reason, err)
-		if owed, err := famMiscTermStatsOwed(noTotals, []famMiscRelatedCheck{{"R", reason}}); err != nil || len(owed) != 0 {
+		if owed, err := famMiscTermStatsOwed(totals, []famMiscRelatedCheck{{"R", reason}}); err != nil || len(owed) != 0 {
 			t.Errorf("a check with reason %q on a project that held its totals starts no refresh: owed=%v err=%v", reason, owed, err)
 		}
 	}
-	if _, err := famMiscTermStatsOwed(noTotals, []famMiscRelatedCheck{{"Q", "already_exists"}}); err == nil || !strings.Contains(err.Error(), "which no class of the term-statistics wait names") {
+	if _, err := famMiscTermStatsOwed(totals, []famMiscRelatedCheck{{"Q", "already_exists"}}); err == nil || !strings.Contains(err.Error(), "which no class of the term-statistics wait names") {
 		t.Errorf("a reason no class names must fail the step by name: %v", err)
 	}
 	output := `time=2026-12-22T00:00:00Z level=WARN msg="dispatch: refresh the search term statistics of a project the related-item check found without them" project=Q error="boom"` + "\n"
