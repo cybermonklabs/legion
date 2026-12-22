@@ -36,7 +36,8 @@ ALTER TABLE events.issue_facts
 -- resultRoleOf), so the child's stage visits read it. One row for each Dispatch event id, filled by
 -- its materialized view from each insert into events.issue_facts: the live table's, the history
 -- twin's and the superseding view's alike, so its version (source_rank, is_deleted) is
--- events.issue_facts', and FINAL keeps each event once as there. Its project is the event's.
+-- events.issue_facts', and FINAL keeps each event once as there. Its project is the event's. An
+-- event that names no result id (no result Dispatch wrote) is not stored.
 CREATE TABLE IF NOT EXISTS events.check_results (
     project LowCardinality(String),
     issue_key String,
@@ -65,7 +66,7 @@ SELECT f.project AS project, if(f.result_issue = '', f.issue_key, f.result_issue
     f.check_id AS check_id, f.commit_sha AS commit_sha, f.verdict AS verdict, f.result_role AS role, f.written_at AS written_at,
     f.source_rank AS source_rank, f.is_deleted AS is_deleted
 FROM events.issue_facts AS f
-WHERE f.type IN ('result.recorded', 'result.retracted');
+WHERE f.type IN ('result.recorded', 'result.retracted') AND f.result_id != '';
 
 -- A result changes the timeline of the issue it was recorded on, which events.issue_facts' feed
 -- does not name where that is not the check's issue.
@@ -187,6 +188,42 @@ FROM (
             arraySort(x -> (coalesce(x.started_at, x.ended_at, if(empty(x.wait_at), NULL, toNullable(x.wait_at[1]))), x.vid),
                 arrayConcat(checked_rows, check_runs)) AS visits
         FROM (
+        -- Each visit with the check results that joined it, and the check runs. The visits the
+        -- records give, and the visit each result joins, are each computed a level below what reads
+        -- them, so that ClickHouse computes them once, not again at each place that names them.
+        SELECT project, issue_key, issue_type, issue_done, claims, comment_list,
+            arrayMap((x, k) -> CAST((x.vid, x.stage, x.start_record, x.started_at, x.ended_at, x.end_record, x.session, x.sessions,
+                    x.model, x.attempt, x.slug, x.exit_code, x.comment_ids, x.step_id, x.result, x.returned_to,
+                    x.handoff_id, x.handoff_phase, x.handoff_at, x.handoff_ids, x.wait_at, x.waits_for,
+                    arrayFilter((c, m) -> m = k, checks, check_matches)),
+                visit_row),
+                found, arrayEnumerate(found)) AS checked_rows,
+            -- The results that joined no visit are check runs: those of one session, role and
+            -- revision are a visit of their own, which the last of them ends.
+            arrayFilter((c, m) -> m = 0, checks, check_matches) AS loose_checks,
+            arrayMap(c -> (c.session, c.stage, c.commit), loose_checks) AS run_of,
+            arrayMap(n -> arrayFilter((c, r) -> r = run_of[n], loose_checks, run_of),
+                arrayFilter(n -> indexOf(run_of, run_of[n]) = n, arrayEnumerate(loose_checks))) AS runs,
+            arrayMap(r -> CAST((concat('check/', r[1].id), if(r[1].stage = '', 'check', r[1].stage), 'missing', NULL, toNullable(r[-1].at), 'check',
+                    r[1].session, arrayFilter(s -> s != '', [r[1].session]), if(r[1].session = '', '', arrayFirst(l -> l.session = r[1].session, launches).model),
+                    NULL, '', NULL, [], '', '', NULL, '', '', NULL, [], [], [], r),
+                visit_row),
+                runs) AS check_runs
+        FROM (
+        SELECT project, issue_key, issue_type, issue_done, claims, comment_list, launches, checks, found,
+            -- The visit each check result joins: the newest that has started and has not ended when
+            -- it is recorded, of its role and of its session or of none, or of its own session where
+            -- it holds no role; 0 for none.
+            arrayMap(c -> arrayLastIndex(x -> x.started_at IS NOT NULL AND x.started_at <= c.at AND c.at <= ifNull(x.ended_at, as_of)
+                    AND if(c.stage = '', c.session != '' AND x.session = c.session,
+                        x.stage = c.stage AND (x.session = '' OR c.session = '' OR x.session = c.session)),
+                found), checks) AS check_matches
+        FROM (
+        SELECT project, issue_key, issue_type, issue_done, claims, comment_list, launches, checks,
+            -- The visits the issue's records give, in the order of their starts.
+            arraySort(x -> (coalesce(x.started_at, x.ended_at, if(empty(x.wait_at), NULL, toNullable(x.wait_at[1]))), x.vid),
+                arrayConcat(record_rows, loose_rows)) AS found
+        FROM (
             SELECT project, issue_key, issue_type, issue_done, claims, comment_list, record_list, handoffs, matches, launches, prompts, records, checks,
                 arrayMap(k -> arrayFilter((h, m) -> m = k, handoffs, matches), arrayEnumerate(record_list)) AS joined,
                 -- Of the hand-offs that joined each visit, those that name no wait, which end it.
@@ -234,34 +271,7 @@ FROM (
                         if(empty(e), '', e[1].id), if(empty(e), '', e[1].phase), if(empty(e), NULL, toNullable(e[1].at)), arrayMap(g -> g.id, c),
                         arrayMap(g -> g.at, arrayFilter(g -> notEmpty(g.waits), c)), arrayMap(g -> g.waits, arrayFilter(g -> notEmpty(g.waits), c)), []),
                     visit_row),
-                    heads, chains, chain_enders, previous_ends, launch_of, record_of, prompt_of) AS loose_rows,
-                -- The visits the issue's records give, in the order of their starts.
-                arraySort(x -> (coalesce(x.started_at, x.ended_at, if(empty(x.wait_at), NULL, toNullable(x.wait_at[1]))), x.vid),
-                    arrayConcat(record_rows, loose_rows)) AS found,
-                -- The visit each check result joins: the newest that has started and has not ended
-                -- when it is recorded, of its role and of its session or of none, or of its own
-                -- session where it holds no role; 0 for none.
-                arrayMap(c -> arrayLastIndex(x -> x.started_at IS NOT NULL AND x.started_at <= c.at AND c.at <= ifNull(x.ended_at, as_of)
-                        AND if(c.stage = '', c.session != '' AND x.session = c.session,
-                            x.stage = c.stage AND (x.session = '' OR c.session = '' OR x.session = c.session)),
-                    found), checks) AS check_matches,
-                arrayMap((x, k) -> CAST((x.vid, x.stage, x.start_record, x.started_at, x.ended_at, x.end_record, x.session, x.sessions,
-                        x.model, x.attempt, x.slug, x.exit_code, x.comment_ids, x.step_id, x.result, x.returned_to,
-                        x.handoff_id, x.handoff_phase, x.handoff_at, x.handoff_ids, x.wait_at, x.waits_for,
-                        arrayFilter((c, m) -> m = k, checks, check_matches)),
-                    visit_row),
-                    found, arrayEnumerate(found)) AS checked_rows,
-                -- The results that joined no visit are check runs: those of one session, role and
-                -- revision are a visit of their own, which the last of them ends.
-                arrayFilter((c, m) -> m = 0, checks, check_matches) AS loose_checks,
-                arrayMap(c -> (c.session, c.stage, c.commit), loose_checks) AS run_of,
-                arrayMap(n -> arrayFilter((c, r) -> r = run_of[n], loose_checks, run_of),
-                    arrayFilter(n -> indexOf(run_of, run_of[n]) = n, arrayEnumerate(loose_checks))) AS runs,
-                arrayMap(r -> CAST((concat('check/', r[1].id), if(r[1].stage = '', 'check', r[1].stage), 'missing', NULL, toNullable(r[-1].at), 'check',
-                        r[1].session, arrayFilter(s -> s != '', [r[1].session]), if(r[1].session = '', '', arrayFirst(l -> l.session = r[1].session, launches).model),
-                        NULL, '', NULL, [], '', '', NULL, '', '', NULL, [], [], [], r),
-                    visit_row),
-                    runs) AS check_runs
+                    heads, chains, chain_enders, previous_ends, launch_of, record_of, prompt_of) AS loose_rows
             FROM (
                 SELECT project, issue_key, issue_type, issue_done, claims, comment_list, handoffs, launches, prompts, records, checks,
                     arraySort(x -> (x.started_at, x.vid), arrayConcat(
@@ -466,6 +476,9 @@ FROM (
                 )
                 )
             )
+        )
+        )
+        )
         )
     )
 )
