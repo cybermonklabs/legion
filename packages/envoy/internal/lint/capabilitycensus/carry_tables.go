@@ -36,6 +36,10 @@ var carryTranslations = map[SiteKey]string{
 		"and the write each refuse it later, after the rules the write runs before it, through patchLabelsMergeRefusal, in the write's order",
 	{Function: "api.server.judgeIssueStatusChange", Form: "api.issueAskStatesAtCall", Ordinal: 1}: "each step's document work at-call is held and returned once " +
 		"the step's own refusals are judged, in the write's order",
+	{Function: "api.server.planStatusChangeOn", Form: "api.parentStatusConflictOf", Ordinal: 1}: "the conflict is returned as the plan's conflict " +
+		"(statusChangePlan.conflict), which judgeIssueStatusChange returns right after the plan's error and changeIssueStatusFrom answers before any step " +
+		"writes; its error is returned (if err != nil); where the named issue's reopen after it is refused (requireChildReopenAuthority) or a read fails, " +
+		"that refusal or error is returned in its place, for the write as for the judge, which both plan through this same function",
 	{Function: "api.readCreateParent", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                                            "a missing parent is the write's own refusal (parentNotFound), which the write answers through this same function",
 	{Function: "api.readRetractedResult", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                                         "a missing result is the write's own refusal (retractedResultMissing), which the write answers through this same function",
 	{Function: "api.requireIssueForAdvances", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                                     "a missing advances issue is the write's own ADVANCES_INPUT refusal, which the write answers through this same function",
@@ -214,7 +218,8 @@ var carryResults = map[SiteKey]string{
 	{Function: "refs.PlanItemIndex", Form: "refs.itemBodySource", Ordinal: 1}:                             "the block source is handed to planItemBlocks, whose error and plan the function returns as they stand",
 	{Function: "refs.PlanNewItemIndex", Form: "refs.itemBodySource", Ordinal: 1}:                          "the block source is handed to planItemBlocks, whose error and plan the function returns as they stand",
 	{Function: "api.server.judgeIssueStatusChange", Form: "api.server.planStatusChangeOn", Ordinal: 1}: "statusChangePlan's conflict is the parent-status " +
-		"refusal, which the judge answers per step (parentStatusConflictOf) where the write would, after the plan's error",
+		"rule's refusal of the whole plan, which the judge returns (if plan.conflict != nil) right after the plan's error, as changeIssueStatusFrom answers it " +
+		"before any step writes",
 	{Function: "api.server.judgeStep", Form: "layer.judge", Ordinal: 1}: "judgeStep tests the layer's error first; then it answers layerJudgement's refusal through " +
 		"refused (a carry helper), its inputRefusal at-call INPUT_REFUSED through inputRefused, and its atCall through atCallStep, each in its own case",
 	{Function: "api.unaddressed", Form: "store.ReadSQLState", Ordinal: 1}:                                                     "the state's Postgres error is err's own, which the function only tests for SQLSTATE 22P02 (InvalidTextRepresentation); it answers a bool",
