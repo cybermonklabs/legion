@@ -700,7 +700,7 @@ func recallNewSearch(ctx context.Context, srv *server, project string, picked re
 	if picked.NoLexemes || len(picked.Terms) == 0 {
 		return nil, nil
 	}
-	response, err := srv.relatedKeywordSearch(ctx, project, everyProjectViewer, picked, nil, func(relatedMatches, error) {})
+	response, err := srv.relatedKeywordSearch(ctx, project, everyProjectViewer, picked, nil, false, func(relatedMatches, error) {})
 	return response.Results, err
 }
 
@@ -731,7 +731,7 @@ func (item recallItem) String() string { return item.owner + "(" + item.kind + "
 // one item per owner, open issues first, then other items on open owners, then everything a
 // done issue owns, and the best three of those.
 func recallListed(ctx context.Context, srv *server, project, query string, results []displaymodel.SearchResult) []recallItem {
-	suggestions := &model.Suggestions{}
+	suggestions := &displaymodel.Suggestions{}
 	srv.fillRelatedItems(ctx, relatedInput{project: project, source: suggestionSource{kind: "issue", issueKey: query}}, results, suggestions)
 	listed := make([]recallItem, 0, len(suggestions.Related))
 	for _, item := range suggestions.Related {
@@ -804,7 +804,7 @@ func recallMainSearch(ctx context.Context, srv *server, project string, picked r
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	response, err := srv.relatedSearch(ctx, tx, relatedKeywordStatement, project, everyProjectViewer, picked, matches, nil, nil)
+	response, err := srv.relatedSearch(ctx, tx, relatedKeywordStatement, project, everyProjectViewer, picked, matches, nil, false, nil)
 	return response.Results, err
 }
 

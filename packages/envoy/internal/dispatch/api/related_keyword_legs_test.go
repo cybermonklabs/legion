@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // TestTheRelatedChecksKeywordLegMatchesSearchItemsAndNotTheItemsOwnColumn: the check's keyword
@@ -63,7 +63,7 @@ func TestTheRelatedChecksKeywordLegOffersNoAuthorOnlyItemOfAnotherPerson(t *test
 		if response.Code != http.StatusOK {
 			t.Fatalf("bob's check %s: status=%d body=%s", what, response.Code, response.Body.String())
 		}
-		return relatedOwnerKeys(decodeBody[model.Suggestions](t, response).Related)
+		return relatedOwnerKeys(decodeBody[displaymodel.Suggestions](t, response).Related)
 	}
 	if got := offered("before either issue is kept to its author"); !slices.Contains(got, shared) || !slices.Contains(got, kept) {
 		t.Fatalf("the check offers %v before either issue is kept to its author, want both %s and %s", got, shared, kept)

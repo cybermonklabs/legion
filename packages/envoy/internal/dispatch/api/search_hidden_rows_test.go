@@ -786,7 +786,7 @@ func (w *hiddenRowsWorld) pairOrder(named []string) string {
 func (w *hiddenRowsWorld) relatedAnswer(t *testing.T, method, target string, body any, login string) hiddenRowsAnswer {
 	t.Helper()
 	response := wantStatus(t, w.side+": "+method+" "+target+" as "+login, dispatchRequest(t, w.handler, method, target, body, login), http.StatusOK)
-	offered := decodeBody[model.Suggestions](t, response)
+	offered := decodeBody[displaymodel.Suggestions](t, response)
 	var answer hiddenRowsAnswer
 	var related, others []string
 	for _, item := range offered.Related {

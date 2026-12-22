@@ -356,7 +356,7 @@ func (w *walkTwinWorld) related(t *testing.T, lowered bool) (walkTwinAnswer, []e
 	what := fmt.Sprintf("%s: the related-item check of HOME as %s (lowered settings %t)", w.side, walkTwinReader, lowered)
 	response := wantStatus(t, what, dispatchRequest(t, w.handler(lowered), http.MethodPost, "/api/v1/projects/HOME/related",
 		map[string]any{"title": walkTwinCheckTitle, "text": walkTwinCheckText}, walkTwinReader), http.StatusOK)
-	offered := decodeBody[model.Suggestions](t, response)
+	offered := decodeBody[displaymodel.Suggestions](t, response)
 	var answer walkTwinAnswer
 	var related, others []string
 	for _, item := range offered.Related {

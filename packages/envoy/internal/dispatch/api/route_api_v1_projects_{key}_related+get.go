@@ -5,7 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRoute(routeDecl{
@@ -26,6 +26,6 @@ var _ = declareRoute(routeDecl{
 	// reading of the handler would get wrong.
 	Read: readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, WriteNote: "Writes nothing: the related-item check counts the frequencies of its words live, over search_items, and starts no refresh of the term statistics."},
 	Shape: routeShape{
-		Status: http.StatusOK, Response: model.Suggestions{}, Params: relatedQuery{},
+		Status: http.StatusOK, Response: displaymodel.Suggestions{}, Params: relatedQuery{},
 	},
 })

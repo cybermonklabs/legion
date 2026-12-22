@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -129,11 +130,11 @@ func requireAnsweredCreate(t *testing.T, response *httptest.ResponseRecorder) mo
 }
 
 // createdSuggestions is a create's advice.suggestions, as a client reads them.
-func createdSuggestions(t *testing.T, response *httptest.ResponseRecorder) model.Suggestions {
+func createdSuggestions(t *testing.T, response *httptest.ResponseRecorder) displaymodel.Suggestions {
 	t.Helper()
 	return decodeBody[struct {
 		Advice struct {
-			Suggestions model.Suggestions `json:"suggestions"`
+			Suggestions displaymodel.Suggestions `json:"suggestions"`
 		} `json:"advice"`
 	}](t, response).Advice.Suggestions
 }

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -103,7 +103,7 @@ func TestAWritesRelatedCheckAnswersByKeywordsAtItsDeadlineWhileTheEmbedderIsLate
 	const note = "meaning search did not answer within the write's 200ms search budget"
 
 	// requireKeywordAnswer checks one write's answer, its check's row and its embedding call.
-	requireKeywordAnswer := func(what string, took time.Duration, suggestions *model.Suggestions, timing relatedCheckTiming, embedded string) {
+	requireKeywordAnswer := func(what string, took time.Duration, suggestions *displaymodel.Suggestions, timing relatedCheckTiming, embedded string) {
 		t.Helper()
 		if suggestions == nil || suggestions.Outcome != relatedFound || suggestions.Search != relatedKeywordsOnly ||
 			suggestions.SearchNote != note || !slices.Contains(relatedOwnerKeys(suggestions.Related), target) {

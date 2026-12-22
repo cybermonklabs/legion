@@ -654,7 +654,7 @@ func (create relatedPickCreate) read(
 	var results []displaymodel.SearchResult
 	if !picked.NoLexemes && len(picked.Terms) > 0 {
 		started = time.Now()
-		response, err := srv.relatedKeywordSearch(ctx, project, create.viewer, picked, input.excluded(), func(relatedMatches, error) {})
+		response, err := srv.relatedKeywordSearch(ctx, project, create.viewer, picked, input.excluded(), false, func(relatedMatches, error) {})
 		reading.keyword, reading.keywordRan = time.Since(started), true
 		if err != nil {
 			t.Fatalf("the check's keyword legs for %s: %v", create.key, err)
@@ -665,7 +665,7 @@ func (create relatedPickCreate) read(
 		results = response.Results
 	}
 	started = time.Now()
-	srv.fillRelatedItems(ctx, input, results, &model.Suggestions{})
+	srv.fillRelatedItems(ctx, input, results, &displaymodel.Suggestions{})
 	reading.fill = time.Since(started)
 
 	started = time.Now()
