@@ -651,7 +651,7 @@ func (r *tasksRig) createWorkflowChild(parent string) string {
 	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "parent": parent,
 		"title": "Serialize operands", "spec": "Build the operand serializer.\n"}, http.StatusCreated, &child)
 	if child.Key == "" || child.Key == parent {
-		t.Fatalf("create a separate Dispatch child: %+v", child)
+		r.t.Fatalf("create a separate Dispatch child: %+v", child)
 	}
 	return child.Key
 }
