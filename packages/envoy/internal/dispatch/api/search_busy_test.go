@@ -212,8 +212,9 @@ func requireKeywordBusyRecord(t *testing.T, srv *server, database *store.Store, 
 // it from an embedder failure by its shape, keyword-busy. The keyword-only request takes no slot:
 // its record lists no wait for one. The related-item check's work waits for a slot within its own
 // deadline. Once the slots are given back, a search runs by meaning again and is not marked.
+//
+//nolint:paralleltest // captureLog swaps the default logger.
 func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T) {
-	// Not parallel: captureLog swaps the default logger.
 	e := newPassingSearchEmbedder()
 	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, slotWait: busySlotWait})
 	issue := createInteractionIssue(t, handler, "BUSY", "Sextant calibration", "The sextant drifts by a degree.")
