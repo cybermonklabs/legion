@@ -173,12 +173,12 @@ func TestExecutedTargetsReadsEachJobsFile(t *testing.T) {
 				map[string]any{"id": 3, "name": "bazel-executed-999", "expired": true},
 			}})
 		case "/repos/" + repo + "/actions/artifacts/1/zip":
-			w.Header().Set("Location", "http://"+r.Host+"/storage/1")
+			w.Header().Set("Location", githubtest.URL(r, "/storage/1"))
 			w.WriteHeader(http.StatusFound)
 		case "/storage/1":
 			_, _ = w.Write(z)
 		case "/repos/" + repo + "/actions/artifacts/2/zip":
-			w.Header().Set("Location", "http://"+r.Host+"/storage/2")
+			w.Header().Set("Location", githubtest.URL(r, "/storage/2"))
 			w.WriteHeader(http.StatusFound)
 		case "/storage/2":
 			_, _ = w.Write(secondZip)
@@ -226,7 +226,7 @@ func TestExecutedTargetsAdmitsNoIncompleteFile(t *testing.T) {
 				case "/repos/" + repo + "/actions/runs/100/artifacts":
 					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []any{map[string]any{"id": 1, "name": "bazel-executed-501", "size_in_bytes": len(z), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(z))}}})
 				case "/repos/" + repo + "/actions/artifacts/1/zip":
-					w.Header().Set("Location", "http://"+r.Host+"/storage/1")
+					w.Header().Set("Location", githubtest.URL(r, "/storage/1"))
 					w.WriteHeader(http.StatusFound)
 				case "/storage/1":
 					_, _ = w.Write(z)
@@ -279,7 +279,7 @@ func TestExecutedTargetsPermanentRefusalsDenyEvidenceWithoutAStall(t *testing.T)
 					case "github_410":
 						w.WriteHeader(http.StatusGone)
 					default:
-						w.Header().Set("Location", "http://"+r.Host+"/storage/1")
+						w.Header().Set("Location", githubtest.URL(r, "/storage/1"))
 						w.WriteHeader(http.StatusFound)
 					}
 				case "/storage/1":
@@ -333,7 +333,7 @@ func TestExecutedTargetsRequiresExplicitCacheHitEvidence(t *testing.T) {
 				case "/repos/" + repo + "/actions/runs/100/artifacts":
 					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []any{map[string]any{"id": 1, "name": "bazel-executed-501", "size_in_bytes": len(zipped), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(zipped))}}})
 				case "/repos/" + repo + "/actions/artifacts/1/zip":
-					w.Header().Set("Location", "http://"+r.Host+"/storage/1")
+					w.Header().Set("Location", githubtest.URL(r, "/storage/1"))
 					w.WriteHeader(http.StatusFound)
 				case "/storage/1":
 					_, _ = w.Write(zipped)
@@ -420,7 +420,7 @@ func recordedDrillReadsAt(t *testing.T, dir string) mergebotgithub.Reads {
 		case r.URL.Path == "/repos/"+repo+"/actions/runs/100/artifacts":
 			_, _ = w.Write(artifacts)
 		case archives[r.URL.Path] != nil:
-			w.Header().Set("Location", "http://"+r.Host+"/storage"+r.URL.Path)
+			w.Header().Set("Location", githubtest.URL(r, "/storage"+r.URL.Path))
 			w.WriteHeader(http.StatusFound)
 		case strings.HasPrefix(r.URL.Path, "/storage/") && archives[strings.TrimPrefix(r.URL.Path, "/storage")] != nil:
 			_, _ = w.Write(archives[strings.TrimPrefix(r.URL.Path, "/storage")])
