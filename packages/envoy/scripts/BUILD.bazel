@@ -262,19 +262,20 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job test-x86_64: the verdict test for legacy-subjects-gate.sh (fakes kubectl, curl and nats; no
-# cluster or bus): harness.sh runs each group that --groups prints, over two shards. A case reads
-# the hub's authorization callout golden of infra/core.
+# Job test-x86_64: one shard per gate group. The test runs without a cluster or bus.
 harness_test(
     name = "legacy_subjects_gate_test",
+    size = "medium",
     src = "legacy-subjects-gate.test.sh",
     data = [
-        ":files",
-        "//packages/envoy/infra/core:all_files",
-    ],
-    deadline = 900,
+        "legacy-subjects-gate.sh",
+        "legacy-subjects-purge.sh",
+        "lib/legacy-subjects-purge-nats.sh",
+        "//packages/envoy/infra/core:testdata/authorization-callout.golden",
+    ] + glob(["lib/legacy-subjects-gate-*.*"]),
+    deadline = 300,
     parts = "--groups",
-    shard_count = 2,
+    shard_count = 4,
     tags = ["x86_64"],
 )
 
@@ -461,14 +462,15 @@ static_binaries(
 # Job test-arm64: e2e-refill.sh, every scenario of the proof, in the sandbox, on the binaries of
 # :e2e_refill_binaries (--binaries): it builds nothing. It sources lib/nats-host.sh, which claims
 # the NATS server's loopback address with that loopbackhost, and lib/listener-rig.sh, which starts
-# and stops NATS and the listener in the network namespace of the test's own sandbox. Two shards
-# run the refusal scenario beside the other scenarios; their listener ports differ. Every other
+# and stops NATS and the listener in the network namespace of the test's own sandbox. Each shard
+# runs an independent part on a different listener port. Every other
 # program it runs (curl, flock, jq, setsid and the shell's utilities) is a host program whose bytes
 # LEGION_RUNNER_TOOLS holds, in every test's key under --config=ci. Its evidence directory is in
 # each shard's undeclared outputs (TEST_UNDECLARED_OUTPUTS_DIR).
 # keep
 harness_test(
     name = "e2e_refill",
+    size = "medium",
     src = "e2e-refill.sh",
     args = [
         "--binaries",
@@ -479,8 +481,8 @@ harness_test(
         "lib/nats-host.sh",
         ":e2e_refill_binaries",
     ],
-    deadline = 3600,
-    shard_count = 2,
+    deadline = 300,
+    shard_count = 7,
     # Linux only: the script needs setsid and flock, and on Linux each shard's NATS has its own
     # loopback address.
     target_compatible_with = ["@platforms//os:linux"],
@@ -676,9 +678,11 @@ exports_files(
 )
 
 # Each forced-order target links a copy of nats-server with test-only holds into
-# race-enabled Go tests. The hook sources and module proxy are declared inputs.
-# A run that names no -server hooks the nats-server the workspace links, 2.15.4, which the
-# clustered hub runs: when go.mod moves to a version testdata/hooked has no hooks for, the script
+# race-enabled Go tests. The hook sources and module proxy are declared inputs; the proxy also
+# holds the stock nats-server v2.15.4 that -server 2.15.4 hooks (bazel/tools/nats-server-modules).
+# A run that names no -server hooks the nats-server the module links: the module version its
+# go.mod replaces nats-server with, the nats-server fork's release (VERSION 2.15.4), with the
+# v2.15.4 hooks. When go.mod moves to a version testdata/hooked has no hooks for, the script
 # refuses it and the run fails until the hooks are ported.
 # The daemon refuses nats:2.10's server (envoy's natsversion.Refusal), so it has no v2.10.29 run.
 # The linked suite runs the session consumers, naming protocol, listener durables
