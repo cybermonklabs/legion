@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // pullRequestColumns are the columns of a pull request row, with, in place of a task the table
@@ -600,6 +602,9 @@ func PullRequestRecorded(ctx context.Context, tx pgx.Tx, repo string, number int
 // OpenPullRequests is every open pull request of the Dispatch project's issues, by issue key, with
 // none of what each remembers of its settled heads (PullRequest.SettledHeads).
 func (s *Postgres) OpenPullRequests(ctx context.Context, tx pgx.Tx, project string) ([]PullRequest, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	describe := fmt.Sprintf("list the open pull requests of %s", project)
 	rows, err := tx.Query(ctx, "select "+pullRequestColumns+` from pull_requests where state = $1 and issue in (select key from issues where project = $2)
 		order by issue, branch, number`, PullRequestOpen, project)
@@ -614,6 +619,9 @@ func (s *Postgres) OpenPullRequests(ctx context.Context, tx pgx.Tx, project stri
 // written while its issue worked on another repository (ended_while_left), as the row spells it,
 // in order.
 func (s *Postgres) OpenPullRequestRepositories(ctx context.Context, tx pgx.Tx, project string) ([]string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select distinct repo from pull_requests where (state = $1 or ended_while_left)
 		and issue in (select key from issues where project = $2) order by repo`, PullRequestOpen, project)
 	if err != nil {
@@ -632,6 +640,9 @@ func (s *Postgres) OpenPullRequestRepositories(ctx context.Context, tx pgx.Tx, p
 // 20261204192929). It reads none of what each pull request remembers of its settled heads
 // (PullRequest.SettledHeads).
 func (s *Postgres) OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	if base == "" {
 		return nil, nil
 	}
@@ -655,6 +666,9 @@ const stackedMergesOnBaseSQL = "select " + pullRequestColumns + ` from pull_requ
 // without case, by issue key. It is one indexed lookup (pull_requests_stacked_on_base). It reads
 // none of what each pull request remembers of its settled heads (PullRequest.SettledHeads).
 func (s *Postgres) StackedMergesOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	if base == "" {
 		return nil, nil
 	}
@@ -667,6 +681,9 @@ func (s *Postgres) StackedMergesOnBase(ctx context.Context, tx pgx.Tx, repo, bas
 }
 
 func (s *Postgres) StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select pr.issue, pr.branch, pr.stacked_check_after, pr.stacked_check_base from pull_requests pr
 		join issues i on i.key = pr.issue
 		where i.project = $1 and lower(pr.repo) = lower($2) and pr.stacked_check_base = $3 and pr.stacked_check_base <> ''
