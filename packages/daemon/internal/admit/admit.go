@@ -1101,14 +1101,9 @@ func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record
 	return true, nil
 }
 
-// TellController queues a controller notice in the caller's transaction.
-func (a *Admission) TellController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string) error {
-	_, err := a.QueueControllerNotice(ctx, tx, notice, issue)
-	return err
-}
-
-// QueueControllerNotice reports whether it added a row to the outbox.
-func (a *Admission) QueueControllerNotice(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string) (bool, error) {
+// TellController queues a controller notice in the caller's transaction and
+// reports whether it added an outbox row.
+func (a *Admission) TellController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string) (bool, error) {
 	return a.wakeController(ctx, tx, notice, issue, a.now())
 }
 

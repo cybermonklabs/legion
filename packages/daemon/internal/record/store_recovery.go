@@ -13,10 +13,10 @@ import (
 
 func (s *Postgres) RecoveryMark(ctx context.Context, tx pgx.Tx, token claim.Token, c RecoveryCase) (RecoveryMark, bool, error) {
 	var mark RecoveryMark
-	var ended *time.Time
-	err := tx.QueryRow(ctx, `select step, op, outcome, refusal, acting_launch, failed_launch, queued_at, ended_at
+	var ended, told *time.Time
+	err := tx.QueryRow(ctx, `select step, op, outcome, refusal, acting_launch, failed_launch, queued_at, ended_at, told_at
 		from recoveries where claim = $1 and recovery = $2`, string(token), string(c)).Scan(
-		&mark.Step, &mark.Op, &mark.Outcome, &mark.Refusal, &mark.ActingLaunch, &mark.FailedLaunch, &mark.QueuedAt, &ended)
+		&mark.Step, &mark.Op, &mark.Outcome, &mark.Refusal, &mark.ActingLaunch, &mark.FailedLaunch, &mark.QueuedAt, &ended, &told)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return RecoveryMark{}, false, nil
 	}
@@ -26,11 +26,14 @@ func (s *Postgres) RecoveryMark(ctx context.Context, tx pgx.Tx, token claim.Toke
 	if ended != nil {
 		mark.EndedAt = *ended
 	}
+	if told != nil {
+		mark.ToldAt = *told
+	}
 	return mark, true, nil
 }
 
-// QueueRecovery wins a step only over an older finished step. The caller that
-// wins must commit the outbox row in this same transaction.
+// QueueRecovery wins a step over a notice-only or an older finished mark.
+// The caller that wins must commit the outbox row in this same transaction.
 func (s *Postgres) QueueRecovery(ctx context.Context, tx pgx.Tx, token claim.Token, c RecoveryCase,
 	step int, op SuperviseOp, failedLaunch uint64, at time.Time) (bool, error) {
 	tag, err := tx.Exec(ctx, `insert into recoveries (claim, recovery, step, op, outcome, failed_launch, queued_at)
@@ -38,7 +41,8 @@ func (s *Postgres) QueueRecovery(ctx context.Context, tx pgx.Tx, token claim.Tok
 		on conflict (claim, recovery) do update set
 			step = excluded.step, op = excluded.op, outcome = excluded.outcome, refusal = '',
 			acting_launch = 0, failed_launch = excluded.failed_launch, queued_at = excluded.queued_at, ended_at = null
-		where recoveries.step < excluded.step and recoveries.outcome in ('ran', 'refused')`,
+		where recoveries.step < excluded.step
+		and (recoveries.step = 0 or recoveries.outcome in ('ran', 'refused'))`,
 		string(token), string(c), step, string(op), failedLaunch, at)
 	if err != nil {
 		return false, fmt.Errorf("queue %s recovery step %d of %s: %w", c, step, token, err)
@@ -96,19 +100,19 @@ func (s *Postgres) ProviderOutageTold(ctx context.Context, tx pgx.Tx, project st
 	var told bool
 	err := tx.QueryRow(ctx, `select exists (select 1 from claims c join recoveries r on r.claim = c.token
 		where c.project = $1 and c.token <> $2 and c.provider_error_run >= $3
-		and r.recovery = 'provider-errors' and r.outcome = 'spent' and r.controller_told_at is not null
-		and (c.clean_turn_at is null or c.clean_turn_at <= r.controller_told_at))`, project, string(except), ProviderErrorThreshold).Scan(&told)
+		and r.recovery = 'provider-errors' and r.told_at is not null)`, project, string(except), ProviderErrorThreshold).Scan(&told)
 	if err != nil {
 		return false, fmt.Errorf("read whether another claim already reported the provider outage: %w", err)
 	}
 	return told, nil
 }
 
-// MarkRecoveryControllerNotice distinguishes an outage the controller was told
-// about from a spent ladder stopped by a guard or told only to the architect.
+// MarkRecoveryControllerNotice records only the notice. A claim may have
+// reported an outage before it was eligible to run its first recovery step.
 func (s *Postgres) MarkRecoveryControllerNotice(ctx context.Context, tx pgx.Tx, token claim.Token, at time.Time) error {
-	_, err := tx.Exec(ctx, `update recoveries set controller_told_at = $2
-		where claim = $1 and recovery = 'provider-errors' and outcome = 'spent'`, string(token), at)
+	_, err := tx.Exec(ctx, `insert into recoveries (claim, recovery, step, op, outcome, queued_at, told_at)
+		values ($1, 'provider-errors', 0, '', '', $2, $2)
+		on conflict (claim, recovery) do update set told_at = excluded.told_at`, string(token), at)
 	if err != nil {
 		return fmt.Errorf("record the provider-outage notice of %s: %w", token, err)
 	}

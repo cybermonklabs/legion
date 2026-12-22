@@ -237,7 +237,7 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			var failedEntry, priorImplementation int64
 			if isFailure {
 				r := entryOf(t, pool, root.Key, claim.RoleReviewer)
-				if r.Claim != failed.Claim || r.Ref.Task() != "b" || r.Mark != record.RunOpen {
+				if r.Claim != failed.Claim || r.Ref.Task().String() != "b" || r.Mark != record.RunOpen {
 					t.Fatalf("the failure fixture has reviewer run %+v, want b's open run of %s", r, failed.Claim)
 				}
 				failedEntry = r.Entry.Entry

@@ -255,7 +255,8 @@ func tellOfProviderErrors(t *testing.T, pool *pgxpool.Pool, admission *Admission
 	notice := record.ControllerNotice{Kind: record.ProviderErrorsNotice, Role: role,
 		Reason: "6 turns in a row ended in a provider error"}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return admission.TellController(ctx, tx, notice, issue)
+		_, err := admission.TellController(ctx, tx, notice, issue)
+		return err
 	}); err != nil {
 		t.Fatalf("tell the controller of %s's %s provider errors: %v", issue, role, err)
 	}
@@ -307,20 +308,26 @@ func TestTwoClaimsOfOneRoleEachGetTheirProviderErrorsNotice(t *testing.T) {
 		return record.ControllerNotice{Kind: record.ProviderErrorsNotice, Role: claim.RoleTester, Claim: named,
 			Reason: "6 turns in a row ended in a provider error"}
 	}
-	tell := func(named claim.Token) {
+	tell := func(named claim.Token, wantQueued bool) {
 		t.Helper()
 		ctx := context.Background()
+		var queued bool
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			return admission.TellController(ctx, tx, notice(named), "LEGION-209")
+			var err error
+			queued, err = admission.TellController(ctx, tx, notice(named), "LEGION-209")
+			return err
 		}); err != nil {
 			t.Fatalf("tell the controller of the provider errors of the claim named %q: %v", named, err)
 		}
+		if queued != wantQueued {
+			t.Fatalf("TellController for claim named %q queued = %t, want %t", named, queued, wantQueued)
+		}
 	}
 
-	tell(keyed)
-	tell("")
-	tell(keyed)
-	tell("")
+	tell(keyed, true)
+	tell("", true)
+	tell(keyed, false)
+	tell("", false)
 
 	assertControllerNotices(t, pool, []effect{
 		{kind: record.OutboxKindControllerNotice, issue: "LEGION-209", payload: notice(keyed)},

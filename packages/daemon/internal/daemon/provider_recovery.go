@@ -47,15 +47,18 @@ func (w *workflowRuntime) decideProviderRecovery(ctx context.Context, tx pgx.Tx,
 	if err != nil || issue == nil {
 		return err
 	}
-	// A later launch or clean turn that committed while the callback waited
-	// wins. Read the database, not a machine lock under the write barrier.
+	// Read the stored claim, not a machine lock under the write barrier. A
+	// newer error can extend this run without making the sixth report stale.
 	if w.bootStore != nil {
 		current, found, err := w.bootStore.ClaimOfProjectTx(ctx, tx, c.Project, c.Token)
 		if err != nil || !found {
 			return err
 		}
-		if current.Generation != c.Generation || current.ProviderErrorRun != c.ProviderErrorRun ||
-			!current.ProviderErrorAt.Equal(c.ProviderErrorAt.Truncate(time.Microsecond)) || current.CleanTurnAt.After(current.ProviderErrorAt) {
+		reportedAt := c.ProviderErrorAt.Truncate(time.Microsecond)
+		if current.Generation != c.Generation || current.ProviderErrorRun < c.ProviderErrorRun ||
+			current.ProviderErrorAt.Before(reportedAt) ||
+			(current.ProviderErrorRun == c.ProviderErrorRun && current.ProviderErrorAt.After(reportedAt)) ||
+			current.CleanTurnAt.After(c.CleanTurnAt.Truncate(time.Microsecond)) {
 			return nil
 		}
 	}
@@ -79,7 +82,8 @@ func (w *workflowRuntime) decideProviderRecovery(ctx context.Context, tx pgx.Tx,
 	if err != nil {
 		return err
 	}
-	due, step := record.ProviderErrorDue(mark, found, c.ProviderErrorRun, c.ProviderErrorAt, c.CleanTurnAt)
+	// A legacy notice queued while work was stopped did not run a step.
+	due, step := record.ProviderErrorDue(mark, found && mark.Step > 0, c.ProviderErrorRun, c.ProviderErrorAt, c.CleanTurnAt)
 	switch due {
 	case record.DueNothing:
 		return nil
@@ -128,7 +132,7 @@ func (w *workflowRuntime) providerRecoveryNotice(ctx context.Context, tx pgx.Tx,
 	}
 	controller := record.ControllerNotice(notice)
 	controller.Claim = intake.NamedClaim(c)
-	queued, err := w.admission.QueueControllerNotice(ctx, tx, controller, issue.Key)
+	queued, err := w.admission.TellController(ctx, tx, controller, issue.Key)
 	if err != nil || !queued {
 		return err
 	}

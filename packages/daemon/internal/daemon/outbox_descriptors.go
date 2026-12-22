@@ -49,7 +49,7 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 		validated(r, r.validateSupervise, r.superviseEffect, none),
 		// Its stale checks are atomic with its act: the runtime's pod lock, and store.IssueSuspension under the lifecycle serializer.
 		effect(r, r.suspendIssue, none),
-		validated(r, r.validateIssueWorkspaceCheck, unread(r.checkIssueWorkspace), none),
+		validated(r, r.validateIssueWorkspaceCheck, withoutValidationRead(r.checkIssueWorkspace), none),
 		// Its read of the release stays in its executor, inside the runtime's authorize callback: it is atomic with the release.
 		validated(r, r.validateIssueRelease, r.releaseIssue, none),
 		// No stale check here: the handler fences the fact in its own transaction (workflow's lingerExpired).
@@ -72,7 +72,7 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 		validated(r, r.validateCheckLook, r.checkLook, none),
 		// No stale check here: the handler fences the fact in its own transaction (workflow's checkBound).
 		effect(r, r.checkBound, none),
-		validated(r, r.validateRetroBound, unread(r.retroBound), none),
+		validated(r, r.validateRetroBound, withoutValidationRead(r.retroBound), none),
 		// No stale check here: the handler fences the fact in its own transaction (workflow's waitDue).
 		effect(r, r.waitDue, none),
 		// record.LaneBoard
@@ -196,11 +196,11 @@ func outboxKinds() []record.OutboxKind {
 
 // effect is the descriptor of a kind that checks nothing before its executor runs.
 func effect[P record.OutboxPayload](r *outbox, execute func(context.Context, record.OutboxRow, P) error, retry outboxkit.Retry) outboxkit.Entry {
-	return validated(r, nil, unread(execute), retry)
+	return validated(r, nil, withoutValidationRead(execute), retry)
 }
 
-// unread is the executor of a kind whose validator hands it no read: execute, called without one.
-func unread[P record.OutboxPayload](execute func(context.Context, record.OutboxRow, P) error) func(context.Context, record.OutboxRow, P, struct{}) error {
+// withoutValidationRead adapts an executor whose validator passes it no data.
+func withoutValidationRead[P record.OutboxPayload](execute func(context.Context, record.OutboxRow, P) error) func(context.Context, record.OutboxRow, P, struct{}) error {
 	return func(ctx context.Context, row record.OutboxRow, payload P, _ struct{}) error {
 		return execute(ctx, row, payload)
 	}

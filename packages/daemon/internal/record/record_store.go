@@ -770,7 +770,11 @@ type Store interface {
 	StartFallback(ctx context.Context, tx pgx.Tx, token claim.Token, c RecoveryCase, fromStep, toStep int, launch uint64) error
 	EndRecovery(ctx context.Context, tx pgx.Tx, token claim.Token, c RecoveryCase, queuedStep, endedStep int, op SuperviseOp, outcome RecoveryOutcome, refusal string, endedAt time.Time) error
 	SpendRecovery(ctx context.Context, tx pgx.Tx, token claim.Token, c RecoveryCase, at time.Time) (bool, error)
+	// ProviderOutageTold reports whether another claim of the project has at least
+	// six consecutive provider errors and a provider-errors mark with ToldAt set.
 	ProviderOutageTold(ctx context.Context, tx pgx.Tx, project string, except claim.Token) (bool, error)
+	// MarkRecoveryControllerNotice records a queued provider-errors controller
+	// notice in the caller's transaction. It does not advance a recovery step.
 	MarkRecoveryControllerNotice(ctx context.Context, tx pgx.Tx, token claim.Token, at time.Time) error
 	// ArchitectStallsUntold says whether any of stalls holds no mark yet, which is whether the
 	// pass TellArchitectsStalled is called from would tell the controller anything. It writes

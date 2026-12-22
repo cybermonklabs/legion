@@ -1015,7 +1015,7 @@ GROUPS = [
         "TestTerminalReplayAfterPersistedFailureHoldsOnceAndEmitsOneWorkerDiedNotice",
         "TestTheAdmissionEventCarriesTheBlockTheStateServes",
         "TestTheAgentsProbeClassifiesWhatOhMyPiSaid",
-        "TestTheArchitectSweepWakesTheControllerForAStallInAQuietProject",
+        "TestTheArchitectSweepQueuesRecoveryForAStallInAQuietProject",
         "TestTheArchitectSweepsStallArmsAreServedOnTheStateWhetherOrNotTheControllerWasTold",
         "TestTheBackfillKeepsTheSpellingOfAnExistingClone",
         "TestTheBackfillLeavesARecordTwoClonesOfOneRepositorySpell",

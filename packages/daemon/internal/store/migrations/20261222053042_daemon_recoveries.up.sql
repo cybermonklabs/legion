@@ -23,7 +23,7 @@ create table recoveries (
   failed_launch bigint not null default 0,
   queued_at timestamptz not null,
   ended_at timestamptz,
-  controller_told_at timestamptz,
+  told_at timestamptz,
   primary key (claim, recovery)
 );
 create trigger recoveries_tree_fence after insert or update or delete on recoveries

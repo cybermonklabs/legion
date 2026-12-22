@@ -31,12 +31,13 @@ const (
 // ActingLaunch identifies a launch before the effect. FailedLaunch identifies
 // the launch whose failure opened the ladder, not the one the ladder started.
 type RecoveryMark struct {
-	Step                       int
+	Step                       int // Zero if only a controller notice was queued.
 	Op                         SuperviseOp
 	Outcome                    RecoveryOutcome
 	Refusal                    string
 	ActingLaunch, FailedLaunch uint64
 	QueuedAt, EndedAt          time.Time
+	ToldAt                     time.Time // Zero if no controller notice was queued.
 }
 
 type RecoveryRef struct {
@@ -146,11 +147,44 @@ type RecoveryHold struct {
 
 func (h RecoveryHold) Held() bool { return h.Reason != "" }
 
+// RecoveryStops supplies explicit stop decisions for an issue, its tree root,
+// and each known ancestor between them. Nil hooks give unknown decisions.
+// Unknown backlog uses the stored status; unknown label does not stop work.
+type RecoveryStops struct {
+	Backlog func(issue Issue) (stop, known bool)
+	Label   func(issue Issue) (stop, known bool)
+}
+
+func (stops RecoveryStops) stopReason(issue *Issue) string {
+	var backlog, known bool
+	if stops.Backlog != nil {
+		backlog, known = stops.Backlog(*issue)
+	}
+	if known && backlog {
+		return "stopped by backlog"
+	}
+	if !known && issue.Status == "backlog" {
+		return "in backlog"
+	}
+	if stops.Label != nil {
+		if stop, known := stops.Label(*issue); known && stop {
+			return "stopped by a label decision"
+		}
+	}
+	return ""
+}
+
+// RecoveryHeld checks for a stop without external stop decisions.
 func RecoveryHeld(issue Issue, members []Issue) RecoveryHold {
+	return RecoveryHeldWithStops(issue, members, RecoveryStops{})
+}
+
+// RecoveryHeldWithStops checks supplied stops and the subject's own terminal work.
+func RecoveryHeldWithStops(issue Issue, members []Issue, stops RecoveryStops) RecoveryHold {
 	var hold RecoveryHold
-	if issue.Status == "backlog" {
-		hold.Reason = "the issue is in backlog"
-	} else if issue.Status == DoneStatus || issue.Phase == phase.Done {
+	if reason := stops.stopReason(&issue); reason != "" {
+		hold.Reason = "the issue is " + reason
+	} else if issue.Phase == phase.Done || issue.Status == DoneStatus || issue.Status == "triage" || issue.Status == "icebox" {
 		hold.Reason = "the issue's work has ended"
 	}
 	if issue.Tree == "" || issue.Key == issue.Tree {
@@ -164,15 +198,20 @@ func RecoveryHeld(issue Issue, members []Issue) RecoveryHold {
 	if hold.Held() {
 		return hold
 	}
-	// A root's own end or legacy linger does not stop an open child. Backlog
-	// is a stop of the entire line, including across a gap in the known parents.
-	if found && root.Status == "backlog" {
-		hold.Reason = "the issue's tree root is in backlog"
-		return hold
+	// A root's own end or legacy linger does not stop an open child.
+	// Check the root's explicit stops even when the parent chain has a gap.
+	if found {
+		if reason := stops.stopReason(&root); reason != "" {
+			hold.Reason = "the issue's tree root is " + reason
+			return hold
+		}
 	}
 	for _, ancestor := range Ancestors(issue, byKey) {
-		if ancestor.Key != issue.Tree && ancestor.Status == "backlog" {
-			hold.Reason = "ancestor " + ancestor.Key + " is in backlog"
+		if ancestor.Key == issue.Tree {
+			continue
+		}
+		if reason := stops.stopReason(&ancestor); reason != "" {
+			hold.Reason = "ancestor " + ancestor.Key + " is " + reason
 			break
 		}
 	}

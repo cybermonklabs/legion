@@ -386,6 +386,9 @@ var openTables = map[string]string{
 	"answer_tool_calls":           "the answer loop's per-question tool-call log",
 	"answer_spend":                "the answer loop's project-wide daily model spend",
 	"legacy_agent_waits_migrated": "the migration's rollback record, not read or written by facts",
+	"claims_queued_from_retired":  "the claim cutover migration's rollback record, not read or written by facts",
+	"leader":                      "the project epoch, protected by its own leader lock before any tree lock",
+	"quiet_replacements":          "due hints for the pod sweep, fenced separately from the pod and claim decisions they request",
 	"phase_completed_at_backfill": "the migration's rollback record, not read or written by facts",
 }
 

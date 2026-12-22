@@ -174,7 +174,7 @@ func (r *outbox) validateNotice(ctx context.Context, row record.OutboxRow, paylo
 	// A catch-up goes to the architect of its own issue and to no other (noticeArchitect), so it is
 	// judged against that architect's claim and that issue's generation: a child's catch-up is
 	// superseded by the child's architect's later launch, never by its tree root's.
-	architect, err := noticeArchitect(tree.project, tree.issues, issue, payload, r.holdsItsRole)
+	architect, err := noticeArchitect(tree.project, tree.issues, issue, payload, r.ownerRuns(tree.coming))
 	if err != nil {
 		return read, outboxkit.Verdict{}, fmt.Errorf("the architect of %s: %w", row.Issue, err)
 	}

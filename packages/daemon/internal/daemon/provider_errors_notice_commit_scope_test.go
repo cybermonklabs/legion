@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -31,6 +33,9 @@ import (
 // scope the records' wake runs at the write, inside the transaction (projectRecords.wakeOnCommit):
 // the lane looks before the row is there, finds nothing, and the notice waits for the outbox's
 // sweep, which runs every outboxLease.
+//
+// The seventh error is already recorded and its callback ran first. The sixth
+// report must still queue the once-per-run notice.
 func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -53,53 +58,78 @@ func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 	if ok, err := st.RegisterController(ctx, token, generation, "ses-controller", []byte("secret"), time.Now(), 0); err != nil || !ok {
 		t.Fatalf("register the controller = %t, %v", ok, err)
 	}
+	implementer, err := claim.NewToken(token, "CAPTURE-7", claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	notices := func() int {
-		var rows int
-		if err := pool.QueryRow(ctx, `select count(*) from outbox where (kind = $1 or kind = $2) and payload->>'kind' = 'provider-errors'`,
-			string(record.OutboxKindNotice), string(record.OutboxKindControllerNotice)).Scan(&rows); err != nil {
-			t.Errorf("count the provider-errors notices: %v", err)
+	type committed struct {
+		notices int
+		told    bool
+	}
+	readCommitted := func() committed {
+		var got committed
+		if err := pool.QueryRow(ctx, `select count(*), exists (
+				select 1 from recoveries where claim = $3 and recovery = 'provider-errors' and told_at is not null)
+			from outbox where (kind = $1 or kind = $2) and payload->>'kind' = 'provider-errors'`,
+			string(record.OutboxKindNotice), string(record.OutboxKindControllerNotice), string(implementer)).Scan(&got.notices, &got.told); err != nil {
+			t.Errorf("read the committed provider-errors notices and mark: %v", err)
 		}
-		return rows
+		return got
 	}
 	var mu sync.Mutex
-	var seenAtWake []int
+	var seenAtWake []committed
 	log := slog.New(slog.DiscardHandler)
 	records := projectRecords{Store: record.NewStore(), project: "CAPTURE", log: log, wake: func(string, record.OutboxKind) {
 		// What the woken lane would find: the notices committed by the moment of the wake.
-		visible := notices()
+		visible := readCommitted()
 		mu.Lock()
 		seenAtWake = append(seenAtWake, visible)
 		mu.Unlock()
 	}}
 	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, "CAPTURE", log)
-	w := &workflowRuntime{pool: pool, records: records, admission: admission, engine: engine,
+	w := &workflowRuntime{pool: pool, bootStore: st, records: records, admission: admission, engine: engine,
 		handlers: []intake.Handler{engine, admission}, dispatchProject: "CAPTURE", log: log}
 
-	implementer, err := claim.NewToken(token, "CAPTURE-7", claim.RoleImplementer)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := store.TransactScoped(ctx, pool, "seed the provider notice issue", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-7", Tree: "CAPTURE-7", Project: "CAPTURE",
-			Phase: phase.Implementing, Status: "in_progress", Generation: 1})
+		_, err := seedIssueAt(ctx, tx, records.Store, record.Issue{Key: "CAPTURE-7", Tree: "CAPTURE-7", Project: "CAPTURE",
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Status: "in_progress", Generation: 1}, phase.Implementing)
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
 	report := seedSpentProviderRecovery(t, pool, st, supervise.Claim{Token: implementer, Project: token, Tree: "CAPTURE-7", Issue: "CAPTURE-7",
-		Role: claim.RoleImplementer, Generation: 1, ProviderErrorRun: record.ProviderErrorThreshold}, false)
+		Role: claim.RoleImplementer, Generation: 1, ProviderErrorRun: record.ProviderErrorThreshold,
+		ProviderErrorAt: time.Now().UTC().Truncate(time.Microsecond)}, false)
+	seventh := report
+	seventh.ProviderErrorRun++
+	seventh.ProviderErrorAt = report.ProviderErrorAt.Add(time.Second)
+	if err := st.PutClaim(ctx, seventh); err != nil {
+		t.Fatalf("record the seventh error before the callback for the sixth: %v", err)
+	}
+	if err := store.TransactScoped(ctx, pool, "run the seventh callback first", treelock.ForIssueIfRecorded(report.Issue),
+		func(ctx context.Context, tx pgx.Tx) error {
+			return w.decideProviderRecovery(ctx, tx, seventh, "seven provider errors in a row")
+		}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readCommitted(); got != (committed{}) {
+		t.Fatalf("the seventh callback told the controller before the sixth: %+v", got)
+	}
 	w.providerErrorTurnEnded(report, "six provider errors in a row")
 
+	want := committed{notices: 2, told: true}
 	testwait.Eventually(t, "the two provider-errors notices to commit and wake their lanes", func() bool {
 		mu.Lock()
 		defer mu.Unlock()
-		return len(seenAtWake) == 2 && notices() == 2
+		return len(seenAtWake) == 2 && readCommitted() == want
 	})
 	mu.Lock()
 	defer mu.Unlock()
-	if len(seenAtWake) != 2 || seenAtWake[0] != 2 || seenAtWake[1] != 2 {
-		t.Fatalf("the lanes were woken %d times, seeing %v committed notices, want twice, each with both notices committed", len(seenAtWake), seenAtWake)
+	if len(seenAtWake) != 2 || seenAtWake[0] != want || seenAtWake[1] != want {
+		t.Fatalf("the lanes saw %v at wake, want two wakes, each seeing both notices and the mark committed", seenAtWake)
 	}
 }
 
@@ -221,10 +251,15 @@ func TestASharedOutageIsOneControllerNotice(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		otherRun      int
+		otherOutcome  record.RecoveryOutcome
+		otherTold     bool
+		otherClean    bool
 		controllerRow int
 	}{
-		{name: "another claim told this outage", otherRun: 7, controllerRow: 0},
-		{name: "no other claim at the count", otherRun: 5, controllerRow: 1},
+		{name: "another claim told this outage while not spent", otherRun: 6, otherOutcome: record.RecoveryRan, otherTold: true, controllerRow: 0},
+		{name: "another claim told an outage before a clean turn and is at the count again", otherRun: 7, otherOutcome: record.RecoverySpent, otherTold: true, otherClean: true, controllerRow: 0},
+		{name: "another claim spent without telling the controller", otherRun: 6, otherOutcome: record.RecoverySpent, controllerRow: 1},
+		{name: "no other claim at the count", otherRun: 5, otherOutcome: record.RecoverySpent, otherTold: true, controllerRow: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -248,8 +283,13 @@ func TestASharedOutageIsOneControllerNotice(t *testing.T) {
 			if ok, err := st.RegisterController(ctx, token, generation, "ses-controller", []byte("secret"), time.Now(), 0); err != nil || !ok {
 				t.Fatalf("register the controller = %t, %v", ok, err)
 			}
-			seedSpentProviderRecovery(t, pool, st, supervise.Claim{Token: mustClaimToken(t, "LEGION-2", claim.RoleArchitect),
-				Project: token, Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleArchitect, Generation: 1, ProviderErrorRun: tc.otherRun}, true)
+			other := supervise.Claim{Token: mustClaimToken(t, "LEGION-2", claim.RoleArchitect), Project: token,
+				Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleArchitect, Generation: 1, ProviderErrorRun: tc.otherRun}
+			if tc.otherClean {
+				other.ProviderErrorAt = time.Now()
+				other.CleanTurnAt = other.ProviderErrorAt.Add(-time.Second)
+			}
+			seedFinishedProviderRecovery(t, pool, st, other, tc.otherOutcome, tc.otherTold)
 			log := quietLogger()
 			projected := projectRecords{Store: records, project: "LEGION", log: log}
 			engine := workflow.New(projected, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
@@ -272,7 +312,74 @@ func TestASharedOutageIsOneControllerNotice(t *testing.T) {
 			if got := count(record.OutboxKindControllerNotice); got != tc.controllerRow {
 				t.Fatalf("controller notices = %d with the other claim's run at %d, want %d", got, tc.otherRun, tc.controllerRow)
 			}
+			var told bool
+			if err := pool.QueryRow(ctx, `select told_at is not null from recoveries where claim = $1 and recovery = 'provider-errors'`,
+				string(report.Token)).Scan(&told); err != nil || told != (tc.controllerRow == 1) {
+				t.Fatalf("reporting claim has told_at = %t, %v, with %d queued controller rows", told, err, tc.controllerRow)
+			}
 		})
+	}
+}
+
+func TestAProviderErrorsNoticeOnStoppedWorkLeavesTheFirstStepAvailable(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	issue := noticeTree(t, pool, records, true)
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	defer st.Close()
+	registerProjectController(t, pool, issue.Project)
+
+	toldAt := time.Now().UTC().Truncate(time.Microsecond)
+	now := toldAt
+	log := quietLogger()
+	projected := projectRecords{Store: records, project: issue.Project, log: log}
+	engine := workflow.New(projected, workflow.Config{Project: issue.Project, Clock: func() time.Time { return now }}, log, workflowtest.Core)
+	w := &workflowRuntime{pool: pool, records: projected, engine: engine, admission: admit.New(projected, engine, 1, issue.Project, log)}
+	report := seedProviderErrorRun(t, st, supervise.Claim{Token: mustClaimToken(t, issue.Key, claim.RoleImplementer),
+		Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, Generation: 1,
+		ProviderErrorRun: record.ProviderErrorThreshold, ProviderErrorAt: toldAt})
+	decide := func() record.RecoveryMark {
+		t.Helper()
+		var mark record.RecoveryMark
+		var found bool
+		if err := store.TransactScoped(ctx, pool, "decide recovery on the report", treelock.ForIssueIfRecorded(issue.Key),
+			func(ctx context.Context, tx pgx.Tx) error {
+				if err := w.decideProviderRecovery(ctx, tx, report, "six provider errors in a row"); err != nil {
+					return err
+				}
+				var err error
+				mark, found, err = records.RecoveryMark(ctx, tx, report.Token, record.RecoveryProviderErrors)
+				return err
+			}); err != nil || !found {
+			t.Fatalf("read the recovery mark after the decision: found %t, err %v", found, err)
+		}
+		return mark
+	}
+	if mark := decide(); mark.Step != 0 || mark.Outcome != "" || !mark.ToldAt.Equal(toldAt) {
+		t.Fatalf("the legacy notice recorded %+v, want the queued notice with no step or outcome", mark)
+	}
+	now = now.Add(time.Second)
+	if mark := decide(); !mark.ToldAt.Equal(toldAt) {
+		t.Fatalf("a duplicate while the controller notice still waits changed ToldAt to %s, want %s", mark.ToldAt, toldAt)
+	}
+
+	issue.Status, issue.DispatchStatus, issue.Phase = "in_progress", "in_progress", phase.Implementing
+	issue.Generation++
+	issue.LingerUntil = nil
+	putOutboxIssue(t, pool, records, issue)
+	if mark := decide(); mark.Step != 1 || mark.Op != "compact" || mark.Outcome != record.RecoveryQueued || !mark.ToldAt.Equal(toldAt) {
+		t.Fatalf("recovery after re-admission recorded %+v, want step 1 queued and the original notice kept", mark)
+	}
+	var notices, steps int
+	if err := pool.QueryRow(ctx, `select count(*) filter (where kind = 'controller_notice' and payload->>'kind' = 'provider-errors'),
+		count(*) filter (where kind = 'supervise' and payload->>'op' = 'compact') from outbox where issue = $1`, issue.Key).
+		Scan(&notices, &steps); err != nil || notices != 1 || steps != 1 {
+		t.Fatalf("outbox has %d controller notices and %d compactions, err %v; want one of each", notices, steps, err)
 	}
 }
 
@@ -377,23 +484,37 @@ func TestAProviderErrorsNoticeNamesAKeyedAgentsClaimToTheControllerAlone(t *test
 
 func seedSpentProviderRecovery(t *testing.T, pool *store.Pool, st *store.Store, c supervise.Claim, told bool) supervise.Claim {
 	t.Helper()
+	return seedFinishedProviderRecovery(t, pool, st, c, record.RecoverySpent, told)
+}
+
+func seedFinishedProviderRecovery(t *testing.T, pool *store.Pool, st *store.Store, c supervise.Claim, outcome record.RecoveryOutcome, told bool) supervise.Claim {
+	t.Helper()
+	admitted := seedProviderErrorRun(t, st, c)
+	if err := store.TransactScoped(t.Context(), pool, "seed a finished provider recovery", treelock.ForClaims(string(c.Token)),
+		func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `insert into recoveries (claim, recovery, step, op, outcome, queued_at, ended_at, told_at)
+				values ($1, 'provider-errors', 2, 'fresh_session', $2, now(), now(), case when $3 then now() - interval '1 minute' end)`,
+				string(c.Token), string(outcome), told)
+			return err
+		}); err != nil {
+		t.Fatalf("seed %s's finished provider recovery: %v", c.Token, err)
+	}
+	return admitted
+}
+
+func seedProviderErrorRun(t *testing.T, st *store.Store, c supervise.Claim) supervise.Claim {
+	t.Helper()
+	if _, err := st.OpenTreeLifecycle(t.Context(), c.Project, c.Tree, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatalf("open the provider recovery fixture's tree: %v", err)
+	}
 	c.State = supervise.StateQueued
 	admitted, err := st.AdmitClaim(t.Context(), c)
 	if err != nil {
-		t.Fatalf("admit the claim of a spent provider recovery: %v", err)
+		t.Fatalf("admit the claim with a run of provider errors: %v", err)
 	}
 	admitted.ProviderErrorRun = c.ProviderErrorRun
 	if err := st.PutClaim(t.Context(), admitted); err != nil {
 		t.Fatalf("seed the claim's provider run: %v", err)
-	}
-	if err := store.TransactScoped(t.Context(), pool, "seed a spent provider recovery", treelock.ForClaims(string(c.Token)),
-		func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `insert into recoveries (claim, recovery, step, op, outcome, queued_at, ended_at, controller_told_at)
-				values ($1, 'provider-errors', 2, 'fresh_session', 'spent', now(), now(), case when $2 then now() end)`,
-				string(c.Token), told)
-			return err
-		}); err != nil {
-		t.Fatalf("seed %s's spent provider recovery: %v", c.Token, err)
 	}
 	return admitted
 }

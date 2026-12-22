@@ -24,11 +24,11 @@ func TestALauncherDeclineNamesThePodActuallyRead(t *testing.T) {
 		if err != nil || decline.PodUID != pod || !decline.Kept || decline.Message == nil {
 			t.Fatalf("launcher decline = %+v, %v, want pod %q kept with a notice", decline, err, pod)
 		}
-		value, err := record.DecodeOutboxPayload(record.OutboxRow{Issue: rig.issue.Key,
+		value, unreadable := record.DecodeOutboxPayload(record.OutboxRow{Issue: rig.issue.Key,
 			Kind: record.OutboxKind(decline.Message.Kind), Payload: decline.Message.Payload})
 		notice, ok := value.(record.Notice)
-		if err != nil || !ok || notice.Kind != record.WorkspaceKeptNotice || notice.Role != claim.RoleArchitect {
-			t.Fatalf("launcher decline payload = %+v, %v, want a workspace-kept notice to the architect", value, err)
+		if unreadable != nil || !ok || notice.Kind != record.WorkspaceKeptNotice || notice.Role != claim.RoleArchitect {
+			t.Fatalf("launcher decline payload = %+v, %v, want a workspace-kept notice to the architect", value, unreadable)
 		}
 	}
 }

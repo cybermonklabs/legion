@@ -115,6 +115,9 @@ type Config struct {
 	// RecoveryRootMissing reports the missing root found while deciding a worker's recovery.
 	// The daemon shares its deduplication with the other recovery readers.
 	RecoveryRootMissing func(issue, root string)
+	// RecoveryStops supplies Part B's backlog and label decisions for worker recovery.
+	// The zero value leaves both decisions unknown and uses only recorded stops.
+	RecoveryStops record.RecoveryStops
 	// HearRepository is told, inside the transaction that writes a new issue record or corrects
 	// a record onto another repository (ApplyRepositoryChange), of the repository GitHub spells
 	// that record's: the daemon has GitHub intake hear it and the runtime keep a repository

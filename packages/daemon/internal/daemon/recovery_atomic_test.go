@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -47,7 +48,8 @@ func TestRecoveryCompletionRollsBackTheFactMarkAndLeaseTogether(t *testing.T) {
 			t.Parallel()
 			st := testpg.CloneStore(t, "recovery_finish")
 			pool, ctx, records := st.Pool(), t.Context(), record.NewStore()
-			issue := record.Issue{Key: "TEST-201", Tree: "TEST-201", Project: testpg.Project, Status: "in_progress", Phase: phase.Implementing, Generation: 1}
+			issue := record.Issue{Key: "TEST-201", Tree: "TEST-201", Project: testpg.Project,
+				Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Status: "in_progress", Generation: 1}
 			project, err := claim.ProjectToken(issue.Project)
 			if err != nil {
 				t.Fatal(err)
@@ -62,7 +64,13 @@ func TestRecoveryCompletionRollsBackTheFactMarkAndLeaseTogether(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			transact(func(ctx context.Context, tx pgx.Tx) error { return records.PutIssue(ctx, tx, issue) })
+			transact(func(ctx context.Context, tx pgx.Tx) error {
+				_, err := seedIssueAt(ctx, tx, records, issue, phase.Implementing)
+				return err
+			})
+			if _, err := st.OpenTreeLifecycle(ctx, project, issue.Tree, treelifecycle.AuthorityWorkflow); err != nil {
+				t.Fatal(err)
+			}
 			c, err := st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: project, Issue: issue.Key, Tree: issue.Tree,
 				Role: claim.RoleImplementer, State: supervise.StateQueued})
 			if err != nil {

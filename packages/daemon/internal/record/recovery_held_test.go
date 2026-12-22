@@ -11,14 +11,15 @@ func TestRecoveryHeldReadsTheIssueTheRootAndBacklogBetween(t *testing.T) {
 	t.Parallel()
 
 	const (
-		rootKey    = "LEGION-100"
-		middleKey  = "LEGION-101"
-		childKey   = "LEGION-102"
-		missingKey = "LEGION-103"
+		rootKey     = "LEGION-100"
+		middleKey   = "LEGION-101"
+		childKey    = "LEGION-102"
+		missingKey  = "LEGION-103"
+		externalKey = "OTHER-1"
 	)
 	openIssue := func(key, parent string) Issue {
 		return Issue{Key: key, Tree: rootKey, Parent: ParentOf(parent), Phase: phase.Implementing,
-			Status: "in_progress", DispatchStatus: "in_progress"}
+			Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true}
 	}
 	withStatus := func(issue Issue, status string) Issue {
 		issue.Status = status
@@ -32,13 +33,38 @@ func TestRecoveryHeldReadsTheIssueTheRootAndBacklogBetween(t *testing.T) {
 	rootDone.Phase = phase.Done
 	childDone := child
 	childDone.Phase = phase.Done
-	middleDone := withStatus(middle, "done")
+	middleDone := middle
 	middleDone.Phase = phase.Done
+	middleWithoutLabel := middle
+	middleWithoutLabel.HandedOver = false
+
+	// Part B can see a Dispatch ancestor above the local tree even though
+	// the tree's member list does not contain the ancestor's record.
+	external := Issue{Key: externalKey, Status: "backlog"}
+	rootUnderExternal := root
+	rootUnderExternal.Parent = ParentOf(external.Key)
+	partBBacklogStop := &RecoveryStops{Backlog: func(issue Issue) (bool, bool) {
+		return issue.Parent != nil && *issue.Parent == external.Key && external.Status == "backlog", true
+	}}
+	partBLabelStop := &RecoveryStops{
+		Backlog: func(Issue) (bool, bool) { return false, true },
+		Label: func(issue Issue) (bool, bool) {
+			return issue.Key == middleKey && !issue.HandedOver, true
+		},
+	}
+	unknownBacklog := &RecoveryStops{Backlog: func(Issue) (bool, bool) { return true, false }}
+	knownNotBacklog := &RecoveryStops{Backlog: func(Issue) (bool, bool) { return false, true }}
+	knownNoLabelStop := &RecoveryStops{Label: func(Issue) (bool, bool) { return false, true }}
+	unknownLabel := &RecoveryStops{Label: func(Issue) (bool, bool) { return true, false }}
 
 	// An imported linger marker on otherwise open work is not a stop.
-	lingerDeadline := time.Unix(0, 0)
+	now := time.Now()
+	lingerDeadline := now.Add(time.Hour)
+	expiredDeadline := now.Add(-time.Hour)
 	rootLingering := root
 	rootLingering.LingerUntil = &lingerDeadline
+	rootExpiredLinger := root
+	rootExpiredLinger.LingerUntil = &expiredDeadline
 	childLingering := child
 	childLingering.LingerUntil = &lingerDeadline
 
@@ -54,6 +80,7 @@ func TestRecoveryHeldReadsTheIssueTheRootAndBacklogBetween(t *testing.T) {
 		name            string
 		issue           Issue
 		members         []Issue
+		stops           *RecoveryStops
 		wantHeld        bool
 		wantMissingRoot string
 	}{
@@ -71,6 +98,14 @@ func TestRecoveryHeldReadsTheIssueTheRootAndBacklogBetween(t *testing.T) {
 			members: []Issue{root}, wantHeld: true,
 		},
 		{
+			name: "the subject is in triage", issue: withStatus(child, "triage"),
+			members: []Issue{root}, wantHeld: true,
+		},
+		{
+			name: "the subject is in icebox", issue: withStatus(child, "icebox"),
+			members: []Issue{root}, wantHeld: true,
+		},
+		{
 			name: "the subject is done by phase", issue: childDone,
 			members: []Issue{root, childDone}, wantHeld: true,
 		},
@@ -85,11 +120,28 @@ func TestRecoveryHeldReadsTheIssueTheRootAndBacklogBetween(t *testing.T) {
 			members: []Issue{child, withStatus(root, "backlog")}, wantHeld: true,
 		},
 		{
-			name: "the root being done does not stop open child work", issue: child, members: []Issue{child, rootDone},
+			name: "the root outside the workflow by phase does not stop open child work", issue: child,
+			members: []Issue{child, rootDone},
 		},
 		{
-			name: "an open child is not held by its open root's legacy linger", issue: child,
+			name: "the root in done does not stop open child work", issue: child,
+			members: []Issue{child, withStatus(root, "done")},
+		},
+		{
+			name: "the root in triage does not stop open child work", issue: child,
+			members: []Issue{child, withStatus(root, "triage")},
+		},
+		{
+			name: "the root in icebox does not stop open child work", issue: child,
+			members: []Issue{child, withStatus(root, "icebox")},
+		},
+		{
+			name: "an open child is not held by its open root's active legacy linger", issue: child,
 			members: []Issue{child, rootLingering},
+		},
+		{
+			name: "an open child is not held by its open root's expired legacy linger", issue: child,
+			members: []Issue{child, rootExpiredLinger},
 		},
 		{
 			name: "middle ancestor in backlog", issue: grandchild, members: []Issue{middleBacklog, root, grandchild}, wantHeld: true,
@@ -104,7 +156,51 @@ func TestRecoveryHeldReadsTheIssueTheRootAndBacklogBetween(t *testing.T) {
 			name: "middle ancestor in triage", issue: grandchild, members: []Issue{root, withStatus(middle, "triage"), grandchild},
 		},
 		{
-			name: "middle ancestor done", issue: grandchild, members: []Issue{root, middleDone, grandchild},
+			name: "middle ancestor in done", issue: grandchild, members: []Issue{root, withStatus(middle, "done"), grandchild},
+		},
+		{
+			name: "middle ancestor outside the workflow by phase", issue: grandchild,
+			members: []Issue{root, middleDone, grandchild},
+		},
+		{
+			name: "middle ancestor never carried the legion label and has no stop", issue: grandchild,
+			members: []Issue{root, middleWithoutLabel, grandchild},
+		},
+		{
+			name: "Part B knows the unlabelled middle ancestor has no stop", issue: grandchild,
+			members: []Issue{root, middleWithoutLabel, grandchild}, stops: knownNoLabelStop,
+		},
+		{
+			name: "unknown label decision does not stop", issue: grandchild,
+			members: []Issue{root, middle, grandchild}, stops: unknownLabel,
+		},
+		{
+			name: "Part B marks the middle ancestor's label removal as a stop", issue: grandchild,
+			members: []Issue{root, middleWithoutLabel, grandchild}, stops: partBLabelStop, wantHeld: true,
+		},
+		{
+			name: "Part B marks backlog above the local tree as a stop", issue: child,
+			members: []Issue{child, rootUnderExternal}, stops: partBBacklogStop, wantHeld: true,
+		},
+		{
+			name: "unknown backlog decision does not stop open work", issue: child,
+			members: []Issue{root}, stops: unknownBacklog,
+		},
+		{
+			name: "unknown backlog decision reads the subject's stored backlog", issue: withStatus(child, "backlog"),
+			members: []Issue{root}, stops: unknownBacklog, wantHeld: true,
+		},
+		{
+			name: "unknown backlog decision reads the root's stored backlog", issue: child,
+			members: []Issue{withStatus(root, "backlog")}, stops: unknownBacklog, wantHeld: true,
+		},
+		{
+			name: "unknown backlog decision reads the middle ancestor's stored backlog", issue: grandchild,
+			members: []Issue{root, middleBacklog}, stops: unknownBacklog, wantHeld: true,
+		},
+		{
+			name: "known negative backlog decision overrides the stored backlog", issue: withStatus(child, "backlog"),
+			members: []Issue{root}, stops: knownNotBacklog,
 		},
 		{
 			name: "a backlogged member outside the parent chain holds nothing", issue: child,
@@ -132,12 +228,22 @@ func TestRecoveryHeldReadsTheIssueTheRootAndBacklogBetween(t *testing.T) {
 			members: []Issue{middleBacklog, grandchild}, wantHeld: true, wantMissingRoot: rootKey,
 		},
 		{
+			name: "missing root does not hide a known label stop on a middle ancestor", issue: grandchild,
+			members: []Issue{middleWithoutLabel, grandchild}, stops: partBLabelStop, wantHeld: true, wantMissingRoot: rootKey,
+		},
+		{
 			name: "missing root, the issue itself in backlog: held", issue: withStatus(child, "backlog"),
 			members: []Issue{withStatus(child, "backlog")}, wantHeld: true, wantMissingRoot: rootKey,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := RecoveryHeld(tc.issue, tc.members)
+			check := RecoveryHeld
+			if tc.stops != nil {
+				check = func(issue Issue, members []Issue) RecoveryHold {
+					return RecoveryHeldWithStops(issue, members, *tc.stops)
+				}
+			}
+			got := check(tc.issue, tc.members)
 			if (got.Reason != "") != tc.wantHeld {
 				t.Errorf("RecoveryHeld(%s).Reason = %q, want a reason: %t", tc.issue.Key, got.Reason, tc.wantHeld)
 			}

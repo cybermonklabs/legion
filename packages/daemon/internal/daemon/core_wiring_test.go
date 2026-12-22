@@ -162,11 +162,11 @@ func TestADroppedStartClosesOnlyTheCancelledPlanTasksOwe(t *testing.T) {
 	ctx := t.Context()
 	rig := newOneStartRig(t)
 	start := theOneStartRow(t, rig.pool, rig.issue.Key)
-	decoded, err := record.DecodeOutboxPayload(start.row)
+	decoded, unreadable := record.DecodeOutboxPayload(start.row)
 	a, ok := decoded.(record.SuperviseRequest)
-	if err != nil || !ok || a.OwedEffect == 0 || a.Entry == 0 || a.PlanTask == "" ||
+	if unreadable != nil || !ok || a.OwedEffect == 0 || a.Entry == 0 || a.PlanTask == "" ||
 		a.Role != claim.RoleImplementer || a.Phase != phase.Implementing || a.Claim != "" && a.Claim != rig.token {
-		t.Fatalf("the start produced by the core is %+v (%v), want a named, owed implementer start on %s", decoded, err, rig.token)
+		t.Fatalf("the start produced by the core is %+v (%v), want a named, owed implementer start on %s", decoded, unreadable, rig.token)
 	}
 	owed := core.EffectID(a.OwedEffect)
 	stillOwed := func() bool {
