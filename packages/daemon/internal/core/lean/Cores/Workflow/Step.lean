@@ -792,8 +792,8 @@ def releasedTask (t : Task) : Task :=
   if (t.wait != WaitVerifying) = true then t
   else { t with wait := if (t.state == TaskPassed) = true then "" else WaitAttestation }
 
-/-- Go's `rejoinAttester`: the task joins its corrected inputs and runs the attesting step again,
-at its current step if it implements or its first attesting step otherwise. The rejoin withdraws its owed tasks,
+/-- Go's `rejoinAttester`: the task joins corrected inputs at its current place at or before its last
+implementation step, or at its first attesting place after that. The rejoin withdraws its owed tasks,
 ends its carried mark (`endedUnmerged`), raises the pass and join attempt, and clears the round as an entry does
 (`clearRejoinedRound`: as `enteredRow` does, and at the reviewer's step every linked pull
 request's decision), but its row keeps of the report it held the completion's time and verdict, which the settle's
@@ -808,7 +808,7 @@ calls into
 def rejoinAttester (st : Stepping) (ti : Nat) (carried : Bool := false) : Stepping := Id.run do
   let mut st := st
   let mut t := st.s.tasks.getD ti default
-  let place := firstAttesting t
+  let place := if t.«at» > lastImplementation t then firstAttesting t else t.«at»
   let (step, ok) := stepAt t place
   if !ok then
     return st
@@ -1280,8 +1280,8 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if stands == Planning || stands == Retro then
     st := moveOn st ti carried ended worked
   else if implementationCompletion t stands r.verdict then
-    if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
-      st := tellPullRequestAtAnotherHead st t row pr
+    if pr.state == PullRequestOpen && pr.head != r.commit then
+      st := tellPullRequestAtAnotherHead st t row pr r.gitHubUnread
     else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
