@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // errHeldElsewhere rolls back a HoldSessions transaction one of whose names another claim holds,
@@ -48,6 +49,9 @@ func (s *Store) HoldSessions(ctx context.Context, project string, token claim.To
 	})
 	holders := make([]claim.Token, len(holds))
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		added := int64(0)
 		for _, i := range order {
 			h := holds[i]
@@ -179,6 +183,9 @@ type SessionConflict struct {
 // recording it; one only an abandoned session records is left out, since nothing resumes or
 // enrolls it.
 func recordedNames(ctx context.Context, q pgx.Tx, project, dispatchProject string, now time.Time) (current, abandoned, unholdable map[supervise.Hold][]claim.Token, err error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, nil, nil, err
+	}
 	_, err = storetext.LiveRead(ctx, q, func() (struct{}, error) {
 		rows, err := q.Query(ctx, `with retired_tokens as materialized (`+storetext.ShownRetiredTokens+`)
 			select token, session, session_file,

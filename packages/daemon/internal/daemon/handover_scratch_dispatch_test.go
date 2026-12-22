@@ -28,8 +28,6 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	issue := createScratchDispatchIssue(t, baseURL)
-	// Each request the test sends Dispatch goes through scratchDispatchClient and waits for its
-	// reply under replyContext, cancelled when the test returns.
 	replies, cancelReplies := replyContext(t)
 	defer cancelReplies()
 	patch, err := json.Marshal(map[string]any{"status": "in_progress", "labels": []string{"repo:x"}})
@@ -89,7 +87,9 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 	if after.Status != "todo" || !after.HandedOver || !slices.Contains(after.Labels, "repo:x") || after.LastSeq != before.LastSeq+1 {
 		t.Fatalf("the handed-over child = %#v (it was at sequence %d), want todo with repo:x and legion, one event later", after, before.LastSeq)
 	}
-	eventsRequest, err := http.NewRequestWithContext(replies, http.MethodGet, baseURL+"/api/v1/issues/"+issue+"/events?order=desc&limit=1", nil)
+	eventsReplies, cancelEventsReplies := replyContext(t)
+	defer cancelEventsReplies()
+	eventsRequest, err := http.NewRequestWithContext(eventsReplies, http.MethodGet, baseURL+"/api/v1/issues/"+issue+"/events?order=desc&limit=1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -442,6 +442,25 @@ func (r *chainRig) run(args ...string) (code int, stdout, stderr string) {
 	return cmd.ProcessState.ExitCode(), out.String(), errOut.String()
 }
 
+func TestTheCLIKeepsItsKeyDirSigner(t *testing.T) {
+	t.Parallel()
+	broker := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
+	rig := newChainRig(t, chainBinary(t), broker)
+	rig.env["AGENT_SECRETS_MACHINE_IDENTITY"] = "token-file"
+	rig.env["CIPHER_TOKEN_FILE"] = filepath.Join(t.TempDir(), "missing")
+	if code, _, _ := rig.use(); code == 0 || len(broker.requestsSignedBy()) != 0 {
+		t.Fatal("the CLI used a credential before the key-directory signer was installed")
+	}
+	writeSessionFiles(t, rig.keyDir(), "launcher-enrollment")
+	rig.mustUse()
+	if signed := broker.requestsSignedBy(); !slices.Equal(signed, []string{"launcher-enrollment"}) {
+		t.Fatalf("request signers = %v, want the key-directory enrollment", signed)
+	}
+	if exchanges := len(broker.exchanged()); exchanges != 0 {
+		t.Fatalf("key-directory signer made %d exchanges", exchanges)
+	}
+}
+
 // useArgs is the use command whose child prints the length of the value it was given.
 var useArgs = []string{"TEST_KEY", "--wait", "0s", "--", "sh", "-c", "echo ${#TEST_KEY}"}
 
@@ -615,6 +634,34 @@ func TestUseCommandOutsideASessionReachesTheMachineSource(t *testing.T) {
 			}
 			r.assertMachineCache()
 		})
+	}
+}
+
+// TestUseCommandUnderTheServiceBrokerNamingNoSessionStopsBeforeTheMachine: a process under omp's
+// service broker for which the helper names no session (its OMP_SERVICE_REQUESTER names no live
+// omp process in a registered session) is refused with SERVICE_SESSION_UNKNOWN, which stops the
+// command, unlike NOT_A_SESSION above: the machine source, which this rig's metadata server and
+// broker would serve, is never asked, so a service of one session never acts as the machine either.
+func TestUseCommandUnderTheServiceBrokerNamingNoSessionStopsBeforeTheMachine(t *testing.T) {
+	t.Parallel()
+	binary := chainBinary(t)
+	settings := storeSettings("gcp", "agent-secrets-vm")
+	settings["kinds"] = fakeSettingsKinds
+	broker := newChainBroker(t, settings)
+	r := newChainRig(t, binary, broker)
+	metadata := r.withMetadata()
+	says := `pid 5 runs under omp's service broker (pid 4), which runs the services of every omp session in its project, so it signs only as the session of the omp process that asked for the service, which its own OMP_SERVICE_REQUESTER names, and that process (pid 3) is in no session registered with this helper`
+	sock, _ := fakeHelper(t, helper.Response{Code: helper.CodeServiceSession, Error: says})
+	r.env["AGENT_SECRETS_HELPER_SOCK"] = sock
+	code, stdout, stderr := r.use()
+	if code == 0 || stdout != "" {
+		t.Fatalf("exit %d, stdout %q; want the command stopped and nothing run (stderr %q)", code, stdout, stderr)
+	}
+	if !strings.Contains(stderr, helper.CodeServiceSession) || !strings.Contains(stderr, says) {
+		t.Fatalf("stderr %q; want the helper's %s and its reason", stderr, helper.CodeServiceSession)
+	}
+	if got := machineExchanges(broker); len(got) != 0 || broker.enrolled() != 0 || metadata.TotalRequests() != 0 {
+		t.Fatalf("the broker saw machine exchanges %v and %d enrollments, the metadata server %d requests; want none", got, broker.enrolled(), metadata.TotalRequests())
 	}
 }
 

@@ -57,6 +57,12 @@ func isLegionHandoffSubject(subject string) bool {
 // (sendHandler) and the agent delivery's (offerAgentDeliveryToLegion). nil records nothing, and a
 // hand-off that reads no entry, one it does not attempt (mayHandOff) or one on a registry that is
 // not open, records nothing either.
+// hold is the private rule of the request a send names its target session in
+// (privateProjects.holdOf), nil for every other hand-off: a session's entry the registry holds is
+// refused before anything is handed off or read further where it works for a private project the
+// request's broker token does not name (privateHold.agentRefusal), and the send answers it as a
+// session no listener has heard of; while the hold may hide anything, an entry the hand-off could
+// not read is errLegionEntryUnread.
 type legionHandoffTarget struct {
 	envelope    contracts.Envelope
 	session     string
@@ -65,7 +71,15 @@ type legionHandoffTarget struct {
 	optedOut    bool
 	confirmMiss func() bool
 	read        *legionEntryRead
+	hold        *privateHold
 }
+
+// errLegionEntryUnread is a hand-off's answer, for a send held to the private rule while the rule
+// may hide anything (privateHold.mayHide), for a target whose Legion agent registry entry it could
+// not read: the registry is not open, or its read or role-index scan failed, a refused read among
+// them. The send route answers it 503 with Retry-After: 1 whatever the read's failure, before
+// anything is stored, handed off or woken, and logs that failure apart.
+var errLegionEntryUnread = errors.New("the listener could not read the target's Legion agent registry entry, which says whose agent it is")
 
 // legionHandoff hands a stopped Legion agent's message to its daemon. A nil one hands nothing off.
 type legionHandoff struct {
@@ -143,24 +157,49 @@ type legionHandedOff struct {
 //
 // It answers the hand-off it published (listenerwire.LegionHandoff, the body the daemon's hand-off
 // reader decodes) with the stream's verdict on it, or nil when one of those does not hold, in
-// which case the caller answers as it did before hand-off. A registry it cannot read, the session
-// registry included, and a Legion agent registry record that does not decode are each logged at
-// WARN, with the session or the role token the read was for, and answered nil the same way, and so
-// is a role's newest entry that names another project than its role token (answeringAgent). A
-// Legion agent registry whose bucket is not open is answered nil with no line of its own: its open
+// which case the caller answers as it did before hand-off. For a send held to the private rule
+// while that rule may hide anything (target.hold), a Legion agent registry that is not open, and
+// an entry it could not read, are errLegionEntryUnread instead, since the entry is what says whose
+// agent the target is. For every other caller, a registry it cannot read, the session registry
+// included, and a Legion agent registry record that does not decode are each logged at WARN, with
+// the session or the role token the read was for, and answered nil the same way, and so is a
+// role's newest entry that names another project than its role token (answeringAgent); a Legion
+// agent registry whose bucket is not open is answered nil with no line of its own, since its open
 // logged the ERROR that names it (legionAgentRegistry.open). A session or a role the registry holds
 // no entry for, which is every session that is not a Legion agent's, a project that does not
 // answer, and a session that is not gone are normal answers, and nothing is logged for them. The
-// error is a publish that failed. The publish carries a MsgId built from the envelope's dedupe key,
+// error is otherwise a publish that failed. The publish carries a MsgId built from the envelope's dedupe key,
 // so the copies every listener's durable hands off for one bus message, and a send repeated under
 // one idempotency key, are stored once, and every copy after the first is answered duplicate. A
 // copy that meets an earlier one still in process under that MsgId is published again until the
 // stream names that copy, answered duplicate, or ctx ends (publishPastInProcess).
 func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandoffTarget) (*legionHandedOff, error) {
-	if !h.mayHandOff(target) {
+	// A send held to the private rule reads the target's entry even where it hands nothing off -
+	// one that opted out of the hand-off - since the wake it then reports reads that entry too
+	// (target.read) and would resume an agent the sender may not see.
+	handsOff := h.mayHandOff(target)
+	if !handsOff && (h == nil || target.hold == nil) {
 		return nil, nil
 	}
+	// The entry is what says whose agent the session is, so while the hold may hide anything an
+	// entry it could not read is the retryable failure, before any fallback that stores, answers
+	// or wakes; a service credential's send keeps the fallback below.
+	held := target.hold.mayHide()
+	if held && h.agents.store() == nil {
+		return nil, fmt.Errorf("%w: %w", errLegionEntryUnread, errLegionRegistryNotOpen)
+	}
 	agent, answers, err := h.answeringAgent(ctx, target)
+	if held && agent == nil && err != nil {
+		return nil, fmt.Errorf("%w: %w", errLegionEntryUnread, err)
+	}
+	if agent != nil {
+		if refusal := target.hold.agentRefusal(*agent); refusal != nil {
+			return nil, refusal
+		}
+	}
+	if !handsOff {
+		return nil, nil
+	}
 	if err != nil {
 		// The topic names a role-marked send's target session and not its role, so the line names
 		// the session or the role token the registry was read for as well.
@@ -443,12 +482,15 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 // the send. A registry it cannot read answers false too, logged at WARN with the session as the
 // send's hand-off logs it, so the lookup answers as it did before the field and never with an
 // error of the registry's.
-func (h *legionHandoff) handsOffSession(ctx context.Context, sessionID string, state session.State) bool {
-	target := legionHandoffTarget{session: sessionID}
+func (h *legionHandoff) handsOffSession(ctx context.Context, sessionID string, state session.State, hold *privateHold) bool {
+	target := legionHandoffTarget{session: sessionID, hold: hold}
 	if notGone(state) || !h.mayHandOff(target) {
 		return false
 	}
-	_, answers, err := h.answeringAgent(ctx, target)
+	agent, answers, err := h.answeringAgent(ctx, target)
+	if agent != nil && target.hold.agentRefusal(*agent) != nil {
+		return false
+	}
 	if err != nil {
 		h.logger.Warn("listener could not read the legion agent registry for a session lookup's handoff; answering it false",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
