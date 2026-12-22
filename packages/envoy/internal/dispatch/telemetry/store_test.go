@@ -13,13 +13,14 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 var sharedStore telemetrytest.SharedStore
 
 func TestMain(m *testing.M) {
-	status := m.Run()
+	status := testwait.Run(m)
 	if err := sharedStore.Close(); err != nil {
 		fmt.Fprintln(os.Stderr, "remove the shared event store:", err)
 		status = 1
@@ -32,6 +33,17 @@ func TestMain(m *testing.M) {
 func migratedStore(t *testing.T) *telemetrytest.Store {
 	t.Helper()
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	store.Migrate(t)
+	store.GrantReaders(t)
+	return store
+}
+
+// migratedStoreWith is migratedStore on servers of its own, which telemetrytest.Start makes with
+// options: for a test whose store needs another size than the shared servers'
+// (telemetrytest.Options.ClickHouseMemory).
+func migratedStoreWith(t *testing.T, options telemetrytest.Options) *telemetrytest.Store {
+	t.Helper()
+	store := telemetrytest.Start(t, options)
 	store.Migrate(t)
 	store.GrantReaders(t)
 	return store

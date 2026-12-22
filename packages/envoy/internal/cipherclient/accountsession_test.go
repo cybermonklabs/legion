@@ -55,8 +55,9 @@ func TestAnAccountSessionRefusesAPlainHTTPBrokerOnTheNetwork(t *testing.T) {
 // after the broker ended the session, whether the request or the renewal found that out, and
 // beside the error of a request that failed on the new session. A release from the live session
 // does not say it, renewed or not.
+//
+//nolint:paralleltest // t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
 func TestAnAccountSessionReleaseSaysWhetherItRegisteredTheSession(t *testing.T) {
-	// Not parallel: t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
 	const name = "PROFILE_A"
 	rig := accountsessiontest.NewRig(t, sessionAccount)
 	session := newAccountSession(t, rig)
@@ -107,8 +108,9 @@ func TestAnAccountSessionReleaseSaysWhetherItRegisteredTheSession(t *testing.T) 
 // session it enrolled stays live until its lease lapses, and the broker refuses that session's
 // renewal ENROLLMENT_NOT_LIVE. So the grant after the credential ended trades again with a new key,
 // which mints a new credential, registers a session under it, and is released.
+//
+//nolint:paralleltest // t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
 func TestAnAccountSessionRegistersAgainOnceItsCredentialEnds(t *testing.T) {
-	// Not parallel: t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
 	const name = "PROFILE_A"
 	rig := accountsessiontest.NewRig(t, sessionAccount)
 	session := newAccountSession(t, rig)
@@ -130,8 +132,9 @@ func TestAnAccountSessionRegistersAgainOnceItsCredentialEnds(t *testing.T) {
 
 // A request the broker holds for an approver is cancelled by the session that made it, and the
 // grant is an error saying so; a request the broker grants is not cancelled.
+//
+//nolint:paralleltest // t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
 func TestAnAccountSessionCancelsARequestTheBrokerHoldsForAnApprover(t *testing.T) {
-	// Not parallel: t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
 	rig := accountsessiontest.NewRig(t, sessionAccount)
 	rig.Hold("PROFILE_HELD")
 	session := newAccountSession(t, rig)
@@ -153,8 +156,9 @@ func TestAnAccountSessionCancelsARequestTheBrokerHoldsForAnApprover(t *testing.T
 // context lives: once that ends it answers its context's error, holding nothing, long before the
 // holder's trade could give up (tradeTimeout), and the call that holds the session is released
 // once the broker answers its trade.
+//
+//nolint:paralleltest // t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
 func TestAnAccountSessionWaiterGivesUpWithItsContext(t *testing.T) {
-	// Not parallel: t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
 	rig := accountsessiontest.NewRig(t, sessionAccount)
 	session := newAccountSession(t, rig)
 	taken, resume := rig.StallTrades()
