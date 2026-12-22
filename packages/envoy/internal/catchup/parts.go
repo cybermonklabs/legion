@@ -236,7 +236,7 @@ func (s *Service) contextManifest(ctx context.Context, sid, cid string, verb lis
 		if landed.stale {
 			continue
 		}
-		if commit, found, err := s.committedChange(ctx, conn, h, landed, request.Change, nil); err != nil || found {
+		if commit, found, err := s.committedChange(ctx, conn, h, request.Change, nil); err != nil || found {
 			return commit, nil, err
 		}
 		break

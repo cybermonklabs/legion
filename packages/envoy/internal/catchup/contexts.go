@@ -106,13 +106,11 @@ func (s *Service) inForce(ctx context.Context, conn *bus.Client, sid, cid string
 	}
 }
 
-// changePosition is where h's newest change took effect on its head subject: the landing of h
-// itself when h is that change's own record (contextstate.OwnRecord), else the change's own record,
-// 0 when the stream holds none of it.
-func (s *Service) changePosition(ctx context.Context, conn *bus.Client, h head, landed landing) (uint64, error) {
-	if contextstate.OwnRecord(h.value, h.revision) && landed.seq != 0 {
-		return landed.seq, nil
-	}
+// changePosition is where h's newest change took effect on its head subject: the change's own record,
+// the first record of it from the registration in force's position on (ownRecordOf), 0 when the
+// stream holds none of it. h's own landing is no answer: after a restore of ENVOY_NOTIFICATIONS the
+// new epoch's source lands h again, later than the first copy that the stream still holds.
+func (s *Service) changePosition(ctx context.Context, conn *bus.Client, h head) (uint64, error) {
 	_, subject, err := headSubjects(h.sid, h.cid)
 	if err != nil {
 		return 0, err
@@ -685,7 +683,7 @@ func (s *Service) prepareAcceptedHeads(ctx context.Context, conn *bus.Client, si
 			return nil, errHeadMoved
 		}
 		if h.retiredHead() {
-			seq, err := s.changePosition(ctx, conn, h, landed)
+			seq, err := s.changePosition(ctx, conn, h)
 			if err != nil {
 				return nil, err
 			}
@@ -1061,7 +1059,7 @@ func (s *Service) changeStep2(ctx context.Context, conn *bus.Client, sid, cid, c
 	if c.class.Kind == ClassRegistered {
 		resolved = &c.class.Pair
 	}
-	if commit, found, err := s.committedChange(ctx, conn, c.head, c.landed, change, resolved); err != nil || found {
+	if commit, found, err := s.committedChange(ctx, conn, c.head, change, resolved); err != nil || found {
 		return step2{commit: commit, answered: true}, err
 	}
 	if retirement && c.class.Kind == ClassUnknown {
@@ -1095,7 +1093,7 @@ func (s *Service) retirementOverLost(ctx context.Context, conn *bus.Client, h he
 	if err != nil || landed.stale {
 		return step2{again: landed.stale}, err
 	}
-	if commit, found, err := s.committedChange(ctx, conn, h, landed, change, nil); err != nil || found {
+	if commit, found, err := s.committedChange(ctx, conn, h, change, nil); err != nil || found {
 		return step2{commit: commit, answered: true}, err
 	}
 	return step2{c: classification{head: h, landed: landed, class: Class{Kind: ClassUnknown, Row: 2}}}, nil
@@ -1222,20 +1220,14 @@ func (s *Service) commitChange(ctx context.Context, conn *bus.Client, h head, va
 	return commitAnswer(value.Change.ID, landed.seq, *resolved, value.Registration.Watermark), true, nil
 }
 
-// committedChange is the commit answer of change when h's context committed it, at its own record
-// (contextstate.OwnRecord): h's own landing when h is that record, else the own record from the
-// stream's first sequence on. Its pair is the registration's resolved pair where step 2 resolved
-// h's registration to one, else the pair the resolver gives the registration the own record repeats
-// (foundAnswer), whose unknown or unavailable is the answer, found. A change whose own record the
-// stream no longer holds is found nowhere, and is applied again against the head in force.
-func (s *Service) committedChange(ctx context.Context, conn *bus.Client, h head, landed landing, change string, resolved *native.ContextRetirementPair) (native.ContextCommitAnswer, bool, error) {
-	if h.change() == change && contextstate.OwnRecord(h.value, h.revision) && landed.seq != 0 {
-		if resolved != nil {
-			return commitAnswer(change, landed.seq, *resolved, h.value.Registration.Watermark), true, nil
-		}
-		commit, err := s.foundAnswer(ctx, conn, h, change, landed.seq, h.value.Registration)
-		return commit, true, err
-	}
+// committedChange is the commit answer of change when h's context committed it, at its own record,
+// the first record of it from the stream's first sequence on (ownRecordOf): never h's own landing,
+// which after a restore of ENVOY_NOTIFICATIONS can be a later copy that the new epoch's source lands
+// again. Its pair is the registration's resolved pair where step 2 resolved h's registration to one
+// and h is the change's commit, else the pair the resolver gives the registration the own record
+// repeats (foundAnswer), whose unknown or unavailable is the answer, found. A change whose own record
+// the stream no longer holds is found nowhere, and is applied again against the head in force.
+func (s *Service) committedChange(ctx context.Context, conn *bus.Client, h head, change string, resolved *native.ContextRetirementPair) (native.ContextCommitAnswer, bool, error) {
 	_, subject, err := headSubjects(h.sid, h.cid)
 	if err != nil {
 		return native.ContextCommitAnswer{}, false, err
@@ -1243,6 +1235,9 @@ func (s *Service) committedChange(ctx context.Context, conn *bus.Client, h head,
 	record, found, err := s.ownRecordOf(ctx, conn, h, subject, change, 1)
 	if err != nil || !found {
 		return native.ContextCommitAnswer{}, false, err
+	}
+	if resolved != nil && h.change() == change && contextstate.OwnRecord(h.value, h.revision) {
+		return commitAnswer(change, record.seq, *resolved, h.value.Registration.Watermark), true, nil
 	}
 	commit, err := s.foundAnswer(ctx, conn, h, change, record.seq, record.value.Registration)
 	return commit, true, err
@@ -1285,7 +1280,7 @@ func (s *Service) unregistered(ctx context.Context, conn *bus.Client, h head, ch
 	if landed.stale {
 		return native.ContextCommitAnswer{}, refusedWith(listenerwire.CatchupRefusalUnavailable)
 	}
-	position, err := s.changePosition(ctx, conn, h, landed)
+	position, err := s.changePosition(ctx, conn, h)
 	if err != nil {
 		return native.ContextCommitAnswer{}, err
 	}

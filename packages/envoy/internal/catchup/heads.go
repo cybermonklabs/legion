@@ -158,7 +158,7 @@ type headRecord struct {
 
 // change is the change id the record's head names, "" for a creation record or a marker. A
 // confirmation, a witness record, a collection record and a loss mark repeat the change before
-// them, so a change's own record (contextstate.OwnRecord) is the first record that names it.
+// them, and none of them is that change's own record (contextstate.OwnRecord).
 func (r headRecord) change() string {
 	if r.value == nil {
 		return ""
@@ -273,16 +273,20 @@ func (s *Service) firstRecordOf(ctx context.Context, conn *bus.Client, h head, s
 	}
 }
 
-// ownRecordOf is change's own record on subject at or after from (contextstate.OwnRecord). Its own
-// record comes before every record that repeats it, so when the first record that names change is a
-// repeat, the stream no longer holds the record at which change took effect, and change has no
-// record.
+// ownRecordOf is change's own record on subject at or after from (contextstate.OwnRecord), the first
+// record of change that is no repeat. Repeats of a commit whose own record has left can come before
+// a later commit of change, which a retry made once that record had left, so the search passes them.
 func (s *Service) ownRecordOf(ctx context.Context, conn *bus.Client, h head, subject, change string, from uint64) (headRecord, bool, error) {
-	r, found, err := s.firstRecordOf(ctx, conn, h, subject, change, from)
-	if err != nil || !found || !contextstate.OwnRecord(r.value, r.revision) {
-		return headRecord{}, false, err
+	for {
+		r, found, err := s.firstRecordOf(ctx, conn, h, subject, change, from)
+		if err != nil || !found {
+			return headRecord{}, false, err
+		}
+		if contextstate.OwnRecord(r.value, r.revision) {
+			return r, true, nil
+		}
+		from = r.seq + 1
 	}
-	return r, true, nil
 }
 
 // indexedRecordOf is firstRecordOf through the replica's index. stale reports a hit the stream no

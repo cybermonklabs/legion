@@ -181,10 +181,11 @@ func TestALossMarkACollectionRecordAndARecordWithNoHeadTakeNoEffect(t *testing.T
 	}
 }
 
-// A change's own record is the commit that first wrote it, whose change identity names no other
-// revision, whether or not it carries lost: a retirement over a head that carries lost keeps it. A
-// loss mark, a confirmation, a witness record and a collection record that repeat that change are
-// none of them its own record, since each names the commit's revision.
+// A change's own record is the commit that first wrote it, whose change revision is null, whether or
+// not it carries lost: a retirement over a head that carries lost keeps it. A loss mark, a
+// confirmation, a witness record and a collection record that repeat that change are none of them
+// its own record, since each names the commit's revision, also a loss mark that a restore of the
+// bucket, which reuses revisions, writes at the very revision it names.
 func TestAChangesOwnRecordIsItsCommitWhetherOrNotItCarriesLost(t *testing.T) {
 	retirement := headValue()
 	retirement.Status, retirement.StatusBefore = listenerwire.CatchupStatusRetired, listenerwire.CatchupStatusRegistered
@@ -212,6 +213,7 @@ func TestAChangesOwnRecordIsItsCommitWhetherOrNotItCarriesLost(t *testing.T) {
 		{"the retirement's commit, which keeps lost", retirement, 30, true},
 		{"the retirement's commit with no lost member", unlost, 30, true},
 		{"a loss mark that repeats it", loss, 31, false},
+		{"a loss mark at the reused revision it names", loss, 30, false},
 		{"a confirmation that repeats it", confirmation, 32, false},
 		{"a witness record that repeats it", witness, 33, false},
 		{"a collection record that repeats it", collection, 34, false},
@@ -244,5 +246,24 @@ func TestARetirementThatKeepsLostBecomesTheRecordInForce(t *testing.T) {
 		if got, ok := contextstate.InForceAt(records, row.at); !ok || got.Seq != row.want {
 			t.Errorf("in force at %d = %d, %v; want the record at %d", row.at, got.Seq, ok, row.want)
 		}
+	}
+}
+
+// A loss mark that a restore of the bucket writes at the very revision it names, which a restore
+// reuses, takes no effect: it repeats the follow F, so the unfollow G after F stays in force.
+func TestALossMarkAtTheRevisionItNamesTakesNoEffect(t *testing.T) {
+	registration := headValue()
+	registration.Registration.Identity.Revision, registration.Change.Identity.Revision = nil, nil
+	follow := registration
+	contextstate.NameRevisions(&follow, 10)
+	follow.Change = listenerwire.CatchupHeadChange{ID: strings.Repeat("f", 32), Identity: listenerwire.CatchupHeadIdentity{Origin: "context-records-1"}, Kind: listenerwire.CatchupChangeFollow, Topics: []listenerwire.CatchupHeadTouch{}}
+	unfollow := follow
+	unfollow.Change = listenerwire.CatchupHeadChange{ID: strings.Repeat("u", 32), Identity: listenerwire.CatchupHeadIdentity{Origin: "context-records-1"}, Kind: listenerwire.CatchupChangeUnfollow, Topics: []listenerwire.CatchupHeadTouch{}}
+	loss := follow
+	contextstate.NameRevisions(&loss, 20)
+	loss.Lost = listenerwire.CatchupLostKept
+	records := []listenerwire.CatchupResolutionRecord{{Seq: 10, Revision: 10, Head: &registration}, {Seq: 20, Revision: 20, Head: &follow}, {Seq: 30, Revision: 30, Head: &unfollow}, {Seq: 40, Revision: 20, Head: &loss}}
+	if got, ok := contextstate.InForceAt(records, 40); !ok || got.Seq != 30 {
+		t.Errorf("in force after the loss mark at the revision it names = %d, %v; want the unfollow at 30", got.Seq, ok)
 	}
 }

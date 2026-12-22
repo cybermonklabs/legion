@@ -3,13 +3,15 @@ package contextstate
 import "github.com/sjawhar/envoy/listenerwire"
 
 // OwnRecord reports whether head, held at revision physical, is the record its newest change was
-// first written as: no collection record, and a change identity whose revision is null or names
-// physical itself. Every rewrite of a head names the revision of the commit it repeats, so a
-// confirmation, a witness record, a loss mark, a collection record and a replay are never the
-// commit's own record, though the reducer can take one as the change in force. A lost member does
-// not decide it: a commit keeps the lost member it finds, as a retirement over a lost head does.
+// first written as: no collection record, and a change revision that is null. Every rewrite of a
+// head names the revision of the commit it repeats, so a confirmation, a witness record, a loss mark,
+// a collection record and a replay are never the commit's own record, though the reducer can take
+// one as the change in force. A named revision equal to physical decides nothing: a restore of the
+// bucket reuses revisions, so it can write a loss mark at the very revision the mark names. A lost
+// member does not decide it either: a commit keeps the lost member it finds, as a retirement over a
+// lost head does.
 func OwnRecord(head *listenerwire.CatchupContextHead, physical uint64) bool {
-	return head != nil && head.Collect == nil && Revision(head.Change.Identity, physical) == physical
+	return head != nil && head.Collect == nil && head.Change.Identity.Revision == nil
 }
 
 // Reducer applies a head subject's records in order. A record takes effect when its change's

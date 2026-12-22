@@ -800,6 +800,23 @@ func TestARetriedRemovalAfterAFollowAgainChangesNothing(t *testing.T) {
 	})
 }
 
+// A retried removal whose context holds its derived unfollow D as the head's newest change, under a
+// later loss mark that repeats D at the very revision the mark names, as a restore of the bucket
+// that reuses revisions writes it, answers D's own record's sequence: a loss mark is no change's own
+// record, so its landing names no commit.
+func TestARetriedRemovalUnderALossMarkAtItsRevisionAnswersItsOwnRecord(t *testing.T) {
+	d := newDispatchCase(t, rigConfig{}, replicaConfig{})
+	c := d.r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic, betaTopic)
+	request := removal(rigSession, newChangeID(), alphaTopic)
+	answer := d.remove(request)
+	seq := unfollowedBy(t, c, derivedOf(t, request.Change, c), []string{alphaTopic}, []string{betaTopic})
+	removedFrom(t, "the removal", request, answer, 1, seq)
+	lossMarkAtItsRevision(t, d.r, c, listenerwire.CatchupLostKept)
+	retry := again(request)
+	removedFrom(t, "the retry under the loss mark at its revision", retry, d.remove(retry), 1, seq)
+}
+
 // Dispatch's removal matches each named topic in each of its forms (contracts.TopicForms), never as
 // one string: a context activated from a transfer whose topic key names an issue topic in its old
 // form follows that form, and Dispatch's removal of the topic's project form commits the context's
