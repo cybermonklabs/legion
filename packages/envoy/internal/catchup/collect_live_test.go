@@ -316,15 +316,34 @@ func TestCollectionCASLossEndsTheAttemptBeforeAnyDelete(t *testing.T) {
 
 // A change that stores again a text after the collection record, while the collector's delete of
 // that text is in flight, keeps it: the delete is conditional on the revision the step read again.
+// So does the follower index key of a topic the context left more than 72 hours ago, whose text the
+// collector stored again for the registration's accepted set, when the follow follows that topic
+// again while the text is young: the follow leaves the young text and stores the key again, and a
+// delete of the key conditional on the revision read before the change, sent once the follow has
+// committed as the collector sends its deletes, is refused, and the key still names the context.
+// The server stamps each stored time with the wall clock, so the replica's clock is held through
+// the follow at an instant at which the text is younger than 24 hours and the key older.
 func TestCollectionDeletesLoseToAChangeAfterTheCollectionRecord(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now})
+	var held atomic.Pointer[time.Time]
+	a := r.start("a", 0, replicaConfig{now: func() time.Time {
+		if at := held.Load(); at != nil {
+			return *at
+		}
+		return clock.now()
+	}})
 	c := r.contextOf(1, rigSession, 0)
-	c.registered()
 	const topic = "notifications.test.collect.reclaimed"
 	key := collectionTopic(t, c.ctx, topic)
 	r.writer.WriteKey(key, []byte(topic), 0)
+	const left = "notifications.test.collect.left"
+	c.registered(left)
+	c.unfollowed(left)
+	follower, _ := indexKeysOf(t, c, left, false)
+	chosen := collectionPresent(t, r, follower)
+	leftText := collectionTopic(t, c.ctx, left)
+	registeredText := collectionPresent(t, r, leftText)
 	clock.advance(73 * time.Hour)
 	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
 	attempt := collectionAttempt(t, collector, c.ctx)
@@ -336,8 +355,22 @@ func TestCollectionDeletesLoseToAChangeAfterTheCollectionRecord(t *testing.T) {
 	if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Collect == nil {
 		t.Fatalf("the collector deletes a text before its collection record: %+v", h)
 	}
-	c.followed(topic)
+	young := collectionPresent(t, r, leftText)
+	if young.Sequence == registeredText.Sequence {
+		t.Fatalf("the collector left the accepted set's text of %s at %d, want it stored again", left, young.Sequence)
+	}
+	at := young.Time.Add(24*time.Hour - young.Time.Sub(chosen.Time)/2)
+	held.Store(&at)
+	c.followed(topic, left)
+	held.Store(nil)
+	if text := collectionPresent(t, r, leftText); text.Sequence != young.Sequence {
+		t.Fatalf("the follow stored the young text of %s again at %d, want it left at %d", left, text.Sequence, young.Sequence)
+	}
 	before := collectionPresent(t, r, key)
+	marker := bus.SubjectWrite{Subject: chosen.Subject, Header: map[string][]string{"KV-Operation": {"DEL"}, "Nats-TTL": {"72h"}}}
+	if _, err := (&bus.Client{Conn: r.operator}).PublishIfLastSubjectSequence(testnats.Context(t), catchuptest.ContextRecordsStream, marker, "", chosen.Sequence); !errors.Is(err, bus.ErrWrongLastSequence) {
+		t.Errorf("the delete of the follower index key %s at %d, its revision before the follow, was answered %v; want it refused", follower, chosen.Sequence, err)
+	}
 	deleting.Release()
 	if err := testwait.Receive(t, "the collection step's end", done); err != nil {
 		t.Fatal(err)
@@ -345,6 +378,9 @@ func TestCollectionDeletesLoseToAChangeAfterTheCollectionRecord(t *testing.T) {
 	after := collectionPresent(t, r, key)
 	if before.Sequence != after.Sequence {
 		t.Fatalf("late delete replaced the committed follow's text: before %d, after %d", before.Sequence, after.Sequence)
+	}
+	if sid, ctx, err := listenerwire.DecodeCatchupFollowerIndex(follower, collectionPresent(t, r, follower).Data); err != nil || sid != c.sid || ctx != c.ctx {
+		t.Errorf("the follower index key of the topic followed again names %s.%s (%v), want the context %s.%s", sid, ctx, err, c.sid, c.ctx)
 	}
 }
 
@@ -1548,7 +1584,8 @@ func TestCollectionRestoresAKeyDeletedAfterStepTwoReadIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	firstRefresh := status.LastSequence + 1
+	// Step 1 stores the text and its follower index key in one batch, whose commit is the key.
+	firstRefresh := status.LastSequence + 2
 	firstAck := a.pinned.WithholdPublishAck(catchuptest.ContextRecordsStream, firstRefresh)
 	defer firstAck.Release()
 	clock.advance(73 * time.Hour)
@@ -1980,9 +2017,9 @@ func TestCollectionHeadDeleteWhoseAcknowledgementIsLostIsReadBack(t *testing.T) 
 	}
 }
 
-// A store of a context's key whose acknowledgement is lost is resolved by reading the key back:
-// the next attempt reads a new G, finds the head key and the key it stored, and stores nothing
-// more.
+// A part request's store of a topic text with its follower index key, whose batch's acknowledgement
+// is lost, is resolved by reading the keys back: the next attempt reads the head and both keys
+// again, finds them stored, and stores nothing more.
 func TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{})
@@ -1993,7 +2030,8 @@ func TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ack := a.pinned.WithholdPublishAck(catchuptest.ContextRecordsStream, before.LastSequence+1)
+	stored := before.LastSequence + 2
+	ack := a.pinned.WithholdPublishAck(catchuptest.ContextRecordsStream, stored)
 	defer ack.Release()
 	const topic = "notifications.test.collect.lost.acknowledgement"
 	type partResult struct {
@@ -2022,15 +2060,16 @@ func TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack(t *testing.T) {
 	case <-testnats.Context(t).Done():
 		t.Fatal("the part request did not resolve its unacknowledged store")
 	}
-	if msg := collectionPresent(t, r, collectionTopic(t, c.ctx, topic)); msg.Sequence != before.LastSequence+1 {
-		t.Fatalf("the text is at %d, want the unacknowledged store at %d", msg.Sequence, before.LastSequence+1)
+	follower, _ := indexKeysOf(t, c, topic, false)
+	if text, f := collectionPresent(t, r, collectionTopic(t, c.ctx, topic)), collectionPresent(t, r, follower); text.Sequence != before.LastSequence+1 || f.Sequence != stored {
+		t.Fatalf("the text is at %d and its follower index key at %d, want the unacknowledged batch at %d and %d", text.Sequence, f.Sequence, before.LastSequence+1, stored)
 	}
 	after, err := client.StreamStatus(testnats.Context(t), catchuptest.ContextRecordsStream, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after.LastSequence != before.LastSequence+1 {
-		t.Fatalf("the part request stored again after its unacknowledged store: last sequence %d, want %d", after.LastSequence, before.LastSequence+1)
+	if after.LastSequence != stored {
+		t.Fatalf("the part request stored again after its unacknowledged batch: last sequence %d, want %d", after.LastSequence, stored)
 	}
 }
 
@@ -2170,20 +2209,22 @@ func headerBlockBytes(header map[string][]string) int {
 // subject and its revision as their expectation, no expectation of the bucket stream's last sequence
 // and no Envoy-Context-Head: read back from the stores, each header block, its revision at 20
 // digits, stays within R7's 256 bytes and the expectation's line of at most 2,048 bytes, also at the
-// session-id bound of 1,905 bytes. A staged part names its head key's subject in
-// Envoy-Context-Head, and its block stays within the same bound at the session-id bound. The head
-// a registration writes in its slot record's batch, read back at the session-id bound, carries the
-// batch's headers, and its block stays within the 512 bytes of a message in a batch, every number
-// in it at 20 digits; so does the head an activation writes in its slot record's batch at the
-// session-id bound, and that batch's slot record, which carries the latch of the activated
-// transfer at the move's place. The head key's TTL deletion marker expects its own key at the
-// collection record's revision alone, and its block stays within the 256 bytes of an unsourced
-// record, as does the block of each other value catch-up stores, every number in it at 20 digits: a
-// registration's confirmation, a follow's and a retirement's head, a creation record, a staged part
-// at this rig's session id and a fallback sync. The marker's sourced record in ENVOY_NOTIFICATIONS
-// carries no condition, since a source strips every Nats-Expected- header, and its header block and
-// stored size, also at the native session-id bound and a 20-digit revision, stay within the sourced
-// header's 4,608 bytes and the 91,250 bytes a head write is charged at most.
+// session-id bound of 1,905 bytes. So does each of a topic's follower and pattern index keys at the
+// session-id bound, stored in one batch with the topic's text, its batch's headers included. A
+// staged part names its head key's subject in Envoy-Context-Head, and its block stays within the
+// same bound at the session-id bound. The head a registration writes in its slot record's batch,
+// read back at the session-id bound, carries the batch's headers, and its block stays within the 512
+// bytes of a message in a batch, every number in it at 20 digits; so does the head an activation
+// writes in its slot record's batch at the session-id bound, and that batch's slot record, which
+// carries the latch of the activated transfer at the move's place. The head key's TTL deletion
+// marker expects its own key at the collection record's revision alone, and its block stays within
+// the 256 bytes of an unsourced record, as does the block of each other value catch-up stores, every
+// number in it at 20 digits: a registration's confirmation, a follow's and a retirement's head, a
+// creation record, a staged part at this rig's session id and a fallback sync. The marker's sourced
+// record in ENVOY_NOTIFICATIONS carries no condition, since a source strips every Nats-Expected-
+// header, and its header block and stored size, also at the native session-id bound and a 20-digit
+// revision, stay within the sourced header's 4,608 bytes and the 91,250 bytes a head write is
+// charged at most.
 func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 	const (
 		unsourcedHeaderMax = 256
@@ -2207,11 +2248,12 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 	authority, _ := native.ContextAuthorityKey(c.sid, c.ctx, 0)
 	authorityPart := collectionPresent(t, r, authority)
 	long := r.contextClient(1, longest, "person", catchuptest.CopyProject)
+	const longPattern = "notifications.test.collect.*.measured"
 	longHeadKey, _ := native.ContextHeadKey(long.sid, long.ctx)
 	// The bucket keeps one message a key, so the registration's confirmation is held until the head
 	// its slot record's batch wrote has been read back.
 	confirmation := a.pinned.Withhold(catchuptest.HeadKey(t, long.sid, long.ctx), `"stream":"`+r.writer.RegistrationStream()+`"`)
-	longRequest := long.registerRequest(topic)
+	longRequest := long.registerRequest(topic, longPattern)
 	longChallenge := challenged(t, "the registration at the session-id bound", long.registerWith(longRequest))
 	longAnswer := askContextAsync[listenerwire.CatchupRegisterResult](long, listenerwire.CatchupVerbRegister, encode(t, acknowledging(longRequest, longChallenge.Challenge)))
 	testwait.Receive(t, "the confirmation of the registration at the session-id bound", confirmation.Held())
@@ -2249,6 +2291,11 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 		return collectionPresent(t, r, fenceKeyOf(t, c.sid))
 	}
 	fence, longFence := fenced(c), fenced(long)
+	longPatternDigest, _ := native.TopicDigest(longPattern)
+	longPatternTextKey, _ := native.ContextTopicKey(long.sid, long.ctx, longPatternDigest)
+	longFollowerKey, longPatternKey := indexKeysOf(t, long, longPattern, true)
+	longFollower, longPatternIndex := collectionPresent(t, r, longFollowerKey), collectionPresent(t, r, longPatternKey)
+	requireOneBatch(t, "the index keys at the session-id bound", collectionPresent(t, r, longPatternTextKey), longFollower, longPatternIndex)
 	longParts, err := listenerwire.EncodeCatchupAuthorityParts(long.sid, long.scope, false, long.projects)
 	if err != nil {
 		t.Fatal(err)
@@ -2299,6 +2346,8 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 		{"the authority part at the session-id bound", longAuthority, longHead},
 		{"the read fence", fence, headSubject},
 		{"the read fence at the session-id bound", longFence, longHead},
+		{"the follower index key at the session-id bound", longFollower, longHead},
+		{"the pattern index key at the session-id bound", longPatternIndex, longHead},
 	} {
 		if at := requireFencedOn(t, row.name, row.msg, row.head, 1); at >= row.msg.Sequence {
 			t.Errorf("%s at %d expects the head at %d, not one before it", row.name, row.msg.Sequence, at)

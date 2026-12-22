@@ -46,11 +46,12 @@ type Hooks struct {
 	// RecordWriting is called before each conditional write of a context record or a dead-letter
 	// record, after its reads, with the record's subject.
 	RecordWriting func(ctx context.Context, subject string)
-	// BucketWriting is called just before each append of a head key or of a topic text, authority
-	// part or staged part key, after the reads the append is conditional on, with the key's subject.
+	// BucketWriting is called just before each append of a head key or of a topic text, index key,
+	// authority part or staged part key, after the reads the append is conditional on, with the
+	// key's subject; a batch's keys each before the batch.
 	BucketWriting func(ctx context.Context, subject string)
-	// BucketWritten is called once a fenced append of a topic text, authority part or staged part
-	// key is acknowledged, with the key's subject.
+	// BucketWritten is called once a fenced append of a topic text, index key, authority part or
+	// staged part key is acknowledged, with the key's subject.
 	BucketWritten func(ctx context.Context, subject string)
 	// GuardWriting is called before the guard reads the subject of each expect-empty write, with
 	// the write's kind and that subject.

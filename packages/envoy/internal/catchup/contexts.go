@@ -266,23 +266,11 @@ func (s *Service) ensureKey(ctx context.Context, conn *bus.Client, sid, cid, key
 	return s.storeFenced(ctx, conn, sid, cid, key, value, textRestoreAge, headRevision)
 }
 
-// storeTexts stores the text of each of topics of context cid of session sid under the head at
-// headRevision (ensureKey).
+// storeTexts stores the text of each of topics of context cid of session sid with its index keys,
+// one batch for each topic, under the head at headRevision (storeTopic).
 func (s *Service) storeTexts(ctx context.Context, conn *bus.Client, sid, cid string, topics []string, headRevision uint64) error {
 	for _, topic := range topics {
-		text, err := listenerwire.EncodeCatchupTopicText(topic)
-		if err != nil {
-			return err
-		}
-		digest, err := native.TopicDigest(topic)
-		if err != nil {
-			return err
-		}
-		key, err := native.ContextTopicKey(sid, cid, digest)
-		if err != nil {
-			return err
-		}
-		if err := s.ensureKey(ctx, conn, sid, cid, key, text, headRevision); err != nil {
+		if err := s.storeTopic(ctx, conn, sid, cid, topic, headRevision); err != nil {
 			return err
 		}
 	}
@@ -596,10 +584,10 @@ func requestedDigests(request listenerwire.CatchupRegisterRequest, manifest *nat
 	return slices.Compact(digests), nil
 }
 
-// storeRegistration is a registration's step 1 under h: the text of each of topics, the text of
-// each topic h follows that accepted leaves out stored again where it is old (refreshTexts), and
-// each authority part of request's scope (storeAuthority), whose number it answers, each fenced on
-// h's revision.
+// storeRegistration is a registration's step 1 under h: the text of each of topics with its index
+// keys (storeTexts), the text of each topic h follows that accepted leaves out stored again where it
+// is old (refreshTexts), and each authority part of request's scope (storeAuthority), whose number
+// it answers, each fenced on h's revision.
 func (s *Service) storeRegistration(ctx context.Context, conn *bus.Client, h head, request listenerwire.CatchupRegisterRequest, topics, accepted []string) (uint64, error) {
 	if err := s.storeTexts(ctx, conn, h.sid, h.cid, topics, h.revision); err != nil {
 		return 0, err
@@ -1180,13 +1168,14 @@ func (s *Service) retirementOverLost(ctx context.Context, conn *bus.Client, h he
 // changeTopics commits change, a follow or an unfollow of topics by context cid of session sid,
 // and answers its commit answer. The first read of the head comes before step 1, so a change of a
 // context with no registration stores nothing (unregistered). A follow then stores each topic's
-// text (step 1) under that read's head unless the follows after it on that read pass
-// listenerwire.CatchupTopicsMax, so a follow past the limit stores no text; a head moved since that
-// read leaves the texts to step 2. Step 2 (changeStep2) resolves the registration in force and
+// text with its index keys (step 1) under that read's head unless the follows after it on that read
+// pass listenerwire.CatchupTopicsMax, so a follow past the limit stores no text; a head moved since
+// that read leaves the texts to step 2. Step 2 (changeStep2) resolves the registration in force and
 // decides on the revision it classified: a change whose follows after it pass
 // listenerwire.CatchupTopicsMax is refused too_many_topics before it stores anything; any other
-// stores again each text the change touches whose key is older than textRestoreAge, under that
-// revision (storeTexts, refreshTexts), and writes the commit: the head in force with the follows
+// stores again each text the change touches whose key is older than textRestoreAge, and a follow
+// each index key of a topic it follows that is missing or older than that, under that revision
+// (storeTexts, refreshTexts), and writes the commit: the head in force with the follows
 // after the change, each touched topic with whether the context follows it after and followed it
 // just before. A store refused because the head moved, or a commit another write came before,
 // decides again. The first read and step 1 are one attempt, and each turn of step 2 another, each

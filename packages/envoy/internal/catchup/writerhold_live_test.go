@@ -88,16 +88,7 @@ func writerHold(t *testing.T, r *rig, c *contextClient, mark listenerwire.Catchu
 		for ; next < msg.Sequence; next++ {
 			storeBelowHead(t, r, &natsgo.Msg{Subject: holdFiller}, next)
 		}
-		// A stored message keeps the headers of the write that stored it: its conditions, its
-		// publication id and, for a slot record's batch, the batch's, none of which its store
-		// again repeats.
-		header := natsgo.Header{}
-		for name, values := range msg.Header {
-			if !strings.HasPrefix(name, "Nats-Expected") && !strings.HasPrefix(name, "Nats-Batch-") && name != jetstream.MsgIDHeader {
-				header[name] = values
-			}
-		}
-		storeBelowHead(t, r, &natsgo.Msg{Subject: msg.Subject, Header: header, Data: msg.Data}, next)
+		storeBelowHead(t, r, &natsgo.Msg{Subject: msg.Subject, Header: restorableHeader(msg.Header), Data: msg.Data}, next)
 		next++
 	}
 	for ; next < h.Revision; next++ {
@@ -125,6 +116,19 @@ func storeBelowHead(t *testing.T, r *rig, msg *natsgo.Msg, seq uint64) {
 	if err != nil || ack.Sequence != seq {
 		t.Fatalf("writer hold: store %s again at %d: %+v, %v", msg.Subject, seq, ack, err)
 	}
+}
+
+// restorableHeader is header without what binds a message to the stream that first stored it, as a
+// restore of the bucket drops it (kvrecords): every Nats-Expected- header, Nats-Msg-Id and every
+// Nats-Batch- header, which would make the copy a message of an atomic batch.
+func restorableHeader(header map[string][]string) natsgo.Header {
+	kept := natsgo.Header{}
+	for name, values := range header {
+		if !strings.HasPrefix(name, "Nats-Expected") && !strings.HasPrefix(name, "Nats-Batch-") && name != jetstream.MsgIDHeader {
+			kept[name] = values
+		}
+	}
+	return kept
 }
 
 // nextHeadEpoch is the epoch after the newest whose consumer ENVOY_NOTIFICATIONS sources the bucket

@@ -1045,7 +1045,8 @@ func TestAStep2NeitherConfirmsNorLandsOnAnEarlierEpochsRecord(t *testing.T) {
 		if now := r.writer.Head(c.sid, c.ctx); now.Revision != confirmed {
 			t.Errorf("the follow whose landing wait passed landing_wait moved the head from the confirmation at %d to %+v", confirmed, now)
 		}
-		onlyLandingSyncs(t, r, "the follow whose landing wait syncs", before, "$KV."+native.ContextRecordsBucket+"."+collectionTopic(t, c.ctx, alphaTopic))
+		follower, _ := indexKeysOf(t, c, alphaTopic, false)
+		onlyLandingSyncs(t, r, "the follow whose landing wait syncs", before, "$KV."+native.ContextRecordsBucket+"."+collectionTopic(t, c.ctx, alphaTopic), "$KV."+native.ContextRecordsBucket+"."+follower)
 		if earlier, last := sourcedSync(t, r), r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; earlier <= last {
 			t.Fatalf("the newest sync record names %d, not above the bucket's last write %d: no earlier epoch's sync record could have ended the wait", earlier, last)
 		}

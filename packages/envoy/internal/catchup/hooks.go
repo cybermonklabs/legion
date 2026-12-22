@@ -64,12 +64,14 @@ type hooks struct {
 	// it.
 	recordWriting func(ctx context.Context, subject string)
 	// bucketWriting is called by writeHead and storeFenced just before their append to
-	// envoy_context_records, after every read the append is conditional on, with the key's subject:
-	// a test holds the attempt there across a writer hold and restore of the bucket.
+	// envoy_context_records, and by storeTopic for each key of its batch just before the batch,
+	// after every read the append is conditional on, with the key's subject: a test holds the
+	// attempt there across a writer hold and restore of the bucket.
 	bucketWriting func(ctx context.Context, subject string)
 	// bucketWritten is called by storeFenced once its append of a topic text, authority part or
-	// staged part key is acknowledged, with the key's subject: a test holds a change there after
-	// its step 1 stored the key and before its step 2 reads the head again.
+	// staged part key is acknowledged, and by storeTopic for each key of its batch once the batch
+	// is, with the key's subject: a test holds a change there after its step 1 stored the key and
+	// before its step 2 reads the head again.
 	bucketWritten func(ctx context.Context, subject string)
 	// guardWriting is called by createIfAbsent before the guard reads the subject of an
 	// expect-empty write, with the write's kind and that subject, so a test sees each kind guarded.

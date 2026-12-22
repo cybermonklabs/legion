@@ -59,7 +59,9 @@ func derivedIDs(t *testing.T, sid, ctx string, kind listenerwire.CatchupContextR
 // from the copy's publication digest. Each of catch-up's writes of the context's head key, the
 // creation record, the commits, the registration's confirmation and the collection record among
 // them, is an update on the key's revision with no Nats-Msg-Id, and so is each write of a
-// predecessor-progress key: the inherited read's create and the progress report's update.
+// predecessor-progress key: the inherited read's create and the progress report's update. Each
+// index key a follow stores, with a message stored first under each id a derived-id writer would
+// give it, carries no Nats-Msg-Id and is published once, on the replica's pinned connection.
 func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 	const successor, predecessor = "ses_ids_successor", "ses_ids_predecessor"
 	r := newRig(t, rigConfig{sessions: []string{successor}})
@@ -84,6 +86,7 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 	}
 	a := r.start("a", 0, replicaConfig{now: clock.now, chain: chains, hooks: catchup.Hooks{BucketWriting: beforeHeadWrite}})
 	c := r.contextOf(1, rigSession, 0)
+	direct := contracts.AgentSubject(catchuptest.CopyProject, rigSession)
 	writes := map[listenerwire.CatchupContextRecordKind]func(change string) func() uint64{
 		listenerwire.CatchupContextRegistration: func(change string) func() uint64 {
 			request := c.registerRequest(alphaTopic)
@@ -93,8 +96,21 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 			return func() uint64 { return admitted(t, "the registration", answer).Commit.Seq }
 		},
 		listenerwire.CatchupContextFollow: func(change string) func() uint64 {
-			result, refusal := c.followAs(change, betaTopic)
-			return func() uint64 { return stored(t, "the follow", result, refusal) }
+			follower, _ := indexKeysOf(t, c, betaTopic, false)
+			patternFollower, pattern := indexKeysOf(t, c, patternTopic, true)
+			keys := []string{follower, patternFollower, pattern}
+			for _, key := range keys {
+				for _, id := range []string{key, "$KV." + native.ContextRecordsBucket + "." + key, change + "." + key} {
+					c.sendUnderID(direct, id)
+				}
+			}
+			pinnedFrom, otherFrom := len(a.pinnedSubjects(t)), len(a.subjects(t))
+			result, refusal := c.followAs(change, betaTopic, patternTopic)
+			return func() uint64 {
+				seq := stored(t, "the follow", result, refusal)
+				indexKeysStoredOnceWithNoMsgID(t, r, a, c, keys, pinnedFrom, otherFrom)
+				return seq
+			}
 		},
 		listenerwire.CatchupContextUnfollow: func(change string) func() uint64 {
 			result, refusal := c.unfollowAs(change, alphaTopic)
@@ -105,7 +121,6 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 			return func() uint64 { return stored(t, "the retirement", result, refusal) }
 		},
 	}
-	direct := contracts.AgentSubject(catchuptest.CopyProject, rigSession)
 	subject := c.contextSubject()
 	var published, pinned int
 	for _, kind := range listenerwire.AllCatchupContextRecordKinds {
@@ -246,6 +261,40 @@ func writtenOn(t *testing.T, what string, msg bus.SubjectMessage, revision uint6
 	}
 	if conditions := msg.Header[jetstream.ExpectedLastSubjSeqHeader]; len(conditions) != 1 || conditions[0] != strconv.FormatUint(revision, 10) {
 		t.Errorf("%s was stored on the condition %v, want its key's revision %d", what, conditions, revision)
+	}
+}
+
+// indexKeysStoredOnceWithNoMsgID fails t unless each of keys, an index key of c's context that a
+// follow stored, carries no Nats-Msg-Id, expects c's head key subject, and was published once on
+// replica a's pinned connection since pinnedFrom of its publishes there and never on its other
+// connections since otherFrom: one send with no retry, through no KeyValue handle.
+func indexKeysStoredOnceWithNoMsgID(t *testing.T, r *rig, a *replica, c *contextClient, keys []string, pinnedFrom, otherFrom int) {
+	t.Helper()
+	head, err := native.ContextHeadKeySubject(c.sid, c.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinnedSent, otherSent := a.pinnedSubjects(t)[pinnedFrom:], a.subjects(t)[otherFrom:]
+	for _, key := range keys {
+		msg := collectionPresent(t, r, key)
+		if ids := msg.Header[jetstream.MsgIDHeader]; len(ids) != 0 {
+			t.Errorf("the index key %s carries the Nats-Msg-Id %v, want none", key, ids)
+		}
+		requireFencedOn(t, "the index key "+key, msg, head, 1)
+		pinnedSends, otherSends := 0, 0
+		for _, sent := range pinnedSent {
+			if sent == msg.Subject {
+				pinnedSends++
+			}
+		}
+		for _, sent := range otherSent {
+			if sent == msg.Subject {
+				otherSends++
+			}
+		}
+		if pinnedSends != 1 || otherSends != 0 {
+			t.Errorf("the follow published the index key %s %d times on its pinned connection and %d on its other connections, want once on the pinned one", key, pinnedSends, otherSends)
+		}
 	}
 }
 

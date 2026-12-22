@@ -82,9 +82,11 @@ func (s *Service) contextPart(ctx context.Context, sid, cid string, verb listene
 			return native.ContextPartAnswer{}, err
 		}
 	}
+	registration := kind == native.ContextChangeRegistration
+	follows := registration || kind == native.ContextChangeFollow
 	var stored uint64
 	for _, item := range request.Items {
-		var key string
+		var store func() error
 		switch item.Kind {
 		case native.ContextPartTopicText:
 			topic, err := listenerwire.DecodeCatchupTopicText(item.Bytes)
@@ -94,26 +96,32 @@ func (s *Service) contextPart(ctx context.Context, sid, cid string, verb listene
 			if refusal := topicRefusal(sid, []string{topic}); refusal != nil {
 				return native.ContextPartAnswer{}, refusal
 			}
+			if follows {
+				store = func() error { return s.storeTopic(ctx, conn, sid, cid, topic, 0) }
+				break
+			}
 			digest, err := native.TopicDigest(topic)
 			if err != nil {
 				return native.ContextPartAnswer{}, err
 			}
-			key, err = native.ContextTopicKey(sid, cid, digest)
+			key, err := native.ContextTopicKey(sid, cid, digest)
 			if err != nil {
 				return native.ContextPartAnswer{}, err
 			}
+			store = func() error { return s.ensureKey(ctx, conn, sid, cid, key, item.Bytes, 0) }
 		case native.ContextPartStagedAuthorityPart:
 			if len(item.Bytes) == 0 || len(item.Bytes) > listenerwire.CatchupAuthorityPartMaxBytes {
 				return native.ContextPartAnswer{}, contextRule(native.ContextRefusalAuthorityMismatch)
 			}
-			key, err = native.ContextStagedKey(sid, cid, request.Change, item.Index)
+			key, err := native.ContextStagedKey(sid, cid, request.Change, item.Index)
 			if err != nil {
 				return native.ContextPartAnswer{}, err
 			}
+			store = func() error { return s.ensureKey(ctx, conn, sid, cid, key, item.Bytes, 0) }
 		default:
 			return native.ContextPartAnswer{}, fmt.Errorf("unknown context part kind %q", item.Kind)
 		}
-		if err := s.ensureChangeKey(ctx, conn, sid, cid, kind == native.ContextChangeRegistration, key, item.Bytes); err != nil {
+		if err := s.ensureChangeKey(ctx, conn, sid, cid, registration, store); err != nil {
 			return native.ContextPartAnswer{}, err
 		}
 		stored++

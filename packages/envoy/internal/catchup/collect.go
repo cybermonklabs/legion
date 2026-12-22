@@ -223,10 +223,11 @@ func (p *collectionPass) leave(a *collection, step string, err error) error {
 // refreshAge ago, then on to its last sequence with the head-key filter alone, and meets each context
 // a key of the first read belongs to and each head of the second that holds a creation record or a
 // retirement carrying collect, so the next pass meets a context whose keys a pass deleted before its
-// head. A read that answers "no message" ends either read only where scanEnded proves no message
-// after it; otherwise the scan fails. h.sync and each generation key belong to no context. It reads
-// each met context's keys (read), and creates the generation key of the bucket's current generation
-// (generationKey).
+// head. An index key belongs to the context its ckey names, the last token of a follower index key
+// and the second of a pattern index key. A read that answers "no message" ends either read only
+// where scanEnded proves no message after it; otherwise the scan fails. h.sync and each generation
+// key belong to no context. It reads each met context's keys (read), and creates the generation key
+// of the bucket's current generation (generationKey).
 func (c collector) scan(ctx context.Context) (*collectionPass, error) {
 	s := c.s
 	p := &collectionPass{c: c, scanConn: s.store, attempt: s.pinned}
@@ -287,9 +288,16 @@ func (c collector) scan(ctx context.Context) (*collectionPass, error) {
 		}
 		h, ckey, ok := headKeyOf(msg.Subject)
 		if !ok {
-			ckey, _, _ = strings.Cut(key, ".")
+			indexed, _, _, index := listenerwire.ParseCatchupIndexKey(key)
+			if ckey, _, _ = strings.Cut(key, "."); index {
+				ckey = indexed
+			}
 			if h, ok = named[ckey]; !ok {
-				p.unnamed++
+				// An index key is deleted apart from its head, so it can outlive the head its
+				// ckey names; such a key is an orphan, not a key the pass cannot place.
+				if !index {
+					p.unnamed++
+				}
 				continue
 			}
 		}

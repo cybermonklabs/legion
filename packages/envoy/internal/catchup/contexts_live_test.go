@@ -1710,8 +1710,8 @@ func unknownRegistration(t *testing.T, r *rig, c *contextClient, follows ...stri
 // with the refusal unknown (native.ContextRefusal), which carries no position, and against a
 // registered head whose evidence read fails, each answers unavailable with its retry. In both, step
 // 2 stores nothing but the landing wait's sync and, for an unknown answer, the read fence it waits
-// for: the text of a topic not yet stored is stored once, by the follow's step 1, and takes no
-// effect: a collection pass past 72 hours collects it.
+// for: the text of a topic not yet stored is stored once, with its follower index key, by the
+// follow's step 1, and takes no effect: a collection pass past 72 hours collects the text.
 func TestAFollowOverARegistrationThatResolvesUnknownIsRefusedUnknown(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -1763,7 +1763,8 @@ func TestAFollowOverARegistrationThatResolvesUnknownIsRefusedUnknown(t *testing.
 			if h := r.writer.Head(c.sid, c.ctx); h.Revision != revision {
 				t.Errorf("the refused follow and unfollow moved the head from %d to %d", revision, h.Revision)
 			}
-			onlyLandingSyncs(t, r, "the refused follow and unfollow", before, "$KV."+native.ContextRecordsBucket+"."+text, fenceSubject(t, c.sid))
+			follower, _ := indexKeysOf(t, c, gammaTopic, false)
+			onlyLandingSyncs(t, r, "the refused follow and unfollow", before, "$KV."+native.ContextRecordsBucket+"."+text, "$KV."+native.ContextRecordsBucket+"."+follower, fenceSubject(t, c.sid))
 			want := 0
 			if row.refusal == native.ContextRefusalUnknown {
 				want = 2
@@ -1774,6 +1775,7 @@ func TestAFollowOverARegistrationThatResolvesUnknownIsRefusedUnknown(t *testing.
 			if n := textStores(); n != 1 {
 				t.Errorf("the refused follow and unfollow stored gamma's text %d times, want once, by the follow's step 1", n)
 			}
+			collectionPresent(t, r, follower)
 			collectionPresent(t, r, text)
 			mend()
 			clock.advance(73 * time.Hour)
@@ -2732,10 +2734,11 @@ func TestAChangeAgainstARetirementWhoseOwnRecordLookupFailsAnswersUnavailable(t 
 
 // A follow G held between its step 1 and its step 2 while a retirement commits is refused retired
 // (case 23, third run): G's first read finds the registration in force, its step 1 stores gamma's
-// text, and G is held there, before its step 2, until the retirement has committed and landed; G
-// then resumes at step 2, on the retirement, and is refused with the native refusal naming retired.
-// No commit of G is stored, the text, stored before the retirement, is the one message G adds to
-// the bucket, and a collection pass past 72 hours deletes it.
+// text with its follower index key in one batch, and G is held there, before its step 2, until the
+// retirement has committed and landed; G then resumes at step 2, on the retirement, and is refused
+// with the native refusal naming retired. No commit of G is stored, the text and its index key,
+// stored before the retirement, are the messages G adds to the bucket, and a collection pass past
+// 72 hours deletes the text.
 func TestAFollowHeldWhileARetirementCommitsIsRefusedRetired(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	c := r.contextOf(1, rigSession, 0)
@@ -2759,8 +2762,9 @@ func TestAFollowHeldWhileARetirementCommitsIsRefusedRetired(t *testing.T) {
 	following := askContextAsync[native.ContextCommitAnswer](c, listenerwire.CatchupVerbFollow, encode(t, listenerwire.CatchupFollowRequest{RequestID: newRequestID(), Change: g, Topics: []string{gammaTopic}}))
 	testwait.Receive(t, "G's step 1 to store gamma's text", arrived)
 	textMsg := collectionPresent(t, r, text)
-	if stepped := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; stepped != before+1 || textMsg.Sequence != stepped {
-		t.Fatalf("G's step 1 added the bucket's messages %d to %d and stored gamma's text at %d, want the text alone at %d", before+1, stepped, textMsg.Sequence, before+1)
+	follower, _ := indexKeysOf(t, c, gammaTopic, false)
+	if stepped, f := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq, collectionPresent(t, r, follower); stepped != before+2 || textMsg.Sequence != before+1 || f.Sequence != before+2 {
+		t.Fatalf("G's step 1 added the bucket's messages %d to %d and stored gamma's text at %d and its follower index key at %d, want the text at %d and the key at %d alone", before+1, stepped, textMsg.Sequence, f.Sequence, before+1, before+2)
 	}
 	c.retired()
 	committed := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
