@@ -371,15 +371,16 @@ test("the sidebar scrolls, so Sign out is reachable with a navigation taller tha
 });
 
 /** The chunks of the margin's code and of the Markdown engine, by the name each file starts
- *  with. */
+ *  with. Rollup names the engine's largest chunk after one of the modules it holds, `block-ids`
+ *  or `linked-image`, so either name stands for it. */
 const MARGIN_OR_ENGINE =
-  /\/assets\/(Margin|ThreadCard|lib-headless|block-ids|markdown-serializer|proof-schema)-/;
+  /\/assets\/(Margin|ThreadCard|lib-headless|block-ids|linked-image|markdown-serializer|proof-schema)-/;
 /** The Markdown engine's largest file, 272,469 of its 397,000 bytes at `main` `e3ffe20c`: a page
  *  that fetched it has fetched the engine, not only the small module that imports it. */
-const ENGINE = /\/assets\/block-ids-/;
+const ENGINE = /\/assets\/(block-ids|linked-image)-/;
 /** Every file of the engine that `markdown-engine.ts`'s two imports load. */
 const ENGINE_FILES =
-  /\/assets\/(lib-headless|block-ids|empty-list-paragraph|syntax|hard-break-before-html|task-check-outside-item|proof-schema|markdown-serializer)-/;
+  /\/assets\/(lib-headless|block-ids|linked-image|empty-list-paragraph|syntax|hard-break-before-html|task-check-outside-item|proof-schema|markdown-serializer)-/;
 
 /** Each request the page sends from now on, in the order the browser sends them. */
 function requestsOf(page: Page): Request[] {
