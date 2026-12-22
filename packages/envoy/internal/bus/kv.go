@@ -267,7 +267,7 @@ func openExisting(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext
 // bucket (WithKeptBuckets names the buckets a program opens with EnsureKeyValue). Elsewhere it is
 // notFound unchanged.
 func (c *Client) missingOnOpen(bucket string, notFound error) error {
-	if c == nil || !c.operatorMade {
+	if c == nil || !c.operatorMade || bucket == MergeStateBucket {
 		return notFound
 	}
 	lookup := "KV_" + bucket + " STREAM.INFO"
