@@ -686,15 +686,20 @@ func awaitAckState(t *testing.T, consumers *bus.SessionConsumers, sessionID stri
 // for an acknowledgement, which the wait for at most one pending takes; and an answer that settles
 // seq's message is processed first, so while that message awaits an acknowledgement the fence does
 // too, and the wait ends with the ack floor past seq. An answer that settled nothing therefore fails
-// on what the consumer holds, at once, not at the shared give-up.
+// on what the consumer holds, at once, not at the shared give-up. A read that fails from the wait's
+// give-up on is handed back to the wait, which names that give-up (testwait.PastGiveUp).
 func requireSettledBefore(t *testing.T, consumers *bus.SessionConsumers, sessionID string, seq, fenceSeq uint64) {
 	t.Helper()
+	ctx := testwait.Context(t)
 	info := testwait.Until(t, fmt.Sprintf("the consumer of %s to hold at most one message for an acknowledgement, as it does once it processed the done of the frame of %d", sessionID, fenceSeq), func() (*jetstream.ConsumerInfo, bool) {
-		info, err := consumers.Info(testwait.Context(t), sessionID)
+		info, err := consumers.Info(ctx, sessionID)
 		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
 			return nil, false
 		}
 		if err != nil {
+			if testwait.PastGiveUp(ctx) {
+				return nil, false
+			}
 			t.Fatalf("read the consumer of %s: %v", sessionID, err)
 		}
 		return info, info.NumAckPending <= 1
@@ -717,15 +722,20 @@ func requireSettledBefore(t *testing.T, consumers *bus.SessionConsumers, session
 // before it sent the fence's, which comes after it in stream order, and on the connection it
 // acknowledges the fence on at its done (sessionRelays.onReply), so the server processed that
 // acknowledgement first: the wait ends with the ack floor at seq or past it, which fails at once,
-// not at the shared give-up.
+// not at the shared give-up. A read that fails from the wait's give-up on is handed back to the
+// wait, as in requireSettledBefore.
 func requireUnsettledBefore(t *testing.T, consumers *bus.SessionConsumers, sessionID string, seq, fenceSeq uint64) {
 	t.Helper()
+	ctx := testwait.Context(t)
 	info := testwait.Until(t, fmt.Sprintf("the consumer of %s to hold at most one message for an acknowledgement, as it does once it processed the done of the frame of %d", sessionID, fenceSeq), func() (*jetstream.ConsumerInfo, bool) {
-		info, err := consumers.Info(testwait.Context(t), sessionID)
+		info, err := consumers.Info(ctx, sessionID)
 		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
 			return nil, false
 		}
 		if err != nil {
+			if testwait.PastGiveUp(ctx) {
+				return nil, false
+			}
 			t.Fatalf("read the consumer of %s: %v", sessionID, err)
 		}
 		return info, info.NumAckPending <= 1
