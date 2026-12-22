@@ -450,7 +450,7 @@ func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File, ta
 	for _, n := range r.all {
 		r.readCalls(n)
 	}
-	r.readLayers(files)
+	r.readLayers(files, table.JudgeStepCalls)
 	r.readFuncCallees()
 	r.readReplayed(files)
 	r.readForwards()

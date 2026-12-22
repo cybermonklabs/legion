@@ -147,6 +147,12 @@ type Census struct {
 	// that a condition reads, and "<function> under <flag>" admits the function only in a branch
 	// whose condition holds the flag as a conjunct.
 	RowIndependent map[string]string
+	// JudgeStepCalls are the functions and methods judgeStep may call besides its table loop's
+	// calls of a row's applies and judge and its call of the route's judge, each by the full name
+	// the type checker gives it (types.Func.FullName, of the generic function where it is an
+	// instance), with why it judges no layer (layers.go). An entry judgeStep does not call is a
+	// fault.
+	JudgeStepCalls map[string]string
 	// ResultOnly are the calls of the standard library that compute only their result, which the
 	// walk of the capability route's writes passes (writes.go): a package by its path ("strings"),
 	// a function by its package's path and its name ("fmt.Sprintf"), a type by its package's path
@@ -495,6 +501,7 @@ var Stops = Census{
 	Held:            stopsHeld,
 	Origins:         unreadOrigins,
 	RowIndependent:  rowIndependent,
+	JudgeStepCalls:  judgeStepCalls,
 	StatusAnswerers: statusAnswerers,
 	StatusReaders:   statusReaders,
 	NoStatus:        noStatus,
