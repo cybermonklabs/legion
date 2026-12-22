@@ -9,9 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // projectListQuery counts every project's open asks in one grouped read, in place of a subquery
@@ -148,7 +148,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	// Any bearer writes a name into the project list every dashboard reads, and no route renames a
 	// project, so a name is capped as an issue title is and shows a reader what it says.
-	if length := itemblocks.Units16(input.Name); length > contracts.ProjectNameMax {
+	if length := text.Units16(input.Name); length > contracts.ProjectNameMax {
 		capExceeded(w, r, "name", length, contracts.ProjectNameMax)
 		return createdProject{}, false
 	}

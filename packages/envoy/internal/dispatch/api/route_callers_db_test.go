@@ -79,7 +79,7 @@ const (
 //     the same request with one, which it answered 401: that 401.
 //
 // The decided answer is always the rule's own refusal as the base gave it, never the head's answer,
-// with the row's own Cache-Control (callerReply.refusedAs).
+// with the row's own Cache-Control and token expiry (callerReply.refusedAs).
 func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, base, public func(string) (callerAnswer, bool)) (string, callerReply, bool) {
 	rule := mount.rule()
 	switch kind.id {
@@ -109,12 +109,12 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, ba
 
 // refusedAs is the row's answer reply given refusal, the rule's own refusal as the base gave it, in
 // its place: refusal's status, code, WWW-Authenticate and Connection, and reply's own
-// Cache-Control, which the route sets whoever refuses. The key echo is refusal's too, the decided
+// Cache-Control and token expiry, which the route and the limited-token gate set whoever refuses. The key echo is refusal's too, the decided
 // classes' one labeled exception to the row's headers: the caller gate names a keyed write's key
 // back on the rule's refusal whether or not the caller sees the row its path names, where the
 // base's sight gate refused before the keyed layer and named none (decisionBeforeSight).
 func (reply callerReply) refusedAs(refusal callerReply) callerReply {
-	refusal.cacheControl = reply.cacheControl
+	refusal.cacheControl, refusal.namesExpiry = reply.cacheControl, reply.namesExpiry
 	return refusal
 }
 

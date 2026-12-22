@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 
@@ -530,6 +531,9 @@ func declaredSocket(pattern string) routeDecl {
 //   - A credential that does not hold a scope the rule implies (callerRule.scopes: callerPerson's
 //     and callerPersonApprove's), the first in that order, is refused 403 OAUTH_SCOPE_REQUIRED
 //     under the challenge RFC 6750 section 3.1 gives it (refuseMissingScope).
+//
+// The part's work, the resolution it makes included, is the request's time on authentication
+// (authTime), which ends before anything is answered or the layer behind it runs.
 func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	facts := route.Caller.Kind.facts()
 	if facts.noCredential {
@@ -539,17 +543,24 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 	// held it would copy it to the heap for every route the table mounts.
 	scopes := facts.scopes
 	return func(w http.ResponseWriter, r *http.Request) {
+		timed := authTimeOf(r.Context())
+		timed.start()
 		actor, human, err := s.optionalActor(r)
+		lacked := -1
+		if err == nil {
+			lacked = slices.IndexFunc(scopes, func(scope string) bool {
+				return !actor.Credential.Holds(scope)
+			})
+		}
+		timed.stop()
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		for _, scope := range scopes {
-			if !actor.Credential.Holds(scope) {
-				refuseMissingScope(w, r, scope, fmt.Sprintf(
-					"this request's credential does not hold the %s scope, which this route requires", scope))
-				return
-			}
+		if lacked >= 0 {
+			refuseMissingScope(w, r, scopes[lacked], fmt.Sprintf(
+				"this request's credential does not hold the %s scope, which this route requires", scopes[lacked]))
+			return
 		}
 		admitted := resolvedCaller{actor: actor, human: human}
 		ctx := r.Context()

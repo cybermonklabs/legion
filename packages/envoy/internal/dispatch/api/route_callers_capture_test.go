@@ -529,7 +529,7 @@ func (run *callerRun) answers(t *testing.T, w *callerWorld, mount callerMount, b
 		answer := callerAnswer{
 			Method: mount.method, Pattern: mount.pattern, Hooks: callerSetting(w.server.hooks), IssueCreateScope: w.server.issueCreateScopeSetting(),
 			Projects: w.server.projectsSetting(), Caller: kind.id, Status: reply.status, Code: reply.code, WWWAuthenticate: reply.challenge,
-			Connection: reply.connection, CacheControl: reply.cacheControl, NamesKey: reply.namesKey,
+			Connection: reply.connection, CacheControl: reply.cacheControl, NamesKey: reply.namesKey, NamesExpiry: reply.namesExpiry,
 		}
 		if want, ok := run.take(answer, mount, kind); ok && callerRuleChecks != nil {
 			callerRuleChecks.judge(t, run, w, mount, kind, built, want)
@@ -539,10 +539,10 @@ func (run *callerRun) answers(t *testing.T, w *callerWorld, mount callerMount, b
 
 // take keeps got for the table in capture. Otherwise it holds got to its row of the table: the
 // status, the code, the WWW-Authenticate, Connection and Cache-Control headers, each or its
-// absence, and whether it names the request's Idempotency-Key back (pass (a)), or, where a decision
-// changes the row (callerRuleCheck.decided), to the answer the decision gives in its place,
-// whatever got is. It answers the answer it held got to, and false where the table holds no row for
-// it or in capture.
+// absence, whether it names the request's Idempotency-Key back and whether it names a personal
+// token's expiry (pass (a)), or, where a decision changes the row (callerRuleCheck.decided), to the
+// answer the decision gives in its place, whatever got is. It answers the answer it held got to,
+// and false where the table holds no row for it or in capture.
 func (run *callerRun) take(got callerAnswer, mount callerMount, kind capturedCaller) (callerReply, bool) {
 	run.mu.Lock()
 	if run.capture {
@@ -616,8 +616,9 @@ func (w *callerWorld) send(t *testing.T, mount callerMount, request *http.Reques
 // whose world leaves its projects public; the two issue-create mounts also on one with
 // Deps.IssueCreateScope on. Once every mount has been sent, each pass is a subtest of its own:
 //
-//   - (a) Each answer's status, code, WWW-Authenticate, Connection and Cache-Control, and whether
-//     it names the request's Idempotency-Key back, must be its row's of
+//   - (a) Each answer's status, code, WWW-Authenticate, Connection and Cache-Control, whether it
+//     names the request's Idempotency-Key back and whether it names a personal token's expiry
+//     (Dispatch-Token-Expires), must be its row's of
 //     testdata/caller_answers_base.json, or, where a decision changes the row, the answer the
 //     decision gives in its place (callerRuleCheck.decided); a mount or a caller with no row
 //     fails, and so does a row no answer was held to. The mounts no caller is answered below 400

@@ -24,7 +24,7 @@ import (
 const (
 	// callerAnswersBaseCommit is the commit whose product code the table was captured on, which
 	// the table names. Whoever captures it again at another base writes that base here first.
-	callerAnswersBaseCommit = "dfd89e3711d451bba95df743d5e5b67412ef365b"
+	callerAnswersBaseCommit = "39f8652788268ef83719baf510a85561da6725cc"
 	// callerAnswersCommand is the command that captures the table, from packages/envoy.
 	callerAnswersCommand = "DISPATCH_TEST_DATABASE_URL=<a database of your own> go test -count=1 -json " +
 		"-run '^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit$' ./internal/dispatch/api/ -args -capture-caller-answers"
@@ -33,12 +33,14 @@ const (
 
 // callerReply is the parts of an answer the table holds: its status, the code of a refusal as the
 // mount's version names it, its WWW-Authenticate, Connection and Cache-Control headers, each empty
-// where the answer carries none, and whether it names the request's Idempotency-Key back, as the
-// keyed layer names it on every answer it gives (keyedWrites).
+// where the answer carries none, whether it names the request's Idempotency-Key back, as the
+// keyed layer names it on every answer it gives (keyedWrites), and whether it names a personal
+// token's expiry, as the limited-token gate names it on every answer once it has resolved one
+// (nameTokenExpiry); the expiry's value is the token's, so only its presence is held.
 type callerReply struct {
 	status                                    int
 	code, challenge, connection, cacheControl string
-	namesKey                                  bool
+	namesKey, namesExpiry                     bool
 }
 
 // callerReplyOf is the parts the table holds of an answer of status with header and body to a
@@ -48,7 +50,8 @@ type callerReply struct {
 // member named code there is the resource's own.
 func callerReplyOf(status int, header http.Header, body io.Reader, key string) callerReply {
 	reply := callerReply{status: status, challenge: header.Get("WWW-Authenticate"), connection: header.Get("Connection"),
-		cacheControl: header.Get("Cache-Control"), namesKey: key != "" && header.Get(contracts.IdempotencyKeyHeader) == key}
+		cacheControl: header.Get("Cache-Control"), namesKey: key != "" && header.Get(contracts.IdempotencyKeyHeader) == key,
+		namesExpiry: header.Get(tokenExpiresHeader) != ""}
 	if status < http.StatusBadRequest {
 		return reply
 	}
@@ -77,8 +80,9 @@ func callerReplyOf(status int, header http.Header, body io.Reader, key string) c
 
 // String is the reply as the table writes it: its status, then its code where it carries one, then
 // each header the table holds that it carries, ", WWW-Authenticate: " and ", Connection: " before
-// each, then callerNamesKey where it names the request's key back, then ", Cache-Control: " and
-// that header (parseCallerReply reads it back).
+// each, then callerNamesKey where it names the request's key back, callerNamesExpiry where it
+// names a personal token's expiry, then ", Cache-Control: " and that header (parseCallerReply
+// reads it back).
 func (reply callerReply) String() string {
 	text := strconv.Itoa(reply.status)
 	if reply.code != "" {
@@ -93,6 +97,9 @@ func (reply callerReply) String() string {
 	if reply.namesKey {
 		text += callerNamesKey
 	}
+	if reply.namesExpiry {
+		text += callerNamesExpiry
+	}
 	if reply.cacheControl != "" {
 		text += ", Cache-Control: " + reply.cacheControl
 	}
@@ -103,6 +110,10 @@ func (reply callerReply) String() string {
 // back.
 const callerNamesKey = ", Idempotency-Key: named back"
 
+// callerNamesExpiry is what the table writes of an answer that names a personal token's expiry
+// (tokenExpiresHeader).
+const callerNamesExpiry = ", " + tokenExpiresHeader + ": named"
+
 // parseCallerReply reads text, a reply as String writes it. A challenge and a Cache-Control hold
 // commas of their own, and no code holds a space, so the Cache-Control header is cut off its end
 // first, then the Connection header and the challenge after it.
@@ -111,6 +122,7 @@ func parseCallerReply(text string) (callerReply, error) {
 	if at := strings.LastIndex(text, ", Cache-Control: "); at >= 0 {
 		text, reply.cacheControl = text[:at], text[at+len(", Cache-Control: "):]
 	}
+	text, reply.namesExpiry = strings.CutSuffix(text, callerNamesExpiry)
 	text, reply.namesKey = strings.CutSuffix(text, callerNamesKey)
 	if at := strings.LastIndex(text, ", Connection: "); at >= 0 {
 		text, reply.connection = text[:at], text[at+len(", Connection: "):]
@@ -149,9 +161,10 @@ type callerAnswer struct {
 	Hooks, IssueCreateScope, Projects, Caller string
 	Status                                    int
 	// Code, WWWAuthenticate, Connection and CacheControl are empty where the answer carries none,
-	// and NamesKey is whether it names the request's Idempotency-Key back.
+	// NamesKey is whether it names the request's Idempotency-Key back, and NamesExpiry whether it
+	// names a personal token's expiry.
 	Code, WWWAuthenticate, Connection, CacheControl string
-	NamesKey                                        bool
+	NamesKey, NamesExpiry                           bool
 }
 
 // callerRow names a row: its mount, its server and its caller.
@@ -164,7 +177,7 @@ func (answer callerAnswer) row() callerRow {
 // reply is the parts of the row's answer the table holds.
 func (answer callerAnswer) reply() callerReply {
 	return callerReply{status: answer.Status, code: answer.Code, challenge: answer.WWWAuthenticate, connection: answer.Connection,
-		cacheControl: answer.CacheControl, namesKey: answer.NamesKey}
+		cacheControl: answer.CacheControl, namesKey: answer.NamesKey, namesExpiry: answer.NamesExpiry}
 }
 
 // where names the row's mount, caller and server in words.
@@ -233,7 +246,7 @@ func (table callerAnswers) rows(t *testing.T) []callerAnswer {
 			rows = append(rows, callerAnswer{
 				Method: mount.Method, Pattern: mount.Pattern, Hooks: mount.Hooks, IssueCreateScope: mount.IssueCreateScope, Projects: mount.Projects,
 				Caller: caller, Status: reply.status, Code: reply.code, WWWAuthenticate: reply.challenge, Connection: reply.connection,
-				CacheControl: reply.cacheControl, NamesKey: reply.namesKey,
+				CacheControl: reply.cacheControl, NamesKey: reply.namesKey, NamesExpiry: reply.namesExpiry,
 			})
 		}
 	}

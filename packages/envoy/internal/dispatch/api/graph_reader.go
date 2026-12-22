@@ -170,7 +170,7 @@ func (s *server) viewerOf(ctx context.Context, caller model.Actor) (model.Viewer
 
 // viewerAt is the projects caller reads now on ctx: the request's one read where ctx carries it
 // (withRequestViewer) - the sight gate's, for every route that reads the viewer - else a read of
-// its own, kept on no context, a socket's heartbeat among those (whileCallerResolves).
+// its own, kept on no context, a socket's check among those (whileCallerResolves).
 func (s *server) viewerAt(ctx context.Context, caller model.Actor) (model.Viewer, error) {
 	return s.requestViewer(withRequestViewer(ctx, caller))
 }
