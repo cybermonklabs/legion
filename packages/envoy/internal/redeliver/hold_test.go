@@ -614,10 +614,11 @@ func TestARedeliveryAnsweredWithoutALimitLeavesNothingOwed(t *testing.T) {
 	}
 }
 
-// A sweep settles, as a strike at its claim, a request the hold owes whose claim is void: its
-// sweep ended or died without recording the answer, which may have been a limit. Here the hold
-// owes a request claimed two minutes ago; the next sweep strikes the hold at that claim, a minute
-// on, so it ends a minute ago and holds nothing, owes nothing after it, and asks GitHub as usual.
+// A sweep settles a request the hold owes whose claim is void, its sweep having ended or died
+// without recording the answer, which may have been a limit: the hold holds a minute past that
+// claim, the shortest hold a strike sets, and counts no strike, since the answer may have been none.
+// Here the hold owes a request claimed two minutes ago; after the next sweep the hold ends a minute
+// after that claim, a minute ago, with no strike, owes nothing, and the sweep asked GitHub as usual.
 func TestASweepSettlesARequestOwedPastItsClaimAsAStrike(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -644,8 +645,8 @@ func TestASweepSettlesARequestOwedPastItsClaimAsAStrike(t *testing.T) {
 	if err := json.Unmarshal(entry.Value(), &settled); err != nil {
 		t.Fatalf("decode the hold %s: %v", entry.Value(), err)
 	}
-	if settled.Strikes != 1 || !settled.StruckAt.Equal(claimed) || !settled.Until.Equal(claimed.Add(time.Minute)) || len(settled.Owed) != 0 {
-		t.Fatalf("after the sweep the hold reads %s, want one strike at the void claim %s until a minute after it, and nothing owed",
+	if settled.Strikes != 0 || !settled.Until.Equal(claimed.Add(time.Minute)) || len(settled.Owed) != 0 {
+		t.Fatalf("after the sweep the hold reads %s, want a hold until a minute after the void claim %s, no strike, and nothing owed",
 			entry.Value(), claimed.Format(time.RFC3339Nano))
 	}
 }

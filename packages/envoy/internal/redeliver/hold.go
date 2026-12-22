@@ -84,16 +84,21 @@ func (h hold) paying(guid string) hold {
 	return h
 }
 
-// settled is h with every request it owes that was claimed at or before through struck at its
-// claim with no wait of GitHub's, the shortest hold a strike sets, and no longer owed, and whether
-// any was.
+// settled is h holding at least a minute past the claim of every request it owes that was claimed
+// at or before through, the shortest hold a strike sets, and no longer owing it, and whether any
+// was. It counts no strike: the answer may have been no limit at all (a sweeper that died before it
+// sent the request, or a payment the bucket refused), so it holds the deadline a limit would have
+// set and leaves the run of strikes as it was.
 func (h hold) settled(through time.Time) (hold, bool) {
 	next, any := h, false
 	for guid, at := range h.Owed {
 		if at.After(through) {
 			continue
 		}
-		next = next.struck(at, 0).paying(guid)
+		if until := at.Add(time.Minute); until.After(next.Until) {
+			next.Until = until
+		}
+		next = next.paying(guid)
 		any = true
 	}
 	return next, any
@@ -357,7 +362,9 @@ func SettleOwed(ctx context.Context, kv bus.KeyValue, hook string) (Hold, error)
 
 // strikeHold is updateHold under ctx: each read of the hold from the leader of the bucket's stream
 // (readLeaderState) and each compare-and-set write of it under ctx, read again at a conflict, so
-// the strike lands before ctx ends or not at all.
+// the strike lands before ctx ends or not at all. A revision that leaves the hold empty, paying the
+// last request it owed with no strike in it, deletes the key at the revision read, so a sweep that
+// meets no limit leaves no hold behind.
 func (s *Sweeper) strikeHold(ctx context.Context, revise func(hold) (hold, bool)) (hold, error) {
 	key := s.key(holdKey)
 	var err error
@@ -375,9 +382,12 @@ func (s *Sweeper) strikeHold(ctx context.Context, revise func(hold) (hold, bool)
 		if marshalErr != nil {
 			return hold{}, marshalErr
 		}
-		if revision == 0 {
+		switch {
+		case next.empty() && revision != 0:
+			err = s.state.Delete(key, nats.LastRevision(revision))
+		case revision == 0:
 			_, err = s.state.CreateWithin(ctx, key, data)
-		} else {
+		default:
 			_, err = s.state.UpdateWithin(ctx, key, data, revision)
 		}
 		if !bus.IsCASConflict(err) {
@@ -385,6 +395,11 @@ func (s *Sweeper) strikeHold(ctx context.Context, revise func(hold) (hold, bool)
 		}
 	}
 	return hold{}, err
+}
+
+// empty reports whether h holds nothing: no deadline, no strike and nothing owed.
+func (h hold) empty() bool {
+	return h.Until.IsZero() && h.Strikes == 0 && h.StruckAt.IsZero() && len(h.Owed) == 0
 }
 
 // stateWriteTries is how many times updateState reads a key again after another sweep wrote over
@@ -436,11 +451,20 @@ func holdUntil(until time.Time) func(hold) (hold, bool) {
 	}
 }
 
-// clearHold forgets the hold a sweep read at its start once the sweep has finished clear of it, so
-// the next limit starts again at one minute. The delete names the revision read, so a strike
-// another sweep wrote meanwhile stands.
-func (s *Sweeper) clearHold(revision uint64) {
-	err := s.state.Delete(s.key(holdKey), nats.LastRevision(revision))
+// clearHold forgets the hold a sweep read at its start (start) once the sweep has finished clear of
+// it, so the next limit starts again at one minute. It reads the hold from the stream's leader and
+// deletes it at the revision read only while it is still start's deadline and strike and owes
+// nothing, so a strike or a carry another process wrote meanwhile stands, and so does a request
+// another sweep owes; what this sweep owed and paid meanwhile moved the revision but not those.
+func (s *Sweeper) clearHold(ctx context.Context, start hold) {
+	current, revision, err := readLeaderState[hold](ctx, s.state, s.key(holdKey), "hold")
+	if err == nil && (revision == 0 || current.empty() || !current.Until.Equal(start.Until) || !current.StruckAt.Equal(start.StruckAt) ||
+		current.Strikes != start.Strikes || len(current.Owed) > 0) {
+		return
+	}
+	if err == nil {
+		err = s.state.Delete(s.key(holdKey), nats.LastRevision(revision))
+	}
 	if err != nil && !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyNotFound) {
 		s.Logger.Warn("webhook redelivery rate limit not cleared", append(s.hookAttrs(), "error", bucketErr(err))...)
 	}
