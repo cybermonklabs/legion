@@ -31,9 +31,9 @@ func init() {
 }
 
 // ownBound is a guard's bound for one read: own where a test of this package set one for its
-// guard (Guard.heldReadBound, Guard.ghReadBound, Guard.lsRemoteBound), else the package's
-// registered bound through programbound, the registered variable itself, so that cmd/legion's
-// tests can still give it their deadline.
+// guard (Guard.heldReadBound, Guard.ghReadBound, Guard.lsRemoteBound, Guard.pushReadStallBound),
+// else the package's registered bound through programbound, the registered variable itself, so
+// that cmd/legion's tests can still give it their deadline.
 func ownBound(own time.Duration, registered *time.Duration) time.Duration {
 	if own != 0 {
 		return own
