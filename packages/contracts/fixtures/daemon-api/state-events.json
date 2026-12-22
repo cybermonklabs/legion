@@ -4642,11 +4642,6 @@
         },
         "admission": {
           "cap": 1,
-          "p0Holders": 0,
-          "p0Bound": {
-            "bound": null,
-            "configured": null
-          },
           "active": [
             "LEGION-1"
           ],
@@ -4753,11 +4748,11 @@
               "kind": "answered",
               "holdsSlot": true,
               "since": "2026-11-18T16:06:00Z",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "Its permitted run resumes without waiting for capacity, signals or delivery rank once its workflow wait ends."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "Its permitted run resumes without waiting for capacity, signals or delivery rank once its workflow wait ends."
             },
             "waitingOn": {
               "kind": "ask",
@@ -4796,11 +4791,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8 and LEGION-9, which are not done."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8 and LEGION-9, which are not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -5093,11 +5088,6 @@
         },
         "admission": {
           "cap": 1,
-          "p0Holders": 0,
-          "p0Bound": {
-            "bound": null,
-            "configured": null
-          },
           "active": [
             "LEGION-1"
           ],
@@ -5204,11 +5194,11 @@
               "kind": "answered",
               "holdsSlot": true,
               "since": "2026-11-18T16:12:00Z",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "Its permitted run resumes without waiting for capacity, signals or delivery rank once its workflow wait ends."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "Its permitted run resumes without waiting for capacity, signals or delivery rank once its workflow wait ends."
             },
             "waitingOn": {
               "kind": "ask",
@@ -5247,11 +5237,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8 and LEGION-9, which are not done."
+              "reason": "The daemon starts no new run from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8 and LEGION-9, which are not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
