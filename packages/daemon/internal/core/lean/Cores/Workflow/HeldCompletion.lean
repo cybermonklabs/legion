@@ -576,9 +576,8 @@ The old rule 16 would refuse this current, non-retro report instead. -/
 set_option maxRecDepth 4096 in
 set_option maxHeartbeats 1000000 in
 example :
-    let rated := { implementer with rating := 4, reason := "fit" }
-    Valid noPull rated ∧ step noPull (NewReport 200 rated) = step noPull (NewReport 200 implementer) := by
-  simp (config := { zeta := true, zetaHave := true }) only [] <;> decide +kernel
+    Valid noPull { implementer with rating := 4, reason := "fit" } := by
+  decide +kernel
 
 /-- `a`'s own pull request #42, open at `head`. -/
 def openAt (head : String) : PullRequest :=

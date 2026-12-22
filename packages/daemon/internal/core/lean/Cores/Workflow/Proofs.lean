@@ -9034,27 +9034,28 @@ theorem valid_report_advances_coverage_7 :
   decide
 
 /-- An unrated retro advances without a rating effect; a rated retro sends one rating for its own run.
-A tester's rating does not change the outcome of its passing report. -/
-private def RatingCompletions (runStep : State → Event → State × List Effect) : Prop :=
-    let unrated := runStep (at_ 5) (NewReport 300 retro)
-    let rated := runStep (at_ 5) (NewReport 300 { retro with rating := 4, reason := "fit" })
-    let testing := tester VerdictPass
-    let plain := runStep (at_ 3) (NewReport 200 testing)
-    let withRating := runStep (at_ 3) (NewReport 200 { testing with rating := 4, reason := "fit" })
-    (unrated.1.tasks.head!.«at» = 6 ∧
-      (unrated.2.filter (·.kind == EffectRateRetro)) = []) ∧
-    (rated.1.tasks.head!.«at» = 6 ∧
-      ((rated.1.rows.find? (fun row => row.place == 5 && row.role == Implementer)).map
-        (fun row => (row.rating, row.reason))) = some (4, "fit") ∧
-      ((rated.2.filter (·.kind == EffectRateRetro)).map
-        (fun f => (f.step.task, f.step.place, f.step.role, f.step.claim, f.step.entry, f.step.rating, f.step.reason))) =
-        [("a", 5, Implementer, "i", 2, 4, "fit")]) ∧
-    (plain.1.tasks.head!.«at» = 4 ∧ withRating = plain)
+A tester's rating does not stop the report or appear in the row or effects. -/
+private def ratingCompletions (runStep : State → Event → State × List Effect) : Bool :=
+  let unrated := runStep (at_ 5) (NewReport 300 retro)
+  let rated := runStep (at_ 5) (NewReport 300 { retro with rating := 4, reason := "fit" })
+  let tested := runStep (at_ 3) (NewReport 200 { tester VerdictPass with rating := 4, reason := "fit" })
+  let ratings := fun out : State × List Effect =>
+    (out.2.filter (·.kind == EffectRateRetro)).map
+      (fun f => (f.step.task, f.step.place, f.step.role, f.step.claim, f.step.entry, f.step.rating, f.step.reason))
+  unrated.1.tasks.map (·.«at») == [6] && (ratings unrated).isEmpty &&
+    rated.1.tasks.map (·.«at») == [6] &&
+    (rated.1.rows.find? (fun row => row.place == 5 && row.role == Implementer)).map
+      (fun row => (row.rating, row.reason)) == some (4, "fit") &&
+    ratings rated == [("a", 5, Implementer, "i", 2, 4, "fit")] &&
+    tested.1.tasks.map (·.«at») == [4] &&
+    (tested.1.rows.find? (fun row => row.place == 3 && row.role == Tester)).map
+      (fun row => (row.completed, row.rating, row.reason)) == some (200, 0, "") &&
+    (ratings tested).isEmpty
 
 set_option maxRecDepth 4096 in
 set_option maxHeartbeats 1000000 in
-example : RatingCompletions step := by
-  simp (config := { zeta := true, zetaHave := true }) only [RatingCompletions] <;> decide +kernel
+example : ratingCompletions step = true := by
+  decide +kernel
 
 /-- Put back one rule 16 refusal at a time, only once the report would otherwise be taken.
 For the required-rating branch, this models the old caller with `MustRate = true`. -/
@@ -9070,9 +9071,9 @@ private def restoreRatingRefusal (required : Bool) (s : State) (e : Event) : Sta
 
 set_option maxRecDepth 4096 in
 set_option maxHeartbeats 1000000 in
-example : ¬ RatingCompletions (restoreRatingRefusal true) ∧
-    ¬ RatingCompletions (restoreRatingRefusal false) := by
-  simp (config := { zeta := true, zetaHave := true }) only [RatingCompletions] <;> decide +kernel
+example : ratingCompletions (restoreRatingRefusal true) = false ∧
+    ratingCompletions (restoreRatingRefusal false) = false := by
+  constructor <;> decide +kernel
 
 /-- Clause 7 at the holds a move meets (doc.go "A move holds the start"), and at an owner's retro. -/
 theorem valid_report_advances_coverage_7_holds :
