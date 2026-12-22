@@ -64,8 +64,16 @@ func readGitHubPage(ctx context.Context, waits pageClock, client *githubapp.Clie
 // clock, each try held the same way. A GraphQL query is a read however GitHub spells it, so
 // retrying one repeats nothing.
 func queryGitHubPage(ctx context.Context, waits pageClock, client *githubapp.Client, token, query string, variables map[string]any) ([]byte, int, http.Header, error) {
-	return askGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, error) {
-		return client.GraphQL(asked, token, query, variables)
+	return askGitHubGraphQLPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, githubapp.GraphQLTimes, error) {
+		return client.GraphQLTimed(asked, token, query, variables, githubapp.GraphQLBulk)
+	})
+}
+
+// askGitHubGraphQLPage retries sent requests only. A local slot deadline is not a GitHub timeout.
+func askGitHubGraphQLPage(ctx context.Context, waits pageClock, ask func(context.Context) ([]byte, int, http.Header, githubapp.GraphQLTimes, error)) ([]byte, int, http.Header, error) {
+	return askRetryableGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, bool, error) {
+		body, status, header, times, err := ask(asked)
+		return body, status, header, times.Sent, err
 	})
 }
 
@@ -226,22 +234,32 @@ func (e *gitHubStoppedError) Error() string { return e.err.Error() + ": " + e.ca
 
 func (e *gitHubStoppedError) Unwrap() []error { return []error{e.cause, e.err} }
 
-// askGitHubPage asks for one page through ask, again while retryGitHubPage says the outcome is
-// worth asking again for, and returns the last try's answer. Before each retry it waits
-// githubPageBackoff on waits, the caller's clock (pageClock); a caller's context that ends during
-// that wait ends the page with the last try's answer. Each try takes one of the call slots ctx
-// carries for its own length (WithCallSlots), and a history read's meter counts its time
-// (historyMeter). The tries, the waits between them and the waits for a call slot are under the
-// GitHub deadline ctx carries (GitHubCall): a deadline that passes ends the page as a caller's
-// context that ends does. A try it cut, or a wait for a call slot it ended, answers an error that
-// names the deadline (GitHubCall's done); a page whose last try GitHub answered with a status, a
-// 502 or 504 before a retry wait that the deadline ended, answers that status with no error.
+// askGitHubPage asks for one REST page through ask (askRetryableGitHubPage), each try one GitHub
+// may be asked again for.
+func askGitHubPage(ctx context.Context, waits pageClock, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
+	return askRetryableGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, bool, error) {
+		body, status, header, err := ask(asked)
+		return body, status, header, true, err
+	})
+}
+
+// askRetryableGitHubPage asks for one page through ask, again while ask says its try may be asked
+// again and retryGitHubPage says the outcome is worth asking again for, and returns the last try's
+// answer. Before each retry it waits githubPageBackoff on waits, the caller's clock (pageClock); a
+// caller's context that ends during that wait ends the page with the last try's answer. Each try
+// takes one of the call slots ctx carries for its own length (WithCallSlots), and a history read's
+// meter counts its time (historyMeter). The tries, the waits between them and the waits for a call
+// slot are under the GitHub deadline ctx carries (GitHubCall): a deadline that passes ends the page
+// as a caller's context that ends does. A try it cut, or a wait for a call slot it ended, answers
+// an error that names the deadline (GitHubCall's done); a page whose last try GitHub answered with
+// a status, a 502 or 504 before a retry wait that the deadline ended, answers that status with no
+// error.
 //
 // Each try runs in a held scope of the attempt ctx carries, where it carries one
 // (githubreads.Hold): the failures the client notes on a try asked again are dropped, since the
 // page's outcome is the try it returns, and that try's notes are kept. So a page GitHub answers
 // 502 once and then reads notes no failure, and one it answers 502 every try notes the last try's.
-func askGitHubPage(ctx context.Context, waits pageClock, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
+func askRetryableGitHubPage(ctx context.Context, waits pageClock, ask func(context.Context) ([]byte, int, http.Header, bool, error)) ([]byte, int, http.Header, error) {
 	meter := historyMeterOf(ctx)
 	call, done := GitHubCall(ctx)
 	for attempt := 1; ; attempt++ {
@@ -251,10 +269,10 @@ func askGitHubPage(ctx context.Context, waits pageClock, ask func(context.Contex
 		}
 		asked, held := githubreads.Hold(call)
 		started := time.Now()
-		body, status, header, err := ask(asked)
+		body, status, header, canRetry, err := ask(asked)
 		meter.add(time.Since(started))
 		release()
-		if retryGitHubPage(call, attempt, status, err) && waits.Sleep(call, githubPageBackoff.Ceiling(attempt)) == nil {
+		if canRetry && retryGitHubPage(call, attempt, status, err) && waits.Sleep(call, githubPageBackoff.Ceiling(attempt)) == nil {
 			held.Drop()
 			continue
 		}
