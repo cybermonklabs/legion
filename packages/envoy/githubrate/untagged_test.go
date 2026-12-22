@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -75,6 +76,17 @@ func wantUntaggedLine(t *testing.T, record map[string]any, path, installation, f
 	}
 }
 
+// fakePath is the path of the fake GitHub's URL, base: a fake of githubtest.Serve has a path of
+// its own, which the request's path, and so an untagged-path line's, starts with.
+func fakePath(t *testing.T, base string) string {
+	t.Helper()
+	parsed, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return parsed.Path
+}
+
 // observingTransport is a transport around another, as a program wraps the Counter's transport
 // to watch each request (Dispatch's githubapp client does).
 type observingTransport struct{ next http.RoundTripper }
@@ -99,14 +111,14 @@ func TestAnUntaggedLineSkipsAWrappingTransport(t *testing.T) {
 	counter := NewCounter()
 	counter.Register("ghs_first", "101")
 	lines := untaggedLines(t, counter)
-	client := &http.Client{Transport: observingTransport{next: counter.Transport(nil)}}
+	client := &http.Client{Transport: observingTransport{next: counter.Transport(server.URL, nil)}}
 
 	readPullThroughAWrapper(t, client, server.URL)
 	got := lines()
 	if len(got) != 1 {
 		t.Fatalf("an untagged call through a wrapping transport logged %d lines, want 1: %v", len(got), got)
 	}
-	wantUntaggedLine(t, got[0], "/repos/acme/widgets/pulls/3", "101", "readPullThroughAWrapper")
+	wantUntaggedLine(t, got[0], fakePath(t, server.URL)+"/repos/acme/widgets/pulls/3", "101", "readPullThroughAWrapper")
 }
 
 // funcTransport is a RoundTripper made of a function, as Dispatch's REST client builds its
@@ -125,7 +137,7 @@ func TestAnUntaggedLineSkipsAClosureTransport(t *testing.T) {
 	counter := NewCounter()
 	counter.Register("ghs_first", "101")
 	lines := untaggedLines(t, counter)
-	counted := counter.Transport(nil)
+	counted := counter.Transport(server.URL, nil)
 	client := &http.Client{Transport: funcTransport(func(request *http.Request) (*http.Response, error) {
 		return counted.RoundTrip(request)
 	})}
@@ -135,7 +147,7 @@ func TestAnUntaggedLineSkipsAClosureTransport(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("an untagged call through a closure transport logged %d lines, want 1: %v", len(got), got)
 	}
-	wantUntaggedLine(t, got[0], "/repos/acme/widgets/pulls/3", "101", "readPullThroughAWrapper")
+	wantUntaggedLine(t, got[0], fakePath(t, server.URL)+"/repos/acme/widgets/pulls/3", "101", "readPullThroughAWrapper")
 	stack, _ := got[0]["stack"].([]any)
 	first, _ := stack[0].(string)
 	if !strings.HasPrefix(first, "github.com/sjawhar/envoy/githubrate.sendIn ") {
@@ -151,7 +163,7 @@ func TestAnUntaggedPathIsLoggedOnceAcrossTransportOutcomes(t *testing.T) {
 	lines := untaggedLines(t, counter)
 	broken := errors.New("connection lost")
 	attempts := 0
-	client := &http.Client{Transport: counter.Transport(funcTransport(func(request *http.Request) (*http.Response, error) {
+	client := &http.Client{Transport: counter.Transport(server.URL, funcTransport(func(request *http.Request) (*http.Response, error) {
 		attempts++
 		if attempts == 1 {
 			return nil, broken
@@ -184,7 +196,7 @@ func TestAnUntaggedPathIsLoggedOnceAcrossTransportOutcomes(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("one path with two transport outcomes logged %d warnings, want 1: %v", len(got), got)
 	}
-	wantUntaggedLine(t, got[0], path, "101", "TestAnUntaggedPathIsLoggedOnceAcrossTransportOutcomes")
+	wantUntaggedLine(t, got[0], fakePath(t, server.URL)+path, "101", "TestAnUntaggedPathIsLoggedOnceAcrossTransportOutcomes")
 }
 
 // A call that carries no caller kind still counts under Other, and the Counter logs one WARN line
@@ -197,7 +209,7 @@ func TestAnUntaggedCallLogsItsPathOnce(t *testing.T) {
 	counter := NewCounter()
 	counter.Register("ghs_first", "101")
 	lines := untaggedLines(t, counter)
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 
 	// Each round calls from the same lines, so a path the first round logged is the same path in
 	// the second, which logs only the two paths the first round did not take.
@@ -213,14 +225,14 @@ func TestAnUntaggedCallLogsItsPathOnce(t *testing.T) {
 			if len(got) != 1 {
 				t.Fatalf("an untagged call and a tagged call logged %d lines, want 1: %v", len(got), got)
 			}
-			wantUntaggedLine(t, got[0], "/repos/acme/widgets/pulls/1", "101", "readPullUntagged")
+			wantUntaggedLine(t, got[0], fakePath(t, server.URL)+"/repos/acme/widgets/pulls/1", "101", "readPullUntagged")
 			continue
 		}
 		if len(got) != 2 {
 			t.Fatalf("the first path again, a second untagged path and an untagged App call logged %d lines, want 2: %v", len(got), got)
 		}
-		wantUntaggedLine(t, got[0], "/repos/acme/widgets/issues", "101", "listIssuesUntagged")
-		wantUntaggedLine(t, got[1], "/app/installations/101/access_tokens", "app-4242", "TestAnUntaggedCallLogsItsPathOnce")
+		wantUntaggedLine(t, got[0], fakePath(t, server.URL)+"/repos/acme/widgets/issues", "101", "listIssuesUntagged")
+		wantUntaggedLine(t, got[1], fakePath(t, server.URL)+"/app/installations/101/access_tokens", "app-4242", "TestAnUntaggedCallLogsItsPathOnce")
 	}
 	core, _ := counter.Own("101")
 	wantCounts(t, "installation 101's own core calls", core, map[string]int{Other: 3, "api": 2})
@@ -251,7 +263,7 @@ func TestUntaggedPathsStopAtTheirLimit(t *testing.T) {
 	counter := NewCounter()
 	counter.Register("ghs_first", "101")
 	lines := untaggedLines(t, counter)
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 	const bits = 7 // 128 paths, past the limit
 
 	for path := range UntaggedPathLimit {
