@@ -1,12 +1,21 @@
 import { expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import {
+  createEncoder,
+  toUint8Array,
+  writeVarString,
+  writeVarUint,
+  writeVarUint8Array,
+} from "lib0/encoding";
 
 import { witnessCases } from "../witness/cases";
 import { judgeRowPair, type RowPair, type RowVerdict } from "../witness/compare-rows";
+import { decodeFrame } from "../witness/doc-wire";
 import type { ContentJudgement, Duplicate, Extra, Loss } from "../witness/judge";
 import { emptyRecord, type WitnessRecord } from "../witness/record";
 import type { StoredState } from "../witness/shadow";
@@ -197,25 +206,150 @@ test("compare-rows: an entry the head's record holds more often than the merge b
   expect((await judgeRowPair(pair(more, base))).kind).toBe("no regression");
 });
 
-test("compare-rows: a kept word or an error the merge base's record does not hold is a regression, and an error both hold is none", async () => {
-  const base = record({ errors: ["a page's frame was malformed"] });
+/** A sync frame with `trailing` bytes after its message, which `decodeFrame` refuses by their
+ *  count and the frame's length. */
+function trailingFrame(trailing: number): Buffer {
+  const encoder = createEncoder();
+  writeVarString(encoder, "the-document");
+  writeVarUint(encoder, 0);
+  writeVarUint(encoder, 0);
+  writeVarUint8Array(encoder, new Uint8Array([0]));
+  for (let left = trailing; left > 0; left -= 1) writeVarUint(encoder, 0);
+  return Buffer.from(toUint8Array(encoder));
+}
+
+/** run.ts's error for a malformed frame `at` a time, with the reason `decodeFrame` gives. */
+function malformedAt(at: number, frame: string | Buffer): string {
+  const decoded = decodeFrame(frame);
+  if (decoded.kind !== "malformed") throw new Error("the frame is not malformed");
+  return `a malformed frame at ${at}: ${decoded.reason}`;
+}
+
+const credentials = (count: number) =>
+  `${count} credential value(s) reached the record and were removed`;
+
+/** The verdict of a pair whose records differ in their one error alone. */
+const errorPair = (base: string, head: string) =>
+  judgeRowPair(pair(record({ errors: [base] }), record({ errors: [head] })));
+
+const noRegression = { kind: "no regression", processes: 1, title: firstTitle };
+
+test("compare-rows: a kept word or an error the merge base's record does not hold is a regression, and an error both hold, at another time, is none", async () => {
+  const base = record({ errors: [malformedAt(1_797_960_338_450, "{}")] });
   const head = record({
-    errors: ["a page's frame was malformed", "the record held a credential value"],
+    errors: [malformedAt(1_797_960_399_999, "{}"), credentials(1)],
     extra: [storedAlpha],
   });
   expect(await judgeRowPair(pair(base, head))).toEqual({
     class: "recorded only",
-    errors: ["the record held a credential value"],
+    errors: [credentials(1)],
     extra: [{ kind: "deleted word", surface: "stored", text: "ALPHA" }],
     head: "expected",
     kind: "regression",
-    line: `${regressed("expected")}, unlike the record of the merge base: it keeps stored: deleted word ALPHA; it meets the record held a credential value`,
+    line: `${regressed("expected")}, unlike the record of the merge base: it keeps stored: deleted word ALPHA; it meets ${credentials(1)}`,
     processes: 1,
     title: firstTitle,
   });
   expect((await judgeRowPair(pair(base, structuredClone(base), "unexpected"))).kind).toBe(
     "no regression"
   );
+});
+
+// Each error text below is one a record holds, at two values of the run-specific part a pattern of
+// compare-rows.ts takes out; a text that is not built by an exported function names its source.
+
+test("compare-rows: the same malformed frame at two times is one error", async () => {
+  const frame = malformedAt(1_797_960_338_450, "{}");
+  expect(await errorPair(frame, malformedAt(1_797_960_401_017, "{}"))).toEqual(noRegression);
+});
+
+test("compare-rows: the same malformed frame whose reason counts other bytes is one error", async () => {
+  const at = 1_797_960_338_450;
+  const verdict = await errorPair(
+    malformedAt(at, trailingFrame(1)),
+    malformedAt(at, trailingFrame(3))
+  );
+  expect(verdict).toEqual(noRegression);
+});
+
+test("compare-rows: the same error after another duration is one error", async () => {
+  const pairs = [
+    // surfaces.ts:354
+    [41_250, 38_900].map((ms) => `the Markdown tree read did not end within ${ms} ms`),
+    // Playwright's timeout, which run.ts:1451 records whole
+    [30_000, 15_000].map((ms) => `locator.click: Timeout ${ms}ms exceeded.`),
+    // surfaces.ts:160's answer (its text from surfaces.ts:137) quoting the server's read_cache.go:431
+    [30, 45].map(
+      (seconds) =>
+        `the wait for a's append pause answered 500: {"error":"cold document read timed out after ${seconds}s"}`
+    ),
+  ];
+  for (const [base = "", head = ""] of pairs) {
+    expect(await errorPair(base, head)).toEqual(noRegression);
+  }
+});
+
+test("compare-rows: the same error on another port is one error", async () => {
+  const pairs = [
+    // Playwright's navigation error and call log, which run.ts:1451 records whole
+    [41_234, 45_678].map(
+      (port) =>
+        `page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:${port}/\nCall log:\n  - navigating to "http://127.0.0.1:${port}/", waiting until "load"\n`
+    ),
+    // node:http's refusal of surfaces.ts's own call, which connects to 127.0.0.1
+    [41_234, 45_678].map((port) => `connect ECONNREFUSED 127.0.0.1:${port}`),
+  ];
+  for (const [base = "", head = ""] of pairs) {
+    expect(await errorPair(base, head)).toEqual(noRegression);
+  }
+});
+
+test("compare-rows: the same error naming another artifact's UUID is one error", async () => {
+  const pairs = [
+    // gestures.ts:468
+    [randomUUID(), randomUUID()].map((id) => `document ${id} answers no document token`),
+    // surfaces.ts:123
+    [randomUUID(), randomUUID()].map((id) => `GET /api/v1/artifacts/${id} on a timed out`),
+  ];
+  for (const [base = "", head = ""] of pairs) {
+    expect(await errorPair(base, head)).toEqual(noRegression);
+  }
+});
+
+test("compare-rows: the same error naming another Yjs client id is one error", async () => {
+  const pairs = [
+    // surfaces.ts:160's answer quoting the server's docs/fold.go:347
+    [2_384_756_193, 1_029_384_756].map(
+      (client) =>
+        `the wait for a's append pause answered 500: {"error":"client ${client} reads back at clock 5, the stored updates make 7"}`
+    ),
+    // surfaces.ts:160's answer quoting the server's docs/page_update_check.go:282
+    [2_384_756_193, 1_029_384_756].map(
+      (client) =>
+        `the wait for a's append pause answered 500: {"error":"block \\"b1\\" type \\"paragraph\\" item ${client}:12 inserts text: unknown block"}`
+    ),
+  ];
+  for (const [base = "", head = ""] of pairs) {
+    expect(await errorPair(base, head)).toEqual(noRegression);
+  }
+});
+
+test("compare-rows: two errors that differ outside a run-specific value, in their reason or in a count, are two, a regression", async () => {
+  const at = 1_797_960_338_450;
+  const pairs = [
+    [malformedAt(at, "{}"), malformedAt(at, trailingFrame(1))],
+    // placement.ts:348
+    [2, 3].map((count) => `the placement's list holds ${count}, not one`),
+    // Playwright's expect message, which run.ts:1451 records whole
+    [2, 3].map(
+      (count) =>
+        `expect(received).toBe(expected) // Object.is equality\n\nExpected: 1\nReceived: ${count}`
+    ),
+    [credentials(1), credentials(2)],
+  ];
+  for (const [base = "", head = ""] of pairs) {
+    expect(await errorPair(base, head)).toEqual(regression({ errors: [head] }));
+  }
 });
 
 test("compare-rows: a surface whose first word of the case stays in place and whose second moves at the head is a regression", async () => {

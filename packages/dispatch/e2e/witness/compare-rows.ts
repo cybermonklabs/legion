@@ -12,6 +12,7 @@
  *    the token it stands within left out;
  *  - an entry of the record's `errors`, which a run records after its judgement too (`collectLogs`
  *    in run.ts, `writeWitnessRecord` in record.ts), so that such an error changes no list;
+ *    an error is named by its text with the run-specific values below taken out (`runValues`);
  *  - an order: a surface both records hold a text of whose words of the case stand in another order
  *    at the head, over the words each of the two texts holds once as a word of its own.
  *  Entries are counted, as a fixture can hold a word twice and a surface lose it once or twice; a
@@ -23,6 +24,32 @@
  *  is read as the judge reads it (`textBlockOf`). Where the head's record holds no judgement, its
  *  row is a regression only where it failed. A merge-base row whose record holds no judgement, or
  *  that has no one record, and a head row that passed with no judgement, are unjudged.
+ *
+ *  A record's errors come from eight places: in record.ts, a drag whose held tree names no
+ *  table-shape change, a field the record holds no value of, and the `<n> credential value(s)`
+ *  removed; in run.ts, no source commit, an observer that failed (room-probe.ts's `failure`, with
+ *  Chromium's socket error after it), a malformed frame (`a malformed frame at <ms>: <reason>`,
+ *  the reason doc-wire.ts's `decodeFrame` gives), a page or reader whose read failed (Playwright's
+ *  error), and whatever the run threw: the harness's own errors, Playwright's errors and their
+ *  call logs, an expect message, and an HTTP answer or psql output a thrown error quotes, whose
+ *  text can be the server's. Each value is taken out only in its own form:
+ *  - a time in milliseconds since the epoch, 13 digits: the malformed frame's time, and the time
+ *    of an admission a thrown error quotes as JSON (run.ts's writer `not admitted writable`);
+ *  - a duration, `<n> ms`, `<n>ms` or `<n>s`: surfaces.ts's Markdown read that did not end within
+ *    `<n> ms`, Playwright's `Timeout <n>ms exceeded` and its call log's waits, and a Go duration of
+ *    the server's (`timed out after 30s`) that an answer quotes;
+ *  - a host and port after a scheme (`http://127.0.0.1:<port>`), or as `localhost:`, `127.0.0.1:`
+ *    or `[::1]:` and a port: Playwright's call logs (`navigating to "<url>"`), and the refused
+ *    connection of surfaces.ts's own HTTP calls (`connect ECONNREFUSED 127.0.0.1:<port>`);
+ *  - a UUID in canonical form: an artifact or block id a thrown error names (gestures.ts,
+ *    shadow.ts, the path of surfaces.ts's call that timed out) or an answer quotes;
+ *  - a Yjs client id as `client <n>` or as `<n>:<clock>`: the server's texts an answer quotes
+ *    (`client <n> reads back at clock`, `item <n>:<clock> inserts`);
+ *  - both byte counts of doc-wire.ts's `<n> byte(s) after the message, of <n>` (or `short`), a
+ *    malformed frame's reason, as a frame's length follows the varints of its client ids and clocks.
+ *  Every other number stays: a count, size or tree an expect message or a thrown error quotes,
+ *  the clocks, the status of an answer, and the credential values' count, so that another count
+ *  reads as another error. A temporary path a text holds stays too, so such an error reads as new.
  *
  *  The row pairs are a JSON array of `RowPair`. Prints one `RowVerdict` a line, as JSON, and exits
  *  0; 2 on a usage error. */
@@ -127,16 +154,39 @@ function readRecord(directory: string | null): WitnessRecord | string {
   }
 }
 
-/** The entries of `head` beyond those of `base`: each entry, by its JSON, as many times more as
+/** The run-specific values an error text can hold, each matched in its own form only, with what
+ *  stands for it. A host's port goes before a client id, whose `<n>:<clock>` would read
+ *  `127.0.0.1:<port>` as one. */
+const runValues: readonly (readonly [RegExp, string])[] = [
+  [/\b[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\b/giu, "<uuid>"],
+  [/\b([a-z][\da-z+.-]*:\/\/)(?:\[[\d.:a-f]+\]|[^\s/:?#@[\]]+):\d+(?!\d)/giu, "$1<host:port>"],
+  [/(?<![\w.:[-])(?:localhost|127\.0\.0\.1|\[::1\]):\d+(?!\d)/gu, "<host:port>"],
+  [/(?<![\w.])\d{13}(?![\w.])/gu, "<epoch ms>"],
+  [/(?<![\w.])\d+(?:\.\d+)?(?: ?ms|s)(?!\w)/gu, "<duration>"],
+  [/(?<![\w.])\d+ byte\(s\) (after the message|short), of \d+(?!\w)/gu, "<n> byte(s) $1, of <n>"],
+  [/\bclient \d+(?!\w)/gu, "client <client id>"],
+  [/(?<![\w.:])\d+(?=:\d+(?![\w.:]))/gu, "<client id>"],
+];
+
+/** An error by its text, the run-specific values it holds taken out. */
+function errorName(text: string): string {
+  return runValues.reduce((left, [value, stands]) => left.replace(value, stands), text);
+}
+
+/** The entries of `head` beyond those of `base`: each entry, by its name, as many times more as
  *  `head` holds it than `base` does. */
-function beyond<T>(head: readonly T[], base: readonly T[]): T[] {
+function beyond<T>(
+  head: readonly T[],
+  base: readonly T[],
+  name: (entry: T) => string = (entry) => JSON.stringify(entry)
+): T[] {
   const left = new Map<string, number>();
   for (const entry of base) {
-    const key = JSON.stringify(entry);
+    const key = name(entry);
     left.set(key, (left.get(key) ?? 0) + 1);
   }
   return head.filter((entry) => {
-    const key = JSON.stringify(entry);
+    const key = name(entry);
     const count = left.get(key) ?? 0;
     left.set(key, count - 1);
     return count <= 0;
@@ -237,7 +287,7 @@ async function differences(
   const lost = beyond(at.lost, was.lost);
   const duplicated = beyond(at.duplicated, was.duplicated);
   const extra = beyond(at.extra, was.extra);
-  const errors = beyond(head.errors, base.errors);
+  const errors = beyond(head.errors, base.errors, errorName);
   const order = orderChanges(
     await surfaceWords(head, deadline),
     await surfaceWords(base, deadline),
