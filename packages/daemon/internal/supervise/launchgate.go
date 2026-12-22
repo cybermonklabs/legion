@@ -92,9 +92,6 @@ func validateLaunchRequest(ev Event) error {
 	return nil
 }
 
-// errLaunchOriginUnset answers a try with no usable provenance.
-var errLaunchOriginUnset = errors.New("the launch names no origin: the try starts nothing")
-
 // admitTry is the launch gate: every try of every launch passes it right before the runtime is
 // asked to start the try's process (gateTry, from spawn and resume), after the try's write, its
 // backoff, the project's pause, its issue pod's gate or that gate's grant, the stop of the process
@@ -124,14 +121,9 @@ var errLaunchOriginUnset = errors.New("the launch names no origin: the try start
 // here: the boot relaunches such a claim only once its reconciliation has set the latch, the
 // rebuild arms such a relaunch only with the latch set (rebuild), and the latch is never cleared.
 //
-// The store must still hold this try's provenance along with its generation. A missing or
-// invalid pair starts nothing; an unset pair is not legacy.
+// The store must still hold this try's provenance along with its generation: a stored pair that is
+// not the try's own starts nothing.
 func (m *Machine) admitTry(starting context.Context, l launchTry) (bool, error) {
-	if !l.from.valid() {
-		m.log.Error("supervise: a launch names no origin; the try starts nothing and the claim's session ends",
-			"generation", m.claim.Generation)
-		return false, errors.Join(errLaunchOriginUnset, m.ended(starting, daemonEnd, stopOwed))
-	}
 	reading, cancel := m.bounded(starting)
 	facts, err := m.deps.Store.AdmitTry(reading, m.claim.Token)
 	cancel()
@@ -144,8 +136,6 @@ func (m *Machine) admitTry(starting context.Context, l launchTry) (bool, error) 
 		m.log.Info("supervise: the store holds the claim moved since this try was written; the try starts nothing and the claim's session ends",
 			"generation", m.claim.Generation, "stored", facts.State, "storedGeneration", facts.Generation)
 		return false, m.ended(starting, daemonEnd, stopOwed)
-	case !from.valid():
-		return false, errors.Join(errLaunchOriginUnset, m.ended(starting, daemonEnd, stopOwed))
 	case from != l.from:
 		m.log.Info("supervise: the store holds a different launch at this generation; the try starts nothing",
 			"generation", m.claim.Generation, "origin", from.Origin, "startRow", from.StartRow)

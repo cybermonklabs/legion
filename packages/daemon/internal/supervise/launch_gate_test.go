@@ -18,11 +18,15 @@ func TestLegacyBootRecoveryRequiresAnEligibleIssueAndNoStopFence(t *testing.T) {
 		fence                int64
 		starts               int
 		wantErr              error
+		// launched is the origin the launch's line names (launchOrigin.String), where it starts.
+		launched string
 	}{
-		{name: "active issue, no fence", origin: "legacy", status: "in_progress", starts: 1},
+		{name: "active issue, no fence", origin: "legacy", status: "in_progress", starts: 1, launched: "legacy"},
 		{name: "issue left workflow", origin: "legacy", status: "backlog", wantErr: ErrStartLeft},
 		{name: "unknown row cannot clear a fence", origin: "legacy", status: "in_progress", fence: 7, wantErr: ErrStartStopped},
-		{name: "an unset origin is not legacy", status: "in_progress", wantErr: errLaunchOriginUnset},
+		// A recovery whose row names no origin launches, as a launch did before the stored origin
+		// existed (base A2 9996fab0): the gate refuses no try for its missing origin.
+		{name: "an unset origin launches", status: "in_progress", starts: 1, launched: "unset"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			holds := true
@@ -40,8 +44,8 @@ func TestLegacyBootRecoveryRequiresAnEligibleIssueAndNoStopFence(t *testing.T) {
 			}
 			h.wantStarts(h.token, tc.starts)
 			if tc.starts != 0 {
-				if got, row := lastLaunch(h, h.token); got != "legacy" || row != 0 {
-					t.Fatalf("legacy recovery names (%q, %d), want (legacy, 0)", got, row)
+				if got, row := lastLaunch(h, h.token); got != tc.launched || row != 0 {
+					t.Fatalf("the recovery names (%q, %d), want (%s, 0)", got, row, tc.launched)
 				}
 			}
 			if c := h.store.load(h.token); c.LaunchFrom != (LaunchFrom{}) || c.OwedBootRelaunch() {
@@ -1021,23 +1025,5 @@ func TestEveryLaunchSetterNamesItsOrigin(t *testing.T) {
 					read, got.State, got.Generation, got.LaunchFrom.Origin, got.LaunchFrom.StartRow, stored.Generation, tc.want, tc.row)
 			}
 		})
-	}
-}
-
-// A launch that names no origin is refused at the gate: it starts nothing, and the claim's
-// session ends, queued (errLaunchOriginUnset).
-func TestALaunchThatNamesNoOriginStartsNothing(t *testing.T) {
-	t.Parallel()
-	holds := true
-	c := queuedClaim()
-	c.State, c.Generation = StateLaunching, 1
-	h, _ := refusingHarness(t, c, func(h *harness) { stepStandsAnswering(&holds, nil)(&h.deps) })
-	err := h.insideDecision(h.m, func() error { return h.m.launchTries(h.ctx, launchTry{}, nil) })
-	h.wantStarts(testToken, 0)
-	if !errors.Is(err, errLaunchOriginUnset) {
-		t.Fatalf("the launch with no origin answered %v, want errLaunchOriginUnset", err)
-	}
-	if got := h.claim(); got.State != StateQueued || got.Locator != nil {
-		t.Fatalf("after the launch with no origin the claim is %s with process %+v, want it queued with none", got.State, got.Locator)
 	}
 }
