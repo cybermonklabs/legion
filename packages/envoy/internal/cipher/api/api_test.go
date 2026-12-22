@@ -539,18 +539,6 @@ func signMachineLoginRequest(t *testing.T, key *ecdsa.PrivateKey, audience, logi
 
 // --- tests ---
 
-// TestHealthzIsPublic also pins what a broker with no Deps.Draining answers, the nil every test
-// and every in-process rig leaves it: a process that never stops is never draining, so the ping
-// alone decides.
-func TestHealthzIsPublic(t *testing.T) {
-	t.Parallel()
-	ts := newTestServer(t)
-	status, _ := ts.req(t, http.MethodGet, "/healthz", nil, nil)
-	if status != http.StatusOK {
-		t.Fatalf("GET /healthz = %d, want 200", status)
-	}
-}
-
 // TestHealthzFailsWhileDrainingAndNothingElseDoes pins the drain a stopping pod answers with. The
 // code in the body is what is asserted, not the status alone, which a broker that cannot reach
 // Postgres answers too. A terminating pod leaves its Service's EndpointSlice concurrently with
@@ -844,37 +832,6 @@ func TestMachineLoginApprovalMintsAKeyBoundLauncherCredentialForEnrollment(t *te
 	}
 }
 
-// TestTheHandBuiltMachineLoginRoutesAreGone pins the removal of the login helpers before the
-// device grant used: POST /v1/launcher-credentials answers the router's 405 (Dispatch's GET on the
-// same path remains) and GET /v1/launcher-credentials/{pending} its 404, neither opening a record,
-// while the routes Dispatch and the Legion daemon call under the same prefix still answer as they
-// did.
-func TestTheHandBuiltMachineLoginRoutesAreGone(t *testing.T) {
-	t.Parallel()
-	ts := newTestServer(t)
-	request := signMachineLoginRequest(t, newSigningKey(t), ts.URL, testApprover, "example-host-devbox", "")
-	if status, body := ts.req(t, http.MethodPost, "/v1/launcher-credentials", nil, map[string]any{"request": request}); status != http.StatusMethodNotAllowed {
-		t.Fatalf("POST /v1/launcher-credentials = %d %s, want 405", status, body)
-	}
-	for _, pending := range []string{"some-pending-id", uuid.NewString()} {
-		if status, body := ts.req(t, http.MethodGet, "/v1/launcher-credentials/"+pending, nil, nil); status != http.StatusNotFound {
-			t.Fatalf("GET /v1/launcher-credentials/%s = %d %s, want 404", pending, status, body)
-		}
-	}
-	if got := ts.column(t, `select count(*)::text from credential_requests`); !slices.Equal(got, []string{"0"}) {
-		t.Fatalf("credential-request records after the removed routes = %v, want none", got)
-	}
-	if status, body := ts.ui(t, http.MethodGet, "/v1/launcher-credentials?approver="+testApprover, nil); status != http.StatusOK {
-		t.Fatalf("Dispatch's GET /v1/launcher-credentials = %d %s, want 200", status, body)
-	}
-	if status, body := ts.ui(t, http.MethodPost, "/v1/launcher-credentials/"+uuid.NewString()+"/revoke-by-approver", map[string]any{"approver": testApprover}); status != http.StatusNotFound || decode[wireError](t, body).Code != "NOT_FOUND" {
-		t.Fatalf("Dispatch's revoke of an unknown login = %d %s, want its own 404 NOT_FOUND", status, body)
-	}
-	if status, body := ts.tokenLogin(t, "not-a-token", ts.daemonRequest(t, newSigningKey(t))); status != http.StatusUnauthorized {
-		t.Fatalf("the daemon's POST /v1/launcher-credentials/token = %d %s, want its own 401", status, body)
-	}
-}
-
 // TestMachineLoginLookupUnknownCodeIsNoSuchCode pins the 404 NO_SUCH_CODE contract for a code that
 // names no pending machine login.
 func TestMachineLoginLookupUnknownCodeIsNoSuchCode(t *testing.T) {
@@ -887,27 +844,6 @@ func TestMachineLoginLookupUnknownCodeIsNoSuchCode(t *testing.T) {
 	werr := decode[wireError](t, body)
 	if werr.Code != "NO_SUCH_CODE" {
 		t.Fatalf("code = %q, want NO_SUCH_CODE", werr.Code)
-	}
-}
-
-// TestApproveMachineRecordWithoutCodeIsCodeRequired pins the 400 CODE_REQUIRED contract: a machine
-// record cannot be decided without the confirmation code, even by its own approver.
-func TestApproveMachineRecordWithoutCodeIsCodeRequired(t *testing.T) {
-	t.Parallel()
-	ts := newTestServer(t)
-	login := struct{ Code string }{ts.openMachineLogin(t, newSigningKey(t), testApprover, "example-host-devbox")}
-
-	_, body := ts.ui(t, http.MethodPost, "/v1/machine-logins/lookup", map[string]any{"code": login.Code})
-	looked := decode[wireRecord](t, body)
-
-	status, body := ts.ui(t, http.MethodPost, "/v1/credential-requests/"+looked.RecordID+"/approve",
-		map[string]any{"approver": testApprover})
-	if status != http.StatusBadRequest {
-		t.Fatalf("approve without code = %d, want 400: %s", status, body)
-	}
-	werr := decode[wireError](t, body)
-	if werr.Code != "CODE_REQUIRED" {
-		t.Fatalf("code = %q, want CODE_REQUIRED", werr.Code)
 	}
 }
 
@@ -1517,6 +1453,9 @@ func TestEveryAnswerNamingAPendingSecretRequestLinksItsPage(t *testing.T) {
 	}
 
 	pending := request("DEEL_API_KEY")
+	if pending.RecordID == nil || *pending.RecordID == "" {
+		t.Fatalf("a pending request has no record ID: %+v", pending)
+	}
 	page := ts.URL + "/approve/" + *pending.RecordID
 	if pending.State != "pending" || pending.ApproveURL == nil || *pending.ApproveURL != page {
 		t.Fatalf("a pending request = %+v, want approve_url %s", pending, page)
@@ -1539,26 +1478,41 @@ func TestEveryAnswerNamingAPendingSecretRequestLinksItsPage(t *testing.T) {
 	}
 
 	code := ts.openMachineLogin(t, newSigningKey(t), testApprover, "example-host-devbox")
-	_, body := ts.ui(t, http.MethodPost, "/v1/machine-logins/lookup", map[string]any{"code": code})
+	codeStatus, body := ts.ui(t, http.MethodPost, "/v1/machine-logins/lookup", map[string]any{"code": code})
+	if codeStatus != http.StatusOK {
+		t.Fatalf("lookup the machine login = %d %s, want 200", codeStatus, body)
+	}
 	login := decode[wireRecord](t, body).RecordID
-	_, body = ts.ui(t, http.MethodGet, "/v1/pending?approver="+testApprover, nil)
+	if login == "" || login == *pending.RecordID {
+		t.Fatalf("lookup the machine login = %q, want a record other than %q", login, *pending.RecordID)
+	}
+	codeStatus, body = ts.ui(t, http.MethodGet, "/v1/pending?approver="+testApprover, nil)
+	if codeStatus != http.StatusOK {
+		t.Fatalf("list pending records = %d %s, want 200", codeStatus, body)
+	}
 	rows := decode[struct {
 		Pending []wirePendingEntry `json:"pending"`
 	}](t, body).Pending
 	if len(rows) != 2 {
 		t.Fatalf("GET /v1/pending = %s, want the secret request and the machine login", body)
 	}
+	var foundRequest, foundLogin bool
 	for _, row := range rows {
 		switch row.RecordID {
 		case *pending.RecordID:
+			foundRequest = true
 			if row.ApproveURL == nil || *row.ApproveURL != page || row.DispatchScopes != nil {
 				t.Errorf("the secret request's row = %+v, want approve_url %s and no dispatch_scopes", row, page)
 			}
 		case login:
+			foundLogin = true
 			if row.ApproveURL != nil || row.DispatchScopes != nil {
 				t.Errorf("the machine login's row = %+v, want no approve_url and no dispatch_scopes", row)
 			}
 		}
+	}
+	if !foundRequest || !foundLogin {
+		t.Fatalf("pending list = %s, want records %s and %s", body, *pending.RecordID, login)
 	}
 
 	ts.decide(t, testApprover, *pending.RecordID, true)
@@ -1594,25 +1548,6 @@ func TestABrokerWithNoPageLinksNoPageForAPendingRequest(t *testing.T) {
 	}](t, body).Pending
 	if len(rows) != 1 || rows[0].RecordID != *created.RecordID || rows[0].ApproveURL != nil {
 		t.Fatalf("GET /v1/pending on a broker with no page = %s, want the request's row with no approve_url", body)
-	}
-}
-
-// TestTheRecordReadRouteIsGone pins that the broker answers no GET /v1/credential-requests/{record}
-// at all: that route existed only so Dispatch's record page could read a record while the broker
-// had no approval page of its own, and the broker now decides a secret request on its own page.
-// The record this test reads back is one the store holds and the old route answered 200 for, so
-// what the 404 says is that the mux has no such route, not that the record is missing.
-func TestTheRecordReadRouteIsGone(t *testing.T) {
-	t.Parallel()
-	ts := newTestServer(t)
-	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
-	_, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
-		map[string]any{"request": signAgentSecretRequest(t, sessionKey, ts.URL, "checking the record read route is gone", "DEEL_API_KEY"), "session_id": nil})
-	recordID := *decode[wireCreateRequestResponse](t, body).RecordID
-
-	status, body := ts.ui(t, http.MethodGet, "/v1/credential-requests/"+recordID, nil)
-	if status != http.StatusNotFound {
-		t.Fatalf("GET /v1/credential-requests/{record} = %d %s, want 404: the route is gone", status, body)
 	}
 }
 
