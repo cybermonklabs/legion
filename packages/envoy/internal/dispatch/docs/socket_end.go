@@ -11,7 +11,7 @@ import (
 
 // A document socket ends in one of four ways, each of which ends a context: a re-check's revoke
 // and a schema switch cancel the socket's own context (revokeWhere, CloseDocumentSockets), and
-// the API's heartbeat cancels the request's context when the credential the socket was opened with
+// the API's check cancels the request's context when the credential the socket was opened with
 // expires (whileCallerResolves, errCredentialExpired, which closes with the admission-revoked code
 // too) or no longer resolves (which closes with no frame). From that moment the page is owed no
 // more of the document, and the room takes nothing more from it. ygo acts on the end from the
