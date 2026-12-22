@@ -87,7 +87,7 @@ def attestationOfS2 (s : State) (t : Task) (row : Row) (entry : Run) (r : Report
     return ([], "ATTESTATION_INPUT_RUNNING", inputRunningWords)
   let read := r.read
   let proved := read.head != ""
-  if proved && (read.task != t.id || read.position != t.«at» || read.entry != entry.entry || read.entry != r.entry ||
+  if proved && (read.task != t.id || read.position != t.«at» || read.entry != entry.entry ||
       read.attempt != t.joinAttempt || read.head != r.commit || read.inputs != expected) then
     return ([], "ATTESTATION_STALE_READ", staleReadWords)
   for «in» in expected do
@@ -248,9 +248,7 @@ def reportWith (attOf : State → Task → Row → Run → Report → Bool → B
           st := owe st EffectOweEntry owed
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
-  if reported == stands && !reportPlaced s t place r then
-    return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands)
-  let current := reported == stands
+  let current := reported == stands && (stands != StepPhase || runsAt s StepPhase r.role)
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then

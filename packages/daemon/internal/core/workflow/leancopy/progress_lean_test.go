@@ -139,7 +139,11 @@ var progressModProgressClose = leanlink.NewTheorems("../../lean", "Cores.Workflo
 	"Workflow.Progress.Close.progressing_of_settled",
 	"Workflow.Progress.Close.held_next",
 	"Workflow.Progress.Close.byRank_next",
-	"Workflow.Progress.Close.attest_next")
+	"Workflow.Progress.Close.attest_next",
+	"Workflow.Progress.Close.occupant_not_rerunHeld",
+	"Workflow.Progress.Close.CrossedRerunCx.cx_crossed",
+	"Workflow.Progress.Close.CrossedRerunCx.old_refuted",
+	"Workflow.Progress.Close.CrossedRerunCx.control_released")
 
 func TestLean_Progress_Close_progressing_of_settled(t *testing.T) {
 	progressModProgressClose.Check(t, "Workflow.Progress.Close.progressing_of_settled")
@@ -155,6 +159,22 @@ func TestLean_Progress_Close_byRank_next(t *testing.T) {
 
 func TestLean_Progress_Close_attest_next(t *testing.T) {
 	progressModProgressClose.Check(t, "Workflow.Progress.Close.attest_next")
+}
+
+func TestLean_Progress_Close_occupant_not_rerunHeld(t *testing.T) {
+	progressModProgressClose.Check(t, "Workflow.Progress.Close.occupant_not_rerunHeld")
+}
+
+func TestLean_Progress_Close_CrossedRerunCx_cx_crossed(t *testing.T) {
+	progressModProgressClose.Check(t, "Workflow.Progress.Close.CrossedRerunCx.cx_crossed")
+}
+
+func TestLean_Progress_Close_CrossedRerunCx_old_refuted(t *testing.T) {
+	progressModProgressClose.Check(t, "Workflow.Progress.Close.CrossedRerunCx.old_refuted")
+}
+
+func TestLean_Progress_Close_CrossedRerunCx_control_released(t *testing.T) {
+	progressModProgressClose.Check(t, "Workflow.Progress.Close.CrossedRerunCx.control_released")
 }
 
 var progressModProgressCloseActs = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseActs",
@@ -232,7 +252,8 @@ func TestLean_Progress_Close_ActsControl_preFix_refuted(t *testing.T) {
 var progressModProgressCloseAvail = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseAvail",
 	"Workflow.Progress.Close.agentAvailable_frame",
 	"Workflow.Progress.Close.agentAvailable_fields",
-	"Workflow.Progress.Close.returnLacking_keeps")
+	"Workflow.Progress.Close.returnLacking_keeps",
+	"Workflow.Progress.Close.frame_rerun_rows_witness")
 
 func TestLean_Progress_Close_agentAvailable_frame(t *testing.T) {
 	progressModProgressCloseAvail.Check(t, "Workflow.Progress.Close.agentAvailable_frame")
@@ -244,6 +265,10 @@ func TestLean_Progress_Close_agentAvailable_fields(t *testing.T) {
 
 func TestLean_Progress_Close_returnLacking_keeps(t *testing.T) {
 	progressModProgressCloseAvail.Check(t, "Workflow.Progress.Close.returnLacking_keeps")
+}
+
+func TestLean_Progress_Close_frame_rerun_rows_witness(t *testing.T) {
+	progressModProgressCloseAvail.Check(t, "Workflow.Progress.Close.frame_rerun_rows_witness")
 }
 
 var progressModProgressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseCx",
@@ -847,6 +872,7 @@ var progressModProgressEvents = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.ProgressEvents.eventKeeps_delivered",
 	"Workflow.ProgressEvents.awaitAgent_keeps_of",
 	"Workflow.ProgressEvents.endHold_keeps",
+	"Workflow.ProgressEvents.pullRequestEvent_keeps_of",
 	"Workflow.ProgressEvents.eventKeeps_pullRequest_of")
 
 func TestLean_ProgressEvents_eventKeeps_delivered(t *testing.T) {
@@ -859,6 +885,10 @@ func TestLean_ProgressEvents_awaitAgent_keeps_of(t *testing.T) {
 
 func TestLean_ProgressEvents_endHold_keeps(t *testing.T) {
 	progressModProgressEvents.Check(t, "Workflow.ProgressEvents.endHold_keeps")
+}
+
+func TestLean_ProgressEvents_pullRequestEvent_keeps_of(t *testing.T) {
+	progressModProgressEvents.Check(t, "Workflow.ProgressEvents.pullRequestEvent_keeps_of")
 }
 
 func TestLean_ProgressEvents_eventKeeps_pullRequest_of(t *testing.T) {
@@ -1010,10 +1040,7 @@ var progressModProgressHolds = leanlink.NewTheorems("../../lean", "Cores.Workflo
 	"Workflow.Progress.Holds.stale_free_control",
 	"Workflow.Progress.Holds.stale_children_excluded",
 	"Workflow.Progress.Holds.holds_stalls",
-	"Workflow.Progress.Holds.holds_refutes",
-	"Workflow.Progress.Holds.reviewHandler_unheld",
-	"Workflow.Progress.Holds.roundSettle_unheld",
-	"Workflow.Progress.Holds.review_holds_none")
+	"Workflow.Progress.Holds.holds_refutes")
 
 func TestLean_Progress_Holds_planning_impl_control(t *testing.T) {
 	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.planning_impl_control")
@@ -1087,18 +1114,6 @@ func TestLean_Progress_Holds_holds_refutes(t *testing.T) {
 	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.holds_refutes")
 }
 
-func TestLean_Progress_Holds_reviewHandler_unheld(t *testing.T) {
-	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.reviewHandler_unheld")
-}
-
-func TestLean_Progress_Holds_roundSettle_unheld(t *testing.T) {
-	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.roundSettle_unheld")
-}
-
-func TestLean_Progress_Holds_review_holds_none(t *testing.T) {
-	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.review_holds_none")
-}
-
 var progressModProgressKept = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressKept",
 	"Workflow.Progress.kept_empty")
 
@@ -1110,9 +1125,7 @@ var progressModProgressPassHead = leanlink.NewTheorems("../../lean", "Cores.Work
 	"Workflow.PassHead.step_passReadHead",
 	"Workflow.Progress.not_noReadHead",
 	"Workflow.Progress.coverBad_eq",
-	"Workflow.Progress.noReadHead_control",
-	"Workflow.Progress.reviewHandler_passReadHead",
-	"Workflow.Progress.roundSettle_passReadHead")
+	"Workflow.Progress.noReadHead_control")
 
 func TestLean_PassHead_step_passReadHead(t *testing.T) {
 	progressModProgressPassHead.Check(t, "Workflow.PassHead.step_passReadHead")
@@ -1128,14 +1141,6 @@ func TestLean_Progress_coverBad_eq(t *testing.T) {
 
 func TestLean_Progress_noReadHead_control(t *testing.T) {
 	progressModProgressPassHead.Check(t, "Workflow.Progress.noReadHead_control")
-}
-
-func TestLean_Progress_reviewHandler_passReadHead(t *testing.T) {
-	progressModProgressPassHead.Check(t, "Workflow.Progress.reviewHandler_passReadHead")
-}
-
-func TestLean_Progress_roundSettle_passReadHead(t *testing.T) {
-	progressModProgressPassHead.Check(t, "Workflow.Progress.roundSettle_passReadHead")
 }
 
 var progressModProgressRelease = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressRelease",
@@ -1157,8 +1162,7 @@ var progressModProgressRelease = leanlink.NewTheorems("../../lean", "Cores.Workf
 	"Workflow.Progress.mergeQueued_releases",
 	"Workflow.Progress.startReady_releases",
 	"Workflow.Progress.startReadyJoin_releases",
-	"Workflow.Progress.engineMove_releases",
-	"Workflow.Progress.heldByVerifying_releases")
+	"Workflow.Progress.engineMove_releases")
 
 func TestLean_Progress_headOf_putInput_unsorted(t *testing.T) {
 	progressModProgressRelease.Check(t, "Workflow.Progress.headOf_putInput_unsorted")
@@ -1234,10 +1238,6 @@ func TestLean_Progress_startReadyJoin_releases(t *testing.T) {
 
 func TestLean_Progress_engineMove_releases(t *testing.T) {
 	progressModProgressRelease.Check(t, "Workflow.Progress.engineMove_releases")
-}
-
-func TestLean_Progress_heldByVerifying_releases(t *testing.T) {
-	progressModProgressRelease.Check(t, "Workflow.Progress.heldByVerifying_releases")
 }
 
 var progressModProgressRelease2 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressRelease2",
@@ -1317,6 +1317,43 @@ func TestLean_ProgressReport_taken_keeps_of(t *testing.T) {
 	progressModProgressReportTaken.Check(t, "Workflow.ProgressReport.taken_keeps_of")
 }
 
+var progressModProgressRoundEvent = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressRoundEvent",
+	"Workflow.ProgressRoundEvent.putStart_keeps",
+	"Workflow.ProgressRoundEvent.rerunAgain_keeps_of",
+	"Workflow.ProgressRoundEvent.resetOn_keeps",
+	"Workflow.ProgressRoundEvent.changeOn_keeps",
+	"Workflow.ProgressRoundEvent.rawReview_keeps",
+	"Workflow.ProgressRoundEvent.roundAfter_keeps",
+	"Workflow.ProgressRoundEvent.roundEvent_keeps")
+
+func TestLean_ProgressRoundEvent_putStart_keeps(t *testing.T) {
+	progressModProgressRoundEvent.Check(t, "Workflow.ProgressRoundEvent.putStart_keeps")
+}
+
+func TestLean_ProgressRoundEvent_rerunAgain_keeps_of(t *testing.T) {
+	progressModProgressRoundEvent.Check(t, "Workflow.ProgressRoundEvent.rerunAgain_keeps_of")
+}
+
+func TestLean_ProgressRoundEvent_resetOn_keeps(t *testing.T) {
+	progressModProgressRoundEvent.Check(t, "Workflow.ProgressRoundEvent.resetOn_keeps")
+}
+
+func TestLean_ProgressRoundEvent_changeOn_keeps(t *testing.T) {
+	progressModProgressRoundEvent.Check(t, "Workflow.ProgressRoundEvent.changeOn_keeps")
+}
+
+func TestLean_ProgressRoundEvent_rawReview_keeps(t *testing.T) {
+	progressModProgressRoundEvent.Check(t, "Workflow.ProgressRoundEvent.rawReview_keeps")
+}
+
+func TestLean_ProgressRoundEvent_roundAfter_keeps(t *testing.T) {
+	progressModProgressRoundEvent.Check(t, "Workflow.ProgressRoundEvent.roundAfter_keeps")
+}
+
+func TestLean_ProgressRoundEvent_roundEvent_keeps(t *testing.T) {
+	progressModProgressRoundEvent.Check(t, "Workflow.ProgressRoundEvent.roundEvent_keeps")
+}
+
 var progressModProgressSelfCovered = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressSelfCovered",
 	"Workflow.Progress.write_selfCovered",
 	"Workflow.Progress.write_noMergeWaits",
@@ -1332,9 +1369,7 @@ var progressModProgressSelfCovered = leanlink.NewTheorems("../../lean", "Cores.W
 	"Workflow.Progress.SelfCov.r4_route",
 	"Workflow.Progress.SelfCov.r4_excluded",
 	"Workflow.Progress.SelfCov.r5_route",
-	"Workflow.Progress.SelfCov.r5_excluded",
-	"Workflow.Progress.SelfCov.r6_route",
-	"Workflow.Progress.SelfCov.round_write_breaks")
+	"Workflow.Progress.SelfCov.r5_excluded")
 
 func TestLean_Progress_write_selfCovered(t *testing.T) {
 	progressModProgressSelfCovered.Check(t, "Workflow.Progress.write_selfCovered")
@@ -1396,20 +1431,14 @@ func TestLean_Progress_SelfCov_r5_excluded(t *testing.T) {
 	progressModProgressSelfCovered.Check(t, "Workflow.Progress.SelfCov.r5_excluded")
 }
 
-func TestLean_Progress_SelfCov_r6_route(t *testing.T) {
-	progressModProgressSelfCovered.Check(t, "Workflow.Progress.SelfCov.r6_route")
-}
-
-func TestLean_Progress_SelfCov_round_write_breaks(t *testing.T) {
-	progressModProgressSelfCovered.Check(t, "Workflow.Progress.SelfCov.round_write_breaks")
-}
-
 var progressModProgressSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressSettle",
 	"Workflow.ProgressSettle.eventKeeps_settleStart",
 	"Workflow.ProgressSettle.endOverRuns_keeps",
 	"Workflow.ProgressSettle.joinCarried_keeps",
 	"Workflow.ProgressSettle.releaseHeldRetro_inv",
-	"Workflow.ProgressSettle.eventKeeps_settle_of")
+	"Workflow.ProgressSettle.eventKeeps_settle_of",
+	"Workflow.ProgressSettle.SettleStartExemptCx.exempt_needed",
+	"Workflow.ProgressSettle.SettleStartExemptCx.exempt_control")
 
 func TestLean_ProgressSettle_eventKeeps_settleStart(t *testing.T) {
 	progressModProgressSettle.Check(t, "Workflow.ProgressSettle.eventKeeps_settleStart")
@@ -1429,6 +1458,14 @@ func TestLean_ProgressSettle_releaseHeldRetro_inv(t *testing.T) {
 
 func TestLean_ProgressSettle_eventKeeps_settle_of(t *testing.T) {
 	progressModProgressSettle.Check(t, "Workflow.ProgressSettle.eventKeeps_settle_of")
+}
+
+func TestLean_ProgressSettle_SettleStartExemptCx_exempt_needed(t *testing.T) {
+	progressModProgressSettle.Check(t, "Workflow.ProgressSettle.SettleStartExemptCx.exempt_needed")
+}
+
+func TestLean_ProgressSettle_SettleStartExemptCx_exempt_control(t *testing.T) {
+	progressModProgressSettle.Check(t, "Workflow.ProgressSettle.SettleStartExemptCx.exempt_control")
 }
 
 var progressModProgressStalls = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressStalls",
@@ -1518,13 +1555,6 @@ func TestLean_Progress_Stalls_readmit_needs_noMergeWaits(t *testing.T) {
 	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.readmit_needs_noMergeWaits")
 }
 
-var progressModProgressStallsReview = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressStallsReview",
-	"Workflow.Progress.Stalls.reviewHandler_stalls")
-
-func TestLean_Progress_Stalls_reviewHandler_stalls(t *testing.T) {
-	progressModProgressStallsReview.Check(t, "Workflow.Progress.Stalls.reviewHandler_stalls")
-}
-
 var progressModProgressStated = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressStated",
 	"Workflow.Progress.contract_of_L",
 	"Workflow.Progress.contractL_of",
@@ -1583,9 +1613,7 @@ var progressModProgressWrites = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.Progress.Writes.ledger_readmit",
 	"Workflow.Progress.Writes.ledger_gitHub",
 	"Workflow.Progress.Writes.heldStart_phase",
-	"Workflow.Progress.Writes.closeAct_noMergeWaits",
-	"Workflow.Progress.Writes.ledger_reviewHandler",
-	"Workflow.Progress.Writes.ledger_roundSettle")
+	"Workflow.Progress.Writes.closeAct_noMergeWaits")
 
 func TestLean_Progress_Writes_ledger_readmit(t *testing.T) {
 	progressModProgressWrites.Check(t, "Workflow.Progress.Writes.ledger_readmit")
@@ -1601,14 +1629,6 @@ func TestLean_Progress_Writes_heldStart_phase(t *testing.T) {
 
 func TestLean_Progress_Writes_closeAct_noMergeWaits(t *testing.T) {
 	progressModProgressWrites.Check(t, "Workflow.Progress.Writes.closeAct_noMergeWaits")
-}
-
-func TestLean_Progress_Writes_ledger_reviewHandler(t *testing.T) {
-	progressModProgressWrites.Check(t, "Workflow.Progress.Writes.ledger_reviewHandler")
-}
-
-func TestLean_Progress_Writes_ledger_roundSettle(t *testing.T) {
-	progressModProgressWrites.Check(t, "Workflow.Progress.Writes.ledger_roundSettle")
 }
 
 var progressModWitnessesReachFinishedOnMain = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.ReachFinishedOnMain",

@@ -38,8 +38,8 @@ var roundObligation = leanlink.NewTheorems("../../lean", "Cores.Workflow.RoundOb
 	"Workflow.RoundObligation.openRound_no_round_while_waiting",
 	"Workflow.RoundObligation.unanswered_eq",
 	"Workflow.RoundObligation.not_unanswered",
-	"Workflow.RoundObligation.waitOnGitHub_round",
-	"Workflow.RoundObligation.waitOnGitHub_round_main",
+	"Workflow.RoundObligation.endRound_round",
+	"Workflow.RoundObligation.endRound_round_main",
 	"Workflow.RoundObligation.pullRequestStep_round",
 	"Workflow.RoundObligation.completion_round",
 	"Workflow.RoundObligation.completion_settled",
@@ -55,7 +55,7 @@ var roundObligation = leanlink.NewTheorems("../../lean", "Cores.Workflow.RoundOb
 	"Workflow.RoundObligation.rejoin_moots_episode",
 	"Workflow.RoundObligation.settle_moots_episode",
 	"Workflow.RoundObligation.witness_asked_then_rejoined",
-	"Workflow.RoundObligation.roundAfter_answer_no_read")
+	"Workflow.RoundObligation.roundAfter_asks_no_read")
 
 func TestLean_RoundObligation_openRound_no_round_while_waiting(t *testing.T) {
 	roundObligation.Check(t, "Workflow.RoundObligation.openRound_no_round_while_waiting")
@@ -69,12 +69,12 @@ func TestLean_RoundObligation_not_unanswered(t *testing.T) {
 	roundObligation.Check(t, "Workflow.RoundObligation.not_unanswered")
 }
 
-func TestLean_RoundObligation_waitOnGitHub_round(t *testing.T) {
-	roundObligation.Check(t, "Workflow.RoundObligation.waitOnGitHub_round")
+func TestLean_RoundObligation_endRound_round(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.endRound_round")
 }
 
-func TestLean_RoundObligation_waitOnGitHub_round_main(t *testing.T) {
-	roundObligation.Check(t, "Workflow.RoundObligation.waitOnGitHub_round_main")
+func TestLean_RoundObligation_endRound_round_main(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.endRound_round_main")
 }
 
 func TestLean_RoundObligation_pullRequestStep_round(t *testing.T) {
@@ -137,8 +137,8 @@ func TestLean_RoundObligation_witness_asked_then_rejoined(t *testing.T) {
 	roundObligation.Check(t, "Workflow.RoundObligation.witness_asked_then_rejoined")
 }
 
-func TestLean_RoundObligation_roundAfter_answer_no_read(t *testing.T) {
-	roundObligation.Check(t, "Workflow.RoundObligation.roundAfter_answer_no_read")
+func TestLean_RoundObligation_roundAfter_asks_no_read(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.roundAfter_asks_no_read")
 }
 
 var roundObligationFaults = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RoundObligation",
@@ -281,7 +281,6 @@ func TestLean_Witnesses_ConflictRead_mergeable_read_ends_deferral(t *testing.T) 
 }
 
 var conflictArmStale = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ConflictArmStale",
-	"Workflow.Faults.ConflictArmStale.waitOnGitHub_tells_nothing",
 	"Workflow.Faults.ConflictArmStale.endRound_tells_nothing",
 	"Workflow.Faults.ConflictArmStale.stuckRound_deferred",
 	"Workflow.Faults.ConflictArmStale.roundOpens_other",
@@ -291,10 +290,6 @@ var conflictArmStale = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults
 	"Workflow.Faults.ConflictArmStale.refutes",
 	"Workflow.Faults.ConflictArmStale.control_here",
 	"Workflow.Faults.ConflictArmStale.control")
-
-func TestLean_Faults_ConflictArmStale_waitOnGitHub_tells_nothing(t *testing.T) {
-	conflictArmStale.Check(t, "Workflow.Faults.ConflictArmStale.waitOnGitHub_tells_nothing")
-}
 
 func TestLean_Faults_ConflictArmStale_endRound_tells_nothing(t *testing.T) {
 	conflictArmStale.Check(t, "Workflow.Faults.ConflictArmStale.endRound_tells_nothing")
@@ -332,14 +327,15 @@ func TestLean_Faults_ConflictArmStale_control(t *testing.T) {
 	conflictArmStale.Check(t, "Workflow.Faults.ConflictArmStale.control")
 }
 
-// GitHub's own answer asks no read (CoreDeletions gap 9): at a read of GitHub's merge state the round's wait on GitHub
-// ends its obligation and asks no read_merge_state; the daemon's ladder follows the answer on its own. The planted ask
-// at every fact is refuted by AnswerAsksNoRead, which the copy meets (copy_asks_none).
+// CoreDeletions-2's 4acf7572: after a pull-request event the round asks no read_merge_state at any fact (the engine's
+// askMergeState asks each read until S3b moves the request to the core). Two old rules are planted, each refuted by
+// RoundAsksNoRead, which the copy meets (copy_asks_none): the ask at every fact (before CoreDeletions gap 9), and the
+// ask at every fact but GitHub's own answer where the round waits on GitHub (before 4acf7572).
 
 var mergeStateAnswer = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.MergeStateAnswer",
 	"Workflow.Witnesses.MergeStateAnswer.blocked_asks_no_read",
 	"Workflow.Witnesses.MergeStateAnswer.behind_asks_no_read",
-	"Workflow.Witnesses.MergeStateAnswer.change_asks_read")
+	"Workflow.Witnesses.MergeStateAnswer.change_asks_no_read")
 
 func TestLean_Witnesses_MergeStateAnswer_blocked_asks_no_read(t *testing.T) {
 	mergeStateAnswer.Check(t, "Workflow.Witnesses.MergeStateAnswer.blocked_asks_no_read")
@@ -349,8 +345,8 @@ func TestLean_Witnesses_MergeStateAnswer_behind_asks_no_read(t *testing.T) {
 	mergeStateAnswer.Check(t, "Workflow.Witnesses.MergeStateAnswer.behind_asks_no_read")
 }
 
-func TestLean_Witnesses_MergeStateAnswer_change_asks_read(t *testing.T) {
-	mergeStateAnswer.Check(t, "Workflow.Witnesses.MergeStateAnswer.change_asks_read")
+func TestLean_Witnesses_MergeStateAnswer_change_asks_no_read(t *testing.T) {
+	mergeStateAnswer.Check(t, "Workflow.Witnesses.MergeStateAnswer.change_asks_no_read")
 }
 
 var readOnAnswer = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReadOnAnswer",
@@ -358,7 +354,9 @@ var readOnAnswer = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.Rea
 	"Workflow.Faults.ReadOnAnswer.fires",
 	"Workflow.Faults.ReadOnAnswer.refutes",
 	"Workflow.Faults.ReadOnAnswer.control_here",
-	"Workflow.Faults.ReadOnAnswer.control")
+	"Workflow.Faults.ReadOnAnswer.control",
+	"Workflow.Faults.ReadOnAnswer.fires_waits",
+	"Workflow.Faults.ReadOnAnswer.refutes_waits")
 
 func TestLean_Faults_ReadOnAnswer_copy_asks_none(t *testing.T) {
 	readOnAnswer.Check(t, "Workflow.Faults.ReadOnAnswer.copy_asks_none")
@@ -378,4 +376,168 @@ func TestLean_Faults_ReadOnAnswer_control_here(t *testing.T) {
 
 func TestLean_Faults_ReadOnAnswer_control(t *testing.T) {
 	readOnAnswer.Check(t, "Workflow.Faults.ReadOnAnswer.control")
+}
+
+func TestLean_Faults_ReadOnAnswer_fires_waits(t *testing.T) {
+	readOnAnswer.Check(t, "Workflow.Faults.ReadOnAnswer.fires_waits")
+}
+
+func TestLean_Faults_ReadOnAnswer_refutes_waits(t *testing.T) {
+	readOnAnswer.Check(t, "Workflow.Faults.ReadOnAnswer.refutes_waits")
+}
+
+// The planted faults of S3Owner2's Go head c2101c3a for the round: the core's own Open and answered Close of the round
+// obligation, the expiry of a deferred merge-state read, the reviewer's new entry, the returns before a report, and
+// the run of a stale step at a merge that cannot land.
+
+var c2101ExpiryActsAsChange = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ExpiryActsAsChange",
+	"Workflow.Faults.ExpiryActsAsChange.fires",
+	"Workflow.Faults.ExpiryActsAsChange.refutes",
+	"Workflow.Faults.ExpiryActsAsChange.control",
+	"Workflow.Faults.ExpiryActsAsChange.control_here")
+
+func TestLean_Faults_ExpiryActsAsChange_fires(t *testing.T) {
+	c2101ExpiryActsAsChange.Check(t, "Workflow.Faults.ExpiryActsAsChange.fires")
+}
+func TestLean_Faults_ExpiryActsAsChange_refutes(t *testing.T) {
+	c2101ExpiryActsAsChange.Check(t, "Workflow.Faults.ExpiryActsAsChange.refutes")
+}
+func TestLean_Faults_ExpiryActsAsChange_control(t *testing.T) {
+	c2101ExpiryActsAsChange.Check(t, "Workflow.Faults.ExpiryActsAsChange.control")
+}
+func TestLean_Faults_ExpiryActsAsChange_control_here(t *testing.T) {
+	c2101ExpiryActsAsChange.Check(t, "Workflow.Faults.ExpiryActsAsChange.control_here")
+}
+
+var c2101ExpiryMessagesReviewer = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ExpiryMessagesReviewer",
+	"Workflow.Faults.ExpiryMessagesReviewer.fires",
+	"Workflow.Faults.ExpiryMessagesReviewer.refutes",
+	"Workflow.Faults.ExpiryMessagesReviewer.control",
+	"Workflow.Faults.ExpiryMessagesReviewer.control_here")
+
+func TestLean_Faults_ExpiryMessagesReviewer_fires(t *testing.T) {
+	c2101ExpiryMessagesReviewer.Check(t, "Workflow.Faults.ExpiryMessagesReviewer.fires")
+}
+func TestLean_Faults_ExpiryMessagesReviewer_refutes(t *testing.T) {
+	c2101ExpiryMessagesReviewer.Check(t, "Workflow.Faults.ExpiryMessagesReviewer.refutes")
+}
+func TestLean_Faults_ExpiryMessagesReviewer_control(t *testing.T) {
+	c2101ExpiryMessagesReviewer.Check(t, "Workflow.Faults.ExpiryMessagesReviewer.control")
+}
+func TestLean_Faults_ExpiryMessagesReviewer_control_here(t *testing.T) {
+	c2101ExpiryMessagesReviewer.Check(t, "Workflow.Faults.ExpiryMessagesReviewer.control_here")
+}
+
+var c2101LinkedMarksKept = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.LinkedMarksKept",
+	"Workflow.Faults.LinkedMarksKept.fires",
+	"Workflow.Faults.LinkedMarksKept.refutes",
+	"Workflow.Faults.LinkedMarksKept.control",
+	"Workflow.Faults.LinkedMarksKept.control_here")
+
+func TestLean_Faults_LinkedMarksKept_fires(t *testing.T) {
+	c2101LinkedMarksKept.Check(t, "Workflow.Faults.LinkedMarksKept.fires")
+}
+func TestLean_Faults_LinkedMarksKept_refutes(t *testing.T) {
+	c2101LinkedMarksKept.Check(t, "Workflow.Faults.LinkedMarksKept.refutes")
+}
+func TestLean_Faults_LinkedMarksKept_control(t *testing.T) {
+	c2101LinkedMarksKept.Check(t, "Workflow.Faults.LinkedMarksKept.control")
+}
+func TestLean_Faults_LinkedMarksKept_control_here(t *testing.T) {
+	c2101LinkedMarksKept.Check(t, "Workflow.Faults.LinkedMarksKept.control_here")
+}
+
+var c2101RejectionCarriesEmptyReport = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RejectionCarriesEmptyReport",
+	"Workflow.Faults.RejectionCarriesEmptyReport.fires",
+	"Workflow.Faults.RejectionCarriesEmptyReport.refutes",
+	"Workflow.Faults.RejectionCarriesEmptyReport.control",
+	"Workflow.Faults.RejectionCarriesEmptyReport.control_here")
+
+func TestLean_Faults_RejectionCarriesEmptyReport_fires(t *testing.T) {
+	c2101RejectionCarriesEmptyReport.Check(t, "Workflow.Faults.RejectionCarriesEmptyReport.fires")
+}
+func TestLean_Faults_RejectionCarriesEmptyReport_refutes(t *testing.T) {
+	c2101RejectionCarriesEmptyReport.Check(t, "Workflow.Faults.RejectionCarriesEmptyReport.refutes")
+}
+func TestLean_Faults_RejectionCarriesEmptyReport_control(t *testing.T) {
+	c2101RejectionCarriesEmptyReport.Check(t, "Workflow.Faults.RejectionCarriesEmptyReport.control")
+}
+func TestLean_Faults_RejectionCarriesEmptyReport_control_here(t *testing.T) {
+	c2101RejectionCarriesEmptyReport.Check(t, "Workflow.Faults.RejectionCarriesEmptyReport.control_here")
+}
+
+var c2101LinkedRejectionWordsDropped = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.LinkedRejectionWordsDropped",
+	"Workflow.Faults.LinkedRejectionWordsDropped.fires",
+	"Workflow.Faults.LinkedRejectionWordsDropped.refutes",
+	"Workflow.Faults.LinkedRejectionWordsDropped.control",
+	"Workflow.Faults.LinkedRejectionWordsDropped.control_here")
+
+func TestLean_Faults_LinkedRejectionWordsDropped_fires(t *testing.T) {
+	c2101LinkedRejectionWordsDropped.Check(t, "Workflow.Faults.LinkedRejectionWordsDropped.fires")
+}
+func TestLean_Faults_LinkedRejectionWordsDropped_refutes(t *testing.T) {
+	c2101LinkedRejectionWordsDropped.Check(t, "Workflow.Faults.LinkedRejectionWordsDropped.refutes")
+}
+func TestLean_Faults_LinkedRejectionWordsDropped_control(t *testing.T) {
+	c2101LinkedRejectionWordsDropped.Check(t, "Workflow.Faults.LinkedRejectionWordsDropped.control")
+}
+func TestLean_Faults_LinkedRejectionWordsDropped_control_here(t *testing.T) {
+	c2101LinkedRejectionWordsDropped.Check(t, "Workflow.Faults.LinkedRejectionWordsDropped.control_here")
+}
+
+var c2101RoundOpenRouted = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RoundOpenRouted",
+	"Workflow.Faults.RoundOpenRouted.fires",
+	"Workflow.Faults.RoundOpenRouted.refutes",
+	"Workflow.Faults.RoundOpenRouted.control",
+	"Workflow.Faults.RoundOpenRouted.control_here")
+
+func TestLean_Faults_RoundOpenRouted_fires(t *testing.T) {
+	c2101RoundOpenRouted.Check(t, "Workflow.Faults.RoundOpenRouted.fires")
+}
+func TestLean_Faults_RoundOpenRouted_refutes(t *testing.T) {
+	c2101RoundOpenRouted.Check(t, "Workflow.Faults.RoundOpenRouted.refutes")
+}
+func TestLean_Faults_RoundOpenRouted_control(t *testing.T) {
+	c2101RoundOpenRouted.Check(t, "Workflow.Faults.RoundOpenRouted.control")
+}
+func TestLean_Faults_RoundOpenRouted_control_here(t *testing.T) {
+	c2101RoundOpenRouted.Check(t, "Workflow.Faults.RoundOpenRouted.control_here")
+}
+
+var c2101RoundCloseRouted = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RoundCloseRouted",
+	"Workflow.Faults.RoundCloseRouted.fires",
+	"Workflow.Faults.RoundCloseRouted.refutes",
+	"Workflow.Faults.RoundCloseRouted.control",
+	"Workflow.Faults.RoundCloseRouted.control_here")
+
+func TestLean_Faults_RoundCloseRouted_fires(t *testing.T) {
+	c2101RoundCloseRouted.Check(t, "Workflow.Faults.RoundCloseRouted.fires")
+}
+func TestLean_Faults_RoundCloseRouted_refutes(t *testing.T) {
+	c2101RoundCloseRouted.Check(t, "Workflow.Faults.RoundCloseRouted.refutes")
+}
+func TestLean_Faults_RoundCloseRouted_control(t *testing.T) {
+	c2101RoundCloseRouted.Check(t, "Workflow.Faults.RoundCloseRouted.control")
+}
+func TestLean_Faults_RoundCloseRouted_control_here(t *testing.T) {
+	c2101RoundCloseRouted.Check(t, "Workflow.Faults.RoundCloseRouted.control_here")
+}
+
+var c2101RerunRunMarked = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RerunRunMarked",
+	"Workflow.Faults.RerunRunMarked.fires",
+	"Workflow.Faults.RerunRunMarked.refutes",
+	"Workflow.Faults.RerunRunMarked.control",
+	"Workflow.Faults.RerunRunMarked.control_here")
+
+func TestLean_Faults_RerunRunMarked_fires(t *testing.T) {
+	c2101RerunRunMarked.Check(t, "Workflow.Faults.RerunRunMarked.fires")
+}
+func TestLean_Faults_RerunRunMarked_refutes(t *testing.T) {
+	c2101RerunRunMarked.Check(t, "Workflow.Faults.RerunRunMarked.refutes")
+}
+func TestLean_Faults_RerunRunMarked_control(t *testing.T) {
+	c2101RerunRunMarked.Check(t, "Workflow.Faults.RerunRunMarked.control")
+}
+func TestLean_Faults_RerunRunMarked_control_here(t *testing.T) {
+	c2101RerunRunMarked.Check(t, "Workflow.Faults.RerunRunMarked.control_here")
 }

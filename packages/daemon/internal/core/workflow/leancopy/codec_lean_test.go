@@ -5,6 +5,7 @@ package leancopy_test
 import (
 	"math"
 	"math/rand/v2"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -185,8 +186,11 @@ func (g *codecGen) lineStep() workflow.LineStep {
 
 func (g *codecGen) run() workflow.Run {
 	return workflow.Run{Task: g.text(), Place: g.num(), Role: g.text(), Claim: g.text(), Entry: g.num(),
-		StepID: g.text(), MovedBack: g.flag(), Given: g.flag(), Reviewed: g.text(), Phase: workflow.Phase(g.text()),
-		ReviewType: g.flag(), BeforeWait: g.flag(), RaisedAt: core.Time(g.num()), PullRequest: g.num()}
+		StepID: g.text(), MovedBack: g.flag(), Given: g.flag(), Reviewed: g.text(), Phase: workflow.Phase(g.text()), ReviewType: g.flag(),
+		BeforeWait: g.flag(), RaisedAt: core.Time(g.num()), PullRequest: g.num(),
+		LinkedPulls: codecList(g, func(g *codecGen) workflow.PullRead {
+			return workflow.PullRead{Repo: g.text(), Number: g.num(), Head: g.text()}
+		})}
 }
 
 func (g *codecGen) row() workflow.Row {
@@ -235,7 +239,7 @@ func (g *codecGen) workPoint() workflow.WorkPoint {
 	return workflow.WorkPoint{Kind: g.text(), Subject: g.text(), Episode: g.num()}
 }
 
-// pullRequestEvent draws the fields the copy's wire carries: Task, PullRequest and Tells.
+// pullRequestEvent draws the fields the copy's wire carries: Task, PullRequest, Tells, Cause, Review and NewWork.
 func (g *codecGen) pullRequestEvent() workflow.PullRequestEvent {
 	return workflow.PullRequestEvent{Task: g.text(), PullRequest: g.pullRequest(), Tells: g.flag(), Cause: g.text(),
 		Review: g.review(), NewWork: g.flag()}
@@ -532,5 +536,29 @@ func TestAgentWaitIdentityCodecRejectsSwappedAgents(t *testing.T) {
 	values := []workflow.AgentWaitIdentity{{Generation: 3, Since: 200, Agent: "planned", ClaimAgent: "actual"}}
 	if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindAgentWaitIdentity, values, put, get, leancopy.MarkAgentWaitIdentity); err == nil {
 		t.Fatal("the round trip accepted a writer and reader that swap agent identities")
+	}
+}
+
+func TestCodecReadsTheStepItWrites(t *testing.T) {
+	t.Parallel()
+	state := workflow.State{Issue: "LEG-7", Tree: "LEG-1", Generation: 3, Tasks: []workflow.Task{{ID: "T1",
+		Line:  []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: "LEG-7/tester"}},
+		State: workflow.TaskRunning}}, LastEffect: 10}
+	effects := []workflow.Effect{
+		{ID: 9, Kind: workflow.EffectOweTask, Owe: workflow.Owe{Claim: "LEG-7/tester", Role: workflow.Tester,
+			Task: "T1", Phase: workflow.Testing}},
+		{ID: 10, Kind: workflow.EffectClose, Close: core.Close{Kind: workflow.ObligationStep, Subject: "LEG-7",
+			Episode: 8, Outcome: core.Advanced}},
+	}
+	b := leancopy.EncodeStep(state, effects)
+	gotState, gotEffects, err := leancopy.DecodeStep(b)
+	if err != nil || !reflect.DeepEqual(gotState, state) || !reflect.DeepEqual(gotEffects, effects) {
+		t.Fatalf("DecodeStep answered %+v, %+v, %v; want %+v, %+v", gotState, gotEffects, err, state, effects)
+	}
+	if _, _, err := leancopy.DecodeStep(b[:len(b)-1]); err == nil {
+		t.Error("DecodeStep read a step whose last byte is missing")
+	}
+	if _, _, err := leancopy.DecodeStep(append(b, 0)); err == nil {
+		t.Error("DecodeStep read a step with a byte after it")
 	}
 }
