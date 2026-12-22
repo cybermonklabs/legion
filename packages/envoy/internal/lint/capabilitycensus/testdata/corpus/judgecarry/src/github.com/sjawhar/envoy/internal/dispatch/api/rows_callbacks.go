@@ -14,6 +14,7 @@ func (s *server) handleCallbacks(w http.ResponseWriter, r *http.Request) {
 		callbackRefusal(r.Method),
 		runPassedCheck(r.Method, writeOnlyRefusal),
 		groupRefusal(r.Method),
+		passedBeneathRefusal(r.Method),
 	} {
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -35,6 +36,7 @@ func (s *server) judgeCallbacks(input string) (*ruleAtCall, error) {
 	if err := groupJudged(input); err != nil {
 		return nil, err
 	}
+	_ = beneathDropped(input)
 	return nil, nil
 }
 
@@ -62,6 +64,30 @@ func runCheck(state string, check func(string) error) error {
 func callbackRefusal(state string) error {
 	if state == "closed" {
 		return errorf(apicode.IssueClosed, "the issue is closed")
+	}
+	return nil
+}
+
+// beneathDropped drops beneathPasser's error, which carries what runCheck answers for the rule
+// beneathPasser passes it.
+// corpus+: judgecarry/callback-passed-beneath-dropped
+func beneathDropped(state string) error {
+	_ = beneathPasser(state)
+	return nil
+}
+
+// beneathPasser passes the rule to runCheck, whose call of its check the judge carries where it
+// passes callbackRefusal.
+// corpus+: judgecarry/callback-passed-beneath-dropped
+func beneathPasser(state string) error {
+	return runCheck(state, passedBeneathRefusal)
+}
+
+// The judge passes this rule to runCheck only beneath calls whose errors it drops.
+// corpus: judgecarry/callback-passed-beneath-dropped
+func passedBeneathRefusal(state string) error {
+	if state == "retired" {
+		return errorf(apicode.DocumentRetired, "the document is retired")
 	}
 	return nil
 }
