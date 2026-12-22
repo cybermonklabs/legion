@@ -53,7 +53,7 @@ func TestTechnicalReadPointExpiresTheMatchingReview(t *testing.T) {
 			if tc.notice {
 				want = append(want, Effect{ID: 9, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck,
 					Task: "a", Place: 4, Role: Reviewer, Phase: Reviewing, Summary: "the wait for a merge-state answer expired",
-					Why:   "the reviewer completed its round on pull request acme/widgets#42 with no review that decides it: only an APPROVE of head h2" + undecidedSuffix,
+					Why:   "the reviewer has not recorded a verdict on pull request acme/widgets#42: complete the review with approve or changes and commit h2 through handoff_complete; GitHub reviews do not decide the round",
 					Topic: reviewerTopic}})
 			}
 			if !reflect.DeepEqual(effects, want) {

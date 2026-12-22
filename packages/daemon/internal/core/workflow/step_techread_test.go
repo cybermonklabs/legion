@@ -367,7 +367,7 @@ func techreadSequences() []sequence {
 			start:   trReviewStep(false),
 			steps: []step{
 				{NewReport(200, unserved), refused(trReviewStep(false), 1),
-					[]Effect{refuse(1, 409, "HANDOFF_STALE_ENTRY", "this verdict is not of the review step's current run")}},
+					[]Effect{refuse(1, 409, "HANDOFF_STALE_ENTRY", "this verdict is not of the review step's current run; nothing was recorded. "+StaleEntryInstruction)}},
 			},
 		},
 		{

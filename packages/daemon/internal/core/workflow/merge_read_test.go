@@ -21,6 +21,9 @@ func mergeReadReviewing(d ReviewDecision, pr PullRequest) State {
 	row := &s.Rows[3]
 	row.Decision.Entry = 1
 	row.Commit, row.Completed, row.Verdict = d.Head, 50, VerdictPass
+	if d.State == DecisionApproved && pr.Approval.Head == "" && d.Head == pr.Head {
+		s.PullRequest.Approval = Approval{Yes: true, Head: d.Head}
+	}
 	return s
 }
 

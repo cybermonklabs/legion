@@ -137,7 +137,7 @@ func msNoFailed(tPull, aPull string) State {
 func msTReport() Report {
 	r := msTesterReport("t", "t1", []string{"a", "c"})
 	r.Read = AttestationRead{Task: "t", Position: 1, Entry: 1, Attempt: 1, Head: "t1",
-		Inputs: []Input{{Key: "a", Head: "a1"}, {Key: "c", Head: "c1"}}}
+		Inputs: []Input{{Key: "a", Head: "a0"}, {Key: "c", Head: "c0"}}}
 	return r
 }
 
@@ -213,6 +213,14 @@ func msWaitingAt(id string, line []LineStep, at int64, pullHead string, row Row)
 	return s
 }
 
+func msWaitingReview(line []LineStep) State {
+	s := msWaitingAt("x", line, 2, "x2", Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v",
+		Commit: "x1", Verdict: VerdictPass, Report: "review body", Record: "rec-review", Version: 1, Completed: 250,
+		Decision: ReviewDecision{State: DecisionApproved, Head: "x1", Entry: 1, Body: "review body"}})
+	s.PullRequest.Approval = Approval{Yes: true, Head: "x1"}
+	return s
+}
+
 // mergedStandsDump prints each task, attestation, told mark and effect of the last step.
 func mergedStandsDump(s State, effects []Effect) []string {
 	var lines []string
@@ -255,8 +263,6 @@ func mergedStandsDump(s State, effects []Effect) []string {
 			}
 		case EffectReadMergeState:
 			line = fmt.Sprintf("read_merge_state id=%d pull=%s#%d", e.ID, e.Read.Repo, e.Read.Number)
-		case EffectBindApproval:
-			line = fmt.Sprintf("bind_approval task=%s head=%s entry=%d pull=%d", e.Bind.Task, e.Bind.Head, e.Bind.Entry, e.Bind.PullRequest)
 		default:
 			line = string(e.Kind)
 		}
@@ -288,6 +294,11 @@ func TestMergedStandsTable(t *testing.T) {
 	implTest := []LineStep{msImplStep("i"), msTestStep}
 	implReview := []LineStep{msImplStep("i"), msReviewStep}
 	implReviewMerge := []LineStep{msImplStep("i"), msReviewStep, msMergeStep}
+	finalReview := msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", ReviewDecision{}, nil, true)
+	finalReview.Runs[1].PullRequest = finalReview.PullRequest.Number
+	finalReview.Tasks = append(finalReview.Tasks,
+		Task{ID: "n", Line: []LineStep{msTestStep, msMergeStep}, State: TaskRunning, Needs: []string{"m"}, AttestationTargets: []string{"m"}})
+	unreadFinalReview := with(finalReview, func(s *State) { s.PullRequest.MergeState = "" })
 	linked := []PullRequest{msLinkedRejected}
 	readLinked := func(s State) State {
 		return with(s, func(s *State) {
@@ -361,12 +372,12 @@ func TestMergedStandsTable(t *testing.T) {
 		// Go only: m has finished its last step but still needs n's attestation. An unread
 		// merge state instead keeps m in its review round, where the same report owes a read.
 		{name: "final_review_passes_without_a_merge_state_read", start: finalReview,
-			event: NewReport(200, msReviewerReport("m", "m1", "rev-1")),
+			event: NewReport(200, msReviewerReport("m", "m1", "rev-1", VerdictPass)),
 			want: []string{"task m: at=2 state=passed wait= pass=0 pull=open joinAttempt=0",
 				"task n: at=0 state=running wait= pass=0 pull= joinAttempt=0", "evidence m<-m pass",
 				"effect bind_approval task=m head=m1 entry=1 pull=12", "effect notice", "effect end_step task=m result=passed returnedTo=0"}},
 		{name: "final_review_still_running_asks_for_merge_state", start: unreadFinalReview,
-			event: NewReport(200, msReviewerReport("m", "m1", "rev-1")),
+			event: NewReport(200, msReviewerReport("m", "m1", "rev-1", VerdictPass)),
 			want: []string{"task m: at=2 state=running wait= pass=0 pull=open joinAttempt=0",
 				"task n: at=0 state=running wait= pass=0 pull= joinAttempt=0", "evidence m<-m read",
 				"effect read_merge_state id=1 pull=o/r#12"}},

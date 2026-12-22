@@ -258,6 +258,58 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	return s, nil
 }
 
+func runningAgents(issue record.Issue, stored *record.StoredPlan, lines []line, running []record.RunningStep, s workflow.State) ([]workflow.AgentOccupant, error) {
+	var agents []workflow.AgentOccupant
+	for _, step := range running {
+		// An ordinary merge row never reserves the agent of an earlier step.
+		if l, ok := lineOfRun(lines, step.Task); ok && activeRerunPlace(l) != 0 {
+			continue
+		}
+		agents = append(agents, workflow.AgentOccupant{Task: step.Task, Place: occupantPlace(lines, step), Agent: string(step.Agent),
+			ClaimAgent: string(step.RunsAsAgent), ChildrenHeld: record.StartHeldByChildren(issue, stored, step.Task, step.Phase)})
+	}
+	ordinary := len(agents)
+	for i, l := range lines {
+		t := s.Tasks[i]
+		at := activeRerunPlace(l)
+		if at < 1 || at > int64(len(t.Line)) || rerunWait(l) ||
+			(t.State != workflow.TaskRunning && t.State != workflow.TaskPassed && t.State != workflow.TaskHeld) {
+			continue
+		}
+		step := t.Line[at-1]
+		if step.Owner || !rerunOccupiesAgent(s, t.ID, at, step.Role) {
+			continue
+		}
+		claimed, err := claimAt(issue, l, step)
+		if err != nil {
+			return nil, err
+		}
+		agents = append(agents, workflow.AgentOccupant{Task: t.ID, Place: at, Agent: step.Agent,
+			ClaimAgent: cmp.Or(step.ClaimAgent, claimed), ChildrenHeld: record.StartHeldByChildren(issue, stored, t.ID, l.phases[at-1])})
+	}
+	if len(agents) > ordinary {
+		slices.SortStableFunc(agents, func(x, y workflow.AgentOccupant) int {
+			return cmp.Or(strings.Compare(x.Task, y.Task), cmp.Compare(x.Place, y.Place))
+		})
+	}
+	return agents, nil
+}
+
+func rerunOccupiesAgent(s workflow.State, task string, place int64, role string) bool {
+	return slices.ContainsFunc(s.OpenRuns, func(r workflow.OpenRun) bool {
+		return r.Generation == s.Generation && r.Task == task && r.Place == place && r.Role == role
+	}) || slices.ContainsFunc(s.Owed, func(o workflow.Owed) bool {
+		return o.Task == task && o.Place == place && o.Role == role
+	})
+}
+
+func activeRerunPlace(l line) int64 {
+	if l.task.Place.Kind != record.PlaceMerge && l.task.State != record.TaskPassed {
+		return 0
+	}
+	return rerunAt(l)
+}
+
 func (c Core) technicalReadSubject(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, point workflow.WorkPoint, s *workflow.State) error {
 	// The core selects the episode's row by the same rule (workflow.TechnicalReadRow), so the pull
 	// request loaded here is the one the core judges the wait on.

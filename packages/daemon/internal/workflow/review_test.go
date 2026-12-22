@@ -393,6 +393,7 @@ func TestEveryFactThatCanChangeGitHubsAnswerAsksForAMergeStateRead(t *testing.T)
 		name         string
 		fact         intake.Fact
 		approvalHead string
+		closed       bool
 		want         bool
 	}{
 		// A push whose new head has not arrived leaves the round waiting on that head, not on
@@ -434,6 +435,9 @@ func TestEveryFactThatCanChangeGitHubsAnswerAsksForAMergeStateRead(t *testing.T)
 			waiting := record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 				Number: 42, Branch: "legion/LEGION-208", Base: "main", HeadSHA: headOne, Failing: []string{}, Cancelled: []string{},
 				Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked, Approval: &record.Approval{Yes: true, Head: approvalHead}}
+			if tc.closed {
+				waiting.State = record.PullRequestClosed
+			}
 			seedPR(t, pool, waiting)
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
 				CompletedAt: reviewTestedAt, HandoffRecord: "review-1", HandoffVersion: 1, Verdict: "pass", HandoffCommit: headOne,
