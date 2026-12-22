@@ -1,0 +1,22 @@
+--- a/packages/proof-editor/src/structural-carry-units.ts
++++ b/packages/proof-editor/src/structural-carry-units.ts
+@@ -201,7 +201,7 @@
+    * (`copiedEarlier`). None is, where the transaction is `suppressed`: it names no replacer the
+    * page can read, so the plan carries nothing for the elements it deletes.
+    */
+-  private replaced(type: Y.XmlElement): boolean {
++  replaced(type: Y.XmlElement): boolean {
+     if (this.options.suppressed) return false;
+     const item = type._item;
+     if (item === null || !item.deleted || !shownBefore(this.reading, item)) return false;
+@@ -778,7 +778,9 @@
+   unwritten: Iterable<ItemRange>
+ ): boolean {
+   const reading = { transaction, unwritten: new ItemRangeSet(unwritten) };
+-  return deletesPlanned(new ReplacedUnits(reading, own, log, pending), () => true);
++  const units = new ReplacedUnits(reading, own, log, pending);
++  const { blocks, holders, units: textblocks } = units.ownDeletions();
++  return [...textblocks, ...holders, ...blocks].some((element) => units.replaced(element));
+ }
+ 
+ /**

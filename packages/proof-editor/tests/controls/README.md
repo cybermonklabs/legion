@@ -127,6 +127,8 @@ Each patch here changes the package's `src`; run its rows with `bun test --timeo
 | report-every-read-alone | `SyncStep1 and Alice.s frame only types a letter\|writes no marker and Alice.s frame only types a letter` |
 | report-without-enabled | `at the bound, and at the SyncStep2 of an answer with no marker` |
 | withheld-for-nothing | `so the guard has nothing to withhold` |
+| report-any-replaced | `Alice.s frame deletes a plain paragraph` |
+| planned-format-items | `Bob holds only format items in the item Alice moves` |
 
 ## Rows of `tests/answer-series.test.ts`
 

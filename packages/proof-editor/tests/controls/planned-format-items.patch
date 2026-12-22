@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/src/structural-carry-units.ts
++++ b/packages/proof-editor/src/structural-carry-units.ts
+@@ -524,7 +524,7 @@
+       this.log.removedFormats(blockId),
+       logged.length > 0 ? order : undefined
+     );
+-    if (tokens === undefined || (logged.length === 0 && !tokens.some(({ own }) => own))) return;
++    if (tokens === undefined) return;
+     return { logged, order, tokens };
+   }
+ 
