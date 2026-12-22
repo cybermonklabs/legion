@@ -375,7 +375,7 @@ func (r *deliveryReader) rewrite(line []byte) []byte {
 	if meta == nil {
 		meta = map[string]json.RawMessage{}
 	}
-	if method == acp.AgentMethodSessionPrompt || method == legionacp.MethodSubmit {
+	if method == acp.AgentMethodSessionPrompt || method == legionacp.MethodSubmit || method == legionacp.MethodSteering {
 		// The SDK drops unknown prompt fields, so carry the refusal signal in its metadata.
 		if raw, ok := params[forbiddenInheritedHooks]; ok {
 			meta[forbiddenInheritedHooks] = raw

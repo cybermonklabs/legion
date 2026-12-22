@@ -1,12 +1,13 @@
 --- a/packages/daemon/internal/agentsession/executor/runhook.go
 +++ b/packages/daemon/internal/agentsession/executor/runhook.go
-@@ -4,5 +4,6 @@
+@@ -4,6 +4,7 @@
  	"context"
  	"fmt"
  	"net/http"
 +	"syscall"
  	"time"
  
+ 	"github.com/google/uuid"
 @@ -43,3 +44,7 @@
  	cmd.Env.ProjectDir = e.cfg.Workdir
 -	return hooks.Run(ctx, cmd.Hook, cmd.Input, cmd.Env, e.cfg.Workdir, nil), nil

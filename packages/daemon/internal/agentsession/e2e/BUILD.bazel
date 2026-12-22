@@ -210,6 +210,14 @@ go_control_test(
 
 # keep
 go_control_test(
+    name = "control_e2e_gateway_ignores_workspace",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/gateway",
+    patch = "controls/gateway-ignores-workspace.patch",
+)
+
+# keep
+go_control_test(
     name = "control_e2e_request_prepends_hook_text",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/reqctx",

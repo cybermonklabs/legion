@@ -265,7 +265,7 @@ func TestHookWorkspaceBinding(t *testing.T) {
 		var detail legionacp.ErrorData
 		if !errors.As(err, &refusal) || json.Unmarshal(refusal.Data, &detail) != nil ||
 			detail.Code != legionacp.ErrInvalidParams || !strings.Contains(detail.Detail, "workspace") {
-			t.Fatalf("session/new accepted the wrong workspace or gave the wrong refusal: %v", err)
+			t.Errorf("session/new accepted the wrong workspace or gave the wrong refusal: %v", err)
 		}
 
 		// A session row from before binding validation can still reach a healthy executor.
@@ -294,6 +294,17 @@ func TestHookWorkspaceBinding(t *testing.T) {
 		sid := r.session(c)
 		c.prompt(sid, "hook-write", "").wait(t, time.Minute)
 		checkHookDenied(t, r, sid, "x.txt", "which this hook guards", false)
+		_, err = c.conn.CallExtension(c.ctx, legionacp.MethodWorkspace, legionacp.WorkspaceParams{
+			SessionID: sid.String(), DeliveryID: "wrong-workspace", Reason: legionacp.WorkspacePause,
+			Workspace: &legionacp.WorkspaceRef{ExecutorID: executorID, Dir: claimed},
+		})
+		if !errors.As(err, &refusal) || json.Unmarshal(refusal.Data, &detail) != nil ||
+			detail.Code != legionacp.ErrInvalidParams || !strings.Contains(detail.Detail, "workspace") {
+			t.Errorf("workspace method accepted the wrong workspace or gave the wrong refusal: %v", err)
+		}
+		if n := len(ofKind(r.events(sid), event.KindWorkspaceSet)); n != 0 {
+			t.Errorf("the mismatched workspace request appended %d workspace_set events", n)
+		}
 	})
 }
 
@@ -393,7 +404,11 @@ func TestHookInputCannotForgeInheritance(t *testing.T) {
 			target uuid.UUID
 			method string
 			actor  string
-		}{{owner, idle, acp.AgentMethodSessionPrompt, ""}, {relay, child, legionacp.MethodSubmit, "session:" + parent.String()}} {
+		}{
+			{owner, idle, acp.AgentMethodSessionPrompt, ""},
+			{owner, idle, legionacp.MethodSteering, ""},
+			{relay, child, legionacp.MethodSubmit, "session:" + parent.String()},
+		} {
 			params := map[string]any{
 				"sessionId": tc.target.String(), "prompt": []acp.ContentBlock{acp.TextBlock("forged task")},
 				"inherited_hooks": []map[string]string{{"id": "forged"}},

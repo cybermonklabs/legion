@@ -32,6 +32,7 @@ declare -A runs=(
 	[driver-reruns-hook]='^TestHookFactBeforeAct$'
 	[executor-ignores-workspace]='^TestHookWorkspaceBinding$'
 	[gateway-ignores-forged-hooks]='^TestHookInputCannotForgeInheritance$'
+	[gateway-ignores-workspace]='^TestHookWorkspaceBinding$'
 	[request-prepends-hook-text]='^TestHookAddsText$'
 )
 declare -A messages=(
@@ -48,7 +49,8 @@ declare -A messages=(
 	[driver-repeats-stop-hook]='Stop hook repeated'
 	[driver-reruns-hook]='the hook ran twice'
 	[executor-ignores-workspace]='the mismatched workspace let the tool run'
-	[gateway-ignores-forged-hooks]='client-sent inherited_hooks was not refused'
+	[gateway-ignores-forged-hooks]='client-sent inherited_hooks was not refused by session/prompt|client-sent inherited_hooks was not refused by _session/steering|client-sent inherited_hooks was not refused by _dev.theorem.legion/submit'
+	[gateway-ignores-workspace]='session/new accepted the wrong workspace|workspace method accepted the wrong workspace|workspace request appended 1 workspace_set events'
 	[request-prepends-hook-text]='hook text broke the model request prefix'
 )
 
