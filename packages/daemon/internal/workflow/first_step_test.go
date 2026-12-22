@@ -6,9 +6,13 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -226,6 +230,233 @@ func TestAnExistingPullRequestCanRunOnlyOwnerAcceptanceAndMerge(t *testing.T) {
 	if len(retros) != 1 || retros[0].Branch != "legion/LEGION-208.a" || !strings.Contains(retros[0].Task, "Working copy: branch deps/widgets") ||
 		!strings.Contains(retros[0].Task, "`legion working-copy --branch legion/LEGION-208.a --ref deps/widgets`") {
 		t.Fatalf("the owner's retro does not name the imported work copy: %+v", retros)
+	}
+}
+
+// An approval can arrive while GitHub still blocks a reviewed head. The core must see that
+// observation without ending the review, and a later read of the same head must still reach it.
+func TestImportedPullRequestObservationsReachCoreBeforeSettlement(t *testing.T) {
+	t.Parallel()
+	f := startImportedReview(t)
+	blocked := intake.PullRequestMergeability{
+		Repo: f.pull.Repo, Number: f.pull.Number, HeadSHA: f.pull.HeadSHA, Base: f.pull.Base,
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked, ReviewsRequested: new(0),
+		HeadChecks: record.HeadChecksRunning, ReadAt: f.pull.UpdatedAt.Add(time.Minute),
+	}
+	f.assertObservedWithoutEnd(t, "blocked-before-report", blocked)
+	f.report(t)
+	f.assertReview(t, "the report alone")
+
+	approval := f.decision("approved", f.pull.HeadSHA)
+	f.assertObservedWithoutEnd(t, "approval-with-checks-running", approval)
+
+	// This read still blocks the same approval and report. A key based only on the task,
+	// report, decision and head would swallow the clean read that follows it.
+	blocked.ReadAt = approval.SubmittedAt.Add(time.Minute)
+	f.assertObservedWithoutEnd(t, "still-blocked", blocked)
+
+	clean := blocked
+	clean.MergeState, clean.HeadChecks = record.MergeStateClean, record.HeadChecksConcluded
+	clean.ReadAt = blocked.ReadAt.Add(time.Minute)
+	wrongHead := clean
+	wrongHead.HeadSHA = "old-head"
+	f.observe(t, "clean-wrong-head", wrongHead)
+	f.assertReview(t, "a clean read of another head")
+	f.observe(t, "clean-current-head", clean)
+	f.assertEnd(t, "passed")
+}
+
+// Rejection does not itself imply that the reviewer reported. Even a decisive GitHub review
+// must leave the step open when the report is absent or the pull request has moved since it.
+func TestImportedPullRequestLateRejectionRequiresCurrentReport(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		report bool
+		head   string
+		end    string
+	}{
+		{name: "absent_report", head: "head-41"},
+		{name: "stale_report", report: true, head: "new-head"},
+		{name: "current_report", report: true, head: "head-41", end: "failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := startImportedReview(t)
+			wantReportHead := ""
+			if tc.report {
+				f.report(t)
+				wantReportHead = f.pull.HeadSHA
+			}
+			if tc.head != f.pull.HeadSHA {
+				f.observe(t, "github-synchronize", intake.PullRequestSynchronized{
+					Repo: f.pull.Repo, Number: f.pull.Number, Branch: f.pull.Branch, Base: f.pull.Base,
+					Before: f.pull.HeadSHA, HeadSHA: tc.head, UpdatedAt: f.pull.UpdatedAt.Add(time.Minute),
+				})
+			}
+			f.assertReview(t, "before GitHub rejects the current head")
+			if task := tasksOf(t, f.pool, f.engine, f.issue.Key)[f.task]; task.PassedHead != tc.head {
+				t.Fatalf("the bound task holds head %q, want %q", task.PassedHead, tc.head)
+			}
+			decision := f.decision("changes_requested", tc.head)
+			f.observe(t, "github-request-changes", decision)
+			if tc.end != "" {
+				f.assertEnd(t, tc.end)
+				return
+			}
+			row := taskRoleRow(t, f.pool, f.engine, f.issue.Key, f.task, claim.RoleReviewer)
+			if row.Decision == nil || row.Decision.State != "changes_requested" || row.Decision.Head != tc.head ||
+				row.HandoffCommit != wantReportHead || row.Completed() != tc.report {
+				t.Fatalf("after GitHub's rejection at %q: recorded decision %+v, report head %q, completed %t; want the rejection and report head %q, completed %t",
+					tc.head, row.Decision, row.HandoffCommit, row.Completed(), wantReportHead, tc.report)
+			}
+			f.assertReview(t, "GitHub's request for changes")
+		})
+	}
+}
+
+// Two kept synchronizes can describe the same head at the same time. Only their intake
+// identities distinguish them, and the older-than-recording synchronize must not apply.
+func TestImportedPullRequestReplayUsesEachKeptObservationIdentity(t *testing.T) {
+	t.Parallel()
+	f := startImportedReviewWith(t, func(f *importedReviewFixture) {
+		point := func(seq uint64) intake.StreamPoint {
+			return intake.StreamPoint{Created: f.pull.UpdatedAt, Seq: seq}
+		}
+		f.pull.StreamAt = point(2)
+		for _, event := range []struct {
+			seq        uint64
+			source, id string
+		}{
+			{1, "github", "sync-before-binding"},
+			{3, "github", "sync-after-binding"},
+			{4, "github-read", "sync-after-binding"},
+		} {
+			ctx := intake.WithStreamPositionForTests(t.Context(), f.issue.Project, point(event.seq), f.pull.UpdatedAt)
+			result, err := intake.ApplyFact(ctx, countedFixturePool(f.pool), event.source, event.id, intake.PullRequestSynchronized{
+				Repo: f.pull.Repo, Number: f.pull.Number, Branch: f.pull.Branch, Base: f.pull.Base,
+				HeadSHA: f.pull.HeadSHA, UpdatedAt: f.pull.UpdatedAt,
+			}, f.engine, admissionStub{})
+			if err != nil {
+				t.Fatalf("keep %s/%s: %v", event.source, event.id, err)
+			}
+			mustTake(t, event.id, result)
+		}
+	})
+	f.assertReview(t, "the kept synchronizes")
+	var total, fresh int
+	if err := f.pool.QueryRow(t.Context(), `select count(*),
+		count(*) filter (where strpos(key, 'sync-after-binding') > 0)
+		from core_events where core = $1 and subject = $2 and key like 'pull_request:%'`,
+		workflowcore.Name, f.issue.Key).Scan(&total, &fresh); err != nil {
+		t.Fatalf("read the replay's core receipts: %v", err)
+	}
+	if total != 2 || fresh != 2 {
+		t.Fatalf("the replay gave the core %d pull request observations (%d from after the binding read), want exactly two fresh observations", total, fresh)
+	}
+}
+
+const importedReviewReport = "imported-review-report"
+
+type importedReviewFixture struct {
+	pool   *pgxpool.Pool
+	engine *Engine
+	issue  record.Issue
+	task   string
+	pull   intake.PullRequestObservation
+	run    record.Run
+	apply  func(string, intake.Fact) intake.Result
+}
+
+func startImportedReview(t *testing.T) importedReviewFixture {
+	t.Helper()
+	return startImportedReviewWith(t, nil)
+}
+
+func startImportedReviewWith(t *testing.T, beforeBinding func(*importedReviewFixture)) importedReviewFixture {
+	t.Helper()
+	pool, engine := attestationPool(t), returnEngine()
+	issue := stepRoot(t, pool, phase.Admitted)
+	task := givenTask(t, "Review the dependency bump.", "reviewer", "acceptance:owner")
+	task.PullRequest = plan.MustParsePullRequest(issue.GitHubRepo + "#41")
+	apply := applyFactsRaw(t, pool, engine)
+	mustTake(t, "the owner's plan", apply("owner-plan", ownersPlan(t, issue.Key, issue.Generation, 1, task)))
+	firstStepRaw(t, pool, engine, issue.Key)
+	f := importedReviewFixture{pool: pool, engine: engine, issue: issue, task: task.ID,
+		pull: pullRequestObservation(issue.GitHubRepo, 41, record.PullRequestOpen, "deps/widgets"), apply: apply}
+	if beforeBinding != nil {
+		beforeBinding(&f)
+	}
+	mustTake(t, "the imported pull request binding", apply("binding-answer", intake.TaskPullRequestReadDone{
+		Issue: issue.Key, PullRequestObservation: f.pull, Generation: issue.Generation, Task: task.ID, PlanVersion: 1,
+	}))
+	deliverStart(t, pool, issue.Key, task.ID, claim.RoleReviewer)
+	f.run = taskRoleRun(t, pool, engine, issue.Key, task.ID, claim.RoleReviewer)
+	return f
+}
+
+func (f importedReviewFixture) report(t *testing.T) {
+	t.Helper()
+	mustTake(t, "the reviewer's report", f.apply("reviewer-report", intake.HandoffComplete{
+		Issue: f.issue.Key, Generation: f.issue.Generation, Task: f.task, Role: claim.RoleReviewer,
+		Claim: f.run.Claim, Entry: f.run.Entry.Entry, Commit: f.pull.HeadSHA, Summary: "Reviewed the dependency update.",
+		HandoffRecord: importedReviewReport, HandoffVersion: 1,
+	}))
+}
+
+func (f importedReviewFixture) observe(t *testing.T, id string, fact intake.Fact) {
+	t.Helper()
+	bootBefore(t, f.pool, f.engine)
+	result, err := intake.ApplyFact(t.Context(), countedFixturePool(f.pool), "github", id, fact, f.engine, admissionStub{})
+	if err != nil {
+		t.Fatalf("ApplyFact %s: %v", id, err)
+	}
+	factLeft(t, f.pool)
+	mustTake(t, id, result)
+}
+
+func (f importedReviewFixture) decision(state, head string) intake.PullRequestReview {
+	return intake.PullRequestReview{
+		Repo: f.pull.Repo, Number: f.pull.Number, ID: 1, State: state, CommitID: head, HeadSHA: head,
+		Author: "maintainer", AuthorCanWrite: true, SubmittedAt: f.pull.UpdatedAt.Add(2 * time.Minute),
+	}
+}
+
+// The real runner spends a pull request event's key even when the core emits no effects.
+func (f importedReviewFixture) receipts(t *testing.T) int {
+	t.Helper()
+	var n int
+	if err := f.pool.QueryRow(t.Context(), `select count(*) from core_events where core = $1 and subject = $2`,
+		workflowcore.Name, f.issue.Key).Scan(&n); err != nil {
+		t.Fatalf("read the workflow core receipts of %s: %v", f.issue.Key, err)
+	}
+	return n
+}
+
+func (f importedReviewFixture) assertObservedWithoutEnd(t *testing.T, id string, fact intake.Fact) {
+	t.Helper()
+	before := f.receipts(t)
+	f.observe(t, id, fact)
+	f.assertReview(t, id)
+	if got := f.receipts(t) - before; got != 1 {
+		t.Errorf("%s produced %d workflow core receipts, want 1", id, got)
+	}
+}
+
+func (f importedReviewFixture) assertReview(t *testing.T, after string) {
+	t.Helper()
+	stillOpen(t, f.pool, f.issue.Key, phase.Reviewing, after)
+	_, end := runOf(stepWrites(t, f.pool, f.issue.Key), "step", 1)
+	if isEnd(end) {
+		t.Fatalf("after %s, the review ended as %q, want it still open", after, resultOf(end))
+	}
+}
+
+func (f importedReviewFixture) assertEnd(t *testing.T, want string) {
+	t.Helper()
+	stillOpen(t, f.pool, f.issue.Key, phase.Accepting, "GitHub settled the reported review")
+	_, end := runOf(stepWrites(t, f.pool, f.issue.Key), "step", 1)
+	if resultOf(end) != want || end.Report == nil || *end.Report != importedReviewReport {
+		t.Fatalf("the review ended as %q with report %v, want %q with %s", resultOf(end), end.Report, want, importedReviewReport)
 	}
 }
 

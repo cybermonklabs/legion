@@ -499,7 +499,19 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 	// reported: where the task still stands at the join after it, the retry goes on and starts the
 	// steps that have not reported, on the plan as that report left it.
 	stuck := ""
-	if s.reviewOpen() {
+	if s.reviewOpen() && s.walk.PullRequestWork {
+		place := s.walk.Place
+		if err := e.observeImportedPullRequest(ctx, tx, s, e.now()); err != nil {
+			return "", err
+		}
+		if s, err = e.scopeAgain(ctx, tx, s); err != nil {
+			return "", err
+		}
+		if s.walk.Place != place || s.at() != from {
+			return e.phaseNow(ctx, tx, issue)
+		}
+		issue = s.issue
+	} else if s.reviewOpen() {
 		reviewer, err := e.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleReviewer)
 		if err != nil {
 			return "", err

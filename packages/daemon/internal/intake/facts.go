@@ -3834,6 +3834,21 @@ func LookIDLine(id string) string {
 	return LookIDLineOpen + id + LookIDLineClose + ". Your report gives check_opened_at and look_id from this task."
 }
 
+type factIdentityKey struct{}
+
+type factIdentity struct{ source, eventID string }
+
+func withFactIdentity(ctx context.Context, source, eventID string) context.Context {
+	return context.WithValue(ctx, factIdentityKey{}, factIdentity{source, eventID})
+}
+
+// FactIdentity returns the source and event ID under which intake marked the fact. During replay
+// it names the kept fact, not the recorder whose transaction applies it.
+func FactIdentity(ctx context.Context) (source, eventID string, ok bool) {
+	id, ok := ctx.Value(factIdentityKey{}).(factIdentity)
+	return id.source, id.eventID, ok
+}
+
 // ApplyFact is the only transaction path for facts, whether they arrived through JetStream, the
 // API, or supervision. It records the event before running handlers, skips duplicates before any
 // handler runs, remembers the first refusal while completing every handler, and rolls all writes
@@ -4007,6 +4022,7 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 	// (store.MarkClaimMessageTx), and at repeatable read such a write fails to serialize instead. A
 	// join is unchanged by it: an open transaction that names no level is read committed already.
 	if err := store.TransactWith(pg.InClass(ctx, pg.ClassFacts), pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(ctx context.Context, tx pgx.Tx) error {
+		ctx = withFactIdentity(ctx, source, eventID)
 		// The turn's release is the fact's first commit hook, so the next fact's turn starts at
 		// this one's COMMIT, as its wait on the fact lock does, and no later hook holds it. The
 		// hooks that must run before the next fact (OnCommitBeforeNextFact) run first within it.

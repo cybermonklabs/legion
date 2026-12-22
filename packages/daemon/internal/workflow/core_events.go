@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,12 +18,11 @@ import (
 // Events): each event of the core is applied to its issue's state in the transaction of the
 // engine's fact, after the fact's own writes, so the core, not the engine, decides what it moves.
 type CoreEvents interface {
-	// PullRequest applies the core's pull_request event under key to issue: the pull request pr
-	// names, opened, reopened, moved, merged or closed, wherever task stands, as the record holds it
-	// after the handler's write; the core alone judges where it stands and whether it is the task's
-	// own pull request. tells says that a head other than the commit of the implementer's held
-	// completion is told to the architect. at is GitHub's clock of the fact, the event's source
-	// time.
+	// PullRequest applies the core's pull_request event under key to issue, carrying pr as
+	// the record holds it after the handler's writes. The core judges whether an implementation
+	// or an existing pull request's reported review can move. tells says that a head other
+	// than the commit of the implementer's held completion is told to the architect. at is
+	// the event's source time, where known.
 	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, at time.Time) error
 	// Settle has the core settle what the fact left of issue's own objects (SettleFact): its
 	// attestations, its own runs that are over, its own retro held for its children, and its own
@@ -86,4 +86,28 @@ type CoreDoor func(store record.Store, e *Engine) CoreEvents
 // so a redelivery of the same observation applies once.
 func pullRequestEventKey(kind string, pr record.PullRequest, at time.Time) string {
 	return fmt.Sprintf("pull_request:%s:%s#%d:%s:%s", kind, pr.Repo, pr.Number, pr.HeadSHA, at.UTC().Format(time.RFC3339Nano))
+}
+
+// observeImportedPullRequest gives the core the bound pull request and the records the fact
+// left, including a review decision stored on the reviewer's row. The core alone checks
+// whether the report, head and decision allow the task to move.
+func (e *Engine) observeImportedPullRequest(ctx context.Context, tx pgx.Tx, s TaskScope, at time.Time) error {
+	if batch, _ := ctx.Value(heldRoundsKey{}).(*heldBatch); batch != nil {
+		if !slices.ContainsFunc(batch.imported, func(pending importedObservation) bool {
+			return pending.scope.taskID == s.taskID
+		}) {
+			batch.imported = append(batch.imported, importedObservation{scope: s, at: at})
+		}
+		return nil
+	}
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
+	if err != nil || pr == nil {
+		return err
+	}
+	source, eventID, ok := intake.FactIdentity(ctx)
+	if !ok {
+		return fmt.Errorf("observe the pull request of %s task %q: no intake fact identity", s.issue.Key, s.walk.Task)
+	}
+	key := fmt.Sprintf("pull_request:fact:%d:%q:%q:%q", s.issue.Generation, s.walk.Task, source, eventID)
+	return pastTheSinksHold(e.coreEvents.PullRequest(ctx, tx, s.issue.Key, key, s.taskID.String(), *pr, false, at))
 }

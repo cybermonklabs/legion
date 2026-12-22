@@ -105,6 +105,11 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScop
 	if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 		return err
 	}
+	if s.walk.PullRequestWork {
+		// A deciding review replaces the pending mark. This notice is for the report that
+		// left the review undecided, not a decision about whether the step can end.
+		return e.tellStuckReview(ctx, tx, s, round{reason: e.undecidedReason(row, *pr)}, by)
+	}
 	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
 	if err != nil {
 		return err

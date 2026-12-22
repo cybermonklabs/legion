@@ -745,7 +745,8 @@ func replayRecorded(ctx context.Context, tx pgx.Tx, rec *recording, handlers []H
 				}
 				fact = resolved
 			}
-			settleCtx, settle := OpenSettlers(ctx, handlers...)
+			factCtx := withFactIdentity(ctx, row.Source, row.EventID)
+			settleCtx, settle := OpenSettlers(factCtx, handlers...)
 			if _, err := ApplyHandlers(settleCtx, tx, fact, handlers); err != nil {
 				return fmt.Errorf("apply the kept %s fact %s/%s of %s#%d: %w", row.Kind, row.Source, row.EventID, row.Repo, row.Number, err)
 			}
@@ -753,7 +754,7 @@ func replayRecorded(ctx context.Context, tx pgx.Tx, rec *recording, handlers []H
 				return err
 			}
 			if hooks := hooksFor(fact); hooks != nil && hooks.Applied != nil {
-				hooks.Applied(ctx, row.Source, row.EventID, fact)
+				hooks.Applied(factCtx, row.Source, row.EventID, fact)
 			}
 			applied++
 		}
