@@ -130,23 +130,6 @@ function serve(store: Store): void {
     spyOn(api, "whoAmI").mockImplementation(async () => ({ login: READER }) as never),
     spyOn(api, "getIssue").mockImplementation(async () => store.issue),
     spyOn(api, "listIssueAsks").mockImplementation(async () => store.asks),
-    spyOn(api, "listIssueAskThreads").mockImplementation(async () =>
-      store.asks.map((ask) => ({
-        ...ask,
-        mark: { id: ask.id, kind: "ask", snoozed_until: null },
-        thread: {
-          answers: [],
-          claimant: null,
-          edits: [],
-          followers: [],
-          replies: [],
-          route: null,
-          route_holder: null,
-          route_status: null,
-          route_status_reason: null,
-        },
-      }))
-    ),
     spyOn(api, "getIssueDecisions").mockImplementation(async () => store.decisions),
     spyOn(api, "listComments").mockImplementation(async () => store.changes as never),
     spyOn(api, "getIssueCoverage").mockImplementation(async () => store.coverage),
@@ -161,8 +144,11 @@ function serve(store: Store): void {
 }
 
 /** The header's count, as the new page's header reads it: the number of the same hook's items. */
-function HeaderCount(): ReactNode {
-  return <output data-testid="header-count">{useWaitingItems(KEY).items.length}</output>;
+function HeaderCount({ passive = false }: { passive?: boolean }): ReactNode {
+  const { items, loaded } = useWaitingItems(KEY, !passive);
+  return (
+    <output data-testid="header-count">{passive && !loaded ? "unknown" : items.length}</output>
+  );
 }
 
 /** What the list draws, beside the header's count, and a mismatch on any render. */
@@ -241,6 +227,37 @@ async function expectCount(count: number): Promise<void> {
 async function refresh(client: QueryClient, queryKey: readonly unknown[]): Promise<void> {
   await act(() => client.invalidateQueries({ queryKey }));
 }
+
+test("a passive header stops using an invalidated waiting count without fetching it", async () => {
+  const store = questions(1);
+  serve(store);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const drawCount = (passive: boolean) => (
+    <MemoryRouter>
+      <AppProviders client={client}>
+        <HeaderCount passive={passive} />
+      </AppProviders>
+    </MemoryRouter>
+  );
+  const view = render(drawCount(false));
+  try {
+    const count = view.getByTestId("header-count");
+    await waitFor(() => expect(count).toHaveTextContent("1"));
+    view.rerender(drawCount(true));
+    await waitFor(() => expect(count).toHaveTextContent("1"));
+    expect(api.listIssueAsks).toHaveBeenCalledTimes(1);
+    store.asks = [];
+    await refresh(client, ["asks", KEY, "open"]);
+    await waitFor(() => expect(count).toHaveTextContent("unknown"));
+    expect(api.listIssueAsks).toHaveBeenCalledTimes(1);
+    view.rerender(drawCount(false));
+    await waitFor(() => expect(count).toHaveTextContent("0"));
+    expect(api.listIssueAsks).toHaveBeenCalledTimes(2);
+  } finally {
+    view.unmount();
+    client.clear();
+  }
+});
 
 test("K1: a question leaves the list and the count once its answer lands and the ask event refreshes", async () => {
   const store = questions(2);

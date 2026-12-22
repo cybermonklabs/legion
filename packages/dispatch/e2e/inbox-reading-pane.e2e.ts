@@ -628,8 +628,12 @@ test("picker keeps a pick on screen: the priority on an Inbox row, over a read t
     // issue's rows again, and the answer, carrying P3, lands while the pick's save is held.
     const renamedAt = Date.now();
     await patchIssue(issue.key, { title: renamed });
-    // The head of the open row shows the new title; the list under it is hidden.
-    await expect(inboxPane(page).getByText(renamed).first()).toBeVisible();
+    // The shared head's title can shorten to fit the pane; its link still names the full title.
+    const owner = inboxPane(page).getByRole("link", {
+      exact: true,
+      name: `${issue.key} ${renamed}`,
+    });
+    await expect(owner).toBeVisible();
     held.release();
     await savesEnded(page, held);
 
@@ -1149,10 +1153,12 @@ test("an option key's pick whose decision block draws after a live update took a
     const block = inboxPane(page).locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
     await expect(block, "the block drew before its document was read").toHaveCount(0);
 
-    // While the document is out the reader moves to Un-snooze, under the strip's More in the
-    // phone layout, and their other session ends the snooze in Dispatch.
-    await view.getByRole("button", { exact: true, name: "More" }).click();
-    const unsnooze = view.getByRole("button", { name: /^Un-snooze / });
+    // While the document is out the reader moves to the shared head's Un-snooze control,
+    // and their other session ends the snooze in Dispatch.
+    const unsnooze = view.locator("[data-ask-card-head]").getByRole("button", {
+      name: /^Un-snooze /,
+    });
+    await expect(unsnooze).toBeVisible();
     await unsnooze.focus();
     await expect(unsnooze).toBeFocused();
     await unsnoozeAsk(seed.decisionAskId);

@@ -8,13 +8,14 @@ import {
   listMyAnswers,
 } from "./api";
 import { documentEditor, openSpec } from "./editor";
+import { openDrawerRow } from "./inbox-drawer";
 import { DONE } from "./inbox-pane";
+import { replyRowId } from "./inbox-threads";
 import {
   ANCHOR,
   answeredQuestionPreview,
   collapsedMarginThread,
   expectIssueReference,
-  inboxReplyTurn,
   openInboxReplies,
   openMarginThread,
   type ReferenceWorld,
@@ -238,6 +239,14 @@ function missingAnswered(page: Page, seeded: Seeded): Promise<unknown> {
   );
 }
 
+/** Opens the drawer row whose seeded reply holds this text, then locates that reply. */
+async function openReplyTurn(page: Page, seeded: Seeded, text: string): Promise<Locator> {
+  const where = seeded.written.get(text);
+  if (where === undefined) throw new Error(`No seeded reply for ${text}`);
+  const row = await openDrawerRow(page, replyRowId(where.thread));
+  return row.locator(`[data-inbox-thread-turn="${where.reply}"]`);
+}
+
 for (const kind of KINDS) {
   // A document's name is its title; a question's and a comment's is its citation.
   const reads =
@@ -282,13 +291,11 @@ for (const kind of KINDS) {
       await expect(past).not.toContainText("A second version.");
       await expectDrawnTitles(past, world, kind);
 
-      // The reply itself, where a reader meets it on the Inbox: in the drawer a Reply row is the
-      // card that draws its thread whole, with live links (`refresh-freshness.e2e.ts` reads the
-      // same row), so each form is a link reading as the target reads.
+      // Open each Reply row in the drawer to read its whole thread. Each form of the
+      // reference is a live link in the reply itself.
       await openInboxReplies(page);
       for (const text of [target.address, `[${target.address}](${target.address})`]) {
-        const where = seeded.written.get(text);
-        const turn = inboxReplyTurn(page, where?.thread ?? "", where?.reply ?? "");
+        const turn = await openReplyTurn(page, seeded, text);
         await expectReadAs(
           turn.locator(`a[data-dispatch-ref="${target.address}"]`),
           1,
@@ -381,21 +388,12 @@ test("a link its author worded keeps its words in the document, and an address w
     // A reply that is nothing but the address, where a reader meets it on the Inbox: the same
     // words with no link, while a reply naming a present target links.
     await openInboxReplies(page);
-    const presentReply = seeded.written.get(present.address);
-    await expectReadAs(
-      inboxReplyTurn(page, presentReply?.thread ?? "", presentReply?.reply ?? "").locator(
-        `a[data-dispatch-ref="${present.address}"]`
-      ),
-      1,
-      world,
-      "Issue"
-    );
+    const presentReply = await openReplyTurn(page, seeded, present.address);
+    const presentLink = presentReply.locator(`a[data-dispatch-ref="${present.address}"]`);
+    await expectReadAs(presentLink, 1, world, "Issue");
     for (const { address } of seeded.missing) {
-      const where = seeded.written.get(address);
-      await expectWordsWithNoLink(
-        inboxReplyTurn(page, where?.thread ?? "", where?.reply ?? ""),
-        address
-      );
+      const turn = await openReplyTurn(page, seeded, address);
+      await expectWordsWithNoLink(turn, address);
     }
 
     const pastAnswered = missingAnswered(page, seeded);

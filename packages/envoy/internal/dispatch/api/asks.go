@@ -1083,7 +1083,7 @@ type issueAskRow struct {
 	shapedAsk
 	LastReply *model.AskLastReply `json:"last_reply"`
 	Thread    *askThread          `json:"thread,omitempty"`
-	// Present only for a person's live thread-bearing read; its snooze may be null.
+	// Present on a person's live thread-bearing read or unpaged open list; its snooze may be null.
 	Mark *askMarkV2 `json:"mark,omitempty"`
 }
 
@@ -1119,7 +1119,7 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 	}
 	who := actor.Recorded()
 	snoozeLogin := ""
-	if withThread {
+	if withThread || (state == "open" && page == nil) {
 		snoozeLogin = askSnoozeLogin(r.Context(), actor)
 	}
 	if snoozeLogin != "" {
@@ -1155,20 +1155,12 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 // attachIssueAskThreads hangs each row's thread off it, read for who. loadAskThreads leaves
 // `answers` empty - an Inbox row, its other caller, is an open ask and can have none - so this
 // list, which does carry answered asks, merges them over the same ask ids itself.
-func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, rows []issueAskRow, reader *displayTreeReader, snoozeLogin string) error {
-	askIDs := make([]string, len(rows))
-	for index := range rows {
-		askIDs[index] = rows[index].ID
-	}
+func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, rows []issueAskRow, askIDs []string, reader *displayTreeReader) error {
 	threads, err := s.loadAskThreads(ctx, who, askIDs, reader)
 	if err != nil {
 		return err
 	}
 	answers, err := s.loadAskAnswersByAsk(ctx, s.deps.Store.Pool, askIDs)
-	if err != nil {
-		return err
-	}
-	snoozes, err := s.issueAskSnoozes(ctx, snoozeLogin, askIDs)
 	if err != nil {
 		return err
 	}
@@ -1179,9 +1171,18 @@ func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, row
 		thread := threads[rows[index].ID]
 		thread.Answers = askAnswerReads(answers[rows[index].ID], reader)
 		rows[index].Thread = &thread
-		if snoozeLogin != "" {
-			rows[index].Mark = makeAskMark(rows[index].ID, snoozes[rows[index].ID])
-		}
+	}
+	return nil
+}
+
+func (s *server) attachIssueAskMarks(ctx context.Context, login string, rows []issueAskRow, ids []string) error {
+	snoozes, err := s.issueAskSnoozes(ctx, login, ids)
+	if err != nil {
+		return err
+	}
+	for index := range rows {
+		id := rows[index].ID
+		rows[index].Mark = makeAskMark(id, snoozes[id])
 	}
 	return nil
 }

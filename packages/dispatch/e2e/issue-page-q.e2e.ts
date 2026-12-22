@@ -37,7 +37,6 @@ import {
   nodeRow,
   PHONE,
   parentOfRow,
-  type RowLayout,
   rowBody,
   rowGroups,
   rowLayouts,
@@ -73,15 +72,14 @@ import {
   seedDecisionsLayout,
 } from "./issue-page-q";
 import { openSettledView, verificationBody } from "./issue-page-v";
+import { RENDERED_BODY } from "./reference-surfaces";
 import { expect, test } from "./test";
 import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
+import { assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
-/** A stored text as the renderer draws its paragraphs and `drawnRows` reads them back: the blocks
- *  between its blank lines, each with the up to three spaces of indentation its first line may
- *  carry left out, which markdown reads as no part of the paragraph, and every other character
- *  as stored; joined as `answerText` joins the drawn paragraphs. A word changed, a paragraph
- *  dropped, two paragraphs run together or an inner double space collapsed each still differ. */
+/** Stored answer text as the renderer draws its paragraphs: only the indentation Markdown
+ *  strips is left out. A dropped paragraph or a collapsed inner double space still differs. */
 function paragraphForm(stored: string): string {
   return stored
     .split(/\n[ \t]*\n/u)
@@ -209,40 +207,42 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
       });
 
       // A declined ask reads as a question the person declined, never as an answer.
-      const declined = nodeRow(page, seeded.declinedAskId).first();
-      await expect(declined.locator("[data-ask-declined] p").first()).toHaveText(
-        `alice ${DECISIONS_WORDS.declined}`
+      const declinedRow = nodeRow(page, seeded.declinedAskId).first();
+      const declined = declinedRow.locator(`[data-ask-card="${seeded.declinedAskId}"]`);
+      await expect(declined.locator('[data-ask-card-head] [data-ask-state="resolved"]')).toHaveText(
+        "Declined"
       );
-      await expect(declined.locator("[data-declined-note]")).toHaveText(
-        "The release owner decides this one."
-      );
-      expect(rowOf(await drawnRows(page), seeded.declinedAskId)).toMatchObject({
-        answerLine: null,
-        answerText: null,
-        state: "declined",
-        stateWord: NODE_STATE_WORDS.ask.declined,
-      });
+      await expect(declined).toContainText(`alice ${DECISIONS_WORDS.declined}`);
+      await expect(
+        declined.getByText("The release owner decides this one.", { exact: true })
+      ).toBeVisible();
+      await expect(declined.locator("[data-ask-answer-result]")).toHaveCount(0);
+      await expect(declinedRow).toHaveAttribute("data-node-state", "declined");
 
-      // The answered ask draws its question and options; with the focus on it, the person's
-      // answer as the store holds it, by who answered. The answer is drawn by the renderer, a
-      // paragraph to each block of its words, so it is read paragraph by paragraph (`drawnRows`'
-      // `answerText`): each paragraph's words and inner spaces as stored, and only the indentation
-      // a paragraph's first line may carry, up to three spaces, which markdown reads as no part of
-      // it, left out, as the outline's answer row reads it (part Q's decision 416).
+      // Read the stored answer through the shared card, with its paragraph breaks and spaces.
       const asked = nodeRow(page, seeded.optionedAskId).first();
+      const answered = asked.locator(`[data-ask-card="${seeded.optionedAskId}"]`);
       await asked.focus();
+      const answerBody = answered.locator(RENDERED_BODY).filter({
+        has: page.getByText("The rail.", { exact: true }),
+      });
+      await expect(answerBody).toHaveCount(1);
       await expect
-        .poll(async () => rowOf(await drawnRows(page), seeded.optionedAskId)?.answerText ?? null, {
-          message: `the answered ask does not draw the person's answer as the store holds it ${at}`,
-        })
+        .poll(() =>
+          answerBody
+            .locator("p")
+            .evaluateAll((paragraphs) =>
+              paragraphs.map((paragraph) => paragraph.textContent ?? "").join("\n\n")
+            )
+        )
         .toBe(paragraphForm(stored?.text ?? ""));
-      await expect(asked.locator('[data-node-option="chosen"]')).toHaveCount(1);
-      await expect(asked.locator('[data-node-option="chosen"]')).toContainText("Rail");
-      await expect(asked.locator("[data-node-option]")).toHaveCount(2);
-      expect(
-        rowOf(await drawnRows(page), seeded.optionedAskId)?.answerAuthor,
+      await expect(answered.locator('[data-selected="true"]')).toHaveCount(1);
+      await expect(answered.locator('[data-selected="true"]')).toContainText("Rail");
+      await expect(answered.locator("[data-selected]")).toHaveCount(2);
+      await expect(
+        answered.locator("[data-ask-answer-result]"),
         `the answered ask does not name who answered ${at}`
-      ).toBe(stored?.user);
+      ).toHaveText(stored?.user ?? "");
       // The decision that settles the seed's answered question (`from_ask`) is an agent's own:
       // one row, of the review list as read above, and drawn nowhere in the answer's place.
       expect(await nodeRow(page, D(1)).count(), `the settling decision's rows ${at}`).toBe(1);
@@ -759,18 +759,11 @@ async function expectTdReachesTheList(page: Page, key: string, at: string): Prom
     .toEqual({ inList: true, onScreen: true });
 }
 
-// c-layout (the outline's layout and its six-line cut, kept under this view): the
-// checkpoint's c-row walk of the Decisions view. Every row the view draws, the foot's included,
-// reads G's layout and groups: one left edge, the kind's tag after the first line, the group's
-// place, no "Author unknown" in a group, the colours of a link in a node's words, which the
-// seed writes into one question. A statement on an "informs" line is named within 32 characters
-// and by no address, which G's group reading, of chips alone, does not see. At 1440 px a long
-// question a person answered is cut at six lines and a long one that waits on the reader is
-// drawn whole, in a list 960 px wide; at 390 px nothing is wider than the screen.
-// SLOW(>=2s): the whole issue seeded with three questions, two of them long, then the view
-// loaded and every row read off the page's layout at two widths, with the foot's unfolding and
-// the cut waited on.
-test("under Decisions a row draws the outline's layout, short names and the six-line cut @phone", async ({
+// Non-question Decisions rows keep the outline layout, including the unfolded foot. Questions
+// use the shared Ask card, whole even after an answer (INFRA-6758 R1). Keep the 960 px desktop
+// width and the phone overflow check, and read an actual question link and statement names.
+// SLOW(>=2s): seeds the issue and three questions, then reads the view at its two widths.
+test("under Decisions the outline rows keep their layout and questions use whole shared cards @phone", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
@@ -779,6 +772,11 @@ test("under Decisions a row draws the outline's layout, short names and the six-
   const sizes = test.info().project.name === "iphone" ? [PHONE] : [DESKTOP, PHONE];
   await phase(browser, seedDecisionsLayout, async (page, seeded) => {
     const addresses = new RegExp(`dispatch://|${seeded.key} \\S+( block)?$|-md\\b`, "u");
+    const questionText = await Promise.all(
+      [seeded.answered, seeded.waiting].map(
+        async (id) => [id, (await getAsk(id)).ask.question] as const
+      )
+    );
     for (const size of sizes) {
       const where = `Decisions at ${size.width} px`;
       await page.setViewportSize(size);
@@ -802,26 +800,51 @@ test("under Decisions a row draws the outline's layout, short names and the six-
         decisionsBody(page).locator("[data-node-body]"),
         `${where} keeps a row's body open after the foot's press`
       ).toHaveCount(0);
-      // The two long questions are drawn, and the statements the decisions shaped are named by
-      // their own words, which come with the coverage read.
-      for (const question of [seeded.answered, seeded.waiting]) {
-        await expect(nodeRow(page, question), `${where} draws no row for ${question}`).toHaveCount(
-          1
-        );
+      for (const [id, words] of questionText) {
+        const row = nodeRow(page, id);
+        await expect(row, `${where} draws no row for ${id}`).toHaveCount(1);
+        const card = row.locator(`[data-ask-card="${id}"]`);
+        await expect(card.locator("[data-ask-card-head]")).toHaveCount(1);
+        const expected = paragraphForm(words).split("\n\n");
+        const question = card.locator(RENDERED_BODY).filter({
+          has: page.getByText(expected[0] ?? "", { exact: true }),
+        });
+        await expect(question).toHaveCount(1);
+        const paragraphs = question.locator("p");
+        await expect(paragraphs).toHaveCount(expected.length);
+        await expect.poll(() => paragraphs.allTextContents()).toEqual(expected);
+        for (const paragraph of await paragraphs.all()) {
+          await assertWhole(paragraph, { scrollIntoView: true });
+        }
+        await expect(row.locator("[data-node-more]")).toHaveCount(0);
       }
       await expect
         .poll(() => decisionStatementNames(page), { message: `${where} names no statement` })
         .not.toEqual([]);
 
-      expectRowLayouts(await rowLayouts(page, seeded.spec), where, false, size.width);
-      // The seed's linked question draws its link in its words, so the links' colours below are
-      // read on at least one link.
-      await expect
-        .poll(async () => (await rowGroups(page)).flatMap((row) => row.links).length, {
-          message: `${where} draws no link in a row's words`,
-        })
-        .toBeGreaterThan(0);
-      expectRowGroups(await rowGroups(page), where, size.width, addresses);
+      expectRowLayouts(
+        (await rowLayouts(page, seeded.spec)).filter((row) => row.type !== "ask"),
+        where,
+        false,
+        size.width
+      );
+      const groups = await rowGroups(page);
+      expectRowGroups(groups, where, size.width, addresses);
+      const link = decisionsBody(page)
+        .locator("[data-ask-card]")
+        .getByRole("link", { exact: true, name: "the notes" });
+      await expect(link).toHaveAttribute("href", "https://example.com/notes");
+      const colors = await link.evaluate((element) => ({
+        link: getComputedStyle(element).color,
+        underline: getComputedStyle(element).textDecorationColor,
+        words: getComputedStyle(element.parentElement as HTMLElement).color,
+      }));
+      expect(colors.link, `${where} draws the link in a different colour from its words`).toBe(
+        colors.words
+      );
+      expect(colors.underline, `${where} underlines the link in a different colour`).toBe(
+        groups[0]?.grey
+      );
       const names = await decisionStatementNames(page);
       expect(
         names.filter((name) => name.length > 32),
@@ -833,46 +856,6 @@ test("under Decisions a row draws the outline's layout, short names and the six-
       ).toEqual([]);
 
       if (size.width === DESKTOP.width) {
-        // Ruling 1 on a question: the long one a person answered is cut, with more than 20
-        // words held back, and the long one that waits on the reader is drawn whole.
-        // The page measures a row's cut once the row stands within a screen of the viewport, in
-        // the frames after it comes there, and draws a far row whole until then, so each cut
-        // read here is of a row brought into view and read two frames later.
-        const cutOf = async (question: string) => {
-          await nodeRow(page, question).first().scrollIntoViewIfNeeded();
-          await nextFrames(page);
-          return (await rowLayouts(page, seeded.spec)).find((row) => row.id === question);
-        };
-        // The control that opens a cut text, in the page's own words: "more · N words".
-        const more = new RegExp(
-          `^${CONTROL_LABELS.read_more} · ([\\d,]+) ${CONTROL_LABELS.read_more_words}$`,
-          "u"
-        );
-        // The cut is waited for, and the words it holds back are read off the very layout the
-        // wait matched, so no later reading of the row stands in for it.
-        const answered: { layout?: RowLayout } = {};
-        await expect
-          .poll(
-            async () => {
-              answered.layout = await cutOf(seeded.answered);
-              return answered.layout;
-            },
-            { message: `${where} does not cut the long answered question` }
-          )
-          .toMatchObject({ more: expect.stringMatching(more) });
-        const hidden = Number(more.exec(answered.layout?.more ?? "")?.[1]?.replace(/,/gu, ""));
-        expect(
-          hidden,
-          `${where} holds back 20 words or fewer of the answered question`
-        ).toBeGreaterThan(20);
-        // A row drawn whole is read once, two frames after it came into view. Two frames are an
-        // assumed bound, not one the page promises: its measurer reads at most one slice of a
-        // batch a frame and carries the rest into later frames (`clamp-measurer.ts`), so a row
-        // it has not reached yet would read as whole here too.
-        expect(
-          await cutOf(seeded.waiting),
-          `${where} cuts the long question that waits on the reader`
-        ).toMatchObject({ more: null, wordsHidden: 0 });
         const width = (await decisionsBody(page).boundingBox())?.width ?? 0;
         expect(
           Math.abs(width - 960),

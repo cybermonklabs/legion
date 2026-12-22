@@ -1063,9 +1063,10 @@ export async function visitBlockPlaces(
         await resolveAsk(asked.id, { kind: "resolved", reason: "Settled elsewhere." }, AGENT);
         await page.goto("/");
         await selectRow(page, replyRowId(asked.id));
-        const record = inboxPane(page).getByTestId(`ask-${asked.id}`);
-        await expect(record.getByTestId("ask-resolution-badge")).toHaveText("Resolved");
-        return record;
+        const card = inboxPane(page).locator(`[data-ask-card="${asked.id}"]`);
+        const state = card.locator('[data-ask-card-head] [data-ask-state="resolved"]');
+        await expect(state).toHaveText("Resolved");
+        return card.getByTestId(`ask-${asked.id}`);
       }),
     };
     // The routes of the block-body mounts a row's own route does not reach (`READING_MOUNTS`),

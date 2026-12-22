@@ -18,6 +18,7 @@ import {
 import { pressMenuItem } from "./ask-card";
 import { paragraphsOf } from "./bodies";
 import { documentEditor, indexedBlockAsk } from "./editor";
+import { drawer as inboxDrawer, openDrawerRow } from "./inbox-drawer";
 import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { pressOnceTheShellListens } from "./keyboard";
 import { SPLIT_WIDTH } from "./reading-pane";
@@ -66,10 +67,11 @@ async function offersDecline(page: Page, card: Locator): Promise<boolean> {
   await chevron.click();
   const menu = page.locator("[data-ask-menu]");
   await expect(menu).toBeVisible();
-  const offered = (await menu.locator('[data-ask-menu-item="decline"]').count()) === 1;
+  const offered = await menu.locator('[data-ask-menu-item="decline"]').count();
+  expect(offered, "duplicate Decline to answer controls").toBeLessThanOrEqual(1);
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
-  return offered;
+  return offered === 1;
 }
 
 /** The dialog the control opens, which is the page's: it is drawn over everything else. */
@@ -98,7 +100,13 @@ async function decline(page: Page, card: Locator, note: string): Promise<void> {
 async function conversationCard(page: Page, issueKey: string, askId: string): Promise<Locator> {
   await page.goto(`/issues/${issueKey}`);
   await page.getByRole("tab", { name: "Conversation" }).click();
-  return page.getByRole("region", { name: "Conversation" }).getByTestId(`ask-${askId}`);
+  return page.getByRole("region", { name: "Conversation" }).locator(`[data-ask-card="${askId}"]`);
+}
+
+async function expectDeclined(card: Locator): Promise<void> {
+  const state = card.locator(':scope > div > [data-ask-card-head] [data-ask-state="resolved"]');
+  await expect(state).toBeVisible();
+  await expect(state).toHaveText("Declined");
 }
 
 // SLOW(>=2s): two page loads - the Inbox and the issue page - with a decline written through
@@ -132,7 +140,7 @@ test("a question declined from the Inbox with a note leaves the list and reads d
   // The issue page reads the closed question as the act the person took: declined, by them, with
   // what they wrote. It is none of the other three ways a question closes.
   const record = await conversationCard(page, issue.key, ask.id);
-  await expect(record.getByTestId("ask-resolution-badge")).toHaveText("Declined");
+  await expectDeclined(record);
   await expect(record).toContainText("alice declined to answer");
   await expect(record).toContainText(note);
   await expect(record).not.toContainText("Withdrawn");
@@ -171,7 +179,7 @@ test("the Inbox's reading pane declines a question with no note at all", async (
 
   // A decline with no note holds no reason, so the record's line ends at the act itself.
   const record = await conversationCard(page, issue.key, ask.id);
-  await expect(record.getByTestId("ask-resolution-badge")).toHaveText("Declined");
+  await expectDeclined(record);
   await expect(record).toContainText("alice declined to answer");
   await expect(record).not.toContainText("declined to answer -");
 });
@@ -199,25 +207,25 @@ test("an approval request beside a question in one Inbox draws no Decline to ans
     )
   );
 
-  // The drawer draws every row as its own card, so the question and the approval request stand
-  // as two cards in one list, which is what this row compares. The page itself reads an
-  // approval as the document under review, at every width (INFRA-575, INFRA-5200).
+  // The drawer lists both asks as short rows. Open each exact row to compare its card; the
+  // Inbox page instead opens an approval as the document under review (INFRA-575, INFRA-5200).
   await openAgents(page);
   await pressOnceTheShellListens(page, "i");
-  const drawer = page.getByRole("dialog", { name: "Inbox" });
-  await expect(drawer.locator("[data-inbox-row]")).toHaveCount(2);
+  await expect(inboxDrawer(page).locator("[data-inbox-row]")).toHaveCount(2);
 
-  const questionCard = drawer.getByTestId(`ask-${question.id}`);
+  const questionRow = await openDrawerRow(page, question.id);
+  const questionCard = questionRow.getByTestId(`ask-${question.id}`);
   expect(await offersDecline(page, questionCard)).toBe(true);
 
   // The approval request is answered with Approve or Request changes, and the server refuses a
-  // decline of one, so its card offers the person no such way out. Its card carries no mark of
-  // its kind: its question names the document's version it asks about.
-  const approvalCard = drawer.getByTestId(`ask-${approval.ask.id}`);
+  // decline of one, so its card offers the person no such way out.
+  const approvalRow = await openDrawerRow(page, approval.ask.id);
+  const approvalCard = approvalRow.getByTestId(`ask-${approval.ask.id}`);
   await expect(approvalCard).toContainText("(version 1)?");
   const options = approvalCard.getByRole("group", { name: "Answer options" });
   await expect(options.getByRole("radio", { name: /^Approve/ })).toHaveCount(1);
   await expect(options.getByRole("radio", { name: /^Request changes/ })).toHaveCount(1);
+  await expect(approvalCard.locator("[data-ask-menu-button]")).toBeVisible();
   expect(await offersDecline(page, approvalCard)).toBe(false);
 });
 
@@ -284,7 +292,7 @@ test("a question waiting on its agent is declined from the Inbox", async ({ page
 
   await expect(inboxRow(page, ask.id)).toHaveCount(0);
   const record = await conversationCard(page, issue.key, ask.id);
-  await expect(record.getByTestId("ask-resolution-badge")).toHaveText("Declined");
+  await expectDeclined(record);
 });
 
 // SLOW(>=2s): three anchored asks settled into the document's margin, with a decline written in
@@ -367,10 +375,9 @@ test("an answered ask and a declined ask draw no Decline to answer, which an ope
   const conversation = page.getByRole("region", { name: "Conversation" });
   await expect(conversation.getByTestId(`ask-${answered.id}`)).toBeVisible();
   expect(await offersDecline(page, conversation.getByTestId(`ask-${answered.id}`))).toBe(false);
-  await expect(
-    conversation.getByTestId(`ask-${declined.id}`).getByTestId("ask-resolution-badge")
-  ).toHaveText("Declined");
-  expect(await offersDecline(page, conversation.getByTestId(`ask-${declined.id}`))).toBe(false);
+  const declinedCard = conversation.locator(`[data-ask-card="${declined.id}"]`);
+  await expectDeclined(declinedCard);
+  expect(await offersDecline(page, declinedCard)).toBe(false);
   expect(await offersDecline(page, conversation.getByTestId(`ask-${open.id}`))).toBe(true);
 });
 

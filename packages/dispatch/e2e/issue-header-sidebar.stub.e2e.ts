@@ -369,7 +369,8 @@ async function expectWaitingPress(
   scene: HeaderSidebarScene,
   width: number
 ): Promise<void> {
-  await openAt(page, `/issues/${scene.issue}/spec`, width);
+  // The issue overview owns the full count; an explicit Spec visit does not start those reads.
+  await openAt(page, `/issues/${scene.issue}`, width);
   const waiting = head(page).getByRole("link", { name: /^Waiting on you · \d+$/ });
   await expect(waiting, `Waiting on you at ${width} px is a link`).toBeVisible();
   await expect(waiting).toHaveText("Waiting on you · 2");

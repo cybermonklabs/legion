@@ -20,6 +20,7 @@ import {
   createProject,
   getAsk,
   getInbox,
+  getIssue,
   getIssueDecisions,
   listComments,
   listMyAnswers,
@@ -60,7 +61,7 @@ import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { viewportAt } from "./issue-page";
 import { openedRecord, threadsPath } from "./issue-page-threads";
-import { isPhone } from "./reading-pane";
+import { isPhone, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { standingValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
@@ -142,6 +143,8 @@ interface Surface {
   open(page: Page, seed: AskTodaySeed): Promise<Locator>;
 }
 
+const INBOX_PHONE_SURFACE = `Inbox reading view at ${PHONE_LAYOUT_WIDTH} px`;
+
 const SURFACES: readonly Surface[] = [
   {
     id: (seed) => seed.asks.byOption.id,
@@ -155,13 +158,13 @@ const SURFACES: readonly Surface[] = [
   },
   {
     id: (seed) => seed.asks.byOption.id,
-    name: "Inbox reading view at 1279 px",
+    name: INBOX_PHONE_SURFACE,
     question: ASK_TODAY.optionQuestion,
     async open(page, seed) {
-      await narrow(page);
+      await page.setViewportSize(viewportAt(PHONE_LAYOUT_WIDTH));
       await page.goto("/");
-      // Below 1280 px the list's short row only names the ask: the reading view the row opens in
-      // place of the list draws its card (INFRA-5200).
+      // Below the split width the list's short row only names the ask: the reading view the row
+      // opens in place of the list draws its card (INFRA-5200).
       const row = inboxRow(page, seed.asks.byOption.id);
       await expect(row).toBeVisible();
       await expect(ask(row, seed.asks.byOption.id)).toHaveCount(0);
@@ -170,7 +173,7 @@ const SURFACES: readonly Surface[] = [
       // the pointer the click left, and a reference link it draws there - its head's owner link,
       // or a reference in the card's words - starts its hover card, whose prefetch is a read the
       // row's own script caused, not the view. So the pointer moves off right after the click,
-      // here rather than in `selectRow`, which rows that read no traffic share. Below 1280 px,
+      // here rather than in `selectRow`, which rows that read no traffic share. At this width,
       // (0, 0) is in the left padding of the top bar, which draws no reference link (`app.tsx`)
       // and stays at the top of the window: the open view fills the window and scrolls in a box
       // of its own (`useInboxFillsViewport`), so no scroll puts a link there.
@@ -1085,7 +1088,7 @@ async function expectRealOptionDigits(page: Page, row: Locator, card: Locator): 
 }
 
 // SLOW(>=2s): the full issue seed and the live document in the Inbox's reading pane, in the
-// reading view a short row opens below 1280 px, and the drawer's cards.
+// reading view a short row opens below the split width, and the drawer's cards.
 test("in the Inbox 1 to 9 pick only real options and Enter reaches the box", async ({ page }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   const data = await seed();
@@ -1101,9 +1104,9 @@ test("in the Inbox 1 to 9 pick only real options and Enter reaches the box", asy
   await page.keyboard.press("Enter");
   await expect(field).toBeFocused();
 
-  // Below 1280 px the same question's short row holds no box: Enter on it opens its reading
-  // view, which lands the focus in its scroller, and Enter there reaches the box in the view.
-  await narrow(page);
+  // Below the split width the same question's short row holds no box: Enter on it opens its
+  // reading view, which lands the focus in its scroller, and Enter there reaches the box in the view.
+  await page.setViewportSize(viewportAt(PHONE_LAYOUT_WIDTH));
   await page.goto("/?assignee=everyone");
   const short = inboxRow(page, data.records.block);
   await expect(short).toBeVisible();
@@ -1508,6 +1511,56 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
   }
 });
 
+// SLOW(>=2s): real attributed pull request, then Conversation → Dashboard → Conversation.
+test("a cold Conversation defers GitHub facts and reuses the exact Dashboard count once read", async ({
+  page,
+}) => {
+  const data = await seed();
+  const pull = (await getIssue(data.key)).pull_request;
+  if (pull === undefined) throw new Error("The issue has no attributed pull request");
+  expect(pull.number, "the issue attributes the earlier seeded pull").toBe(8);
+  const pullTitle = `${data.key} the first tiles`;
+  await wide(page);
+  await holdReadMarks(page);
+  const traffic = await watchLoad(page);
+  await page.goto(conversation(data));
+  const request = page.locator("[data-header-pull-request]");
+  const turn = page.getByTestId("issue-whose-turn");
+  const gitReads = () =>
+    traffic.requests
+      .filter(({ method, path }) => method === "GET" && path.startsWith("/api/github/"))
+      .map(({ path }) => path);
+  await expectNothingLater(page, traffic, async () => {
+    const address = request.getByRole("link");
+    await expect(address).toHaveAttribute("href", pull.url);
+    await expect(address).toHaveText(`${pull.repo}#${pull.number}`);
+    await expect(request.getByText(pull.state, { exact: true })).toBeVisible();
+    await expect(turn).toHaveText("See what waits on you");
+  });
+  expect(gitReads()).toEqual([]);
+
+  await request.getByRole("button", { name: /^Show GitHub details/ }).click();
+  await expect(request.getByRole("link")).toContainText(pullTitle);
+  await expect(request.getByText(/^checks: (success|failure|pending)$/)).toBeVisible();
+  expect(gitReads().some((path) => path.endsWith(`/pulls/${pull.number}`))).toBe(true);
+
+  await turn.click();
+  const count = countOf(waitingOf(page.locator("#issue-dashboard-panel")));
+  await expect(count).toHaveText(/^[1-9]\d*$/);
+  const whole = await count.innerText();
+  await expectNothingLater(page, traffic, () =>
+    expect(turn).toHaveText(`Waiting on you · ${whole}`)
+  );
+  const warmedGitReads = gitReads();
+  await page.getByRole("tab", { name: "Conversation" }).click();
+  await expectNothingLater(page, traffic, async () => {
+    await expect(turn).toHaveText(`Waiting on you · ${whole}`);
+    await expect(request.getByRole("link")).toContainText(pullTitle);
+    await expect(request.getByText(/^checks: (success|failure|pending)$/)).toBeVisible();
+  });
+  expect(gitReads()).toEqual(warmedGitReads);
+});
+
 // SLOW(>=2s): seed the real records, then load today's Decisions tab and its Spec tab, whose
 // margin draws the cards beside the document.
 test("today's Decisions tab and Spec margin draw every statement's first line from the Decisions read alone", async ({
@@ -1650,7 +1703,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       if (surface === "ThreadBody") return replyPaneReads.has(path);
       // The reading view draws the one row it opened, as the column beside the list does: the
       // pane's read of that row's own ask, and nothing for the rows it hides with the list.
-      if (surface === "Inbox reading view at 1279 px") {
+      if (surface === INBOX_PHONE_SURFACE) {
         return path === askRead(data.asks.byOption.id);
       }
       // Every row of the drawer holds its own card.

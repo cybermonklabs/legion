@@ -4,6 +4,7 @@ import { QueryObserver } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for a key pressed during an IME composition or, as Safari sends it, just after one.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 
 import { COMPOSITION_MARKS } from "../../../__tests__/composition-marks";
 import { correction, EDITED_AT, expectReadKept } from "../../../__tests__/correction-feed";
@@ -21,6 +22,7 @@ import {
   installIntersectionObserver,
 } from "../../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
+import { answerRequests } from "../../../__tests__/network";
 import { answerThreadReads } from "../../../__tests__/send-answers";
 import { api } from "../../../api/client";
 import { DispatchQueryClient } from "../../../api/query-client";
@@ -44,6 +46,7 @@ import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
 import messageCreatedBody from "./fixtures/message-created.json";
 import messagesInBody from "./fixtures/messages-in.json";
+import { ENTRY_INDENT } from "./RecordEntry";
 import { commentThreadsQuery } from "./thread-reads";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
@@ -148,6 +151,81 @@ test("an opened question uses one card without an issue line and keeps its reply
     });
     await user.click(within(replyEntry).getByRole("button", { name: CONTROL_LABELS.reply }));
     expect(replyField(reply.id)).toBeVisible();
+  } finally {
+    drawn.done();
+    window.restore();
+  }
+});
+
+test("an open ask in Threads shows nested replies at their depth inside its one card", async () => {
+  const ask = OPEN_ASK;
+  const [parent, sibling] = ask?.thread.replies ?? [];
+  if (ask === undefined || parent === undefined || sibling === undefined) {
+    throw new Error("The captured open question needs two top-level replies.");
+  }
+  // The child was written after the sibling, but must appear directly after its parent.
+  const child = {
+    ...sibling,
+    answers: parent.id,
+    body: "The daemon also replies in other threads.",
+    created_at: "2026-11-26T11:38:07Z",
+    id: "10252b06-bec8-4f11-b5c6-c24199c8aee9",
+  };
+  const window = stubWindow(1440);
+  answerThreads({
+    asks: () => ({
+      ...asksThreadBody,
+      threads: asksThreadBody.threads.map((row) =>
+        row.id === ask.id
+          ? {
+              ...row,
+              last_activity_at: child.created_at,
+              last_reply: { author: child.author, created_at: child.created_at },
+              thread: { ...row.thread, replies: [parent, sibling, child] },
+            }
+          : row
+      ),
+    }),
+  });
+  const drawn = drawThreads(threadsAt(ask.id));
+  try {
+    const record = await waitFor(() => {
+      const found = opened();
+      expect(found).toHaveAttribute("data-thread-record", ask.id);
+      return found as HTMLElement;
+    });
+    const cards = record.querySelectorAll<HTMLElement>("[data-ask-card]");
+    expect(cards).toHaveLength(1);
+    const card = cards[0] as HTMLElement;
+    expect(card).toHaveAttribute("data-ask-card", ask.id);
+    expect(card).toHaveClass(...dsCardFrame.split(" "));
+    expect(record.querySelectorAll("[data-ask-body]")).toHaveLength(1);
+    expect(record.querySelectorAll("[data-thread-box], [data-ask-answer]")).toHaveLength(1);
+    expect(card.querySelector("[data-ask-body] [data-ask-answer]")).toBeVisible();
+
+    expect(
+      Array.from(record.querySelectorAll("[data-thread-entry]"), (row) => [
+        row.getAttribute("data-thread-entry"),
+        row.getAttribute("data-depth"),
+      ]),
+      "the Ask and its replies must be in parent-first order at their thread depths"
+    ).toEqual([
+      [ask.id, "0"],
+      [parent.id, "1"],
+      [child.id, "2"],
+      [sibling.id, "1"],
+    ]);
+    // The browser test measures actual positions; this DOM test checks the style that sets them.
+    for (const [id, depth] of [
+      [parent.id, "1"],
+      [child.id, "2"],
+      [sibling.id, "1"],
+    ] as const) {
+      const row = card.querySelector<HTMLElement>(`[data-thread-entry="${id}"]`);
+      expect(row).toBeVisible();
+      expect(row).toHaveClass(...ENTRY_INDENT.split(" "));
+      expect(row?.style.getPropertyValue("--row-depth")).toBe(depth);
+    }
   } finally {
     drawn.done();
     window.restore();
@@ -702,13 +780,22 @@ describe("the boxes and the send (R9, R11)", () => {
   });
 
   test("a reply under an ask refreshes its pages, and an edit waits for its comments read through the viewer's edit event before refreshing asks", async () => {
+    if (SETTLED === undefined) throw new Error("the fixture has no settled ask");
+    const { thread, ...ask } = SETTLED;
+    const [plannerReply, readerReply] = thread.replies;
+    if (plannerReply === undefined || readerReply === undefined) {
+      throw new Error("the settled ask needs both the planner's and the reader's replies");
+    }
     const window = stubWindow(1440);
     let askPages: unknown = asksThreadBody;
+    let replies: (Omit<(typeof thread.replies)[number], "edited_at"> &
+      Pick<CommentWithTrees, "edited_at">)[] = [...thread.replies];
     const sent = answerThreads({ asks: () => askPages });
+    // The card reads the exact ask again after a write. Both routes reflect the same edit.
+    answerRequests(
+      http.get(`/api/v1/asks/${ask.id}`, () => Response.json({ ask, ...thread, replies }))
+    );
     const user = userEvent.setup();
-    const plannerReply = SETTLED?.thread.replies[0];
-    const readerReply = SETTLED?.thread.replies[1];
-    if (readerReply === undefined) throw new Error("the settled ask has no reader reply");
     const comment = readerReply as unknown as CommentWithTrees;
     const first = Promise.withResolvers<CommentWithTrees[]>();
     const comments = spyOn(api, "listComments").mockResolvedValue([comment]);
@@ -770,17 +857,14 @@ describe("the boxes and the send (R9, R11)", () => {
       const commentsBeforeEdit = comments.mock.calls.length;
       const saved = { ...comment, body: "Thank you very much.", edited_at: EDITED_AT };
       comments.mockReturnValueOnce(first.promise).mockResolvedValue([saved]);
+      replies = thread.replies.map((reply) =>
+        reply.id === saved.id ? { ...reply, body: saved.body, edited_at: EDITED_AT } : reply
+      );
       askPages = {
         ...asksThreadBody,
-        threads: asksThreadBody.threads.map((ask) => ({
-          ...ask,
-          thread: {
-            ...ask.thread,
-            replies: ask.thread.replies.map((reply) =>
-              reply.id === saved.id ? { ...reply, body: saved.body, edited_at: EDITED_AT } : reply
-            ),
-          },
-        })),
+        threads: asksThreadBody.threads.map((row) =>
+          row.id === ask.id ? { ...row, thread: { ...thread, replies } } : row
+        ),
       };
       await user.click(
         within(entry(readerReply?.id ?? "") as HTMLElement).getByRole("button", {

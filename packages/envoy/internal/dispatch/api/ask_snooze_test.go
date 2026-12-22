@@ -90,6 +90,11 @@ func TestIssueAskThreadsReturnOnlyTheCurrentPersonsSnooze(t *testing.T) {
 		{name: "at a cut", query: "?thread=1&as_of=" + cut, login: "alice"},
 		{name: "bare", login: "alice"},
 		{name: "bare page", query: "?order=activity", login: "alice", paged: true},
+		{name: "open list owner", query: "?state=open", login: "alice", marked: true},
+		{name: "open list other reader", query: "?state=open", login: "bob", marked: true},
+		{name: "open list session", query: "?state=open"},
+		{name: "open list at a cut", query: "?state=open&as_of=" + cut, login: "alice"},
+		{name: "open page without threads", query: "?state=open&order=activity", login: "alice", paged: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var response *httptest.ResponseRecorder
@@ -119,6 +124,9 @@ func TestIssueAskThreadsReturnOnlyTheCurrentPersonsSnooze(t *testing.T) {
 					t.Fatal(err)
 				}
 				found[id] = true
+				if _, present := row["thread"]; present != strings.Contains(tc.query, "thread=1") {
+					t.Errorf("%s: thread presence = %t for %s", id, present, tc.query)
+				}
 				raw, present := row["mark"]
 				if present != tc.marked {
 					t.Errorf("%s: mark = %s, want presence %t", id, raw, tc.marked)
