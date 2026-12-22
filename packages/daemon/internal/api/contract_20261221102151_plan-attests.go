@@ -3,8 +3,9 @@ package api
 import "slices"
 
 // 20261221102151 plan-attests: `register_plan` and the current plan in state and issue records
-// report explicit `attests` task IDs next to a task's `needs`. They omit the field when the task
-// gives no list or the caller is below this entry.
+// report each task's `attests` task IDs next to its `needs`, as the store keeps them: the list
+// the task's block gives or, where the block gives none, the list the upgrade filled from its
+// needs. They omit the field when the task has neither list or the caller is below this entry.
 // The request still identifies the plan document and version.
 const planAttestsContract = 20261221102151
 
