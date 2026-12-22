@@ -76,7 +76,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -142,6 +141,12 @@ const (
 	// fullCheckoutReplacedOverLine is the replacement's line where the round was over already when
 	// its record was finished, which carries the same read as podUpdateReplacedLine.
 	fullCheckoutReplacedOverLine = "supervise: the record of this update round's replacement is finished, and the round was over already"
+	// fullCheckoutAdoptedLine is the daemon's line of a working-copy adoption before a phase task, and
+	// fullCheckoutAdoptRefused and fullCheckoutAdoptionRefused the words of its refusal, at the
+	// commits whose task send still adopts the working copy; a commit with no adoption logs none.
+	fullCheckoutAdoptedLine     = "supervise: the working copy was adopted for the phase task"
+	fullCheckoutAdoptRefused    = "refused adopt-working-copy"
+	fullCheckoutAdoptionRefused = "adoption_refused"
 	// fullCheckoutStaleAddress is the runtime's word for a pod that holds an address the daemon no
 	// longer hands, which a relaunch replaces, ending every process in it.
 	fullCheckoutStaleAddress = "holds addresses a pod launched now is not handed"
@@ -250,6 +255,7 @@ type fullCheckoutReport struct {
 	WatchmanSocket     string               `json:"watchmanSocket"`
 	Watchman           string               `json:"watchman"`
 	AdoptionTook       string               `json:"adoptionTook"`
+	Adoption           string               `json:"adoption"`
 	LargeBudgetSeconds int                  `json:"largeBudgetSeconds"`
 	ProbeNanos         []int64              `json:"probeNanos"`
 	TProbe             string               `json:"tProbe"`
@@ -304,7 +310,7 @@ var fullCheckoutNotClaimed = []string{
 	"the issue is created in scratch Dispatch through its API, but its daemon record, plan version 1, the implementer's claim and its phase task are seeded into the daemon's store, not made by the daemon from Dispatch and its routes",
 	"plan version 2 is applied with intake.ApplyFact under register_plan's id, as register_plan applies it, not through the register_plan route",
 	"the model is a stand-in that only holds the implementer's turn open; what the run asserts is the daemon's and the shim's",
-	"slow_command_timeout_seconds is lowered by a restart after the adoption, since the adoption snapshots the checkout under that setting at every commit",
+	"slow_command_timeout_seconds is lowered by a restart after the first task's send, since at a commit whose send adopts the working copy that adoption snapshots the checkout under the setting; a commit with no adoption restarts all the same",
 	"the pod's watchman cannot serve: its socket directory is a read-only mount, every role is told a socket that nothing serves, and jj walks the tree, " +
 		"as in an issue pod of legion-v30.25.4, which runs no watchman; the launcher runs one from legion-v30.29.0 on, and with it serving the read is far faster",
 	"the run shows the round's budget, not a deployment's timing: this checkout's snapshot on this runner is far shorter than 300 s",
@@ -406,16 +412,22 @@ func (f *fullCheckoutRun) podHoldsTheCheckout(s *fullCheckoutStep) {
 		s.fail("read the issue pod %s/%s: %v (uid %v, want %s)", f.pod.Namespace, f.pod.Name, err, actualUID(actual), f.pod.PodUID)
 	}
 	f.report.Pod, f.report.PodName = f.pod.PodUID, f.pod.Name
-	adopted := f.awaitLine(s, fullCheckoutLaunchWait, "the adoption of the working copy for the implementer's phase task", 0, func(rec loggedRecord) bool {
-		return rec.Message == idleRigAdoptedLine && rec.Attrs["claim"] == string(f.implementer)
-	})
-	took, _ := adopted.Attrs["took"].(string)
-	f.report.AdoptionTook = took
+	// The held turn is the readiness signal: where the task send adopts the working copy first, the
+	// task, and so its turn, goes out only once the adoption passed.
 	s.await(fullCheckoutLaunchWait, "the implementer's first turn, held by the stand-in", func() (bool, string) {
 		listed, ok := r.heldClaim(f.implementer)
 		return ok && listed.State == string(supervise.StateWorking) && f.model.holdingTurns() == 1,
 			fmt.Sprintf("state %s, the stand-in holds %d turns of %d", listed.State, f.model.holdingTurns(), f.model.turnsTaken())
 	})
+	adoption := "no adoption line was logged: this commit's task send adopts no working copy"
+	if adopted := r.daemon.firstAfter(0, func(rec loggedRecord) bool {
+		return rec.Message == fullCheckoutAdoptedLine && rec.Attrs["claim"] == string(f.implementer)
+	}); adopted != nil {
+		took, _ := adopted.Attrs["took"].(string)
+		adoption = "the adoption took " + took
+		f.report.AdoptionTook = took
+	}
+	f.report.Adoption = adoption
 	f.watchmanCannotServe(s)
 	ws, err := f.asShim("printenv", "LEGION_WORKSPACE")
 	if err != nil {
@@ -447,8 +459,8 @@ func (f *fullCheckoutRun) podHoldsTheCheckout(s *fullCheckoutStep) {
 	if err != nil || status != "" {
 		s.fail("git status --porcelain --untracked-files=no in %s printed %q (%v), where the workspace is clean", ws, status, err)
 	}
-	s.note("pod %s (%s) runs the implementer in session file %s; the adoption took %s; the stand-in holds its first turn",
-		f.pod.Name, f.pod.PodUID, held.SessionFile, took)
+	s.note("pod %s (%s) runs the implementer in session file %s; %s; the stand-in holds its first turn",
+		f.pod.Name, f.pod.PodUID, held.SessionFile, adoption)
 	s.note("the shim's workspace %s is the whole tree: jj sparse list prints ., %d files are on disk outside .git and .jj and %d tracked (find, git ls-files), and it is clean (git status), read as the shim runs its commands",
 		ws, fullCheckoutFiles, fullCheckoutFiles)
 }
@@ -565,9 +577,9 @@ func (f *fullCheckoutRun) restartSmallBudget(s *fullCheckoutStep) {
 	time.Sleep(2 * fullCheckoutSweep)
 	for _, rec := range r.daemon.matching(func(loggedRecord) bool { return true })[mark:] {
 		switch {
-		case rec.Message == idleRigAdoptedLine && rec.Attrs["claim"] == string(f.implementer):
+		case rec.Message == fullCheckoutAdoptedLine && rec.Attrs["claim"] == string(f.implementer):
 			s.fail("the restarted daemon adopted the working copy again, under the small setting: %+v", rec.Attrs)
-		case recordSays(rec, "refused "+shimwire.TypeAdoptWorkingCopy) || rec.Attrs["outcome"] == string(runtime.OutcomeAdoptionRefused):
+		case recordSays(rec, fullCheckoutAdoptRefused) || rec.Attrs["outcome"] == fullCheckoutAdoptionRefused:
 			s.fail("the restarted daemon's adoption of the working copy was refused, which charges the claim: %s %+v", rec.Message, rec.Attrs)
 		case recordSays(rec, fullCheckoutStaleAddress) && (recordSays(rec, f.pod.PodUID) || recordSays(rec, f.pod.Name)):
 			s.fail("the restarted daemon reads the pod %s as holding addresses it no longer hands: %s %+v", f.pod.Name, rec.Message, rec.Attrs)
@@ -959,7 +971,9 @@ func (f *fullCheckoutRun) roleEnterProgram(s *fullCheckoutStep) string {
 // own commands (fullCheckoutShim), and answers its trimmed standard output, or an error carrying
 // its standard error.
 func (f *fullCheckoutRun) asShim(command ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(testwait.Context(f.t), fullCheckoutCommandWait)
+	// The background's context, not the test's (testwait.Context), whose own deadline can be shorter
+	// than a command over the whole checkout takes.
+	ctx, cancel := context.WithTimeout(context.Background(), fullCheckoutCommandWait)
 	defer cancel()
 	args := append([]string{"--kubeconfig", f.kubeconfig, "--context", f.kubeContext, "-n", f.pod.Namespace, "exec", f.pod.Name,
 		"-c", runtime.IssuePodContainer, "--", "sh", "-c", f.roleEnter, "role-enter", string(claim.RoleImplementer),
