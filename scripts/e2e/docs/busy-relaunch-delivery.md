@@ -2,7 +2,8 @@
 
 - `busy-relaunch-delivery.sh`
 
-  Tests task delivery during a turn, settlement, replacement, and the relaunch note. Five real Oh My Pi panes under the worker shim take Envoy cards from this checkout's listener and receive answers from a model stand-in:
+  Tests task delivery during a turn, settlement, replacement, and the relaunch note.
+  Five real Oh My Pi panes under the worker shim take Envoy cards from this checkout's listener and receive answers from a model stand-in:
   a task whose turn runs past the daemon's bound for the take of a published task reads confirmed while the turn runs, is charged nothing, is published once, and is retired at that turn's end;
   a task queued while a turn of Oh My Pi's own runs, the one an `async` bash job's result starts, is published once and read once, at that turn's next step;
   a newer task `legion claims deliver` queues during a late turn is taken and is published naming the task that turn took as the one it replaces, and a worker in no turn takes its task at once;
@@ -20,7 +21,8 @@ LEGION_OMP_PATH=/opt/omp/bin/omp LEGION_TEST_PG_DSN=… \
 
 This test uses real agents rather than a fake runtime to check task delivery and relaunch notes.
 A task given to a worker in a turn reaches it once, the turn that takes it settles it, and a newer task takes its place.
-A relaunched process reads what ended — its turn, subagents and background jobs — in the first task it takes, or in an architect's catch-up. Its claim records the same facts.
+A relaunched process reads what ended — its turn, subagents and background jobs — in the first task it takes, or in an architect's catch-up.
+Its claim records the same facts.
 It runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk`, `tar`, `bun` (after `bun install` at the checkout's root) and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)), and `patch` and `sha256sum` for `--control` — no Docker, no cluster, no kube context, no Claude Code and no tmux, so a Legion pod and a devbox both run it.
 `LEGION_OMP_PATH` and `LEGION_TEST_PG_DSN` are required and mean what they mean for [`provider-error-retry.sh`](./provider-error-retry.md#provider-error-retrysh), the DSN's host must be loopback as it must there, and the broker is the run's own.
 The script exports `LEGION_E2E_REPO_ROOT`, the checkout the driver builds the Envoy listener and natsd from.

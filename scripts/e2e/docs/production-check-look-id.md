@@ -2,7 +2,8 @@
 
 - `production-check-look-id.sh`
 
-  A production-check report names a look by the secret ID carried in that look's own task, not by the turn the report came in. The driver boots the daemon with PostgreSQL and NATS and takes tasks from their cards on the worker stream:
+  A production-check report names a look by the secret ID carried in that look's own task, not by the turn the report came in.
+  The driver boots the daemon with PostgreSQL and NATS and takes tasks from their cards on the worker stream:
   a report made in a turn of the agent's own while a look's task waits untaken is recorded against that look, and the daemon stops publishing that task;
   a testing turn that starts while the first look's task waits untaken is no report of that look, whatever it names;
   a report of a look its bound ended is taken until the next look starts, and one of a look the next look replaced is refused `409 CHECK_LOOK_NOT_OPEN`;

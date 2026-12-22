@@ -2,7 +2,8 @@
 
 - `parent-waits.sh`
 
-  Tests that a parent starts no phase while it has an open Dispatch child. The driver boots the daemon with PostgreSQL and NATS, drives the child's events and pull request, and takes the implementer's task from its Envoy card:
+  Tests that a parent starts no phase while it has an open Dispatch child.
+  The driver boots the daemon with PostgreSQL and NATS, drives the child's events and pull request, and takes the implementer's task from its Envoy card:
   a root implementing in its slot, whose architect releases a child under it with `release_children`, stands in `awaiting_children` at the next admission pass, in `admission.blocked` naming the child and in neither `admission.active` nor `admission.waiting`;
   its implementer, in the middle of the phase, gets one message on its own role topic naming the child and saying the phase ended, and keeps its turn, and its architect gets one `awaiting-children` notice;
   the implementer's completion of the ended phase is refused `409 HANDOFF_NOT_CURRENT_PHASE`, and the root stays in `awaiting_children`;
