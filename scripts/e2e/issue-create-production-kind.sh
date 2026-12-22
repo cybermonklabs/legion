@@ -115,7 +115,7 @@ kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
   printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 24)" >"$work/pg.env"
 )
 pg_password=$(sed -n 's/^POSTGRES_PASSWORD=//p' "$work/pg.env")
-docker run -d --init --name "$pg" --network kind --cpus 2 --memory 2g --tmpfs /var/lib/postgresql --env-file "$work/pg.env" \
+docker run -d --init --name "$pg" --network kind --cpus 2 --memory 2g --shm-size 1g --tmpfs /var/lib/postgresql --env-file "$work/pg.env" \
   ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037 \
   postgres -c max_connections=400 >/dev/null
 for _ in {1..90}; do
