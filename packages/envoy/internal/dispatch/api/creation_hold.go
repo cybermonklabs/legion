@@ -164,13 +164,13 @@ const legionDaemonContractHeader = "Legion-Daemon-Contract"
 
 // recordDaemonDeclaration is the layer every route of the table runs behind once its broker token
 // is decided (decideBrokerToken): a request that its project's Legion daemon made with its own
-// broker token (callerIsProjectDaemon, for the project the token names) records the contract its
+// broker token (decidedProjectDaemon, for the project the token names) records the contract its
 // Legion-Daemon-Contract header declares as that daemon's latest declaration (creationhold.Record)
 // and notes it on the access line (accesslog.NoteDaemon). No other request records anything,
 // whatever header or session its body names. A record that fails is logged and the request goes on.
 func (s *server) recordDaemonDeclaration(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if project, named := s.callerProject(r); named && s.callerIsProjectDaemon(r, project) {
+		if project, named := s.callerProject(r); named && s.decidedProjectDaemon(r, project) {
 			contract := declaredContract(r.Header.Get(legionDaemonContractHeader))
 			pool, err := s.readyPool()
 			if err == nil {
@@ -183,6 +183,18 @@ func (s *server) recordDaemonDeclaration(handler http.HandlerFunc) http.HandlerF
 		}
 		handler(w, r)
 	}
+}
+
+// decidedProjectDaemon is callerIsProjectDaemon read from the caller as its authentication decided
+// it, not through the request's writer: the writer notes the caller on the access line as the
+// session it records, and this layer runs before every route, whose own caller must keep the kind
+// its authentication noted, such as a broker token's.
+func (s *server) decidedProjectDaemon(r *http.Request, project string) bool {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		return false
+	}
+	return issueWriter{actor: caller.Recorded(), credential: caller.Credential, callerProject: project}.provesProjectDaemon(project)
 }
 
 // declaredContract is the contract a Legion-Daemon-Contract header declares: a non-negative whole
