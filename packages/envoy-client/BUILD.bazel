@@ -36,6 +36,7 @@ _TEST_DATA = _PACKAGE + [
     "//packages/envoy/internal/dispatch/api:reads_envoy_client",
     "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",
     "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
+    "//packages/envoy/internal/dispatch/store/dpopreplay:dpop_proofs.go",
     "//packages/test-fixtures:srcs",
     "//scripts/e2e/lib:dispatch-log-line.ts",
     "//skills:tree",

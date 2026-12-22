@@ -182,7 +182,7 @@ func emitFixtureReceipts(t *testing.T, manifest NativeManifest, want []githubrat
 			t.Fatal(err)
 		}
 		request.Header.Set("Authorization", "Bearer invented-token")
-		response, err := (&http.Client{Transport: counter.Transport(base)}).Do(request)
+		response, err := (&http.Client{Transport: counter.Transport("", base)}).Do(request)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -273,7 +273,7 @@ func TestNativeReceiptGraphQLClassificationRequiresPOST(t *testing.T) {
 				t.Fatal(err)
 			}
 			request.Header.Set("Authorization", "Bearer invented-token")
-			response, err := (&http.Client{Transport: counter.Transport(base)}).Do(request)
+			response, err := (&http.Client{Transport: counter.Transport("", base)}).Do(request)
 			if err != nil {
 				t.Fatal(err)
 			}

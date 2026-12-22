@@ -29,7 +29,7 @@ type nativeAnswerTransport struct {
 }
 
 func (f nativeAnswerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	if request.URL.Path != "/graphql" {
+	if !strings.HasSuffix(request.URL.Path, "/graphql") {
 		return http.DefaultTransport.RoundTrip(request)
 	}
 	if f.err != nil {
@@ -180,7 +180,7 @@ func TestNativeRESTReceiptAndObserverPrecedeBodyReads(t *testing.T) {
 			var calls RequestCounter
 			read := false
 			transport := restTransport(func(request *http.Request) (*http.Response, error) {
-				if request.URL.Path != "/repos/acme/widgets/pulls/1" {
+				if !strings.HasSuffix(request.URL.Path, "/repos/acme/widgets/pulls/1") {
 					return http.DefaultTransport.RoundTrip(request)
 				}
 				body := &nativeCheckingBody{ReadCloser: io.NopCloser(strings.NewReader(`{"id":1}`)), check: func() {
@@ -217,7 +217,7 @@ func TestNativeRESTReceiptAndObserverPrecedeBodyReads(t *testing.T) {
 type tokenAnswerTransport struct{ userToken string }
 
 func (f tokenAnswerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	if request.URL.Path != "/graphql" {
+	if !strings.HasSuffix(request.URL.Path, "/graphql") {
 		return http.DefaultTransport.RoundTrip(request)
 	}
 	body := `{"data":{"rateLimit":{"cost":7},"repository":null}}`

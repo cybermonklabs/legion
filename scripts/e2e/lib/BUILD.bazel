@@ -6,7 +6,8 @@ load("//bazel/sh:defs.bzl", "harness_test")  # keep
 # --parallel=4 --timeout 200000 scripts/e2e/lib`) without the worker-tar and unread-proc
 # suites, which have their own targets. Four workers share the leg's four CPUs.
 # source-scan.test.ts and start-settings.test.ts use the declared shfmt tool. They also read the
-# shell libraries the e2e scripts source from other packages (exec-env.sh, clients.sh).
+# shell libraries the e2e scripts source from other packages (exec-env.sh, clients.sh,
+# outside-agent-codex-install.sh).
 # dispatch-keyed-comment.test.ts imports envoy-client's route-answers.ts, which reads
 # packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
 # the committed entries, so the copy holds it (API_GENERATED).
@@ -51,6 +52,7 @@ bun_test(
         # c-server-production-route-p90.test.ts reads the Cloud Logging entries of the head
         # server's lines, and report-port.test.ts reads the captured listening lines.
         "//packages/dispatch:reads_scripts_e2e_lib",
+        "//packages/dispatch:reads_scripts_e2e_lib_shell",
         # dispatch-keyed-comment.test.ts runs the Dispatch CLI's entry.
         "//packages/envoy-client:dispatch_cli",
         "//packages/envoy-client:test_support",
