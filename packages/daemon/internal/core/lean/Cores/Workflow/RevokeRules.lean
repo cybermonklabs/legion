@@ -490,7 +490,7 @@ theorem entry_started {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
           exact ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl, rfl, rfl⟩
   · rw [hget _ (h2 hh hc) rfl]
     exact ⟨rfl, rfl, rfl, Or.inr rfl, Or.inr (Or.inr rfl),
-      by simp [waitsAtMergeGate, WaitAwaitingChildren, WaitAttestation]⟩
+      hgate⟩
 
 /-- The attestation wait of a task that did not wait for it already leaves it owed no start at its place and role. -/
 theorem waitAttestation_owed (st : Stepping) (ti : Nat)

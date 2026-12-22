@@ -341,10 +341,6 @@ theorem forgetRunningAgent_eq (q : Stepping) (task : String) :
     · exact ⟨_, rfl⟩
     · exact ⟨q.s.runningAgents, rfl⟩
 
-/-- The starts `waitAttestation` withdraws: those owed at the task's place and role. -/
-abbrev waitMatch (t : Task) : Owed → Bool :=
-  fun o => o.task == t.id && o.place == t.«at» && o.role == (stepAt t t.«at»).1.role
-
 /-- `waitAttestation` whole: where the task does not yet wait for its attestation, the starts owed at its place and
 role are withdrawn (their moots emitted, entry superseded), its occupant is forgotten and it waits; else nothing
 changes. -/

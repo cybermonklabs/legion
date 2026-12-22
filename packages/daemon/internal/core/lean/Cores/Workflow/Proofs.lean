@@ -5607,7 +5607,7 @@ theorem waitAttestation_withdraws (st : Stepping) (ti : Nat) :
     · have : waitMatch (st.s.tasks.getD ti default) o = false := by
         simp only [waitMatch, Bool.and_eq_false_iff, beq_eq_false_iff_ne]
         rcases hn with h | h
-        · exact Or.inl (Or.inl h)
+        · exact Or.inl (Or.inl (Or.inr h))
         · exact Or.inl (Or.inr h)
       show (!waitMatch (st.s.tasks.getD ti default) o) = true
       rw [this]
@@ -5616,9 +5616,9 @@ theorem waitAttestation_withdraws (st : Stepping) (ti : Nat) :
       obtain ⟨o, ho, hfo⟩ := mem_emitted hf
       obtain ⟨hol, hmo⟩ := List.mem_filter.1 ho
       simp only [waitMatch, Bool.and_eq_true, beq_iff_eq] at hmo
-      refine ⟨hk, hb, o, hol, fun hin => ?_, hmo.1.1, hmo.1.2, by rw [hfo]; rfl⟩
+      refine ⟨hk, hb, o, hol, fun hin => ?_, hmo.1.1.2, hmo.1.2, by rw [hfo]; rfl⟩
       have := (List.mem_filter.1 hin).2
-      simp [waitMatch, hmo.1.1, hmo.1.2, hmo.2] at this
+      simp [waitMatch, hmo.1.1.1, hmo.1.1.2, hmo.1.2, hmo.2] at this
   · rename_i hw
     have hw' : (st.s.tasks.getD ti default).wait = WaitAttestation := by simpa using hw
     refine ⟨[], by simp, WithdrawsAt.refl _ _, ⟨_, _, _, _, rfl⟩, ?_, rfl⟩
