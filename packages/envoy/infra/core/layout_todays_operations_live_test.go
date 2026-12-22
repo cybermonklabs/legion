@@ -41,14 +41,15 @@ var todayStaticKinds = map[string]string{
 }
 
 // Every operation today's grants allow succeeds through CLIENTS' imports with real clients. On the
-// containment cut's render, where CLIENTS imports each store's calls one by one, every static user
-// of the rig and, through the callout, a client of each kind the reviewed placements put in
-// CLIENTS sit in CLIENTS; on the first hold's render the webhook listener's and a host's users do.
-// Each runs the reviewed supported operations of its kind (reviewed.SupportedOperations) that
-// cross: a static user those its rendered grant admits, and its core publishes, and a callout
-// client all of its kind's. A stored publish and a key write get a PubAck naming the stream that
-// captures them, whose count rises; a core publish reaches another CLIENTS subscriber; each
-// JetStream request is answered with no API error and names what it asked for, a pull delivers a
+// first hold's render, where CLIENTS imports JETSTREAM's whole API, and on the containment cut's,
+// where it imports each store's calls one by one, every static user of the rig and, through the
+// callout, a client of each kind the reviewed placements put in CLIENTS at that step sit in
+// CLIENTS. Each runs the reviewed supported operations of its kind (reviewed.SupportedOperations)
+// that cross at the step: a static user those its rendered grant admits, and its core publishes,
+// and a callout client all of its kind's. A stored publish and a key write get a PubAck naming the
+// stream that captures them, whose count rises; a core publish reaches another CLIENTS subscriber;
+// each JetStream request is answered with no API error and names what it asked for, a stream
+// create the stream it made, a leader step-down as requireStepDownAnswer says, a pull delivers a
 // message of its consumer, and an acknowledgement is confirmed and takes its message from the
 // consumer's pending count. Between two test users of CLIENTS a nested request, answered after a
 // stream info of the responder's own, carries that info, and an SDK service answers. At the
@@ -60,35 +61,29 @@ var todayStaticKinds = map[string]string{
 // Edge; each durable's acknowledgement is confirmed. The same push consumer on a connection of the
 // bare inbox root delivers nothing, nor does a listener's in LEGACY and ROLECLAIMS on a connection
 // under nats.go's root's per-account prefix, which neither exports: the server finds no subscriber
-// of its deliver subject in the store account and keeps the message pending. Each store account no
-// listener makes a push consumer in exports the listener family's per-account prefix all the same:
-// in MAILBOXES, ROLELEASES, ROLESUCCESSION, PRESENCE, REDELIVERY and STORE a push consumer the store
-// side makes on a stream of the account delivers into CLIENTS under a listener's per-account prefix
-// there, and the same push consumer delivering under the listener's bare root delivers nothing
-// (listener-export-<account word>). The accounts of those rows and of todayListenerAccounts are
-// together the containment declaration's store accounts, so a new store account fails until a
-// row drives its export (listener-rows-cover-every-store-account).
+// of its deliver subject in the store account and keeps the message pending. The per-account
+// prefix is the form a client takes after its client switch, so a client not yet switched delivers
+// to no client at the cut. Each store account no listener makes a push consumer in exports the
+// listener family's per-account prefix all the same: in MAILBOXES, ROLELEASES, ROLESUCCESSION,
+// PRESENCE, REDELIVERY and STORE a push consumer the store side makes on a stream of the account
+// delivers into CLIENTS under a listener's per-account prefix there, and the same push consumer
+// delivering under the listener's bare root delivers nothing (listener-export-<account word>). The
+// accounts of those rows and of todayListenerAccounts are together the containment declaration's
+// store accounts, so a new store account fails until a row drives its export
+// (listener-rows-cover-every-store-account).
 func TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS(t *testing.T) {
 	t.Parallel()
-	for _, run := range []struct {
-		step     natslayout.Step
-		static   []string
-		services bool
-	}{
-		{natslayout.StepContainment, []string{rigListener, rigListenerHost, rigWebhook, rigDispatch, rigHost, rigDaemon, rigSessions}, true},
-		{natslayout.StepFirstHold, []string{rigWebhook, rigHost}, false},
-	} {
-		t.Run(string(run.step), func(t *testing.T) {
+	static := []string{rigListener, rigListenerHost, rigWebhook, rigDispatch, rigHost, rigDaemon, rigSessions}
+	for _, run := range layoutSteps {
+		t.Run(string(run), func(t *testing.T) {
 			t.Parallel()
-			step := string(run.step)
+			step := string(run)
 			var clients []todayClient
-			for _, name := range run.static {
+			for _, name := range static {
 				clients = append(clients, todayClient{name: name, kind: todayStaticKinds[name], static: true})
 			}
-			if run.services {
-				clients = append(clients, todayServices(t, step)...)
-			}
-			d := startTodayRig(t, run.step, clients)
+			clients = append(clients, todayServices(t, step)...)
+			d := startTodayRig(t, run, clients)
 			for _, c := range clients {
 				t.Run(c.name, func(t *testing.T) { d.drive(t, step, c) })
 			}
@@ -100,7 +95,7 @@ func TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS(t *testing.T) {
 			if member, ok := d.family[rigListener]; ok {
 				t.Run("listener-rows-cover-every-store-account", func(t *testing.T) {
 					var stores, driven []string
-					for _, a := range natsLayout(t, run.step).StoreAccounts() {
+					for _, a := range natsLayout(t, run).StoreAccounts() {
 						stores = append(stores, a.Name)
 					}
 					for _, a := range todayListenerAccounts {
@@ -717,7 +712,9 @@ func (d *todayRig) pushSwitched(t *testing.T, c *rigClient, p todayPush) {
 // pushUnswitched: with p delivering to an inbox of c under a prefix no export of p's account to
 // CLIENTS covers, its bare root or a per-account prefix the account does not export, the server
 // finds no subscriber of the deliver subject in that account though c holds one in CLIENTS, and
-// keeps the stored message pending and undelivered, so none reaches c.
+// keeps the stored message pending and undelivered, so none reaches c. The per-account prefix is
+// the form a client takes after its client switch, so an unswitched client's delivery reaches no
+// client at the cut.
 func (d *todayRig) pushUnswitched(t *testing.T, c *rigClient, p todayPush) {
 	deliver, sub, created := d.pushConsumer(t, c, p)
 	require.False(t, created.PushBound, "%s's account finds a subscriber of %s", p.stream, deliver)
@@ -821,6 +818,16 @@ func (d *todayRig) request(t *testing.T, c *rigClient, subject string, call toda
 		msg := requireAPIAnswer(t, c.Conn, subject, []byte(`{"batch":1,"expires":`+expires+`}`))
 		require.Empty(t, msg.Header.Get("Status"), "%s delivered no message: %v", subject, msg.Header)
 		require.True(t, strings.HasPrefix(msg.Reply, "$JS.ACK."+call.stream+"."+call.consumer+"."), "%s delivered %q, no message of its consumer", subject, msg.Reply)
+	case "STREAM.CREATE":
+		// The store side made the stream, so it deletes it, the client's create makes it again with
+		// the store side's configuration, and the store side stores the seed the other operations read.
+		require.NoError(t, rigJetStream(t, d.sides[call.stream].Conn).DeleteStream(rigContext(t), call.stream))
+		body, err := json.Marshal(jetstream.StreamConfig{Name: call.stream, Subjects: todaySubjects(t, call.stream), Storage: jetstream.MemoryStorage, AllowDirect: true})
+		require.NoError(t, err)
+		require.Equal(t, call.stream, streamInfoName(t, requireAPIAnswer(t, c.Conn, subject, body).Data))
+		storeOn(t, d.sides[call.stream].Conn, d.seed(t, call.stream), "seed")
+	case "STREAM.LEADER.STEPDOWN", "CONSUMER.LEADER.STEPDOWN":
+		requireStepDownAnswer(t, c.Conn, subject)
 	default:
 		t.Fatalf("the test makes no %s request (%s)", call.api, subject)
 	}

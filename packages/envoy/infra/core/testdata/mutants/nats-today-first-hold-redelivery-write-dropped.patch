@@ -1,0 +1,16 @@
+# nats-today-first-hold-redelivery-write-dropped: at the first hold CLIENTS imports no key write of the webhook redelivery bucket, which Dispatch writes today, so Dispatch's static user and its callout client are refused their write.
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/layout-dispatch
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/service-dispatch
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -274,6 +274,9 @@
+ 	}
+ 	b.service(holder(topology.CIEventsStream), ClientsAccount, topology.CIEventsSubjects, Response{})
+ 	for _, bucket := range clientsKeyWrites() {
++		if step == StepFirstHold && bucket == bus.WebhookRedeliveryBucket {
++			continue
++		}
+ 		b.service(holder(kvStream+bucket), ClientsAccount, kvKeys+bucket+".>", Response{})
+ 	}
+ 	b.service(ServingAccount, ClientsAccount, bus.CatchupSessionSubjects, Response{Type: topology.ResponseSingleton, Threshold: CatchupSessionResponseThreshold})
