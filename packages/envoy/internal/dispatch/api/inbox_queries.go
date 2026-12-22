@@ -181,9 +181,6 @@ func (s *server) readInboxAskThreads(ctx context.Context, who model.Actor, crede
 		}
 		rows.add(read)
 	}
-	for askID, replies := range rows.replies {
-		rows.replies[askID] = slices.DeleteFunc(replies, func(reply model.Comment) bool { return reply.CreatedAt.After(listedAt) })
-	}
 	return rows.shape(askIDs, reader), nil
 }
 
