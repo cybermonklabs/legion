@@ -23,10 +23,11 @@ Each repository writes ci_tools_row.txt at its root, one line naming what it hol
 def ci_tools_row(text, name):
     """The fields of the row `name` under tools: in .github/ci-tools.yaml, as strings.
 
-    A row starts at a `  - ` line under `tools:` and holds flat `key: value` lines indented four
-    spaces; its `name:` may sit on the dash line or below it, as the manifest's first row, which
-    opens with a comment, has it. Starlark has no YAML reader, and a row of another shape fails its
-    caller's fetch by name.
+    A row starts at a `  -` line under `tools:`, alone or with a first key or a comment after it,
+    and holds flat `key: value` lines indented four spaces; its `name:` may sit on the dash line or
+    below it, as the manifest's first row, which opens with a comment, has it. Starlark has no YAML
+    reader, and a row of another shape fails its caller's fetch by name. ci_tools_excerpt
+    (bazel/ci_tools_excerpt.bzl) reads a row in this shape too.
     """
     rows = []
     in_tools = False
@@ -38,7 +39,7 @@ def ci_tools_row(text, name):
             continue
         if line and not line.startswith(" ") and not line.startswith("#"):
             break
-        if line.startswith("  - "):
+        if line.startswith("  - ") or line.rstrip() == "  -":
             rows.append({})
             line = "    " + line[len("  - "):]
         if not rows:
