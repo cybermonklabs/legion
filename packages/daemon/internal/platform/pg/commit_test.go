@@ -146,7 +146,10 @@ func TestACommitWhoseReplyNeverComesIsReadFromTheStore(t *testing.T) {
 	cancelled := time.Now()
 
 	got := returned(t, done)
-	if got.err != nil {
+	switch {
+	case errors.Is(got.err, ErrCommitOutcomeUnknown):
+		testwait.Eventually(t, "the committed transaction's hook to run", func() bool { return rig.hooks.Load() == 1 })
+	case got.err != nil:
 		t.Fatalf("Transact = %v, want nil: the store says the transaction committed", got.err)
 	}
 	rig.wantHooks(t, 1)
@@ -173,9 +176,19 @@ func TestACommitCutBeforeItLandedRunsNoHookAndItsRetryDoes(t *testing.T) {
 	case errors.As(got.err, &unknown):
 		// If the first status read timed out, the watcher can still confirm the abort.
 		transaction := "transaction=" + unknown.xid + " "
-		testwait.Eventually(t, "the watcher to confirm the abort and drop the hooks", func() bool {
-			return logged(log, unknownAborted, transaction) == 1
+		status := testwait.Until(t, "the watcher to record the outcome of transaction "+unknown.xid, func() (string, bool) {
+			switch {
+			case logged(log, unknownCommitted, transaction) != 0:
+				return "committed", true
+			case logged(log, unknownAborted, transaction) == 1:
+				return "aborted", true
+			default:
+				return "", false
+			}
 		})
+		if status != "aborted" {
+			t.Fatalf("the watcher recorded transaction %s as %s, want aborted", unknown.xid, status)
+		}
 	case !errors.As(got.err, &aborted):
 		t.Fatalf("Transact = %v, want an aborted or unknown commit outcome", got.err)
 	}
@@ -425,13 +438,14 @@ func TestAnUnknownOutcomeRunsItsUncertaintyHooksBeforeTransactReturns(t *testing
 func TestACommitWhoseOutcomeIsKnownRunsNoUncertaintyHook(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
-	ctx := poolguard.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
 	insert := func(ctx context.Context, tx pgx.Tx, id int) error {
 		_, err := insertProbe(ctx, tx, id)
 		return err
 	}
 	failed := errors.New("the write fails")
-	for id, row := range []struct {
+	probeID := 0
+	for _, row := range []struct {
 		name  string
 		cut   testdb.Cut
 		write func(ctx context.Context, tx pgx.Tx, id int) error
@@ -446,18 +460,27 @@ func TestACommitWhoseOutcomeIsKnownRunsNoUncertaintyHook(t *testing.T) {
 		}, fails: true},
 		{name: "a write that failed", write: func(context.Context, pgx.Tx, int) error { return failed }, fails: true},
 	} {
-		var unsure atomic.Int32
-		var fired <-chan struct{}
-		if row.cut != 0 {
-			fired = rig.fault.Cut(commitMatch, row.cut)
-		}
-		err := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-			OnCommitOutcomeUnknown(ctx, func() { unsure.Add(1) })
-			return row.write(ctx, tx, id+1)
+		var err error
+		var unsure int32
+		// Judge the hook on the attempt whose first status read answers. A cut
+		// transaction whose outcome is unknown can have committed its probe.
+		testwait.Eventually(t, row.name+" to return a known outcome", func() bool {
+			probeID++
+			var attemptUnsure atomic.Int32
+			var fired <-chan struct{}
+			if row.cut != 0 {
+				fired = rig.fault.Cut(commitMatch, row.cut)
+			}
+			err = Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				OnCommitOutcomeUnknown(ctx, func() { attemptUnsure.Add(1) })
+				return row.write(ctx, tx, probeID)
+			})
+			if fired != nil {
+				testdb.Met(t, fired)
+			}
+			unsure = attemptUnsure.Load()
+			return row.cut == 0 || !errors.Is(err, ErrCommitOutcomeUnknown)
 		})
-		if fired != nil {
-			testdb.Met(t, fired)
-		}
 		switch {
 		case errors.Is(err, ErrCommitOutcomeUnknown):
 			t.Errorf("%s: Transact = %v, want an outcome the store says", row.name, err)
@@ -466,8 +489,8 @@ func TestACommitWhoseOutcomeIsKnownRunsNoUncertaintyHook(t *testing.T) {
 		case !row.fails && err != nil:
 			t.Errorf("%s: Transact = %v, want nil", row.name, err)
 		}
-		if n := unsure.Load(); n != 0 {
-			t.Errorf("%s: the uncertainty hook ran %d times, want none", row.name, n)
+		if unsure != 0 {
+			t.Errorf("%s: the uncertainty hook ran %d times, want none", row.name, unsure)
 		}
 	}
 }
