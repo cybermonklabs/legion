@@ -77,6 +77,32 @@ func pullRequestDeliveries(t *testing.T, repository githubRepository, tag string
 	return envelopes
 }
 
+// ciCopies are two of the listener's envelopes of CI deliveries of repository on GitHub's lane: a
+// check run's copy, GitHub's body whole (contracts.GithubCICopy), and the marker that stands for a
+// check suite's copy past the hub's max payload (contracts.GithubCICopyMarker), as the webhook
+// route publishes them, with event ids tag-check_run and tag-check_suite.
+func ciCopies(t *testing.T, repository githubRepository, tag string) []contracts.Envelope {
+	t.Helper()
+	checkRun := contracts.GithubEnvelopeInput{Event: "check_run", Delivery: tag + "-check_run", EventID: tag + "-check_run", Body: map[string]any{
+		"action": "completed", "repository": repository.body(),
+		"check_run": map[string]any{"id": float64(31), "name": "build", "status": "completed", "conclusion": "success", "head_sha": "3333333333333333333333333333333333333333"},
+	}}
+	raw, err := json.Marshal(checkRun.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runCopy, ok := contracts.GithubCICopy(checkRun, raw)
+	checkSuite := contracts.GithubEnvelopeInput{Event: "check_suite", Delivery: tag + "-check_suite", EventID: tag + "-check_suite", Body: map[string]any{
+		"action": "requested", "repository": repository.body(),
+		"check_suite": map[string]any{"id": float64(41), "status": "queued", "head_sha": "3333333333333333333333333333333333333333"},
+	}}
+	suiteCopy, suiteOK := contracts.GithubCICopy(checkSuite, nil)
+	if !ok || !suiteOK {
+		t.Fatalf("GitHub's lane carries a copy of the check run: %t, of the check suite: %t; want both", ok, suiteOK)
+	}
+	return []contracts.Envelope{runCopy, contracts.GithubCICopyMarker(suiteCopy, checkSuite, 2<<20, "too large to publish whole")}
+}
+
 // busRows are envelopes as the rows of events.bus_in the reader inserts, in JSONEachRow.
 func busRows(t *testing.T, envelopes []contracts.Envelope) string {
 	t.Helper()
@@ -102,9 +128,12 @@ func busRows(t *testing.T, envelopes []contracts.Envelope) string {
 // inserted as the reader inserts them. Each row of events.github_deliveries holds its delivery's
 // repository_id and repository_node_id; the rows of acme/widgets hold two repository ids, the
 // renamed repository's rows hold one id under both names, and legion_reader reads the same through
-// events.github_deliveries_public. Control: the same deliveries as the listener published them
-// before it carried the ids (its payload names neither), of two repositories that held
-// acme/sprockets in turn, read as one repository: one repository_id, 0.
+// events.github_deliveries_public. The new acme/widgets also sends a check run's copy, GitHub's
+// body whole, and a check suite's copy too large to store, which the lane stores as its marker:
+// each row holds the repository's ids too. Control: the same deliveries as the listener published
+// them before it carried the ids (its payload names neither), of two repositories that held
+// acme/sprockets in turn, read as one repository: one repository_id, 0; and copies of a body
+// without the ids hold repository id 0 and an empty node id.
 func TestTwoRepositoriesOfOneNameReadAsTwo(t *testing.T) {
 	store := migratedStore(t)
 	ctx := t.Context()
@@ -123,6 +152,8 @@ func TestTwoRepositoriesOfOneNameReadAsTwo(t *testing.T) {
 	envelopes = append(envelopes, pullRequestDeliveries(t, reused, "reused")...)
 	envelopes = append(envelopes, pullRequestDeliveries(t, githubRepository{owner: "acme", name: "sprockets"}, "control-first")...)
 	envelopes = append(envelopes, pullRequestDeliveries(t, githubRepository{owner: "acme", name: "sprockets"}, "control-second")...)
+	envelopes = append(envelopes, ciCopies(t, reused, "reused-ci")...)
+	envelopes = append(envelopes, ciCopies(t, githubRepository{owner: "acme", name: "sprockets"}, "control-ci")...)
 	if err := store.Client(telemetrytest.Connect).Exec(ctx, "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+busRows(t, envelopes)); err != nil {
 		t.Fatalf("insert the deliveries as the reader: %v", err)
 	}
@@ -138,10 +169,20 @@ func TestTwoRepositoriesOfOneNameReadAsTwo(t *testing.T) {
 		}
 	}
 	stored := store.Query(t, telemetrytest.Admin,
-		"SELECT delivery_id, repository, repository_id, repository_node_id FROM events.github_deliveries FINAL ORDER BY delivery_id")
+		"SELECT delivery_id, repository, repository_id, repository_node_id FROM events.github_deliveries FINAL WHERE delivery_id != '' ORDER BY delivery_id")
 	if got := strings.TrimSpace(stored); got != strings.TrimSpace(want.String()) {
 		t.Fatalf("events.github_deliveries holds, by delivery (delivery, repository, repository_id, repository_node_id):\n%s\nwant:\n%s", got, want.String())
 	}
+	// A copy and a marker are no delivery of the listener's own key (delivery_id ''), so each is the
+	// row of its event id.
+	copies := store.Query(t, telemetrytest.Admin,
+		"SELECT event_id, repository_id, repository_node_id FROM events.github_deliveries FINAL WHERE delivery_id = '' ORDER BY event_id")
+	wantCopies := "control-ci-check_run\t0\t\ncontrol-ci-check_suite\t0\t\nreused-ci-check_run\t1146927990\tR_kgDORFy7dg\nreused-ci-check_suite\t1146927990\tR_kgDORFy7dg"
+	if copies != wantCopies {
+		t.Errorf("events.github_deliveries holds the CI copies (event, repository_id, repository_node_id):\n%s\nwant:\n%s", copies, wantCopies)
+	}
+	t.Logf("the CI copies' rows name the repositories %s", store.Query(t, telemetrytest.Admin,
+		"SELECT arraySort(groupUniqArray(repository)) FROM events.github_deliveries WHERE delivery_id = ''"))
 
 	for _, read := range []struct {
 		login telemetry.Login
