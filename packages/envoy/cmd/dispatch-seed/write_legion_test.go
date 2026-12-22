@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -242,7 +242,7 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 		if len(titles) == 0 || retitled == 0 {
 			t.Errorf("%d sessions carry a Legion title and %d of them more than one; want sessions, and one retitled", len(titles), retitled)
 		}
-		daemon := ciphertoken.LegionDaemonSessionPrefix + project
+		daemon := cipheroauth.LegionDaemonSessionPrefix + project
 		if !legion.DaemonSession(daemon) {
 			t.Fatalf("%s is no session the Legion daemon writes as", daemon)
 		}
