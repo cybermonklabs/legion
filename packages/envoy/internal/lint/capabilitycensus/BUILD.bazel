@@ -75,9 +75,16 @@ go_analysis_test(
         "layers_test.go",
         "mappings_test.go",
         "origins_test.go",
+        "writes_sql_test.go",
         "writes_test.go",
     ],
-    data = glob(["testdata/**"]) + ["//packages/envoy:go.mod"],
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy:go.mod",
+        # writes_sql_test.go reads the infra module's pins of the Postgres the Dispatch server's
+        # database runs.
+        "//packages/envoy/infra/aws:aurora.go",
+        "//packages/envoy/infra/gcp:dispatch.go",
+    ],
     embed = [":capabilitycensus"],
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",
