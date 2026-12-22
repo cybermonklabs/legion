@@ -159,7 +159,7 @@ func needLets(s State, t, need Task) bool {
 	switch {
 	case !Merges(need):
 		return isDone(need) || s.Attests && need.State == TaskPassed
-	case attestsInput(s, t, need.ID):
+	case taskAttestsInput(s, t, need.ID):
 		return isDone(need) || WaitsAtMergeGate(need) || need.At > stepCount(need)
 	}
 	return needOnMain(need)
@@ -170,16 +170,6 @@ func needLets(s State, t, need Task) bool {
 // take of the task's run-selected pull request in this generation, joins that evidence.
 func needOnMain(need Task) bool {
 	return onMain(need)
-}
-
-// attestsInput says whether a step of t attests the work of input (attestedInputs).
-func attestsInput(s State, t Task, input string) bool {
-	for p := int64(1); p <= int64(len(t.Line)); p++ {
-		if slices.Contains(attestedInputs(s, t, p), input) {
-			return true
-		}
-	}
-	return false
 }
 
 // readyTasks is each task of s that waits at no act for its needs (Task.WaitingForNeeds; a place of
