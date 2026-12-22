@@ -922,6 +922,10 @@ type healthAnswer struct {
 func healthzHandler(deps *atomic.Pointer[listenerDeps], missing *missingBuckets, starting *atomic.Pointer[bus.Client], issuers func(*listenerwire.Health)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if auditControlWaiting.Load() {
+			writeHealth(w, healthAnswer{http.StatusServiceUnavailable, listenerwire.Health{Status: listenerwire.HealthUnhealthy, Error: "waiting for KV_" + topology.AuditControlBucket}}, issuers)
+			return
+		}
 		if d := deps.Load(); d != nil {
 			writeHealth(w, listenerHealth(r.Context(), d, missing), issuers)
 			return
@@ -2538,6 +2542,9 @@ func main() {
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
+	if webhookCfg.GitHub == nil && client.StreamsOperatorMade() {
+		go awaitAuditControlBucket(stopping, client, cfg.NATSReplicas, logger)
+	}
 
 	// During a rolling deploy the old task still holds the durable's push binding, and nats.Bind
 	// rejects a second one ("consumer is already bound"), so the bind is polled until the old task's
@@ -3114,4 +3121,24 @@ func bucketAgeAdvice(hostListener bool) string {
 		return "a host's listener may not change the bucket: set ENVOY_SESSION_MAX_AGE on a listener with a NATS user of its own"
 	}
 	return "raise ENVOY_SESSION_MAX_AGE"
+}
+
+var auditControlWaiting atomic.Bool
+
+func awaitAuditControlBucket(ctx context.Context, client *bus.Client, replicas int, logger *logging.Logger) {
+	if clock.Real().Sleep(ctx, 10*time.Second) != nil {
+		return
+	}
+	for {
+		_, err := bus.EnsureKeyValue(ctx, client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: topology.AuditControlBucket, History: 1, Storage: nats.FileStorage, Replicas: max(replicas, 1)})
+		if err == nil {
+			auditControlWaiting.Store(false)
+			return
+		}
+		auditControlWaiting.Store(true)
+		logger.Warn("waiting for KV_"+topology.AuditControlBucket+", which this listener opens after readiness: "+err.Error(), slog.String("error", err.Error()))
+		if clock.Real().Sleep(ctx, bucketWaitInterval) != nil {
+			return
+		}
+	}
 }
