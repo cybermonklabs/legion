@@ -283,20 +283,24 @@ func TestALinkThatClearsTheHoldOfAMergeBeforeTheLastEndsItsTaskAndNotTheIssue(t 
 }
 
 // The boot's sweep takes the merge of each task that stands at its merge with its own pull request
-// already merged to main, each through its own merge run's pull request: a while b still works ends
-// a alone, b running and the issue standing where b puts it, its status unchanged; a and b both at
-// their merges both end, and the issue verifies once; the last task's merge, and a plan's one task's,
-// verify once.
+// already merged to main, each through its own merge run's pull request: a and b both at their
+// merges both end, and the issue verifies once; the last task's merge, b done at its merge, verifies
+// once. The boot's take of a merge before the last, and of a plan's one task's, is
+// TestBootTakesTheMergeRunsSelectionAndNotTheBranchRanking's, where the selection and the ranking
+// agree.
 func TestBootRecheckTakesEachTasksSelectedMerge(t *testing.T) {
 	t.Parallel()
-	for _, sibling := range append(s5Siblings(), s5Sibling{name: "both-at-their-merges", b: s5BesideA(record.TaskRunning, s5AtMergePlace)}) {
+	for _, sibling := range []s5Sibling{
+		{name: "the-last", b: s5BesideA(record.TaskDone, s5AtMergePlace)},
+		{name: "both-at-their-merges", b: s5BesideA(record.TaskRunning, s5AtMergePlace)},
+	} {
 		t.Run(sibling.name, func(t *testing.T) {
 			t.Parallel()
 			pool, engine := migratedPool(t), noCheckEngine()
 			root := stepRoot(t, pool, phase.Implementing)
 			merged := []string{"a"}
 			atMerge := []string{"a"}
-			if sibling.b != nil && sibling.b.state == record.TaskRunning && sibling.b.place == s5AtMergePlace {
+			if sibling.b.state == record.TaskRunning {
 				merged, atMerge = append(merged, "b"), append(atMerge, "b")
 			}
 			s5Merges(t, pool, root, s5TaskA(record.TaskRunning, s5AtMergePlace), sibling, merged...)
@@ -305,20 +309,14 @@ func TestBootRecheckTakesEachTasksSelectedMerge(t *testing.T) {
 				seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: task, Kind: record.PlaceMerge}, merger,
 					record.RunEntry{Entry: int64(i + 1), Task: "Merge the pull request of task " + task + "."}, stepClock, true)
 			}
-			status, mark := storedIssue(t, pool, root.Key).Status, lastOutboxID(t, pool)
+			mark := lastOutboxID(t, pool)
 			// The boot applies with no pass of these tests' own before it: that pass reopens runs the
 			// release before left, and two tasks at their merges are this boot's to take.
 			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the boot: %v", err)
 			}
-			if sibling.early {
-				s5EndsOnlyItsTask(t, pool, root, status, mark, phase.Implementing, "the boot")
-				return
-			}
-			if sibling.b != nil {
-				if b := mergeTaskState(t, pool, root, "b"); b != record.TaskDone {
-					t.Fatalf("after the boot task b stands %q, want done", b)
-				}
+			if b := mergeTaskState(t, pool, root, "b"); b != record.TaskDone {
+				t.Fatalf("after the boot task b stands %q, want done", b)
 			}
 			s5VerifiesOnce(t, pool, root, mark, "the boot")
 		})
