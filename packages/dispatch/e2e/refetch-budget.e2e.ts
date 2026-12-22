@@ -74,11 +74,6 @@ async function settled(traffic: Traffic): Promise<void> {
   await expect.poll(() => traffic.quietFor(500), { intervals: [100], timeout: 30_000 }).toBe(true);
 }
 
-/** The gap between two paced writes: above `BATCH_WINDOW_MS` (100 ms,
- *  `web/src/api/event-feed.ts`), so each write is still its own event batch, and no wider, so the
- *  span the budget below is derived from is as short as that rule allows. */
-const WRITE_PACING_MS = 150;
-
 /** Sleeps until `at` (a `Date.now()` time), or not at all once it has passed. */
 async function until(at: number): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
