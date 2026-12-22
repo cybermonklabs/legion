@@ -774,7 +774,7 @@ go_tagged_test(
         "-test.run",
         anchored([
             "TestAStuckOrPanickingRunStopsOnlyTheAgent",
-            "TestS7WorkerCannotReadServerFiles",
+            "TestS7SharedUserCanReadTheServerCanary",
             "TestStopCancelsAStreamInFlight",
             "TestTheAgentHoldsNoSecret",
         ]),
