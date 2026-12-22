@@ -1,6 +1,7 @@
 # nats-no-tag-placed-by-layout: a request whose server names no layout step is placed as the first hold declares.
 # package: ./internal/cipher/natscallout/
 # must fail: TestWithNoTagEveryUserIsPlacedAsOnMain/listener
+# must fail: TestServersOfTwoStepsAreEachAnsweredByTheirOwn
 # package: ./infra/core/
 # must fail: TestTheDefaultPlacesEveryUserAsOnMain/listener
 --- a/packages/envoy/internal/cipher/natscallout/placement.go

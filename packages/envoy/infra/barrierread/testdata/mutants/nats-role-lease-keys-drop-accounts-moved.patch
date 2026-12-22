@@ -1,9 +1,12 @@
-# nats-role-lease-keys-drop-accounts-moved: the role-lease keys (natsgrant.RoleLeaseKeys) drop $KV.envoy_role_leases.accounts.moved, so the barrier read under --role-lease-keys passes a user that admits it and its pass names two keys.
+# nats-role-lease-keys-drop-accounts-moved: the role-lease keys (natsgrant.RoleLeaseKeys) drop $KV.envoy_role_leases.accounts.moved, so the barrier read under --role-lease-keys passes a user that admits it and its pass names two keys, and the held operator's grant beside the lease bucket's entry lacks the key's deny.
 # package: ./infra/barrierread/
 # must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/accounts-moved/with-flag
 # must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/every-user-refuses/with-flag
 # package: ./infra/cmd/envoy-infra/
 # must fail: TestTheBarrierReadCommandRunsTheRead
+# package: ./natsgrant/
+# must fail: TestEveryBuiltGrantRefusesTheRoleLeaseKeys/operator-held/held-row-and-broad
+# must fail: TestEveryBuiltGrantRefusesTheRoleLeaseKeys/operator-held/held-broad-beside-row
 --- a/packages/envoy/natsgrant/role_leases.go
 +++ b/packages/envoy/natsgrant/role_leases.go
 @@ -10,7 +10,7 @@

@@ -390,7 +390,7 @@ func TestEveryAdmittedKindRefusesTheRoleLeaseKeys(t *testing.T) {
 	}
 	for _, a := range admitted {
 		grant := a.grant
-		for _, key := range natsgrant.RoleLeaseKeys() {
+		for _, key := range []string{"$KV.envoy_role_leases.dropped.rebuilt.>", "$KV.envoy_role_leases.hold.barrier", "$KV.envoy_role_leases.accounts.moved"} {
 			if len(grant.Publish) > 0 && !slices.ContainsFunc(grant.Publish, func(entry string) bool { return server.SubjectsCollide(entry, key) }) {
 				continue
 			}

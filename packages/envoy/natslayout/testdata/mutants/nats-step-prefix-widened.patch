@@ -1,6 +1,9 @@
 # nats-step-prefix-widened: the step tag's prefix is envoy-, a prefix of the private-projects tag, which then reads as a step tag naming no step.
 # package: ./natslayout/
 # must fail: TestTheStepComesFromTheServerTags/only-private-projects
+# must fail: TestTheStepComesFromTheServerTags/containment-beside-private-projects
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheRequestsTagsChooseThePlacement/private-projects-beside-first-hold
 --- a/packages/envoy/natslayout/step.go
 +++ b/packages/envoy/natslayout/step.go
 @@ -34,7 +34,7 @@
