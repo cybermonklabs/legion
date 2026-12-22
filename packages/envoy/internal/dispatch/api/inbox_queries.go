@@ -169,11 +169,8 @@ func (s *server) readInboxAskThreads(ctx context.Context, who model.Actor, crede
 	for slice := range slices.Chunk(askIDs, askThreadSlice) {
 		var read askThreadRows
 		err := s.deps.Store.Pool.RunReadOnly(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
-			visible, err := inboxVisibleAsks(ctx, tx, credential, slice)
-			if err != nil {
-				return err
-			}
-			read, err = s.readAskThreadRows(ctx, tx, who, visible)
+			var err error
+			read, err = s.readAskThreadRows(ctx, tx, who, slice)
 			return err
 		})
 		if err != nil {
