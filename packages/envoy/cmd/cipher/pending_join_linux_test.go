@@ -1,15 +1,7 @@
 // packages/envoy/cmd/cipher/pending_join_linux_test.go
 //
-// Two agent sessions that sign as one person's sign-in on one machine, through the built
-// agent-secrets against the real broker (ciphertest.NewRig: real handlers, real Postgres). Both
-// sign with the sign-in's one key, so the broker holds one enrollment for them. The broker answers
-// an ask with a live grant of the same names, target and lifetime first; else it joins the ask to a
-// pending request of the same names, target and lifetime; else, while a pending request holds one
-// of the ask's names, it refuses the ask REQUEST_PENDING naming that request. The use command asks
-// first and goes on from that answer, so a live grant serves it before any pending request, and it
-// waits as on its own only on a request of its own lifetime. It skips without
-// BROKER_TEST_DATABASE_URL, as every rig test does. Linux-only: the sign-in rig finds the renewers
-// its commands start through /proc.
+// The built client asks the broker before waiting. These tests check grant reuse, joining and
+// refusal on a person's sign-in. Linux-only: the rig finds the sign-in's renewers through /proc.
 package main
 
 import (
@@ -120,16 +112,14 @@ func ranWithTheValue(stdout string) bool {
 // The lines a use command says about a request it did not make: joinedLine where the broker joined
 // it to that request, behindLine and stillBehindLine where it waits behind it.
 const (
-	joinedLine      = ", made earlier under this broker identity, asks for the same secrets, --target and --ttl, so the broker joined this command to it"
+	joinedLine      = "the broker joined this command to pending request"
 	behindLine      = "this command asks for its own once it is decided"
 	stillBehindLine = ", which holds one or more of these secrets, is still waiting for approval; no new request was made and nothing was run"
 )
 
 // TestAUseCommandIsServedByItsLiveGrantBeforeAnotherLifetimesPendingRequest: session A holds a
-// live grant of its lifetime when session B's use command, for another lifetime, leaves a request
-// of its own waiting for its person. A's next use command for its lifetime runs its child on A's
-// live grant, on its one ask, and leaves B's request as it was: B's request is no request of A's,
-// and its wait is no wait of A's.
+// live grant when another command of that session leaves a request for a different lifetime.
+// The grant still serves commands that ask for the original lifetime.
 func TestAUseCommandIsServedByItsLiveGrantBeforeAnotherLifetimesPendingRequest(t *testing.T) {
 	t.Parallel()
 	rig := newPendingRig(t)
@@ -138,7 +128,7 @@ func TestAUseCommandIsServedByItsLiveGrantBeforeAnotherLifetimesPendingRequest(t
 	if !live {
 		t.Fatalf("session A's approved grant %q is not live", grant)
 	}
-	code, stdout, stderr := rig.as("session-b", useTestSecret(otherTTL, "0s")...)
+	code, stdout, stderr := rig.as("session-a", useTestSecret(otherTTL, "0s")...)
 	got := rig.requests()
 	other := firstOr(got[min(1, len(got)):])
 	if code != exitPending || stdout != "" || len(got) != 2 || other.State != "pending" || !strings.Contains(stderr, other.ID+" to ") {
@@ -161,9 +151,9 @@ func TestAUseCommandIsServedByItsLiveGrantBeforeAnotherLifetimesPendingRequest(t
 }
 
 // TestAUseCommandJoinsAPendingRequestOfItsLifetime: while session A's request waits for its person
-// and no grant is live, session B's use command for A's names, target and lifetime asks once, and
-// the broker joins it to A's request. With --wait 0s it exits 75 naming A's request, each time it
-// runs; while it waits, the person's approval runs its child with the value, and a denial exits
+// and no grant is live, another use command of the same session asks once for the same names,
+// target and lifetime. The broker joins it to the pending request. With --wait 0s it exits 75;
+// while it waits, the person's approval runs its child with the value, and a denial exits
 // 77. The enrollment holds A's request alone.
 func TestAUseCommandJoinsAPendingRequestOfItsLifetime(t *testing.T) {
 	t.Parallel()
@@ -184,7 +174,7 @@ func TestAUseCommandJoinsAPendingRequestOfItsLifetime(t *testing.T) {
 			before := rig.asks.Load()
 			if row.decide == nil {
 				for range 2 {
-					code, stdout, stderr := rig.as("session-b", useTestSecret(firstTTL, "0s")...)
+					code, stdout, stderr := rig.as("session-a", useTestSecret(firstTTL, "0s")...)
 					if code != exitPending || stdout != "" || !strings.Contains(stderr, rig.first.RequestID+" to ") || !strings.Contains(stderr, joinedLine) ||
 						!strings.Contains(stderr, "is still waiting for approval; nothing was run") || strings.Contains(stderr, "REQUEST_PENDING") {
 						t.Fatalf("session B's use command: exit %d, stdout %q, stderr %q; want %d, joined to A's request %s", code, stdout, stderr, exitPending, rig.first.RequestID)
@@ -210,8 +200,8 @@ func TestAUseCommandJoinsAPendingRequestOfItsLifetime(t *testing.T) {
 }
 
 // TestAUseCommandOfAnotherLifetimeWaitsBehindAPendingRequestAndAsksForItsOwn: while session A's
-// request waits for its person, session B's use command for another lifetime is not joined to it.
-// The broker refuses B's ask REQUEST_PENDING naming A's request, and B waits for that request's
+// request waits for its person, another command of that session asks for a different lifetime.
+// The broker refuses that ask REQUEST_PENDING naming the first request. The command waits for its
 // decision, asking nothing more meanwhile. With --wait 0s, run 21 times in a row as a session
 // that must not block reruns it, each run asks the broker once, exits 75 naming A's request and
 // makes no request: no run holds back its ask. Once A's request is approved, B asks for its own,
@@ -222,7 +212,7 @@ func TestAUseCommandOfAnotherLifetimeWaitsBehindAPendingRequestAndAsksForItsOwn(
 	rig := newPendingRig(t)
 	before := rig.asks.Load()
 	for run := int32(1); run <= 21; run++ {
-		code, stdout, stderr := rig.as("session-b", useTestSecret(otherTTL, "0s")...)
+		code, stdout, stderr := rig.as("session-a", useTestSecret(otherTTL, "0s")...)
 		if code != exitPending || stdout != "" || !strings.Contains(stderr, rig.first.RequestID+" to ") || !strings.Contains(stderr, stillBehindLine) || strings.Contains(stderr, joinedLine) ||
 			strings.Contains(stderr, "(REQUEST_PENDING)") {
 			t.Fatalf("session B's use command for another lifetime, run %d: exit %d, stdout %q, stderr %q; want %d, waiting behind A's request %s, not joined to it", run, code, stdout, stderr, exitPending, rig.first.RequestID)
@@ -244,19 +234,17 @@ func TestAUseCommandOfAnotherLifetimeWaitsBehindAPendingRequestAndAsksForItsOwn(
 	}
 }
 
-// TestALiveGrantThatAppearsAfterARefusalServesTheNextRun: session B's use command for another
-// lifetime is refused over session A's pending request and exits 75. Then A's request is approved,
-// and session C's own request for B's names and lifetime is approved too, so a grant of exactly
-// B's ask is live. B's very next run, at once, asks the broker once and runs its child on C's
-// grant: nothing an earlier refusal left on the machine holds it back.
+// A command for another lifetime is refused over its session's pending request. When a grant of
+// the command's lifetime becomes live, the next run asks once and uses it, despite its earlier
+// refusal.
 func TestALiveGrantThatAppearsAfterARefusalServesTheNextRun(t *testing.T) {
 	t.Parallel()
 	rig := newPendingRig(t)
-	if code, stdout, stderr := rig.as("session-b", useTestSecret(otherTTL, "0s")...); code != exitPending || !strings.Contains(stderr, stillBehindLine) {
+	if code, stdout, stderr := rig.as("session-a", useTestSecret(otherTTL, "0s")...); code != exitPending || !strings.Contains(stderr, stillBehindLine) {
 		t.Fatalf("session B's first use command: exit %d, stdout %q, stderr %q; want %d, refused over A's request %s", code, stdout, stderr, exitPending, rig.first.RequestID)
 	}
 	rig.broker.Decide(t, *rig.first.RecordID, true)
-	code, stdout, stderr := rig.as("session-c", "request", "TEST_SECRET", "--reason", "read the invoices", "--ttl", otherTTL, "--json")
+	code, stdout, stderr := rig.as("session-a", "request", "TEST_SECRET", "--reason", "read the invoices", "--ttl", otherTTL, "--json")
 	var own RequestResult
 	if code != exitPending || json.Unmarshal([]byte(stdout), &own) != nil || own.RecordID == nil {
 		t.Fatalf("session C's request for B's lifetime: exit %d, stdout %q, stderr %q; want %d, pending with its record", code, stdout, stderr, exitPending)
@@ -267,7 +255,7 @@ func TestALiveGrantThatAppearsAfterARefusalServesTheNextRun(t *testing.T) {
 		t.Fatalf("session C's approved grant %q is not live", grant)
 	}
 	before := rig.asks.Load()
-	code, stdout, stderr = rig.as("session-b", useTestSecret(otherTTL, "0s")...)
+	code, stdout, stderr = rig.as("session-a", useTestSecret(otherTTL, "0s")...)
 	if code != 0 || !ranWithTheValue(stdout) {
 		t.Fatalf("session B's next use command beside the live grant %s of its exact ask: exit %d, stdout %q, stderr %q; want its child run on that grant", grant, code, stdout, stderr)
 	}
@@ -294,7 +282,7 @@ func TestAnAskIsSentWhileARefusalRecordNamesAPendingRequest(t *testing.T) {
 	if !live {
 		t.Fatalf("session A's approved grant %q is not live", grant)
 	}
-	code, stdout, stderr := rig.as("session-b", "request", "TEST_SECRET", "--reason", "read the invoices", "--ttl", otherTTL, "--json")
+	code, stdout, stderr := rig.as("session-a", "request", "TEST_SECRET", "--reason", "read the invoices", "--ttl", otherTTL, "--json")
 	var blocker RequestResult
 	if code != exitPending || json.Unmarshal([]byte(stdout), &blocker) != nil || blocker.RecordID == nil {
 		t.Fatalf("session B's request for another lifetime: exit %d, stdout %q, stderr %q; want %d, pending with its record", code, stdout, stderr, exitPending)
@@ -370,10 +358,10 @@ type waitingUse struct {
 	ended          chan struct{}
 }
 
-// startB starts session B's use command for TEST_SECRET for the lifetime and with the wait given.
+// startB starts a second use command in the session that made the first request.
 func (r *pendingRig) startB(ttl, wait string) *waitingUse {
 	r.t.Helper()
-	return r.start("session-b", useTestSecret(ttl, wait)...)
+	return r.start("session-a", useTestSecret(ttl, wait)...)
 }
 
 // start starts the binary with args as session; the test's end kills one still running.
@@ -569,22 +557,17 @@ func newAppPendingRig(t *testing.T, g *heldGitHub) *pendingRig {
 	)
 }
 
-// TestAnIdenticalAskBesideAPendingRequestRunsOnItsGrant: session A's request for the GitHub App
-// profile APP_KEY, of firstTTL, waits for its person, and session B's use command asks for the
-// same while the person decides, the shape in which an approval landing mid-ask once left the
-// person a second request for the same thing. B's ask is joined to A's request without a check at
-// GitHub, since A's request already waits for the person; the approval runs B's command on A's
-// grant, and the sign-in holds A's request alone. The broker's own interleavings of that approval
-// and the ask are pinned in the requests package (TestAnApprovalWaitsForTheNamesLockOfItsRequest,
-// TestAnIdenticalAskGetsTheGrantAnApprovalMadeBeforeItsLocks).
+// An identical second command from the same session joins the first pending request without a
+// GitHub check. When the first request is approved, the command runs on its grant and no second
+// card appears. The requests package covers the ordering of approval and the locked reread.
 func TestAnIdenticalAskBesideAPendingRequestRunsOnItsGrant(t *testing.T) {
 	t.Parallel()
 	g := newHeldGitHub(t)
 	rig := newAppPendingRig(t, g)
 	before := g.tokens.Load()
 	g.hold.Store(true)
-	b := rig.start("session-b", "APP_KEY", "--reason", "read the invoices", "--ttl", firstTTL, "--wait", "1m", "--", "sh", "-c", "echo ran")
-	checked := testwait.Until(t, "session B's use command to be joined to A's request, to be checked at GitHub, or to exit", func() (bool, bool) {
+	b := rig.start("session-a", "APP_KEY", "--reason", "read the invoices", "--ttl", firstTTL, "--wait", "1m", "--", "sh", "-c", "echo ran")
+	checked := testwait.Until(t, "the second command to join, get checked at GitHub, or exit", func() (bool, bool) {
 		select {
 		case <-g.entered:
 			return true, true
@@ -593,32 +576,27 @@ func TestAnIdenticalAskBesideAPendingRequestRunsOnItsGrant(t *testing.T) {
 		}
 	})
 	if checked || b.exited() {
-		t.Fatalf("session B's ask beside A's pending request: checked at GitHub %t, exited %t, stdout %q, stderr %q; want it joined to A's request, unchecked", checked, b.exited(), b.stdout.String(), b.stderr.String())
+		t.Fatalf("second ask beside the pending request: checked at GitHub %t, exited %t, stdout %q, stderr %q; want it joined without a check", checked, b.exited(), b.stdout.String(), b.stderr.String())
 	}
 	if minted := g.tokens.Load() - before; minted != 0 {
-		t.Fatalf("GitHub minted %d tokens for session B's ask; want none", minted)
+		t.Fatalf("GitHub minted %d tokens for the second ask; want none", minted)
 	}
 	g.free()
 	rig.broker.Decide(t, *rig.first.RecordID, true)
 	if code := b.end(t); code != 0 || strings.TrimSpace(b.stdout.String()) != "ran" {
-		t.Fatalf("session B's use command: exit %d, stdout %q, stderr %q; want its child run on A's grant", code, b.stdout.String(), b.stderr.String())
+		t.Fatalf("second command: exit %d, stdout %q, stderr %q; want its child to use the first request's grant", code, b.stdout.String(), b.stderr.String())
 	}
 	if got := rig.requests(); len(got) != 1 || got[0].ID != rig.first.RequestID {
-		t.Errorf("the sign-in's requests are %+v; want A's request %s alone", got, rig.first.RequestID)
+		t.Errorf("the sign-in's requests are %+v; want just the original request %s", got, rig.first.RequestID)
 	}
 	grant, _, _ := rig.grantOf(rig.first.RequestID)
 	if released := rig.releasedGrants(); len(released) == 0 || slices.ContainsFunc(released, func(id string) bool { return id != grant }) {
-		t.Errorf("the sign-in's commands released grants %q; want A's grant %s alone", released, grant)
+		t.Errorf("the sign-in's commands released grants %q; want only %s", released, grant)
 	}
 }
 
-// TestRerunsBehindAPendingRequestMintNothingAtGitHub: session A's request for the GitHub App
-// profile APP_KEY, of firstTTL, waits for its person. Session B runs the use command for APP_KEY
-// for otherTTL with --wait 0s 21 times, as a session that must not block reruns it. Each run is
-// refused over A's request and waits behind it, and none puts a request to a person, so the
-// broker's check before a person is asked mints nothing at GitHub for any of them. Once A cancels
-// its request, B's next run makes a request of its own, checked with one mint: the reruns spent
-// none of the enrollment's checks, which allow five at once.
+// A command that waits behind an overlapping request of the same session spends no GitHub
+// checks on its retries. Once the first request ends, the command makes one checked request.
 func TestRerunsBehindAPendingRequestMintNothingAtGitHub(t *testing.T) {
 	t.Parallel()
 	g := newHeldGitHub(t)
@@ -626,24 +604,24 @@ func TestRerunsBehindAPendingRequestMintNothingAtGitHub(t *testing.T) {
 	useApp := []string{"APP_KEY", "--reason", "read the invoices", "--ttl", otherTTL, "--wait", "0s", "--", "sh", "-c", "echo ran"}
 	before, asksBefore := g.tokens.Load(), rig.asks.Load()
 	for run := 1; run <= 21; run++ {
-		if code, stdout, stderr := rig.as("session-b", useApp...); code != exitPending || stdout != "" ||
+		if code, stdout, stderr := rig.as("session-a", useApp...); code != exitPending || stdout != "" ||
 			!strings.Contains(stderr, rig.first.RequestID+" to ") || !strings.Contains(stderr, stillBehindLine) {
-			t.Fatalf("session B's use command for APP_KEY, run %d: exit %d, stdout %q, stderr %q; want %d, waiting behind A's request %s", run, code, stdout, stderr, exitPending, rig.first.RequestID)
+			t.Fatalf("APP_KEY use command, run %d: exit %d, stdout %q, stderr %q; want %d, waiting behind the first request %s", run, code, stdout, stderr, exitPending, rig.first.RequestID)
 		}
 	}
 	if minted, asked := g.tokens.Load()-before, rig.asks.Load()-asksBefore; minted != 0 || asked != 21 {
-		t.Fatalf("GitHub minted %d tokens over session B's 21 runs behind A's request, which asked the broker %d times; want none, over 21 asks: each run asks, and none puts a request to a person", minted, asked)
+		t.Fatalf("GitHub minted %d tokens over 21 runs behind the first request, with %d broker asks; want no mints and 21 asks", minted, asked)
 	}
 	if code, stdout, stderr := rig.as("session-a", "cancel", rig.first.RequestID); code != 0 {
-		t.Fatalf("session A cancelling its request: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
+		t.Fatalf("cancel the first request: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
 	}
-	code, stdout, stderr := rig.as("session-b", useApp...)
+	code, stdout, stderr := rig.as("session-a", useApp...)
 	got := rig.requests()
 	own := firstOr(got[min(1, len(got)):])
 	if code != exitPending || len(got) != 2 || own.State != "pending" || !strings.Contains(stderr, own.ID+" to ") {
-		t.Fatalf("session B's use command once A's request was cancelled: exit %d, stdout %q, stderr %q, requests %+v; want %d, its own request pending", code, stdout, stderr, got, exitPending)
+		t.Fatalf("use command after the first request was cancelled: exit %d, stdout %q, stderr %q, requests %+v; want %d, its own request pending", code, stdout, stderr, got, exitPending)
 	}
 	if minted := g.tokens.Load() - before; minted != 1 {
-		t.Errorf("GitHub minted %d tokens in all; want one, the check of B's own request, which the reruns left the enrollment's checks for", minted)
+		t.Errorf("GitHub minted %d tokens; want one for the only new request", minted)
 	}
 }
