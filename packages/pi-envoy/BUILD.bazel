@@ -297,6 +297,7 @@ filegroup(
         "scripts/role-takeover/omp-client.ts",
         "test/stand-in-host.ts",
         "//packages/pi-shared:test_support",
+        "//skills:skill_files",
     ],
     visibility = ["//scripts:__pkg__"],
 )
