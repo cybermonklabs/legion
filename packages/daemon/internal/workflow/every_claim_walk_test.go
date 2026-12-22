@@ -691,7 +691,8 @@ func seedReleasedAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim.
 // worker is the claim of that task's own stored run (mergeForwardAskedWorker). So it wakes both
 // claims, each once, and queues a wake's start naming implementer-2's claim. A read of each task's
 // worker narrowed to the role's own token wakes the own claim once, for both tasks, and leaves
-// implementer-2's claim released with its step's settlement untold.
+// implementer-2's claim released with its step's settlement untold. Task z, needing a and b and
+// not started, is the plan's one task that no task needs, as intake requires (record.HoldPlanSinks).
 func settlementWakeReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -699,7 +700,8 @@ func settlementWakeReachesSecondClaim(t *testing.T) {
 	rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
 		seedTasks(t, pool, key, wakeIssueGeneration,
 			planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{claim.Agent(claim.RoleImplementer)}, state: record.TaskRunning, place: stepPlace(1)},
-			planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{agent}, state: record.TaskRunning, place: stepPlace(1)})
+			planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{agent}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	})
 	own, second := wakeToken(t, claim.RoleImplementer), agentClaim(t, key, agent)
 	for _, run := range []struct {

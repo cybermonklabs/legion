@@ -1,8 +1,10 @@
 # shellcheck shell=bash
-# pod.sh <repository URL>: one browser-job.sh run inside the image ci.yaml's test-browser job runs
-# in, as its uid 1001: `bazel test --config=ci` of BJ_TARGETS at BJ_COMMIT, with the tools, the
-# preparation and the runtime identities a test-browser leg gives its targets (setup-bazel,
-# ci-leg.sh prepare and dispatch-e2e-prepare.sh, ci-leg.sh service), then the targets' records.
+# pod.sh <repository URL> <browser runtime script>: one browser-job.sh run inside the image
+# ci.yaml's test-browser job runs in, as its uid 1001: `bazel test --config=ci` of BJ_TARGETS at
+# BJ_COMMIT, with the tools, the preparation and the runtime identities a test-browser leg gives
+# its targets (setup-bazel, ci-leg.sh prepare and dispatch-e2e-prepare.sh, ci-leg.sh service),
+# then the targets' records. Argument 2 is the text of the launcher's
+# dispatch-browser-runtime-inputs.sh, which the pod runs only for a tree that has none.
 # render.sh puts this file into a Job's args; browser-job.sh --via local runs it in a container of
 # the same image. Its inputs are the environment:
 #   BJ_COMMIT       the 40-hex commit, fetched from the repository URL
@@ -14,7 +16,6 @@
 #                   ci.yaml's targets job runs them) and test only the targets it selects, in any
 #                   leg, among tests(BJ_TARGETS)
 #   BJ_BUILD        labels to build as well, their output files copied to build/
-#   BJ_LANE         full or pull-request: the lane `runtime-inputs browser` keys the targets under
 #   BJ_CACHE        the cache's name, empty for no disk cache; BJ_CACHE_SAVE 1 keeps what the run
 #                   added to it (BJ_CACHE_OBJECT in the bucket, or /store/<name> for a local run)
 #   BJ_BUCKET       the build bucket, empty for a local run; BJ_OUT_OBJECT the outputs' archive
@@ -35,18 +36,32 @@ set -uo pipefail
 selected_labels() {
   LC_ALL=C comm -12 <(jq -r '.legs[][] | .labels[]' "$1" | LC_ALL=C sort -u) <(LC_ALL=C sort -u "$2")
 }
-# Sourced, as pod-selection.test.ts sources it, the file defines selected_labels and runs nothing.
+# browser_runtime_inputs <launcher's script text> <rc>: from the tree's root, write the browser
+# identities to <rc> with the tree's own dispatch-browser-runtime-inputs.sh, or with the
+# launcher's copy where the tree predates the script, as a compatible commit can.
+browser_runtime_inputs() {
+  local own=.github/scripts/dispatch-browser-runtime-inputs.sh
+  if [ -f "$own" ]; then
+    bash "$own" --bazelrc "$2"
+  else
+    bash -c "$1" dispatch-browser-runtime-inputs.sh --bazelrc "$2"
+  fi
+}
+# Sourced, as pod-selection.test.ts sources it, the file defines selected_labels and
+# browser_runtime_inputs and runs nothing.
 if [ -n "${BASH_SOURCE[0]:-}" ] && [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 repo_url=$1
+browser_inputs_from_launcher=${2:-}
 W=/work
 OUT=$W/out
 tree=$W/repo
 say() { printf 'browser-job %s: %s\n' "$(date -u +%H:%M:%SZ)" "$*"; }
 fail_setup() { say "setup failed: $*"; echo "BJ-SETUP-FAILED $*"; echo BJ-DONE; exit 0; }
+[ -n "$browser_inputs_from_launcher" ] || fail_setup "the launcher supplied no browser runtime script"
 mkdir -p "$W/bin" "$W/home" "$W/tmp" "$W/rt" "$W/cache/disk" "$W/cache/repo" "$OUT" || fail_setup "cannot make the directories under $W"
 space() { say "disk $1: $(df -h "$W" | awk 'NR == 2 {print $3 " used, " $4 " free"}')"; }
 
-say "start, pod $(hostname), uid $(id -u), $(nproc) CPUs, commit $BJ_COMMIT, patch $BJ_PATCH, select $BJ_SELECT, lane $BJ_LANE, cache '${BJ_CACHE}' save $BJ_CACHE_SAVE, targets $BJ_TARGETS"
+say "start, pod $(hostname), uid $(id -u), $(nproc) CPUs, commit $BJ_COMMIT, patch $BJ_PATCH, select $BJ_SELECT, cache '${BJ_CACHE}' save $BJ_CACHE_SAVE, targets $BJ_TARGETS"
 [ "$(uname -m)" = x86_64 ] || fail_setup "the machine is $(uname -m), and the tools are fetched for x86_64"
 for tool in git curl jq python3 zstd tar sha256sum; do
   command -v "$tool" > /dev/null || fail_setup "the image holds no $tool"
@@ -237,14 +252,8 @@ if [ -s "$labels" ]; then
     && bun packages/contracts/scripts/gen-api.ts >> "$W/prepare.log" 2>&1 \
     && (cd packages/contracts && bun run build:dispatch) >> "$W/prepare.log" 2>&1 \
     || { tail -n 60 "$W/prepare.log"; fail_setup "the browser preparation failed"; }
-  bazel build --config=ci //tools/bazelci/cmd/runtime-inputs > "$W/runtime.log" 2>&1 \
-    && root=$(bazel info --config=ci execution_root 2> /dev/null) \
-    && program=$root/$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs 2> /dev/null) \
-    && identities=$("$program" browser "$BJ_LANE" 2>> "$W/runtime.log") \
-    || { tail -n 40 "$W/runtime.log"; fail_setup "runtime-inputs browser $BJ_LANE failed"; }
-  want='^LEGION_SERVICE_IMAGES=[^[:space:]]+'$'\n''LEGION_SERVICE_SETTINGS=[^[:space:]]+$'
-  [[ $identities =~ $want ]] || fail_setup "runtime-inputs browser $BJ_LANE printed '$identities', not the two identities"
-  sed 's/^/test:ci --test_env=/' <<< "$identities" > "$W/runtime.bazelrc"
+  browser_runtime_inputs "$browser_inputs_from_launcher" "$W/runtime.bazelrc" > "$W/runtime.log" 2>&1 \
+    || { tail -n 40 "$W/runtime.log"; fail_setup "the browser runtime inputs are unknown"; }
   say "prepared in $(( $(date +%s) - t )) s; $(wc -l < "$labels") targets to test"
   space "before the test run"
 
