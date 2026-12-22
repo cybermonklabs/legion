@@ -634,10 +634,11 @@ type PullRequestBranchRead struct {
 
 func (PullRequestBranchRead) OutboxKind() OutboxKind { return OutboxKindPullRequestBranchRead }
 
-// BaseMergeClockRead asks GitHub when a possible prerequisite pull request was created.
+// BaseMergeClockRead asks GitHub for a pull request's creation clock or to confirm its closure.
 type BaseMergeClockRead struct {
-	Repo   string `json:"repo"`
-	Number int    `json:"number"`
+	Repo        string `json:"repo"`
+	Number      int    `json:"number"`
+	CheckClosed bool   `json:"check_closed,omitempty"`
 }
 
 func (BaseMergeClockRead) OutboxKind() OutboxKind { return OutboxKindBaseMergeClockRead }

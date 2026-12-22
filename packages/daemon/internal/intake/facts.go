@@ -1392,11 +1392,12 @@ func OpenedRead(project, repo, branch string, pull githubrest.PullRequest, gener
 	return fact, fmt.Sprintf("opened-read:%s:%s#%d:%s:%s:%d:%s", project, repo, pull.Number, pull.Head.SHA, pull.UpdatedAt.UTC().Format(time.RFC3339Nano), generation, against)
 }
 
-// BaseMergeClockReadDone carries only a successful GitHub read of a candidate's creation clock.
+// BaseMergeClockReadDone carries GitHub evidence for a pending base merge notice.
 type BaseMergeClockReadDone struct {
-	Repo      string
-	Number    int
-	CreatedAt time.Time
+	Repo             string
+	Number           int
+	CreatedAt        time.Time
+	VerifiedClosedAt time.Time // updated_at of a fresh GitHub response that says closed without merging
 }
 
 func (BaseMergeClockReadDone) namedIssue() (string, bool) { return "", false }

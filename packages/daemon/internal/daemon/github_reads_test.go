@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -418,6 +419,43 @@ func TestBaseMergeClockReadsOnlyGitHubsCreationTime(t *testing.T) {
 			fact, ok := got[0].(intake.BaseMergeClockReadDone)
 			if !ok || fact.Repo != "acme/widgets" || fact.Number != 86 || !fact.CreatedAt.Equal(created) {
 				t.Fatalf("creation clock fact = %+v, want GitHub's created_at of acme/widgets#86: %s", got[0], created)
+			}
+		})
+	}
+}
+
+func TestBaseMergeClosureReadUsesTheObservedGitHubState(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		body string
+		want intake.Fact
+	}{
+		{"closed without merging", `{"number":86,"state":"closed","merged":false,"closed_at":"2026-12-02T00:00:00Z","updated_at":"2026-12-02T00:00:00Z"}`,
+			intake.BaseMergeClockReadDone{Repo: "acme/widgets", Number: 86, VerifiedClosedAt: at}},
+		{"closed with no authoritative clock", `{"number":86,"state":"closed","merged":false}`, nil},
+		{"reopened since the close", `{"number":86,"state":"open","updated_at":"2026-12-02T00:00:00Z","head":{"ref":"work","sha":"head"},"base":{"ref":"main"}}`,
+			intake.PullRequestOpened{Repo: "acme/widgets", Number: 86, Reopened: true, Branch: "work", Base: "main", HeadSHA: "head", UpdatedAt: at}},
+		{"merged since the close", `{"number":86,"state":"closed","merged":true,"merged_at":"2026-12-02T00:00:00Z","merge_commit_sha":"merge","head":{"sha":"head"},"base":{"ref":"main"}}`,
+			intake.PullRequestMerged{Repo: "acme/widgets", Number: 86, MergeSHA: "merge", HeadSHA: "head", Base: "main", MergedAt: at}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newReadRig(t, captureInTesting, func(int32) pullAnswer { return pullAnswer{body: tc.body} })
+			facts := &outboxFactHandler{}
+			r := &outbox{pool: rig.pool, readPullRequest: rig.w.readPullRequest, handlers: []intake.Handler{facts}}
+			err := r.baseMergeClockRead(t.Context(), record.OutboxRow{ID: 42},
+				record.BaseMergeClockRead{Repo: "acme/widgets", Number: 86, CheckClosed: true})
+			got := facts.facts()
+			if tc.want == nil {
+				if err == nil || len(got) != 0 {
+					t.Fatalf("closure without evidence = %v, facts %+v; want a retry with no fact", err, got)
+				}
+				return
+			}
+			if err != nil || len(got) != 1 || !reflect.DeepEqual(got[0], tc.want) {
+				t.Fatalf("closure read = %v, facts %+v; want %+v", err, got, tc.want)
 			}
 		})
 	}

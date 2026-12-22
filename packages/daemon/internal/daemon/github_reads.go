@@ -186,12 +186,30 @@ func (r *outbox) baseMergeClockRead(ctx context.Context, row record.OutboxRow, r
 	_, pull, err := r.readPullRequest(bounded, record.PullRequest{Repo: read.Repo, Number: read.Number})
 	cancel()
 	if err != nil {
-		return fmt.Errorf("read the creation clock of %s#%d: %w", read.Repo, read.Number, err)
+		return fmt.Errorf("read base merge evidence for %s#%d: %w", read.Repo, read.Number, err)
 	}
-	if pull.Number != read.Number || pull.CreatedAt.IsZero() {
-		return fmt.Errorf("GitHub returned no creation clock for %s#%d", read.Repo, read.Number)
+	if pull.Number != read.Number {
+		return fmt.Errorf("GitHub returned pull request #%d for %s#%d", pull.Number, read.Repo, read.Number)
 	}
-	fact := intake.BaseMergeClockReadDone{Repo: read.Repo, Number: read.Number, CreatedAt: pull.CreatedAt}
+	var fact intake.Fact
+	switch {
+	case read.CheckClosed && pull.Merged && pull.Base.Ref != "" && pull.MergeCommitSHA != "":
+		// A read that found a merge follows the ordinary recorded-merge path.
+		fact = intake.PullRequestMerged{Repo: read.Repo, Number: read.Number, HeadSHA: pull.Head.SHA,
+			Base: pull.Base.Ref, MergeSHA: pull.MergeCommitSHA, MergedAt: pull.MergedAt}
+	case read.CheckClosed && pull.State == "open" && pull.Head.Ref != "" && pull.Head.SHA != "" && !pull.UpdatedAt.IsZero():
+		fact = intake.PullRequestOpened{Repo: read.Repo, Number: read.Number, Branch: pull.Head.Ref,
+			HeadSHA: pull.Head.SHA, Base: pull.Base.Ref, URL: pull.HTMLURL, Body: pull.Body, UpdatedAt: pull.UpdatedAt,
+			CreatedAt: pull.CreatedAt, Reopened: true}
+	case read.CheckClosed && pull.State == "closed" && !pull.Merged && pull.MergedAt.IsZero() &&
+		!pull.ClosedAt.IsZero() && !pull.UpdatedAt.IsZero():
+		fact = intake.BaseMergeClockReadDone{Repo: read.Repo, Number: read.Number,
+			CreatedAt: pull.CreatedAt, VerifiedClosedAt: pull.UpdatedAt}
+	case !read.CheckClosed && !pull.CreatedAt.IsZero():
+		fact = intake.BaseMergeClockReadDone{Repo: read.Repo, Number: read.Number, CreatedAt: pull.CreatedAt}
+	default:
+		return fmt.Errorf("GitHub returned incomplete base merge evidence for %s#%d", read.Repo, read.Number)
+	}
 	_, err = intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("base-merge-clock:%d", row.ID), fact, r.handlers...)
 	return err
 }

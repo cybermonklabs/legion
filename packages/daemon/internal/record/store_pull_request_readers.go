@@ -627,7 +627,9 @@ func (s *Postgres) OpenPullRequestRepositories(ctx context.Context, tx pgx.Tx, p
 }
 
 // A literal state predicate lets the generic plan use pull_requests_open_on_base.
-const openPullRequestsOnBaseSQL = "select " + pullRequestColumns + ` from pull_requests
+const openPullRequestsOnBaseSQL = "select " + pullRequestColumns + openPullRequestsOnBaseFilter
+
+const openPullRequestsOnBaseFilter = ` from pull_requests
 	where lower(repo) in (lower($1), lower(nullif($3, ''))) and base = $2 and state = 'open'`
 
 // OpenPullRequestsOnBase is every open pull request of repo whose recorded base branch is base,

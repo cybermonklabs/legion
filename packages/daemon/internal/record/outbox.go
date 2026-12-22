@@ -659,9 +659,9 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 //
 // `base-merged` tells the architect of an open, stacked pull request that its prerequisite merged.
 // The merge transaction normally queues it once, even if Legion has already recorded the
-// dependent's new base (tellBaseMergedDependents). If a creation clock is needed, the REST
-// answer can finish the wait instead. The notice names both pull requests, their issues,
-// the merge commit and the branch.
+// dependent's new base (tellBaseMergedDependent). A later observation can finish a wait when
+// it identifies the prerequisite. The notice names both pull requests, their issues, the
+// merge commit and the branch.
 // The stacked issue's architect reads it, reached by the walk every notice of
 // that issue takes, which starts at the issue (NoticeStartsAtParent): the architect of stacked work
 // waits in accepting for that merge and nothing else tells it of that merge, and GitHub moves the

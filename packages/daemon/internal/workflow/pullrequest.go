@@ -139,7 +139,11 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	if recorded != nil && recorded.State != record.PullRequestMerged && pr.State == record.PullRequestOpen &&
 		recorded.Base != "" && pr.Base != "" && recorded.Base != pr.Base {
 		partner, _ := e.cfg.RepositoryRenames.Partner(pr.Repo)
-		reads, err := e.store.RememberBaseMergeWait(ctx, tx, pr.Repo, partner.StringOrEmpty(), pr.Number, recorded.Base, pr.Base)
+		kind := "pull request observation"
+		if applied, ok := appliedFactOf(ctx); ok {
+			kind = fmt.Sprintf("%T", applied.fact)
+		}
+		reads, err := e.store.RememberBaseMergeWait(ctx, tx, pr.Repo, partner.StringOrEmpty(), pr.Number, recorded.Base, pr.Base, e.now(), kind)
 		if err != nil {
 			return err
 		}
@@ -147,6 +151,12 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 			if err := e.enqueue(ctx, tx, pr.Issue, read); err != nil {
 				return err
 			}
+		}
+	}
+	if recorded != nil && (pr.State == record.PullRequestClosed && recorded.State == record.PullRequestOpen ||
+		pr.State == record.PullRequestOpen && recorded.State == record.PullRequestClosed) {
+		if err := e.reconcileBaseMergeWaits(ctx, tx, pr.Repo, pr.Number, pr.State == record.PullRequestClosed, time.Time{}); err != nil {
+			return err
 		}
 	}
 	if recording {
@@ -1952,33 +1962,44 @@ func (e *Engine) tellBaseMerged(ctx context.Context, tx pgx.Tx, merged record.Pu
 		merged.Repo = to
 	}
 	partner, _ := e.cfg.RepositoryRenames.Partner(merged.Repo)
-	stacked, err := e.store.TakeBaseMergedDependents(ctx, tx, merged, partner.StringOrEmpty())
+	stacked, pending, err := e.store.TakeBaseMergedDependents(ctx, tx, merged, partner.StringOrEmpty())
 	if err != nil {
 		return err
 	}
-	return e.tellBaseMergedDependents(ctx, tx, merged, stacked)
+	if err := e.tellBaseMergedDependents(ctx, tx, merged, stacked); err != nil {
+		return err
+	}
+	if pending {
+		return e.reconcileBaseMergeWaits(ctx, tx, merged.Repo, merged.Number, true, time.Time{})
+	}
+	return nil
 }
 
 func (e *Engine) baseMergeClockReadDone(ctx context.Context, tx pgx.Tx, fact intake.BaseMergeClockReadDone) error {
-	if fact.CreatedAt.IsZero() {
-		return nil
+	if !fact.CreatedAt.IsZero() {
+		partner, _ := e.cfg.RepositoryRenames.Partner(fact.Repo)
+		if err := e.store.RecordBaseMergeClock(ctx, tx, fact.Repo, partner.StringOrEmpty(), fact.Number, fact.CreatedAt); err != nil {
+			return err
+		}
 	}
-	pr, err := e.replacedPullRequest(ctx, tx, fact.Repo, fact.Number)
-	if err != nil || pr == nil {
-		return err
-	}
-	partner, _ := e.cfg.RepositoryRenames.Partner(pr.Repo)
-	sources, err := e.store.RecordBaseMergeClock(ctx, tx, pr.Repo, partner.StringOrEmpty(), pr.Number, fact.CreatedAt)
+	return e.reconcileBaseMergeWaits(ctx, tx, fact.Repo, fact.Number, false, fact.VerifiedClosedAt)
+}
+
+func (e *Engine) reconcileBaseMergeWaits(ctx context.Context, tx pgx.Tx, repo string, number int, readClosed bool, verifiedClosedAt time.Time) error {
+	partner, _ := e.cfg.RepositoryRenames.Partner(repo)
+	result, err := e.store.ReconcileBaseMergeWaits(ctx, tx, record.BaseMergeSignal{Repo: repo, Partner: partner.StringOrEmpty(),
+		Number: number, ReadClosed: readClosed, VerifiedClosedAt: verifiedClosedAt})
 	if err != nil {
 		return err
 	}
-	for _, merged := range sources {
-		other, _ := e.cfg.RepositoryRenames.Partner(merged.Repo)
-		stacked, err := e.store.TakeRetargetedBaseMergeWaits(ctx, tx, merged, other.StringOrEmpty())
-		if err != nil {
+	for _, read := range result.Reads {
+		if err := e.enqueue(ctx, tx, read.Issue, read.Read); err != nil {
 			return err
 		}
-		if err := e.tellBaseMergedDependents(ctx, tx, merged, stacked); err != nil {
+	}
+	for i := range result.Notices {
+		n := &result.Notices[i]
+		if err := e.tellBaseMergedDependent(ctx, tx, n.Merge, &n.Dependent); err != nil {
 			return err
 		}
 	}
@@ -1986,29 +2007,30 @@ func (e *Engine) baseMergeClockReadDone(ctx context.Context, tx pgx.Tx, fact int
 }
 
 func (e *Engine) tellBaseMergedDependents(ctx context.Context, tx pgx.Tx, merged record.PullRequest, stacked []record.PullRequest) error {
-	for _, open := range stacked {
-		own, err := e.ownPullRequest(ctx, tx, &open, merged.Repo)
-		if err != nil {
+	for i := range stacked {
+		if err := e.tellBaseMergedDependent(ctx, tx, merged, &stacked[i]); err != nil {
 			return err
 		}
-		if own == nil {
-			continue
-		}
-		based, target := "is still based on", ""
-		if own.Base != merged.Branch {
-			based, target = "was based on", " and now targets "+own.Base
-		}
-		if err := e.notice(ctx, tx, own.Issue, record.Notice{Kind: record.BaseMergedNotice, Role: claim.RoleArchitect,
-			Reason: fmt.Sprintf("pull request #%d of %s merged at %s, and pull request #%d of %s %s its branch %s%s",
-				merged.Number, merged.Issue, merged.MergeSHA, own.Number, own.Issue, based, merged.Branch, target)}); err != nil {
-			return err
-		}
-		if own.Base == merged.Branch {
-			partner, _ := e.cfg.RepositoryRenames.Partner(merged.Repo)
-			if err := e.store.MarkBaseMergedNotified(ctx, tx, &merged, own, partner.StringOrEmpty()); err != nil {
-				return err
-			}
-		}
+	}
+	return nil
+}
+
+func (e *Engine) tellBaseMergedDependent(ctx context.Context, tx pgx.Tx, merged record.PullRequest, open *record.PullRequest) error {
+	own, err := e.ownPullRequest(ctx, tx, open, merged.Repo)
+	if err != nil || own == nil {
+		return err
+	}
+	based, target := "is still based on", ""
+	if own.Base != merged.Branch {
+		based, target = "was based on", " and now targets "+own.Base
+	}
+	if err := e.notice(ctx, tx, own.Issue, record.Notice{Kind: record.BaseMergedNotice, Role: claim.RoleArchitect,
+		Reason: fmt.Sprintf("pull request #%d of %s merged at %s, and pull request #%d of %s %s its branch %s%s",
+			merged.Number, merged.Issue, merged.MergeSHA, own.Number, own.Issue, based, merged.Branch, target)}); err != nil {
+		return err
+	}
+	if own.Base == merged.Branch {
+		return e.store.MarkBaseMergedNotified(ctx, tx, &merged, own)
 	}
 	return nil
 }

@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -184,17 +185,19 @@ func TestBaseMergedNotice(t *testing.T) {
 func TestBaseMergedNoticeAcrossRetarget(t *testing.T) {
 	t.Parallel()
 	for _, order := range []struct {
-		name               string
-		retargetFirst      bool
-		fixture            baseMergedFixture
-		mergeBase          string
-		retargetBase       string
-		dependentReopens   bool
-		secondaryBase      string
-		secondaryFirst     bool
-		keepAmbiguousWaits bool
-		wantNone           bool
-		reuseBranch        bool
+		name                  string
+		retargetFirst         bool
+		fixture               baseMergedFixture
+		mergeBase             string
+		retargetBase          string
+		dependentReopens      bool
+		secondaryBase         string
+		secondaryFirst        bool
+		secondaryReleasesWait bool
+		secondaryRetargeted   bool
+		keepAmbiguousWaits    bool
+		wantNone              bool
+		reuseBranch           bool
 	}{
 		{name: "merge first"},
 		{name: "retarget first", retargetFirst: true},
@@ -217,6 +220,12 @@ func TestBaseMergedNoticeAcrossRetarget(t *testing.T) {
 			fixture: baseMergedFixture{prerequisiteBase: new("release")}, wantNone: true, keepAmbiguousWaits: true},
 		{name: "a different-target merge resolves ambiguous candidates", retargetFirst: true, secondaryBase: "release/ci", secondaryFirst: true,
 			fixture: baseMergedFixture{prerequisiteBase: new("release")}},
+		{name: "a different-target merge resolves ambiguity after the prerequisite merge", retargetFirst: true, secondaryBase: "release/ci",
+			fixture: baseMergedFixture{prerequisiteBase: new("release")}, secondaryReleasesWait: true},
+		{name: "already retargeted sibling cannot win on the recorded target", retargetFirst: true, secondaryBase: "main", secondaryFirst: true,
+			fixture: baseMergedFixture{prerequisiteBase: new("release")}, secondaryRetargeted: true, wantNone: true, keepAmbiguousWaits: true},
+		{name: "the real merge is released after a retargeted sibling is disqualified", retargetFirst: true, secondaryBase: "release/ci",
+			fixture: baseMergedFixture{prerequisiteBase: new("release")}, secondaryRetargeted: true, secondaryReleasesWait: true},
 		{name: "branch reused for a new linked prerequisite", reuseBranch: true},
 	} {
 		t.Run(order.name, func(t *testing.T) {
@@ -288,6 +297,13 @@ func TestBaseMergedNoticeAcrossRetarget(t *testing.T) {
 				assertNoticeCount(t, pool, record.BaseMergedNotice, 1)
 			}
 
+			if order.secondaryRetargeted {
+				apply("sibling retargeted", intake.PullRequestSynchronized{Repo: bmRepo, Number: secondaryNumber, Branch: bmBranch,
+					Base: mergedBase, HeadSHA: bmY + "-head", UpdatedAt: merge.MergedAt.Add(time.Second)})
+				if pr := storedPullRequest(t, pool, bmRepo, secondaryNumber); pr == nil || pr.Base != mergedBase {
+					t.Fatalf("sibling after retarget = %+v, want on %s", pr, mergedBase)
+				}
+			}
 			if order.retargetFirst {
 				applyRetarget()
 				assertNoticeCount(t, pool, record.BaseMergedNotice, 0)
@@ -295,23 +311,21 @@ func TestBaseMergedNoticeAcrossRetarget(t *testing.T) {
 			if order.secondaryFirst {
 				mergeSecondary()
 				assertNoticeCount(t, pool, record.BaseMergedNotice, 0)
+				if order.keepAmbiguousWaits {
+					assertBaseMergeWaitCount(t, pool, 2)
+				}
 			}
 			apply("merged", merge)
 			if pr := storedPullRequest(t, pool, bmRepo, 12); pr == nil || pr.State != record.PullRequestMerged || pr.Base != mergedBase {
 				t.Fatalf("pull request #12 after merge = %+v, want merged into %s", pr, mergedBase)
 			}
-			checkNotice()
+			if order.secondaryReleasesWait {
+				assertNoticeCount(t, pool, record.BaseMergedNotice, 0)
+			} else {
+				checkNotice()
+			}
 			if order.keepAmbiguousWaits {
-				var waits []int32
-				err := pool.QueryRow(t.Context(), `select array_agg(base_number order by base_number)
-					from pull_request_base_merge_waits
-					where dependent_repo = $1 and dependent_number = 34 and not notified`, bmRepo).Scan(&waits)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !reflect.DeepEqual(waits, []int32{12, secondaryNumber}) {
-					t.Fatalf("ambiguous candidate waits = %v, want both exact pair rows to survive", waits)
-				}
+				assertBaseMergeWaitCount(t, pool, 0)
 			}
 			if !order.retargetFirst {
 				applyRetarget()
@@ -355,16 +369,149 @@ func TestBaseMergedNoticeAcrossRetarget(t *testing.T) {
 	}
 }
 
+func TestBaseMergedWaitsEndWhenTheDependentClosesOrMerges(t *testing.T) {
+	t.Parallel()
+	for _, mergeDependent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("merge=%t", mergeDependent), func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			seedBaseMergedRecords(t, pool, phase.Reviewing, false, baseMergedFixture{})
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			at := engine.now()
+			applyBaseMergedFact(t, pool, engine, "retarget", intake.PullRequestSynchronized{Repo: bmRepo, Number: 34,
+				Branch: "legion/" + bmX, Base: "main", HeadSHA: bmX + "-head", UpdatedAt: at})
+			assertBaseMergeWaitCount(t, pool, 1)
+			if mergeDependent {
+				applyBaseMergedFact(t, pool, engine, "dependent merged", intake.PullRequestMerged{Repo: bmRepo, Number: 34,
+					Base: "main", MergeSHA: "dependent-merge", MergedAt: at})
+			} else {
+				applyBaseMergedFact(t, pool, engine, "dependent closed", intake.PullRequestClosed{Repo: bmRepo, Number: 34,
+					HeadSHA: bmX + "-head", UpdatedAt: at})
+				assertBaseMergeWaitCount(t, pool, 1)
+				assertBaseMergeClosureRead(t, pool, 34)
+				applyBaseMergedFact(t, pool, engine, "read confirmed dependent closed",
+					intake.BaseMergeClockReadDone{Repo: bmRepo, Number: 34, VerifiedClosedAt: at.Add(time.Second)})
+			}
+			assertBaseMergeWaitCount(t, pool, 0)
+			assertNoticeCount(t, pool, record.BaseMergedNotice, 0)
+		})
+	}
+}
+
+func TestBaseMergedNoticeSurvivesADependentCloseWithADeferredReopen(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedBaseMergedRecords(t, pool, phase.Reviewing, false, baseMergedFixture{})
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	at := engine.now()
+	apply := func(id string, fact intake.Fact) {
+		t.Helper()
+		applyBaseMergedFact(t, pool, engine, id, fact)
+	}
+	apply("dependent retargeted", intake.PullRequestSynchronized{Repo: bmRepo, Number: 34,
+		Branch: "legion/" + bmX, Base: "main", HeadSHA: bmX + "-head", UpdatedAt: at})
+	apply("dependent closed", intake.PullRequestClosed{Repo: bmRepo, Number: 34,
+		HeadSHA: bmX + "-head", UpdatedAt: at.Add(time.Second)})
+	apply("prerequisite merged", intake.PullRequestMerged{Repo: bmRepo, Number: 12,
+		Base: "main", MergeSHA: "merge-12", MergedAt: at.Add(time.Minute)})
+	assertNoticeCount(t, pool, record.BaseMergedNotice, 0)
+	apply("dependent reopened", intake.PullRequestOpened{Repo: bmRepo, Number: 34, Reopened: true,
+		Branch: "legion/" + bmX, Base: "main", HeadSHA: bmX + "-head", UpdatedAt: at.Add(2 * time.Second)})
+	told := noticesOf(t, pool, bmX, record.BaseMergedNotice)
+	if len(told) != 1 || !strings.Contains(told[0].Reason, "pull request #12 of "+bmY) {
+		t.Fatalf("notices after the dependent reopened = %+v, want one naming prerequisite #12", told)
+	}
+}
+
+func TestBaseMergedNoticeReadsAClosedRivalAfterTheRecordedMerge(t *testing.T) {
+	t.Parallel()
+	for _, order := range []struct {
+		name          string
+		closeFirst    bool
+		alreadyClosed bool
+	}{
+		{name: "merge recorded first"},
+		{name: "close recorded first", closeFirst: true},
+		{name: "rival was closed before the retarget", alreadyClosed: true},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			fixture := baseMergedFixture{prerequisiteBase: new("legion/" + bmW)}
+			state, target := record.PullRequestOpen, "release/ci"
+			if order.alreadyClosed {
+				fixture = baseMergedFixture{}
+				state, target = record.PullRequestClosed, "main"
+			}
+			seedBaseMergedRecords(t, pool, phase.Reviewing, false, fixture)
+			const sibling = 23
+			seedPR(t, pool, record.PullRequest{State: state, Issue: bmY, Repo: bmRepo,
+				Number: sibling, Branch: bmBranch, Base: target, HeadSHA: bmY + "-head", Failing: []string{}})
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			at := engine.now()
+			apply := func(id string, fact intake.Fact) {
+				t.Helper()
+				applyBaseMergedFact(t, pool, engine, id, fact)
+			}
+			apply("dependent retargeted", intake.PullRequestSynchronized{Repo: bmRepo, Number: 34,
+				Branch: "legion/" + bmX, Base: "main", HeadSHA: bmX + "-head", UpdatedAt: at})
+			closeRival := func() {
+				apply("rival closed", intake.PullRequestClosed{Repo: bmRepo, Number: sibling,
+					HeadSHA: bmY + "-head", UpdatedAt: at.Add(time.Minute)})
+			}
+			if order.closeFirst {
+				closeRival()
+				assertOutboxCount(t, pool, string(record.OutboxKindBaseMergeClockRead), 0)
+			}
+			apply("prerequisite merged", intake.PullRequestMerged{Repo: bmRepo, Number: 12,
+				Base: "main", MergeSHA: "merge-12", MergedAt: at})
+			if !order.closeFirst && !order.alreadyClosed {
+				closeRival()
+			}
+			assertNoticeCount(t, pool, record.BaseMergedNotice, 0)
+			assertBaseMergeWaitCount(t, pool, 2)
+			assertBaseMergeClosureRead(t, pool, sibling)
+			apply("read confirmed rival closed", intake.BaseMergeClockReadDone{Repo: bmRepo, Number: sibling, VerifiedClosedAt: at.Add(2 * time.Minute)})
+			told := noticesOf(t, pool, bmX, record.BaseMergedNotice)
+			if len(told) != 1 || !strings.Contains(told[0].Reason, "pull request #12 of "+bmY) ||
+				!strings.Contains(told[0].Reason, "pull request #34 of "+bmX) {
+				t.Fatalf("notices after a confirmed rival closure = %+v, want one naming #12 and #34", told)
+			}
+			assertBaseMergeWaitCount(t, pool, 0)
+		})
+	}
+}
+
+func assertBaseMergeClosureRead(t *testing.T, pool *pgxpool.Pool, number int) {
+	t.Helper()
+	assertBaseMergeClockRead(t, pool, number)
+	if read := outboxOf(t, pool, string(record.OutboxKindBaseMergeClockRead))[0]; read.payload["check_closed"] != true {
+		t.Fatalf("base merge read = %+v, want a fresh closure check", read)
+	}
+}
+
+func assertBaseMergeWaitCount(t *testing.T, pool *pgxpool.Pool, want int) {
+	t.Helper()
+	var got int
+	err := pool.QueryRow(t.Context(), `select count(*) from pull_request_base_merge_waits
+		where dependent_repo = $1 and dependent_number = 34 and not notified`, bmRepo).Scan(&got)
+	if err != nil || got != want {
+		t.Fatalf("pending base merge waits = %d, %v; want %d", got, err, want)
+	}
+}
+
 func TestBaseMergedNoticeAfterManualRetargetAndSiblingMerge(t *testing.T) {
 	t.Parallel()
 	for _, order := range []struct {
 		name     string
 		lateOpen bool
 		moveBack bool
+		toCI     bool
 	}{
 		{name: "sibling already recorded"},
 		{name: "delayed sibling open", lateOpen: true},
 		{name: "dependent moves away and back", moveBack: true},
+		{name: "dependent manually moves to the older sibling's CI target", toCI: true},
 	} {
 		t.Run(order.name, func(t *testing.T) {
 			t.Parallel()
@@ -377,8 +524,12 @@ func TestBaseMergedNoticeAfterManualRetargetAndSiblingMerge(t *testing.T) {
 				applyBaseMergedFact(t, pool, engine, id, fact)
 			}
 			at := engine.now()
+			target := "main"
+			if order.toCI {
+				target = "release/ci"
+			}
 			retarget := intake.PullRequestSynchronized{Repo: bmRepo, Number: 34,
-				Branch: "legion/" + bmX, Base: "main", HeadSHA: bmX + "-head", UpdatedAt: at}
+				Branch: "legion/" + bmX, Base: target, HeadSHA: bmX + "-head", UpdatedAt: at}
 			openSibling := func() {
 				apply("sibling opened", intake.PullRequestOpened{Repo: bmRepo, Number: sibling, Branch: bmBranch,
 					Base: "release/ci", HeadSHA: bmY + "-head", UpdatedAt: at.Add(-time.Minute)})
@@ -405,16 +556,20 @@ func TestBaseMergedNoticeAfterManualRetargetAndSiblingMerge(t *testing.T) {
 				openSibling()
 			}
 			apply("dependent retargeted", retarget)
-			assertBaseMergeClockRead(t, pool, sibling)
+			if !order.toCI {
+				assertBaseMergeClockRead(t, pool, sibling)
+			}
 			apply("sibling creation clock read", intake.BaseMergeClockReadDone{Repo: bmRepo, Number: sibling, CreatedAt: at.Add(-time.Minute)})
-			apply("sibling retargeted", intake.PullRequestSynchronized{Repo: bmRepo, Number: sibling,
-				Branch: bmBranch, Base: "main", HeadSHA: bmY + "-head", UpdatedAt: at})
+			if !order.toCI {
+				apply("sibling retargeted", intake.PullRequestSynchronized{Repo: bmRepo, Number: sibling,
+					Branch: bmBranch, Base: target, HeadSHA: bmY + "-head", UpdatedAt: at})
+			}
 			for _, number := range []int{34, sibling} {
-				if pr := storedPullRequest(t, pool, bmRepo, number); pr == nil || pr.Base != "main" || pr.State != record.PullRequestOpen {
-					t.Fatalf("pull request #%d after retarget = %+v, want open on main", number, pr)
+				if pr := storedPullRequest(t, pool, bmRepo, number); pr == nil || pr.Base != target || pr.State != record.PullRequestOpen {
+					t.Fatalf("pull request #%d after retarget = %+v, want open on %s", number, pr, target)
 				}
 			}
-			apply("sibling merged", intake.PullRequestMerged{Repo: bmRepo, Number: sibling, Base: "main", MergeSHA: "merge-23"})
+			apply("sibling merged", intake.PullRequestMerged{Repo: bmRepo, Number: sibling, Base: target, MergeSHA: "merge-23"})
 			if pr := storedPullRequest(t, pool, bmRepo, sibling); pr == nil || pr.State != record.PullRequestMerged {
 				t.Fatalf("sibling pull request after merge = %+v, want merged", pr)
 			}
@@ -431,12 +586,14 @@ func TestBaseMergedNoticeWhenBranchIsReusedBeforeRetarget(t *testing.T) {
 		readFails  bool
 		clockTie   bool
 		clockKnown bool
+		cleanup    bool
 	}{
 		{name: "old merge recorded first"},
 		{name: "new open recorded first", openFirst: true},
 		{name: "creation clock read fails", openFirst: true, readFails: true},
 		{name: "creation and merge clocks tie", openFirst: true, clockTie: true},
 		{name: "creation clock was already read", clockKnown: true},
+		{name: "prerequisite row disappears before the clock answer", openFirst: true, cleanup: true},
 	} {
 		t.Run(order.name, func(t *testing.T) {
 			t.Parallel()
@@ -510,13 +667,23 @@ func TestBaseMergedNoticeWhenBranchIsReusedBeforeRetarget(t *testing.T) {
 					assertNoticeCount(t, pool, record.BaseMergedNotice, 1)
 					return
 				}
+				if order.cleanup {
+					seedRecord(t, pool, func(tx pgx.Tx) error {
+						return record.NewStore().ClearChangeGeneration(t.Context(), tx, bmY, 3)
+					})
+					if pr := storedPullRequest(t, pool, bmRepo, 24); pr != nil {
+						t.Fatalf("prerequisite after next-change cleanup = %+v, want no row", pr)
+					}
+				}
 				apply("creation clock read after merge", clock)
 			}
 			later := clock
 			later.CreatedAt = at.Add(-time.Hour)
 			apply("later answer cannot overwrite the clock", later)
-			if created := baseMergeStoredClock(t, pool, 24); created == nil || !created.Equal(clock.CreatedAt) {
-				t.Fatalf("prerequisite #24 after both reads has creation clock %v, want %s", created, clock.CreatedAt)
+			if !order.cleanup {
+				if created := baseMergeStoredClock(t, pool, 24); created == nil || !created.Equal(clock.CreatedAt) {
+					t.Fatalf("prerequisite #24 after both reads has creation clock %v, want %s", created, clock.CreatedAt)
+				}
 			}
 			told := noticesOf(t, pool, bmX, record.BaseMergedNotice)
 			if len(told) != 2 || !strings.Contains(told[0].Reason, "pull request #12 of "+bmY) ||

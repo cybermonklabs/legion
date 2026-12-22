@@ -18,3 +18,14 @@ Then start the release before.
 The delete costs the architect of each deleted notice its wake for that merge.
 Under the release before, an architect has no rule for stacked work, so whoever rolls back checks each stacked issue still in `accepting` by hand until the roll-forward; after the roll-forward, the rule's `Chain` clause covers that issue at its acceptance.
 This change writes no column and runs no migration, so no dump and no `alter table` belong here.
+
+## Rolling back the release that also tells an architect after retarget
+
+The earlier release can still deliver notices that are already queued. It does not decode
+`base_merge_clock_read`, the GitHub read that resolves uncertain waits, and cannot resume
+waits for a pull request whose base already moved.
+
+Stop every daemon that shares the database before running the way back in
+`packages/daemon/internal/store/migrations/20261222093044_pull_request_base_merge_waits.up.sql`.
+It removes the outstanding reads, the waits and their saved merge evidence, and the creation
+and retarget provenance columns. It leaves queued `base-merged` notices intact.

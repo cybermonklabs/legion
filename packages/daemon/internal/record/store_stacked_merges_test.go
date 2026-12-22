@@ -155,7 +155,8 @@ func TestTheOpenDependentsOfABaseAreOneIndexedRead(t *testing.T) {
 			return records.OpenPullRequestsOnBase(ctx, tx, repo, base)
 		}},
 		{"base merge", func(tx pgx.Tx) ([]PullRequest, error) {
-			return records.TakeBaseMergedDependents(ctx, tx, PullRequest{Repo: repo, Branch: base, Number: 2001, Base: "main"}, "")
+			got, _, err := records.TakeBaseMergedDependents(ctx, tx, PullRequest{Repo: repo, Branch: base, Number: 2001, Base: "main"}, "")
+			return got, err
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -205,10 +206,10 @@ func TestBaseMergeWaitDeletesUseBothPairIndexes(t *testing.T) {
 		must(t, err)
 		// Every source has five dependents and each dependent has five possible sources.
 		_, err = tx.Exec(ctx, `insert into pull_request_base_merge_waits
-			(base_repo, base_number, dependent_repo, dependent_number)
-			select $1, b * 100 + n, $1, 100000 + b * 100 + d
+			(base_repo, base_number, base_branch, dependent_repo, dependent_number)
+			select $1, b * 100 + n, 'src-' || b, $1, 100000 + b * 100 + d
 			from generate_series(1, 300) b, generate_series(1, 5) n, generate_series(1, 5) d
-			union all select $1, 201, $1, 100101`, repo)
+			union all select $1, 201, 'src-2', $1, 100101`, repo)
 		must(t, err)
 	})
 	_, err := st.Pool().Exec(ctx, "analyze pull_requests, pull_request_base_merge_waits")
@@ -231,7 +232,7 @@ func TestBaseMergeWaitDeletesUseBothPairIndexes(t *testing.T) {
 		return pool
 	})
 
-	source := PullRequest{Repo: repo, Number: 101, Branch: "src-1", Base: "release"}
+	source := PullRequest{Repo: repo, Number: 101, Branch: "src-1", Base: "release", MergeSHA: "merge", Issue: "LEGION-208"}
 	dependent := PullRequest{Repo: repo, Number: 100101}
 	for _, tc := range []struct {
 		name  string
@@ -239,16 +240,16 @@ func TestBaseMergeWaitDeletesUseBothPairIndexes(t *testing.T) {
 		run   func(pgx.Tx) error
 	}{
 		{"different merge target", "pull_request_base_merge_waits_pkey", func(tx pgx.Tx) error {
-			got, err := records.TakeBaseMergedDependents(ctx, tx, source, "")
-			if len(got) != 0 {
-				t.Errorf("different-target merge selected %d dependents, want none", len(got))
+			got, pending, err := records.TakeBaseMergedDependents(ctx, tx, source, "")
+			if len(got) != 0 || !pending {
+				t.Errorf("different-target merge selected %d direct dependents, pending=%t; want none and saved waits", len(got), pending)
 			}
 			return err
 		}},
 		{"direct notice", "pull_request_base_merge_waits_dependent", func(tx pgx.Tx) error {
 			next := source
 			next.Number = 102
-			return records.MarkBaseMergedNotified(ctx, tx, &next, &dependent, "")
+			return records.MarkBaseMergedNotified(ctx, tx, &next, &dependent)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -269,11 +270,18 @@ func TestBaseMergeWaitDeletesUseBothPairIndexes(t *testing.T) {
 						return
 					}
 				}
-				t.Fatalf("generic delete did not use %s:\n%s", tc.index, pgplan.Outline(t, measured.Plan))
+				t.Fatalf("generic statement did not use %s:\n%s", tc.index, pgplan.Outline(t, measured.Plan))
 			}
 			t.Fatal("no generic plan was measured")
 		})
 	}
+	inTx(t, st, func(tx pgx.Tx) {
+		result, err := records.ReconcileBaseMergeWaits(ctx, tx, BaseMergeSignal{Repo: repo, Number: source.Number})
+		must(t, err)
+		if len(result.Notices) != 0 {
+			t.Fatalf("different-target merge resolved %d notices, want none", len(result.Notices))
+		}
+	})
 	var marker, unrelated, removed int
 	err = st.Pool().QueryRow(ctx, `select count(*) filter (where base_number = 102 and dependent_number = 100101 and notified),
 		count(*) filter (where base_number = 201 and dependent_number = 100101 and not notified),
