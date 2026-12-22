@@ -74,7 +74,7 @@ const incompleteRetryMax = time.Minute
 // one a disconnect, a stop or a replaced bucket took that right from counts for nothing - it adds
 // the read and err, its error, to the run, which a first read starts at its wait's start, or now
 // for one that never waited. It ends the read's wait either way, and reads the bucket again after
-// the re-read wait doubled once for each read of the run before this one, at most
+// the re-read wait doubled once for each read of the run before this one, until a doubling reaches
 // incompleteRetryMax; a read that counts for nothing waits the re-read wait itself.
 func (w *Watcher) readIncomplete(generation uint64, cause string, err error) {
 	w.mu.Lock()

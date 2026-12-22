@@ -89,8 +89,9 @@ type AfterFunc func(d time.Duration, f func()) Timer
 
 // WithAfterFunc sets how the watcher arms its waits, time.AfterFunc by default: the unrepairedDelay
 // wait for a repair, the wait before a bucket is read again (RereadDelay after a timed-out scan or
-// a re-read that failed to start, none after a recreate a stream read found, or the re-read
-// backoff's wait in place of either: WithRereadBackoff), the wait before a
+// a re-read that failed to start, doubled for each earlier read of a run that completed nothing
+// (readIncomplete), none after a recreate a stream read found, or the re-read backoff's wait in
+// place of these: WithRereadBackoff), the wait before a
 // scheduled read (WithScheduledRead), the wait before the next stream probe, a read's scan idle
 // wait (the idle timeout, ScanIdleTimeout by default and BackoffScanIdleTimeout with a re-read
 // backoff, and what remains of it when it is armed again: idleExpired) unless WithScanIdleAfterFunc
@@ -143,7 +144,8 @@ func WithScanIdleTimeout(idle time.Duration) Option {
 // WithRereadDelay sets how long the watcher waits before it reads its bucket again after a
 // timed-out scan, a re-read that failed to start, or a read whose stream could not be confirmed,
 // in place of RereadDelay (5 s): for a test whose watcher runs on the real clock and the real
-// AfterFunc. A re-read backoff (WithRereadBackoff) still waits by its own waits instead.
+// AfterFunc. A run of reads that completed nothing doubles it for each further read of the run
+// (readIncomplete). A re-read backoff (WithRereadBackoff) still waits by its own waits instead.
 func WithRereadDelay(delay time.Duration) Option {
 	return func(w *Watcher) { w.rereadWait = delay }
 }

@@ -143,8 +143,8 @@ type Watcher struct {
 	scanIdle time.Duration
 	// rereadWait is how long the watcher waits before it reads its bucket again after a timed-out
 	// scan, a re-read that failed to start, or a read whose stream could not be confirmed:
-	// RereadDelay unless WithRereadDelay replaced it, and a re-read backoff's wait in its place
-	// (armReread).
+	// RereadDelay unless WithRereadDelay replaced it, doubled for each further read of a run that
+	// completed nothing (readIncomplete), and a re-read backoff's wait in its place (armReread).
 	rereadWait time.Duration
 	// rereadBackoff is how long each re-read waits (WithRereadBackoff), the zero value for the fixed
 	// delays; rereads counts the re-reads armed since the last read that completed, under mu.
