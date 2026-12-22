@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/listenerwire"
@@ -14,8 +13,9 @@ func TestMergeTopics(t *testing.T) {
 	t.Parallel()
 	item := Interest{Topics: []string{"notifications.github.>", "notifications.slack.*.*.mention"}}
 	next := Merge(item, []string{"notifications.slack.*.*.mention", "notifications.agent.s1"})
-	if len(next.Topics) != 3 {
-		t.Fatalf("expected 3 topics, got %d", len(next.Topics))
+	want := []string{"notifications.github.>", "notifications.slack.*.*.mention", "notifications.agent.s1"}
+	if !slices.Equal(next.Topics, want) {
+		t.Fatalf("Merge topics = %q, want %q", next.Topics, want)
 	}
 }
 
@@ -35,17 +35,12 @@ func TestRemoveTopics(t *testing.T) {
 	}
 }
 
-// The listener answers a stored interest as the wire package declares it (Interest.Wire), so the
-// two types name the same JSON keys, and the answer carries every field of the record it was
-// decoded from but the keys only a newer build names, which the record still writes back.
+// A stopped interest keeps its public fields. A field from a newer build
+// stays in storage but is not returned to a listener client.
 func TestAnInterestAnswersEveryKeyTheWireDeclares(t *testing.T) {
 	t.Parallel()
-	stored, wire := JSONKeys(reflect.TypeFor[Interest]()), JSONKeys(reflect.TypeFor[listenerwire.Interest]())
-	if !slices.Equal(stored, wire) {
-		t.Fatalf("store.Interest names the keys %v and listenerwire.Interest %v: an answer would drop or invent a field", stored, wire)
-	}
-	const known = `{"session_id":"s1","machine_id":"m1","dir":"/d","topics":["notifications.team.x"],"updated_at":42`
-	item, err := decodeInterestValue([]byte(known + `,"future":{"k":1}}`))
+	const fixture = `{"session_id":"s1","machine_id":"","dir":"/d","topics":["notifications.team.x"],"updated_at":42,"stopped":true,"future":{"k":1}}`
+	item, err := decodeInterestValue([]byte(fixture))
 	if err != nil {
 		t.Fatalf("decode a newer build's interest: %v", err)
 	}
@@ -53,14 +48,29 @@ func TestAnInterestAnswersEveryKeyTheWireDeclares(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the answer: %v", err)
 	}
-	if string(answer) != known+"}" {
-		t.Fatalf("the answer is %s, want %s}", answer, known)
+	var got struct {
+		listenerwire.Interest
+		Future json.RawMessage `json:"future"`
+	}
+	if err := json.Unmarshal(answer, &got); err != nil {
+		t.Fatalf("decode the public interest: %v", err)
+	}
+	want := listenerwire.Interest{SessionID: "s1", Dir: "/d", Topics: []string{"notifications.team.x"}, UpdatedAt: 42, Stopped: true}
+	if !reflect.DeepEqual(got.Interest, want) || got.Future != nil {
+		t.Fatalf("public interest = %+v, future = %s; want %+v without future", got.Interest, got.Future, want)
 	}
 	rewritten, err := encodeInterest(item)
 	if err != nil {
 		t.Fatalf("encode the record: %v", err)
 	}
-	if !strings.Contains(string(rewritten), `"future":{"k":1}`) {
-		t.Fatalf("the record is written back as %s, without the newer build's key", rewritten)
+	var before, after map[string]any
+	if err := json.Unmarshal([]byte(fixture), &before); err != nil {
+		t.Fatalf("decode the expected record: %v", err)
+	}
+	if err := json.Unmarshal(rewritten, &after); err != nil {
+		t.Fatalf("decode the rewritten record: %v", err)
+	}
+	if !reflect.DeepEqual(after, before) {
+		t.Fatalf("rewritten record = %v, want %v", after, before)
 	}
 }
