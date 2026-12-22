@@ -599,7 +599,7 @@ func TestALinkBatchDoesNotRepeatAStoppedMergeNotice(t *testing.T) {
 }
 
 // The boot is the first observation of this merge, not just a recheck of a recorded merge.
-// Dropping merged's post-batch callback would leave the stopped child's architect untold.
+// The batched notice control in daemon-go-2t8vk fails here without that callback.
 func TestABootLinkReadTellsOfTheFirstStoppedMergeOnce(t *testing.T) {
 	t.Parallel()
 	rig := heldChildAwaitingAttestation(t, false)
@@ -615,6 +615,66 @@ func TestABootLinkReadTellsOfTheFirstStoppedMergeOnce(t *testing.T) {
 	}})
 	staysHeld(rig, phase.Implementing, PhaseStatus(phase.Implementing), "its first merge read at boot")
 	stoppedMergeNotice(t, rig, "its plan holds tasks that are not done: b")
+}
+
+// Both merge paths wait for boot's link read. Only the stopped child needs a notice
+// saying that its task stays stopped.
+func TestAMergeWaitingForBootKeepsItsPlaceAndOnlyTellsAStoppedChild(t *testing.T) {
+	t.Parallel()
+	const boot = "boot-with-merges"
+	for _, stopped := range []bool{false, true} {
+		name := "ordinary"
+		if stopped {
+			name = "stopped"
+		}
+		t.Run(name, func(t *testing.T) {
+			var rig *waitRig
+			key, number := waitRoot, waitRootNumber
+			at, status := phase.Merging, "retro"
+			if stopped {
+				rig = heldChild(t, stoppedBeforeItsFirstStep)
+				key, number = waitChild, waitChildNumber
+				at, status = phase.Held, "todo"
+			} else {
+				rig = newWaitRig(t, "")
+				rig.seedRoot(at, status)
+			}
+			rig.engine.AwaitBoot("api", boot)
+			if stopped {
+				rig.mergeChild()
+			} else {
+				rig.mergeRoot()
+			}
+			rig.stands(key, at, status)
+			if stopped {
+				stoppedMergeNotice(t, rig, "boot must read the running issues' pull request links")
+			} else if got := noticesOfKind(t, rig.pool, key, "pr-merged"); len(got) != 0 {
+				t.Fatalf("ordinary merge sent a stopped-task notice: %+v", got)
+			}
+
+			issue := rig.issue(key)
+			factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+				pr, err := rig.engine.store.PullRequestByNumber(ctx, tx, waitRepo, number)
+				if err != nil {
+					return err
+				}
+				s, err := firstScope(ctx, tx, rig.engine, issue)
+				if err != nil {
+					return err
+				}
+				outcome, err := rig.engine.closeMerged(ctx, tx, s, pr, nil)
+				if err != nil {
+					return err
+				}
+				if !outcome.waitsForBoot || outcome.moved || len(outcome.holds) != 0 {
+					t.Fatalf("merge before boot = %+v, want only a boot deferral", outcome)
+				}
+				return nil
+			})
+			rig.apply(boot, intake.DaemonBooted{Boot: 1})
+			rig.stands(key, phase.Verifying, "testing")
+		})
+	}
 }
 
 // heldChildAwaitingAttestation is the held child whose run takes task attestations: task b's own

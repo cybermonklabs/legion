@@ -1700,7 +1700,7 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 
 // closeMergedAfterObservations waits for the core to record any reruns owed by this merge.
 // Refresh a scope built before the observation. Only the merge's own event supplies a notice.
-// A deferred or rerun-owed merge has a zero outcome.
+// A merge deferred to the end of the batch or still owing reruns has a zero outcome.
 func (e *Engine) closeMergedAfterObservations(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest,
 	refresh bool, tell func(context.Context, TaskScope, string) error) (mergeTakeOutcome, error) {
 	take := func(ctx context.Context, refresh bool) (mergeTakeOutcome, error) {
@@ -1713,7 +1713,7 @@ func (e *Engine) closeMergedAfterObservations(ctx context.Context, tx pgx.Tx, s 
 			}
 		}
 		outcome, err := e.takeObservedMerge(ctx, tx, current, pr, applied)
-		if err == nil && tell != nil && outcome.stays != "" {
+		if err == nil && tell != nil && !current.awaitsMerge() && outcome.stays != "" {
 			err = tell(ctx, current, outcome.stays)
 		}
 		return outcome, err
@@ -1750,10 +1750,13 @@ func (e *Engine) takeObservedMerge(ctx context.Context, tx pgx.Tx, s TaskScope, 
 
 // mergeTakeOutcome distinguishes an entry into verifying from an unmet condition or a deferred take.
 type mergeTakeOutcome struct {
-	holds []heldLink
-	stays string
-	moved bool
+	holds        []heldLink
+	stays        string
+	moved        bool
+	waitsForBoot bool
 }
+
+const stoppedMergeBootNotice = "boot must read the running issues' pull request links"
 
 // stoppedChild says whether issue is a child of its tree held with its task stopped
 // (record.HoldTaskStopped), whose merge closeMerged takes where its task stands.
@@ -1814,7 +1817,7 @@ func (e *Engine) takeStoppedMerge(ctx context.Context, tx pgx.Tx, s TaskScope, p
 		return mergeTakeOutcome{}, err
 	}
 	if waits {
-		return mergeTakeOutcome{stays: "this daemon's boot has still to take the links of the running issues"}, nil
+		return mergeTakeOutcome{stays: stoppedMergeBootNotice, waitsForBoot: true}, nil
 	}
 	// The copy shows the status Dispatch shows where the record keeps its own (keepStatus), so the
 	// status write of the move observes it and lands over it. s is a copy, so its issue still names
@@ -1867,7 +1870,7 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	if waits {
 		e.logOnCommit(ctx, "workflow: a merged issue waits in merging until the boot has taken the links of the running issues", "issue", s.issue.Key,
 			"tree", s.issue.Tree, "pullRequest", prName(pr.Repo, pr.Number), "lingers", lingers)
-		return mergeTakeOutcome{}, nil
+		return mergeTakeOutcome{stays: stoppedMergeBootNotice, waitsForBoot: true}, nil
 	}
 	merge, err := e.newestMergeOfRun(ctx, tx, s.issue, applied)
 	if err != nil {

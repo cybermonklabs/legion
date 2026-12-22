@@ -16,9 +16,9 @@ import (
 
 // Every move of the table that leaves a step names the end of the run it leaves: the result the
 // table's trigger gives it, which the record does not hold, so a move that named none would end
-// its run stopped whatever it was. Each row is moved on an issue of its own, standing at the
-// row's phase with an open pull request; the move's named end is read before the fact's settle,
-// and the end the settle writes after it.
+// its run stopped whatever it was. Each row is moved on an issue of its own. The merge row uses
+// the real take of a recorded merge; the other rows use the table transition. The test reads the
+// named end before settle and the committed end after it.
 func TestEveryMoveOutOfAStepNamesItsEnd(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -37,8 +37,12 @@ func TestEveryMoveOutOfAStepNamesItsEnd(t *testing.T) {
 			Title: name, Phase: row.From, Generation: 1, Status: PhaseStatus(row.From), Rank: "U", LastDispatchSeq: 1}
 		seedAt(t, pool, issue, row.From)
 		seedTreeLifecycle(t, pool, key)
-		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 400 + i,
-			Branch: "legion/" + key, HeadSHA: "head", Failing: []string{}})
+		pr := record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 400 + i,
+			Branch: "legion/" + key, HeadSHA: "head", Base: "main", Failing: []string{}}
+		if row.Trigger == TriggerPullRequestMerged {
+			pr.State, pr.MergeSHA, pr.MergedAt = record.PullRequestMerged, "landed", stepClock
+		}
+		seedPR(t, pool, pr)
 		target := record.TaskPlace{}
 		if row.Trigger == TriggerBackward {
 			target = row.ToPlace
@@ -54,7 +58,23 @@ func TestEveryMoveOutOfAStepNamesItsEnd(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if err := engine.transition(ctx, tx, s, row.Trigger, target, record.PhaseRow{}, pr, "the table test's move"); err != nil {
+			// The old table-only path named the end but skipped the close wait (daemon-go-w5jkc).
+			if row.Trigger == TriggerPullRequestMerged {
+				outcome, err := engine.closeMerged(ctx, tx, s, pr, pr)
+				if err != nil {
+					return err
+				}
+				if !outcome.moved {
+					return fmt.Errorf("the merge was not taken: %+v", outcome)
+				}
+				issue, err := engine.store.Issue(ctx, tx, key)
+				if err != nil {
+					return err
+				}
+				if issue == nil || issue.Phase != phase.Verifying || len(issue.CloseWait) == 0 {
+					return fmt.Errorf("the merge move did not enter verifying with a stored close wait")
+				}
+			} else if err := engine.transition(ctx, tx, s, row.Trigger, target, record.PhaseRow{}, pr, "the table test's move"); err != nil {
 				return err
 			}
 			runs, err := factRunsOf(ctx)
