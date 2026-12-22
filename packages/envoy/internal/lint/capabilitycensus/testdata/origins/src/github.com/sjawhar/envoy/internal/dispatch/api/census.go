@@ -114,6 +114,7 @@ func init() {
 	declareCapabilityJudge("POST /api/v2/origins/closed-field", (*server).judgeNothing)
 	declareCapabilityJudge("POST /api/v2/origins/shared-field", (*server).judgeNothing)
 	declareCapabilityJudge("POST /api/v2/origins/sealed-field", (*server).judgeNothing)
+	declareCapabilityJudge("POST /api/v2/origins/named-field", (*server).judgeNothing)
 	declareCapabilityJudge("POST /api/v2/origins/param-field", (*server).judgeNothing)
 	declareCapabilityJudge("POST /api/v2/origins/call-field", (*server).judgeNothing)
 	declareCapabilityJudge("POST /api/v2/origins/held-field", (*server).judgeNothing)

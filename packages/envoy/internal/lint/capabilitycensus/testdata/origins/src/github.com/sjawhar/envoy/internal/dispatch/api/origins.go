@@ -362,3 +362,15 @@ func (s *server) handleHooked(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 	}
 }
+
+// namedPlan's Refusal is an exported field of an unexported type, which no other package can
+// name: the control of handleSharedField by the type alone.
+type namedPlan struct{ Refusal error }
+
+func (s *server) handleNamedField(w http.ResponseWriter, r *http.Request) {
+	var plan namedPlan
+	plan.Refusal = fillClosed()
+	if plan.Refusal != nil {
+		s.writeHandlerError(w, r, plan.Refusal)
+	}
+}

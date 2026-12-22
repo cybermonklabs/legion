@@ -33,7 +33,8 @@ const (
 // read, each beside a control that differs from it in that alone and reports nothing: one with a
 // write the census does not read (handleOpenField, written through its address; handleClosedField),
 // one another package can write (handleSharedField, an exported field of an exported type;
-// handleSealedField), one written with the writer's own parameter (handleParamField;
+// handleSealedField, an unexported field of one, and handleNamedField, an exported field of an
+// unexported type), one written with the writer's own parameter (handleParamField;
 // handleCallField), and one written in a function a walk stop holds (handleHeldField;
 // handleFreeField). A read runs the values its field is written with, not the rest of the writer:
 // handleMixedField counts conflictOf's refusal, the value recordMixed writes, and none of
