@@ -1,0 +1,5 @@
+kind: Fixed
+body: The worker's GitHub CLI checks private names before it sends pull request, issue, and repository history writes to Legion. It scans decoded base64 file and blob content. It refuses protected writes if the rules file is missing or invalid, or if a rule matches.
+time: 2026-12-21T17:06:09.554168972Z
+custom:
+    Issue: INFRA-3570

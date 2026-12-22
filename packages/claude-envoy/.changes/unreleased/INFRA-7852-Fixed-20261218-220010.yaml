@@ -4,8 +4,7 @@ body: |-
   finished inside the turn that started it now reports background work at that turn's end, until
   the task's result has started a turn of its own. Claude Code drops a finished task from the
   `Stop` hook's `${background_tasks}` and hands its result over after the `Stop`, so the report
-  said nothing ran, and the daemon could adopt the issue's working copy for another role while
-  the worker was about to take a turn in it. The `PostToolUse` hook entry now passes the task a call
+  said nothing ran while the worker was about to take a turn. The `PostToolUse` hook entry now passes the task a call
   started or stopped (`${tool_response.backgroundTaskId}`, the `async_launched` subagent's
   `${tool_response.agentId}`, a `TaskStop` call's `${tool_response.task_id}`), and the endpoint
   keeps each task the worker's own calls started until a `<task-notification>` prompt names it,
