@@ -43,8 +43,8 @@ func TestOnlyALauncherThatSaysItReadsAWorkspaceIsAskedToReadIt(t *testing.T) {
 	serve(claim.Token("legion-legion-legion-208-architect"), shimwire.LauncherHello{PodUID: "pod-b", LauncherID: "other-pod", ReadsWorkspace: true})
 	session, peer := serve(reader, shimwire.LauncherHello{PodUID: "pod-a", LauncherID: "reader", ReadsWorkspace: true})
 
-	// The launchers' state frames are read on ServeLauncher's goroutines; the wait ends at the test
-	// binary's deadline, not at a span of its own the load of the tests beside it could use up.
+	// The launchers' state frames are read on ServeLauncher's goroutines; the wait is
+	// testwait.Until's, not a short span of its own the load of the tests beside it could use up.
 	chosen := testwait.Until(t, "a launcher of pod-a that says it reads a workspace", func() (*launcherSession, bool) {
 		s, _ := launchers.podLaunchers(testTree, "pod-a")
 		return s, s != nil

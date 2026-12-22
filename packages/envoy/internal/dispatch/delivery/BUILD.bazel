@@ -143,6 +143,7 @@ go_test(
         "callers_loss_recovery_test.go",
         "change_outbox_test.go",
         "changes_test.go",
+        "check_constraints_test.go",
         "ci_event_intake_age_test.go",
         "ci_event_intake_apply_test.go",
         "ci_event_intake_held_test.go",

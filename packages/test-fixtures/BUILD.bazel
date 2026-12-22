@@ -14,10 +14,17 @@ bun_test(
     services = ["postgres_bun"],
 )
 
-# Job test-arm64: the package's typecheck (`bun run typecheck`).
+# Job test-arm64: the package's typecheck (`bun run typecheck`), with the checks of the sleep rule,
+# which tsconfig.json includes though sleep-rule/ is a Bazel package of its own.
 bun_script_test(
     name = "typecheck",
-    data = glob(["**"]),
+    size = "small",
+    data = glob(["**"]) + [
+        "//packages/test-fixtures/sleep-rule:check-package.ts",
+        "//packages/test-fixtures/sleep-rule:check-policy.ts",
+        "//packages/test-fixtures/sleep-rule:list.ts",
+        "//packages/test-fixtures/sleep-rule:listed.ts",
+    ],
 )
 
 # The sources a package that imports @legion/test-fixtures reads: its modules, its manifest, whose
