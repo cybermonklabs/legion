@@ -20,15 +20,11 @@ go_binary(
 
 go_test(
     name = "interestload_test",
-    srcs = [
-        "main_test.go",
-        "parallel_rule_test.go",
-    ],
+    srcs = ["main_test.go"],
     embed = [":interestload_lib"],
     deps = [
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
