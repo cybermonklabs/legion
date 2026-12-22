@@ -179,3 +179,37 @@ func TestACarryKeepsEachTasksFirstTakenMerge(t *testing.T) {
 		}
 	})
 }
+
+// A run with no plan rows keeps its one task's witness that its work is on main (task "") through a
+// carry that carries its run, as admit's re-admission of an orphan carries it: the mark is the
+// generation's and needs no plan row, and work on main never goes back. The carry writes no plan
+// for it, and a copy that starts fresh keeps no witness.
+//
+// The fault it catches is a carry that returns before the marks where the run has no plan rows,
+// so the carried run loses its witness.
+func TestACarryKeepsTheWitnessOfARunWithNoPlanRows(t *testing.T) {
+	st := migratedStore(t)
+	ctx := context.Background()
+	const issue = "LEGION-OLD"
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := NewStore().MarkProcessed(ctx, tx, TakenMergeSource, issue+":1::sjawhar/legion#42")
+		must(t, err)
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, NewStore().CarryPlan(ctx, tx, issue, 1, 2, true))
+		must(t, NewStore().CarryPlan(ctx, tx, issue, 1, 3, false))
+		carried, err := ProcessedUnder(ctx, tx, TakenMergeSource, issue+":2:")
+		must(t, err)
+		if want := []string{issue + ":2::sjawhar/legion#42"}; !slices.Equal(carried, want) {
+			t.Errorf("the carry with its run of a run with no plan rows marks %q on generation 2, want its witness %q", carried, want)
+		}
+		fresh, err := ProcessedUnder(ctx, tx, TakenMergeSource, issue+":3:")
+		must(t, err)
+		if len(fresh) != 0 {
+			t.Errorf("the fresh copy of a run with no plan rows marks %q on generation 3, want none", fresh)
+		}
+		if got := readPlan(t, tx, issue, 2); got != nil {
+			t.Errorf("the carry of a run with no plan rows wrote the plan %#v, want none", got)
+		}
+	})
+}
