@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -368,6 +369,62 @@ func TestAnAcceptanceWriteRefusesAllButTheAssignee(t *testing.T) {
 	if code, text := refusalOf(t, unassigned); unassigned.Code != http.StatusForbidden || code != apicode.StepWriter.V1Name() || !strings.Contains(text, "has no assignee") {
 		t.Fatalf("an issue with no assignee: status=%d body=%s, want 403 STEP_WRITER saying it has no assignee", unassigned.Code, unassigned.Body.String())
 	}
+}
+
+// An acceptance the issue's assignee records appends one step.recorded, as the daemon's write of
+// a run does: a row no issue owns, by alice and waking nobody, carrying the record as the steps
+// read lists it and the fields her write set. The same write again, at /api/v1 and at /api/v2,
+// appends none, and so do the refused writes: bob's acceptance and her commits on the daemon's run.
+func TestAnAssigneesAcceptanceAppendsItsStepRecorded(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createTestIssue(t, handler, "LEG", "Accepted with an event")
+	daemons := uuid.NewString()
+	if written := putStep(t, handler, issue, daemons, withFields(acceptanceBody(), map[string]any{"actor": daemonSessionOf("LEG")})); written.Code != http.StatusOK {
+		t.Fatalf("the daemon's acceptance: status=%d body=%s, want 200", written.Code, written.Body.String())
+	}
+	before := len(stepEventsOf(t, database, issue))
+
+	id := workflowstore.AcceptanceStepID(issue, "acme/widgets", 12, hexOf("e"))
+	body := withFields(acceptanceBody(), map[string]any{"end_commit": hexOf("e")})
+	if written := dispatchRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+id, body, "alice"); written.Code != http.StatusOK {
+		t.Fatalf("her acceptance: status=%d body=%s, want 200", written.Code, written.Body.String())
+	}
+	recorded := stepEventsOf(t, database, issue)
+	if len(recorded) != before+1 {
+		t.Fatalf("her acceptance left %d step.recorded events beside the daemon's %d, want one", len(recorded)-before, before)
+	}
+	hers := recorded[before]
+	if hers.Actor.Kind != "user" || hers.Actor.ID != "alice" || hers.Notify {
+		t.Fatalf("her acceptance's event is by %+v, notify %t, want alice and no wake", hers.Actor, hers.Notify)
+	}
+	if read := stepRead(t, handler, issue, id); !reflect.DeepEqual(hers.Record.StepRecord, read) {
+		t.Fatalf("her acceptance's event carries %+v, want the record the steps read lists, %+v", hers.Record.StepRecord, read)
+	}
+	if record := hers.Record.StepRecord; record.Role != "acceptance" || record.EndCommit == nil || *record.EndCommit != hexOf("e") {
+		t.Fatalf("her acceptance's event carries %+v, want role acceptance at end commit %s", record, hexOf("e"))
+	}
+	stated := []string{"issue", "task", "kind", "step", "role", "generation", "ended_at", "result", "repo", "pull_request", "end_commit"}
+	if changed := slices.Sorted(slices.Values(hers.Record.Changed)); !slices.Equal(changed, slices.Sorted(slices.Values(stated))) {
+		t.Fatalf("her acceptance's event names %v changed, want the fields her write set, %v", hers.Record.Changed, stated)
+	}
+
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		if written := dispatchRequest(t, handler, http.MethodPut, prefix+"/issues/"+issue+"/steps/"+id, body, "alice"); written.Code != http.StatusOK {
+			t.Fatalf("her acceptance again at %s: status=%d body=%s, want 200", prefix, written.Code, written.Body.String())
+		}
+	}
+	under := "/api/v1/issues/" + issue + "/steps/"
+	if refused := dispatchRequest(t, handler, http.MethodPut, under+uuid.NewString(), acceptanceBody(), "bob"); refused.Code != http.StatusForbidden {
+		t.Fatalf("bob's acceptance: status=%d body=%s, want 403", refused.Code, refused.Body.String())
+	}
+	if refused := dispatchRequest(t, handler, http.MethodPut, under+daemons+"/commit-set", map[string]any{"end_commit": hexOf("f")}, "alice"); refused.Code != http.StatusForbidden {
+		t.Fatalf("her commits on the daemon's run: status=%d body=%s, want 403", refused.Code, refused.Body.String())
+	}
+	if after := stepEventsOf(t, database, issue); len(after) != before+1 {
+		t.Fatalf("her acceptance again and the refused writes left %d step.recorded events beside the daemon's, want her one", len(after)-before)
+	}
+	ownedByNoIssue(t, issue, stepEventsOf(t, database, issue))
 }
 
 // The assignee's acceptance client names the accepted head in the step write that makes the run,

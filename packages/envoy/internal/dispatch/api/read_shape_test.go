@@ -53,8 +53,9 @@ func lastAccessLine(t *testing.T, logged *logBuffer, route string) string {
 // given and never their values, beside its include= members and its page size, and with no query
 // its page size alone. The /api/v1 issue read names none with no query, and
 // referenced_by_count=none alone when it is read without the issue's own backlink count.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTheIssueReadV2NotesItsShape(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, _ := newTestHandlerWithStore(t)
 	createReferenceAPIProject(t, handler, "SHAPE")
 	issue := createReferenceAPIIssue(t, handler, "SHAPE")
@@ -184,8 +185,9 @@ var familyQueryMembers = map[string]familyQueryMember{
 // the server's own recorder: a request of each member it notes, sent alone in a form other than
 // its default, writes a read_shape that names that member as readShape's rule spells it, never a
 // filter's value, and a read at a cut writes as_of=set.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestEveryMultiFormRouteNotesItsShape(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, database := newTestHandlerWithStore(t)
 	createReferenceAPIProject(t, handler, "FORMS")
 	issue := createReferenceAPIIssue(t, handler, "FORMS")
