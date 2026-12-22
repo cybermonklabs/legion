@@ -1,7 +1,7 @@
 /**
- * The manifest of the release that reads a list inside a requirement, a check, a plan task and a
- * reading and creates none, and the corpus of such blocks, for the web rows of the editor's
- * content shapes.
+ * A manifest that reads a list inside a requirement, a check, a plan task and a reading and
+ * creates none, as an entry whose creation version is null is read, and the corpus of such blocks,
+ * for the web rows that hold the editor's rule for such an entry.
  */
 
 import { readFileSync } from "node:fs";
@@ -42,5 +42,5 @@ export function withContentCapability(creatableSince: number | null): BlockSchem
   };
 }
 
-/** The manifest of the release that reads the shape and creates none. */
+/** A manifest that reads the shape and creates none: its entries' creation version is null. */
 export const readerManifest = withContentCapability(null);

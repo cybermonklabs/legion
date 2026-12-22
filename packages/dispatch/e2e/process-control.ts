@@ -38,8 +38,8 @@ export interface StartProcessOptions {
    *  back: how long its rooms wait after a live change before they settle, which stores every
    *  update a room holds. */
   readonly settleDelayMs?: number;
-  /** Whether the process creates every element its block schema stages for the next version, a
-   *  content shape this build reads and never creates among them (run-server.sh's
+  /** Whether the process creates every element its block schema stages for the next version,
+   *  each an element whose creation version is above this build's (run-server.sh's
    *  `DISPATCH_TEST_CREATE_STAGED`, `pmdoc.CreateStagedForTest`), until `restoreProcesses` (or
    *  another `startProcess`) puts it back. It changes what that process's writes may create and
    *  nothing a reader is told: the schema both processes serve and every page's admission stay as

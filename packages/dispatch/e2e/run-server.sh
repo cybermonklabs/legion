@@ -518,8 +518,8 @@ fi
 # before the sweep below and passed under the same DISPATCH_TEST_HOOKS=1
 # (pmdoc.CreateStagedForTest). Unset is the server's own off, which every run keeps; the harness
 # sets it for one process a row starts with `createStaged` (e2e/process-control.ts), the
-# test-only writer of a content shape this build reads and never creates, which leaves the schema
-# both processes serve as it is.
+# test-only writer of an element whose creation version is above this build's, which leaves the
+# schema both processes serve as it is.
 create_staged_env=()
 if [ -n "${DISPATCH_TEST_CREATE_STAGED:-}" ]; then
   create_staged_env=(DISPATCH_TEST_CREATE_STAGED="$DISPATCH_TEST_CREATE_STAGED")

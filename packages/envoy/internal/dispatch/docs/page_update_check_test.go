@@ -1231,7 +1231,7 @@ func pageFrameStatus(t *testing.T, doc *crdt.Doc, frame pageFrame) (uint64, bool
 // page a's deletion, and applies unjudged after it, so each subtest forces one order through the
 // check's seam. A page's own update reaches it from the room only where the apply drained
 // something, so page a applies its deletion to its own document, as a browser holds its own edit.
-// Page b's list is refused because this build creates no list in a requirement
+// Page b's list is refused because the test's manifest creates no list in a requirement
 // (useUncreatableShapes).
 func TestConcurrentPageUpdatesAreEachJudgedUnderTheLock(t *testing.T) {
 	// Not parallel: the manifest is the whole process's.

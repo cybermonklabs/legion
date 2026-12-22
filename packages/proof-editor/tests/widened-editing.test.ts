@@ -1,8 +1,8 @@
 /**
  * A block holding a content shape the manifest reads and does not create, a requirement whose
- * content is a list, in the reader editor: a person edits it as any other block, and every edit,
- * with its Undo and Redo, reaches the shared document. The widened content comes from the
- * widened shape's writer (`widenedYDoc`), since the release's manifest creates none of it.
+ * content is a list, in an editor of that manifest: a person edits it as any other block, and
+ * every edit, with its Undo and Redo, reaches the shared document. The widened content comes
+ * from the widened shape's writer (`widenedYDoc`), since the test's manifest creates none of it.
  */
 
 import { expect, test } from "bun:test";

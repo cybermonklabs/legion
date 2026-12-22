@@ -92,15 +92,11 @@ func TestDocumentEditReadBackNamesAMovedBlock(t *testing.T) {
 	}
 }
 
-// A move into a typed block, and one out of it, names the block the operation moved: where the
-// read-back listed only the document's own blocks, a paragraph moved into a requirement read as
-// removed, and one moved out of it as a new paragraph (INFRA-4345 R13). An insert an ask cannot
-// hold where its anchor lands is refused 400 INSERT_DOES_NOT_FIT, and the document keeps
+// A move into a typed block, and one out of it, names the block the operation moved. An insert an
+// ask cannot hold where its anchor lands is refused 400 INSERT_DOES_NOT_FIT, and the document keeps
 // its version. In a plan, the paragraph after a plan task, moved before the block: anchor of the
 // task's second paragraph, lands in the task under its id, and the read-back names it moved into
-// the task, never removed or emptied, and shows the task holding it (INFRA-4345
-// c-anchor-in-typed-block, from INFRA-6318's repro on production, where it landed before the whole
-// task).
+// the task, never removed or emptied, and shows the task holding it.
 func TestDocumentEditReadBackNamesABlockMovedIntoOrOutOfATypedBlock(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
