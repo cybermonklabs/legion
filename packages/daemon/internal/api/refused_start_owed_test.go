@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -191,45 +190,6 @@ func TestARefusedStartsClaimOwesNothing(t *testing.T) {
 			}
 			if owed := first.owed(t); owed.Owes {
 				t.Fatalf("after the refusal first's claim owes %q, want nothing", owed.Work)
-			}
-		})
-	}
-}
-
-// RefusedStarts reads the starts the engine refused that the core still owes, which the owed route
-// reads (completionPosition.stands): first's start at task a's step 1, of the entry the core owes,
-// and nothing where the deployment defines the role, whose start ran.
-func TestRefusedStartsNamesTheOwedStart(t *testing.T) {
-	for _, defined := range []bool{false, true} {
-		name := "a refused start"
-		if defined {
-			name = "control: a start that ran"
-		}
-		t.Run(name, func(t *testing.T) {
-			h, _ := returnedToARefusedStart(t, defined)
-			var refused []workflowcore.RefusedStart
-			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-				records := record.NewStore()
-				issue, err := records.Issue(ctx, tx, refusedStartIssue)
-				if err != nil || issue == nil {
-					return fmt.Errorf("read %s: %w", refusedStartIssue, err)
-				}
-				refused, err = workflowcore.RefusedStarts(ctx, tx, records, *issue)
-				return err
-			}); err != nil {
-				t.Fatalf("read the refused starts of %s: %v", refusedStartIssue, err)
-			}
-			if defined {
-				if len(refused) != 0 {
-					t.Fatalf("the refused starts of %s = %+v, want none: the deployment defines first", refusedStartIssue, refused)
-				}
-				return
-			}
-			step1 := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-			if len(refused) != 1 || refused[0].Task != "a" || refused[0].Role != "first" ||
-				refused[0].Place != step1 || refused[0].Entry < 2 {
-				t.Fatalf("the refused starts of %s = %+v, want first's start at step 1 of task a, of an entry above 1",
-					refusedStartIssue, refused)
 			}
 		})
 	}

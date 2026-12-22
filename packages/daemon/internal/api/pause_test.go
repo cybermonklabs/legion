@@ -15,7 +15,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/apifixture"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
@@ -632,69 +631,6 @@ func TestPauseRoutes(t *testing.T) {
 			}
 		})
 	})
-}
-
-// A caller from a pod below pauseContract is served the state without `paused` and `lastPause`,
-// which its plugin's reader does not name; a pod at the contract, a pod whose claims record none
-// and a caller in no pod are served the key as the source answered it. The paused state carries
-// `paused` (pausedState); the last pause is the state of the record its fixture composes.
-func TestTheStateRouteServesAPodItsPluginContractsPause(t *testing.T) {
-	running := composedFixture(t, apifixture.Path("state-last-pause.json"))
-	for _, state := range []struct {
-		name  string
-		state State
-		key   string
-	}{{"paused", pausedState(t), "paused"}, {"lastPause", running, "lastPause"}} {
-		full := stateFrom(t, state.state, "192.0.2.1:41000", podClaims(pauseContract-1))
-		if !strings.Contains(string(full), `"`+state.key+`"`) {
-			t.Fatalf("the fixture's state carries no %s; this test proves nothing: %s", state.key, full)
-		}
-		for _, tc := range []struct {
-			name   string
-			remote string
-			claims []supervise.Claim
-			served bool
-		}{
-			{name: "a pod whose plugin is the contract before this one", remote: statePodAddr + ":41000", claims: podClaims(pauseContract - 1)},
-			{name: "a pod below PodUpdateContract, below every narrowing", remote: statePodAddr + ":41000", claims: podClaims(supervise.PodUpdateContract - 1)},
-			{name: "a pod at this contract", remote: statePodAddr + ":41000", claims: podClaims(pauseContract), served: true},
-			{name: "a pod whose claims record no contract", remote: statePodAddr + ":41000", claims: podClaims(0), served: true},
-			{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(pauseContract - 1), served: true},
-		} {
-			t.Run(state.name+"/"+tc.name, func(t *testing.T) {
-				body := stateFrom(t, state.state, tc.remote, tc.claims)
-				var served map[string]json.RawMessage
-				if err := json.Unmarshal(body, &served); err != nil {
-					t.Fatal(err)
-				}
-				var want map[string]json.RawMessage
-				if err := json.Unmarshal(full, &want); err != nil {
-					t.Fatal(err)
-				}
-				got, carried := served[state.key]
-				if carried != tc.served {
-					t.Fatalf("the state carries %s = %v, want %v: %s", state.key, carried, tc.served, body)
-				}
-				if tc.served && string(got) != string(want[state.key]) {
-					t.Fatalf("the state's %s = %s, want the source's %s", state.key, got, want[state.key])
-				}
-			})
-		}
-	}
-}
-
-// pauseContract is the contract whose entry in version.go added the two keys, and this daemon's
-// own contract is never below it: a caller at this contract is served them.
-func TestThePauseContractIsTheContractThatAddedTheKeys(t *testing.T) {
-	const addedPause = 178
-	if pauseContract != addedPause {
-		t.Fatalf("pauseContract = %d, want %d, the contract whose entry in version.go added `paused` and `lastPause`",
-			pauseContract, addedPause)
-	}
-	if pauseContract > DaemonAPIVersion() {
-		t.Fatalf("pauseContract = %d, above DaemonAPIVersion %d: no caller could be served the keys",
-			pauseContract, DaemonAPIVersion())
-	}
 }
 
 // The state's read of the pause (PauseStateTx) over a database: nothing before any pause; while

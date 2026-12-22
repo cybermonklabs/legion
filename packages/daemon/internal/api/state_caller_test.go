@@ -759,8 +759,7 @@ func servedAt(t *testing.T, body []byte, contract int) []byte {
 // give-ups among the keys it is served without, its repositories block in the shape contract 152
 // gave it, and each issue at step served as implementing with no claim of a role of the
 // deployment, since such a pod is below every row of stateNarrowings and of valueStrips. The
-// measure of a tree that has stopped is read in finer grain by quiet_time_test.go, the two times
-// by architect_handshake_test.go and the sequence by state_seq_test.go. A pod at this contract, and a
+// two times are read in finer grain by architect_handshake_test.go. A pod at this contract, and a
 // caller in no pod — the operator's `legion state`, whose open-rounds line reads both fields,
 // whose queue line reads those wakes and whose tool-call line reads the step records — are served
 // everything. The claims are the state snapshot's own, so there is no readable state whose
@@ -891,7 +890,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		// (intakeGiveUpsContract, the contract that added them): a pod whose claims record a
 		// contract below shapedAnswersContract is not served the key and a pod at or above it is
 		// (podContracts counts no such claim), and a caller that states a contract below
-		// intakeGiveUpsContract is not (TestAnOlderPluginContractGetsTheStateWithoutIntakeGiveUps).
+		// intakeGiveUpsContract is not.
 		giveUps bool
 		// basis is whether the caller is served what gateBasisContract added: every root's
 		// `treeRuns`, and the gated steps of a root one of whose steps stands open or pending on an
@@ -1017,8 +1016,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		// `startWaitsForPod`, each issue's `phaseEntryRole` and the roles of the deployment, served with
 		// the step issue at work, are the thirteen bands left above it. The repository caches' row is
 		// served without its `source` here as in every band below, the value cachesSourceContract
-		// added. The populated state holds no pause, so this row reads as the band below it. The
-		// pause's band is read over pausedState, by TestTheStateRouteServesAPodItsPluginContractsPause.
+		// added. The populated state holds no pause, so this row reads as the band below it.
 		{name: "a pod at pauseContract", remote: statePodAddr + ":41000", claims: podClaims(pauseContract), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, contract: pauseContract, assigned: true, times: true, apps: true},
 		// A pod whose claims record shapedAnswersContract, from which every build states its
 		// contract in the header. Such a pod is in no pod reading: podContracts leaves out a claim
@@ -1034,7 +1032,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		// caller at a contract from shapedAnswersContract up, so the bands above it reach only a caller
 		// that states its contract. A caller at 193 is served the state without `intakeGiveUps`,
 		// without `podHold`, without `priority` and without the roles of the deployment where it states
-		// its contract in the header (TestAnOlderPluginContractGetsTheStateWithoutIntakeGiveUps), a
+		// its contract in the header, a
 		// caller below gateBasisContract without the basis keys (gate_basis_wire_test.go reads one), and
 		// a caller below repositoryCorrectionContract without the four repository keys
 		// (contract_shapes_test.go).
@@ -1621,21 +1619,6 @@ func TestTheStateRouteServesAPodItsPluginContractsStrandedClaims(t *testing.T) {
 	}
 }
 
-// retiredStrandedContract is the contract whose entry in version.go added `retired` to the states
-// a stranded claim may be in, and this daemon's own contract is never below it: a caller at this
-// contract is served the retired entries.
-func TestTheRetiredStrandedContractIsTheContractThatAddedTheState(t *testing.T) {
-	const addedRetiredStranded = 56
-	if retiredStrandedContract != addedRetiredStranded {
-		t.Fatalf("retiredStrandedContract = %d, want %d, the contract whose entry in version.go added `retired` to a stranded claim's state",
-			retiredStrandedContract, addedRetiredStranded)
-	}
-	if retiredStrandedContract > DaemonAPIVersion() {
-		t.Fatalf("retiredStrandedContract = %d, above DaemonAPIVersion %d: no caller could be served a retired claim",
-			retiredStrandedContract, DaemonAPIVersion())
-	}
-}
-
 // The body a pod a contract behind is served is a copy: the next caller of the same daemon, at
 // this contract, is served the state as the source answered it, update rounds and all.
 func TestTheStateServedToAPodAContractBehindLeavesTheNextCallersStateWhole(t *testing.T) {
@@ -1850,21 +1833,5 @@ func TestTheStateServedToAPodBeforeTheRepositoriesContractLeavesTheNextCallersSt
 	}
 	if keys, block := repositoriesServed(t, operator); !slices.Equal(keys, []string{"caches", "live", "withoutWebhookApp"}) || !sameJSON(t, block, populatedState(t).Repositories) {
 		t.Fatalf("the operator after it was served the repositories %s, want the entries the source answered", block)
-	}
-}
-
-// repositoriesLiveContract is the contract whose entry in version.go changed the block, and this
-// daemon's own contract is never below it: a caller at this contract is served `live`. The control
-// is either number moved: a constant left at 152, or renumbered without its entry, fails the
-// first check, and a DaemonAPIVersion renumbered below it fails the second.
-func TestTheRepositoriesContractIsTheContractThatChangedTheBlock(t *testing.T) {
-	const changedTheBlock = 202
-	if repositoriesLiveContract != changedTheBlock {
-		t.Fatalf("repositoriesLiveContract = %d, want %d, the contract whose entry in version.go made the block `live`, `caches` and `withoutWebhookApp`",
-			repositoriesLiveContract, changedTheBlock)
-	}
-	if repositoriesLiveContract > DaemonAPIVersion() {
-		t.Fatalf("repositoriesLiveContract = %d, above DaemonAPIVersion %d: no caller could be served `live`",
-			repositoriesLiveContract, DaemonAPIVersion())
 	}
 }

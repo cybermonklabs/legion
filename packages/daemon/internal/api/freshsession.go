@@ -871,8 +871,7 @@ func agentRunning(state supervise.ClaimState) bool {
 // the claim's process made at the request, never by the record (refuseWorkingClaim,
 // supervise.Machine.ReadProcess), so this names no more than the state that read is made of.
 // It stands beside agentRunning and startsAgain because the sentence the operation gives of
-// what it reaches is built from all three (freshSessionOp,
-// TestEachDoorNamesTheStatesItsOwnPredicatesReach).
+// what it reaches is built from all three (freshSessionOp).
 func storedWorking(state supervise.ClaimState) bool {
 	return state == supervise.StateWorking
 }
