@@ -10,6 +10,7 @@
 ```sh
 git worktree add --detach <dir> <commit>     # the release under test; unset, this checkout
 WORKFLOW_PRODUCTION_RELEASE_TREE=<dir> \
+WORKFLOW_PRODUCTION_DISPATCH_APP_CONFIG=<owner-only app.json for the smoke repository> \
 LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 file holding the gateway key> \
 LEGION_E2E_MODEL_BASE_URL=<gateway base URL> LEGION_E2E_MODEL=anthropic/<id the gateway serves> \
   bash scripts/e2e/workflow-production.sh --operation take-in     # → "workflow production take-in e2e: PASS", exit 0
@@ -19,6 +20,9 @@ WORKFLOW_PRODUCTION_RELEASE_TREE=<dir> bash scripts/e2e/workflow-production.sh -
 **CI does not run this script.**
 It runs on the scratch deployment [`lib/tmux-proof.sh`](./lib/tmux-proof.md#libtmux-proofsh) and [`lib/tmux-deployment.sh`](./lib/tmux-deployment.md#libtmux-deploymentsh) make, as [`multi-task-release.sh`](./multi-task-release.md#multi-task-releasesh) does, and reads the same inputs: the model route, the GitHub routes and the proof human.
 A GitHub-hosted runner holds no secret, and the run needs the model route and the smoke repository's Apps.
+For merge verification, `WORKFLOW_PRODUCTION_DISPATCH_APP_CONFIG` names an owner-only Dispatch `app.json` with the client ID and private key of a read-only App installed on the smoke repository.
+The driver links that file into the scratch Dispatch home and checks the installation over the real GitHub API.
+Without it, an operation can reach its receipt, but scratch Dispatch cannot verify a merge and the run cannot prove completion.
 `WORKFLOW_PRODUCTION_RELEASE_TREE` names a clean git checkout of the release under test, this checkout when unset; the run builds every binary and both plugins from it.
 `WORKFLOW_PRODUCTION_EVIDENCE_DIR` names the evidence directory; by default it is a fresh one under `TMPDIR`.
 Give the run a short `TMPDIR`: the daemon's tmux socket lies under it.
@@ -46,7 +50,8 @@ The deployment's instructions tell each agent the facts of the deployment, and e
   Once its plan is in force and a worker's step runs, the run captures `before`, and the person files and starts the enclosing issue (`maintenance-off`), whose spec tells its architect to take the adopted issue over as its child.
 
 - `subset`: the person files and starts the enclosing issue (`maintenance-off`) and the adopted issue (`rule-13` and `readers`, which share one implementer, and `checks`, which needs both).
-  Once `readers` waits for its agent while `rule-13` runs, the person moves the adopted issue under the enclosing one, the run captures `before`, and the person tells the enclosing issue's architect to claim `readers`.
+  The first implementer holds its handoff until Dispatch records the subset claim, so the other defect task cannot start on the source's shared agent.
+  The person reads which defect task is waiting, moves the adopted issue under the enclosing one, captures `before`, and tells the enclosing architect to claim the waiting task.
 
 Each run then waits for the operation's receipt on the adopted issue in Dispatch (`taken-in`, `taken-over` or `claimed`), captures `transition`, waits for the enclosing issue to stand `done` (`enclosing-done`), and captures `end`.
 

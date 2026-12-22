@@ -89,6 +89,34 @@ filed=()
 # shellcheck source-path=SCRIPTDIR source=lib/tmux-proof.sh
 . "$root/scripts/e2e/lib/tmux-proof.sh"
 
+# Give only the scratch Dispatch its own App configuration, using Dispatch's native app.json
+# location. A link does not copy the operator's key into the retained scratch files or evidence.
+install_dispatch_app() {
+  local app_config=${WORKFLOW_PRODUCTION_DISPATCH_APP_CONFIG:-}
+  local app_dir="$work/dispatch-home/.local/share/dispatch"
+  # Dispatch otherwise prefers inherited App settings. In particular, no operator's API base
+  # may receive a GitHub App assertion.
+  unset DISPATCH_APP_CLIENT_ID DISPATCH_APP_PEM_B64 DISPATCH_APP_ID DISPATCH_APP_SLUG DISPATCH_APP_NAME DISPATCH_GITHUB_API_BASE
+  [ -n "$app_config" ] || {
+    note "WORKFLOW_PRODUCTION_DISPATCH_APP_CONFIG is unset; scratch Dispatch cannot verify a merge against GitHub"
+    return
+  }
+  app_config=$(realpath -e -- "$app_config") || fail "WORKFLOW_PRODUCTION_DISPATCH_APP_CONFIG did not resolve to a file"
+  if [[ ! -f "$app_config" || ! -O "$app_config" || ! $(stat -c %a -- "$app_config") =~ ^[46]00$ ]] ||
+    ! jq -e '(.clientId | type == "string" and length > 0) and (.pem | type == "string" and length > 0)' "$app_config" >/dev/null 2>&1; then
+    fail "WORKFLOW_PRODUCTION_DISPATCH_APP_CONFIG must name an owner-only app.json with a client ID and PEM"
+  fi
+  (umask 077 && mkdir -p "$app_dir" && ln -s -- "$app_config" "$app_dir/app.json")
+}
+
+check_dispatch_app() {
+  [ -n "${WORKFLOW_PRODUCTION_DISPATCH_APP_CONFIG:-}" ] || return 0
+  begin dispatch-github
+  dispatch_get "github/app-installation/$repo" | jq -e '.installed == true' >/dev/null ||
+    fail "scratch Dispatch cannot read its GitHub App installation on the smoke repository"
+  pass
+}
+
 # ---- the existing cases --------------------------------------------------------------------------
 # Each file a run's work changes, at the commit before the fix of its case, as `COMMIT:PATH`.
 case_8905=1de0e61d8cbad414afd37a88ca4b72a5138bee3b
@@ -238,6 +266,16 @@ Work as your role says, with these facts of this deployment:
 
 - A child an architect takes into its tree, or gives a plan, starts when it stands in \`todo\`: its managing architect gives it its plan first, then moves it to \`todo\`.
 EOF
+  if [ "$operation" = subset ]; then
+    cat >>"$work/instructions.md" <<'EOF'
+
+- When you implement `rule-13` or `readers`, do the real work as usual.
+  Before you submit the implementation handoff, wait for the driver to create `$LEGION_E2E_RUN/subset-claimed`.
+  Run `while [ ! -f "$LEGION_E2E_RUN/subset-claimed" ]; do sleep 1; done` and wait for that command to finish.
+  Do not create the file yourself.
+  The driver creates it only after Dispatch records the claim.
+EOF
+  fi
 }
 
 # plan_fence prints a fenced block of the plan_task blocks on stdin, as each spec gives its plan.
@@ -380,13 +418,30 @@ receipt_in() {
 step_open() {
   dispatch_steps "$1" | jq -e 'any(.tasks[].steps[]; .kind == "step" and .started_at != null and .ended_at == null)' >/dev/null || rest
 }
-# waits_for_agent ISSUE TASK: TASK's first step has not run while another task's step runs: the
-# task waits for the agent it shares.
-waits_for_agent() {
-  dispatch_steps "$1" | jq -e --arg task "$2" '
-    ([.tasks[] | select(.task == $task) | .steps[]] | length == 0)
-    and any(.tasks[] | select(.task != $task) | .steps[]; .kind == "step" and .started_at != null and .ended_at == null)
-    and any(.tasks[]; .task == $task)' >/dev/null || rest
+# waiting_subset_task ISSUE VAR sets VAR to the unstarted defect task and its selected
+# plan version while its shared implementer runs the other defect task. Both orders are legal.
+waiting_subset_task() {
+  local selected
+  selected=$(dispatch_steps "$1" | jq -er '
+    [.tasks[] | select(.task == "rule-13" or .task == "readers")] as $defects
+    | select(($defects | length) == 2)
+    | [$defects[] | select(any(.steps[]; .kind == "step" and .role == "implementer"
+        and .started_at != null and .ended_at == null))] as $running
+    | select(($running | length) == 1)
+    | $defects[]
+    | select(.task != $running[0].task and (.steps | length) == 0)
+    | select((.document.artifact_id | type) == "string" and (.document.version | type) == "number")
+    | [.task, .document.artifact_id, .document.version] | @tsv') || { rest; return 1; }
+  printf -v "$2" '%s' "$selected"
+}
+subset_receipt_in() {
+  dispatch_events "$issue_adopted" | jq -e --arg block "$1" --arg tree "$issue_enclosing" '
+    any(.[]; .payload.taken_in | .kind == "subset" and .tree == $tree and .block_ids == [$block])' >/dev/null || rest
+}
+await_subset_claim() {
+  until_true 3600 "the subset receipt for $1 on $issue_adopted" subset_receipt_in "$1"
+  capture transition
+  : >"$work/subset-claimed"
 }
 await_receipt() {
   until_true 3600 "the $1 receipt on $issue_adopted" receipt_in "$1"
@@ -517,6 +572,7 @@ takeover_operation() {
 }
 
 subset_operation() {
+  local selected_task task artifact version block
   begin issues
   file_issue issue_enclosing "Keep cache-superseded.sh's exit code when git maintenance races its cleanup" \
     "$(spec "$maintenance_summary" \
@@ -526,20 +582,24 @@ subset_operation() {
   file_issue issue_adopted "Fix INFRA-8905's defects 395 and 328 in check-ci-images.sh and its CI notes" \
     "$(spec "$defects_summary" "$(rule_13_work)"$'\n'"$(readers_work)" "$(defects_plan implementer:k)")" \
     "$(verification "$(rule_13_check)" "$(readers_check)")"
-  write_run readers
   start_issue "$issue_enclosing"
   start_issue "$issue_adopted"
   note "$issue_enclosing and $issue_adopted are roots in todo with the legion label"
   pass
   begin before
-  until_true 3600 "$issue_adopted's readers to wait for its agent while rule-13 runs" waits_for_agent "$issue_adopted" readers
+  until_true 3600 "one defect task of $issue_adopted to wait for its shared implementer" waiting_subset_task "$issue_adopted" selected_task
+  IFS=$'\t' read -r task artifact version <<<"$selected_task"
+  block=$(dispatch_get "artifacts/$artifact/versions/$version?blocks=true&task-identities=true" |
+    jq -er --arg task "$task" '.blocks[] | select(.type == "plan_task" and .id == $task) | .block_id | strings | select(length > 0)') ||
+    fail "Dispatch did not give the original plan block for $issue_adopted/$task"
+  write_run "$task"
   person issue-update --issue "$issue_adopted" --parent "$issue_enclosing" >/dev/null ||
     fail "the person could not move $issue_adopted under $issue_enclosing"
   note "the person moved $issue_adopted, running, under $issue_enclosing"
   capture before
-  tell_architect "$issue_enclosing" "Task readers of $issue_adopted, a child of your issue, is ready and waits for its agent. Claim it now with the legion tool's claim_tasks (issue $issue_adopted, tasks [readers])."
+  tell_architect "$issue_enclosing" "Task $task of $issue_adopted, a child of your issue, is ready and waits for its agent. Claim it now with the legion tool's claim_tasks (issue $issue_adopted, tasks [$task])."
   pass
-  scenario claimed -- await_receipt subset
+  scenario claimed -- await_subset_claim "$block"
   scenario enclosing-done claimed -- await_done
 }
 
@@ -592,10 +652,12 @@ fi
 
 cases_dir="cases/$project"
 proof_prerequisites
+install_dispatch_app
 begin cases
 seed_case
 pass
 proof_rig
+check_dispatch_app
 mint_person_token
 case "$operation" in
 take-in) take_in_operation ;;
