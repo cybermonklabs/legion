@@ -10,7 +10,7 @@ func TestProbeClearedImplementationMarkOwesInputBeforeFreshRead(t *testing.T) {
 	m := Task{ID: "m", State: TaskPassed, At: 1, Needs: []string{"a"}, PassedHead: "hm", JoinedHead: "hm",
 		JoinedInputs: []Input{{Key: "head:m", Head: "hm"}}, ReadComparedKnown: true, Line: []LineStep{impl}}
 	s := State{Issue: "LEG-7", Tree: "LEG-7", Generation: 3, Attests: true, Tasks: []Task{a, k, m},
-		Runs: []Run{{Task: "m", Place: 1, Role: Implementer, Claim: "ia", Entry: 1, Given: true}},
+		Runs:     []Run{{Task: "m", Place: 1, Role: Implementer, Claim: "ia", Entry: 1, Given: true}},
 		Evidence: []Attestation{{Task: "a", Attester: "k", Position: 1, SourceHead: "ha", ReadHead: "hk", Verdict: VerdictPass}}}
 	if !returnsLacking(s, a) || len(neededAttestationHeads(s, m)) != 0 || !readStands(s, m) {
 		t.Fatal("the carried input was not eligible to return, or the old head read did not stand")
