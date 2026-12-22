@@ -155,11 +155,14 @@ func TestStagedChildBindingFencesAnOldStartAndReplaysItsOutcome(t *testing.T) {
 			status, body, _ = readStatus(version)
 			wantWorkflowRefusal(t, status, body, "PLAN_STAGING_PENDING", first.Staged.Operation, "1")
 			r.exec(`drop trigger delay_take_in_root_start on outbox; drop function delay_take_in_root_start()`)
-			if tag, err := r.st.Pool().Exec(t.Context(), `update outbox set next_at=now() where id=$1`, oldStart); err != nil || tag.RowsAffected() != 1 {
-				t.Fatalf("release the exact competing start after staging: %s %v", tag, err)
+			var releasedAt time.Time
+			if err := r.st.Pool().QueryRow(t.Context(), `update outbox set next_at=now() where id=$1 returning next_at`, oldStart).Scan(&releasedAt); err != nil {
+				t.Fatalf("release the exact competing start after staging: %v", err)
 			}
-			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the leased old start to finish without acting", func() bool {
-				return r.workflowCount(`select count(*) from outbox where id=$1`, oldStart) == 0
+			wantWait := fmt.Sprintf("the start of %s waits for sub-workflow operation %s", child, first.Staged.Operation)
+			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the old start to release its lease and wait for the pending operation", func() bool {
+				return r.workflowCount(`select count(*) from outbox where id=$1 and lease_token='' and lease_until is null
+					and next_at>$2 and last_error=$3`, oldStart, releasedAt, wantWait) == 1
 			})
 			if got := r.issueLaunches(child); len(got) != 0 || r.workflowCount(`select count(*) from issue_plans where issue=$1`, parent) != 0 {
 				t.Fatalf("the pending operation activated a plan or independent child work: launches %v", got)
@@ -178,6 +181,18 @@ func TestStagedChildBindingFencesAnOldStartAndReplaysItsOutcome(t *testing.T) {
 				outcome = reply
 				return reply.Staged.State == final
 			})
+			if rejected {
+				testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the original root start to run after Dispatch refused the reservation", func() bool {
+					for _, call := range r.rt.Calls() {
+						if call.Method == "Spawn" && call.Spec.Issue == child && call.Spec.Tree == child && call.Spec.Role == claim.RoleArchitect {
+							return true
+						}
+					}
+					return false
+				})
+			} else {
+				noRootLaunch(r, child)
+			}
 			owner.endTurn()
 			r.restartAttestation()
 			owner.ownTurn()
@@ -187,7 +202,7 @@ func TestStagedChildBindingFencesAnOldStartAndReplaysItsOutcome(t *testing.T) {
 				t.Fatalf("restart lost the operation's %s receipt: %d %s", final, status, body)
 			}
 			var events []scratchEvent
-			if err := r.personRead("/api/v1/issues/"+child+"/events", &events); err != nil {
+			if err := r.personRead("/api/v1/issues/"+parent+"/events", &events); err != nil {
 				t.Fatal(err)
 			}
 			var receipts []dispatch.TakeInReceipt
@@ -207,12 +222,17 @@ func TestStagedChildBindingFencesAnOldStartAndReplaysItsOutcome(t *testing.T) {
 				}
 				return
 			}
-			if sends.Load() < 2 || bindings != 1 || selected != 1 || len(receipts) != 1 ||
+			if !lostOnce.Load() || sends.Load() < 2 || bindings != 1 || selected != 1 || len(receipts) != 1 ||
 				receipts[0].Operation != first.Staged.Operation || receipts[0].Kind != "sub_workflow" ||
-				receipts[0].Tree != parent || receipts[0].Revision == 0 {
-				t.Fatalf("lost receipt did not act exactly once: %d sends, %d bindings, %d plans, Dispatch receipts %+v", sends.Load(), bindings, selected, receipts)
+				len(receipts[0].Children) != 1 || receipts[0].Children[0].Child != child || receipts[0].Children[0].ManagementRevision <= 0 {
+				t.Fatalf("lost receipt did not act exactly once: dropped %t, %d sends, %d bindings, %d plans, Dispatch receipts %+v",
+					lostOnce.Load(), sends.Load(), bindings, selected, receipts)
 			}
-			r.firstStep()
+			if r.workflowCount(`select count(*) from sub_workflows where issue=$1 and child=$2 and revision=$3`,
+				parent, child, receipts[0].Children[0].ManagementRevision) != 1 {
+				t.Fatalf("the binding did not keep Dispatch's revision for %s: %+v", child, receipts[0])
+			}
+			r.approveDesignGate()
 			childOwner := r.tokenOf(child, claim.RoleArchitect)
 			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "one actual manager of the bound child", func() bool {
 				r.attach()
@@ -221,6 +241,7 @@ func TestStagedChildBindingFencesAnOldStartAndReplaysItsOutcome(t *testing.T) {
 			if got := r.issueLaunches(child); len(got) != 1 || r.claims[childOwner].tree != parent {
 				t.Fatalf("the child has another launch or manager after replay: %v", got)
 			}
+			noRootLaunch(r, child)
 			r.checkSubOwnerPrompt(childOwner)
 		})
 	}
@@ -243,7 +264,7 @@ func TestChildBindingRefusalDoesNotSelectAnyOfTheVersion(t *testing.T) {
 				first := r.document("plan.md", r.planText(tasksPlan{order: []string{"f"}, issues: map[string]string{"f": child}}))
 				r.selectStagedWorkflow(owner, parent, first, 1)
 				queueTakeInRoot(r, child)
-				r.firstStep()
+				r.approveDesignGate()
 				childClaim := r.tokenOf(child, claim.RoleArchitect)
 				testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the bound child's architect to start", func() bool {
 					r.attach()
@@ -322,18 +343,34 @@ func TestBoundChildReportsThenAcceptsItsPullRequest(t *testing.T) {
 	t.Run("child reports after its containing merge", func(t *testing.T) {
 		w := newBoundWorkflow(t, workflowNATS(t), nil, "", nil)
 		r := w.r
-		r.documentOf(w.child, "verification.md", doneByChecksVerification)
-		w.selectParentPlan(tasksPlan{order: []string{"f", "h"}, issues: map[string]string{"f": w.child},
-			steps: map[string]string{"h": "implementer tester acceptance:owner"}, merges: map[string]bool{"f": false, "h": true}})
+		w.selectParent(true, true)
 		w.startChild()
-		w.runChild(nonMergingChildPlan(), false, nil)
+		plan := nonMergingChildPlan()
+		w.runChild(plan, false, nil)
 		childHead := r.lasts["work"]
+		w.takeReport(childHead)
 		r.key = w.parent
-		c, h := r.stepWhere("the independent containing task before a child report", func(s taskStep) bool { return s.task == "h" && s.place == 1 })
-		r.inPod(h.dir, "fetch", "--quiet", "origin")
-		r.inPod(h.dir, "merge", "--quiet", "--no-edit", childHead)
+		c, h := r.stepWhere("h's first implementation after f reports readiness", func(s taskStep) bool { return s.task == "h" && s.place == 1 })
 		r.workStep(c, h)
-		merged := w.squashContainingTask(childHead)
+		merged := w.squashContainingTask(childHead, func() {
+			// Keep the child's passed work but supersede its report after h reaches merging.
+			// This lets the real merge arrive with no current report for its child.
+			r.key = w.child
+			previous := w.version
+			version := r.writePlanText(r.planText(plan) + "The next report belongs to this version of the plan.\n")
+			if version <= w.version {
+				t.Fatalf("the child's replacement plan did not advance version %d: got %d", w.version, version)
+			}
+			w.owner.ownTurn()
+			r.giveComposition(w.owner, w.child, w.childPlan, version)
+			w.owner.endTurn()
+			w.version = version
+			if r.workflowCount(`select count(*) from sub_workflows where child=$1 and reported_version=$2 and not report_current`,
+				w.child, previous) != 1 {
+				t.Fatal("the previous report was not retained and marked non-current after the child's plan changed")
+			}
+			r.key = w.parent
+		})
 		testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the containing merge to wait for an eligible child report", func() bool {
 			return r.workflowCount(`select count(*) from sub_workflow_merges where child=$1 and merge_commit=$2 and required_heads='{}'`,
 				w.child, merged.commit) == 1
@@ -565,6 +602,12 @@ type boundWorkflow struct {
 
 func newBoundWorkflow(t *testing.T, bus string, board *scratchDispatch, dsn string, configure func(*tasksRig)) *boundWorkflow {
 	t.Helper()
+	r := newBoundWorkflowRig(t, bus, board, dsn, configure)
+	return &boundWorkflow{r: r, parent: r.key, child: r.createWorkflowChild(r.key), parentOwner: r.worker(claim.RoleArchitect)}
+}
+
+func newBoundWorkflowRig(t *testing.T, bus string, board *scratchDispatch, dsn string, configure func(*tasksRig)) *tasksRig {
+	t.Helper()
 	var proof liveProof
 	if dsn == "" {
 		proof = newLiveProofWith(t, bus, false, true)
@@ -599,13 +642,18 @@ func newBoundWorkflow(t *testing.T, bus string, board *scratchDispatch, dsn stri
 	parent.walksSteps.Store(true)
 	parent.turnsAtArrival.Store(true)
 	r.keepSessionFile(r.key, parent.session)
+	return r
+}
+
+func (r *tasksRig) createWorkflowChild(parent string) string {
+	r.t.Helper()
 	var child createdIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "parent": r.key,
+	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "parent": parent,
 		"title": "Serialize operands", "spec": "Build the operand serializer.\n"}, http.StatusCreated, &child)
-	if child.Key == "" || child.Key == r.key {
+	if child.Key == "" || child.Key == parent {
 		t.Fatalf("create a separate Dispatch child: %+v", child)
 	}
-	return &boundWorkflow{r: r, parent: r.key, child: child.Key, parentOwner: parent}
+	return child.Key
 }
 
 func (w *boundWorkflow) selectParent(contains, ownerNamed bool) {
@@ -657,7 +705,8 @@ func (w *boundWorkflow) selectParentPlan(p tasksPlan) {
 func (w *boundWorkflow) startChild() {
 	r := w.r
 	r.t.Helper()
-	r.firstStep()
+	// The bound reference has no parent step. Observe the child launch rather than the parent's phase.
+	r.approveDesignGate()
 	w.waitChildManager()
 }
 
@@ -921,7 +970,7 @@ func (w *boundWorkflow) beforeContainingMerge(observe func(string)) string {
 	if !r.ancestor(childHead, r.lasts["h"]) {
 		r.t.Fatal("parent task h did not include the bound child's work")
 	}
-	merged := w.squashContainingTask(childHead)
+	merged := w.squashContainingTask(childHead, nil)
 	w.waitForInclusion(merged, childHead)
 	if observe != nil {
 		observe("pending")
@@ -934,7 +983,7 @@ type containingWorkflowMerge struct {
 	head, commit string
 }
 
-func (w *boundWorkflow) squashContainingTask(childHead string) containingWorkflowMerge {
+func (w *boundWorkflow) squashContainingTask(childHead string, beforeMerge func()) containingWorkflowMerge {
 	r := w.r
 	r.t.Helper()
 	r.finishCompositionTask("h")
@@ -942,6 +991,9 @@ func (w *boundWorkflow) squashContainingTask(childHead string) containingWorkflo
 	retroAgent, retro := r.stepWhere("the containing task's retro", func(s taskStep) bool { return s.task == "h" && s.phase == string(phase.Retro) })
 	r.workStep(retroAgent, retro)
 	mergeAgent, merger := r.stepWhere("the containing pull request's merge", func(s taskStep) bool { return s.task == "h" && s.phase == string(phase.Merging) })
+	if beforeMerge != nil {
+		beforeMerge()
+	}
 	number := r.openPullOf(merger.branch)
 	if number == 0 {
 		r.t.Fatal("containing work has no pull request")

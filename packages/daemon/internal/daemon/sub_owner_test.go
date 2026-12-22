@@ -158,9 +158,9 @@ func runVNested(t *testing.T) {
 	}
 	r.giveComposition(owner, r.key, doc, r.writeComposition(p))
 	if topLevel {
-		r.takeStarts("f1", "f2")
-		first := r.walked[len(r.walked)-2]
-		r.workStep(r.claims[first.token], first.taskStep)
+		first := r.takeStarts("f1", "f2")["f1"]
+		step, _ := taskStepOf(first.prompt)
+		r.workStep(first.agent, step)
 		r.finishCompositionTask("f1")
 		r.awaitPartsNotice(owner, group.branch, "f1")
 		r.takeInlineReport(owner, r.joinInlineParts(group, "f1"))
@@ -227,12 +227,14 @@ func runVNested(t *testing.T) {
 // A bound part that merges contributes its canonical child work only after that merge.
 func TestInlineGroupWaitsForTheMergeOfItsBoundPart(t *testing.T) {
 	t.Parallel()
-	w := newBoundWorkflow(t, workflowNATS(t), nil, "", nil)
-	r := w.r
+	r := newBoundWorkflowRig(t, workflowNATS(t), nil, "", nil)
+	parent := r.worker(claim.RoleArchitect)
 	p := inlinePlan(true)
 	doc := r.document("plan.md", r.planText(p))
-	r.giveComposition(w.parentOwner, w.parent, doc, 1)
+	r.giveComposition(parent, r.key, doc, 1)
 	owner, group := r.startInlineOwner()
+	// An open Dispatch child not yet named by the plan would hold the parent's first start.
+	w := &boundWorkflow{r: r, parent: r.key, child: r.createWorkflowChild(r.key), parentOwner: parent}
 	p.order = append(p.order, "f1", "bound")
 	p.parents = map[string]string{"f1": "f", "bound": "f"}
 	p.steps["f1"] = "implementer tester"
@@ -353,7 +355,8 @@ func (r *tasksRig) startInlineOwner() (*stepClaimant, taskStep) {
 		for _, line := range logLines[struct {
 			Error string `json:"error"`
 		}](r.stepRecordsRig, "apply delivery rank") {
-			if strings.Contains(line.Error, "start:"+r.key+":f:step/1") && strings.Contains(line.Error, "SQLSTATE 23514") {
+			if strings.Contains(line.Error, "start:"+r.key+":f:step/1") &&
+				(strings.Contains(line.Error, "claim token:") || strings.Contains(line.Error, "SQLSTATE 23514")) {
 				startFailure = line.Error
 				return true
 			}
