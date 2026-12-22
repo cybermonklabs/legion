@@ -1,10 +1,10 @@
 package bashintercept
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -15,27 +15,29 @@ import (
 const matchTimeout = time.Second
 
 var (
-	defaultRules    = compileRules(Default, matchTimeout)
-	configuredRules atomic.Pointer[[]compiledRule]
+	defaultRules, defaultRulesErr = compileRules(Default, matchTimeout, true)
+	configuredRules               atomic.Pointer[[]compiledRule]
 )
 
 func init() {
+	if defaultRulesErr != nil {
+		panic(defaultRulesErr)
+	}
 	hooks.RegisterGo("bash-interceptor", hooks.GoFunc(run))
 }
 
 // Configure supplies the deployment's rules to the registered hook. Nil restores the default
 // list; an empty, non-nil list applies no rules. Neither setting enables the hook in a session.
+// If a rule cannot be compiled or its syntax is not supported, the previous list stays active.
 func Configure(rules []Rule) error {
 	if rules == nil {
 		configuredRules.Store(nil)
 		return nil
 	}
-	for i, rule := range rules {
-		if strings.ContainsAny(rule.Flags, "uv") {
-			return fmt.Errorf("rule %d for %q: flags %q use JavaScript Unicode regex syntax that regexp2 cannot reproduce", i+1, rule.Tool, rule.Flags)
-		}
+	compiled, err := compileRules(rules, matchTimeout, true)
+	if err != nil {
+		return err
 	}
-	compiled := compileRules(rules, matchTimeout)
 	configuredRules.Store(&compiled)
 	return nil
 }
@@ -74,13 +76,15 @@ func run(ctx context.Context, ev hooks.Event, raw []byte) (hooks.Output, error) 
 			Decision string      `json:"permissionDecision"`
 			Reason   string      `json:"permissionDecisionReason"`
 		}
-		stdout, err := json.Marshal(struct {
+		var stdout bytes.Buffer
+		encoder := json.NewEncoder(&stdout)
+		encoder.SetEscapeHTML(false)
+		if err := encoder.Encode(struct {
 			Specific denial `json:"hookSpecificOutput"`
-		}{Specific: denial{Event: hooks.PreToolUse, Decision: "deny", Reason: message}})
-		if err != nil {
+		}{Specific: denial{Event: hooks.PreToolUse, Decision: "deny", Reason: message}}); err != nil {
 			return hooks.Output{}, err
 		}
-		return hooks.Output{Exit: 2, Stdout: stdout, Stderr: []byte(message)}, nil
+		return hooks.Output{Exit: 2, Stdout: stdout.Bytes(), Stderr: []byte(message)}, nil
 	}
 	return hooks.Output{}, nil
 }

@@ -1,6 +1,8 @@
 // The default rules and the ports in check.go and segments.go come from
 // @oh-my-pi/pi-coding-agent@18.18.6 (src/exec/settings.ts,
 // src/tools/bash-interceptor.ts and src/tools/shell-tokenize.ts), under the MIT License.
+// The three Bash replacements use different advice because the harness has a timeout,
+// but no named services, background jobs, or proc:// process inspection.
 //
 // Copyright (c) 2025 Mario Zechner
 // Copyright (c) 2025-2026 Can Bölük
@@ -29,7 +31,7 @@ package bashintercept
 // Rule redirects a matching shell command to a tool already available in the session.
 type Rule struct{ Pattern, Flags, Tool, Message string }
 
-// Default is Oh My Pi's DEFAULT_BASH_INTERCEPTOR_RULES, in upstream priority order.
+// Default uses Oh My Pi's rule order and patterns, with Bash advice adapted to the harness.
 var Default = []Rule{
 	{
 		Pattern: `^\s*(?:(?:head|tail|less|more)\s+|cat\s+(?!\s|(?:[02-9]>{1,2}\|?\s*[^\s>|]\S*\s+)*(?:<<|1?>(?!&)|&>)))`,
@@ -69,16 +71,16 @@ var Default = []Rule{
 	{
 		Pattern: `^\s*nohup\s+|(?<!&)\&\s*$`,
 		Tool:    "bash",
-		Message: "Use `bash` with `name` instead of nohup or background shell syntax so the service stays observable and managed.",
+		Message: "Run the command in the foreground within the `bash` tool's `timeout`.",
 	},
 	{
 		Pattern: `^\s*(?:(?:bun|npm|pnpm|yarn)\s+(?:run\s+)?(?:dev|start)(?:\s|$)|(?:vite|next\s+dev|nuxt\s+dev|nodemon|lldb|gdb|tail\s+-f)(?:\s|$)|docker\s+compose\s+up(?!.*(?:\s-d(?:\s|$)|--detach))(?:\s|$))`,
 		Tool:    "bash",
-		Message: "Use `bash` with `name` for services, watchers, and debuggers; inspect with `read proc://<name>`.",
+		Message: "Use a finite check, or run the service in the foreground within the `bash` tool's `timeout`.",
 	},
 	{
 		Pattern: `^\s*(?:(?:bun|npm|pnpm|yarn)\s+(?:run\s+)?\S+|cargo\s+watch|watchexec|pytest|vitest|jest|tsc)(?:.|\n)*(?:--watch|-w)(?:\s|$)`,
 		Tool:    "bash",
-		Message: "Use `bash` with `name` for watch mode so its output, input, and lifecycle stay managed.",
+		Message: "Run a single pass without watch mode, within the `bash` tool's `timeout`.",
 	},
 }

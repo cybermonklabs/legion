@@ -19,6 +19,8 @@ root=$(cd "$daemon/../.." && pwd)
 # the log must hold each one.
 declare -A runs=(
 	[authenticate-first-caller]='^TestActorsAcceptance$'
+	[bash-interceptor-allows-denials]='^TestBashInterceptorInSession$'
+	[bash-interceptor-checks-piped-stdin]='^TestBashInterceptorInSession$'
 	[child-mcp-ignores-subset]='^TestChildMCPNarrowing$'
 	[child-mcp-offers-unnarrowed-tools]='^TestChildMCPNarrowing$'
 	[driver-ignores-gone-executors]='^TestAnExecutorThatIsGoneEndsItsCalls$/^(restarted_without_records|replaced_by_a_new_id)$'
@@ -46,6 +48,8 @@ declare -A runs=(
 )
 declare -A messages=(
 	[authenticate-first-caller]="the peer must not read the owner's session"
+	[bash-interceptor-allows-denials]='the model received the contents of the refused read|sed target holds "b\n"'
+	[bash-interceptor-checks-piped-stdin]='pipeline did not run (hook=deny'
 	[child-mcp-ignores-subset]='a child without parent authority was created'
 	[child-mcp-offers-unnarrowed-tools]='child MCP tools:'
 	[driver-ignores-gone-executors]='the call never ended'

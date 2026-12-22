@@ -6,11 +6,15 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/dlclark/regexp2"
 )
 
 type compiledRule struct {
+	foldASCII     bool
 	regex         *regexp2.Regexp
 	tool, message string
 }
@@ -20,31 +24,40 @@ func Check(command string, tools []string, rules []Rule) (block bool, message, t
 	if rules == nil {
 		rules = Default
 	}
-	message, tool, _ = check(context.Background(), command, tools, compileRules(rules, regexp2.DefaultMatchTimeout))
+	compiled, _ := compileRules(rules, regexp2.DefaultMatchTimeout, false)
+	message, tool, _ = check(context.Background(), command, tools, compiled)
 	return message != "", message, tool
 }
 
-func compileRules(rules []Rule, timeout time.Duration) []compiledRule {
+func compileRules(rules []Rule, timeout time.Duration, strict bool) ([]compiledRule, error) {
 	compiled := make([]compiledRule, 0, len(rules))
-	for _, rule := range rules {
-		if re := compileRule(rule); re != nil {
+	for i, rule := range rules {
+		re, err := compileRule(rule)
+		if err != nil && strict {
+			return nil, fmt.Errorf("rule %d for %q: %w", i+1, rule.Tool, err)
+		}
+		if re != nil {
 			re.MatchTimeout = timeout
-			compiled = append(compiled, compiledRule{re, rule.Tool, rule.Message})
+			compiled = append(compiled, compiledRule{regex: re, foldASCII: strings.ContainsRune(rule.Flags, 'i'), tool: rule.Tool, message: rule.Message})
 		}
 	}
-	return compiled
+	return compiled, nil
 }
 
-func compileRule(rule Rule) *regexp2.Regexp {
+func compileRule(rule Rule) (*regexp2.Regexp, error) {
+	pattern, err := translateRegex(rule)
+	if err != nil {
+		return nil, err
+	}
 	opts := regexp2.RegexOptions(regexp2.ECMAScript)
 	var seen uint32
 	for _, flag := range rule.Flags {
 		if flag < 'a' || flag > 'z' {
-			return nil
+			return nil, fmt.Errorf("unknown regex flag %q", flag)
 		}
 		bit := uint32(1) << (flag - 'a')
 		if seen&bit != 0 {
-			return nil
+			return nil, fmt.Errorf("repeated regex flag %q", flag)
 		}
 		seen |= bit
 		switch flag {
@@ -53,81 +66,21 @@ func compileRule(rule Rule) *regexp2.Regexp {
 		case 'm', 's', 'y': // Applied to the pattern below, rather than with regexp2 options.
 		case 'd', 'g': // Indices and global match state do not affect a boolean test at index zero.
 		default:
-			return nil
+			return nil, fmt.Errorf("unknown regex flag %q", flag)
 		}
 	}
-	rule.Pattern = jsPattern(rule.Pattern, seen&(1<<('s'-'a')) != 0, seen&(1<<('m'-'a')) != 0)
-	re, err := regexp2.Compile(rule.Pattern, opts)
+	re, err := regexp2.Compile(pattern, opts)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("invalid regex: %w", err)
 	}
 	if seen&(1<<('y'-'a')) != 0 {
 		// Check the unwrapped pattern first, so the wrapper cannot repair unmatched groups.
-		re, err = regexp2.Compile(`\A(?:`+rule.Pattern+`)`, opts)
+		re, err = regexp2.Compile(`\A(?:`+pattern+`)`, opts)
 		if err != nil {
-			return nil
+			return nil, fmt.Errorf("invalid sticky regex: %w", err)
 		}
 	}
-	return re
-}
-
-func jsPattern(pattern string, dotAll, multiline bool) string {
-	const nonLineEnd = `[^\n\r\u2028\u2029]`
-	const anyChar = `[\s\S]`
-	var b strings.Builder
-	last := 0
-	inClass := false
-	for i := 0; i < len(pattern); i++ {
-		start := i
-		var replacement string
-		switch ch := pattern[i]; {
-		case ch == '\\' && i+1 < len(pattern):
-			i++
-			switch escaped := pattern[i]; escaped {
-			case 'A', 'G', 'z', 'Z', 'p', 'P', 'a', 'e':
-				// These are identity escapes in non-Unicode JavaScript, not regexp2 operators.
-				replacement = pattern[i : i+1]
-			case 'b':
-				if !inClass {
-					replacement = `(?:(?<=\w)(?!\w)|(?<!\w)(?=\w))`
-				}
-			case 'B':
-				if !inClass {
-					replacement = `(?:(?<=\w)(?=\w)|(?<!\w)(?!\w))`
-				} else {
-					replacement = "B"
-				}
-			}
-		case inClass:
-			inClass = ch != ']'
-		case ch == '[':
-			inClass = true
-		case ch == '.':
-			replacement = nonLineEnd
-			if dotAll {
-				replacement = anyChar
-			}
-		case ch == '^':
-			if multiline {
-				replacement = `(?<!` + nonLineEnd + `)`
-			}
-		case ch == '$':
-			replacement = `(?!` + anyChar + `)`
-			if multiline {
-				replacement = `(?!` + nonLineEnd + `)`
-			}
-		}
-		if replacement != "" {
-			b.WriteString(pattern[last:start])
-			b.WriteString(replacement)
-			last = i + 1
-		}
-	}
-	if last == 0 {
-		return pattern
-	}
-	b.WriteString(pattern[last:])
-	return b.String()
+	return re, nil
 }
 
 func check(ctx context.Context, command string, tools []string, rules []compiledRule) (message, tool string, err error) {
@@ -159,7 +112,7 @@ func firstMatch(ctx context.Context, command string, tools []string, rules []com
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			matched, err := rule.regex.MatchString(candidate)
+			matched, err := rule.match(candidate)
 			if err != nil {
 				return nil, fmt.Errorf("bash-interceptor rule for %q timed out", rule.tool)
 			}
@@ -169,6 +122,30 @@ func firstMatch(ctx context.Context, command string, tools []string, rules []com
 		}
 	}
 	return nil, nil
+}
+
+func (r compiledRule) match(candidate string) (bool, error) {
+	if strings.IndexFunc(candidate, func(ch rune) bool {
+		return ch > 0xffff || r.foldASCII && ch >= utf8.RuneSelf && unicode.ToLower(ch) < utf8.RuneSelf
+	}) < 0 {
+		return r.regex.MatchString(candidate)
+	}
+	// JavaScript without u or v matches UTF-16 units, including individual surrogates.
+	units := make([]rune, 0, len(candidate))
+	for _, ch := range candidate {
+		if ch > 0xffff {
+			hi, lo := utf16.EncodeRune(ch)
+			units = append(units, hi, lo)
+			continue
+		}
+		// ASCII-only insensitive patterns cannot distinguish this non-ASCII letter from another
+		// non-ASCII non-word character. Prevent regexp2 from folding it to an ASCII letter.
+		if r.foldASCII && ch >= utf8.RuneSelf && unicode.ToLower(ch) < utf8.RuneSelf {
+			ch = utf8.RuneError
+		}
+		units = append(units, ch)
+	}
+	return r.regex.MatchRunes(units)
 }
 
 func interceptionCandidates(command string) []string {

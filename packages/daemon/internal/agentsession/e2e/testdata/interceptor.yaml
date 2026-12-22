@@ -10,5 +10,8 @@ rules:
             input: {command: 'ps | grep x'}
       - calls:
           - name: bash
+            input: {command: 'printf x | cat -'}
+      - calls:
+          - name: bash
             input: {command: "sed -i 's/a/b/' f"}
       - text: interceptor turn finished

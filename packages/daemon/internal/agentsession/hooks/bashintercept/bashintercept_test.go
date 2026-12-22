@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/hooks"
 )
 
 type goldenRow struct {
@@ -107,27 +109,72 @@ func TestConfiguredRules(t *testing.T) {
 	if block, _, _ := Check("cat notes.txt", []string{"read"}, []Rule{}); block {
 		t.Fatal("an explicitly empty rule list must not use defaults")
 	}
-	for _, tc := range []struct {
-		pattern, flags, command string
-		block                   bool
-	}{
-		{"READ", "y", "READ x", true},
-		{"^cat.notes", "s", "cat\nnotes", true},
-		{"^b", "m", "a\rb", true},
-		{"^b", "m", "a\u2028b", true},
-		{"b$", "m", "b\rc", true},
-		{"^x.y$", "", "x\u2028y", false},
-		{`^[.$^]\.$`, "", "x; $.", true},
-		{`x\ny$`, "", "x\ny\nother", false},
-		{`\bcat`, "", "écat", true},
-		{`\Bcat`, "", "écat", false},
-		{`^\Acat`, "", "Acat", true},
-		{`^\p{L}$`, "", "p{L}", true},
-		{`^[\P]$`, "", "P", true},
-		{`a)(b`, "y", "ab", false},
-	} {
-		if block, _, _ := Check(tc.command, []string{"read"}, []Rule{{Pattern: tc.pattern, Flags: tc.flags, Tool: "read"}}); block != tc.block {
-			t.Errorf("pattern %q with flags %q on %q blocked = %t, want %t", tc.pattern, tc.flags, tc.command, block, tc.block)
+}
+
+func TestConfiguredRulesMatchOmp(t *testing.T) {
+	f, err := os.Open("testdata/configured-golden.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	corpus, err := os.ReadFile("testdata/configured-corpus.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs := strings.Split(strings.TrimSuffix(string(corpus), "\n"), "\n")
+	scan := bufio.NewScanner(f)
+	if !scan.Scan() || scan.Text() != `{"version":"18.18.6"}` {
+		t.Fatal("missing pinned Oh My Pi version")
+	}
+	t.Cleanup(func() { Configure(nil) })
+	spec := hooks.Spec{Event: hooks.PreToolUse, Type: hooks.TypeLegion, GoName: "bash-interceptor"}
+	tools := []string{"read"}
+	const sampleRows = 2048
+	for i := range len(inputs) + sampleRows {
+		var row struct {
+			Pattern, Flags, Command string
+			Compiles, Block         bool
+			Refusal                 *string
 		}
+		if !scan.Scan() {
+			t.Fatalf("missing golden row %d", i+1)
+		}
+		if err := json.Unmarshal(scan.Bytes(), &row); err != nil {
+			t.Fatal(err)
+		}
+		if row.Refusal == nil {
+			t.Fatalf("configured golden row %d has no refusal class", i+1)
+		}
+		if i < len(inputs) {
+			var key [3]string
+			if err := json.Unmarshal([]byte(inputs[i]), &key); err != nil {
+				t.Fatal(err)
+			}
+			if key != [3]string{row.Pattern, row.Flags, row.Command} {
+				t.Fatalf("configured golden row %d does not match its corpus", i+1)
+			}
+		}
+		rules := []Rule{{Pattern: row.Pattern, Flags: row.Flags, Tool: "read", Message: "Read instead."}}
+		if err := Configure(rules); err != nil {
+			if !strings.Contains(err.Error(), `rule 1 for "read"`) || *row.Refusal == "" {
+				t.Errorf("Configure(%q, %q): unexpected refusal %v", row.Pattern, row.Flags, err)
+			}
+			if block, _, _ := Check(row.Command, tools, rules); block {
+				t.Errorf("Check applied refused rule %q with flags %q", row.Pattern, row.Flags)
+			}
+			continue
+		}
+		if !row.Compiles {
+			t.Errorf("Configure accepted %q with flags %q, which JavaScript rejects", row.Pattern, row.Flags)
+			continue
+		}
+		out := runCommand(t, spec, hooks.PreToolUse, "bash", row.Command, tools)
+		decision := hooks.Parse(hooks.PreToolUse, spec, out)
+		if got := decision.Verdict == hooks.VerdictDeny; got != row.Block || out.Exit != 0 && out.Exit != 2 {
+			t.Errorf("rule %q flags %q on %q: verdict %s exit %d; omp compiled=%t blocked=%t", row.Pattern, row.Flags, row.Command, decision.Verdict, out.Exit, row.Compiles, row.Block)
+		}
+	}
+	if scan.Scan() || scan.Err() != nil {
+		t.Fatalf("unexpected configured golden data after corpus: %v", scan.Err())
 	}
 }
