@@ -874,6 +874,13 @@ func TestHandoffCompleteWaitsForAnOpenedEventWhenTheNumberIsUnknown(t *testing.T
 		t.Fatalf("after the report LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with the report at %s and no pull request", at, row, pr, headSHA)
 	}
 
+	var messages int
+	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from outbox where issue = $1
+		and (kind = $2 or (kind = $3 and payload->>'kind' = 'pull-request-missing'))`,
+		"LEGION-208", record.OutboxKindRoleMessage, record.OutboxKindNotice).Scan(&messages); err != nil || messages != 0 {
+		t.Fatalf("the unnumbered report queued %d notices, %v; want none", messages, err)
+	}
+
 	applyEntryFact(t, h, handoffEngine(), "opened-42", intake.PullRequestOpened{
 		Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208", Base: "main",
 		HeadSHA: headSHA, UpdatedAt: github.pullUpdatedAt,
@@ -886,55 +893,6 @@ func TestHandoffCompleteWaitsForAnOpenedEventWhenTheNumberIsUnknown(t *testing.T
 	}
 	if served := github.serves(); len(served) != 0 {
 		t.Errorf("GitHub served %v, want no requests to release a completion from the opened event", served)
-	}
-}
-
-func TestAReportWaitingForItsPullRequestTellsOnlyItsImplementerOnce(t *testing.T) {
-	const key = "LEGION-208"
-	for _, numbered := range []bool{false, true} {
-		t.Run(map[bool]string{false: "unnumbered", true: "numbered"}[numbered], func(t *testing.T) {
-			github := newHandoffGitHub(t)
-			h := newWorkflowHandoffHarness(t, github, io.Discard)
-			seedIssueAt(t, h, key, phase.Implementing)
-			commit := headSHA
-			if numbered {
-				recordPullRequest(t, h, record.PullRequestOpen)
-				github.set(func(g *handoffGitHub) { g.fail["pulls/42"] = http.StatusBadGateway })
-				commit = pushedSHA
-			}
-			implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
-			req := HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented",
-				Commit: commit, Report: implementer.report("implement", 1)}
-			completion(t, h.complete(req))
-			if at, row, pr := handoffRecord(t, h, key); at != phase.Implementing || row == nil ||
-				row.HandoffCommit != commit || (pr != nil) != numbered {
-				t.Fatalf("completion left %s, report %+v and PR %+v; want the accepted report to wait", at, row, pr)
-			}
-			if !numbered {
-				refused(t, h.complete(req), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
-				if served := github.serves(); len(served) != 0 {
-					t.Fatalf("the unnumbered completion and retry read GitHub: %v", served)
-				}
-			}
-			var count int
-			var to, body, waitForClaim string
-			if err := h.store.Pool().QueryRow(t.Context(), `select count(*), coalesce(max(payload->>'role'), ''),
-				coalesce(max(payload->>'body'), ''), coalesce(max(payload->>'waitForClaim'), '')
-				from outbox where issue = $1 and kind = $2`,
-				key, record.OutboxKindRoleMessage).Scan(&count, &to, &body, &waitForClaim); err != nil {
-				t.Fatal(err)
-			}
-			if numbered {
-				if count != 0 {
-					t.Fatalf("the numbered held report queued %d role messages, want none", count)
-				}
-				return
-			}
-			const want = "Your report waits until the daemon records its pull request. If you have not opened it, open it now."
-			if count != 1 || to != string(implementer.token) || body != want || waitForClaim != "true" {
-				t.Fatalf("queued %d role messages, last to %q: %q (waitForClaim %q); want one kept message to %q: %q", count, to, body, waitForClaim, implementer.token, want)
-			}
-		})
 	}
 }
 

@@ -100,22 +100,13 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 // line, a refusal exception and a role wake report. A pod held for such a row would stand idle for
 // all that time.
 //
-// A held report notice (record.RoleMessage.WaitForClaim) holds only the pod that its exact
-// reporting claim still runs in. Unlike the kept prompts above, it does not wake a released claim.
-//
 // All three reads take this one rule, so the rule that holds a pod and the rules that cancel its
 // release never disagree. The teardown passes over one start of this predicate: a wake's own
 // start of a role the release recorded, with a wake since the mark (wakeStartRow, IssueRelease).
 // That start waits for the teardown and starts the role in the pod that comes back.
-var idleWaitingRow = builtSQL(`(` + heldReportNoticeWaits + ` or kind = any($2))
-	and not (kind = 'supervise' and coalesce(payload->>'news', '') = 'true')
+var idleWaitingRow = builtSQL(`kind = any($2) and not (kind = 'supervise' and coalesce(payload->>'news', '') = 'true')
 	and not (` + slotWaitingStart + `)
 	and not (` + heldMessageForNoClaimThisPodAnswers + `) and not ` + pods.StartWaitsForPodSQL("outbox"))
-
-const heldReportNoticeWaits = `kind = 'role_message' and payload->'waitForClaim' = 'true'::jsonb
-	and exists (select 1 from claims c where c.token = outbox.payload->>'role'
-		and c.issue = outbox.issue and c.project = lower(split_part(outbox.issue, '-', 1))
-		and not c.retired and c.state not in ('suspended', 'failed', 'retired') and c.locator is not null)`
 
 // slotWaitingStart is the predicate, over an outbox row the statement names `outbox`, of a worker
 // start marked as waiting for its issue's admission slot (record.SuperviseRequest.NeedsSlot, which

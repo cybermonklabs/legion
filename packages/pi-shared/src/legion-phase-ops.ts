@@ -693,7 +693,7 @@ export function legionToolDescription(host: {
     "commit of your own (`jj -R <copy> new --no-edit --insert-after @- -m '<issue>: carry the pull request to the pushed commit'`), " +
     "push it and complete at that new `@-` with a report that names it; one naming a closed pull request is the architect's to " +
     "decide). " +
-    "If the daemon has no pull request number when it accepts your implementation report, it queues one notice for you and holds your report until it records the pull request. Open it if you have not done so. " +
+    "If the daemon has no recorded pull request number, it accepts your implementation report and waits without sending a notice. Open the pull request if you have not done so. " +
     "If the refusal says GitHub shows the numbered pull request merged, wait for the merge event before completing again. Do not open another pull request for that merge. " +
     "If the refusal says the daemon has not recorded a reopen that GitHub shows, wait for the opened or reopened event before completing again. " +
     "For a next change after a retained predecessor merge, with no own pull request and only an external record corrected, " +

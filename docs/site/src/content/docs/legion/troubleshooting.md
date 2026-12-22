@@ -2355,8 +2355,7 @@ These arrive as messages on the Dispatch issue:
   close already told the architect, and a pull request closed without merging never moves an
   issue on. If GitHub cannot be read, the daemon accepts the report and checks the recorded head.
   If the record does not yet let the task move, the report waits. With no recorded pull request
-  number, the daemon does not call GitHub: it accepts the report and queues one
-  [message to the reporting implementer](#an-implementation-report-waits-for-its-pull-request).
+  number, the daemon accepts the report and [waits without a notice](#an-implementation-report-waits-for-its-pull-request).
 - **A worker's completion refused `HANDOFF_STALE_ENTRY`.** The phase the completing turn was
   working ended under that turn, and the role has since been handed the phase's work again: the
   issue left the phase and came back, as when a request for changes ended a review round the
@@ -3006,13 +3005,10 @@ A person can end the repeated line with an edit or move that writes the issue's 
 
 ## An implementation report waits for its pull request
 
-If the daemon accepts an implementation report with no recorded pull request number, it queues
-one message to the implementer who sent the report. Open the pull request if it is not already open.
-The daemon waits until it records the pull request. It does not list the branch, claim that GitHub
-has no pull request, or ask the architect to pass the message on.
-The queued message keeps the implementer's pod while the claim is live there and the message has
-not been delivered. If the pod was already released, the message waits until the same claim
-runs again. It does not wake the claim.
+If the daemon accepts an implementation report with no recorded pull request number, it waits for
+the opened or reopened event. It does not call GitHub, look up a branch, or send a notice for this
+wait. Open the pull request if it is not already open. If it is open but the report still waits,
+check [whether GitHub events are delayed](#github-events-wait).
 
 For a next change limited to an external record, do not open an empty pull request or claim a
 completion. Use the [independent-result procedure](/legion/legion/concepts/#a-next-change-without-a-pull-request).

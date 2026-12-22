@@ -74,8 +74,8 @@ The checks:
 - `claude-implementer-handoff`: told through Dispatch to make the spec's one-file change, push it, open a pull request from the issue branch and call the `legion` tool's `handoff_complete` with its implementation handoff as the report, it does:
   the daemon writes the completion's report as the Dispatch handoff record, which Dispatch holds as the issue's `implement` handoff written by the daemon's session `legion-daemon:<project>` with the implementer's claim session (its Claude Code session) as its `step_session` (`assert_handoff_record`), and records its commit, which the implement App authored and committed, which is on `sjawhar/legion-smoke` and which changes nothing under `.legion/`, and the transcript holds the `mcp__legion__legion` call with a result that is not an error.
   Exactly one pull request is open on `legion/<issue>` at the completion, and the teardown closes it.
-  Without a recorded pull request number, the daemon accepts the report, tells the reporting
-  implementer once, and holds the report until it records the pull request.
+  Without a recorded pull request number, the daemon accepts the report and waits until it records
+  the pull request. It sends no notice for that wait.
 
 - `claude-background-tasks`: the implementer's Claude Code carries no `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` and keeps `CLAUDE_CODE_DISABLE_CRON=1`, read once from `/proc/<pid>/environ` (the runtime never sets the first,
   so an operator who wants background tasks off sets it itself).

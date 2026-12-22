@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -285,8 +284,8 @@ func testInFlightStartupListLeavesTheHeldReportAlone(t *testing.T, open bool) {
 	if reasons := noticeReasons(t, pool, "pull-request-missing"); len(reasons) != 0 {
 		t.Fatalf("the branch answer told the architect %d times, want no legacy notice after the report became held: %q", len(reasons), reasons)
 	}
-	if count := outboxRowsOfKind(t, pool, issue, record.OutboxKindRoleMessage); count != 1 {
-		t.Fatalf("the held report queued %d worker notices, want one", count)
+	if count := outboxRowsOfKind(t, pool, issue, record.OutboxKindRoleMessage); count != 0 {
+		t.Fatalf("the held report queued %d worker notices, want none", count)
 	}
 	applyFact(t, pool, "github", "actual-open-after-branch-list", intake.PullRequestOpened{
 		Repo: "acme/widgets", Number: 86, Branch: "legion/" + issue, Base: "main", HeadSHA: commit, UpdatedAt: updated,
@@ -323,67 +322,6 @@ func TestALegacyEmptyStartupListStillTellsTheArchitectForANonOwnMerge(t *testing
 	}
 	if reasons := noticeReasons(t, pool, "pull-request-missing"); len(reasons) != 1 || !strings.Contains(reasons[0], "GitHub shows no open pull request") {
 		t.Fatalf("the empty legacy answer told the architect %q; want the existing missing-pull-request notice", reasons)
-	}
-}
-
-func TestAQueuedHeldReportNoticeKeepsOnlyItsLiveClaimPod(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, otherClaim string
-		waitForClaim     bool
-		mark             bool
-	}{
-		{name: "reporting claim's notice", waitForClaim: true},
-		{name: "ordinary role message", mark: true},
-		{name: "notice for a claim that has no pod here", otherClaim: "another-claim", waitForClaim: true, mark: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := t.Context()
-			rig := newIdleRig(t)
-			issue := rig.issue.Key
-			rig.rt.ScriptIssuePod(issue, releasedPodUID)
-			to := string(rig.token)
-			if tc.otherClaim != "" {
-				to = tc.otherClaim
-			}
-			enqueueOutbox(t, rig.pool, rig.issues, mustOutboxRow(t, issue,
-				record.RoleMessage{Role: to, Body: "Your report waits for its pull request."}, time.Now()))
-			if tc.waitForClaim {
-				// The old release can store the marked row without knowing what the mark means.
-				tag, err := rig.pool.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{waitForClaim}', 'true')
-					where issue = $1 and kind = $2`, issue, record.OutboxKindRoleMessage)
-				if err != nil || tag.RowsAffected() != 1 {
-					t.Fatalf("mark one held report notice: %v, %v", tag, err)
-				}
-			}
-			rig.w.releaseIdlePod(ctx, issue)
-			if marked := rig.marked(t); marked != tc.mark {
-				t.Fatalf("release marked = %t, want %t with %s pending", marked, tc.mark, tc.name)
-			}
-			if tc.mark {
-				return
-			}
-			rig.runner.runs = func(lane record.OutboxLane) bool { return lane == record.LaneBoard }
-			if err := rig.runner.RunOnce(ctx); err != nil {
-				t.Fatal(err)
-			}
-			published := rig.runner.notices.(*outboxPublisher).publishes()
-			if len(published) != 1 || published[0].topic != notify.RoleTopicPrefix+to ||
-				outboxRowsOfKind(t, rig.pool, issue, record.OutboxKindRoleMessage) != 0 {
-				t.Fatalf("the Board lane sent %+v; want one delivered notice to %s with no row left", published, to)
-			}
-			rig.w.releaseIdlePod(ctx, issue)
-			if !rig.marked(t) {
-				t.Fatal("the delivered notice still holds the pod")
-			}
-			rig.runner.runs = func(lane record.OutboxLane) bool { return lane == record.LaneLifecycle }
-			rig.drain(t)
-			if got := rig.machine.Claim(); !got.Released() || len(rig.records(t).Releases) != 1 || rig.marked(t) {
-				t.Fatalf("after delivery, claim %s by %s and marked %t; want a completed, recorded idle release",
-					got.State, got.SuspendedBy, rig.marked(t))
-			}
-		})
 	}
 }
 

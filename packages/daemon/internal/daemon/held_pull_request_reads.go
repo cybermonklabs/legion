@@ -128,7 +128,7 @@ func (w *workflowRuntime) enqueueHeldStartRead(ctx context.Context, key, task st
 		if err != nil || issue == nil {
 			return err
 		}
-		payload, _, held, err := w.engine.HeldPullRequestReadAt(ctx, tx, *issue, task)
+		payload, held, err := w.engine.HeldPullRequestReadAt(ctx, tx, *issue, task)
 		if err != nil || !held {
 			return err
 		}

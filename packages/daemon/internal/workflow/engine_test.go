@@ -244,7 +244,7 @@ func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrde
 					if issue == nil {
 						return fmt.Errorf("the implementation's issue is missing")
 					}
-					read, _, held, err := engine.HeldPullRequestReadAt(ctx, tx, *issue, queued.Task)
+					read, held, err := engine.HeldPullRequestReadAt(ctx, tx, *issue, queued.Task)
 					if err != nil {
 						return err
 					}
@@ -270,15 +270,6 @@ func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrde
 				if queued.Generation != 1 || queued.Commit != "head" || queued.Record != "implement-1" || queued.Version != 1 {
 					t.Fatalf("queued read = %+v; want the implementing report at head", queued)
 				}
-				if err := pool.QueryRow(ctx, `select payload from outbox where issue = $1 and kind = $2`,
-					"LEGION-208", record.OutboxKindRoleMessage).Scan(&payload); err != nil {
-					t.Fatalf("read the notice to the reporting implementer: %v", err)
-				}
-				var notice record.RoleMessage
-				if err := json.Unmarshal(payload, &notice); err != nil || notice.Role != string(implementer) ||
-					notice.Body != heldReportWaitingForPullRequest || !notice.WaitForClaim {
-					t.Fatalf("held report notice = %+v, %v; want a kept notice to %s", notice, err, implementer)
-				}
 				assertReadHeld(queued, true)
 				pullRequest()
 				assertReadHeld(queued, false)
@@ -295,9 +286,9 @@ func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrde
 			}
 			want := []string{"dispatch_status", "supervise", "notice"}
 			if handoffFirst {
-				// The opening releases the report, leaving the read and the worker's notice
-				// for their respective outbox lanes.
-				want = append([]string{string(record.OutboxKindHeldPullRequestRead), string(record.OutboxKindRoleMessage)}, want...)
+				// The opener releases the report but leaves the durable read for the
+				// outbox worker, which discards it once the report is no longer held.
+				want = append([]string{string(record.OutboxKindHeldPullRequestRead)}, want...)
 			}
 			assertOutboxKinds(t, pool, want)
 		})

@@ -317,9 +317,9 @@ webhook or a separate read:
   A held completion's read does not apply a mergeability answer or read base rules.
 - **A review.** A deciding review whose webhook never arrived is applied, whatever phase the issue
   is in.
-- **A report with no recorded pull request number.** When the daemon accepts it, it queues one
-  message to the reporting implementer. Open the pull request if it is not already open. The report
-  waits for a recorded pull request, without a branch lookup or an architect relay.
+- **A report with no recorded pull request number.** The daemon accepts the report and waits
+  for the opened or reopened event. It does not call GitHub or send a missing-pull-request notice
+  for this wait.
 
 Each read's facts have event ids of their own.
 Replaying an id applies nothing twice, and the workflow deduplicates a merge observed by another

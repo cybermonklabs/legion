@@ -835,8 +835,8 @@ Legion uses GitHub's own review mechanisms rather than labels:
   stays unspent, and the worker ends its turn without completing. The daemon tells the claim of a
   plan's task it owes nothing.
 - **An implementer's report without a recorded pull request number waits.** The daemon accepts
-  the report without calling GitHub. It queues one message to the reporting implementer: open the
-  pull request if it is not already open. The report waits until the daemon records its pull request.
+  the report without calling GitHub or sending a notice. It waits until the daemon records the
+  pull request. Open the pull request if it is not already open.
   For an open pull request, the recorded head must match the report's commit before the task moves.
   A numbered read that shows a closed pull request or a different head refuses the completion
   (`HANDOFF_NO_PULL_REQUEST`). If GitHub shows a merge the daemon has not recorded, wait for the

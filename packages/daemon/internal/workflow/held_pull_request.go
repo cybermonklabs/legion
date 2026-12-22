@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
@@ -12,14 +11,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// HeldPullRequestReadAt reads the report and recorded pull request of a task that remains in
-// implementing after its completion.
-func (e *Engine) HeldPullRequestReadAt(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (record.HeldPullRequestRead, *record.PullRequest, bool, error) {
+// HeldPullRequestReadAt reads the report of a task that remains in implementing after its
+// completion. A task or report that no longer stands there needs no read.
+func (e *Engine) HeldPullRequestReadAt(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (record.HeldPullRequestRead, bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
-		return record.HeldPullRequestRead{}, nil, false, err
+		return record.HeldPullRequestRead{}, false, err
 	}
-	return e.HeldPullRequestReadIn(ctx, tx, issue, stored, task, nil)
+	read, _, held, err := e.HeldPullRequestReadIn(ctx, tx, issue, stored, task, nil)
+	return read, held, err
 }
 
 // HeldPullRequestReadIn also returns the pull request already bound to the task. The startup
@@ -91,16 +91,15 @@ func (e *Engine) queueHeldHandoffRead(ctx context.Context, tx pgx.Tx, fact intak
 		return intake.Result{}, err
 	}
 	var read record.HeldPullRequestRead
-	var pr *record.PullRequest
 	var held bool
 	if fact.Task != "" {
-		read, pr, held, err = e.HeldPullRequestReadAt(ctx, tx, *issue, fact.Task)
+		read, held, err = e.HeldPullRequestReadAt(ctx, tx, *issue, fact.Task)
 	} else {
 		s, ok, scopeErr := e.completionScope(ctx, tx, *issue, fact)
 		if scopeErr != nil || !ok {
 			return intake.Result{}, scopeErr
 		}
-		read, pr, held, err = e.heldPullRequestReadOn(ctx, tx, s, nil)
+		read, _, held, err = e.heldPullRequestReadOn(ctx, tx, s, nil)
 	}
 	// The core handles this fact first. Intake still runs this handler after a refusal, so
 	// only queue work when the current row holds this exact report, not another at its head.
@@ -110,21 +109,5 @@ func (e *Engine) queueHeldHandoffRead(ctx context.Context, tx pgx.Tx, fact intak
 	if err := e.EnqueueHeldPullRequestRead(ctx, tx, issue.Key, read); err != nil {
 		return intake.Result{}, err
 	}
-	if pr == nil && fact.Claim != "" {
-		if err := e.tellHeldReportWaitingForPullRequest(ctx, tx, issue.Key, read, fact.Claim); err != nil {
-			return intake.Result{}, err
-		}
-	}
 	return intake.Result{HeldPullRequestReadQueued: true}, nil
-}
-
-const heldReportWaitingForPullRequest = "Your report waits until the daemon records its pull request. If you have not opened it, open it now."
-
-func (e *Engine) tellHeldReportWaitingForPullRequest(ctx context.Context, tx pgx.Tx, issue string, read record.HeldPullRequestRead, worker claim.Token) error {
-	key := fmt.Sprintf("%s:%d:%q:%q:%d", issue, read.Generation, read.Task, read.Record, read.Version)
-	fresh, err := e.store.MarkProcessed(ctx, tx, "held-report-waiting-for-pull-request", key)
-	if err != nil || !fresh {
-		return err
-	}
-	return e.enqueue(ctx, tx, issue, record.RoleMessage{Role: string(worker), Body: heldReportWaitingForPullRequest, WaitForClaim: true})
 }
