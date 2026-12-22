@@ -101,12 +101,8 @@ func backlogStopOverAnEnd(t *testing.T, failStop bool) {
 	}
 	t.Logf("%s's pod was suspended %s after the move", root.Key, suspending.of(root.Key)[0].at.Sub(moved).Round(time.Millisecond))
 	if !failStop {
-		select {
-		case <-reached:
-		case <-time.After(backlogWritersBound - time.Since(moved)):
-			t.Fatalf("within %s of the person's move of %s to backlog its architect's end never reached the runtime's stop; want the stop asked of the architect too",
-				backlogWritersBound, root.Key)
-		}
+		testwait.ReceiveWithin(t, backlogWritersBound-time.Since(moved), "the end of "+root.Key+"'s architect at the runtime's stop, after the person's move to backlog,",
+			"want the stop asked of the architect too", reached)
 		if ended, held := r.backlogStopped(root.Key), slotHeld(t, r.pool, root.Key); ended || !held {
 			t.Fatalf("while the end of %s's architect waited in its stop, the backlog stop was written ended (%t) and the slot held (%t); want the stop open and the slot kept until the end answers",
 				root.Key, ended, held)

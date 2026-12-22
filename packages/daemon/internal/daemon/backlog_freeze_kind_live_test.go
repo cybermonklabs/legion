@@ -54,9 +54,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/cache"
+	watchtools "k8s.io/client-go/tools/watch"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -549,40 +551,56 @@ type freezePodWatch struct {
 	first time.Time
 }
 
-// watchFreezePod polls the pod every half second until the test ends.
+// watchFreezePod watches the pod until the test ends: a list of it by name, then a watch of it from
+// that list's version (watchtools.NewRetryWatcherWithContext, which watches again where the server
+// ends a watch), so the first list or event that shows it deleting or gone is when it was seen so.
 func watchFreezePod(t *testing.T, client *kubernetes.Clientset, namespace, name string) *freezePodWatch {
 	t.Helper()
 	w := &freezePodWatch{}
+	pods := client.CoreV1().Pods(namespace)
+	byName := "metadata.name=" + name
 	ctx, cancel := context.WithCancel(context.Background())
+	listed, err := pods.List(ctx, metav1.ListOptions{FieldSelector: byName})
+	if err != nil {
+		cancel()
+		t.Fatalf("list the issue pod %s/%s: %v", namespace, name, err)
+	}
+	if len(listed.Items) == 0 || listed.Items[0].DeletionTimestamp != nil {
+		w.seen()
+	}
+	watcher := cache.ListWatch{WatchFuncWithContext: func(ctx context.Context, options metav1.ListOptions) (watch.Interface, error) {
+		options.FieldSelector = byName
+		return pods.Watch(ctx, options)
+	}}
+	retry, err := watchtools.NewRetryWatcherWithContext(ctx, listed.ResourceVersion, &watcher)
+	if err != nil {
+		cancel()
+		t.Fatalf("watch the issue pod %s/%s: %v", namespace, name, err)
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ticker := time.NewTicker(500 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			pod, err := client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
-			if ctx.Err() != nil {
-				return
-			}
-			if (err != nil && apierrors.IsNotFound(err)) || (err == nil && pod.DeletionTimestamp != nil) {
-				w.mu.Lock()
-				if w.first.IsZero() {
-					w.first = time.Now()
-				}
-				w.mu.Unlock()
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
+		for event := range retry.ResultChan() {
+			if pod, isPod := event.Object.(*corev1.Pod); event.Type == watch.Deleted || isPod && pod.DeletionTimestamp != nil {
+				w.seen()
 			}
 		}
 	}()
 	t.Cleanup(func() {
+		retry.Stop()
 		cancel()
 		<-done
 	})
 	return w
+}
+
+// seen records now as when the pod was first seen deleting or gone, where nothing did before.
+func (w *freezePodWatch) seen() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.first.IsZero() {
+		w.first = time.Now()
+	}
 }
 
 // ending is when the pod was first seen deleting or gone, zero where it was not.
