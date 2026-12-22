@@ -4477,7 +4477,8 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 // before taking an effect snapshot or cross-build comparison read, and then for every reap the
 // listener's session reaper owes within identifierSessionReapLead (awaitSessionReaps) and, in a
 // settle that readies a window, every takeover record write its kept-role sweep owes within that
-// lead (awaitTakeoverWrites), settling the rest again after such a wait. It waits out a
+// lead (awaitTakeoverWrites), reading the reaper again after each takeover wait, which can bring a
+// reap within the lead, and settling the rest again after such a wait. It waits out a
 // listener_ready report, a document compaction and the relay viewer's confirmation lapse due within
 // the lead its place gives it (settleReadyLead): the bound of the window it readies, bound, plus
 // identifierReadyLeadMargin, and none inside a window on its database, where it is the settle that
@@ -4514,11 +4515,18 @@ func (s *identifierRoleStack) quiesceFor(t *testing.T, label string, bound time.
 	if err != nil {
 		t.Fatal(err)
 	}
-	held := s.awaitSessionReaps(t, label)
-	at = phases.since("reaps", at)
+	held, written := identifierAwaitReapsAndSweeps(
+		func() int {
+			reaped := s.awaitSessionReaps(t, label)
+			at = phases.since("reaps", at)
+			return reaped
+		},
+		func() int {
+			swept := s.awaitTakeoverWrites(t, label, readyLead)
+			at = phases.since("takeovers", at)
+			return swept
+		})
 	phases.note("reaps", fmt.Sprintf("held=%d", held))
-	written := s.awaitTakeoverWrites(t, label, readyLead)
-	at = phases.since("takeovers", at)
 	phases.note("takeovers", fmt.Sprintf("held=%d", written))
 	if held+written > 0 {
 		resettled := identifierSettleWaits{}
@@ -4527,6 +4535,21 @@ func (s *identifierRoleStack) quiesceFor(t *testing.T, label string, bound time.
 		phases.note("resettle", resettled.String()+" "+kept.String())
 		if err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// identifierAwaitReapsAndSweeps runs a settle's wait for the session reaper and then its wait for
+// the kept-role sweep, again for as long as the sweep's wait held a record: a takeover wait can
+// last past the reaper's lead, which brings another reap within it. It answers what each wait held
+// in all.
+func identifierAwaitReapsAndSweeps(reaps, sweeps func() int) (reaped, swept int) {
+	for {
+		reaped += reaps()
+		held := sweeps()
+		swept += held
+		if held == 0 {
+			return reaped, swept
 		}
 	}
 }
@@ -5999,6 +6022,39 @@ func TestIdentifierSweepTickHoldsOnlyATickWithAWriteDue(t *testing.T) {
 	}
 	if known, ok := tickOf.Load(identifierListenerProcessOf(restarted)); ok {
 		t.Errorf("a restarted listener must not use the old process's tick: %v", known)
+	}
+}
+
+// TestIdentifierSettleReadsTheReaperAgainAfterASweepWait replays a settle whose takeover wait lasts
+// past the reaper's lead: the reaper owes nothing at first, the sweep's wait holds records, and by
+// its end a session's reap has come within the lead. The settle must read the reaper again and wait
+// for that reap before the window opens, and stop once a sweep read holds nothing; a settle that
+// read the reaper only once would open the window with the reap still owed, which the closing
+// settle then waited for inside the window.
+func TestIdentifierSettleReadsTheReaperAgainAfterASweepWait(t *testing.T) {
+	t.Parallel()
+	reapsOwed, sweepsOwed := []int{0, 3}, []int{11, 0}
+	var order []string
+	reaps := func() int {
+		order = append(order, "reaps")
+		owed := reapsOwed[0]
+		reapsOwed = reapsOwed[1:]
+		return owed
+	}
+	sweeps := func() int {
+		order = append(order, "sweeps")
+		owed := sweepsOwed[0]
+		sweepsOwed = sweepsOwed[1:]
+		return owed
+	}
+	reaped, swept := identifierAwaitReapsAndSweeps(reaps, sweeps)
+	if want := []string{"reaps", "sweeps", "reaps", "sweeps"}; !slices.Equal(order, want) || reaped != 3 || swept != 11 {
+		t.Errorf("a sweep wait must be followed by another read of the reaper, until a sweep read holds nothing: order %v reaped %d swept %d, want %v 3 11", order, reaped, swept, want)
+	}
+	once := []string{}
+	identifierAwaitReapsAndSweeps(func() int { once = append(once, "reaps"); return 0 }, func() int { once = append(once, "sweeps"); return 0 })
+	if !slices.Equal(once, []string{"reaps", "sweeps"}) {
+		t.Errorf("a settle whose sweep read holds nothing must read each once: %v", once)
 	}
 }
 
