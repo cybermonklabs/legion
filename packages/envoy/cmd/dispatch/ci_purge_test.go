@@ -28,7 +28,10 @@ func unauthenticatedToken(t *testing.T) string {
 	return path
 }
 
-// The database rejection catches a purge performed before the gap transaction commits.
+// The database rejection catches a purge performed before the gap transaction commits. The gap row
+// moves the end every open head's statuses are read against, so its transaction also marks owed
+// every issue with an open head, and a gap write refused marks nothing. Mutant: the purge marks
+// nothing (PURGE-1 is unmarked after the gap; fails).
 func TestTheCIPurgeCommandWritesItsGapRowBeforeItPurges(t *testing.T) {
 	for _, tc := range []struct {
 		name                             string
@@ -67,6 +70,14 @@ func TestTheCIPurgeCommandWritesItsGapRowBeforeItPurges(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if _, err := db.Pool.Exec(context.Background(), `insert into projects (key, name, default_assignee) values ('PURGE', 'PURGE', 'alice');
+				insert into issues (key, project_key, number, title, status, created_by, rank)
+					values ('PURGE-1', 'PURGE', 1, 'PURGE-1', 'todo', '{"kind":"system","id":"test"}', 'PURGE-1');
+				insert into pull_request_heads (repo, number, head_sha, state, issue_key)
+					values ('o/r', 1, repeat('ab', 20), 'open', 'PURGE-1');
+				delete from check_states_owed`); err != nil {
+				t.Fatal(err)
+			}
 			env := envGetter(map[string]string{"DATABASE_URL": db.Pool.Config().ConnString(), "NATS_URLS": url, "XDG_CONFIG_HOME": t.TempDir()})
 			var out, errOut bytes.Buffer
 			code := runSubcommand(context.Background(), []string{"ci-purge", "--seq", "3", "--token-file", unauthenticatedToken(t)}, env, &out, &errOut)
@@ -88,6 +99,13 @@ func TestTheCIPurgeCommandWritesItsGapRowBeforeItPurges(t *testing.T) {
 				if first != 1 || last != 2 {
 					t.Fatalf("gap %d..%d, want 1..2", first, last)
 				}
+			}
+			var marks int
+			if err := db.Pool.QueryRow(context.Background(), `select count(*) from check_states_owed where issue_key = 'PURGE-1'`).Scan(&marks); err != nil {
+				t.Fatal(err)
+			}
+			if (marks > 0) != (tc.wantGaps > 0) {
+				t.Fatalf("PURGE-1 holds %d marks after %d gap rows; want its open head marked owed exactly where a gap row was written", marks, gaps)
 			}
 			info, err := js.StreamInfo(bus.Stream)
 			if err != nil {

@@ -32,7 +32,10 @@ body: |-
     settler reads the record again once the batch commits. Once the CI intake has bound its durable
     under its hold, and before it applies a message, it marks every issue with an open pull request
     head owed, as the delivery intake's take-over does, so a record write that a build before this
-    one made with no mark is settled; a bind that fails marks nothing. The settler no longer writes
+    one made with no mark is settled; a bind that fails marks nothing. A lane control that applies
+    (an activation or a suspension) and a gap row of the CI lane, recorded by the intake's watch or
+    by `envoy-dispatch ci-purge`, mark every issue with an open pull request head owed too, since
+    each changes what every head reads. The settler no longer writes
     `pull_request_heads.ci_record_expires_at`, the delivery intake runs no CI record watch, a
     process with no GitHub App key takes no `dispatch-ci-record-watch` hold, and Dispatch keeps no
     merged pull request's final-head runs in `ci_merged_head_runs`.
