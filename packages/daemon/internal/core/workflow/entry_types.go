@@ -109,6 +109,10 @@ type MergeForwardOp struct {
 	Phase Phase
 	Own   bool
 	Why   string
+	// Recipient is the claim selected by the retained-ask read. ReplacedRole names the old
+	// worker to withdraw when a new merger ask replaces its unwithdrawn ask at the same head.
+	Recipient    string
+	ReplacedRole string
 }
 
 // EntryWorkers are the moved task's workers at its effective phase under the two run views of the
@@ -122,13 +126,18 @@ type EntryWorkers struct {
 	LatestRunRole      string
 	HoldRole           string
 	ImplementationRole string
+	// Claim identities let the core exclude holds on a worker asked to make the merge itself.
+	HoldClaim           string
+	AskedClaim          string
+	ImplementationClaim string
+	MergerClaim         string
 }
 
 // EntryReask is the merger claim's own run row an entry reads for a retained merger ask: Known
 // where the claim's open run, else its latest run, else the claim task's first row applies; Task,
 // that run's task, Left where that task left its plan, Effective its effective phase, Row its exact
 // pull request selection (key, state, current head and stored ask, which can name an older head),
-// and RunningRole the worker of that task at Effective over the running steps alone.
+// and RunningRole the worker of that task at Effective under its latest stored runs.
 type EntryReask struct {
 	Known       bool
 	Task        string
@@ -136,4 +145,8 @@ type EntryReask struct {
 	Effective   Phase
 	Row         PullRequest
 	RunningRole string
+	// Recipient is the merger claim; AskedClaim is the claim of a different role on Row.
+	// A different asked role can be reached only when the two claims are the same.
+	Recipient  string
+	AskedClaim string
 }

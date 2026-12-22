@@ -184,6 +184,13 @@
 //   - Each row's ReviewedHead and Reviews, by Claim: the head each claim's review read at the place
 //     and the entry it read it on (phases reviewed_head and reviews).
 //
+// EntryApplied reads only the entered task's applicable pull request and the merger claim's
+// separate re-ask row. It selects one ordered merge_forward effect, if any: withdraw a stale
+// worker's ask first, drop the ask/read on implementation entry or withdraw before a test or
+// review round, otherwise keep an owed ask or consider a fresh one, then tell an unasked
+// confirmed conflict. Running steps decide whether an ask stays owed; latest runs can additionally
+// prevent a fresh ask and determine who a hold reaches. A serial held release does none of this.
+//
 // What a move's holds and an owner's retro read beside these, the tree's facts:
 //
 //   - OwnArchitect: the claim of the issue's own architect (record.OwnerClaim), whichever architect
