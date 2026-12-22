@@ -82,7 +82,6 @@ type State struct {
 	Applied     []Applied
 	Owed        []Owed
 	LastEffect  core.EffectID
-	PlanRoles   []string
 
 	OutOfWorkflow bool
 
@@ -108,8 +107,9 @@ type State struct {
 
 	// AwaitingPerson says the issue's root waits on a person before its first step
 	// (record.Issue.Awaiting), and OwnState is the issue's own state (record.Issue.OwnState: "",
-	// verifying or done): the two own states of the issue no task row holds, which the issue's
-	// standing reads over its tasks' (issueStanding, the engine's derivedStanding).
+	// admitted, verifying or done): the own states of the issue no task row holds, which the issue's
+	// standing reads over its tasks' (issueStanding, the engine's derivedStanding). Admitted is an
+	// issue whose generation's tasks have not started, which the gate's opening starts (readyHeld).
 	AwaitingPerson bool
 	OwnState       string
 	// OpenStep is the open run of a step of the event's task (record.Store.OpenStep), which the
@@ -243,13 +243,28 @@ type Task struct {
 	ReadComparedKnown bool
 	// PullRepo and PullNumber name the task's own pull request: the merge its move into merging takes
 	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
-	PullRepo   string
-	PullNumber int64
+	PullRepo           string
+	PullNumber         int64
+	AttestationTargets []string
+	// WaitingForNeeds says the record holds the task waiting at no act for its needs
+	// (record.TaskWaiting), which the core reads as running at place 0: the one standing the ready
+	// selection starts (readyTasks). RecordLeft says the record holds the task left
+	// (record.TaskLeft), which the core reads as done: a need that left lets no task start
+	// (NeedsDone). FirstStepAvailability is "" where the deployment lists the model of the plan role
+	// of the task's first step and FirstStepLost where it does not (the engine's Walk.lostAt), read
+	// for a waiting task alone. OnIssueBranch says the task works on the issue's own branch
+	// (record.PlanTask.Branch is claim.IssueBranch of the issue), as its first start gave it: the
+	// first start of a task on a branch of its own, or of one that needs a task, joins its needs
+	// before any worker (startJoins).
+	WaitingForNeeds       bool   `json:",omitzero"`
+	RecordLeft            bool   `json:",omitzero"`
+	FirstStepAvailability string `json:",omitzero"`
+	OnIssueBranch         bool   `json:",omitzero"`
 	// RetroOpened says the task's retro of no phase of this generation was ever opened (S7 entry,
 	// INFRA-3570): the record's per-task retro (record.RetroOfTask of the task's key) holds an
 	// opening, ended or not. The entry into the merge of a line of the retro beside the merge opens
 	// it only where none ever did (enterMerge).
-	RetroOpened bool
+	RetroOpened bool `json:",omitzero"`
 }
 
 type LineStep struct {
@@ -279,8 +294,15 @@ type Run struct {
 	Reviewed  string
 	Phase     Phase
 
-	ReviewType bool
-	BeforeWait bool
+	ReviewType    bool
+	BeforeWait    bool
+	AuxiliaryRead *AuxiliaryRead `json:",omitempty"`
+}
+
+// AuxiliaryRead is the tested head and the exact input heads of an extra attesting run.
+type AuxiliaryRead struct {
+	Head   string
+	Inputs []Input
 }
 
 type Row struct {
@@ -312,12 +334,13 @@ type Applied struct {
 // Owed is a task owed to a claim and not yet delivered: the run it is for, and the effect that owed
 // it, whose id is also the episode of its obligation.
 type Owed struct {
-	Effect core.EffectID
-	Claim  string
-	Task   string
-	Place  int64
-	Role   string
-	Entry  int64
+	Effect    core.EffectID
+	Claim     string
+	Task      string
+	Place     int64
+	Role      string
+	Entry     int64
+	Auxiliary bool `json:",omitempty"`
 }
 
 // AgentOccupant identifies a step that reserves an agent.
@@ -409,8 +432,11 @@ type Event struct {
 	Backward   Backward
 	Retry      Retry
 	WorkerLost WorkerLost
+
+	Ready      Ready           `json:",omitzero"`
+	FirstStart ReadyFirstStart `json:",omitzero"`
 	// Entry is the move writer's observation of an entry (EventEntryApplied, S7 entry).
-	Entry EntryApplied
+	Entry EntryApplied `json:",omitzero"`
 }
 
 // Backward is a move back of Task, asked by the worker of its step in Role, or by the issue's
@@ -503,7 +529,6 @@ type Report struct {
 	GitHubUnread bool
 	Rating       int64
 	Reason       string
-	MustRate     bool
 	// OwnClaim says Claim is the role's own claim of the issue (claim.NewToken), which the scope of a
 	// report that names no task reads.
 	OwnClaim bool
@@ -649,6 +674,7 @@ type Effect struct {
 
 	Message  Message
 	Children []OpenChild `json:",omitempty"`
+	Ready    ReadyOp     `json:",omitzero"`
 	// S7 entry (INFRA-3570): Retro names the task's retro beside its merge an entry opens
 	// (EffectRetroBesideMerge), Credit what the merger's start an entry into a merge owes carries of
 	// the sign-off the entry consumed (EffectSignOffCredit), and Forward the ordered merge-forward
@@ -687,6 +713,7 @@ type StepRecord struct {
 	Rating     int64
 	Reason     string
 	Generation int64
+	Auxiliary  bool `json:",omitempty"`
 }
 
 type Owe struct {
@@ -717,20 +744,28 @@ type Owe struct {
 	// Fresh says the start this owe makes retries its claim in a fresh session, as a retry asks: a
 	// start held for a busy agent keeps it, its release owes it so, and the sessions core reads it
 	// when it starts the agent.
-	Fresh bool
+	Fresh         bool
+	AuxiliaryRead *AuxiliaryRead `json:",omitempty"`
 }
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and
 // session, the head, the verdict, the summary and the body.
 type Handoff struct {
-	Word    string
-	Version int64
-	Role    string
-	Session string
-	Head    string
-	Verdict string
-	Summary string
-	Body    string
+	Word      string
+	Version   int64
+	Role      string
+	Session   string
+	Head      string
+	Verdict   string
+	Summary   string
+	Body      string
+	Auxiliary *AuxiliaryHandoff `json:",omitempty"`
+}
+
+// AuxiliaryHandoff keeps the report link and phase needed to replay a return without an ordinary phase row.
+type AuxiliaryHandoff struct {
+	Phase  Phase
+	Record string
 }
 
 // Notice kinds.

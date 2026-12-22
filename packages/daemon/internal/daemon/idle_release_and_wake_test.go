@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -211,34 +210,11 @@ func TestIdleReleaseAndWake(t *testing.T) {
 	})
 
 	// The daemon's boot gives each implementer its implementing task, including the past-linger
-	// parent whose child is open. The role process records the adopt-working-copy frame before
-	// answering it. Match that frame to the start task using the daemon's adoption log, which
-	// names the task's delivery and phase, to distinguish it from a frame sent for another task.
-	run("APhaseTaskReachesItsRoleBehindOneAdoption", func(t *testing.T) {
-		// The start tasks' adoptions were all logged at the rig's start, so one read of the log
-		// holds every line counted below: each read decodes the whole log.
-		adoptions := rig.loggedEntries(idleRigAdoptedLine)
+	// parent whose child is open.
+	run("APhaseTaskReachesItsRole", func(t *testing.T) {
 		for _, issue := range rig.issues {
-			prompts := rig.agents.prompts(issue.key, string(issue.role))
-			if rig.baseline[issue.key] == 0 || len(prompts) == 0 {
+			if prompts := rig.agents.prompts(issue.key, string(issue.role)); rig.baseline[issue.key] == 0 || len(prompts) == 0 {
 				t.Errorf("%s's role was given no task at the rig's start", issue.name)
-				continue
-			}
-			start := prompts[0]
-			if ahead := rig.adoptionsAhead(issue, 0); len(ahead) != 1 {
-				t.Errorf("%s's phase task came behind %d adopt-working-copy frames, want exactly one: %+v",
-					issue.name, len(ahead), ahead)
-			}
-			adopted := 0
-			for _, entry := range adoptions {
-				if fmt.Sprint(entry["claim"]) == string(rig.token(issue)) && fmt.Sprint(entry["delivery"]) == start.Delivery &&
-					fmt.Sprint(entry["phase"]) == string(phase.Implementing) {
-					adopted++
-				}
-			}
-			if adopted != 1 {
-				t.Errorf("the daemon logged %d adoptions of the working copy for %s's start task %q of phase %s, want one",
-					adopted, issue.name, start.Delivery, phase.Implementing)
 			}
 		}
 	})
@@ -413,24 +389,11 @@ func TestIdleReleaseAndWake(t *testing.T) {
 
 	// Each of the five wakes gives its woken role a task of no phase: the row every wake writes
 	// names none (workflow's wakeRow), and the operator's delivery is the operator's own task,
-	// which names none either. The daemon adopts the working copy for no such task (supervise's
-	// Machine.adopts), so each wake's task reaches its role with no adopt-working-copy frame ahead
-	// of it, nor any since the release. A role-message wake whose task adopted the working copy is
-	// what LINUX-1529 and BET-846 at 04:54Z recorded on a release before cybermonklabs/legion#2539:
-	// the woken role's adoption ran its jj commands, `jj metaedit --update-author` or `jj new`, on
-	// the `@` of whichever role was working in the issue's one workspace (dispatch://INFRA-2695).
-	// The five-wake pass waited for every one of these tasks, and the daemon sends a frame before
-	// the task it is for and that task only once the frame is answered, so every frame a wake
-	// brought is on the record by now.
-	t.Run("ATaskWithNoPhaseReachesItsRoleWithNoAdoption", func(t *testing.T) {
+	// which names none either.
+	t.Run("ATaskWithNoPhaseReachesItsRole", func(t *testing.T) {
 		for _, wake := range idleRigWakes(rig) {
 			if idleRigCount(rig.newPrompts(wake.issue), wake.task) == 0 {
 				t.Errorf("%s's woken role was never given its wake's task %q", wake.issue.name, wake.task)
-				continue
-			}
-			if frames := rig.newAdoptions(wake.issue); len(frames) != 0 {
-				t.Errorf("%s's woken role was sent %d adopt-working-copy frames since its release, want none: its wake's task names no phase: %+v",
-					wake.issue.name, len(frames), frames)
 			}
 		}
 	})
@@ -547,10 +510,6 @@ var idleRigWakePreamble = workflow.WakeTask("", "", workflow.StoppedByRelease)[:
 // idleRigDeliveredTask is the task the daemon has for the role of the delivery pod, which is R3
 // item 1's wake: the delivery is its own account of why the pod came back.
 const idleRigDeliveredTask = "the daemon had this task for you while your pod was gone"
-
-// idleRigAdoptedLine is the line the daemon logs for each adoption of the working copy the shim
-// answered ok (supervise's adopt), beside the claim, the task's delivery and the task's phase.
-const idleRigAdoptedLine = "supervise: the working copy was adopted for the phase task"
 
 // idleRigWake is one of the five wakes of R3: the issue whose pod it brings back, and the words
 // the task it gives its woken role names that wake with.
@@ -997,8 +956,8 @@ func idleRigDeliveredOnce(t *testing.T, rig *idleWakeRig, issue idleRigIssue, me
 	// A woken pod that goes quiet is released afresh within the rig's idle period, so the
 	// session may have gone again since the message reached it. Such a send is stored and
 	// answered stopped, and raises the wake its pod comes back for, so its record waits for a
-	// pod as well as for the delivery: the wait sets no span of its own (idleRigWaiting). The
-	// send's answer is still read, so an answer that does not decode fails the row.
+	// pod as well as for the delivery: the wait's bound is testwait.Remaining's (idleRigWaiting).
+	// The send's answer is still read, so an answer that does not decode fails the row.
 	idleRigSendAnswerOf(t, body)
 	idleRigEventually(t, "the message sent to "+issue.key+" after the one its wake was for", func() bool {
 		return recorded(after) >= 1
@@ -1010,8 +969,8 @@ func idleRigDeliveredOnce(t *testing.T, rig *idleWakeRig, issue idleRigIssue, me
 }
 
 // idleRigUntil is idleRigEventually at a sender's pace: a second between attempts, so a retry
-// loop that is itself a wake does not send a hundred of them a second. Its one bound is the test
-// binary's deadline, as idleRigEventually's is (idleRigWaiting).
+// loop that is itself a wake does not send a hundred of them a second. Its bound is
+// testwait.Remaining's, as idleRigEventually's is (idleRigWaiting).
 func idleRigUntil(t *testing.T, what string, attempt func() bool) {
 	t.Helper()
 	idleRigWaiting(t, what, time.Second, attempt)
@@ -1027,12 +986,11 @@ func (r *idleWakeRig) awaitTask(issue idleRigIssue, want string) {
 
 // idleRigSettle runs check now and again for the whole of within, so a test that must see
 // nothing happen watches for it rather than reading once and moving on. Its span is the watch
-// itself, where every other wait of the row has no span of its own: it has one caller, the
-// backstop of an issue that waits on another issue, whose claim is that nothing was woken. Each
-// wake tick of the span reads that backstop due and passes over it, and a pass that wakes
-// nothing leaves nothing positive to wait for. Every other wait of the row is for something that
-// does happen, and gives up only at the test binary's deadline less testwait's margin
-// (idleRigWaiting).
+// itself, where every other wait of the row takes testwait.Remaining's bound: it has one caller,
+// the backstop of an issue that waits on another issue, whose claim is that nothing was woken. Each
+// wake tick of the span reads that backstop due and passes over it, and a pass that wakes nothing
+// leaves nothing positive to wait for. Every other wait of the row is for something that does
+// happen, and gives up only at the end of that bound (idleRigWaiting).
 func idleRigSettle(t *testing.T, within time.Duration, check func()) {
 	t.Helper()
 	deadline := time.Now().Add(within)
@@ -1358,7 +1316,7 @@ func idleRigExpiredTreesArchitectRelaunched(t *testing.T, rig *idleWakeRig) {
 // claimReady), and a notice still queued for a root architect its own exit suspended resumes it at
 // the notice's next attempt (the outbox's exitWake). An exit posted before that attempt can be
 // followed by the resume before the exit's answer reaches the rig, so that no read finds the claim
-// suspended and the wait for it runs to the test binary's deadline.
+// suspended and the wait for it runs to the end of testwait.Remaining's bound.
 func idleRigExitedArchitectWoken(t *testing.T, rig *idleWakeRig) {
 	t.Helper()
 	issue := rig.issue(idleRigExitedArchitect)

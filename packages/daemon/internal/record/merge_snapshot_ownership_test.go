@@ -14,9 +14,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// Only the merge task's pull request can supply a planned run's snapshot, even when a sibling's
-// externally merged row is the only one deleted, is on the issue's own branch, or merged later. A
-// missing merge-task row gives no fallback. Generation clears use the plan they leave, not a
+// Only the pull request of a task that merges by itself can supply a planned run's snapshot, even
+// when a needed sibling's externally merged row is the only one deleted, is on the issue's own
+// branch, or merged later. A missing merge-task row gives no fallback. Where no task has needs,
+// each task merges by itself, so a's merged row is a merge of the issue (its control: the release
+// before's one-sink reading, under which no task of such a plan merges and the snapshot stays
+// empty). Generation clears use the plan they leave, not a
 // root's already-written next generation. With no plan tasks the old branch/time ordering still
 // applies, and deleting any row still keeps its clock. PutPullRequest of another pull request on
 // the target's branch deletes no row: every row stays beside it, the snapshot stays as it was, and
@@ -80,7 +83,7 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 		for _, tc := range []struct {
 			name         string
 			noPlan       bool
-			noMergeTask  bool
+			noNeeds      bool
 			rows         []PullRequest
 			target       PullRequest
 			before, want Merge
@@ -93,7 +96,7 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 			{name: "a current merge with unknown time replaces a previous snapshot", rows: []PullRequest{unknownTime}, target: unknownTime,
 				before: previous, want: mergeOf(unknownTime)},
 			{name: "a merge into another issue branch stays excluded", rows: []PullRequest{stacked}, target: stacked, before: previous, want: previous},
-			{name: "plan tasks with no merging task give no fallback", noMergeTask: true, rows: []PullRequest{a}, target: a},
+			{name: "plan tasks with no needs each merge by themselves", noNeeds: true, rows: []PullRequest{a}, target: a, want: mergeOf(a)},
 			{name: "no plan keeps a sole row on another branch", noPlan: true, rows: []PullRequest{c}, target: c, want: mergeOf(c)},
 			{name: "no plan prefers the issue branch to newer rows", noPlan: true, rows: []PullRequest{c, b, a}, target: a, want: mergeOf(a)},
 		} {
@@ -105,7 +108,7 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 					must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 					if !tc.noPlan {
 						needs := []string{"a", "c"}
-						if tc.noMergeTask {
+						if tc.noNeeds {
 							needs = nil
 						}
 						putPlan(t, tx, PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor,

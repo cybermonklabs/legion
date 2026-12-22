@@ -448,11 +448,11 @@ func (r *idleWakeRig) address() string {
 }
 
 // podReady starts the pod's launchers, for the roles the rig gave the issue a claim — the
-// implementer, and each role the rig's configuration defines (cfg.Roles), which no other test of
-// the rig defines — and records where each launcher writes its generations so the role process
-// can be handed its boot token. Every issue of the rig has its implementer's claim; the root
-// architect has a claim only where a subtest starts it (the wakes of a closed tree's root
-// architect, INFRA-5602's s16 and s21, whose woken process must get the message sent to its role
+// implementer, and each role outside Legion's six (claim.IsPlanRoleName), which only a test that
+// records it in the issue's plan gives a claim — and records where each launcher writes its
+// generations so the role process can be handed its boot token. Every issue of the rig has its
+// implementer's claim; the root architect has a claim only where a subtest starts it (the wakes of
+// a closed tree's root architect, whose woken process must get the message sent to its role
 // topic), so its launcher is started too. The seeded issues hold no architect claim, so no other
 // subtest's pod runs a second launcher.
 func (r *idleWakeRig) podReady(pod, uid string, roles map[string]string) {
@@ -464,8 +464,7 @@ func (r *idleWakeRig) podReady(pod, uid string, roles map[string]string) {
 	}
 	wanted := map[string]string{}
 	for role, token := range roles {
-		if role == string(claim.RoleImplementer) || role == string(claim.RoleArchitect) ||
-			slices.ContainsFunc(r.cfg.Roles, func(defined config.Role) bool { return string(defined.Name) == role }) {
+		if role == string(claim.RoleImplementer) || role == string(claim.RoleArchitect) || claim.IsPlanRoleName(claim.Role(role)) {
 			wanted[role] = token
 		}
 	}
@@ -584,8 +583,8 @@ func (r *idleWakeRig) boot() {
 	r.t.Cleanup(transport.CloseIdleConnections)
 	// Every request the rig makes of the daemon carries replyContext's context and no timeout of
 	// the client's own, as every request it makes of the listener does: an answer a loaded machine
-	// makes slow is waited for, and a poll that asks the daemon as it gives up, 30 s before the
-	// test binary's deadline, still has its answer.
+	// makes slow is waited for, and a poll that asks the daemon as it gives up, no later than 30 s
+	// before the test binary's deadline, still has its answer.
 	replies, cancelReplies := replyContext(r.t)
 	r.t.Cleanup(cancelReplies)
 	r.api = &daemon{t: r.t, cfg: r.cfg, ctx: replies, transport: transport, client: &http.Client{Transport: transport},
@@ -673,10 +672,9 @@ func idleRigLogTail(name string) (tail string, omitted int64, err error) {
 	return text, at, nil
 }
 
-// stopDaemon stops the running daemon, if one runs, and waits for its run to return. The wait sets
-// no span of its own (testwait.Receive): a stop a loaded machine makes slow is waited for, and a
-// run that never returns fails by name testwait's margin, the smaller of 30 s and a quarter of
-// -timeout, before the test binary's deadline.
+// stopDaemon stops the running daemon, if one runs, and waits for its run to return with
+// testwait.Receive: a stop a loaded machine makes slow is waited for, and a run that never returns
+// fails by name when testwait.Receive gives up.
 func (r *idleWakeRig) stopDaemon() {
 	r.stopMu.Lock()
 	stop, done := r.stop, r.done
@@ -724,8 +722,8 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	opts.Tokens = idleRigTokens{}
 	// Every role's gh bundle built as the daemon builds it over the boot's reader of a role's App
 	// (appauth.GitHubBundles, opts.RoleApps): the review App's or the implement App's over
-	// liveRepo's owner, the rig's one, so a role the rig's settings define (cfg.Roles) or the
-	// issue's plan defines takes the bundle of its App as each of Legion's roles does.
+	// liveRepo's owner, the rig's one, so a role the issue's plan defines takes the bundle of its
+	// App as each of Legion's roles does.
 	opts.GitHubBundles = appauth.GitHubBundles(idleRigBundleTokens{}, func(repo ghrepo.Repository) bool { return strings.EqualFold(repo.String(), liveRepo) },
 		ghrepo.Renames{}, nil, nil, opts.RoleApps, opts.Log)
 
@@ -773,11 +771,9 @@ func (r *idleWakeRig) toolsDir() string {
 }
 
 // idleRigAppTokens is the package's workflow token source with one thing filled in: each lease's
-// git identity carries an email as well as a login. The daemon asks a role's shim to adopt the
-// working copy under that identity before it prompts it, and shimwire refuses an
-// `adopt-working-copy` whose identity has no email ("adopt-working-copy carries no jj identity"),
-// which loses every prompt. A real App's lease carries `<id>+<login>@users.noreply.github.com`
-// (appauth.GitIdentity).
+// git identity carries an email as well as a login, as a real App's lease carries
+// `<id>+<login>@users.noreply.github.com` (appauth.GitIdentity), which a launch hands its role as
+// its commit identity.
 type idleRigAppTokens struct{ *workflowTokenRecorder }
 
 func (t idleRigAppTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
@@ -892,31 +888,6 @@ func (r *idleWakeRig) newPrompts(issue idleRigIssue) []idleRigMessage {
 		return nil
 	}
 	return prompts[from:]
-}
-
-// adoptionsAhead is every adopt-working-copy frame the issue's role was sent ahead of the task at
-// index i of its prompts: after the task before that one was given, and before that one was.
-func (r *idleWakeRig) adoptionsAhead(issue idleRigIssue, i int) []idleRigAdoption {
-	var ahead []idleRigAdoption
-	for _, adoption := range r.agents.adoptions(issue.key, string(issue.role)) {
-		if adoption.Ahead == i {
-			ahead = append(ahead, adoption)
-		}
-	}
-	return ahead
-}
-
-// newAdoptions is every adopt-working-copy frame the issue's role was sent after the tasks
-// markPrompts counted: the frames ahead of each task newPrompts holds, and any ahead of a task
-// still to come. None of the frames the rig's start brought is among them.
-func (r *idleWakeRig) newAdoptions(issue idleRigIssue) []idleRigAdoption {
-	var since []idleRigAdoption
-	for _, adoption := range r.agents.adoptions(issue.key, string(issue.role)) {
-		if adoption.Ahead >= r.baseline[issue.key] {
-			since = append(since, adoption)
-		}
-	}
-	return since
 }
 
 // quiet back-dates when every claim of the project was last written, so the next pass of the
@@ -1306,18 +1277,18 @@ func (r *idleWakeRig) loggedEntries(msg string) []map[string]any {
 const idleRigPoll = idleRigTick
 
 // idleRigWaiting waits for condition until it holds, asking it once every pace, and fails naming
-// what it waited for. It sets no span of its own: its one bound is the test binary's deadline
-// less testwait's margin (testwait.Remaining), so the work behind a wait, which a loaded runner
-// with every pod of the rig and a launcher for each, a nats-server, a Postgres and an Envoy
+// what it waited for. Its bound is testwait.Remaining's, so the work behind a wait, which a loaded
+// runner with every pod of the rig and a launcher for each, a nats-server, a Postgres and an Envoy
 // listener on it makes slow, is waited for, and a fault (a release that never happens) fails the
 // wait by name before Go's alarm. A condition that asks the listener or the daemon is answered as
 // the wait gives up, because the rig's requests to them end only replySpare, 15 s, before the
-// deadline, after the wait has given up 30 s before it (replyContext).
-// The cost is testwait's own (its package comment): a fault holds the test binary until that
-// moment, and every later wait in the binary begins with the moment passed, asks its question
-// once and fails, where a span of its own once failed one row and left the rest of the binary its
-// time. Each wait once carried such a span (150 s for a pod, a minute for a record), and on a
-// machine at load5 1,100 to 2,000 a pod whose role process registered late outlasted its span.
+// deadline, after the wait has given up, no later than 30 s before it (replyContext).
+// The cost is testwait's own (its package comment): a fault holds its test until the wait ends, and
+// where that end is the deadline less the margin, every later wait in the binary begins with it
+// passed, asks its question once and fails. A span of the wait's own shorter than testwait's, 150 s
+// for a pod or a minute for a record, would fail one row and leave the rest of the binary its time,
+// but on a machine at load5 1,100 to 2,000 a pod whose role process registers late can outlast
+// 150 s.
 // idleRigEventually and idleRigUntil are this wait, each at the pace its callers need.
 func idleRigWaiting(t *testing.T, what string, pace time.Duration, condition func() bool) {
 	t.Helper()

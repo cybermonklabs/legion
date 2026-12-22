@@ -36,7 +36,7 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 // carries (startMarks.roundNamed). Its callers include the entry writer for a move or the release of
 // a retro held for children (StartHeldRetro), and, through start with no mark, the return out of
 // awaiting_children (ReturnFromChildren), the start of each ready task at its first step
-// (startReady), the start again of a stopped task there (startAtFirstStep) and the start the
+// (WriteReadyStart), the start again of a stopped task there (startAtFirstStep) and the start the
 // workflow core makes once a freed agent takes a waiting step (StartWaitedStep), so a move into a
 // phase starts the same things whichever makes it: a held
 // accepting whose pull request merged during the wait goes back on today's path into accepting.
@@ -93,8 +93,9 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 // (record.WaitedStart.Readmission) — a start that waited for its agent or for the join of its
 // task's needs, the return out of awaiting_children of a start a re-admission's held
 // (ReturnFromChildren), the first step of a task a held root's release left waiting at no act
-// (startReady) — else the one a held root's release names on ctx (withReadmission), which begun
-// takes before the join's check, so it keeps it through a wait for the join or for its agent,
+// (WriteReadyStart, readyReason) — else the one a held root's release names on ctx
+// (withReadmission), which begun takes before the join's check, so it keeps it through a wait for
+// the join or for its agent,
 // else, for the first step's start of a generation a re-admission opened — the move out of
 // admitted, whose phase the wait keeps (record.WaitedStart.StepWaitFrom) — that re-admission
 // (record.Issue.Readmitted), read when the start is made. Every other start names none.

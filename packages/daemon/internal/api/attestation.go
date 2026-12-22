@@ -37,6 +37,16 @@ func (p completionPosition) attestationPlace() record.TaskPlace {
 // completion at the recorded head the core takes, would otherwise send a read no core accepts
 // (INFRA-9239).
 func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, head string, role claim.Role) (*intake.AttestationRead, bool) {
+	if read := p.run.AuxiliaryRead; read != nil {
+		if head != read.Head {
+			s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_OLD_HEAD", "The report must name the tested head of its extra attestation run.")
+			return nil, false
+		}
+		// This run delivers exact commits to read independently, not a new ancestry claim
+		// about the attester's already-merged branch.
+		return &intake.AttestationRead{Task: p.task, Position: p.run.Ref.Position(), Entry: p.run.Entry.Entry,
+			Head: read.Head, Inputs: read.Inputs}, true
+	}
 	if p.plan == nil || !p.plan.TaskAttestations || p.at.Kind != record.PlaceStep {
 		return nil, true
 	}

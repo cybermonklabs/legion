@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -26,11 +27,11 @@ import (
 // held from reviewing whose review round is already decided (retryPhase -> settleRound ->
 // Engine.transition), which the "retry" row drives.
 //
-// A parent held before its retro cannot meet another task running its agent: only the unique sink
-// (StoredPlan.MergingTask) has a retro, every other task is needed by it, and issuePhaseOfTasks
-// leaves record.HeldForChildren false while another task runs or is held at an earlier phase, so
-// no record the daemon writes stands such a parent held for its children with x running on k,
-// and StartHeldRetro, which starts only a parent that stands so, has no row.
+// A parent held before its retro cannot meet another task running its agent: only a task that
+// merges by itself (StoredPlan.MergesTask) has a retro, and issuePhaseOfTasks leaves
+// record.HeldForChildren false while another task runs or is held at an earlier phase, so no
+// record the daemon writes stands such a parent held for its children with x running on k, and
+// StartHeldRetro, which starts only a parent that stands so, has no row.
 //
 // The fault it catches is any start of a step that the workflow core does not decide (its
 // controls: Engine.startAtFirstStep or Engine.transition calling a copy of Engine.start that makes
@@ -43,7 +44,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 	startWaiting := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 		t.Helper()
 		onTask(t, pool, engine, key, "x", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-			return engine.startReady(ctx, tx, s.issue, s.plan, "", "the plan has a waiting task")
+			return engine.ready(ctx, tx, s.issue, coreworkflow.ReadyVersion, "", "", "", "the plan has a waiting task")
 		})
 		joinsEnd(t, pool, engine, key)
 	}

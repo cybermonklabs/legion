@@ -4,7 +4,7 @@ import Cores.Workflow.DoneKept
 # A passed task left with no attester is made done with no attestation (LEGION, 2026-12-18 02:10Z)
 
 A later plan version can remove the last attester of a passed task: drop the attester task, or retype its tester step to
-an implementer step, while that attester waits or is stopped (`plan_given.go:335-338`, taken on Postgres). Once the
+an implementer step, while that attester waits or is stopped. Once the
 task's own head's read stands, the next settle makes it done with no attestation row, since `taskAttested` holds where
 no attester is left (`core/workflow/attest.go:1087-1113`, `936-970`).
 
@@ -15,9 +15,6 @@ One settle makes `t` done, and the state holds no attestation (`evidence = []`).
 `t` among its attested inputs, so `DoneOnly.AttestedByAll` holds with nothing to check (`dropped_done`,
 `retyped_done`). The control, which the same instrument reads: with the attester `q` kept (its tester step attests and
 reads `t`, and `q` waits for its attestation), the same settle leaves `t` passed (`kept_passed`).
-
-LEGION's p-attest refuses such a plan version once it adds R14's "an implementation task no step attests"; this witness
-becomes that change's planted fault.
 -/
 
 namespace Workflow.Witnesses.DoneUnattested

@@ -37,6 +37,46 @@ func TestStepTree(t *testing.T) {
 	}
 }
 
+// The retro-held notice names the role of the task's retro, else of its last implementation step,
+// not the implementer by name: here "coder", on the line with a retro and on the line of the retro
+// beside the merge. The hold is a root resting on the issue's approval (Resting), the one
+// acceptance hold that still holds the retro and tells retro-held (holdsStart, holdRetro); #11517
+// made an issue beneath in the workflow and an open child wait in awaiting_children instead, which
+// tells no retro-held, so a case held by Beneath finds no notice to read.
+func TestRetroHeldNoticeNamesTheLastImplementationRole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		besideMerge bool
+	}{
+		{name: "retro phase"},
+		{name: "beside the merge", besideMerge: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := with(atReviewing(DecisionApproved, "h2"), func(s *State) {
+				s.Resting = []RestingRoot{{Key: "LEG-20", Steps: []string{"spec"}, Phase: Implementing}}
+				line := s.Tasks[0].Line
+				line[1].Role = "coder"
+				if tc.besideMerge {
+					s.Tasks[0].Line = slices.Delete(line, 4, 5)
+				} else {
+					line[4].Role = "coder"
+				}
+			})
+			_, effects := Step(s, NewReport(200, reviewerReport()))
+			for _, effect := range effects {
+				if effect.Kind == EffectNotice && effect.Notice.Kind == NoticeRetroHeld {
+					if got := effect.Notice; got.Role != "coder" || got.Phase != Retro || got.To != owner {
+						t.Fatalf("retro-held notice = %+v, want coder's retro told to %s", got, owner)
+					}
+					return
+				}
+			}
+			t.Fatalf("no retro-held notice in %+v", effects)
+		})
+	}
+}
+
 // The words the tree's texts share with the daemon's other texts are the daemon's.
 func TestTheTreeWordsAreTheDaemons(t *testing.T) {
 	t.Parallel()
@@ -203,7 +243,7 @@ func treeSequences() []sequence {
 		return step{NewReport(200, reviewerReport()), next, []Effect{
 			reviewFinished,
 			{ID: 2, Kind: EffectAwaitChildren, Owe: Owe{Claim: token, Role: role, Task: "a", Place: 5, Phase: to, Report: reviewHandoff()},
-				Children: []OpenChild{child}},
+				Notice: Notice{Why: "a review approved the head"}, Children: []OpenChild{child}},
 			{ID: 3, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeAwaitingChildren, Task: "a", Place: 5, Role: Architect,
 				Phase: Reviewing, Summary: "reviewed", Why: words}},
 			reviewerEnd(4, ResultPassed, 0),
@@ -256,7 +296,7 @@ func treeSequences() []sequence {
 	})
 	retroBy := func(claim, key string) Report {
 		return Report{Key: key, Claim: claim, Role: Implementer, Task: "b", Generation: 3, Serving: 3, Entry: 1, Commit: "h2", Summary: "retro",
-			Rating: 4, Reason: "fit", MustRate: true}
+			Rating: 4, Reason: "fit"}
 	}
 	const notTheOwner = "LEG-7/implementer is a claim of the implementer of LEG-7, and LEG-7/architect works its step: only that claim's completion reports the step; this completion changed nothing"
 	ownersRetroUnstarted := with(auditedBy, func(s *State) { s.Tasks[0].At = 2 })

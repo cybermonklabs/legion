@@ -483,9 +483,8 @@ func runningLegion(t *testing.T) int {
 		_ = probe.Process.Kill()
 		_, _ = probe.Process.Wait()
 	})
-	// The exec is waited for with no span of its own, only what is left of the test binary's
-	// deadline less 30 s (testwait.Bounded): a loaded machine's slow exec passes.
-	if !testwait.Holds(testwait.Bounded(t, 1<<60, 30*time.Second), testwait.Poll, func() bool { return registry.Alive(probe.Process.Pid) }) {
+	// The exec is waited for with testwait.Remaining: a loaded machine's slow exec passes.
+	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool { return registry.Alive(probe.Process.Pid) }) {
 		t.Fatalf("the probe at %s never exec'd", path)
 	}
 	return probe.Process.Pid
@@ -699,15 +698,15 @@ func startOnDescriptor(t *testing.T, config string, descriptor *os.File) (int, s
 		_ = command.Wait()
 		close(exited)
 	}()
-	// The exit is waited for with no span of its own, only what is left of the test binary's
-	// deadline less 30 s (testwait.Bounded): a loaded machine's slow start passes, and one that
-	// never exits is killed and fails by name.
+	// The exit is waited for with testwait.Context: a loaded machine's slow start passes, and one
+	// that never exits, or that starts with the binary's margin already spent, is killed and fails
+	// by name.
 	select {
 	case <-exited:
-	case <-time.After(testwait.Bounded(t, 1<<60, 30*time.Second)):
+	case <-testwait.Context(t).Done():
 		_ = command.Process.Kill()
 		<-exited
-		t.Fatalf("legion start did not exit 30s before the test binary's deadline; stderr = %q", stderr.String())
+		t.Fatalf("legion start did not exit before its testwait bound expired; stderr = %q", stderr.String())
 	}
 	return command.ProcessState.ExitCode(), stderr.String()
 }
@@ -2214,39 +2213,31 @@ func TestConfigCheckRefusesARequestItCannotRender(t *testing.T) {
 // and a made-up user name, password and signature in a private tarball URL's userinfo and query
 // are not printed. When worker_backends runs any role on Claude Code, the line gains one sentence
 // naming those roles, whose plugin is the worker image's and never an install: Legion's phase
-// workers in the order the workflow reaches them, then each role of the deployment in the file's
-// order.
+// workers in the order the workflow reaches them.
 func TestConfigCheckNamesTheResolvedPluginPair(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState); it sets the package variables piEnvoyVersion and piLegionVersion.
 	legionState(t)
 	const claudeSentence = ". Claude Code runs implementer, tester, whose plugin is the worker image's: " +
 		"a plugin-contract change for such a role is answered by a new image, not by an install."
 	const claudeRoles = "worker_backends: {implementer: claude, tester: claude}\n"
-	const checkerRole = "roles: {checker: {type: testing, prompt_file: checker.md, model: checker-model}}\n"
 	// Built from its parts, so that no source line holds a URL with a password.
 	const pluginCredential = "madeUpPluginUser0123:madeUpPluginPassword0123"
 	const pluginSignature = "madeUpSignature0123"
 	const privateURL = "https://" + pluginCredential + "@cache.example/pi-legion.tgz?X-Amz-Signature=" + pluginSignature
-	for _, tc := range []struct{ name, extra, legion, envoy, roles, want string }{
-		{"the file's own pair", "    plugins: {pi_legion: 9.7.0, pi_envoy: 9.6.1}\n", "", "", "",
+	for _, tc := range []struct{ name, extra, legion, envoy, want string }{
+		{"the file's own pair", "    plugins: {pi_legion: 9.7.0, pi_envoy: 9.6.1}\n", "", "",
 			"plugins: @sjawhar/pi-legion 9.7.0 @sjawhar/pi-envoy 9.6.1 (from legion.yaml)\n"},
-		{"a private tarball URL, printed without its credential", "    plugins: {pi_legion: \"" + privateURL + "\", pi_envoy: 9.6.1}\n", "", "", "",
+		{"a private tarball URL, printed without its credential", "    plugins: {pi_legion: \"" + privateURL + "\", pi_envoy: 9.6.1}\n", "", "",
 			"plugins: @sjawhar/pi-legion " + api.PluginSourceOf(privateURL) + " @sjawhar/pi-envoy 9.6.1 (from legion.yaml)\n"},
-		{"the binary's linked pair, the file setting none", "", "9.7.0", "9.6.1", "",
+		{"the binary's linked pair, the file setting none", "", "9.7.0", "9.6.1",
 			"plugins: @sjawhar/pi-legion 9.7.0 @sjawhar/pi-envoy 9.6.1 (from the binary)\n"},
-		{"the file's pair wins over the binary's", "    plugins: {pi_legion: 9.7.1, pi_envoy: 9.6.2}\n", "9.7.0", "9.6.1", "",
+		{"the file's pair wins over the binary's", "    plugins: {pi_legion: 9.7.1, pi_envoy: 9.6.2}\n", "9.7.0", "9.6.1",
 			"plugins: @sjawhar/pi-legion 9.7.1 @sjawhar/pi-envoy 9.6.2 (from legion.yaml)\n"},
-		{"the Claude Code roles' plugin is the image's", "    plugins: {pi_legion: 9.7.0, pi_envoy: 9.6.1}\n" + claudeRoles, "", "", "",
+		{"the Claude Code roles' plugin is the image's", "    plugins: {pi_legion: 9.7.0, pi_envoy: 9.6.1}\n" + claudeRoles, "", "",
 			"plugins: @sjawhar/pi-legion 9.7.0 @sjawhar/pi-envoy 9.6.1 (from legion.yaml)" + claudeSentence + "\n"},
-		{"the Claude Code roles are named beside the gap too", claudeRoles, "", "", "",
+		{"the Claude Code roles are named beside the gap too", claudeRoles, "", "",
 			"plugins: none — set runtime.kubernetes.plugins or run a release build; " +
 				"a daemon that knows none relaunches no process on another plugin contract" + claudeSentence + "\n"},
-		{"a role of the deployment on Claude Code is named", checkerRole + "worker_backends: {implementer: claude, checker: claude}\n", "", "",
-			"roles.checker: type testing, model checker-model, App review, prompt <dir>/checker.md\n",
-			"plugins: none — set runtime.kubernetes.plugins or run a release build; " +
-				"a daemon that knows none relaunches no process on another plugin contract" +
-				". Claude Code runs implementer, checker, whose plugin is the worker image's: " +
-				"a plugin-contract change for such a role is answered by a new image, not by an install.\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			linkedLegion, linkedEnvoy := piLegionVersion, piEnvoyVersion
@@ -2254,20 +2245,10 @@ func TestConfigCheckNamesTheResolvedPluginPair(t *testing.T) {
 			piLegionVersion, piEnvoyVersion = tc.legion, tc.envoy
 
 			config := kubernetesCheckConfig(t, tc.extra)
-			dir := filepath.Dir(config)
-			if err := os.WriteFile(filepath.Join(dir, "checker.md"), []byte("You check the change.\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
 			var out, errb bytes.Buffer
 			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-			secretsGap := "" // the fixture's broker, which dispatch_url needs, closes the secrets row
-			ok := demoCheckConfigOK
-			if tc.roles != "" {
-				// The role's model is the one model the file lists.
-				ok = strings.TrimSuffix(ok, modelsNoneLine) + "models: checker-model\n"
-			}
-			want := ok + strings.ReplaceAll(tc.roles, "<dir>", dir) + secretsGap + defaultCacheLine + tc.want
+			want := demoCheckConfigOK + defaultCacheLine + tc.want
 			if code != 0 || out.String() != want || errb.Len() != 0 {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 			}
@@ -2905,6 +2886,16 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 		`"tasks":[{"id":"a","state":"running","needs":[],"kind":"step","position":2,"phase":"reviewing","role":"reviewer","counts":{"pass":1,"rounds":0},` +
 		`"pullRequest":{"repo":"acme/widgets","number":1312,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved"},` +
 		`"mergeWait":` + sameHeadWait + `}],"mergeWait":` + sameHeadWait + `}`
+	// Two tasks that each merge by themselves, each with its own wait; the issue carries none.
+	olderTaskWait := `{"waitsOn":"` + linkedHead + `","mergeState":"blocked","stateReadAt":"2026-10-19T09:20:00Z",` +
+		`"headUpdatedAt":"2026-10-18T10:00:00Z","checkRuns":1}`
+	twoMergingTasks := `"LEGION-217":{"key":"LEGION-217","generation":1,"phase":"reviewing","status":"needs_review",` +
+		`"pullRequests":[{"repo":"acme/widgets","number":1320,"head":"` + ownHead + `","state":"open","task":"a","linked":false},` +
+		`{"repo":"acme/widgets","number":1321,"head":"` + linkedHead + `","state":"open","task":"b","linked":false}],` +
+		`"tasks":[{"id":"a","state":"running","needs":[],"kind":"step","position":2,"phase":"reviewing","role":"reviewer","counts":{"pass":1,"rounds":0},` +
+		`"pullRequest":{"repo":"acme/widgets","number":1320,"head":"` + ownHead + `","state":"open"},"mergeWait":` + sameHeadWait + `},` +
+		`{"id":"b","state":"running","needs":[],"kind":"step","position":2,"phase":"reviewing","role":"reviewer","counts":{"pass":1,"rounds":0},` +
+		`"pullRequest":{"repo":"acme/widgets","number":1321,"head":"` + linkedHead + `","state":"open"},"mergeWait":` + olderTaskWait + `}]}`
 	for _, tc := range []struct {
 		name, issues, want string
 	}{
@@ -2957,6 +2948,11 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 			name:   "the merging task names its own pull request when two share a head",
 			issues: `{` + waitsOnMergingTask + `}`,
 			want:   "merge waits: 1; the oldest head, LEGION-216 #1312, head aaaaaaa, GitHub said behind, read 2026-10-19T09:15:00Z\n",
+		},
+		{
+			name:   "two tasks that each merge wait once each, and the older head names its own task's pull request",
+			issues: `{` + twoMergingTasks + `}`,
+			want:   "merge waits: 2; the oldest head, LEGION-217 #1321, head bbbbbbb, GitHub said blocked, read 2026-10-19T09:20:00Z\n",
 		},
 		{name: "none waiting", issues: `{` + working + `}`, want: "merge waits: none\n"},
 		{name: "no issues", issues: `{}`, want: "merge waits: none\n"},
@@ -4186,7 +4182,9 @@ func TestPlainStatePrintsNoControlCharacterOfAGiveUp(t *testing.T) {
 // nobody has finished for (api.Admission.Blocked): each by issue and what it waits on, roots and
 // held children alike, and a started issue that gave its slot back for the wait, on one line
 // however many there are; with none the line says
-// so. Nothing here is the daemon's to clear, so the line names them and stops.
+// so. Nothing here is the daemon's to clear, so the line names them and stops. An issue in a
+// blocked_by cycle is named with ` cycle <issue>` after what it waits on, and the row beside it
+// that names no cycle prints its blockers alone.
 func TestPlainStateNamesWhatLegionIsBlockedOn(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	// Each case serves a state the daemon serves: every issue its admission block names has its
@@ -4235,6 +4233,20 @@ func TestPlainStateNamesWhatLegionIsBlockedOn(t *testing.T) {
 			held:    heldByLink,
 			issues:  `{` + running + `,` + heldChild + `}`,
 			want:    "blocked on Dispatch links: 1 — LEGION-209 waits on LEGION-300\n",
+		},
+		{
+			// LEGION-211 waits in the line for its open Dispatch child LEGION-212, a backlog child
+			// the daemon has not recorded, whose own blocked_by link names LEGION-211: a cycle,
+			// which the child's row names (record.ChildWaitRows) and the parent's row does not.
+			name:    "a blocked_by cycle",
+			active:  `[]`,
+			waiting: `["LEGION-211"]`,
+			trees:   `["LEGION-211"]`,
+			blocked: `[{"issue":"LEGION-211","blockedBy":["LEGION-212"]},` +
+				`{"issue":"LEGION-212","blockedBy":["LEGION-211"],"cycle":"LEGION-211"}]`,
+			held:   `[]`,
+			issues: `{` + queuedRoot + `}`,
+			want:   "blocked on Dispatch links: 2 — LEGION-211 waits on LEGION-212; LEGION-212 waits on LEGION-211 cycle LEGION-211\n",
 		},
 		{name: "none", active: `[]`, waiting: `[]`, trees: `[]`, blocked: `[]`, held: `[]`, issues: `{}`, want: "blocked on Dispatch links: none\n"},
 	} {

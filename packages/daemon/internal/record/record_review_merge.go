@@ -55,6 +55,16 @@ type ReviewDecision struct {
 	ToldStuck      []StuckTold          `json:"toldStuck,omitempty"`
 	Person         bool                 `json:"person,omitempty"`
 	DeferredStuck  *DeferredReviewStuck `json:"deferredStuck,omitempty"`
+	// PullRequest names the pull request the reviewer row's decision read at Head.
+	PullRequest *StepPullRequest `json:"pullRequest,omitempty"`
+}
+
+// PullRequestAt returns the recorded provenance for head, if the decision names it.
+func (d *ReviewDecision) PullRequestAt(head string) *StepPullRequest {
+	if d == nil || head == "" || d.Head != head {
+		return nil
+	}
+	return d.PullRequest
 }
 
 // DeferredReviewStuck identifies the completed handoff whose undecided-round notice is waiting

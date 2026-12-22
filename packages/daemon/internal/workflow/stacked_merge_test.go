@@ -173,7 +173,7 @@ func TestAMergeIntoAProjectBaseIsTheIssuesMerge(t *testing.T) {
 						Source: record.PlanSourceOwner, GivenBy: stackedArchitect(t, root), GivenAt: time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)}
 					task := record.PlanTask{Issue: child, Generation: 1, Task: "default", PlanVersion: 1, Branch: "legion/ACME-1",
 						BlockText: "Build it.", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceMerge}}
-					step := record.PlanStep{Issue: child, Generation: 1, Task: "default", Position: 1, Role: "implementer", Type: "implementing"}
+					step := record.PlanStep{Issue: child, Generation: 1, Task: "default", Position: 1, Role: "implementer", Type: "implementation"}
 					return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, []record.PlanStep{step})
 				})
 				seedPR(t, pool, record.PullRequest{Issue: child, Repo: repo, Number: 44, Branch: tc.base,

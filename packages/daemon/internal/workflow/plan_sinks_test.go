@@ -79,6 +79,7 @@ func seedSinks(t *testing.T, pool *pgxpool.Pool, tc sinksCase) (*Engine, *locked
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: tc.passed, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, needs: tc.bNeeds,
 			state: record.TaskRunning, place: stepPlace(1)})
+	markedAsTheUpgradeMarks(t, pool, root.Key, root.Generation)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
 		if tc.attests {
@@ -206,14 +207,14 @@ func TestAPlanOfOneSinkStillMoves(t *testing.T) {
 	}
 }
 
-// The hold cannot deadlock, and its words name a version the plan's rules take. The issue held for
-// its plan's unrecorded needs is refused a completion whose words name the stored tasks, a and b,
-// say that none of them has needs, and keep each with no needs while adding one task that needs a
-// and b. The version an architect would write from the plan's document, in which b needs a, is
-// refused: b is running, and a later version can change only its text. The version the words
-// name, a and b kept with no needs and c needing a and b, is taken and ends the hold, and b's
-// completion, refused while the hold stood and left unspent, is taken when sent again: b is done
-// at its last step, no longer the issue's merge, and c, whose needs are then done, starts.
+// The hold cannot deadlock, and its words say what ends it. The issue held for its plan's
+// unrecorded needs is refused a completion whose words name the stored tasks, a and b, say that
+// the version was stored before Legion recorded needs, and name the new version its architect
+// registers. The version an architect would write from the plan's document, in which b needs a, is
+// refused: b is running, and a later version can change only its text. A version that keeps a and
+// b with no needs and adds c needing a and b is taken and ends the hold, and b's completion,
+// refused while the hold stood and left unspent, is taken when sent again: b is done at its last
+// step, needed by c and so merging no more, and c, whose needs are then done, starts.
 func TestAVersionOfOneSinkEndsTheHoldAndTheRefusedCompletionIsTaken(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -223,8 +224,8 @@ func TestAVersionOfOneSinkEndsTheHoldAndTheRefusedCompletionIsTaken(t *testing.T
 		t.Fatalf("b's implementer's completion before the version = %+v (refusal %+v), want refused %s; the issue: %s",
 			result, result.Refusal, sinksHeldCode, sinksSeen(t, pool, engine, root.Key))
 	}
-	for _, says := range []string{"holds 2 tasks (a, b) and records no needs for any of them",
-		"keeps every task of version 1 with its steps and no needs", "adds one new task that needs a and b"} {
+	for _, says := range []string{"holds 2 tasks (a, b) and was stored before Legion recorded the needs of a plan's tasks",
+		"registers a new version of the plan (register_plan)", "That version ends the hold."} {
 		if !strings.Contains(result.Refusal.Message, says) {
 			t.Fatalf("the refusal says %q, want it to name the version that keeps the stored needs: %q", result.Refusal.Message, says)
 		}
@@ -307,14 +308,14 @@ func TestTheWriteThatFirstDerivesTheHoldBeginsIt(t *testing.T) {
 	}
 }
 
-// The hold of a plan's tasks that no task needs stands only while the issue's change has not
-// merged (record.ChangeMerged), and never where one of them takes the issue's merge
-// (record.MergingTaskOf). An issue in verifying has merged its change, and a version registered
-// there is kept as a request rather than written, so a hold there could not end; an issue at its
-// merge whose one such task there has every other done merges that task. Of a plan of two such
-// tasks, a done and b at its merge, running or done with the issue's own state verifying, neither
-// issue is held: the hold answers no refusal, the issue stands where its tasks put it, nobody is
-// told and no line is logged.
+// The hold of a plan stored before intake recorded needs stands only while the issue's change has
+// not merged (record.ChangeMerged), and never where one of its tasks takes the issue's merge
+// (record.HeldPlanTakesMerge). An issue in verifying has merged its change, and a version
+// registered there is kept as a request rather than written, so a hold there could not end; an
+// issue at its merge whose one such task there has every other done merges that task. Of such a
+// plan of two tasks, marked as the upgrade marks it (markedAsTheUpgradeMarks), a done and b at its
+// merge, running or done with the issue's own state verifying, neither issue is held: the hold
+// answers no refusal, the issue stands where its tasks put it, nobody is told and no line is logged.
 func TestAnIssuePastItsMergeIsNotHeldForItsPlansSinks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -335,6 +336,7 @@ func TestAnIssuePastItsMergeIsNotHeldForItsPlansSinks(t *testing.T) {
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone, place: stepPlace(1)},
 				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: tc.b,
 					place: record.TaskPlace{Kind: record.PlaceMerge}})
+			markedAsTheUpgradeMarks(t, pool, root.Key, root.Generation)
 			// No boot pass runs first (factTx, not applyInTx): b at its merge has no merger's run,
 			// whose claim the boot's open of uncounted runs would need.
 			var held bool
@@ -377,12 +379,11 @@ func TestAnIssuePastItsMergeIsNotHeldForItsPlansSinks(t *testing.T) {
 	}
 }
 
-// The merge of the one task at its merge moves its issue on, on a plan of two tasks that no task
-// needs: a done, and b at its merge with its merger's run open. GitHub's merge of b's own pull
-// request is the issue's merge (record.StoredPlan.MergingTask takes b, the one such task at its
-// merge, a being done), so the issue leaves merging for verifying or done, unheld. Before, no task
-// of such a plan merged, so the merge of b's pull request was no merge of the issue and the issue
-// stood at merging with nothing left to move it.
+// The merge of the one task at its merge moves its issue on, on a plan of two tasks stored before
+// needs were recorded (markedAsTheUpgradeMarks): a done, and b at its merge with its merger's run
+// open. GitHub's merge of b's own pull request is the issue's merge (record.HeldPlanTakesMerge gives
+// b, the one such task at its merge, a being done, the issue's merge), so the issue leaves merging
+// for verifying or done, unheld.
 func TestTheMergeOfTheOneTaskAtItsMergeMovesItsIssueOn(t *testing.T) {
 	t.Parallel()
 	pool, engine := migratedPool(t), returnEngine()
@@ -391,6 +392,7 @@ func TestTheMergeOfTheOneTaskAtItsMergeMovesItsIssueOn(t *testing.T) {
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskRunning,
 			place: record.TaskPlace{Kind: record.PlaceMerge}})
+	markedAsTheUpgradeMarks(t, pool, root.Key, root.Generation)
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().DeletePullRequest(t.Context(), tx, root.Repo, 42) })
 	seedTaskPRs(t, pool, root.Key, "a", "b")
 	merger := seedReleasedAgent(t, pool, root.Key, claim.RoleMerger, claim.NumberedAgentName(claim.RoleMerger, claim.FirstAgentNumber))
@@ -425,6 +427,7 @@ func seedMergeShape(t *testing.T, shape mergeShape) (*pgxpool.Pool, *Engine, rec
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Merging)
 	seedTasks(t, pool, root.Key, root.Generation, shape.tasks...)
+	markedAsTheUpgradeMarks(t, pool, root.Key, root.Generation)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
 		if shape.attests {
@@ -461,6 +464,23 @@ func seedMergeShape(t *testing.T, shape mergeShape) (*pgxpool.Pool, *Engine, rec
 	return pool, engine, root, mergers
 }
 
+// markedAsTheUpgradeMarks marks the plan of key at generation as stored before intake recorded
+// needs (issue_plans.needs_unrecorded) where the upgrade would (store migration
+// 20261222060122_plan_needs_recorded): its version in force with two or more task rows and every
+// needs array empty. The seeds above write such rows directly, as a plan the release before stored.
+func markedAsTheUpgradeMarks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `update issue_plans p set needs_unrecorded = true
+			where p.issue = $1 and p.generation = $2
+			and p.version = (select max(n.version) from issue_plans n where n.issue = p.issue and n.generation = p.generation)
+			and (select count(*) from plan_tasks t where t.issue = p.issue and t.generation = p.generation) >= 2
+			and not exists (select 1 from plan_tasks t where t.issue = p.issue and t.generation = p.generation and cardinality(t.needs) > 0)`,
+			key, int64(generation))
+		return err
+	})
+}
+
 // atMerge is task id, one implementer's step of an agent of its own, standing at its merge in state.
 func atMerge(id string, state record.TaskState, needs ...string) planTask {
 	return planTask{id: id, steps: []string{"implementer"}, agents: []claim.Agent{claim.Agent("implementer-" + id)}, needs: needs,
@@ -489,20 +509,19 @@ func heldForSinks(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, when st
 	}
 }
 
-// (a) Two tasks that no task needs, each at its merge: neither takes the issue's merge
-// (record.MergingTaskOf), so the issue is held at merging, its architect told, and no merger starts
-// (LEGION's ruling of 2026-12-20). Before, the issue stood at merging unheld, and a merger started
-// for a merge that was not the issue's.
+// (a) Two tasks of a plan stored before needs were recorded, each at its merge: neither takes the
+// issue's merge (record.HeldPlanTakesMerge), so the issue is held at merging, its architect told,
+// and no merger starts (LEGION's ruling of 2026-12-20).
 func TestTwoTasksThatNoTaskNeedsAtTheirMergesStartNoMerger(t *testing.T) {
 	t.Parallel()
 	pool, engine, root, _ := seedMergeShape(t, mergeShape{tasks: []planTask{atMerge("a", record.TaskRunning), atMerge("b", record.TaskRunning)}})
 	heldForSinks(t, pool, engine, root.Key, "after the boot", phase.Merging)
 }
 
-// (b) One task that no task needs at its merge while another has work: here a's steps passed and a
+// (b) One task of such a plan at its merge while another has work: here a's steps passed and a
 // waits, on a run of task attestation, so the issue stands at merging and b does not take its merge
-// (record.MergingTaskOf). The issue is held at merging, its architect told, and no merger starts.
-// Before, it stood at merging unheld.
+// (record.HeldPlanTakesMerge). The issue is held at merging, its architect told, and no merger
+// starts.
 func TestOneTaskAtItsMergeWhileAnotherHasWorkStartsNoMerger(t *testing.T) {
 	t.Parallel()
 	pool, engine, root, _ := seedMergeShape(t, mergeShape{attests: true, tasks: []planTask{atStep("a", record.TaskPassed), atMerge("b", record.TaskRunning)}})
@@ -711,9 +730,9 @@ func TestAnOperatorRestartOfARoleOfAPlanOfTwoSinksAnswersTheHold(t *testing.T) {
 // whole fact, which intake would give up within the hour (its giveUpDue), losing what the fact
 // carried. The held plan is waitingSteps' with every needs array emptied (record.NeedsUnrecorded),
 // and d's join names no needs, as such a plan's join does; the version that ends the hold keeps
-// every started task with no needs and gives z, never started, the needs of the four others. The
-// control is waitingSteps' own plan, whose needs are recorded, z needing m, y and d: its join end
-// starts d's tester at once.
+// every started task with no needs, y with its own tester as waitingSteps stores it, and gives z,
+// never started, the needs of the four others. The control is waitingSteps' own plan, whose
+// needs are recorded, z needing m, y and d: its join end starts d's tester at once.
 func TestAStartOfAHeldIssueWaitsForTheVersionThatEndsTheHold(t *testing.T) {
 	t.Parallel()
 	joined := func(root record.Issue, needs ...string) intake.TaskJoined {
@@ -728,6 +747,10 @@ func TestAStartOfAHeldIssueWaitsForTheVersionThatEndsTheHold(t *testing.T) {
 			if err == nil && tag.RowsAffected() != 2 {
 				err = fmt.Errorf("emptied the needs of %d tasks of %s, want d's and z's", tag.RowsAffected(), root.Key)
 			}
+			if err != nil {
+				return err
+			}
+			_, err = tx.Exec(t.Context(), `update issue_plans set needs_unrecorded = true where issue = $1 and generation = $2`, root.Key, int64(root.Generation))
 			return err
 		})
 		rebooted(t, pool)
@@ -763,8 +786,8 @@ func TestAStartOfAHeldIssueWaitsForTheVersionThatEndsTheHold(t *testing.T) {
 			t.Fatalf("the tester's starts of the held %s after a boot = %+v, want none until the version", root.Key, starts)
 		}
 		mustTake(t, "the version that ends the hold", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
-			keyed(t, "c", "", []string{"reviewer"}), keyed(t, "m", "", []string{"implementer:k"}), keyed(t, "y", "", []string{"implementer:k"}),
-			keyed(t, "d", "", []string{"tester"}), keyed(t, "z", "", []string{"implementer"}, "c", "m", "y", "d"))))
+			keyed(t, "c", "", []string{"reviewer"}), keyed(t, "m", "", []string{"implementer:k"}), keyed(t, "y", "", []string{"implementer:k", "tester:y"}),
+			keyed(t, "d", "", []string{"tester"}), keyed(t, "z", "", []string{"implementer", "tester:zt"}, "c", "m", "y", "d"))))
 		if issue := issueOf(t, pool, engine, root.Key); issue.Phase == phase.Held {
 			t.Fatalf("%s after the version stands %s, want the hold ended", root.Key, sinksSeen(t, pool, engine, root.Key))
 		}

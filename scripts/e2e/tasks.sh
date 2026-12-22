@@ -234,12 +234,13 @@ control_edit() {
   edit_file='' edit_function='' edit_old='' edit_new=''
   case "$1" in
     joined-needs-attested)
-      # workflow's needsDone, which startReady asks before it starts a waiting task: a need counts
-      # only once it is done, as under the rules before task attestations, not at the pass of its
-      # own steps, so c, whose attestation alone makes a and b done, never starts.
-      edit_file=packages/daemon/internal/workflow/tasks.go edit_function=needsDone
-      edit_old=$'\t\tif row, ok := stored.TaskOf(need); !ok || row.State != record.TaskDone && !(stored.TaskAttestations && row.State == record.TaskPassed) {'
-      edit_new=$'\t\tif row, ok := stored.TaskOf(need); !ok || row.State != record.TaskDone {'
+      # core/workflow's needLets, which the core's NeedsDone asks for each need before it selects a
+      # waiting task: a need that does not merge counts only once it is done, as under the rules
+      # before task attestations, not at the pass of its own steps, so c, whose attestation alone
+      # makes a and b done, never starts.
+      edit_file=packages/daemon/internal/core/workflow/ready.go edit_function=needLets
+      edit_old=$'\t\treturn isDone(need) || s.Attests && need.State == TaskPassed'
+      edit_new=$'\t\treturn isDone(need)'
       ;;
     joined-return-both)
       # workflow's returnAttested, the return of the inputs a failed step of a task that attests

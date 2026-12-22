@@ -24,7 +24,7 @@ func beforeRejoin(linked bool) State {
 		Tasks: []Task{
 			{ID: "a", Line: []LineStep{impl}, At: 1, State: TaskPassed, Pass: 1, PassedHead: "a1", JoinedHead: "a1",
 				JoinedInputs: []Input{{Key: "head:a", Head: "a1"}}, PullState: PullRequestOpen, PullHead: "a1"},
-			{ID: "c", Line: []LineStep{review}, At: 1, State: TaskRunning, Needs: []string{"a"}, Wait: WaitAttestation,
+			{ID: "c", Line: []LineStep{review}, At: 1, State: TaskRunning, Needs: []string{"a"}, AttestationTargets: []string{"a"}, Wait: WaitAttestation,
 				JoinedHead: "c1", JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1, PullState: PullRequestOpen, PullHead: "c1"},
 		},
 		Runs: []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Entry: 2, Given: true},

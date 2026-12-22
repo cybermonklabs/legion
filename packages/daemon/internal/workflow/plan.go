@@ -35,16 +35,31 @@ func PlanID(issue string, generation uint64) string {
 // serves, which refuses a need naming a task the node does not hold. The node is written at the
 // start of work and again, whole, at each later version Legion takes. Both read every task's walk
 // with its plan rows. A run with no plan rows has the default task of record.TodaysSteps.
-func planNode(issue record.Issue, walks []Walk) record.PlanRecord {
+func planNode(issue record.Issue, walks []Walk, stored *record.StoredPlan) record.PlanRecord {
 	node := record.PlanRecord{ID: PlanID(issue.Key, issue.Generation), Generation: issue.Generation, Source: record.PlanSourceDefault}
 	if len(walks) > 0 && walks[0].Version.Source == record.PlanSourceOwner {
 		version := walks[0].Version
 		node.Source, node.PlanDocument = record.PlanSourceOwner, &record.PlanDocument{ArtifactID: version.ArtifactID, Version: version.Version}
 	}
+	var attestersByTask map[string][]record.PlanAttester
+	var attesterLists [][]record.PlanAttester
+	// An empty list means no attesters are required. A run that does not take attestations
+	// must omit the list so Dispatch treats the requirement as unrecorded.
+	if stored != nil && stored.TaskAttestations {
+		attestersByTask = stored.PlanAttesters()
+		attesterLists = make([][]record.PlanAttester, len(walks))
+	}
 	node.Tasks = make([]record.PlanRecordTask, len(walks))
 	for i, w := range walks {
 		needs := append([]string{}, w.Needs...)
 		node.Tasks[i] = record.PlanRecordTask{ID: w.Task, Steps: plan.Words(record.NamedSteps(w.Steps)), Needs: &needs}
+		if attesterLists != nil {
+			attesterLists[i] = attestersByTask[w.Task]
+			if attesterLists[i] == nil {
+				attesterLists[i] = []record.PlanAttester{}
+			}
+			node.Tasks[i].Attesters = &attesterLists[i]
+		}
 	}
 	return node
 }
@@ -93,10 +108,10 @@ func (e *Engine) groupOf(ctx context.Context, tx pgx.Tx, issue string) (record.A
 // newest plan its owner gave, of any generation, including generation 0 for a plan given before
 // the daemon recorded the issue, carried from its start (CarryPlan without carried): each task
 // waits at no act, and the gate's opening starts each task whose needs are done at the first step
-// of its line (startReady). Where the owner gave none, the run takes the project's default steps
-// (defaultRows). Nothing is passed over in silence, and the plan the run takes is the one the
+// of its line (gateOpened's ready). Where the owner gave none, the run takes the project's default
+// steps (defaultRows). Nothing is passed over in silence, and the plan the run takes is the one the
 // telling names (tellPassedOver). Each task takes its branch in the transaction that moves it into
-// its first step (startReady, startTaskCopy), whatever the plan's count of tasks.
+// its first step (WriteReadyStart, startTaskCopy), whatever the plan's count of tasks.
 //
 // An issue whose plan group runs the project's default steps takes the default steps: the owner's
 // plans are passed over too (passOverPlans), and the one notice that tells what it passed over
@@ -194,7 +209,7 @@ func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held
 // planSteps is steps as the rows of the steps of task of issue's plan at generation: each at its
 // place from 1, with its agent key, the type its role has in roles, the roles the plan's steps
 // can name as plan.RolesOf answers them over the engine's deployment (Config.Deployment): Legion's,
-// the deployment's and the plan's own, so a role the deployment or the plan defines is stored with
+// and the plan's own, so a role the plan defines is stored with
 // its own type, and whether it runs together with the step before it. It is the one writer of a
 // stored step's type, which the step record names and the return of a failed step, the count of a
 // review round and the commit of a review step read.
@@ -330,31 +345,34 @@ func listed(words []string, conjunction string) string {
 }
 
 // WritePlan queues the plan node of issue's run (planNode), the plan it carries out, read from the
-// walk of each task of its plan (readWalks), where the run's work starts: at the run's move out of
-// admitted (startReady at the gate's opening, which queues it on the walks of the plan as the
-// first task it starts left them, after that task's status, writePlanOn; and transition's
-// TriggerGateOpened for a run with no plan rows), after the first step has settled the plan
-// (planFirstStep), and at a hand-over's carry, which re-admits an orphan at a new generation in
-// the phase it ran in elsewhere (admit's readmit), so that run never leaves admitted, after the
+// walk of each task of its plan (walksOf over record.Store.Plan), where the run's work starts: at
+// the run's move out of admitted (WriteReadyStart at the gate's opening's first start, which queues
+// it on the walks of the plan as that start left them, after that task's status, writePlanOn; and
+// transition's TriggerGateOpened for a run with no plan rows), after the first step has settled the
+// plan (planFirstStep), and at a hand-over's carry, which re-admits an orphan at a new generation
+// in the phase it ran in elsewhere (admit's readmit), so that run never leaves admitted, after the
 // carry has written its plan rows (record.Store.CarryPlan). A record key that is no issue key
 // writes nothing (recordsSteps), and reads no walk.
 func (e *Engine) WritePlan(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if !recordsSteps(issue) {
 		return nil
 	}
-	walks, err := readWalks(ctx, e.store, tx, issue)
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return err
 	}
-	return e.writePlanOn(ctx, tx, issue, walks)
+	return e.writePlanOn(ctx, tx, issue, stored)
 }
 
-// writePlanOn is WritePlan on walks, the walk of each task of issue's run as its caller read them.
-func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue, walks []Walk) error {
+func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue, finalStoredPlan *record.StoredPlan) error {
+	return e.writePlanOnWalks(ctx, tx, issue, walksOf(issue.Key, finalStoredPlan), finalStoredPlan)
+}
+
+func (e *Engine) writePlanOnWalks(ctx context.Context, tx pgx.Tx, issue record.Issue, walks []Walk, stored *record.StoredPlan) error {
 	if !recordsSteps(issue) {
 		return nil
 	}
-	return e.enqueue(ctx, tx, issue.Key, planNode(issue, walks))
+	return e.enqueue(ctx, tx, issue.Key, planNode(issue, walks, stored))
 }
 
 // rateRetro writes the rating the retro of s's task gave the plan onto that retro's record, in

@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 // CheckGeneration is the run check belongs to: its Generation, and where that is 0, its
@@ -38,6 +39,9 @@ func CheckWorker(ctx context.Context, store Store, tx pgx.Tx, issue, project str
 	if err != nil {
 		return "", err
 	}
+	if p, ok := check.Worker.Project(); ok && p == projectToken {
+		return check.Worker, nil
+	}
 	var run Run
 	var found bool
 	if generation == 0 {
@@ -62,4 +66,16 @@ func CheckWorker(ctx context.Context, store Store, tx pgx.Tx, issue, project str
 		return "", err
 	}
 	return RunWorker(projectToken, issue, check.Role, run, found)
+}
+
+func (s *Postgres) ImplementationChangedBy(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string, token claim.Token) (bool, error) {
+	var changed bool
+	query := `select exists (select 1 from step_starts r
+		join plan_steps s on s.issue = r.issue and s.generation = r.generation and s.task = r.task and s.position = r.place
+		where r.issue = $1 and r.generation = $2 and r.task = any($3) and r.claim = $4 and r.kind = 'step'
+			and r.end_commit <> '' and r.end_commit <> r.start_commit and s.type = $5 and (r.role = '' or r.role = s.role))`
+	if err := tx.QueryRow(ctx, query, issue, generation, tasks, string(token), plan.TypeImplementation).Scan(&changed); err != nil {
+		return false, fmt.Errorf("read implementation work by %s of %s: %w", token, issue, err)
+	}
+	return changed, nil
 }

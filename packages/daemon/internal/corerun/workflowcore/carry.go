@@ -66,6 +66,9 @@ var carriers = map[workflow.EffectKind]carrier{
 		return c.flow.CarryReturn(ctx, tx, issue, f.Step.Task)
 	}},
 	workflow.EffectEndStep: {early: true, carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+		if f.Step.Auxiliary {
+			return c.endAuxiliary(ctx, tx, subject, f.Step)
+		}
 		if f.Step.Result == workflow.ResultStopped {
 			return c.endOverRun(ctx, tx, subject, f.Step)
 		}
@@ -133,6 +136,7 @@ var carriers = map[workflow.EffectKind]carrier{
 		}
 		return c.flow.WriteEntryForward(ctx, tx, issue, f.Step.Task, f.Forward)
 	}},
+	workflow.EffectStartReady: {carry: Core.startReady},
 }
 
 // awaitAgent carries an await_agent: the busy start the engine handed the core (Events.AwaitAgent)
@@ -266,6 +270,14 @@ func (c Core) owedStart(ctx context.Context, tx pgx.Tx, subject string, f workfl
 	if s.waited || s.release {
 		return s, nil
 	}
+	if h := o.Report; h.Auxiliary != nil {
+		s.handoff = record.PhaseRow{Issue: on.issue.Key, Role: claim.Role(h.Role), StepTask: o.Failed.Task,
+			StepPlace: int(o.Failed.Place), HandoffCommit: h.Head, HandoffRecord: h.Auxiliary.Record,
+			HandoffVersion: int(h.Version), HandoffReport: h.Body, HandoffSession: h.Session, Verdict: h.Verdict, Summary: h.Summary}
+		s.from = phase.Phase(h.Auxiliary.Phase)
+		s.reason = failedReason(o.Failed, int(o.Failed.Place), c.flow.AttestationReport(on.issue, s.handoff))
+		return s, nil
+	}
 	reported := on
 	var err error
 	if o.Failed.Input != "" {
@@ -389,9 +401,9 @@ type start struct {
 // the release of the task held before its retro where s is that release (Engine.ReleaseHeldStep),
 // the start its wait for the step's agent kept where s is that start (Engine.StartWaitedStep), else
 // the start of the step where the task stands (Engine.StartStep), each naming the owe effect; then
-// the check that the run it opened holds the entry owed (raised), unless the engine refused the
-// start of a step whose role or model the deployment no longer defines, which opens no run and
-// leaves the obligation open. An owe_task the core made at once of a start the engine handed it
+// the check that the run it opened holds the entry owed (raised), unless the engine refused a
+// start because the step's model is not listed. It opens no run and leaves the obligation open.
+// An owe_task the core made at once of a start the engine handed it
 // (Events.Start) starts that start whole (Engine.StartHandedStep). An await_agent start owes
 // nothing: its carrier keeps the start whole on the task's row for the start after the wait
 // (KeepWaitedStart), opening no run.
@@ -407,6 +419,8 @@ func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 	since := awaitSince(s.owe)
 	started := true
 	switch {
+	case o.AuxiliaryRead != nil:
+		started, err = c.startAuxiliary(ctx, tx, issue, s.on, o, identity)
 	case s.enters:
 		entry := claimEntry(ctx, issue.Key, o.Task, o.Place)
 		started, err = c.flow.EnterStep(ctx, tx, issue, o.Task, s.on.place, s.on.line.phases[o.Place-1], s.handoff, o.MovedBack, s.reason,
@@ -428,6 +442,15 @@ func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 		return err
 	}
 	return c.raised(ctx, tx, s.on, o)
+}
+
+func (c Core) startAuxiliary(ctx context.Context, tx pgx.Tx, issue record.Issue, on owed, o workflow.Owe, identity owedIdentity) (bool, error) {
+	read := record.AuxiliaryRead{Head: o.AuxiliaryRead.Head, Inputs: make(map[string]string, len(o.AuxiliaryRead.Inputs))}
+	for _, in := range o.AuxiliaryRead.Inputs {
+		read.Inputs[in.Key] = in.Head
+	}
+	return c.flow.StartAuxiliaryStep(ctx, tx, issue, on.place.StepPlace(on.line.runTask()), claim.Role(o.Role),
+		claim.Token(o.Claim), o.Entry, read, identity.ref, identity.generation)
 }
 
 // awaitSince is the moment f, an await_agent, holds its start from (its AgentWait.Since), which the
@@ -459,10 +482,15 @@ func (c Core) queueTakeMerge(ctx context.Context, tx pgx.Tx, subject string, f w
 // (Engine.EnterStep), which every mover shares: the move into the merge place, the merge step's
 // record written whole with no merger started, the retro beside the merge, the news, the merge
 // forward, and the take of the merge, which stands the issue in verifying or closes it where its
-// close waits for nothing. The move Save left to it is the move into verifying at the merge. The
-// release of a task held before its merge beside the retro takes it through the rest of that
-// release (Engine.ReleaseHeldStep), whose start into merging takes the merge already made.
+// close waits for nothing. The move Save left to it is the take's move (Save's takenMerge): into
+// the merge place, or at it where the merger's start of a task already there was handed off, the
+// task done or in verifying there. The release of a task held before its merge beside the retro
+// takes it through the rest of that release (Engine.ReleaseHeldStep), whose start into merging
+// takes the merge already made. Either write runs as the core's take (Engine.TakesForCore): the
+// step that took the merge selected the tasks it made ready, so the engine's take selects none
+// again.
 func (c Core) takeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, s start) error {
+	ctx = c.flow.TakesForCore(ctx)
 	step := s.owe.Step
 	entry := claimEntry(ctx, issue.Key, step.Task, step.Place)
 	if s.release {
@@ -621,7 +649,7 @@ func (c Core) raised(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) er
 	if err != nil {
 		return err
 	}
-	if entry := entryAt(runs, on, o.Role); entry != o.Entry {
+	if entry := entryAt(runs, on, o); entry != o.Entry {
 		return fmt.Errorf("start the %s's step at place %d of task %s of %s: the core owes entry %d, and the engine's start left that place's run at entry %d (0: no run, the step waits for its agent or for its task's join)",
 			o.Role, o.Place, o.Task, on.issue.Key, o.Entry, entry)
 	}
@@ -630,11 +658,12 @@ func (c Core) raised(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) er
 
 // entryAt is the latest entry a run of role at on's place raised there in on's issue's generation,
 // 0 for none, read from runs (record.Store.EntryRuns).
-func entryAt(runs []record.Run, on owed, role string) int64 {
+func entryAt(runs []record.Run, on owed, owe workflow.Owe) int64 {
 	at := on.place.StepPlace(on.line.runTask())
 	var entry int64
 	for _, run := range runs {
-		if run.Ref.Generation() == on.issue.Generation && run.Ref.Place() == at && string(run.Role) == role && run.Entry.Entry > entry {
+		if run.Ref.Generation() == on.issue.Generation && run.Ref.Place() == at && string(run.Role) == owe.Role &&
+			(run.AuxiliaryRead == nil) == (owe.AuxiliaryRead == nil) && run.Entry.Entry > entry {
 			entry = run.Entry.Entry
 		}
 	}
@@ -705,7 +734,8 @@ func (c Core) refusedStarts(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 			continue
 		}
 		on := owed{issue: issue, line: l, place: l.taskPlace(f.Owe.Place)}
-		if l.task.State != record.TaskRunning || l.task.Place != on.place || entryAt(runs, on, f.Owe.Role) >= f.Owe.Entry {
+		if f.Owe.AuxiliaryRead == nil && (l.task.State != record.TaskRunning || l.task.Place != on.place) ||
+			entryAt(runs, on, f.Owe) >= f.Owe.Entry {
 			continue
 		}
 		refused = append(refused, refusedStart{owe: f, identity: owedIdentity{ref: k.ref, generation: issue.Generation}, on: on})
@@ -768,8 +798,13 @@ func (e Events) HandBack(ctx context.Context, tx pgx.Tx, issue string) error {
 			return err
 		}
 		o := r.owe.Owe
-		started, err := e.core.flow.StartStep(ctx, tx, r.on.issue, o.Task, claim.Role(o.Role), s.handoff, s.from, o.MovedBack, s.reason,
-			r.identity.ref, r.identity.generation, awaitSince(r.owe), o.Fresh)
+		var started bool
+		if o.AuxiliaryRead != nil {
+			started, err = e.core.startAuxiliary(ctx, tx, r.on.issue, r.on, o, r.identity)
+		} else {
+			started, err = e.core.flow.StartStep(ctx, tx, r.on.issue, o.Task, claim.Role(o.Role), s.handoff, s.from, o.MovedBack, s.reason,
+				r.identity.ref, r.identity.generation, awaitSince(r.owe), o.Fresh)
+		}
 		if err != nil {
 			return err
 		}
@@ -788,7 +823,7 @@ func (e Events) HandBack(ctx context.Context, tx pgx.Tx, issue string) error {
 
 // Refused says whether the start of task's step at place of issue is one the engine refused and
 // the core still owes (refusedStarts): no release started it, and the boot hands it back
-// (HandBack) where the deployment defines its role or model again.
+// (HandBack) where the deployment lists the model again.
 func (e Events) Refused(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace) (bool, error) {
 	if !claim.IsIssueKey(issue) {
 		return false, nil
@@ -913,7 +948,9 @@ func (c Core) oweEntry(ctx context.Context, tx pgx.Tx, subject string, f workflo
 	}
 	at := on.place.StepPlace(on.line.runTask())
 	for _, run := range runs {
-		if run.Ref.Generation() != on.issue.Generation || run.Ref.Place() != at || string(run.Role) != o.Role || run.Entry.Entry != o.Entry {
+		if run.Ref.Generation() != on.issue.Generation || run.Ref.Place() != at || string(run.Role) != o.Role || run.Entry.Entry != o.Entry ||
+			(run.AuxiliaryRead == nil) != (o.AuxiliaryRead == nil) ||
+			run.AuxiliaryRead != nil && (run.Mark != record.RunOpen || string(run.Claim) != o.Claim) {
 			continue
 		}
 		return c.flow.SendOwedEntryOfStep(ctx, tx, on.issue, record.RunningStep{Task: o.Task, Place: on.place, Role: run.Role}, run,
@@ -936,7 +973,15 @@ func (c Core) endStep(ctx context.Context, tx pgx.Tx, subject string, s workflow
 		position := on.line.taskPlace(s.ReturnedTo).Position
 		returnedTo = &position
 	}
-	if err := c.flow.NameStepEnd(ctx, on.issue, on.place.StepPlace(on.line.runTask()), s.Result, returnedTo, s.Record, s.Commit); err != nil {
+	// Save can clear a decision when the review returns to its own step.
+	var pull *record.StepPullRequest
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok && s.Commit != "" &&
+		s.Place >= 1 && s.Place <= int64(len(on.line.phases)) && on.line.phases[s.Place-1] == phase.Reviewing {
+		task, place := on.line.rowKey(s.Place)
+		row, _ := record.StepRowOf(q.phaseRows, claim.Role(s.Role), task, place)
+		pull = row.Decision.PullRequestAt(s.Commit)
+	}
+	if err := c.flow.NameStepEnd(ctx, on.issue, on.place.StepPlace(on.line.runTask()), s.Result, returnedTo, s.Record, s.Commit, pull); err != nil {
 		return err
 	}
 	_, err = c.runStarts(ctx, tx)
@@ -974,6 +1019,15 @@ func (c Core) endOverRun(ctx context.Context, tx pgx.Tx, subject string, s workf
 		}
 	}
 	return nil
+}
+
+func (c Core) endAuxiliary(ctx context.Context, tx pgx.Tx, subject string, s workflow.StepRecord) error {
+	run, found, err := c.store.RunOfEntry(ctx, tx, subject, uint64(s.Generation), claim.Token(s.Claim), claim.Role(s.Role), s.Entry)
+	if err != nil || !found || run.AuxiliaryRead == nil || run.Ref.Task().String() != s.Task ||
+		s.Place > 0 && run.Ref.Position() != int(s.Place) {
+		return err
+	}
+	return c.flow.EndAuxiliaryStep(ctx, tx, run, s.Result, s.Record, s.Commit)
 }
 
 // reportStep adds s's handoff record to the record of the run of s's claim, role and entry, which
@@ -1074,20 +1128,20 @@ type startsKey struct{}
 
 // starts is an apply's queue: each owed task's start the move that owes it has not yet named the
 // end of the run it left for, and each message told after it; each move of a task into a running
-// step Save left to the owe_task carrier that enters it, by task; each move of a task past its
-// last step, whose ready tasks start at the apply's settle (runReady); the report the apply's step
-// applied, with where the core read it (keepReport); and, by task, the row of the step an owner's
-// sign-off accepted as the record held it before Save wrote anything (accepted), which the start
-// after that sign-off is told. owns says the apply opened the engine's fact it settles. Its entries
-// are data the adapter runs by its own methods, not functions, so each write they reach is a call a
-// reader of the code can follow.
+// step Save left to the owe_task carrier that enters it, by task; the report the apply's step
+// applied, with where the core read it (keepReport); the phases rows the apply's load read
+// (phaseRows), which the end of a step and the accepted rows read; and, by task, the row of the
+// step an owner's sign-off accepted, from those rows, before Save wrote anything (accepted), which
+// the start after that sign-off is told. owns says the apply opened the engine's fact it settles.
+// Its entries are data the adapter runs by its own methods, not functions, so each write they reach
+// is a call a reader of the code can follow.
 type starts struct {
 	owns            bool
 	queued          []queued
 	moves           map[string]deferred
-	ready           []passed
 	report          *applied
 	accepted        map[string]record.PhaseRow
+	phaseRows       []record.PhaseRow
 	identities      map[core.EffectID]owedIdentity
 	requireIdentity bool
 	signOffs        []record.SignOff
@@ -1142,13 +1196,6 @@ func appliedRow(ctx context.Context, on owed, h workflow.Handoff) (record.PhaseR
 		HandoffReport: r.Body, HandoffSession: r.Session, CompletedAt: clockOf(q.report.at)}, at, true
 }
 
-// passed is a move Save wrote of task of subject past its last step, a step of role.
-type passed struct {
-	subject string
-	task    string
-	role    claim.Role
-}
-
 // owedIdentity is copied from the actual composed table effect, not rebuilt
 // from a later task or claim. Generation is that of the opening issue.
 type owedIdentity struct {
@@ -1177,14 +1224,17 @@ type queued struct {
 
 // deferred is a move Save left to its carrier: the task of subject, on its line, from the core's
 // place from into the place at, in state, which runStarts writes where no carrier entered the place;
-// or, where release, the rest of the release of the task held before its retro at the place at,
-// which Save wrote running again there and which runStarts makes where no start carrier made it.
+// where take, the move of the core's take of the task's merge (Save's takenMerge), which only the
+// take's carrier enters; or, where release, the rest of the release of the task held before its
+// retro at the place at, which Save wrote running again there and which runStarts makes where no
+// start carrier made it.
 type deferred struct {
 	subject string
 	line    line
 	from    int64
 	at      int64
 	state   workflow.TaskState
+	take    bool
 	release bool
 }
 
@@ -1192,10 +1242,11 @@ func withStarts(ctx context.Context, owns bool) context.Context {
 	return context.WithValue(ctx, startsKey{}, &starts{owns: owns})
 }
 
-// deferMove leaves the move of l's task of subject from the core's place from into at, in state,
-// to the carrier that enters it; false, leaving it to the caller, where ctx holds no queue.
-func deferMove(ctx context.Context, subject string, l line, from, at int64, state workflow.TaskState) bool {
-	return deferTask(ctx, deferred{subject: subject, line: l, from: from, at: at, state: state})
+// deferMove leaves the move of l's task of subject from the core's place from into at, in state, to
+// the carrier that enters it, where take the core's take of the task's merge; false, leaving it to
+// the caller, where ctx holds no queue.
+func deferMove(ctx context.Context, subject string, l line, from, at int64, state workflow.TaskState, take bool) bool {
+	return deferTask(ctx, deferred{subject: subject, line: l, from: from, at: at, state: state, take: take})
 }
 
 // deferRelease leaves the rest of the release of l's task of subject, held before its retro at the
@@ -1251,40 +1302,23 @@ func deferredMove(ctx context.Context, task string) bool {
 	return ok
 }
 
-// queueReady keeps Save's move of task of subject past its last step, a step of role, for the
-// apply's settle, which starts each task it made ready (runReady); an error where ctx holds no
-// queue, since no settle would start them.
-func queueReady(ctx context.Context, subject, task string, role claim.Role) error {
-	q, ok := ctx.Value(startsKey{}).(*starts)
-	if !ok {
-		return fmt.Errorf("move task %s of %s past its last step: the apply opened no queue to start the tasks it made ready", task, subject)
+// startReady carries f's operation of a ready task's first start, which the core selected
+// (workflow.EffectStartReady), through the engine's write of it (Engine.WriteReadyStart). It is no
+// early carrier, so the apply's queued starts and moves are written first (Carry): the end of the
+// run a completion left is named before a start ends that run, and the operation reads the issue
+// and its plan as the apply wrote them, read again here for each operation, so each task reads what
+// the one before it wrote. The plan it reads is the carrier's, not the engine's: the engine's first
+// start reads the plan where it gives the task its branch and where it writes the issue.
+func (c Core) startReady(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+	issue, err := c.issue(ctx, tx, subject)
+	if err != nil {
+		return err
 	}
-	q.ready = append(q.ready, passed{subject: subject, task: task, role: role})
-	return nil
-}
-
-// runReady starts, for each move past a task's last step Save kept (queueReady), in order, each
-// task of its issue's plan that waits and whose needs are done, on the issue as the apply wrote it
-// (Engine.StartReady), as the engine's own move past a task's last step starts them after it
-// (transition). It runs after every carrier, so the end of the run the task left is already named
-// (end_step) when a start ends that run, and empties the queue.
-func (c Core) runReady(ctx context.Context, tx pgx.Tx) error {
-	q, ok := ctx.Value(startsKey{}).(*starts)
-	if !ok {
-		return nil
+	stored, err := c.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
 	}
-	for len(q.ready) > 0 {
-		next := q.ready[0]
-		q.ready = q.ready[1:]
-		issue, err := c.issue(ctx, tx, next.subject)
-		if err != nil {
-			return err
-		}
-		if err := c.flow.StartReady(ctx, tx, issue, next.task, next.role); err != nil {
-			return err
-		}
-	}
-	return nil
+	return c.flow.WriteReadyStart(ctx, tx, issue, stored, f.Ready)
 }
 
 // writeMove writes m, a move no carrier entered. A move into a running step is still the engine's
@@ -1346,15 +1380,15 @@ func (c Core) lastReport(ctx context.Context, tx pgx.Tx, issue string, l line, f
 }
 
 // runStarts writes each move Save left that no carrier claimed, in task order, then runs the
-// apply's queue in order and empties both. A move into verifying it leaves in the queue, neither
-// written nor dropped: only the core's take of a merge already made stands a task in verifying
-// (workflow's takeMerge), which emits its take_merge in the same step, and Save leaves that move,
-// or the release of a task held for its children that the take enters, to the take (saveTasks,
-// deferMove, deferRelease). The take's carrier claims it (queueTakeMerge), however many carriers
-// ahead of the take in the step run the queued starts: a carrier that is not early (Carry), or the
-// end of a step (endStep, endOverRun). Written here before that claim, the move would leave the take
-// no move to enter, and the take fails (Core.takeMerge); a move no take claims fails the apply
-// (Core.SettleFact).
+// apply's queue in order and empties both. A take's move (deferred.take), and a move into verifying,
+// it leaves in the queue, neither written nor dropped: only the core's take of a merge already made
+// stands a task done or in verifying at its merge (workflow's takeMerge), which emits its take_merge
+// in the same step, and Save leaves that move, or the release of a task held for its children that
+// the take enters, to the take (saveTasks, takenMerge, deferRelease). The take's carrier claims it
+// (queueTakeMerge), however many carriers ahead of the take in the step run the queued starts: a
+// carrier that is not early (Carry), or the end of a step (endStep, endOverRun). Written here before
+// that claim, the move would leave the take no move to enter, and the take fails (Core.takeMerge); a
+// move no take claims fails the apply (Core.SettleFact).
 func (c Core) runStarts(ctx context.Context, tx pgx.Tx) (*starts, error) {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {
@@ -1365,7 +1399,7 @@ func (c Core) runStarts(ctx context.Context, tx pgx.Tx) (*starts, error) {
 		if q.entryCarriers[task] && move.line.taskPlace(move.at).Kind == record.PlaceMerge {
 			continue
 		}
-		if move.state == workflow.TaskVerifying || move.state == workflow.TaskDone && move.line.taskPlace(move.at).Kind == record.PlaceMerge {
+		if move.take || move.state == workflow.TaskVerifying || move.state == workflow.TaskDone && move.line.taskPlace(move.at).Kind == record.PlaceMerge {
 			continue
 		}
 		delete(q.moves, task)

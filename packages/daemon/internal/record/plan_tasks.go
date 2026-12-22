@@ -212,9 +212,9 @@ func (s *Postgres) HoldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason 
 // end of its hold, which moves it nowhere. A task held at an act runs again there. A task held at no
 // act, whose first act never went out, waits there for that act again (TaskWaiting), as a task never
 // held does, and its first step starts as every first step does (workflow's StartFirstPhase,
-// startReady): no act is no place a task runs at (StoredPlan.Running). A release recovers no origin
-// of a hold whose origin is unknown; it ends that hold. A task that is not held, and a task the plan
-// does not hold, are refused, naming it.
+// WriteReadyStart): no act is no place a task runs at (StoredPlan.Running). A release recovers no
+// origin of a hold whose origin is unknown; it ends that hold. A task that is not held, and a task
+// the plan does not hold, are refused, naming it.
 func (s *Postgres) ReleaseTask(ctx context.Context, tx pgx.Tx, task TaskID) error {
 	describe := fmt.Sprintf("release task %s of %s at generation %d", task.id, task.issue, task.generation)
 	if task.zero() {
@@ -356,10 +356,10 @@ func (s *Postgres) SetMergerOwed(ctx context.Context, tx pgx.Tx, issue string, g
 // act: a restart waiting for unfinished needs keeps its reason, and a person's todo on a held root
 // keeps that re-admission for a stopped task waiting for its first step or its needs (workflow's
 // waitAtNoAct). Admission or a need's completion makes that start on a later fact (workflow's
-// startReady), which reads both before the task's arrival clears them (MoveTask). It writes both
-// whatever they hold, the empty reason and a nil r included; workflow's waitAtNoAct calls it only
-// where one of them holds something. A task that is not waiting at no act, or that the plan does
-// not hold, is refused, naming it.
+// WriteReadyStart), which reads both before the task's arrival clears them (MoveTask). It writes
+// both whatever they hold, the empty reason and a nil r included; workflow's waitAtNoAct calls it
+// only where one of them holds something. A task that is not waiting at no act, or that the plan
+// does not hold, is refused, naming it.
 func (s *Postgres) KeepStartAtNoAct(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, reason string, r *Readmission) error {
 	describe := fmt.Sprintf("keep the next start of task %s of %s at generation %d at no act", task, issue, generation)
 	tag, err := tx.Exec(ctx, `update plan_tasks set start_reason = $4, start_readmission = $5

@@ -163,14 +163,14 @@ theorem readInputs_view {a b : State} {t u : Task} (hv : a.tasks.map SettleAttes
   have hJ : joinInputs a.tasks t = joinInputs b.tasks u := by
     rw [OwnHeadRead.joinInputs_needs hn, SettleAttest.joinInputs_view hv]
   have hI : implementationInputs a.tasks t = implementationInputs b.tasks u := by
-    rw [OwnHeadRead.implementationInputs_needs hn, SettleAttest.implementationInputs_view hv]
+    rw [implementationInputs_congr_needs hn, SettleAttest.implementationInputs_view hv]
   have hR : ∀ x y, reads a.tasks x y = reads b.tasks x y := OwnHeadRead.reads_view hv
   have hok : ∀ id, (taskOf a.tasks id).2 = (taskOf b.tasks id).2 := fun id => (SettleAttest.taskOf_view hv id).1
   have hph : ∀ id, (taskOf a.tasks id).1.passedHead = (taskOf b.tasks id).1.passedHead := fun id =>
     (SettleAttest.view_eq (SettleAttest.taskOf_view hv id).2).2.2.2.1
   have hN : neededAttestationHeads a t = neededAttestationHeads b u := by
     unfold neededAttestationHeads
-    simp only [Id.run, hI, hR, hok, hph, he, hid]
+    simp only [Id.run, hI, hR, hok, hph, he, hid, SettleAttest.attestationNamed_view hv]
   unfold readInputs
   rw [hJ, hN]
 
@@ -841,6 +841,54 @@ theorem heldByVerifying_releases (C : Stepping) (hv : aTaskVerifies C.s.tasks = 
 info: 'Workflow.Progress.heldByVerifying_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms heldByVerifying_releases
+
+/-! ## The conflict a merge leaves -/
+
+/-- The engine's GitHub write that makes the issue's own pull request merged (`markMerged`, `workflow/pullrequest.go`)
+leaves it in no confirmed conflict and no first conflicting read: no round reads the merged pull request as held in a
+conflict (`conflictRound`), and no approval of its head waits for a second read (`mergeOutcomeOf`). -/
+theorem gitHubMerge_keepsNoConflict {s : State} {pr : PullRequest} {rows : List Row} {tasks : List Task}
+    (h : GitHubWrite s pr rows tasks) (hwas : s.pullRequest.state ≠ PullRequestMerged)
+    (hnow : pr.state = PullRequestMerged) :
+    conflictRound pr = false ∧ pr.conflictRead = "" := by
+  obtain ⟨⟨-, hc⟩, -⟩ := h
+  obtain ⟨hh, hr⟩ := hc hwas hnow
+  exact ⟨by simp [conflictRound, hh], hr⟩
+
+/--
+info: 'Workflow.Progress.gitHubMerge_keepsNoConflict' depends on axioms: [propext]
+-/
+#guard_msgs in #print axioms gitHubMerge_keepsNoConflict
+
+/-- An issue whose own pull request is open and held in a confirmed conflict at its head, as two conflicting reads
+leave it. -/
+def mergeWitnessOpen : State :=
+  { (default : State) with
+    pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h1", conflictingHead := "h1" } }
+
+/-- GitHub's merge of that pull request at its head as `markMerged` writes it. -/
+def mergeWitnessCleared : PullRequest :=
+  { mergeWitnessOpen.pullRequest with state := PullRequestMerged, conflictingHead := "" }
+
+/-- The same merge written with the conflict kept, which `GitHubWrite` refuses. -/
+def mergeWitnessKept : PullRequest :=
+  { mergeWitnessOpen.pullRequest with state := PullRequestMerged }
+
+/-- `GitHubWrite`'s clause on a merge is not vacuous: the write of the merge that drops the conflict is a GitHub write,
+and by `gitHubMerge_keepsNoConflict` it leaves no conflict round, while the same merge that keeps the conflict, which
+is in a conflict round, is no GitHub write. -/
+theorem gitHubMerge_keepsNoConflict_witness :
+    GitHubWrite mergeWitnessOpen mergeWitnessCleared [] [] ∧ conflictRound mergeWitnessCleared = false ∧
+      ¬ GitHubWrite mergeWitnessOpen mergeWitnessKept [] [] ∧ conflictRound mergeWitnessKept = true := by
+  have hw : GitHubWrite mergeWitnessOpen mergeWitnessCleared [] [] := by unfold GitHubWrite; decide +kernel
+  refine ⟨hw, (gitHubMerge_keepsNoConflict hw (by decide +kernel) rfl).1, ?_, by decide +kernel⟩
+  unfold GitHubWrite
+  decide +kernel
+
+/--
+info: 'Workflow.Progress.gitHubMerge_keepsNoConflict_witness' depends on axioms: [propext]
+-/
+#guard_msgs in #print axioms gitHubMerge_keepsNoConflict_witness
 
 end Progress
 end Workflow

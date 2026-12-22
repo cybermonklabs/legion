@@ -29,8 +29,8 @@ import (
 // owe_task carrier), and the end of the run a task left is written by the start that follows it
 // (the engine's start ends its issue's over runs first), else by the core's settle of the fact
 // (end_step with Result stopped, endOverRun), each with the end the end_step carrier names. Nor is a
-// start: the tasks a move past a task's last step made ready start at the apply's settle
-// (queueReady, runReady). The wait on open children is the await_children carrier's to write, with
+// start: the core selects the tasks a move past a task's last step made ready in the same step
+// (workflow.EffectStartReady), which its carrier starts. The wait on open children is the await_children carrier's to write, with
 // the task the held start would have given. Applied, Owed and LastEffect are what the runner keeps:
 // the spent key, the kept owed effects and the last minted id.
 func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next workflow.State) error {
@@ -188,7 +188,14 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		written.Claim, written.HandoffCommit, written.Verdict, written.Summary = claim.Token(row.Claim), row.Commit, row.Verdict, row.Summary
 		written.HandoffRecord, written.HandoffVersion, written.CompletedAt = row.Record, int(row.Version), clockOf(row.Completed)
 		written.HandoffReport, written.HandoffSession = row.Report, row.Session
-		written.Decision, written.ReviewedHead, written.Reviews = decisionTo(row.Decision), row.ReviewedHead, reviewsTo(row.Reviews)
+		decision := decisionTo(row.Decision)
+		if prior := written.Decision; prior != nil && decision != nil && prior.State == decision.State &&
+			prior.Head == decision.Head && prior.Body == decision.Body && prior.Person == decision.Person {
+			// Only the engine's review handler creates deciding decisions. The core can
+			// carry a decision forward, mark it, or clear it.
+			decision.PullRequest = prior.PullRequest
+		}
+		written.Decision, written.ReviewedHead, written.Reviews = decision, row.ReviewedHead, reviewsTo(row.Reviews)
 		if err := c.store.PutPhase(ctx, tx, written); err != nil {
 			return err
 		}
@@ -235,9 +242,9 @@ func recordRowOf(phases []record.PhaseRow, issue string, l line, at int64, role 
 // written as any move where no carrier enters it. The release of a task held before its retro for
 // its children (the settle's releaseHeldRetro: held for them, then running or verifying at the same
 // place) writes the task free of its hold here, and leaves the rest of the release, the issue's
-// status and write among it, to the carrier of its start (deferRelease, Engine.ReleaseHeldStep). A
-// move past the task's last step is kept for the apply's settle, which starts each task it made
-// ready (queueReady). A move into the wait on open children is the await_children carrier's to
+// status and write among it, to the carrier of its start (deferRelease, Engine.ReleaseHeldStep). The
+// tasks a move past the task's last step made ready are the core's to select in the same step
+// (workflow.EffectStartReady). A move into the wait on open children is the await_children carrier's to
 // stand the issue in, so it puts the issue nowhere here. The task of a run with no plan rows has no
 // row, and the step moves it nowhere.
 func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was []workflow.Task, next workflow.State) (string, error) {
@@ -270,14 +277,13 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		// at its place, waiting for its join or not, writes it running there first.
 		starts := l.task.State == record.TaskWaiting && task.State == workflow.TaskRunning && (task.Wait != before.Wait || task.At != before.At)
 		waitEnded := false
+		take := takenMerge(before, task)
 		if task.At != before.At || task.State != before.State || starts {
 			var err error
 			switch {
-			case task.State == workflow.TaskDone && l.taskPlace(task.At).Kind == record.PlaceMerge &&
-				task.At != before.At && deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
-			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) && task.At != before.At &&
+			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying || take) && (task.At != before.At || take) &&
 				(task.Wait == "" || task.Wait == workflow.WaitAgent) &&
-				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
+				deferMove(ctx, issue.Key, l, before.At, task.At, task.State, take):
 			case task.State == workflow.TaskHeldForChildren:
 				if err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), record.TaskRunning); err == nil {
 					err = c.store.HoldTask(ctx, tx, l.task.ID, record.HoldForChildren)
@@ -301,17 +307,6 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				awaiting = true
 			case standing == "" && !deferredMove(ctx, task.ID):
 				standing = task.ID
-			}
-			// A move past the task's last step starts, at the apply's settle, each task of the plan
-			// that move made ready, as the engine's move past a task's last step starts them after it.
-			if passedSteps(task.State) && !passedSteps(before.State) {
-				role := ""
-				if before.At >= 1 && before.At <= int64(len(before.Line)) {
-					role = before.Line[before.At-1].Role
-				}
-				if err := queueReady(ctx, issue.Key, task.ID, claim.Role(role)); err != nil {
-					return "", err
-				}
 			}
 		}
 		if err := c.saveRetroHeld(ctx, tx, issue, l, before, task); err != nil {
@@ -358,11 +353,18 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 	return standing, nil
 }
 
-// passedSteps says a task in state passed its own steps: done, or passed and waiting for its
-// attestation (record.TaskState.StepsPassed). The done task that merges reads as verifying while
-// its issue's close waits, and the move into verifying starts nothing.
-func passedSteps(state workflow.TaskState) bool {
-	return state == workflow.TaskPassed || state == workflow.TaskDone
+// takenMerge says whether the step took task's merge (the core's takeMerge, the one step that
+// stands a task done or in verifying): task stands done or in verifying at a merge place of its
+// line, and stood elsewhere, or running at that place, before. Save leaves that move to the take's
+// carrier, which enters the merge (Core.takeMerge), whether the take came at the task's move or at
+// the hand-off of its merger's start at its own merge. The release of a task held for its children
+// that the take enters is the release's (deferRelease).
+func takenMerge(before, task workflow.Task) bool {
+	if task.State != workflow.TaskDone && task.State != workflow.TaskVerifying || task.At < 1 || task.At > int64(len(task.Line)) ||
+		task.Line[task.At-1].Phase != workflow.Merging || before.State == workflow.TaskHeldForChildren {
+		return false
+	}
+	return task.At != before.At || before.State == workflow.TaskRunning
 }
 
 // saveWait writes what task's step waits for: a join at the attempt the core raised, which the

@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -135,7 +134,6 @@ func (runs *factRuns) endOf(run runAt) StepEnd {
 // fact, is answered as it is (intake.Settler).
 func (e *Engine) OpenFact(ctx context.Context) context.Context {
 	if _, ok := ctx.Value(factRunsKey{}).(*factRuns); !ok {
-		ctx = pods.WithClaimRoles(ctx, e.claimRoles)
 		ctx = context.WithValue(ctx, factRunsKey{}, &factRuns{ends: map[runAt]StepEnd{}, closed: map[string]bool{}, endedRuns: map[string]bool{}})
 	}
 	return record.WithIssueWrites(ctx)
@@ -603,11 +601,17 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 		if err != nil {
 			return err
 		}
-		ended, err := e.runOver(ctx, tx, runs, run, now, ranPlan, read)
+		ended, err := e.runOver(ctx, tx, runs, run, now, ranPlan, read, row.AuxiliaryRead != nil)
 		if err != nil {
 			return err
 		}
 		if !ended {
+			continue
+		}
+		if row.AuxiliaryRead != nil {
+			if err := e.EndAuxiliaryStep(ctx, tx, row, string(ResultStopped), "", ""); err != nil {
+				return err
+			}
 			continue
 		}
 		if err := e.endOpenRun(ctx, tx, runs, row, now, ranPlan); err != nil {
@@ -784,11 +788,11 @@ type issueReader func(key string) (*record.Issue, error)
 // the boot's uncounted runs (uncountedRunOpen). An issue the record no longer holds has no state the
 // core could settle, so its runs are over here.
 func (e *Engine) runOver(ctx context.Context, tx pgx.Tx, runs *factRuns, run runAt, now *record.Issue, stored *record.StoredPlan,
-	read issueReader) (bool, error) {
+	read issueReader, auxiliary bool) (bool, error) {
 	if now == nil {
 		return true, nil
 	}
-	over, err := e.runOverByStanding(ctx, tx, runs, run, *now, stored, read)
+	over, err := e.runOverByStanding(ctx, tx, runs, run, *now, stored, read, auxiliary)
 	if err != nil || !over || run.place.Kind != record.PlaceRetro {
 		return over, err
 	}
@@ -809,7 +813,7 @@ func (e *Engine) runOver(ctx context.Context, tx pgx.Tx, runs *factRuns, run run
 // and run is no merge that can still land in that linger. A task that stands at a join stands at
 // the place of each step of it (standingSteps).
 func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRuns, run runAt, now record.Issue, stored *record.StoredPlan,
-	read issueReader) (bool, error) {
+	read issueReader, auxiliary bool) (bool, error) {
 	if now.Generation != run.generation {
 		return true, nil
 	}
@@ -817,7 +821,12 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRun
 	if !onPlan {
 		return true, nil
 	}
-	if !slices.ContainsFunc(standingSteps(s), func(step standing) bool { return step.place == run.place }) {
+	if auxiliary {
+		step, found := s.walk.stepAt(run.place.TaskPlace())
+		if !record.InWorkflow(now) || !found || !record.AttestingStep(step) || planHold(s) {
+			return true, nil
+		}
+	} else if !slices.ContainsFunc(standingSteps(s), func(step standing) bool { return step.place == run.place }) {
 		return true, nil
 	}
 	root := &now
@@ -830,7 +839,7 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRun
 	if root == nil || !root.Lingers() {
 		return false, nil
 	}
-	if !s.awaitsMerge() {
+	if auxiliary || !s.awaitsMerge() {
 		return true, nil
 	}
 	canLand, err := e.mergeCanLand(ctx, tx, runs, s.issue, *root)
@@ -849,7 +858,7 @@ func (e *Engine) uncountedRunOpen(ctx context.Context, tx pgx.Tx, runs *factRuns
 		return runAt{}, false, nil
 	}
 	run := runAt{issue: issue.Key, generation: issue.Generation, place: step.place}
-	over, err := e.runOver(ctx, tx, runs, run, &issue, s.plan, read)
+	over, err := e.runOver(ctx, tx, runs, run, &issue, s.plan, read, false)
 	if err != nil || over {
 		return run, false, err
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -163,7 +164,7 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 		// beside the board's move: the issues the retro waits for. The architect's rules for
 		// ending a child stay in the architect's retro-held notice, which this text is not.
 		why := root.Key + " waits before its retro while these issues beneath it are still in the workflow: " + heldBeneath + ". " + retroHeldStarts
-		if notice := retroHeldNotice(root.Key, acceptanceHold{code: signOffChildInWorkflow, names: heldBeneath}, false, phase.Retro).Reason; !strings.Contains(notice, record.EndChildRule) || !strings.Contains(notice, record.StatusNotTakenYet) {
+		if notice := retroHeldNotice(root.Key, acceptanceHold{code: signOffChildInWorkflow, names: heldBeneath}, false, phase.Retro, nil).Reason; !strings.Contains(notice, record.EndChildRule) || !strings.Contains(notice, record.StatusNotTakenYet) {
 			t.Fatalf("the architect's retro-held notice = %q, want it carrying the rules for ending a child and the sentence on a status not taken yet", notice)
 		}
 		if got, writes := outboxRowsOf(t, pool, root.Key), statusWrites(t, pool, root.Key); got != outbox+1 || len(writes) != statuses+1 ||
@@ -278,7 +279,7 @@ func restartsAtStepOne(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 }
 
 // A todo on a root held for its stopped task starts the task again at its first step whatever role
-// that step names, a role the deployment defines among them: of the plan `critic implementer`, the
+// that step names, a role the plan defines among them: of the plan `critic implementer`, the
 // critic's step runs as step, the gate's opening starts the critic there, the owner stops task a at
 // it, and the person's todo restarts a at step 1, starting the critic again with the restart's
 // reason. The gate's start of the critic was never sent, so the restart's start takes its place in
@@ -290,13 +291,11 @@ func restartsAtStepOne(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 // role (its control: startAtFirstStep reading the role of the phase alone, recordtest.LineRole(first),
 // which is none at step, so the restart starts nothing, the one start of the critic is the gate's,
 // at entry 1 with no restart reason, and the test fails).
-func TestATodoOnATaskStoppedAtADeploymentRolesFirstStepStartsThatRole(t *testing.T) {
+func TestATodoOnATaskStoppedAtAPlanRolesFirstStepStartsThatRole(t *testing.T) {
 	t.Parallel()
 	const critic = claim.Role("critic")
 	pool := migratedPool(t)
 	engine := returnEngine()
-	// The deployment defines the critic, so its step is no step of a role the deployment lost.
-	engine.cfg.Deployment = checkerAndCriticDeployment()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, string(critic), "implementer")
 	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
@@ -706,10 +705,10 @@ func TestAFirstStartsGivenWorkKeepsItsResolvedPullRequestThroughChildren(t *test
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: x,
 		Branch: branch, Base: "release/a", HeadSHA: headX, Failing: []string{}})
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
-	// A version taken once the work is under way starts the waiting task through startReady with
-	// no open child, so the first start runs at once.
+	// A version taken once the work is under way starts the waiting task through the core's ready
+	// selection (Engine.ready) with no open child, so the first start runs at once.
 	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		return engine.startReady(ctx, tx, s.issue, s.plan, "", "the owner gave version 3 of the plan")
+		return engine.ready(ctx, tx, s.issue, coreworkflow.ReadyVersion, "", "", "", "the owner gave version 3 of the plan")
 	})
 
 	first := latestStepOneRun(t, pool, root.Key, "a")
@@ -948,7 +947,7 @@ func TestAWaitedFirstStartCopiesAndClearsItsProvenanceWithItsWork(t *testing.T) 
 	}
 }
 
-// A task's first step that comes due while an open Dispatch child holds it (startReady,
+// A task's first step that comes due while an open Dispatch child holds it (the core's ReadyHold,
 // holdFirstStep) resolves its row before it composes the held work: the wait keeps text naming
 // no pull request of its own beside known X. Once Y ranks first and the child closes, the return's
 // run records X, starts at X's head and sends the kept bytes. Its control is holdFirstStep
@@ -970,10 +969,11 @@ func TestAFirstStepHeldOnChildrenKeepsThePullRequestItResolved(t *testing.T) {
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
 	useDefaultPlanSource(t, pool, root.Key, root.Generation)
 	seedMirrorChild(t, pool, cwChild, "todo", root.Key)
-	// A version taken once the work is under way starts the waiting task through startReady,
-	// whose guard of open children reaches every start but the gate's opening.
+	// A version taken once the work is under way starts the waiting task through the core's ready
+	// selection (Engine.ready), whose guard of open children (readyFirstStart) reaches every start but
+	// the gate's opening.
 	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		return engine.startReady(ctx, tx, s.issue, s.plan, "", "the owner gave version 3 of the plan")
+		return engine.ready(ctx, tx, s.issue, coreworkflow.ReadyVersion, "", "", "", "the owner gave version 3 of the plan")
 	})
 
 	waiting := storedIssue(t, pool, root.Key)

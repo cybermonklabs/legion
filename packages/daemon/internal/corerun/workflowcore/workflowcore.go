@@ -36,17 +36,18 @@ type Engine interface {
 	// from where the work stands, handoff, the row of the report the step follows, and reason; the
 	// start names owed, the owe_task effect it carries out, or the start obligation of an await_agent,
 	// whose start keeps its wait from agentWaitSince, the moment that await holds it from (zero for
-	// an owe_task), and starts its claim in a session of its own where fresh (the owe's Fresh). It
-	// answers false where it started nothing: the deployment no longer defines the step's role or
-	// model, the refusal is recorded and told, and the obligation stays open.
+	// an owe_task), and starts its claim in a session of its own where fresh (the owe's Fresh). If
+	// the deployment no longer lists the step's model, the engine records and sends the refusal,
+	// returns false and leaves the obligation open.
 	StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
 		from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time,
 		fresh bool) (bool, error)
+	StartAuxiliaryStep(context.Context, pgx.Tx, record.Issue, record.StepPlace, claim.Role, claim.Token, int64,
+		record.AuxiliaryRead, record.ObligationRef, uint64) (bool, error)
 	// EnterStep moves task into place, the core's choice, whose phase is to, through the engine's own
 	// move, and starts its step there with all a move into a phase starts beside it, naming owed with
 	// agentWaitSince as StartStep does; the end of the run the task left stays the one the core
-	// named. It answers false where the move stands but the step started nothing: the deployment no
-	// longer defines its role or model.
+	// named. It returns false if the move stands but the deployment no longer lists the model.
 	EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, to phase.Phase, handoff record.PhaseRow,
 		movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time,
 		credit workflow.SignOffCredit, retro workflow.RetroBesideMerge, clear record.SignOff) (bool, error)
@@ -78,17 +79,24 @@ type Engine interface {
 	// PutTaskStanding writes the issue where its tasks put it once a task moved, or its wait went
 	// into or out of a verifying, with the status of the phase it entered.
 	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
-	// StartReady starts, as the engine's move of a task past its last step does after it, each
-	// task of the issue's plan that waits and whose needs are done, task having passed its last
-	// step, a step of role.
-	StartReady(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role) error
+	// FirstStepLost says whether the deployment lists no model for the plan role of the first step
+	// of task, on stored, the plan of issue's generation (the engine's Walk.lostAt at step 1): the
+	// loader's Task.FirstStepAvailability of a task that waits for its needs.
+	FirstStepLost(issue record.Issue, stored *record.StoredPlan, task string) bool
+	// WriteReadyStart writes op, one operation of a ready task's first start the core selected
+	// (workflow.EffectStartReady), on stored, the plan of issue's generation as the carrier read it:
+	// the stop of a lost first step, the task's branch followed by its first start (the core's
+	// ready_first_start, applied in the same transaction), the hold of that start for the issue's
+	// open children, or the task's move to its first step and the start there. It judges nothing
+	// of readiness, the hold or the stop.
+	WriteReadyStart(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, op workflow.ReadyOp) error
 	// RecordPass counts a move of task back from one phase to another as the engine counts one, its
 	// pair among it, and fires the deployment's hooks that count it, unless its start waits.
 	RecordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, from, to phase.Phase, waiting bool) error
 	// JudgeClose judges again the close of an issue in verifying.
 	JudgeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) error
 	// NameStepEnd names how the run of the step at place ended, which the fact's settle writes.
-	NameStepEnd(ctx context.Context, issue record.Issue, place record.StepPlace, result string, returnedTo *int, report, commit string) error
+	NameStepEnd(ctx context.Context, issue record.Issue, place record.StepPlace, result string, returnedTo *int, report, commit string, pull *record.StepPullRequest) error
 	// ReportEndedStep adds a completion's handoff record to the record of a run already ended.
 	ReportEndedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, ref record.StepRef, report string) error
 	// RateRetro writes the retro's rating of the plan onto the record of task's retro.
@@ -147,6 +155,7 @@ type Engine interface {
 	// EndRun ends run, an open run of issue the core's settle found over, with the end the fact
 	// named for it, else stopped.
 	EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run) error
+	EndAuxiliaryStep(context.Context, pgx.Tx, record.Run, string, string, string) error
 	// TreeWaits says whether the issue's tree runs nothing yet for a cause other than its linger:
 	// its root waits in the line for the promotion that opens its tree, or the record holds no root.
 	TreeWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
@@ -164,6 +173,10 @@ type Engine interface {
 	// selected operations without choosing another pull request or judging whether an ask is owed.
 	EntryFacts(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, entry workflow.EntryApplied, into *workflow.State) error
 	WriteEntryForward(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, ops []workflow.MergeForwardOp) error
+	// TakesForCore is ctx marked as the carrier of the core's take_merge: the step that took the
+	// merge selected the tasks it made ready, so the engine's write of the take selects none, and a
+	// fact selects them once.
+	TakesForCore(ctx context.Context) context.Context
 }
 
 // Core is the workflow core's adapter to the runner: it loads an issue's State from the daemon's
@@ -182,6 +195,7 @@ func New(records record.Store, flow Engine) Core {
 // OpenFact opens the apply's queue of starts and, unless ctx carries a fact of the engine already
 // (an event a handler of that fact raised), one of the engine's facts, which SettleFact settles
 // (corerun.Core.OpenFact).
+// Every apply gets its own queue and phase rows, including an ApplyIn called by another apply.
 func (c Core) OpenFact(ctx context.Context) context.Context {
 	if c.flow.FactOpen(ctx) {
 		return withStarts(ctx, false)
@@ -189,11 +203,10 @@ func (c Core) OpenFact(ctx context.Context) context.Context {
 	return withStarts(c.flow.OpenFact(ctx), true)
 }
 
-// SettleFact runs the starts still queued, then starts each task a move past a task's last step
-// made ready (runReady), and then settles the engine's fact where the apply opened it, after its
-// last carrier (corerun.Core.SettleFact). A fact a handler opened is settled by that fact. A move
-// runStarts left for the take of a merge that no take claimed fails the apply, naming its task and
-// place: nothing else writes that move.
+// SettleFact runs the starts still queued, and then settles the engine's fact where the apply opened
+// it, after its last carrier (corerun.Core.SettleFact). A fact a handler opened is settled by that
+// fact. A move runStarts left for the take of a merge that no take claimed fails the apply, naming
+// its task and place: nothing else writes that move.
 func (c Core) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	q, err := c.runStarts(ctx, tx)
 	if err != nil {
@@ -207,8 +220,8 @@ func (c Core) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	if err := c.finishEntries(ctx, tx, q); err != nil {
 		return err
 	}
-	if err := c.runReady(ctx, tx); err != nil || !q.owns {
-		return err
+	if !q.owns {
+		return nil
 	}
 	return c.flow.SettleFact(ctx, tx)
 }
@@ -253,12 +266,15 @@ func (Core) Minted(s workflow.State) core.EffectID { return s.LastEffect }
 // decides what the record holds then. The owner's sign-off (sign_off) spends none either: a refused
 // one leaves its fact unspent, so the fact again judges the record as it stands then, and a taken
 // one is in the record (the acceptance's sign-off, and the move it made), which a sign-off again
-// finds. Every other event always spends its key.
+// finds. Nor do the ready events (ready, ready_first_start): their keys name them for tracing
+// alone, a task they started waits no more, so a replay starts nothing again, and a later trigger
+// under the same key selects what the record holds then. Every other event always spends its key.
 func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 	switch e.Kind {
 	case workflow.EventEntryApplied:
 		return true
-	case workflow.EventSettle, workflow.EventSettleStart, workflow.EventAgentAvailable, workflow.EventAwaitAgent, workflow.EventSignOff:
+	case workflow.EventSettle, workflow.EventSettleStart, workflow.EventAgentAvailable, workflow.EventAwaitAgent, workflow.EventSignOff,
+		workflow.EventReady, workflow.EventReadyFirstStart:
 		return false
 	case workflow.EventReport:
 	default:
@@ -285,18 +301,20 @@ func (Core) Effect(f workflow.Effect) corerun.Effect {
 		view.Keep = true
 	case workflow.EffectClose:
 		view.Keep = true
-		if f.Close.Kind == workflow.ObligationStep {
+		if f.Close.Kind == workflow.ObligationStep || f.Close.Kind == "start" {
 			view.Ends = core.EffectID(f.Close.Episode)
 		}
 	case workflow.EffectMoot:
 		view.Keep = true
-		if f.Moot.Kind == workflow.ObligationStep {
+		if f.Moot.Kind == workflow.ObligationStep || f.Moot.Kind == "start" {
 			view.Ends = core.EffectID(f.Moot.Episode)
 		}
 	case workflow.EffectRefuse:
 	case workflow.EffectRound:
 		// Main's engine tells nobody of a review round that moved nothing, and no obligation
 		// is opened on one, so the round sends nothing.
+	case workflow.EffectAwaitAgent:
+		view.Keep, view.Carry = f.Owe.AuxiliaryRead != nil, f.Owe.AuxiliaryRead == nil
 	case workflow.EffectOweTask, workflow.EffectOweEntry:
 		view.Carry, view.Keep = true, !f.Owe.Resent
 	default:

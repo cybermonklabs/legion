@@ -173,7 +173,7 @@ func TestANextChangeWaitsForTheOpenRetroBesideTheMergeOfTheRunBefore(t *testing.
 	}
 	const words = "by its report"
 	late := r.apply("late-retro-report:"+key, intake.RetroReport{Issue: key, Claim: claim.Token(treeRoleToken(t, key, claim.RoleImplementer)),
-		Generation: 1, PlanRating: record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}})
+		Generation: 1, PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}})
 	if refusalCode(late) != "RETRO_NOT_OPEN" || !strings.Contains(late.Refusal.Message, words) {
 		t.Fatalf("a late report of run 1's retro after the next change = %+v, want RETRO_NOT_OPEN naming its end %q", late.Refusal, words)
 	}
@@ -372,7 +372,7 @@ func TestARestartOfATaskStoppedInMergingThatWaitsForANeedEndsItsRetro(t *testing
 
 	needing := givenTask(t, "Build the widget.", "implementer", "reviewer")
 	needing.Needs = []string{"c"}
-	needed := plan.Task{ID: "c", Text: "Build the base.", Steps: []plan.Step{{Role: "implementer", Key: "c"}}}
+	needed := plan.Task{ID: "c", Text: "Build the base.", Steps: []plan.Step{{Role: "implementer", Key: "c"}, {Role: "tester", Key: "c"}}}
 	mustTake(t, "version 2", r.apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, needed, needing)))
 	if a := tasksOf(t, r.pool, r.engine, key)["a"]; a.State != record.TaskWaiting || a.Place != (record.TaskPlace{}) {
 		t.Fatalf("task a after version 2 = %+v, want it waiting at no act for c", a)
@@ -413,7 +413,7 @@ func TestALaterVersionRemovingATaskStoppedInMergingEndsItsRetro(t *testing.T) {
 func mergeMoved(t *testing.T, key string, gen uint64) intake.PlanGiven {
 	t.Helper()
 	kept := givenTask(t, "Build the widget.", "implementer", "reviewer")
-	needing := plan.Task{ID: "d", Text: "Document the widget.", Needs: []string{"a"}, Steps: []plan.Step{{Role: "implementer", Key: "d"}}}
+	needing := plan.Task{ID: "d", Text: "Document the widget.", Needs: []string{"a"}, Steps: []plan.Step{{Role: "implementer", Key: "d"}, {Role: "tester", Key: "d"}}}
 	return ownersPlan(t, key, gen, 2, kept, needing)
 }
 

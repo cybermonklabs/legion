@@ -5,9 +5,11 @@
 // own (Engine), so every start, send, step record, issue write and read of the tree it makes is the
 // engine's. The completion route applies a report through Runner and answers AnswerOf of the
 // result; the engine's pull request handlers apply the core's pull_request event through
-// NewEvents; and the confirmed delivery of an owed task is applied as workflow.NewDelivered under
-// DeliveredKey. An apply inside a fact of the engine a handler opened leaves that fact's settle to
-// it; any other apply opens and settles a fact of its own.
+// NewEvents; the engine's ready triggers and a ready task's first start apply the core's ready and
+// ready_first_start events through Events.Ready and Events.ReadyFirstStart, under keys no apply
+// spends (Core.Spent); and the confirmed delivery of an owed task is applied as
+// workflow.NewDelivered under DeliveredKey. An apply inside a fact of the engine a handler opened
+// leaves that fact's settle to it; any other apply opens and settles a fact of its own.
 //
 // EntryApplied runs at the move's after-start boundary, under the enclosing fact's occurrence key.
 // It loads the entered task's own applicable pull request and separate retained-ask row through
@@ -31,7 +33,7 @@
 //     an ended retro still counts as opened.
 //   - Owner (record.ReadOwnerWalk; none where the walk ends at a key that makes no claim token),
 //     OwnArchitect (record.OwnerClaim), Lingers (record.TreeLingers),
-//     PlanRoles and Attests (the stored plan), CloseHeld
+//     Attests (the stored plan), CloseHeld
 //     (Engine.CloseHeld: a link holds the close of a merge already made, or the boot is awaited).
 //   - Receipts: for a report, the newest receipt of its claim and commit (record.ReadMergerCompletion),
 //     with the task it names; Save marks each new one (record.MarkMergerCompletion).
@@ -49,12 +51,15 @@
 //     the retro and the merge for the task that merges, each with its role, the claim its start runs
 //     under, its type, whether it implements, attests (record.AttestingStep) or is the owner's; its
 //     place, its state (held for its children, awaiting them), counts, needs, heads, joins, wait and
-//     own pull request, and the retro holds told for its retro's latest run. Save writes a move, a
-//     stop or a hold for children, the counts, the heads, the wait (a join at the core's attempt),
-//     and the retro marks. A move past a task's last step starts, at the apply's settle, each task
-//     of the plan that waits and whose needs it made done (Engine.StartReady), as the engine's move
-//     past a task's last step does. An issue with no plan rows is its one task "" on today's line at
-//     the phase the issue stands in, which has no task row to write.
+//     own pull request, and the retro holds told for its retro's latest run. WaitingForNeeds and
+//     RecordLeft are the row's waiting and left states; FirstStepAvailability, for a waiting task,
+//     is Engine.FirstStepLost; OnIssueBranch is whether the row's branch (record.PlanTask.BranchOf)
+//     is the issue's own. A ready_first_start reads the task's own pull request
+//     (record.Store.PullRequestRowOfTask) as PullRequest. Save writes a move, a stop or a hold for
+//     children, the counts, the heads, the wait (a join at the core's attempt), and the retro marks.
+//     The tasks a move past a task's last step made ready are the core's to select in the same step
+//     (start_ready). An issue with no plan rows is its one task "" on today's line at the phase the
+//     issue stands in, which has no task row to write.
 //   - Runs: the run that raised each role's latest entry at each place (record.Store.EntryRuns), and
 //     for a report its claim's run as the engine's completion reads it, whatever its entry
 //     (record.Store.RunOfClaim); a run whose place a later plan left off its task's line reads at
@@ -79,7 +84,9 @@
 //     (Engine.AttestationReport), naming the owe effect's id; the apply fails where the run the
 //     start opened is not at the entry owed. A move no carrier enters is written as any move.
 //   - take_merge: queued like an owed start; the engine's own move into the merge place
-//     (Engine.EnterStep), which writes the merge step whole, starts no merger and takes the merge.
+//     (Engine.EnterStep), which writes the merge step whole, starts no merger and takes the merge,
+//     run as the core's take (Engine.TakesForCore): the step that took the merge selected the
+//     tasks it made ready, so the engine's take asks no selection again.
 //   - sign_off_credit and retro_beside_merge: queued by task and place and claimed by the entry
 //     writer after end_step, or by a deferred move without a worker. A busy start keeps the credit
 //     on its saved start. A retro not claimed by a move is written at the end of the apply's queue;
@@ -95,4 +102,8 @@
 //   - late_review, read_attestations, join: the reviewer's report to the input's worker; the ancestry
 //     read unless queued already; the join's task_branch row and the start it holds.
 //   - refuse: answered in the result (AnswerOf). open, close and moot: kept for the composed step.
+//   - start_ready: no early carrier, so the apply's queued starts and moves are written first:
+//     Engine.WriteReadyStart of the one operation, on the issue and its plan read again for each, so
+//     each operation reads what the one before it wrote. A prepare's branch is followed by the
+//     core's ready_first_start in the same transaction (Events.ReadyFirstStart).
 package workflowcore

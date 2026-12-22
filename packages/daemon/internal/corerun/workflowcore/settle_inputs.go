@@ -66,7 +66,7 @@ func (c Core) openRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, run 
 		reads.lines[issue.Generation] = lines
 	}
 	read := workflow.OpenRun{Generation: int64(generation), Task: run.Ref.Task().String(), Role: string(run.Role), Claim: string(run.Claim),
-		Entry: run.Entry.Entry}
+		Entry: run.Entry.Entry, Auxiliary: run.AuxiliaryRead != nil}
 	if l, ok := lineOfRun(lines, read.Task); ok {
 		read.Task = l.task.Task
 		read.Place = l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()})
@@ -102,7 +102,7 @@ func (c Core) openRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, run 
 // its place, Since the moment the record keeps its wait from, and its start the step as the core
 // names it, with the move back and the reason its row keeps.
 func (c Core) agentWaiters(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, lines []line,
-	s workflow.State) ([]workflow.AgentWaiter, error) {
+	s workflow.State, effects []workflow.Effect) ([]workflow.AgentWaiter, error) {
 	obligations, err := startObligations(ctx, tx, issue)
 	if err != nil {
 		return nil, err
@@ -158,6 +158,14 @@ func (c Core) agentWaiters(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 		}
 		w := workflow.AgentWaiter{Generation: int64(o.generation), Task: task, Place: place, Role: role, Episode: core.EffectID(o.episode),
 			Start: workflow.Owe{Task: task, Place: place, Role: role}}
+		if j := slices.IndexFunc(effects, func(f workflow.Effect) bool {
+			return f.ID == w.Episode && f.Kind == workflow.EffectAwaitAgent && f.Owe.AuxiliaryRead != nil
+		}); j >= 0 {
+			f := effects[j]
+			w.Start, w.Claim, w.Agent, w.ClaimAgent, w.Since = f.Owe, f.Owe.Claim, f.AgentWait.Agent, f.AgentWait.ClaimAgent, f.AgentWait.Since
+			waiters = append(waiters, w)
+			continue
+		}
 		if err := c.openedAs(ctx, tx, issue, o.generation, lines, &w); err != nil {
 			return nil, err
 		}

@@ -193,6 +193,14 @@ structure Input where
   head : String
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.AuxiliaryRead` (`workflow/types.go:264–268`). A present read has
+a nonempty head, and its input list may be absent or present and empty. -/
+structure AuxiliaryRead where
+  head : String
+  inputs : Option (List Input)
+  headNonempty : head ≠ ""
+  deriving DecidableEq, Repr
+
 structure LineStep where
   phase : Phase
   role : String
@@ -277,6 +285,7 @@ structure Run where
   phase : Phase
   reviewType : Bool
   beforeWait : Bool
+  auxiliaryRead : Option AuxiliaryRead := none
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ReviewRead` (`review.go`). -/
@@ -320,6 +329,7 @@ structure Owed where
   place : Int64
   role : String
   entry : Int64
+  auxiliary : Bool := false
   deriving DecidableEq, Repr, Inhabited
 structure Handoff where
   word : String
@@ -370,6 +380,7 @@ structure Owe where
   controller asks for says. A start held for a busy agent keeps it, its release owes it so,
   and the sessions core reads it when it starts the agent. -/
   fresh : Bool := false
+  auxiliaryRead : Option AuxiliaryRead := none
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.AgentOccupant`: a task of the record's running-step snapshot, the place of the step it runs, and the
@@ -412,6 +423,7 @@ structure OpenRun where
   claim : String
   entry : Int64
   retroOpen : Bool
+  auxiliary : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure RoleEntry where
@@ -459,7 +471,6 @@ structure State where
   applied : List Applied
   owed : List Owed
   lastEffect : Core.EffectID
-  planRoles : List String
   outOfWorkflow : Bool
   ownArchitect : String
   childrenWait : ChildrenWait
@@ -555,7 +566,6 @@ structure Report where
   gitHubUnread : Bool
   rating : Int64
   reason : String
-  mustRate : Bool
   ownClaim : Bool
   read : AttestationRead
   deriving DecidableEq, Repr, Inhabited
@@ -778,6 +788,7 @@ structure StepRecord where
   rating : Int64
   reason : String
   generation : Int64 := 0
+  auxiliary : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Tell` (`attest.go`). -/

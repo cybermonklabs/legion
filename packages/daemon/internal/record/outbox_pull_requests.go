@@ -48,14 +48,15 @@ func (MergeQueueRead) OutboxKind() OutboxKind { return OutboxKindMergeQueueRead 
 // repository is issueRepo: Repo, and issueRepo for a row that names none (repoOrIssues).
 func (p MergeQueueRead) RepoOf(issueRepo string) string { return repoOrIssues(p.Repo, issueRepo) }
 
-// MergeQueueRemoval tells the issue's merger, on the merger's own role topic, that the pull request
-// left the merge queue at Head. The fact the merge-queue read applies writes it when GitHub did not
-// report the pull request merged (MergeQueueRead). Repo and Number are the pull request, its
+// MergeQueueRemoval tells the merger of the pull request's own task, on the topic of the claim of
+// that task's open merge run, that the pull request left the merge queue at Head. The fact the
+// merge-queue read applies writes it when GitHub did not report the pull request merged
+// (MergeQueueRead). Repo and Number are the pull request, its
 // repository "" in a row of the release before, which means the issue's (RepoOf), and Head the head
 // that left the queue. Unread is that no read of GitHub succeeded, so the daemon does not know
 // whether GitHub merged the pull request, and the message says so. The row carries no reason for
-// the removal, so the merger reads the reason on GitHub itself. The row names no role: the
-// merger is the one role it is ever for.
+// the removal, so the merger reads the reason on GitHub itself. The row names no role and no task:
+// the merger is the one role it is ever for, and the pull request names its task.
 //
 // The row is held as an architect's notice is held, not ended as a hook prompt nobody holds is:
 // it wakes a released merger and waits until the merger's session holds its role, since
@@ -63,10 +64,13 @@ func (p MergeQueueRead) RepoOf(issueRepo string) string { return repoOrIssues(p.
 // queue. While the root's design gate is closed, or while the merger is owed news of the approved
 // design whose change set is not recorded yet, it neither wakes nor tells a released merger, which
 // could enqueue the pull request again against the gate or before it reads what changed, and it
-// waits as the merger's start waits; a merger whose session holds its role is told at once. The
-// row ends undelivered when the issue has left merging at Head (its phase is not merging, it is
-// out of the workflow, its tree lingers, or its pull request is not open at Head), and when the
-// merger's claim is failed or retired. A merger with no claim yet is no end: the row waits for it.
+// waits as the merger's start waits; a merger whose session holds its role is told at once. While
+// the task stands at its merge with no merge run open, its merger's start waiting for the merger's
+// agent, the row waits for that start, so another task's merge on the same claim is told nothing.
+// The row ends undelivered when the task has left its merge at Head (it stands at another phase,
+// the issue is out of the workflow, its tree lingers, or the pull request is not the task's own or
+// not open at Head), and when the merger's claim is failed or retired. A merger with no claim yet
+// is no end: the row waits for it.
 type MergeQueueRemoval struct {
 	Repo   string `json:"repo,omitempty"`
 	Number int    `json:"number"`
@@ -173,12 +177,12 @@ const (
 // one list MergeForwardWorker reads for the hold and the landed and a row is validated against
 // (validateOutboxPayload), a merge-forward message by its step and the dropped merge forward a
 // phase-ended message names by the ask. The ask, the hold, the landed and the withdrawal also go
-// to a role the deployment or the plan defines: the ask and the withdrawal to the agent of a step
+// to a role the issue's plan defines: the ask and the withdrawal to the agent of a step
 // of the type implementation whose role has another name than implementer (workflow's
 // implementationAgent), which a role's name alone does not tell, and the hold and the landed to the
 // worker of a step that runs as step, which reads the head as the tester and the reviewer do.
 func MergeForwardReaches(step MergeForwardStep, role claim.Role) bool {
-	if (step == MergeForwardAsk || step == MergeForwardHold || step == MergeForwardLanded || step == MergeForwardWithdrawn) && claim.IsDeploymentRole(role) {
+	if (step == MergeForwardAsk || step == MergeForwardHold || step == MergeForwardLanded || step == MergeForwardWithdrawn) && claim.IsPlanRoleName(role) {
 		return true
 	}
 	return slices.Contains(mergeForwardRoles[step], role)
@@ -194,7 +198,7 @@ func MergeForwardReaches(step MergeForwardStep, role claim.Role) bool {
 // mergeForwardLanded): each goes to the worker of the phase it names, and to no other role. A row
 // of either is validated against the phase it names alone (validateOutboxPayload), which holds no
 // issue and no run: outside step its role must be one whose step runs as that phase (roleRunsAs),
-// and at step a role the deployment defines.
+// and at step a role the issue's plan defines.
 func MergeForwardWorker(step MergeForwardStep, issue Issue, runs []Run, task string, at phase.Phase) (claim.Role, bool) {
 	worker := issue.RunWorkerAt(runs, task, at)
 	return worker, MergeForwardReaches(step, worker)
@@ -486,6 +490,8 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 // submit_review, which the daemon posts at the head its record holds, with no handoff and no
 // completion, and then to tell what it decided, on their role topics, to the architect and to the
 // worker of the phase the issue stands in (tells).
+// The row does not name the retro's role, so it tells the reviewer to contact the agent doing
+// the retro without naming a role.
 //
 // The withdrawal names the head, the base and the phase the issue stands in, and tells the agent
 // of the task's implementation step that the merge forward it was asked for is no longer its work
@@ -495,7 +501,7 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 // daemon asks the role whose merge it is where the next step needs it.
 //
 // reviews says whether p.Role is a review role on issue: the reviewer, or a role of type review
-// the deployment or the issue's plan defines (plan.RoleCommits.ReviewsRecordedHead, which the
+// the issue's plan defines (plan.RoleCommits.ReviewsRecordedHead, which the
 // daemon's delivery reads for the issue, since this package holds no deployment). A review role's
 // hold says that the daemon starts its process again at the new head, and its landed and review
 // read the recorded head (readMerge), as the reviewer's do.
@@ -558,7 +564,9 @@ func (p MergeForwardMessage) MessageOf(issue string, pr PullRequest, reviews boo
 			issue, p.Base, p.Head, pull, p.Phase, p.Head, p.Base)
 	default: // MergeForwardReview, the one step left: validateOutboxPayload admits no other.
 		tell := "the architect what you decided, on its role topic"
-		if worker := p.tells(); worker != "" {
+		if p.Phase == phase.Retro {
+			tell += ". If the architect does not do the retro, tell the agent doing the retro on its role topic"
+		} else if worker := p.tells(); worker != "" {
 			tell = fmt.Sprintf("the architect and the %s what you decided, each on its own role topic", worker)
 		}
 		return fmt.Sprintf("%s: the merge of %s forward landed on %s, and the issue stands in %s. The old head is %s, and the new head is %s."+
@@ -569,11 +577,10 @@ func (p MergeForwardMessage) MessageOf(issue string, pr PullRequest, reviews boo
 	}
 }
 
-// tells is the worker of the phase a review names that the reviewer tells what it decided beside
-// the architect (MessageOf): the row names a phase and no run, so it is the one of Legion's own
-// roles but the architect whose step runs as that phase (roleRunsAs), the planner, the implementer,
-// the tester, the implementer in retro or the merger, and "" where that is the reviewer itself or no
-// such role, as in accepting. It is "" for every other step, which tells nobody.
+// tells is the named worker a review tells beside the architect (MessageOf). The row names a phase
+// and no run, so it can name only a built-in step worker or merger from the phase. It names none
+// in retro, where the worker depends on the task, nor when the architect or reviewer works the
+// phase. It names none for every other step, which tells nobody.
 func (p MergeForwardMessage) tells() claim.Role {
 	if p.Step != MergeForwardReview {
 		return ""
@@ -586,15 +593,12 @@ func (p MergeForwardMessage) tells() claim.Role {
 	return ""
 }
 
-// roleRunsAs says whether a step role works runs as p, read from the role as a run's phase is read
-// from the role the run stores (pods.RunPhase): p for a step whose role runs as p (plan.RunsAs, the
-// architect at the owner's acceptance), the retro for the role of a retro (PlaceRole) and merging for
-// the merger.
+// roleRunsAs reports whether a built-in plan step or the merger works in p.
 func roleRunsAs(role claim.Role, p phase.Phase) bool {
 	if at, ok := pods.RunPhase(PlaceStep, role); ok && at == p {
 		return true
 	}
-	return p == phase.Retro && role == PlaceRole(PlaceRetro, PlanStep{}) || p == phase.Merging && role == PlaceRole(PlaceMerge, PlanStep{})
+	return p == phase.Merging && role == PlaceRole(PlaceMerge, PlanStep{})
 }
 
 // readMerge is how the landed and the review tell their role to read what a landed merge forward

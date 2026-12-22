@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -110,17 +111,16 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	if stops {
 		return e.stopUnreturned(ctx, tx, s, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
 	}
-	// A move back out of merging into the task's steps, including one that stops the task at a step
-	// of a role the deployment no longer defines (stopLostRole), ends the open retro beside the merge
-	// of its run stopped, as a return (endRetroBesideMerge), since the merger sent the work back.
+	// A return from merging ends the retro beside the merge even if the target step
+	// needs a model the deployment no longer lists and the task stops here.
 	movedBack := w.MovesBack(row)
 	if at == phase.Merging && movedBack {
 		if err := e.endRetroBesideMerge(ctx, tx, s.issue, retroKeyOf(s), record.RetroEndReturn); err != nil {
 			return err
 		}
 	}
-	// A move into a step no role may start (lostAt: its role neither the deployment nor the plan in
-	// force defines, or the plan defines it on a model the deployment no longer lists) starts no
+	// A move into a step no role may start (lostAt: the plan in force defines its role on a model the
+	// deployment no longer lists) starts no
 	// role: the task stops where it stands, naming the step (stopLostRole), and the step it stood
 	// at ends as the move would have ended it. A move to done moves into no step: the last step of a
 	// line with no merge stays the task's place (Row.ToPlace), and nothing starts there.
@@ -129,7 +129,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	}
 	// A step's pass is the task's implementation pass only at its last step of the type
 	// implementation (record.StepOfPlace of the retro, the step a failed attestation returns to).
-	// A step of that type before it, such as a deployment's coder before the implementer, passes
+	// A step of that type before it, such as a plan's coder before the implementer, passes
 	// with no commit and no pull request yet (api/handoff.go asks a commit of the implementer and
 	// the merger alone), so it records no head. Only a step's pass records one: a merge or a close
 	// into done, whose place is no step, rewrites neither head.
@@ -274,7 +274,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// The node, the move's write and the start each read w, the walk this transition read once, of
 	// a run with no plan rows (gateOpened), whose node holds that walk's one task.
 	if trigger == TriggerGateOpened {
-		if err := e.writePlanOn(ctx, tx, issue, []Walk{w}); err != nil {
+		if err := e.writePlanOnWalks(ctx, tx, issue, []Walk{w}, s.plan); err != nil {
 			return err
 		}
 	}
@@ -303,7 +303,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// the walk moveTask moved: the role the step at the task's new place names (Walk.endingRole, the
 	// role whose step a later move of the task out of that phase ends), so a step of the task is
 	// never read as another task's step at the same phase, as startAgent reads the role whose token
-	// it names. A move of the table can enter a step of a role the deployment defines (phase.Step),
+	// it names. A move of the table can enter a step of a role the issue's plan defines (phase.Step),
 	// whose phase names no role of its own, so only the moved task's
 	// step names its role; the release of a held parent enters only the retro or the merge, and
 	// reads its role on its walk too (StartHeldRetro). Where the step's agent does a step of another
@@ -339,8 +339,8 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// The issue leaves the workflow where its tasks put it in done (putScope): the move of the
 	// one task of an issue to done, and of the last task of a plan of several, whose others are
 	// each done. A task that does not merge is done at its last step while another task waits or
-	// runs, and the issue goes on: each task whose needs that move made done starts, on the plan the
-	// move's write read (startReady). The merge's move to done, where the close waits for nothing,
+	// runs, and the issue goes on: the workflow core selects each task whose needs that move made
+	// done and starts it, on the record the move wrote (ready). The merge's move to done, where the close waits for nothing,
 	// is the first: the task that merges is the last task of its plan to be done. A merge already
 	// made enters merging, never done, so the move that takes it (closeMerged) is the end
 	// of its move.
@@ -348,7 +348,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		return e.leave(ctx, tx, written, "done", "Legion (at its merge)")
 	}
 	if w.State.StepsPassed() {
-		return e.startReady(ctx, tx, written, s.plan, trigger, fmt.Sprintf("task %s passed its last step", w.Task))
+		return e.ready(ctx, tx, written, coreworkflow.ReadyPass, trigger, w.Task, handoff.Role, fmt.Sprintf("task %s passed its last step", w.Task))
 	}
 	return nil
 }
@@ -483,8 +483,8 @@ func (e *Engine) writeArrival(ctx context.Context, tx pgx.Tx, s *TaskScope, trig
 	// walks (record.RunRetro.RetroBesideMerge), while s's walk and its plan were read before that row
 	// stood, when a run with no row reads as a run whose row holds retro_beside_merge false
 	// (walkOfTask, walkLine): so both take the line the row now records, which the start that
-	// follows the move tells its worker (stepsLine), and a task startReady starts after this one on
-	// the same plan walks too.
+	// follows the move tells its worker (stepsLine). A later first start the core selects reads its
+	// plan again from the record (Core.startReady, WriteReadyStart), which holds that line.
 	if from == phase.Admitted && carries {
 		if err := e.markRunStarted(ctx, tx, *issue); err != nil {
 			return "", record.Issue{}, err

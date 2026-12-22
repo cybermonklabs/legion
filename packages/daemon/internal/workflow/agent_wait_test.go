@@ -66,9 +66,9 @@ func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 }
 
 // assertSupportedPlan fails unless the plan of key at generation, as the store holds it, is one
-// Legion takes (plan.Refusals, over the deployment of Legion's own roles). seedKeyed writes a plan
-// through the store, past the check register_plan makes, so a fixture that must state a plan
-// Legion carries out checks it here.
+// Legion takes as an issue's first plan over the deployment of Legion's own roles. seedKeyed
+// writes a plan through the store, past the checks register_plan
+// makes, so a fixture that must state a plan Legion carries out checks it here.
 func assertSupportedPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -288,7 +288,7 @@ func TestAStepWaitsForItsAgentInAnotherTask(t *testing.T) {
 // pull request, and w's step starts for k.
 //
 // The fault it catches is a rule that only the first start of a task obeys (its control: the wait
-// read only at a task's first start, startReady, so the transition queues a second start of k).
+// read only at a task's first start, WriteReadyStart, so the transition queues a second start of k).
 func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
 	t.Parallel()
 	t.Run("the next step", func(t *testing.T) {

@@ -15,16 +15,18 @@ import (
 // A's implementer completes and A passes, so C's needs are done, and the issue settles. C's first
 // start is a start: C stands at its first step, waiting for the join of its needs, with no pass
 // counted, not moved back, and its start does not carry a rejoin's reason ("read the corrected
-// joined inputs"). Main's engine starts it this way: startReady takes each waiting task whose needs
-// are done, and the settle's rejoin takes only a passed attester or one running with no wait. Here
-// startReady is the same and runs after the apply (corerun/workflowcore's runReady, through
-// Engine.StartReady).
+// joined inputs"). Main's engine and the workflow core start it this way: each takes every waiting
+// task whose needs are done (the core's readyTasks, NeedsDone), and the settle's rejoin takes only a
+// passed attester or one running with no wait. Here the core selects C in the step of A's pass
+// (selectAfter), and its carrier writes C's start (corerun/workflowcore's Core.startReady, through
+// Engine.WriteReadyStart).
 //
 // The fault it catches is the workflow core's settle rejoining an attester before its first step
 // (core/workflow/attest.go:967-971): the core reads a waiting task as running at place 0 with no
 // wait, so its first rejoin clause takes it and rejoinAttester counts a return and asks the join
-// with the rejoin's reason, before startReady can start it. Its control is that clause taking only
-// a task at a step (t.At != 0), under which startReady starts C as main does.
+// with the rejoin's reason, before the core's ready selection can start it. Its control is that
+// clause taking only a task at a step (t.At != 0), under which the ready selection starts C as main
+// does.
 func TestAnAttestersFirstStartIsAStartNotARejoin(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,

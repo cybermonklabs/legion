@@ -39,6 +39,70 @@ func TestStepAttest(t *testing.T) {
 	}
 }
 
+func TestTheAttestationHeadReadersUseTheCurrentPlan(t *testing.T) {
+	t.Parallel()
+	implementation := []LineStep{{Phase: Implementing, Role: Implementer, Implements: true}}
+	a := Task{ID: "a", State: TaskDone, PassedHead: "head-a", Line: implementation}
+	b := Task{ID: "b", State: TaskDone, PassedHead: "head-b", Line: implementation}
+	k := Task{ID: "k", State: TaskDone, Needs: []string{"a"}, AttestationTargets: []string{"a"}, Line: []LineStep{{Attests: true}}}
+	m := Task{ID: "m", State: TaskRunning, At: 1, Line: implementation, Needs: []string{"a"},
+		JoinedHead: "head-m", JoinedInputs: []Input{{Key: "attestation:a:k:1", Head: "head-k"}}}
+	for _, tc := range []struct {
+		name   string
+		c      Task
+		needed []Input
+		hasAll bool
+	}{
+		{"kept the step", Task{ID: "c", Needs: []string{"a"}, AttestationTargets: []string{"a"}, Line: []LineStep{{Attests: true}}},
+			[]Input{{Key: "attestation:a:c:1", Head: "head-c"}, {Key: "attestation:a:k:1", Head: "head-k"}}, false},
+		{"dropped the step", Task{ID: "c", Needs: []string{"a"}, AttestationTargets: []string{"a"}, Line: []LineStep{{Role: "acceptance"}}},
+			[]Input{{Key: "attestation:a:k:1", Head: "head-k"}}, true},
+		{"kept the step for a different input", Task{ID: "c", Needs: []string{"b"}, AttestationTargets: []string{"b"}, Line: []LineStep{{Attests: true}}},
+			[]Input{{Key: "attestation:a:k:1", Head: "head-k"}}, true},
+		{"moved the step", Task{ID: "c", Needs: []string{"a"}, AttestationTargets: []string{"a"}, Line: []LineStep{{Role: "acceptance"}, {Attests: true}}},
+			[]Input{{Key: "attestation:a:k:1", Head: "head-k"}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := tc.c
+			c.State = TaskDone
+			s := State{Issue: "LEG-7", Generation: 1, Attests: true, Tasks: []Task{a, b, c, k, m}, Evidence: []Attestation{
+				{Task: "a", Attester: "c", Position: 1, SourceHead: "head-a", ReadHead: "head-c", Verdict: VerdictPass},
+				{Task: "a", Attester: "k", Position: 1, SourceHead: "head-a", ReadHead: "head-k", Verdict: VerdictPass},
+			}, Runs: []Run{{Task: "m", Place: 1, Role: Implementer, Claim: "impl-m", Entry: 1, Given: true}}}
+			if got := neededAttestationHeads(s, m); !slices.Equal(got, tc.needed) {
+				t.Errorf("heads the ancestry read compares = %v, want %v", got, tc.needed)
+			}
+			if got := containsAttestationHeads(s, m); got != tc.hasAll {
+				t.Errorf("the gate says the read has every required head = %t, want %t", got, tc.hasAll)
+			}
+
+			// M has just become eligible for notices. No earlier mark can hide a stale one.
+			next, effects := Step(s, NewSettle(100))
+			var notices []string
+			for _, e := range effects {
+				if e.Kind == EffectTell && e.Tell.Task == "m" {
+					notices = append(notices, e.Tell.Why)
+				}
+			}
+			if len(notices) != len(tc.needed) {
+				t.Fatalf("the settle sent M notices %q, want one for each head in %v", notices, tc.needed)
+			}
+			for _, in := range tc.needed {
+				if !slices.ContainsFunc(notices, func(body string) bool {
+					return strings.Contains(body, "attestation at head "+in.Head+" ")
+				}) {
+					t.Errorf("the settle did not tell M about %s: %q", in.Head, notices)
+				}
+			}
+			if _, effects := Step(next, NewSettle(101)); slices.ContainsFunc(effects, func(e Effect) bool {
+				return e.Kind == EffectTell && e.Tell.Task == "m"
+			}) {
+				t.Errorf("a second settle sent M another notice: %+v", effects)
+			}
+		})
+	}
+}
+
 // A failure's names are refused with these codes and words, which the worker reads.
 func TestTheAttestationRefusalsWords(t *testing.T) {
 	t.Parallel()
@@ -72,9 +136,8 @@ func implementing(claim string) []LineStep {
 }
 
 // attesting is LEG-7 on a plan that attests its tasks' inputs: tasks a and b implement and passed at
-// heads a1 and b1, each head proved by a read that compared the inputs each needs now (none); task c
-// needs both, implements nothing, and runs its testing step, which attests them, on the tester's first
-// entry, its join of attempt 1 holding older heads.
+// heads a1 and b1, each with a current read. Task c needs and names both as attestation targets.
+// It implements nothing and tests both on its first entry, at a join that still holds older heads.
 func attesting() State {
 	return State{
 		Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true,
@@ -86,7 +149,8 @@ func attesting() State {
 			{ID: "b", Line: implementing(cImplB), At: 1, State: TaskPassed, PassedHead: "b1", JoinedHead: "b1", JoinedInputs: []Input{{Key: "head:b", Head: "b1"}},
 				ReadComparedKnown: true},
 			{ID: "c", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: cTester, Attests: true}}, At: 1, State: TaskRunning,
-				Needs: []string{"a", "b"}, JoinedHead: "c0", JoinedInputs: []Input{{Key: "a", Head: "a0"}, {Key: "b", Head: "b0"}}, JoinAttempt: 1,
+				Needs: []string{"a", "b"}, AttestationTargets: []string{"a", "b"}, JoinedHead: "c0",
+				JoinedInputs: []Input{{Key: "a", Head: "a0"}, {Key: "b", Head: "b0"}}, JoinAttempt: 1,
 				PullState: PullRequestOpen, PullHead: "c1"},
 		},
 		Runs: []Run{
@@ -202,7 +266,8 @@ func attestSequences() []sequence {
 	reviewing := with(attesting(), func(s *State) {
 		s.PullRequest.State, s.PullRequest.Head, s.PullRequest.MergeState = PullRequestOpen, "c2", MergeStateClean
 		s.Tasks = []Task{s.Tasks[0], {ID: "c", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true}}, At: 1,
-			State: TaskRunning, Needs: []string{"a"}, JoinedHead: "c0", JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1,
+			State: TaskRunning, Needs: []string{"a"}, AttestationTargets: []string{"a"}, JoinedHead: "c0",
+			JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1,
 			PullState: PullRequestOpen, PullHead: "c2"}}
 		s.Runs = []Run{s.Runs[0], {Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Given: true}}
 		s.Rows = []Row{{Task: "c", Place: 1, Role: Reviewer, Decision: ReviewDecision{State: DecisionApproved, Head: "c2"}}}
@@ -231,7 +296,8 @@ func attestSequences() []sequence {
 		Tasks: []Task{
 			{ID: "a", Line: implementing(cImplA), At: 1, State: TaskRunning, Pass: 1, PassedHead: "a1", JoinedHead: "a1", JoinedInputs: []Input{{Key: "head:a", Head: "a1"}}},
 			{ID: "c", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true}}, At: 1, State: TaskRunning, Wait: WaitAttestation,
-				Needs: []string{"a"}, JoinedHead: "c1", JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1, PullState: PullRequestOpen, PullHead: "c1"},
+				Needs: []string{"a"}, AttestationTargets: []string{"a"}, JoinedHead: "c1",
+				JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1, PullState: PullRequestOpen, PullHead: "c1"},
 		},
 		Runs: []Run{
 			{Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 1, Given: true},
@@ -326,6 +392,10 @@ func attestSequences() []sequence {
 	leftH1 := reviewerReport()
 	leftH1.Commit = "h1"
 
+	// mergedLanded is fenced(landed) once the pull request merged with its task still at testing, a
+	// merge outside merging: the record keeps the landed merge forward, so rule 14a still fences.
+	mergedLanded := with(fenced(landed), func(s *State) { s.PullRequest.State = PullRequestMerged })
+
 	// needsUnimplemented is attesting with task c also needing d, a running step of no implementation:
 	// d is a direct need c's join reads, and no input c attests.
 	needsUnimplemented := func(s *State) {
@@ -366,6 +436,10 @@ func attestSequences() []sequence {
 			[]Effect{refuse(1, 409, "HANDOFF_HEAD_MERGED_FORWARD", defaultWords)}}}},
 			"a completion at the head a landed merge forward replaced is refused and spent",
 			"rule 14a removed: the fence passes every completion"),
+		named(sequence{start: mergedLanded, steps: []step{{NewReport(200, atH1), spent(mergedLanded, 1, atH1),
+			[]Effect{refuse(1, 409, "HANDOFF_HEAD_MERGED_FORWARD", defaultWords)}}}},
+			"a completion at the head a landed merge forward replaced is refused once the pull request merged",
+			"rule 14a reads the merge forward of an open pull request alone"),
 		named(sequence{start: fenced(landed), steps: []step{{NewReport(200, noHead), spent(fenced(landed), 1, noHead),
 			[]Effect{refuse(1, 409, "HANDOFF_HEAD_MERGED_FORWARD", "the tester's completion of phase testing of LEG-7 names no head, so it says nothing about which head its work judged, and a merge of main forward landed at head h2. "+
 				"Pull request #12 stands at head h2 now. Read what the merge changed with `git show --remerge-diff h2`, do the phase's work at head h2, "+

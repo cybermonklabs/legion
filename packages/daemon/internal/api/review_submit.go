@@ -273,10 +273,11 @@ func reviewRequestKey(submitted record.SubmittedReview, req ReviewSubmitRequest)
 
 // reviewTarget is the pull request a review submitted from position is of, at the head the record
 // holds for it: the task's own where named is nil or names it; else one the issue links, open,
-// where the task works the issue's links (the task that merges, or the one task of a run with no
-// plan rows); else the side pull request a review assignment of the issue records, at the assigned
-// head (assignedReview). Any other is refused REVIEW_PULL_REQUEST_NOT_ASSIGNED, and a task's own
-// that is missing, not open or at no full head REVIEW_NO_PULL_REQUEST.
+// where the task works the issue's links (record.StoredPlan.WorksLinks: the plan's one task that
+// merges by itself, or the one task of a run with no plan rows); else the side pull request a review
+// assignment of the issue records, at the assigned head (assignedReview). Any other is refused
+// REVIEW_PULL_REQUEST_NOT_ASSIGNED, and a task's own that is missing, not open or at no full head
+// REVIEW_NO_PULL_REQUEST.
 func (s *server) reviewTarget(ctx context.Context, position completionPosition, named *ReviewPullRequest) (record.PullRequest, *intake.Refusal, error) {
 	issue := position.issue
 	own := position.pullRequest
@@ -297,7 +298,7 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 	}
 	var target *record.PullRequest
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		if worksLinks(position) {
+		if position.plan.WorksLinks(position.task) {
 			link, err := s.records.PullRequestLinkOf(ctx, tx, named.Repo, named.Number)
 			if err != nil {
 				return err
@@ -329,17 +330,6 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 	return record.PullRequest{}, &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_PULL_REQUEST_NOT_ASSIGNED", Message: fmt.Sprintf(
 		"%s#%d is neither the pull request of this claim's task of %s, an open pull request the issue links that the task works, nor the pull request a review assignment of the issue records; nothing was posted",
 		named.Repo, named.Number, issue.Key)}, nil
-}
-
-// worksLinks says whether position's task works the pull requests its issue links, as the
-// workflow's round of that task judges them (workflow's worksLinks): the task that merges, and the
-// one task of a run with no plan rows.
-func worksLinks(position completionPosition) bool {
-	if position.plan == nil {
-		return true
-	}
-	merging, _ := position.plan.MergingTask()
-	return position.task == merging
 }
 
 // assignedReview is the pull request a review assignment of issue records, at the assigned head,

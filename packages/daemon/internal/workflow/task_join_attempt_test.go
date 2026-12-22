@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -31,7 +32,7 @@ func TestALateEndOfAnEarlierJoinDoesNotEndTheNextJoinsWait(t *testing.T) {
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "d", steps: []string{"implementer:d"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a", "c"}, state: record.TaskWaiting})
+		planTask{id: "d", steps: []string{"implementer:d", "tester:d"}, agents: []claim.Agent{"impl-d", "impl-d"}, needs: []string{"a", "c"}, state: record.TaskWaiting})
 	seedTaskBranch(t, pool, root.Key, "a", "legion/"+root.Key)
 	seedTaskBranch(t, pool, root.Key, "c", "legion/"+root.Key+".c")
 	apply := applyFactsRaw(t, pool, engine)
@@ -39,11 +40,7 @@ func TestALateEndOfAnEarlierJoinDoesNotEndTheNextJoinsWait(t *testing.T) {
 		return intake.TaskJoined{Issue: root.Key, Generation: root.Generation, Task: "d", Branch: "legion/" + root.Key + ".d", Needs: []string{"a", "c"}, Attempt: attempt}
 	}
 	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return err
-		}
-		return engine.startReady(ctx, tx, issue, stored, "", "")
+		return engine.ready(ctx, tx, issue, coreworkflow.ReadyVersion, "", "", "", "")
 	})
 	if got := tasksOf(t, pool, engine, root.Key)["d"].JoinAttempt; got != 1 {
 		t.Fatalf("d's first start queued join attempt %d, want 1", got)
@@ -51,7 +48,7 @@ func TestALateEndOfAnEarlierJoinDoesNotEndTheNextJoinsWait(t *testing.T) {
 
 	joinFactSpent(t, "the owner's stop of d", apply("stop-d", ownersStop(t, issueOf(t, pool, engine, root.Key), "d")))
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
-		roleBlock("a", "implementer", ""), roleBlock("c", "implementer", ""), roleBlock("d", "implementer", " Again.", "a", "c"))))
+		roleBlock("a", "implementer", ""), roleBlock("c", "implementer", ""), keyed(t, "d", " Again.", []string{"implementer:d", "tester:d"}, "a", "c"))))
 
 	if got := tasksOf(t, pool, engine, root.Key)["d"].JoinAttempt; got != 2 {
 		t.Fatalf("d's start again queued join attempt %d, want 2", got)

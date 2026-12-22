@@ -71,12 +71,15 @@ func phaseTurn(held *record.RoleClaim, openLooks []supervise.CheckLook) bool {
 // the claim's own role topic (the outbox's roleMessage publishes it under record.OutboxKey of its
 // row, so a replay is one message), which names who moved the issue (by). The kept claims are
 // retro, the agents of retros the close keeps (keptRetroAgents), each told that the retro follows,
-// and checking, the checking role's worker that a merged child's close keeps, or its park while a
-// check of it stands open (leave), or "". Claims already running a retro are told nothing:
-// their turn is the retro. It reads nothing where no other claim is kept.
+// and checking, the workers of the production checks it keeps. Claims already
+// running a retro are told nothing: their turn is the retro.
 func (e *Engine) tellKeptTurns(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string,
-	retro, running []claim.Token, checking claim.Token) error {
-	kept := slices.DeleteFunc(spareClaim(slices.Clone(retro), checking), func(token claim.Token) bool {
+	retro, running []claim.Token, checking ...claim.Token) error {
+	kept := slices.Clone(retro)
+	for _, worker := range checking {
+		kept = spareClaim(kept, worker)
+	}
+	kept = slices.DeleteFunc(kept, func(token claim.Token) bool {
 		return slices.Contains(running, token)
 	})
 	if len(kept) == 0 {

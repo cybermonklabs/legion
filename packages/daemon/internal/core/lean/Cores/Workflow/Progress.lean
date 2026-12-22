@@ -227,9 +227,8 @@ instance (s : State) (t : Task) : Decidable (MergeQueued s t) := by unfold Merge
 
 /-- The next move of a task (M1-M9). `reaches n` is the hypothesis that the notice `n` reaches its recipient. -/
 inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
-  /-- M1: its start is owed. This counts row 3's wait (`RefusedStart`): a start the engine refused because the
-  deployment no longer defines the step's role or model stays owed, the controller told once, and the step waits for
-  the deployment or a plan version to define its role again (LEGION 2026-12-19 04:37Z). -/
+  /-- M1: its start is owed, including a start the engine refuses because the deployment does not list the step's
+  model (`RefusedStart`). The start stays owed until the deployment lists the model or the plan changes the step. -/
   | owed {t : Task} : Idle t → StartOwed s t → NextMove reaches s t
   /-- M2: the held start's agent is held (`Blocked`: an occupant of the running steps, or an earlier held start, holds
   it; Main's decision of 2026-12-19, LEGION's held-start fix: a held start whose agent is free is no move, as no fact
@@ -263,7 +262,7 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   it (`startReady`, `workflow/tasks.go:96`), after each move of a task past its last step (`runReady`,
   `corerun/workflowcore/carry.go:703-724`), at the gate's opening and at a new plan version. While the tree lingers the
   engine starts nothing (the line skips a lingering member, `record/project.go:2101`; a new plan version returns at
-  `workflow/plan_given.go:647-649`; the core's work points do nothing, `C5Points.lean`): its move is the linger's end,
+  the check of `record.TreeLingers` in `versionRefusal`; the core's work points do nothing, `C5Points.lean`): its move is the linger's end,
   which the p-core-holds split takes (a linger is `NoHolds`' first hold). `gateOpened`'s own early return on a lingering
   tree (`workflow/engine_phase_start.go:438-440`) never fires: its one caller, admission's first-phase promotion, admits
   only an admitted, live, unlingering member with its gate open (`firstPhaseStartsNow`, `record/project.go:1981-1983,
@@ -286,7 +285,7 @@ def Progressing (reaches : Notice → Prop) (s : State) : Prop :=
 /-! ## The input's contract -/
 
 /-- R14, R29: the plan's needs have no cycle. `plan.Validate` refuses a plan with a cycle of needs
-(`packages/daemon/internal/plan/validate.go:329-332`, reason `needsItself`), and `register_plan` stores only plans it
+(reason `needsItself`), and `register_plan` stores only plans it
 takes. Stated as a rank that every need of a task of the state lowers. -/
 def NeedsAcyclic (s : State) : Prop :=
   ∃ rank : String → Nat, ∀ t ∈ s.tasks, ∀ n ∈ t.needs, rank n < rank t.id
@@ -316,7 +315,7 @@ instance (s : State) : Decidable (MergeAhead s) :=
 
 /-- The loader's contract on the plan's sinks (README, "The input's contracts"): a plan the loader gives, for any event but
 the delivery of an owe, of an issue whose merge is still ahead has one sink. It rests on three things, none a count of
-stored rows. Intake refuses a plan of more than one (`plan.Supported`, `plan/validate.go:831`), and every writer of a
+stored rows. Intake refuses a plan with more than one sink (`plan.Supported`, cause `manySinks`), and every writer of a
 plan stores exactly a version intake took, or the one task of the default steps, so no writer of this release stores a
 plan of two or more tasks with every stored needs array empty. Rows of that shape make each of their tasks a sink: the
 load refuses such a plan of an issue whose change has not merged and no one sink of which takes its merge
@@ -386,7 +385,7 @@ opened it, never 0: the loader skips a row whose mark names no open obligation,
 `corerun/workflowcore/settle_inputs.go:99-157`, and `adoptWaits` hands the core every other wait,
 `corerun/workflowcore/events.go:126-160`), no held start a merge's (`NoMergeWaits`, kept beside `RunsApart` so the
 contract keeps its shape for the proofs that read its parts by position), and every need naming a task of the plan
-(`plan.Validate` refuses a `needs` word that names no task, `plan/validate.go:179, 240`). -/
+(`plan.Validate` refuses a `needs` word that names no task, `plan/validate.go:181, 242`). -/
 def Contract (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
@@ -573,13 +572,10 @@ def StartMatches (s : State) (start : Owe) : Prop :=
     (stepAt t start.place).2 = true ∧ (stepAt t start.place).1.role = start.role ∧
       (stepAt t start.place).1.phase = start.phase ∧ claimOf s t start.place = start.claim
 
-/-- Row 3's wait (INFRA-3570's design row 3; LEGION 2026-12-19 04:37Z keeps it on #10082): the engine refuses the start
-of a step whose role or model the deployment no longer defines (`workflow/core_doors.go:36-37, 252-253`
-`refuseLostStart`, the controller told once, `:62-72`); the owe stands, its task at its place, and no run of its task,
-place and entry is opened (`corerun/workflowcore/carry.go:299, 309, 311`). The step waits for the deployment or a plan
-version to define its role again. Every other owed start opens its run in the transaction that applies its owe
-(`carry.go:166-202`), and an owe of a place is mooted in the step its task leaves that place (LEGION 04:37Z,
-`infra-6532/owe-leaves-place`). -/
+/-- If the deployment does not list a step's model, the engine refuses its start and tells the controller only
+when it first records the refusal against that obligation (`refuseLostStart`). The task stays at its place, the
+start stays owed, and no run opens for that task, place, and entry. A start that proceeds opens its run when the
+engine applies the obligation. A task's move away from the place closes the obligation for that place. -/
 def RefusedStart (s : State) (o : Owed) : Prop :=
   o.entry ≠ 0 ∧ (∃ t ∈ s.tasks, t.id = o.task ∧ t.«at» = o.place) ∧
     ∀ r ∈ s.runs, ¬ (r.task = o.task ∧ r.place = o.place ∧ r.entry = o.entry)

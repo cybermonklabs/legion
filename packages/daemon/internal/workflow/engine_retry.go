@@ -30,7 +30,7 @@ import (
 // the return out of awaiting_children of a root whose open children hold the retried phase
 // (record.ChildrenWait.Readmission), a step that waits for its agent (record.WaitedStart), and the
 // first step of a stopped task left waiting at no act, which admission or a need's completion
-// starts (waitAtNoAct, startReady).
+// starts (waitAtNoAct, WriteReadyStart).
 //
 // The observation is taken into the value the retry writes (observedIssue), so the one row this
 // transaction writes for the issue carries both: the recorded status kept, which stops
@@ -57,7 +57,7 @@ import (
 // A hold of the root's plan (planHold) is not a failure a retry answers. A todo on a root held for
 // its stopped task ends the stop: a task whose work ran starts again at its first step
 // (startAtFirstStep), and a task stopped before its first step went out waits for that step again
-// (waitForFirstStep). Where a step of that task names a role the deployment no longer defines,
+// (waitForFirstStep). Where a step of that task names a role whose model the deployment no longer lists,
 // the stop stands instead and the owner is told again (keepLostStop). A todo on a root held before
 // its retro (record.HoldForChildren) leaves the hold, since the retro starts by itself once nothing
 // holds the root, keeps the observation, and logs why. It queues the status the record keeps, the
@@ -83,7 +83,8 @@ import (
 // does not end when the verifying would: the close's read and the judge of a next change move no
 // root held so (closeChecksRead and startChangeIfDue read the phase verifying). The other caller of
 // startAtFirstStep, the end of a stop a version makes (afterVersion), returns before it while a task
-// verifies, so every start of a task passes the one guard that startReady holds too.
+// verifies, so every start of a task passes the one guard the core's ready selection holds too
+// (readyHeld).
 //
 // A root whose plan holds several tasks is held where no task runs and one is held or stopped
 // (issuePhaseOfTasks), so its hold is that of its held and stopped tasks together. The todo names
@@ -200,7 +201,12 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 			case !w.Place.Started():
 				err = e.waitForFirstStep(ctx, tx, s, restartReason)
 			default:
-				err = e.startAtFirstStep(ctx, tx, s, restartReason)
+				// A restart its needs hold waits at no act, and the workflow core's selection starts it
+				// at once where they already let it.
+				var waits bool
+				if waits, err = e.startAtFirstStep(ctx, tx, s, restartReason); err == nil && waits {
+					err = e.ready(ctx, tx, released, coreworkflow.ReadyRestart, "", "", "", restartReason)
+				}
 			}
 			if err != nil {
 				return err

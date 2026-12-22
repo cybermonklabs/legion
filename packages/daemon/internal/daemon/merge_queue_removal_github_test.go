@@ -28,7 +28,8 @@ const (
 
 // dequeueGitHub is GitHub's REST API for acme/widgets as this test's daemon reads it: each case's
 // pull request, answered as its case sets it, held unanswered when its case says so, and counted at
-// every read; its list of open pull requests as empty; and the
+// every read; the head of each such pull request's branch, as a task's last pass reads it; its list
+// of open pull requests as empty; and the
 // repository, and any other a launch reads, with main its default branch. Anything else is answered
 // 404 and logged, so a read the test did not foresee is named in its output rather than reaching
 // github.com. A request without the daemon's App token (workflowAppToken) is another process's: it
@@ -166,6 +167,14 @@ func (g *dequeueGitHub) answered(w http.ResponseWriter, path string) bool {
 		return g.write(w, map[string]string{"full_name": startedAgainRepo, "default_branch": "main"})
 	case rest == "/pulls":
 		return g.write(w, []any{})
+	case strings.HasPrefix(rest, "/git/ref/heads/"):
+		branch := strings.TrimPrefix(rest, "/git/ref/heads/")
+		for _, pull := range g.pulls {
+			if pull.branch() == branch {
+				return g.write(w, map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": pull.issue.head, "type": "commit"}})
+			}
+		}
+		return false
 	}
 	pull, n, tail := g.pullAt(path)
 	if pull == nil {
@@ -178,7 +187,7 @@ func (g *dequeueGitHub) answered(w http.ResponseWriter, path string) bool {
 	answer := map[string]any{
 		"number": n, "state": "open", "merged": false, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", startedAgainRepo, n),
 		"mergeable": true, "mergeable_state": "clean", "base": map[string]string{"ref": "main"},
-		"head": map[string]string{"ref": claim.IssueBranch(pull.issue.key), "sha": pull.issue.head},
+		"head": map[string]string{"ref": pull.branch(), "sha": pull.issue.head},
 	}
 	switch pull.answer {
 	case dequeueMerged:
@@ -234,6 +243,14 @@ func (g *dequeueGitHub) pullAt(path string) (*dequeuePull, int, string) {
 		return nil, 0, ""
 	}
 	return g.pulls[n], n, tail
+}
+
+// branch is the branch p is on: its case's own, else its issue's (claim.IssueBranch).
+func (p *dequeuePull) branch() string {
+	if p.issue.branch != "" {
+		return p.issue.branch
+	}
+	return claim.IssueBranch(p.issue.key)
 }
 
 // write encodes value as the stand-in's answer, and says it answered.

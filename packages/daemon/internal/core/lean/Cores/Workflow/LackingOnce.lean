@@ -68,7 +68,7 @@ theorem runs_update_same {x : Stepping} {issue tree : String} {generation : Int6
     {mergerOwed : Bool} {receipts : List MergerReceipt}
     {attests : Bool} {evidence : List Attestation} {told : List Told} {pullRequest : PullRequest}
     {implementer : String} {movedAt : Core.Time} {tasks : List Task} {rows : List Row}
-    {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
+    {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {explicitPlan : Bool}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
@@ -77,7 +77,7 @@ theorem runs_update_same {x : Stepping} {issue tree : String} {generation : Int6
     {mergeCannotLand : Bool} {awaitingPerson : Bool} {ownState : String} {openStep : StepEntry}
     {lostWorkers : List LostWorker} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
     RunsAt a ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
-      pullRequest, implementer, movedAt, tasks, x.s.runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
+      pullRequest, implementer, movedAt, tasks, x.s.runs, rows, applied, owed, lastEffect, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, resting, linked, closeHeld,
       entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, awaitingPerson,
       ownState, openStep, lostWorkers⟩,
@@ -127,7 +127,7 @@ theorem runs_update_put {x : Stepping} {run : Run} {issue tree : String} {genera
     {lingers : Bool} {mergerOwed : Bool} {receipts : List MergerReceipt}
     {attests : Bool} {evidence : List Attestation} {told : List Told} {pullRequest : PullRequest}
     {implementer : String} {movedAt : Core.Time} {tasks : List Task} {rows : List Row}
-    {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
+    {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {explicitPlan : Bool}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
@@ -136,7 +136,7 @@ theorem runs_update_put {x : Stepping} {run : Run} {issue tree : String} {genera
     {mergeCannotLand : Bool} {awaitingPerson : Bool} {ownState : String} {openStep : StepEntry}
     {lostWorkers : List LostWorker} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
     RunsAt a ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
-      pullRequest, implementer, movedAt, tasks, putRun x.s.runs run, rows, applied, owed, lastEffect, planRoles,
+      pullRequest, implementer, movedAt, tasks, putRun x.s.runs run, rows, applied, owed, lastEffect,
       outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, resting, linked,
       closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand,
       awaitingPerson, ownState, openStep, lostWorkers⟩,
@@ -150,7 +150,7 @@ theorem runs_update_map {x : Stepping} {issue tree : String} {generation : Int64
     {lingers : Bool} {mergerOwed : Bool} {receipts : List MergerReceipt}
     {attests : Bool} {evidence : List Attestation} {told : List Told} {pullRequest : PullRequest}
     {implementer : String} {movedAt : Core.Time} {tasks : List Task} {rows : List Row}
-    {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
+    {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {explicitPlan : Bool}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
@@ -160,7 +160,7 @@ theorem runs_update_map {x : Stepping} {issue tree : String} {generation : Int64
     {lostWorkers : List LostWorker} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
     RunsAt a ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, x.s.runs.map (fun run => { run with beforeWait := true }), rows, applied,
-      owed, lastEffect, planRoles, outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath,
+      owed, lastEffect, outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath,
       resting, linked, closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
       mergeCannotLand, awaitingPerson, ownState, openStep, lostWorkers⟩, effects, at_⟩ := by
   intro r hr
@@ -678,11 +678,26 @@ theorem reads_low {a b : List Task} (h : LowerLe a b) (fr to : String) : reads b
   unfold reads
   rw [hneeds, visitReads_low h]
 
+theorem attestationNamed_low {a b : List Task} (h : LowerLe a b) (e : Attestation) :
+    attestationNamed b e = attestationNamed a e := by
+  obtain ⟨hfound, hv⟩ := h.taskOf e.attester
+  have hv' : (taskOf b e.attester).1.id = (taskOf a e.attester).1.id ∧
+      (taskOf b e.attester).1.needs = (taskOf a e.attester).1.needs ∧
+      (taskOf b e.attester).1.line = (taskOf a e.attester).1.line := by
+    rcases hv with he | he | he
+    · rw [he]
+      exact ⟨rfl, rfl, rfl⟩
+    · exact ⟨he.1, he.2.1, he.2.2.1⟩
+    · rw [he]
+      exact ⟨rfl, rfl, rfl⟩
+  apply attestationNamed_congr e hfound hv'.1 hv'.2.2
+  rw [implementationInputs_low h, implementationInputs_congr_needs hv'.2.1]
+
 theorem containsAttestationHeads_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks)
     (he : sb.evidence = sa.evidence) (t : Task) : containsAttestationHeads sb t = containsAttestationHeads sa t := by
   unfold containsAttestationHeads
   rw [implementationInputs_low ht t, he]
-  simp only [reads_low ht]
+  simp only [reads_low ht, attestationNamed_low ht]
   congr 3
   funext x r
   obtain ⟨hok, hv⟩ := ht.taskOf x.task
@@ -701,7 +716,7 @@ theorem neededAttestationHeads_low {sa sb : State} (ht : LowerLe sa.tasks sb.tas
     (he : sb.evidence = sa.evidence) (t : Task) : neededAttestationHeads sb t = neededAttestationHeads sa t := by
   unfold neededAttestationHeads
   rw [implementationInputs_low ht t, he]
-  simp only [reads_low ht]
+  simp only [reads_low ht, attestationNamed_low ht]
   congr 3
   funext x r
   obtain ⟨hok, hv⟩ := ht.taskOf x.task

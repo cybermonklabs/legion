@@ -118,7 +118,10 @@ func (e *Engine) EntryFacts(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 	}
-	hold, _ := e.mergeForwardWorker(issue, runs, s.walk.Task, at, record.MergeForwardHold, s.walk.deployment(e.cfg.Deployment))
+	var hold claim.Role
+	if worker, reaches := record.MergeForwardWorker(record.MergeForwardHold, issue, runs, s.walk.Task, at); reaches {
+		hold = worker
+	}
 	implementation, _ := implementationAgent(s.walk, at)
 	workers := &into.EntryWorkers
 	workers.RunningRole = string(issue.RunWorkerAt(nil, s.walk.Task, at))

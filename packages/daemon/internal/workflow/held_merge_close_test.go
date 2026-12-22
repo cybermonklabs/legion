@@ -75,25 +75,26 @@ func heldMergedChild(t *testing.T, tasks ...planTask) *waitRig {
 // leave a child whose one task ran on its own branch, was stopped, and was then made to need a new
 // task: the root stands in implementing, and the root's architect holds its claim as
 // session-architect. The owner's version 1 gives the child one task, a, which the child's first step
-// starts on the child's own branch (startReady), where #43 opens as a's own pull request. The owner
-// stops a, and version 2 makes a need a new task, b: a waits at no act and keeps its branch, which no
-// write of a stop, a move or a version clears, and b starts on legion/LEGION-209.b. leaveB then
-// leaves b at its step, not done, and the owner stops a where it waits. The child stands held from
-// admitted with its task stopped, at in_progress, the status a's start wrote.
+// starts on the child's own branch (WriteReadyStart, startTaskCopy), where #43 opens as a's own
+// pull request. The owner stops a, and version 2 makes a need a new task, b: a waits at no act and
+// keeps its branch, which no write of a stop, a move or a version clears, and b starts on
+// legion/LEGION-209.b. leaveB then leaves b at its step, not done, and the owner stops a where it
+// waits. The child stands held from admitted with its task stopped, at in_progress, the status a's
+// start wrote.
 func heldChildAfterReplan(t *testing.T, leaveB func(rig *waitRig)) *waitRig {
 	t.Helper()
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Implementing, "in_progress")
 	rig.seedChild(waitChild, phase.Admitted, "todo")
 	seedArchitectClaim(t, rig.pool, waitRoot)
-	a := givenTask(t, "Build the widget.", "implementer")
+	a := givenTask(t, "Build the widget.", "implementer", "tester")
 	mustTake(t, "version 1", rig.fact(ownersPlan(t, waitChild, waitGeneration, 1, a)))
 	firstStep(t, rig.pool, rig.engine, waitChild)
 	rig.fact(intake.PullRequestOpened{Repo: waitRepo, Number: waitChildNumber, Branch: claim.IssueBranch(waitChild), Base: "main", HeadSHA: headTwo,
 		UpdatedAt: rig.now})
 	mustTake(t, "the owner's stop of a", rig.fact(ownersStop(t, rig.issue(waitChild), "a")))
 	a.Needs = []string{"b"}
-	b := givenTask(t, "Build the part.", "implementer")
+	b := givenTask(t, "Build the part.", "implementer", "tester")
 	b.ID = "b"
 	mustTake(t, "version 2", rig.fact(ownersPlan(t, waitChild, waitGeneration, 2, a, b)))
 	leaveB(rig)

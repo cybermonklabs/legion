@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -125,21 +126,22 @@ func roleBlock(id, role, text string, needs ...string) plan.Task {
 }
 
 // Each start of a task joins its needs at the one place that starts a step (Engine.start): the
-// move of a task into running from waiting or stopped writes that its step waits for its join
-// (Engine.moveTask, record.Store.WaitForJoin) where its branch is not the issue's own or it needs
-// other tasks, and the start queues the task's task_branch row and keeps the wait, so nothing of
-// the step starts until the end of the join (intake.TaskJoined) starts it. A task that holds the
-// issue's own branch and needs none queues no row, and its step starts at once, as the one task of
-// a plan of one does (TestThePlansOneTaskStartsAtOnceOnTheIssuesBranch).
+// first start of a task from waiting or stopped writes that its step waits for its join
+// (Engine.joinFirst, record.Store.WaitForJoin) where the workflow core names the join
+// (coreworkflow.ReadyOp.Join: its branch is not the issue's own or it needs other tasks), and the
+// start queues the task's task_branch row and keeps the wait, so nothing of the step starts until
+// the end of the join (intake.TaskJoined) starts it. A task that holds the issue's own branch and
+// needs none queues no row, and its step starts at once, as the one task of a plan of one does
+// (TestThePlansOneTaskStartsAtOnceOnTheIssuesBranch).
 //
 // The fault it catches is a first step whose entry is raised before the join of its needs ended
-// (its control: Engine.moveTask without its write of the wait for a join, so d's step starts at once
-// and the assertion that it waits fails), and a step that waits for a join where it joins nothing:
-// a move back (its control: Engine.moveTask writing the wait on every move into running), or the
-// start of the task that holds the issue's branch and needs none (its control: joinsNeeds answering
-// true). Under either control that step queues a task_branch row, starts nothing and waits, and
-// each of the three assertions of its case fails: the two cases end no join after their act
-// (taskMovesRaw, firstStepRaw), and assert the rows and the starts before the wait.
+// (its control: a first start with no write of the wait for a join, so d's step starts at once and
+// the assertion that it waits fails), and a step that waits for a join where it joins nothing: a
+// move back (its control: Engine.moveTask writing the wait on every move into running), or the
+// start of the task that holds the issue's branch and needs none (its control: the core's
+// startJoins answering true). Under either control that step queues a task_branch row, starts
+// nothing and waits, and each of the three assertions of its case fails: the two cases end no join
+// after their act (taskMovesRaw, firstStepRaw), and assert the rows and the starts before the wait.
 func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 	t.Parallel()
 	t.Run("the first start of a task with needs waits for its join", func(t *testing.T) {
@@ -156,11 +158,7 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 		seedTaskBranch(t, pool, root.Key, "c", "legion/"+root.Key+".c")
 
 		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
-			if err != nil {
-				return err
-			}
-			return engine.startReady(ctx, tx, issue, stored, "", "")
+			return engine.ready(ctx, tx, issue, coreworkflow.ReadyVersion, "", "", "", "")
 		})
 
 		if rows := joinRowsOf(t, pool, root.Key); !slices.Equal(rows, []string{"d at 1"}) {
@@ -179,7 +177,7 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 			t.Fatalf("the implementer's starts of %s after d's join = %+v, want d's one", root.Key, starts)
 		}
 	})
-	t.Run("a start again waits for its join, and its step is told why and moves back", func(t *testing.T) {
+	t.Run("a restart of a task with needs waits at no act, and its first start waits for its join", func(t *testing.T) {
 		t.Parallel()
 		// z, needing a, c and x and never started, is each version's one task that no task needs,
 		// as intake requires (record.HoldPlanSinks).
@@ -189,7 +187,7 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 		seedTasks(t, pool, root.Key, root.Generation,
 			planTask{id: "a", steps: []string{"reviewer:a"}, agents: []claim.Agent{"rev-a"}, state: record.TaskRunning, place: stepPlace(1)},
-			planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "c", steps: []string{"implementer:c", "tester:c"}, agents: []claim.Agent{"impl-c", "impl-c"}, state: record.TaskRunning, place: stepPlace(1)},
 			planTask{id: "x", steps: []string{"tester:x"}, agents: []claim.Agent{"test-x"}, state: record.TaskDone, place: stepPlace(1)},
 			planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a", "c", "x"}, state: record.TaskWaiting})
 		seedTaskBranch(t, pool, root.Key, "a", "legion/"+root.Key)
@@ -197,7 +195,7 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 		stopTasks(t, pool, root.Key, root.Generation, "c")
 
 		mustTake(t, "version 2", applyFactsRaw(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
-			roleBlock("a", "reviewer", ""), roleBlock("c", "implementer", " Again.", "x"), roleBlock("x", "tester", ""),
+			roleBlock("a", "reviewer", ""), keyed(t, "c", " Again.", []string{"implementer:c", "tester:c"}, "x"), roleBlock("x", "tester", ""),
 			roleBlock("z", "reviewer", "", "a", "c", "x"))))
 
 		if rows := joinRowsOf(t, pool, root.Key); !slices.Equal(rows, []string{"c at 1"}) {
@@ -212,8 +210,10 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 
 		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitNone)
 		run := entryOf(t, pool, root.Key, claim.RoleImplementer)
-		if run.Ref.Place() != stepPlace(1).StepPlace("c") || run.Entry.Entry == 0 || !run.Entry.MovedBack {
-			t.Fatalf("the implementer's run after c's join is %+v, want c's first step with an entry raised as a move back: the start again asks for the work again", run)
+		c := tasksOf(t, pool, engine, root.Key)["c"]
+		if run.Ref.Place() != stepPlace(1).StepPlace("c") || run.Entry.Entry == 0 || run.Entry.MovedBack || c.Counts.Pass != 1 {
+			t.Fatalf("the implementer's run after c's join is %+v with c's pass %d, want c's first step with an entry raised as a first start "+
+				"and pass 1: a restart whose task needs a task waits at no act, and the workflow core's selection starts it as a waiting task", run, c.Counts.Pass)
 		}
 		if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 1 {
 			t.Fatalf("the implementer's starts of %s after c's join = %+v, want c's one", root.Key, starts)
@@ -331,8 +331,8 @@ func TestAJoinThatWaitedAtAReadmissionStartsAgain(t *testing.T) {
 // It is the twin of TestEachStartOfATaskWaitsForItsJoin's last case on a plan of one task, and
 // ends no join after the start (firstStepRaw), so a step that waited is read waiting.
 //
-// The fault it catches is the one task of a plan of one waiting for a join (its control:
-// joinsNeeds answering true, under which a's start queues a task_branch row, starts nothing and
+// The fault it catches is the one task of a plan of one waiting for a join (its control: the core's
+// startJoins answering true, under which a's start queues a task_branch row, starts nothing and
 // waits, and the assertions of the rows, the starts and the wait each fail).
 func TestThePlansOneTaskStartsAtOnceOnTheIssuesBranch(t *testing.T) {
 	t.Parallel()

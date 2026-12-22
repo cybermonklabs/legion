@@ -12,12 +12,12 @@
 // Load resolves path keys against the file's directory and keeps them as paths:
 // `instructions`, `plan_guidance`, `private_name_rules_file`, `envoy_token_file`,
 // `nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`, `nats_daemon_service_token_file`,
-// `operator_token_file`, `hooks[].prompt_file`, `roles.<name>.prompt_file`,
-// `role_prompt_files` and `runtime.kubernetes.kubeconfig`. It checks that the prompt files in
-// `role_prompt_files` can be read and are not blank, but keeps no words. Boot and
-// `legion config check` (daemon.CheckStart) read the other files too, through ReadSecretPointer,
-// Config.ReadInstructions, Config.ReadPlanGuidance, ReadHookPrompt, ReadRolePrompt, the daemon's
-// read of the private-name rule file (internal/daemon's launchSecrets), and the runtime's client.
+// `operator_token_file`, `hooks[].prompt_file`, `role_prompt_files` and
+// `runtime.kubernetes.kubeconfig`. It checks that the prompt files in `role_prompt_files` can be
+// read and are not blank, but keeps no words. Boot and `legion config check` (daemon.CheckStart)
+// read the other files too, through ReadSecretPointer, Config.ReadInstructions,
+// Config.ReadPlanGuidance, ReadHookPrompt, the daemon's read of the private-name rule file
+// (internal/daemon's launchSecrets), and the runtime's client.
 // The daemon reads instructions, the owners' plan guidance and role prompt files again at each
 // launch, so an edit needs no restart. `answers.conversation_store.dsn_file` and
 // `runtime.tmux.session_dsn_file` are resolved and kept as paths too, and no daemon code reads
@@ -316,9 +316,8 @@ type Config struct {
 	WorkerSilence time.Duration
 	// WorkerBackground is the age that triggers an architect notice for background work a session
 	// has reported running in every report since it began (supervise.Claim's
-	// ActivityBackgroundSince), or for a working-copy adoption hold (`worker_background_hours`,
-	// default four hours). The notice does not prompt a worker or release the hold. The key must
-	// exceed WorkerSilence.
+	// ActivityBackgroundSince) (`worker_background_hours`, default four hours). The notice does not
+	// prompt a worker. The key must exceed WorkerSilence.
 	WorkerBackground time.Duration
 	// PodUpdateMaxOpenRounds is how many issues may hold an open pod-update round at once
 	// (`pod_update_max_open_rounds`), and PodUpdateRoundsPerMinute how many rounds one sweep may
@@ -359,9 +358,6 @@ type Config struct {
 	ControllerSessionMaxAge time.Duration
 	// Capabilities is the `capabilities` block; the zero value with none.
 	Capabilities Capabilities
-	// Roles is `roles`: the roles the deployment defines of its own, in the file's order, each
-	// with its type, prompt file, model and GitHub App (Role); nil while the file defines none.
-	Roles []Role
 	// RoleTypes is `role_types`: the types of a step the deployment adds to Legion's five, in the
 	// file's order; nil while the file names none.
 	RoleTypes []plan.Type
@@ -383,8 +379,7 @@ type Config struct {
 	// Paths are resolved against legion.yaml. Nil while the file names none.
 	RolePromptFiles map[claim.Role]RolePromptFile
 	// Models is `models`: the models the file lists, in the file's order; nil while the file names
-	// none. The models a role an owner's plan defines may name are ListedModels: these, then the
-	// model of each role of `roles` that they do not name.
+	// none. They are the models a role an owner's plan defines may name (ListedModels).
 	Models []string
 	// WorkerStallBackstops is `worker_stall_backstop_hours`: how long after a role's recorded
 	// last step the daemon ends the turn that step belongs to itself, by role, 0 being the
@@ -430,12 +425,13 @@ type Config struct {
 	// a project still sets such a key (readProject's `deploys`): the key is accepted and warned
 	// about rather than refused, since the deployment that writes it releases on its own schedule
 	// (docs/solutions/envoy/a-setting-another-repositorys-deployment-sets-is-removed-in-two-releases-pr2674.md).
-	// After them comes at most one more: the line saying the answer loop is off because the file
-	// sets `answers` beside `dispatch_token_broker: true` (answersOffUnderBroker), or names no
-	// model provider (answersOffWithNoProvider) or, naming one, no connection to the conversation
-	// store (answersOff). Under the broker it is the broker line alone; when both of the others are
-	// missing it is the provider line alone, which then names both (resolveAnswers). It comes last
-	// since the loader settles `answers` only once it has read every key.
+	// After them comes the line of `controller_p0: true` beside a shared Dispatch token, where the
+	// file sets it (controllerP0WithoutBroker), then at most one: the line saying the answer loop
+	// is off because the file sets `answers` beside `dispatch_token_broker: true`
+	// (answersOffUnderBroker), or names no model provider (answersOffWithNoProvider) or, naming
+	// one, no connection to the conversation store (answersOff). Under the broker it is the broker
+	// line alone; when both of the others are missing it is the provider line alone, which then
+	// names both (resolveAnswers); the loader settles `answers` only once it has read every key.
 	// `legion start` logs each before any other work this boot does with the configuration, and
 	// `legion config check` prints each right after its OK line, so an operator reads the
 	// same sentence either way.
@@ -554,6 +550,7 @@ var migrationKeys = map[string]string{
 	"repos":             "repos was replaced by projects",
 	"app_logins":        "app_logins is not a Legion setting: human approval of a pull request is the repository's own branch protection or CODEOWNERS rule, which Legion never reads or writes",
 	"worker_budget":     "worker_budget was replaced by worker_cap",
+	"roles":             "roles was replaced by the roles an issue's plan defines, each a plan_role block of its plan, and by a repository's role files, .legion/roles/<role>.md, each of which adds to or replaces one of Legion's roles in that repository's work or, for a name none of Legion's, defines a role of its own: remove roles from legion.yaml",
 }
 
 // gatesMergeMessage is readGates' refusal of `gates.merge`.
@@ -631,7 +628,6 @@ type fileConfig struct {
 	Capabilities             *Capabilities
 	Durations                map[string]int
 	Counts                   map[string]int
-	Roles                    []Role
 	RoleTypes                []plan.Type
 	WorkerBackends           map[claim.Role]runtime.Backend
 	Answers                  *answersFile
@@ -892,8 +888,8 @@ var pathWord = regexp.MustCompile(`^[a-z0-9._/-]+$`)
 // control character goes with them, and its refusal names its key alone. A key whose own grammar
 // a path must fit (a clean absolute path, cleanAbsolutePath) names no path that falls outside that
 // grammar, whatever its shape; pathShape is for the keys whose path the reader holds to no
-// grammar, read only once the file is loaded: `instructions` (readDeploymentInstructions), a
-// hook's `prompt_file` (ReadHookPrompt) and a role's `prompt_file` (ReadRolePrompt).
+// grammar, read only once the file is loaded: `instructions` (readDeploymentInstructions) and a
+// hook's `prompt_file` (ReadHookPrompt).
 func pathShape(path string) bool {
 	return pathWord.MatchString(path) && !tokenShaped(path)
 }
@@ -1785,9 +1781,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := resolveStage3(file, configDir, &cfg); err != nil {
 		return Config{}, err
 	}
-	if err := resolveRoles(file, configDir, &cfg); err != nil {
-		return Config{}, err
-	}
+	cfg.RoleTypes = file.RoleTypes
 	if err := resolveControllerLaunch(file, &cfg); err != nil {
 		return Config{}, err
 	}

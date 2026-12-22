@@ -6,8 +6,11 @@ package store
 // (applyVersion) and the versions of the migrations that add the saved-start pull-request columns
 // (savedStartPullVersion), the draft columns (PullRequestDraftVersion),
 // plan_tasks.agent_wait_effect, ended_unmerged, verifying_over, start_fresh, merger_owed_entry,
-// start_after_sign_off, start_sign_off_unproved and start_forward_ask, and
-// issue_plans.carried_task_attestations (carriedTaskAttestationsVersion), which this release's run
+// start_after_sign_off, started_base, start_sign_off_unproved and start_forward_ask
+// (coreAgentWaitVersion, endedUnmergedVersion, verifyingOverVersion, startFreshVersion,
+// taskMergerDebtsVersion, taskStartedBaseVersion, entrySignOffUnprovedVersion,
+// entryForwardIntentVersion) and issue_plans.carried_task_attestations and needs_unrecorded
+// (carriedTaskAttestationsVersion, planNeedsRecordedVersion), which this release's run
 // and plan readers name. A test that reads the daemon's state through internal/projection cannot be
 // part of this package, since projection imports internal/api, which imports this package, so such
 // a test is store_test's, and it runs under this package's TestMain.
@@ -18,15 +21,18 @@ var (
 )
 
 const (
-	SavedStartPullVersion          = savedStartPullVersion
-	CoreAgentWaitVersion           = coreAgentWaitVersion
-	EndedUnmergedVersion           = endedUnmergedVersion
-	VerifyingOverVersion           = verifyingOverVersion
-	CarriedTaskAttestationsVersion = carriedTaskAttestationsVersion
-	StartFreshVersion              = startFreshVersion
-	TaskMergerDebtsVersion         = taskMergerDebtsVersion
-	EntrySignOffUnprovedVersion    = entrySignOffUnprovedVersion
-	EntryForwardIntentVersion      = entryForwardIntentVersion
+	SavedStartPullVersion           = savedStartPullVersion
+	CoreAgentWaitVersion            = coreAgentWaitVersion
+	EndedUnmergedVersion            = endedUnmergedVersion
+	VerifyingOverVersion            = verifyingOverVersion
+	CarriedTaskAttestationsVersion  = carriedTaskAttestationsVersion
+	StartFreshVersion               = startFreshVersion
+	TaskMergerDebtsVersion          = taskMergerDebtsVersion
+	AuxiliaryAttestationRunsVersion = auxiliaryAttestationRunsVersion
+	EntrySignOffUnprovedVersion     = entrySignOffUnprovedVersion
+	EntryForwardIntentVersion       = entryForwardIntentVersion
 )
 
 const PullRequestDraftVersion = 20261212225005
+const PlanNeedsRecordedVersion = planNeedsRecordedVersion
+const TaskStartedBaseVersion = taskStartedBaseVersion

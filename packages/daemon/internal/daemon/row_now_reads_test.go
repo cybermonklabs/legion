@@ -161,13 +161,16 @@ func TestAConflictingHeadIsWeighedAgainstTheReviewersRowNow(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			task, place := own.Task, own.Position
 			if standing.joined {
-				task, place = "a", 2
+				// The joined task implements first, as a task that merges by itself does: its work
+				// then reaches the joined review at places 2 and 3.
+				task, place = "a", 3
 				if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 					return record.NewStore().PutPlan(ctx, tx, record.PlanVersion{Issue: "CAPTURE-1", Generation: 1, Source: record.PlanSourceDefault},
 						[]record.PlanTask{{Issue: "CAPTURE-1", Generation: 1, Task: "a", State: record.TaskWaiting}},
 						[]record.PlanStep{
-							{Issue: "CAPTURE-1", Generation: 1, Task: "a", Position: 1, Role: "tester"},
-							{Issue: "CAPTURE-1", Generation: 1, Task: "a", Position: 2, Role: "reviewer", Together: true},
+							{Issue: "CAPTURE-1", Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
+							{Issue: "CAPTURE-1", Generation: 1, Task: "a", Position: 2, Role: "tester"},
+							{Issue: "CAPTURE-1", Generation: 1, Task: "a", Position: 3, Role: "reviewer", Together: true},
 						})
 				}); err != nil {
 					t.Fatalf("seed the joined review: %v", err)

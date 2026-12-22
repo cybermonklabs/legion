@@ -226,10 +226,9 @@ func reviewSequences() []sequence {
 	testingWithLinks := with(atTesting(), func(s *State) {
 		s.Linked = []PullRequest{{State: PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9, Decision: approved("l1")}}
 	})
-	legacy := func(roles []string) State {
+	legacy := func(reviewed string) State {
 		return with(reviewStepTask(2), func(s *State) {
-			s.PlanRoles = roles
-			s.Runs[1].Reviewed = "h1"
+			s.Runs[1].Reviewed = reviewed
 			s.Rows = []Row{{Task: "d", Place: 2, Role: "auditor", Claim: cAuditor, ReviewedHead: "h1"}}
 		})
 	}
@@ -238,7 +237,6 @@ func reviewSequences() []sequence {
 			Completed: 200, ReviewedHead: "h1", Reviews: reviews}
 	}
 	legacyAtCheck := with(reviewStepTask(3), func(s *State) {
-		s.PlanRoles = []string{"auditor"}
 		s.Runs[1].Reviewed = "h1"
 		s.Runs = append(s.Runs, Run{Task: "d", Place: 3, Role: "checker", Claim: "LEG-7/checker", Entry: 1, Given: true})
 		s.Rows = []Row{{Task: "d", Place: 2, Role: "auditor", Claim: cAuditor, Commit: "h1", Verdict: VerdictPass, Completed: 50, ReviewedHead: "h1"}}
@@ -274,7 +272,7 @@ func reviewSequences() []sequence {
 		s.PullRequest = pull(nil)
 		s.Tasks = []Task{
 			{ID: "i", At: 1, State: TaskDone, PassedHead: "p1", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true, Type: TypeImplementation}}},
-			{ID: "x", At: 1, State: TaskRunning, Needs: []string{"i"}, JoinAttempt: 1, Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true, Type: TypeReview}}},
+			{ID: "x", At: 1, State: TaskRunning, Needs: []string{"i"}, AttestationTargets: []string{"i"}, JoinAttempt: 1, Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true, Type: TypeReview}}},
 		}
 		s.Runs = []Run{{Task: "x", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Given: true}}
 		s.Rows = []Row{{Task: "x", Place: 1, Role: Reviewer, Decision: ReviewDecision{State: DecisionChangesRequested, Head: "h3", Body: "fix it"}}}
@@ -540,11 +538,11 @@ func reviewSequences() []sequence {
 			},
 		},
 		{
-			name:    "a completion of a plan role's review step credits the head its row holds from before the history to its proven run",
+			name:    "a review step's completion credits the head its row holds from before the history to its proven run",
 			control: "the completion credits no head its row holds from before the history",
-			start:   legacy([]string{"auditor"}),
+			start:   legacy("h1"),
 			steps: []step{
-				{NewReport(200, auditorOn("d", VerdictPass)), with(legacy([]string{"auditor"}), func(s *State) {
+				{NewReport(200, auditorOn("d", VerdictPass)), with(legacy("h1"), func(s *State) {
 					s.Applied = []Applied{{Key: "auditor-pass"}}
 					s.MovedAt = 200
 					s.Rows = []Row{auditorRow([]ReviewRead{{Claim: cAuditor, Head: "h1", Entry: 1}})}
@@ -559,11 +557,11 @@ func reviewSequences() []sequence {
 			},
 		},
 		{
-			name:    "a completion of a deployment role's review step keeps the one head its row holds",
-			control: "a role the plan does not define is read as the plan's, so its head is credited",
-			start:   legacy(nil),
+			name:    "a review step's completion does not credit a head to a run that did not review it",
+			control: "the old head is credited to the run without proof that it read the head",
+			start:   legacy(""),
 			steps: []step{
-				{NewReport(200, auditorOn("d", VerdictPass)), with(legacy(nil), func(s *State) {
+				{NewReport(200, auditorOn("d", VerdictPass)), with(legacy(""), func(s *State) {
 					s.Applied = []Applied{{Key: "auditor-pass"}}
 					s.MovedAt = 200
 					s.Rows = []Row{auditorRow(nil)}

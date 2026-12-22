@@ -19,7 +19,7 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	st := &stepping{s: s, at: at}
 	st.s.PullRequest = p.PullRequest
 	ti, found := taskIndex(s.Tasks, p.Task)
-	if !found || standing(s.Tasks[ti]) != Implementing {
+	if !found {
 		return st.s, nil
 	}
 	t := s.Tasks[ti]
@@ -28,13 +28,15 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	if stepsPassed(t) {
 		return st.s, nil
 	}
-	// The row of the step t stands at, as the settle reads it, and that step's run: another step's
-	// completion moves no step.
-	row := stepRow(s, t)
-	step, _ := stepAt(t, t.At)
-	if row.Commit == "" && row.Record == "" {
+	stands := standing(t)
+	if stands != Implementing && stands != StepPhase {
 		return st.s, nil
 	}
+	row := stepRow(s, t)
+	if !implementationCompletion(t, stands, row.Verdict) || row.Commit == "" && row.Record == "" {
+		return st.s, nil
+	}
+	step, _ := stepAt(t, t.At)
 	pr := p.PullRequest
 	switch {
 	// A pull request that can change no more holds no completion: one closed without merging, or
@@ -44,9 +46,9 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	case pr.State == PullRequestClosed || pr.State == PullRequestMerged && row.Commit != pr.Head:
 		if !s.Lingers {
 			entry, _ := entryRun(s.Runs, t.ID, t.At, step.Role)
-			ended, worked := endingOf(s, t, Implementing, row, entry)
+			ended, worked := endingOf(s, t, stands, row, entry)
 			if onMain(t) || mergedToMain(pr) {
-				word, _ := handoffOf(Implementing)
+				word, _ := handoffOf(stands)
 				st.applyOnMain(at, ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
 					Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked, mainHead(t, pr))
 			} else {
@@ -55,15 +57,15 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 		}
 	case row.Commit == pr.Head:
 		if !s.Lingers && appliesImplementation(pr) {
-			word, _ := handoffOf(Implementing)
+			word, _ := handoffOf(stands)
 			st.s.MovedAt = at
 			entry, _ := entryRun(s.Runs, t.ID, t.At, step.Role)
-			ended, worked := endingOf(s, t, Implementing, row, entry)
+			ended, worked := endingOf(s, t, stands, row, entry)
 			st.moveOn(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
 				Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
 		}
 	case p.Tells && pr.State == PullRequestOpen:
-		st.tellPullRequestAtAnotherHead(t, row.Commit, pr)
+		st.tellPullRequestAtAnotherHead(t, stands, row, pr)
 	}
 	return st.s, st.effects
 }
@@ -104,10 +106,8 @@ func mainHead(t Task, pr PullRequest) string {
 
 // applyOnMain ends the hold of a task whose work is on main by applying the task's step as work on
 // main (R7: no more work is asked of a merged task). The task at ti moves on as a report's move does,
-// and its passed head is the head on main. A changed head clears PassedHeadOnMain; the loader
-// currently leaves that field false. The held commit, on no merged head, stays in the step's row,
-// the implementer's (plan.RunsAs runs only the implementer as implementing), and in the run's end
-// (worked.Commit), where the close's loader reads it as an unmerged head.
+// and its passed head is the head on main. The completion's commit stays in the step
+// row and run end so the close's loader can read it as an unmerged head.
 func (st *stepping) applyOnMain(at core.Time, ti int, carried Handoff, ended Notice, worked StepRecord, head string) {
 	st.s.MovedAt = at
 	st.moveOn(ti, carried, ended, worked)
@@ -117,9 +117,14 @@ func (st *stepping) applyOnMain(at core.Time, ti int, carried Handoff, ended Not
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 }
 
-func (st *stepping) tellPullRequestAtAnotherHead(t Task, commit string, pr PullRequest) {
-	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticePullRequestMissing, Task: t.ID, Place: t.At,
-		Why: pullRequestAtAnotherHeadWords(st.s.Issue, commit, pr, st.s.Implementer)}})
+func (st *stepping) tellPullRequestAtAnotherHead(t Task, stands Phase, row Row, pr PullRequest) {
+	var why string
+	if stands == Implementing {
+		why = pullRequestAtAnotherHeadWords(st.s.Issue, row.Commit, pr, st.s.Implementer)
+	} else {
+		why = stepPullRequestAtAnotherHeadWords(t.ID, row, pr)
+	}
+	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticePullRequestMissing, Task: t.ID, Place: t.At, Why: why}})
 }
 
 // OwnsPullRequest says whether pr, a pull request event's, is the task's own pull request: the one

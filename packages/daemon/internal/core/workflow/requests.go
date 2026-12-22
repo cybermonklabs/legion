@@ -130,9 +130,8 @@ func earlierPlaces(line []LineStep, at int64, to Phase) []int64 {
 	return found
 }
 
-// backwardPlace is the one place of t's line before the place it stands at that runs as to, 0 for
-// none: none where t stands at no place of stands, none where no earlier place runs as to, and none
-// where more than one does, whose two nearest, the lower first, it answers where to is step.
+// backwardPlace leaves the destination unset when the phase has several earlier places. It
+// returns the two nearest places in plan order so the requester can choose with returnTo.
 func backwardPlace(t Task, stands, to Phase) (int64, []int64) {
 	if step, ok := stepAt(t, t.At); !ok || step.Phase != stands {
 		return 0, nil
@@ -141,7 +140,7 @@ func backwardPlace(t Task, stands, to Phase) (int64, []int64) {
 	switch {
 	case len(found) == 1:
 		return found[0], nil
-	case len(found) >= 2 && to == StepPhase:
+	case len(found) >= 2:
 		return 0, found[len(found)-2:]
 	}
 	return 0, nil
@@ -253,11 +252,8 @@ func backwardWorker(s State, t Task, role string) string {
 	return claimOf(s, t, rolePlace(t, role))
 }
 
-// backwardGuard is the guard of a move back of the task at ti to target, two the two nearest earlier
-// places that run as step where to is step and is no one place, in the engine's order: a target
-// named; two earlier steps that run as step; an earlier place that serves the move; the requester
-// running the task's step; the task's work not on main; the tree not lingering; a worker's move of
-// the entry its role stands on, by the claim that works the step.
+// backwardGuard distinguishes an ambiguous destination from a phase with no earlier place
+// so the requester knows when to retry with returnTo.
 func backwardGuard(s State, b Backward, ti int, target int64, two []int64) backwardJudged {
 	t := taskAtIndex(s.Tasks, ti)
 	stands := actStanding(t)
@@ -269,7 +265,7 @@ func backwardGuard(s State, b Backward, ti int, target int64, two []int64) backw
 	case len(two) == 2 && len(roles) > 0:
 		first, _ := stepAt(t, two[0])
 		last, _ := stepAt(t, two[1])
-		return backwardRefused(409, "BACKWARD_REFUSED", backwardTwoWords(t.ID, s.Issue, two[0], stepWord(first), two[1], stepWord(last), stands, theRoles(roles)))
+		return backwardRefused(409, "BACKWARD_REFUSED", backwardTwoWords(t.ID, s.Issue, two[0], stepWord(first), two[1], stepWord(last), stands, b.To, theRoles(roles)))
 	case target == 0 && len(two) != 2:
 		return backwardRefused(409, "BACKWARD_REFUSED", backwardUnservedWords(stands, b.To, b.Role, s.Issue))
 	case !slices.Contains(roles, b.Role):
@@ -576,7 +572,8 @@ func retry(s State, at core.Time, r Retry) (State, []Effect) {
 func lostRun(s State, w WorkerLost) (Run, bool) {
 	var latest *Run
 	for i := range s.Runs {
-		if run := &s.Runs[i]; run.Claim == w.Claim && run.Role == w.Role && (latest == nil || run.Entry > latest.Entry) {
+		if run := &s.Runs[i]; run.Claim == w.Claim && run.Role == w.Role &&
+			(run.AuxiliaryRead == nil || auxiliaryRunOpen(s, *run)) && (latest == nil || run.Entry > latest.Entry) {
 			latest = run
 		}
 	}
@@ -636,13 +633,19 @@ func workerLostJudge(s State, at core.Time, w WorkerLost) restart {
 	}
 	ti, _ := taskIndex(s.Tasks, run.Task)
 	t := taskAtIndex(s.Tasks, ti)
-	current, _ := entryRun(s.Runs, run.Task, run.Place, w.Role)
+	ordinary := run.AuxiliaryRead == nil
 	step, onLine := stepAt(t, run.Place)
-	if run.Entry == 0 || current.Entry != run.Entry || !runsFreeAt(s.Tasks, run.Task, run.Place) || owes(s.Owed, w.Claim, run) ||
-		!onLine || step.Role != w.Role {
+	if run.Entry == 0 || owes(s.Owed, w.Claim, run) || !onLine || step.Role != w.Role {
 		return restart{kind: restartNothing}
 	}
-	owe := Owe{Claim: w.Claim, Role: w.Role, Task: run.Task, Place: run.Place, Phase: step.Phase, Entry: run.Entry, MovedBack: run.MovedBack}
+	if ordinary {
+		current, _ := entryRun(s.Runs, run.Task, run.Place, w.Role)
+		if current.Entry != run.Entry || !runsFreeAt(s.Tasks, run.Task, run.Place) {
+			return restart{kind: restartNothing}
+		}
+	}
+	owe := Owe{Claim: w.Claim, Role: w.Role, Task: run.Task, Place: run.Place, Phase: step.Phase, Entry: run.Entry,
+		MovedBack: run.MovedBack, AuxiliaryRead: run.AuxiliaryRead}
 	point := &LostWorker{Claim: w.Claim, Task: run.Task, Place: run.Place, Entry: run.Entry, At: at, N: 1}
 	if w.Limit > 0 && lostAtRun(s, *point)+1 >= w.Limit {
 		return restart{kind: restartStopped, owe: owe, lost: point, limit: w.Limit}

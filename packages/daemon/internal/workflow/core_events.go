@@ -55,15 +55,27 @@ type CoreEvents interface {
 	// JudgeSignOff is the core's judgement of that sign-off on the record as tx holds it, read and
 	// never written: its refusal, or else the task it accepts.
 	JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string) (*intake.Refusal, string, error)
+	// MergeGateJudgement loads the current task and asks the same gate as core settle.
+	MergeGateJudgement(ctx context.Context, tx pgx.Tx, issue, task string) (ready, read bool, err error)
 	// Request has the core judge and apply r, a request it decides on issue (a move back, a retry
 	// of a step's worker, a lost worker), in the fact's transaction, under key ("" for a nonce): the
 	// core's refusal is the fact's answer, a repeat of a spent key answers Duplicate and changes
 	// nothing, and otherwise what it moved is carried as every core move is.
 	Request(ctx context.Context, tx pgx.Tx, issue, key string, r coreworkflow.Event) (intake.Result, error)
+	// Ready has the core select the tasks of issue r's trigger made ready (the core's ready event),
+	// in the fact's transaction: the gate's opening, a version, the engine's own move of a task past
+	// its last step, or a restart that left its task waiting for its needs. The core's carrier writes
+	// each start it selects through WriteReadyStart, in its order.
+	Ready(ctx context.Context, tx pgx.Tx, issue string, r coreworkflow.Ready) error
+	// ReadyFirstStart has the core decide the first start r names, once its task's branch is given
+	// (the core's ready_first_start event), in the fact's transaction: hold it for the issue's open
+	// children, start it, or nothing where the task no longer stands as r says. stopped is the
+	// place a restart's task stood at before the restart moved anything.
+	ReadyFirstStart(ctx context.Context, tx pgx.Tx, issue string, r coreworkflow.ReadyFirstStart, stopped record.TaskPlace) error
 	// HandBack starts again, in the fact's transaction, each start of issue's steps the engine
 	// refused (refuseLostStart) that the core still owes, through StartStep with the refused start's
-	// own obligation: a start whose role or model the deployment defines or lists now starts, once,
-	// and any other stays refused, telling nothing again.
+	// own obligation. A start whose model the deployment lists again starts once; a start whose
+	// model is still unlisted stays refused without telling the controller again.
 	HandBack(ctx context.Context, tx pgx.Tx, issue string) error
 	// Refused says whether the start of task's step at place of issue is one the engine refused
 	// (refuseLostStart) that the core still owes: no release started it.

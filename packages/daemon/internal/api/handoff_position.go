@@ -143,6 +143,9 @@ func (p completionPosition) runPlace(role claim.Role) (record.StepPlace, bool) {
 // loader sets no wait off a plan, load.go's task); and at a retro or a merge the place's own role
 // alone works there, a merge reserving no agent. p holds an issue.
 func (p completionPosition) stands(role claim.Role, entry int64) bool {
+	if p.run.AuxiliaryRead != nil {
+		return p.run.Mark == record.RunOpen && p.run.Role == role && p.run.Entry.Entry == entry
+	}
 	place, ok := p.runPlace(role)
 	at := place.TaskPlace()
 	var superseding int64
@@ -175,6 +178,9 @@ func (p completionPosition) roleEntry(role claim.Role) record.Run {
 	if role == claim.RoleArchitect {
 		architect := record.ArchitectRow(p.rows)
 		return record.Run{Role: role, Entry: record.RunEntry{Entry: architect.Entry, Task: architect.EntryTask}}
+	}
+	if p.run.AuxiliaryRead != nil && p.run.Role == role {
+		return p.run
 	}
 	place, placed := p.runPlace(role)
 	return record.EntryRunAt(p.entries, p.issue.Key, p.issue.Generation, role, place, placed)
@@ -230,12 +236,17 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 			return err
 		}
 		// The base of the completing task's pull request, where it is a need's branch or its join
-		// branch rather than the issue's default branch (record.StoredPlan.BaseOf): the
-		// implementer's completion is held to a pull request against it (implementationPullRequest).
+		// branch rather than the issue's default branch: the base the task started on where a later
+		// version moved the plan's answer (record.PlanTask.StartedBase), else the plan's
+		// (record.StoredPlan.BaseOf). The implementer's completion is held to a pull request against
+		// it (implementationPullRequest).
 		if pos.plan != nil && !pos.noStep {
 			base, err := pos.plan.BaseOf(*issue, pos.task)
 			if err != nil {
 				return err
+			}
+			if row, ok := pos.plan.TaskOf(pos.task); ok && row.StartedBase != "" {
+				base = row.StartedBase
 			}
 			if base != issue.DefaultBranch {
 				pos.base = base
@@ -248,7 +259,7 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 			case pos.taskID.String() != "":
 				pos.pullRequest, err = s.records.PullRequestRowOfTask(ctx, tx, pos.taskID)
 			default:
-				pos.pullRequest, err = s.records.MergePullRequestRow(ctx, tx, key)
+				pos.pullRequest, err = s.records.MergePullRequestRow(ctx, tx, key, "")
 			}
 			if err != nil {
 				return err
@@ -290,7 +301,7 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 			}
 		}
 		role = pos.stepRole(role)
-		if pos.roleRow(role).StepTask != "" {
+		if pos.run.AuxiliaryRead != nil || pos.roleRow(role).StepTask != "" {
 			if pos.stepClaim, err = pos.stepWorker(s.project, role); err != nil {
 				return err
 			}
@@ -372,9 +383,8 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 		if task, ok := completingTask(stored, run, ran); !ok {
 			pos.noStep = true
 		} else {
-			merging, merges := stored.MergingTask()
 			pos.task, pos.taskID, pos.taskState, pos.branch, counts = task.Task, task.ID, task.State, task.BranchOf(key), task.Counts
-			pos.at, pos.steps, pos.merges = task.Place, stored.Steps[task.Task], merges && task.Task == merging
+			pos.at, pos.steps, pos.merges = task.Place, stored.Steps[task.Task], stored.MergesTask(task.Task)
 			// A completion is keyed and judged where its task stands, whatever the plan's
 			// count of tasks, by the rule the workflow reads its task's standing with
 			// (workflow's TaskScope.standing, over record.StandingOfTask), on the line that
@@ -416,7 +426,7 @@ func (s *server) readCompletionRetro(ctx context.Context, tx pgx.Tx, p *completi
 
 	// A retro phase that was still running at the close has no marker. Only the same
 	// claim, generation and entry can report the retro the close kept for its turn.
-	run, entry := servedRetroEntry(c)
+	run, entry := servedRetroEntry(c, p.retroRole())
 	if run == 0 || entry == 0 {
 		return nil
 	}
@@ -441,10 +451,20 @@ func (s *server) readCompletionRetro(ctx context.Context, tx pgx.Tx, p *completi
 	return nil
 }
 
-// servedRetroEntry reads the generation and entry together. A confirmed phase or look replaces
-// a retained retro turn; an unread delivery cannot lend its entry to the retired generation.
-func servedRetroEntry(c supervise.Claim) (uint64, int64) {
-	role := record.PlaceRole(record.PlaceRetro, record.PlanStep{})
+// retroRole is the role the claim serves a retro under: its run's recorded role where that run is
+// the retro's (stepRole), which a start names after the task's last implementation step, so a
+// custom implementation role's retro is served under that role; else the implementer.
+func (p completionPosition) retroRole() claim.Role {
+	if p.completion == phase.Retro {
+		return p.stepRole(claim.RoleImplementer)
+	}
+	return claim.RoleImplementer
+}
+
+// servedRetroEntry reads the generation and entry together of the retro c serves under role. A
+// confirmed phase or look replaces a retained retro turn; an unread delivery cannot lend its entry
+// to the retired generation.
+func servedRetroEntry(c supervise.Claim, role claim.Role) (uint64, int64) {
 	deliveryRole, retired := role, c.RoleEntries[role].Served
 	if supervise.OwnRole(c.Role, role) {
 		deliveryRole, retired = "", c.ServedEntry
@@ -467,13 +487,16 @@ func servedRetroEntry(c supervise.Claim) (uint64, int64) {
 // completingTask is the task of stored whose step a completion is of. Where ran is true, it is the
 // task of run, the run the caller read for the completing claim (record.Store.RunOfClaim): that
 // claim's open run at the issue's generation, else its latest run there, which a completion reports
-// that arrives after its run ended or its task was stopped. Where ran is false, it is the task that
-// merges (record.StoredPlan.MergingTask). ok is false where that task is not a task of stored: the
-// completion is of no step of the plan.
+// that arrives after its run ended or its task was stopped. Where ran is false, it is the plan's one
+// task that merges by itself (record.StoredPlan.MergingTasks). ok is false where that task is not a
+// task of stored, or several tasks merge: the completion is of no step of the plan.
 func completingTask(stored *record.StoredPlan, run record.Run, ran bool) (record.PlanTask, bool) {
 	id := run.Ref.Task().String()
 	if !ran {
-		id, _ = stored.MergingTask()
+		id = ""
+		if merging := stored.MergingTasks(); len(merging) == 1 {
+			id = merging[0]
+		}
 	}
 	return stored.TaskOf(id)
 }

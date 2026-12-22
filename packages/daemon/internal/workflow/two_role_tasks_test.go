@@ -201,9 +201,9 @@ func TestAVersionThatChangesTheStoppedTaskOfAnotherRoleStartsItAgain(t *testing.
 // implementing. e passes: its merge, with its retro beside it, since e merges and the run, of this
 // release, walks the retro beside the merge.
 //
-// The fault it catches is a task that starts before its needs are done (its control: needsDone
-// answering true for every task, so c starts at the first step beside a and b, and the assertion
-// that c waits fails).
+// The fault it catches is a task that starts before its needs are done (its control: the core's
+// NeedsDone answering true for every task, so c starts at the first step beside a and b, and the
+// assertion that c waits fails).
 func TestTasksOfTwoRolesEachStartWhenTheirNeedsAreDone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -274,9 +274,9 @@ func TestTasksOfTwoRolesEachStartWhenTheirNeedsAreDone(t *testing.T) {
 // with its pass raised and its stop's reason gone, and no reviewer of d starts. The issue stands
 // in implementing throughout: a runs.
 //
-// The fault it catches is a task that starts again before its needs are done (its control: needsDone
-// answering true for every task, under which the start again of d at its first step starts its
-// reviewer).
+// The fault it catches is a task that starts again before its needs are done (its control: the
+// core's NeedsDone answering true for every task, under which the version's ready selection starts
+// d again at its first step, and its reviewer).
 func TestAStoppedTaskOfAnotherRoleStartsAgainOnlyWhereItsNeedsAreDone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -322,14 +322,15 @@ func (s *planReadCount) Plan(ctx context.Context, tx pgx.Tx, issue string, gener
 
 // A later version adds, changes and removes tasks by the state of each, whatever the roles of
 // their steps. Of tasks a (`implementer:a reviewer:ar`, running at its implementer's step), g
-// (`tester:g`, needing a), k (`tester:k`, needing a) and z (`implementer:z`, needing g and k, the
-// task that merges), version 2 adds f (`implementer:f`, needing g, which z now needs in place of g
-// and k), changes g's steps to `tester:g reviewer:gr` and removes k, none of which has started:
-// Legion takes it, f and g wait, g with its two steps, and k is gone, never started. Version 3
-// changes the steps of the running a and is refused with the one reason that names a, and a keeps
-// the steps it started with: its review approved, a is done at step 2, its last. g, whose need is
-// done, starts and runs its changed steps, its tester's pass moving it to its new review; no tester
-// of k ever starts.
+// (`tester:g`, needing a), k (`tester:k`, needing a) and z (`implementer:z tester:zt`, needing g
+// and k, the task that merges), version 2 adds f (`implementer:f tester:f`, needing g, which z now
+// needs in place of g and k), changes g's steps to `tester:g reviewer:gr` and removes k, none of
+// which has started: Legion takes it, f and g wait, g with its two steps,
+// and k is gone, never started.
+// Version 3 changes the steps of the running a and is refused with the one reason that names a, and
+// a keeps the steps it started with: its review approved, a is done at step 2, its last. g, whose
+// need is done, starts and runs its changed steps, its tester's pass moving it to its new review; no
+// tester of k ever starts.
 //
 // The fault it catches is a version that changes what runs (its control: plan.RunningChange taking
 // every change of a running task, under which version 3 is taken and the assertion of the refusal
@@ -343,12 +344,12 @@ func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 		planTask{id: "a", steps: []string{"implementer:a", "reviewer:ar"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "g", steps: []string{"tester:g"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting},
 		planTask{id: "k", steps: []string{"tester:k"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting},
-		planTask{id: "z", steps: []string{"implementer:z"}, agents: []claim.Agent{"implementer"}, needs: []string{"g", "k"}, state: record.TaskWaiting})
+		planTask{id: "z", steps: []string{"implementer:z", "tester:zt"}, agents: []claim.Agent{"implementer", "test-z"}, needs: []string{"g", "k"}, state: record.TaskWaiting})
 	apply := applyFacts(t, pool, engine)
 	aBlock := keyed(t, "a", "", []string{"implementer:a", "reviewer:ar"})
-	fBlock := keyed(t, "f", "", []string{"implementer:f"}, "g")
+	fBlock := keyed(t, "f", "", []string{"implementer:f", "tester:f"}, "g")
 	gChanged := keyed(t, "g", "", []string{"tester:g", "reviewer:gr"}, "a")
-	zBlock := keyed(t, "z", "", []string{"implementer:z"}, "f")
+	zBlock := keyed(t, "z", "", []string{"implementer:z", "tester:zt"}, "f")
 
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, aBlock, fBlock, gChanged, zBlock)))
 
@@ -612,7 +613,7 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 	}
 }
 
-// A work-back hook on a plan of several tasks prompts a role the deployment defines where the task
+// A work-back hook on a plan of several tasks prompts a role the issue's plan defines where the task
 // whose return fired it has a step of that role: of tasks a, `implementer checker`, at the
 // checker's step, and b, `implementer tester`, at its test, with c needing both, the checker's fail
 // of a fires a hook on every move back that names the implementer, the checker and the tester. The
@@ -620,13 +621,13 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 // tester step.
 //
 // The fault it catches is a hook that reads the role of a step on the phase the step runs as, which
-// for a role the deployment defines is step and names no role, so the checker is never prompted
+// for a role the issue's plan defines is step and names no role, so the checker is never prompted
 // (its control: taskWorks reading phase.RoleFor over the line, under which the implementer alone is
 // prompted).
 func TestAHookOnATaskOfSeveralPromptsTheDeploymentRoleOfItsStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := withDeployment(stepEngine(nil))
+	engine := stepEngine(nil)
 	engine.cfg.Hooks = []Hook{{Name: "nudge", On: HookEventWorkBack, Every: 1,
 		Roles: []claim.Role{claim.RoleImplementer, "checker", claim.RoleTester}, Prompt: "Look again."}}
 	root := stepRoot(t, pool, phase.Step)
