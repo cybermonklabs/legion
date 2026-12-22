@@ -2738,9 +2738,9 @@ func (e *Engine) pullRequestBranchRead(ctx context.Context, tx pgx.Tx, fact inta
 // set that held its merge, closed without a merge, where no pull request that holds it is open
 // (dispatch://INFRA-5910 D5, decisions 9 and 12): the wait of the issue's merge is judged again
 // (judgeMergeWait), since another pull request merged may move the issue's merge on at this close,
-// into verifying, where the close waits for the checks of its goal and the issues beneath it, which
-// the move tells the architect (close-waits). Where no merge of the issue's task is in hand, the
-// architect gets `pr-closed-unmerged`. A merge in hand that waits for this process's boot
+// into verifying, where the close waits for the checks of its goal and the issues beneath it.
+// Without a merge of the issue's task the architect gets `pr-closed-unmerged`. A merge in hand
+// that waits for this process's boot
 // (judgedMerge.waits) is told nothing either: the boot's sweep moves the issue as this close would.
 // s names the closed pull request's task and its standing phase, which the notice names.
 func (e *Engine) lastClosed(ctx context.Context, tx pgx.Tx, s TaskScope, closed string) error {

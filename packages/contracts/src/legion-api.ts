@@ -1261,14 +1261,18 @@ const legionIssue = z.object({
   /** Exactly whether servedRetroRun identifies a no-phase retro for the named stored claim
    * (entry 20261207105549). A retained marker can remain true after a report for rated replays.
    * Without that marker, matching the retained turn's generation/entry requires an open retro
-   * and becomes false when it closes. An unrated call after a report follows the phase/refusal
-   * route. This never overrides completionPhase or exposes the run number or report authority.
+   * and becomes false when it closes. An unrated call after a report from a claim, but a root
+   * architect's, whose record names a completionPhase follows the phase route. This never
+   * overrides completionPhase or exposes the run number or report authority.
    * It can be present without completionPhase. A POST recomputes the selection from its own
    * snapshot, so a state change after this GET can change the outcome.
    * False describes a valid claim serving none. Absence is not a proven false: no matching
    * recorded issue/claim or an older reader. Global/unclaimed records omit both metadata keys.
-   * `handoff_complete` reads it before it asks for a phase: a rated completion with no verdict
-   * whose record says true is posted as that retro's report
+   * `handoff_complete` reads it before it asks for a phase: a completion with no verdict whose
+   * record says true is posted as that retro's report where it carries a rating, where the record
+   * names no completionPhase, or where a root architect sends it, and a root architect's
+   * completion whose record does not say true is refused, but where the record names the phase
+   * retro for its claim, which follows the phase route
    * (`packages/pi-shared/src/legion-phase-ops.ts`). */
   completionRetroReport: z.boolean().optional(),
   /** The role of the deployment or of the issue's plan that works the issue's running step, where
@@ -1898,16 +1902,21 @@ const legionAgentSecretsLoginView = z.object({
  * (contract 275): `session`, the session its own Dispatch calls run under
  * (`legion-daemon:<PROJECT>`); `transitionLaunches`, the launches since the daemon's boot that
  * carried the transition token of `dispatch_token_transition_file`, and `lastTransitionLaunchAt`,
- * when the latest of them was sent, null before the first; and `liveLaunchesWithDispatchToken`,
- * the live launches whose start carried a Dispatch token, whichever daemon started them. A
- * deployment removes `dispatch_token_transition_file` once the last is 0. Never a token. No plugin
- * code reads a field of it (`LEGION_ANSWER_READS` names none), so each is optional, and a value
- * that is present is still held to its type. */
+ * when the latest of them was sent, null before the first; `liveLaunchesWithDispatchToken`,
+ * the live launches whose start carried a Dispatch token, whichever daemon started them; and
+ * `liveLaunchesComplete` (contract entry 20261221143320), whether that count holds the current
+ * generation of every claim, false while a restarted daemon has not yet read each claim it adopted.
+ * It can be true while a process a claim has let go still holds a token (Go
+ * `sandbox.DispatchTokens`, and the operator page on `dispatch_token_broker`). A deployment
+ * removes `dispatch_token_transition_file` once the count is 0 and complete. Never a token. No
+ * plugin code reads a field of it (`LEGION_ANSWER_READS` names none), so each is optional, and a
+ * value that is present is still held to its type. */
 const legionDispatchCredentialView = z.object({
   session: nonEmptyString.optional(),
   transitionLaunches: z.number().int().nonnegative().optional(),
   lastTransitionLaunchAt: timestamp.nullable().optional(),
   liveLaunchesWithDispatchToken: z.number().int().nonnegative().optional(),
+  liveLaunchesComplete: z.boolean().optional(),
 });
 
 /** `api.CapabilityState` — one row of the deployment's capability report
@@ -3731,18 +3740,19 @@ export function legionHandoffReportRules(
  * and one whose `lookId` is not the current look's (`CHECK_LOOK_NOT_OPEN`). A request without
  * `checkOpenedAt` carries no `lookId`: the daemon refuses such a phase completion
  * (`CHECK_LOOK_ID_UNEXPECTED`), and so does this. `planRating` and
- * `planReason` are the rating of the plan the issue ran (contract 168), which the completion that
- * ends the retro carries and no other completion does (`PLAN_RATING_UNEXPECTED`): a whole number
- * from 1 (the plan cost the work) to 5 (the plan fit the work), and why, the two together
- * (`PLAN_RATING_INPUT`). A plugin at contract 168 or later must send both on its retro
- * (`PLAN_RATING_REQUIRED`). `returnTo` (contract 219) is the step a step that failed names for its
+ * `planReason` are the rating of the plan the issue ran (contract 168), which the retro's task asks
+ * for and the completion that ends the retro records: a whole number from 1 (the plan cost the
+ * work) to 5 (the plan fit the work), and why, the two together (`PLAN_RATING_INPUT`). A
+ * completion without them is taken, the retro's too, and a rating on any other completion is taken
+ * and not recorded (entry 20261222003224 (retro-rating-optional)). `returnTo` (contract 219) is
+ * the step a step that failed names for its
  * task to return to, by its place in the issue's running task, 1 for its first: a whole number of
  * 1 or more (`INVALID_RETURN_TO`), carried only by a completion with the verdict `fail`
  * (`RETURN_TO_NEEDS_FAIL`, which the daemon also answers a production check's report that names
  * one, whatever its verdict). Which step the task then runs is the workflow's to decide. The
- * report of the retro after a close is a completion of a `done` issue with that rating and the
- * summary alone: no verdict (`RETRO_VERDICT_UNEXPECTED`), no commit (`RETRO_COMMIT_UNEXPECTED`),
- * no report, no `wakeAt` and no `returnTo`. The report of the retro beside the merge
+ * report of the retro after a close is a completion of a `done` issue with the summary and, where
+ * given, that rating: no verdict (`RETRO_VERDICT_UNEXPECTED`), no report, no `wakeAt` and no
+ * `returnTo`, and a `commit` in it is taken and ignored. The report of the retro beside the merge
  * (entry 20261201105125 (retro-beside-merge)) is the same completion of the implementer while its
  * issue stands in `merging` or `verifying` or is held from either, and a `commit` in it, which a
  * plugin of an earlier release sends, is taken and ignored. The daemon takes each
@@ -4178,7 +4188,9 @@ export const LegionSignOffRequest = z.strictObject({
  * with the reason the daemon posts on the issue. It is refused with the sign-off's three codes, in
  * the same order (`SIGNOFF_CHILD_IN_WORKFLOW`, `SIGNOFF_RESTING_ROOT_IN_WORKFLOW`,
  * `SIGNOFF_CHILD_OPEN`). It writes `done` in Dispatch before the daemon records the close, and
- * the daemon records nothing where that write is refused or not made, with the sign-off's answers
+ * the daemon records nothing where that write is refused or not made. It answers
+ * `409 CLOSE_CHECKS_NOT_PASSING` when Dispatch refuses the close because a check does not pass,
+ * naming the checks and the remedy. Other refusals have the sign-off's answers
  * (`409 SIGNOFF_CHILD_OPEN`, `409 ISSUE_CHANGED`, `500 RECORD_UNAVAILABLE`, or a `502` that
  * carries `DISPATCH_FAILED` or Dispatch's own code). The architect does what the refusal's own
  * message says. */
@@ -4325,8 +4337,9 @@ export const LegionDefectWithdrawResponse = z.object({
 });
 /** What plugin code takes the value of in one issue's record: `legion-phase-ops.ts` reads, for a
  * fieldless `handoff_complete` read for its claim, whether the claim serves a retro of no phase
- * (`completionRetroReport`), which sends a rated completion with no verdict as that retro's
- * report, and otherwise hands the issue's phase, its pull request, the phase of the claim's
+ * (`completionRetroReport`), which sends a completion with no verdict as that retro's report where
+ * it carries a rating, where the record names no completionPhase or where a root architect sends
+ * it, and otherwise hands the issue's phase, its pull request, the phase of the claim's
  * completion (`completionPhase`) and the claim's delivered task to `handoff-record.ts`, which
  * reads that phase to find the handoff record the completion reports, the issue's phase to tell a
  * phase the claim's run has left, and the pull request's state and head to let an implementer's
@@ -4545,6 +4558,11 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "intakeGiveUps.consumers[].open",
     "intakeGiveUps.consumers[].newestSeq",
     "consumers[].name",
+    // The summary names each claim of an issue by its `role`, which it reads off the issue's
+    // `claims{}`. The project release's `result` has `claims` too, and the census matches a read
+    // by the field's name under its parent's, so that read is read as one of the release claim's
+    // `role` as well, which is why this set names it; no plugin code reads the release, and the
+    // release claim keeps the field optional all the same.
     "projectRelease.result.claims[].role",
   ],
   LegionIssueRecordResponse: ISSUE_RECORD_READS,

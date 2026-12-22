@@ -5,14 +5,17 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/envoy/githubrate"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -242,6 +245,66 @@ func TestAttestationFormAndReplayAreDecidedBeforeGitHub(t *testing.T) {
 	refused(t, h.complete(req), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
 	if tokens.mints.Load() != before || len(facts.recorded()) != 1 {
 		t.Fatal("a replay minted a token or reapplied the completion")
+	}
+}
+
+type attestationKinds struct {
+	handoffTokens
+	mu           sync.Mutex
+	mintKinds    []string
+	compareKinds []string
+}
+
+func (c *attestationKinds) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	c.mu.Lock()
+	c.mintKinds = append(c.mintKinds, githubrate.CallerOf(ctx))
+	c.mu.Unlock()
+	return c.handoffTokens.Token(ctx, role, owner)
+}
+
+func (c *attestationKinds) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.Contains(r.URL.Path, "/compare/") {
+		c.mu.Lock()
+		c.compareKinds = append(c.compareKinds, githubrate.CallerOf(r.Context()))
+		c.mu.Unlock()
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// An attesting completion that names a head the inputs' recorded join does not hold compares each
+// input with that head on GitHub, minting the token and comparing under the attestation kind, so
+// none of its calls counts under other; the handoff's own pull request read keeps its kind.
+func TestAttestationReadsGitHubUnderItsOwnKind(t *testing.T) {
+	// Not parallel: githubrest.SetTransport changes the process's GitHub transport.
+	calls := &attestationKinds{}
+	githubrest.SetTransport(calls)
+	t.Cleanup(func() { githubrest.SetTransport(nil) })
+	h, _, tester, req := attestationHandoffFixture(t, claim.RoleTester, func(o *Options) { o.Tokens = calls })
+	req.Verdict, req.FailedTasks = "pass", nil
+	req.Commit, req.GrantID = "a-head-that-needs-compare", tester.grant(t)
+	_ = h.complete(req)
+	calls.mu.Lock()
+	defer calls.mu.Unlock()
+	minted := false
+	for _, kind := range calls.mintKinds {
+		switch kind {
+		case "attestation":
+			minted = true
+		case handoffPullRequestCaller:
+		default:
+			t.Fatalf("the attesting completion minted under the caller kinds %q, want the compare's under attestation", calls.mintKinds)
+		}
+	}
+	if !minted {
+		t.Fatalf("the attesting completion minted under the caller kinds %q, want one under attestation for its compare", calls.mintKinds)
+	}
+	if len(calls.compareKinds) == 0 {
+		t.Fatal("the completion made no compare request")
+	}
+	for _, kind := range calls.compareKinds {
+		if kind != "attestation" {
+			t.Fatalf("the completion compared under the caller kinds %q, want each under attestation", calls.compareKinds)
+		}
 	}
 }
 

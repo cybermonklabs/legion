@@ -132,6 +132,18 @@ bun_output(
     visibility = ["//visibility:public"],
 )
 
+# The Dispatch API's document (schemas/dispatch-openapi.json) alone, out of :api_generated, at its
+# path from the root. A target whose overlay is another directory takes it as data: the full browser
+# shards of //packages/dispatch, whose overlay is their group's import closure, and whose
+# e2e/visual-guard.ts reads it by path.
+genrule(
+    name = "dispatch_openapi_document",
+    srcs = [":api_generated"],
+    outs = ["schemas/dispatch-openapi.json"],
+    cmd = "cp $(execpath :api_generated)/packages/contracts/schemas/dispatch-openapi.json $@",
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
 # The daemon API's fixtures: the responses the plugins' tests read, and released-contracts.json
 # and contracts/*.json, which src/daemon-contract.ts and scripts/daemon-contract.sh read for this
 # tree's daemon API contract.
@@ -204,7 +216,7 @@ filegroup(
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/envoy-session-no-interests.json",
-        "fixtures/github-ci-follow.json",
+        "fixtures/github-named-only-follow.json",
         "fixtures/relay-too-large-notice.json",
         "fixtures/session-grant.json",
         "testdata/approval-readers.json",
@@ -518,7 +530,7 @@ exports_files(
 # keep
 exports_files(
     [
-        "fixtures/github-ci-follow.json",
+        "fixtures/github-named-only-follow.json",
     ],
     visibility = [
         "//packages/envoy/internal/store:__pkg__",

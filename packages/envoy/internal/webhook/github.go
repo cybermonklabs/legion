@@ -77,8 +77,10 @@ func WithMergeState(observer MergeStateObserver) GitHubOption {
 // 25 MB ("Payloads are capped at 25 MB", docs.github.com/en/webhooks/webhook-events-and-payloads,
 // "Payload cap"), read as MiB so no delivery GitHub sends is refused. A push of a thousand commits
 // is several megabytes, and a refused delivery is lost for good, since a redelivery is the same
-// body. A body past the NATS max payload is served too: no envelope carries the body whole, and
-// each text an envelope copies from it is capped (contracts' maxEnvelopeTextRunes).
+// body. A body past the NATS max payload is served too: an envelope carries the body whole only
+// with ENVOY_GITHUB_BODIES on (WithBodies) or as a CI delivery's copy (WithCICopies), each going as
+// a marker in place of a body that does not fit, and each text an envelope copies from it is
+// capped (contracts' maxEnvelopeTextRunes).
 const githubMaxBody = 25 << 20
 
 // githubPublishAction names a GitHub delivery's publish in its failure line (failureLine): the
@@ -311,13 +313,18 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		if trigger == "" {
 			trigger = "@legion"
 		}
-		items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
+		input := contracts.GithubEnvelopeInput{
 			Event:    event,
 			Delivery: delivery,
 			Body:     payload,
 			EventID:  id.New(),
 			TraceID:  id.New(),
-		}, trigger)
+		}
+		if options.bodies {
+			input.Raw = body
+		}
+		items := contracts.GithubEnvelopes(input, trigger)
+		carried := &deliveryBody{input: input, size: len(body)}
 		for _, item := range items {
 			if err := item.Validate(); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -327,7 +334,15 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			if event == "merge_group" {
 				fields = mergeGroupFields(item.Payload)
 			}
-			if err := publisher.PublishEachWithin(answer, item, publishedLine(item.DedupeKey, fields)); err != nil {
+			// An envelope the hub refuses as too large whole goes as its marker, answered 2xx, since
+			// the same body would be refused on every redelivery (deliveryBody.omit).
+			item = carried.prepare(answer, publisher, item)
+			err := publisher.PublishEachWithin(answer, item, publishedLine(item.DedupeKey, fields+carried.fields(item)))
+			if errors.Is(err, bus.ErrTooLarge) && item.GithubBody != "" {
+				item = carried.omit(item, err.Error())
+				err = publisher.PublishEachWithin(answer, item, publishedLine(item.DedupeKey, fields+carried.fields(item)))
+			}
+			if err != nil {
 				failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, item.Topic})
 				return
 			}

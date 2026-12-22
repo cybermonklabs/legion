@@ -3,9 +3,11 @@ package aws
 import (
 	"cmp"
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/pulumi/pulumi-go-provider/infer"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -32,6 +34,12 @@ type DispatchArgs struct {
 	NatsUrl                pulumi.StringInput `pulumi:"natsUrl"`
 	EnvoyUrl               pulumi.StringInput `pulumi:"envoyUrl"`
 	EnvoyApiTokenSecretArn pulumi.StringInput `pulumi:"envoyApiTokenSecretArn"`
+
+	// EventStore is the event store's ClickHouse, whose event schema Dispatch applies once its own
+	// migrations have run; unset, Dispatch runs without one. Its three fields are Inputs, since
+	// envoy-infra:aws:EventStore's httpUrl, schemaUser and schemaPasswordSecretArn outputs give
+	// them. Dispatch reaches the store's port through a peers entry naming the store's group.
+	EventStore *DispatchEventStoreArgs `pulumi:"eventStore,optional"`
 
 	// Naming. Physical names are <namePrefix><name>[-<part>]; secrets are named
 	// <secretNamePrefix><part>, <namePrefix><name>/ unset; roles sit under iamPath, /<name>/ unset.
@@ -232,6 +240,19 @@ type DispatchBrokerArgs struct {
 
 func (a *DispatchBrokerArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "DispatchBroker") }
 
+// DispatchEventStoreArgs is the event store's ClickHouse, whose event schema Dispatch applies: the
+// URL of its HTTP interface, http://<host>:8123, the user the schema's migrations run as, and the
+// Secrets Manager secret whose whole value is that user's password, which ECS injects.
+type DispatchEventStoreArgs struct {
+	Url                     pulumi.StringInput `pulumi:"url"`
+	SchemaUser              pulumi.StringInput `pulumi:"schemaUser"`
+	SchemaPasswordSecretArn pulumi.StringInput `pulumi:"schemaPasswordSecretArn"`
+}
+
+func (a *DispatchEventStoreArgs) Annotate(an infer.Annotator) {
+	an.SetToken("aws", "DispatchEventStore")
+}
+
 // Dispatch is native Dispatch on ECS Fargate.
 type Dispatch struct {
 	pulumi.ResourceState
@@ -415,6 +436,16 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	if b := args.Broker; b != nil && !strings.HasPrefix(b.Url, "https://") {
 		return dispatchSettings{}, core.InputErrorf("broker.url", "broker.url %q is not an https URL", b.Url)
 	}
+	if es := args.EventStore; es != nil {
+		for _, in := range []struct {
+			input string
+			set   bool
+		}{{"eventStore.url", es.Url != nil}, {"eventStore.schemaUser", es.SchemaUser != nil}, {"eventStore.schemaPasswordSecretArn", es.SchemaPasswordSecretArn != nil}} {
+			if !in.set {
+				return dispatchSettings{}, core.InputErrorf(in.input, "%s is required with eventStore: Dispatch applies the event schema at the URL, as the user, with the password", in.input)
+			}
+		}
+	}
 	if err := checkRoleSettings(true, args.PermissionsBoundaryArn, args.IamPath, args.NamePrefix); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -501,6 +532,31 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		s.signInClientName = cmp.Or(args.SignIn.ClientName, s.base)
 	}
 	return s, nil
+}
+
+// refuseEventStoreValues refuses eventStore's url, once it resolves, where Dispatch's boot would
+// refuse it as DISPATCH_CLICKHOUSE_URL (httpURLSetting and credentialURLRefusal in
+// packages/envoy/cmd/dispatch), so the apply fails before it registers the task rather than every
+// task failing as it starts: not an http(s) URL with a host, or one holding a user name, a
+// password, a query or a fragment. A URL holding a password would also sit in the task definition's
+// plain environment. The URL is judged trimmed, as the boot judges it, and never quoted. It refuses
+// a schemaUser that is blank, which the boot refuses too, or that holds whitespace or a control
+// character, which no login of the store holds.
+func refuseEventStoreValues(storeURL, user string) error {
+	raw := strings.TrimSpace(storeURL)
+	u, err := url.Parse(raw)
+	switch {
+	case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "":
+		return core.InputErrorf("eventStore.url", "eventStore.url is not an http(s) URL with a host, such as http://<host>:8123, which Dispatch requires of DISPATCH_CLICKHOUSE_URL (not echoed)")
+	case u.User != nil || strings.Contains(raw, "@"):
+		return core.InputErrorf("eventStore.url", "eventStore.url holds a user name or a password, which Dispatch refuses in DISPATCH_CLICKHOUSE_URL: the schema user and its password are eventStore's own fields (not echoed)")
+	case u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#"):
+		return core.InputErrorf("eventStore.url", "eventStore.url holds a query or a fragment, which Dispatch refuses in DISPATCH_CLICKHOUSE_URL (not echoed)")
+	}
+	if user == "" || strings.ContainsFunc(user, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return core.InputErrorf("eventStore.schemaUser", "eventStore.schemaUser %q is blank or holds whitespace or a control character: Dispatch refuses DISPATCH_CLICKHOUSE_SCHEMA_USER blank, and no login of the store holds either", user)
+	}
+	return nil
 }
 
 // NewDispatch registers native Dispatch. It resolves its inputs (resolveDispatch), then requires

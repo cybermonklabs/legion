@@ -52,7 +52,6 @@ func TestTestingSerialReportIsRefusedAsItsVerdictTwin(t *testing.T) {
 		{"a read of another join attempt", "ATTESTATION_STALE_READ", attesting(), cReport(func(r *Report) { r.Read.Attempt = 0 })},
 		{"a head with no proof of its inputs", "ATTESTATION_OLD_HEAD", attesting(), cReport(func(r *Report) { r.Read = AttestationRead{} })},
 		{"no test report", "HANDOFF_REPORT_REQUIRED", at, report(func(r *Report) { r.Body = "" })},
-		{"a rating outside the retro", "PLAN_RATING_UNEXPECTED", at, report(func(r *Report) { r.Rating = 3 })},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -70,5 +69,19 @@ func TestTestingSerialReportIsRefusedAsItsVerdictTwin(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTestingSerialReportDropsRetroRating(t *testing.T) {
+	start := statesTesting(statesHeld("a", "h2", true, []string{"unit"}, yes("unit")))
+	report := testerReport(func(r *Report) { r.Serial, r.SerialKnown = 3, true })
+	want, wantEffects := Step(start, NewReport(200, report))
+	if len(want.Applied) != 1 || want.Applied[0].Key != report.Key {
+		t.Fatalf("the unrated test report was not accepted: %s", encoded(wantEffects))
+	}
+	report.Rating, report.Reason = 3, "A rating is only recorded for a retro."
+	got, effects := Step(start, NewReport(200, report))
+	if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(effects, wantEffects) {
+		t.Fatalf("a rating changed the test report: got %s, want %s", encoded(effects), encoded(wantEffects))
 	}
 }

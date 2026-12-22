@@ -98,7 +98,7 @@ func taskAttributeVersions(t *testing.T, name string) pmdoc.BlockElementVersions
 	return versions
 }
 
-//nolint:paralleltest // it installs the process-wide manifest of a future build.
+//nolint:paralleltest // the writer swaps in the process-wide manifest of a future build.
 func TestAVersionsBlocksCarryATasksPullRequest(t *testing.T) {
 	const value = "acme/widgets#41"
 	const plain = ":::plan_task{#task}\nUpdate the dependency.\n:::\n"
@@ -147,7 +147,7 @@ func TestAVersionsBlocksCarryATasksPullRequest(t *testing.T) {
 		"pull_request", pmdoc.BlockAttributeString, map[string]string{"task": ""})
 }
 
-//nolint:paralleltest // it installs the process-wide manifest of a future build.
+//nolint:paralleltest // the writer swaps in the process-wide manifest of a future build.
 func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
 	const task = ":::plan_task{#build}\nBuild the parser.\n:::\n"
 	const plain = task + "\n:::requirement{#goal}\nParse the file.\n:::\n\n:::plan_task{#verify steps=\"reviewer\"}\nReview the parser.\n:::\n"

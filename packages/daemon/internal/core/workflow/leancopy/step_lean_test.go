@@ -73,8 +73,16 @@ func (d *disagreement) String() string {
 // are distinct, as the loader's are: plan intake refuses two tasks with one ID
 // (packages/daemon/internal/plan/plan_test.go:398-411, "two tasks, one id"), and plan_tasks is keyed
 // by (issue, generation, task) (packages/daemon/internal/store/migrations/20261117034837_issue_plans.up.sql:75-95).
-// TestSettleDuplicateIDOutsideLeanAgreement shows that a start outside the claim can differ.
+// TestSettleDuplicateIDOutsideLeanAgreement shows that a start outside the claim can differ. The
+// whole comparison runs as one leanlink.Batch: a hand-off to the Lean thread per event made the
+// fixed-seed tests wait on the scheduler for most of their time under load.
 func compareWithLean(lean leanlink.Module, core goCore, start workflow.State, events []workflow.Event,
+	answered func(before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect)) (d *disagreement, err error) {
+	leanlink.Batch(lean.Name+" comparison", func() { d, err = compareInPlace(lean, core, start, events, answered) })
+	return d, err
+}
+
+func compareInPlace(lean leanlink.Module, core goCore, start workflow.State, events []workflow.Event,
 	answered func(before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect)) (*disagreement, error) {
 	h, err := lean.Load(leancopy.EncodeState(start))
 	if err != nil {
@@ -104,6 +112,11 @@ func compareWithLean(lean leanlink.Module, core goCore, start workflow.State, ev
 	}
 	return nil, nil
 }
+
+// seedsPerBatch is how many seeds the seed loop compares in one leanlink.Batch: enough that the
+// hand-off to the Lean thread costs little beside the comparisons, few enough that another test's
+// Lean call waits on one batch for a fraction of a second.
+const seedsPerBatch = 32
 
 func differ(goBytes, leanBytes []byte) (disagreement, error) {
 	goState, goEffects, err := leancopy.DecodeStep(goBytes)
@@ -2267,7 +2280,7 @@ func (g *stepGen) report() workflow.Report {
 	}
 	step := t.Line[place-1]
 	rep := workflow.Report{Key: g.key(), Claim: g.claimAt(&t, place), Role: step.Role, Task: t.ID, Generation: s.Generation,
-		Serving: s.Generation, Summary: genSummaries[r.IntN(len(genSummaries))], MustRate: r.IntN(2) == 0, Place: place}
+		Serving: s.Generation, Summary: genSummaries[r.IntN(len(genSummaries))], Place: place}
 	if i, ok := genLatest(s.Runs, t.ID, place, step.Role); ok {
 		rep.Claim, rep.Entry = s.Runs[i].Claim, s.Runs[i].Entry
 	}
@@ -2491,7 +2504,7 @@ func (g *stepGen) mutate(rep *workflow.Report, places int64) {
 		}
 	case 9:
 		if rep.Rating != 0 {
-			rep.Rating, rep.Reason, rep.MustRate = 0, "", true
+			rep.Rating, rep.Reason = 0, ""
 		} else {
 			rep.Rating, rep.Reason = 3, "fit"
 		}
@@ -2550,7 +2563,6 @@ var stepRules = []string{
 	"refuse FAILED_TASK_INVALID", "refuse FAILED_TASKS_REQUIRED", "refuse FAILED_TASKS_NEED_REJECTION",
 	"refuse ATTESTATION_WAITING", "refuse ATTESTATION_INPUT_RUNNING", "refuse ATTESTATION_STALE_READ",
 	"refuse ATTESTATION_OLD_HEAD", "refuse HANDOFF_REPORT_REQUIRED", "refuse HANDOFF_REPORT_UNEXPECTED",
-	"refuse PLAN_RATING_REQUIRED", "refuse PLAN_RATING_UNEXPECTED",
 	"effect owe_task", "effect owe_entry", "effect notice", "effect refuse", "effect open", "effect close",
 	"effect moot", "effect end_step", "effect report_step", "effect rate_retro", "effect role_message",
 	"effect judge_close", "effect read_merge_state", "effect tell", "effect late_review", "effect read_attestations",
@@ -6538,10 +6550,10 @@ func TestStepAgreesWithLean(t *testing.T) {
 			witness(before, e, after, effects)
 		}
 		began := time.Now()
-		for seed := plan.base; ; seed++ {
-			if plan.duration > 0 && time.Since(began) >= plan.duration || plan.duration == 0 && seeds == plan.count {
-				break
-			}
+		stop := func() bool {
+			return plan.duration > 0 && time.Since(began) >= plan.duration || plan.duration == 0 && seeds == plan.count
+		}
+		compareSeed := func(seed uint64) {
 			core := goWorkflow
 			if plan.plant && seeds == 0 {
 				core = plantedCore()
@@ -6560,7 +6572,16 @@ func TestStepAgreesWithLean(t *testing.T) {
 					t.Errorf("LEANCOPY_FAILURES: %v", err)
 				}
 			}
-			seeds++
+		}
+		for seed := plan.base; !stop(); {
+			// seedsPerBatch seeds share one hand-off to the Lean thread (leanlink.Batch).
+			leanlink.Batch("seed comparisons", func() {
+				for i := 0; i < seedsPerBatch && !stop(); i++ {
+					compareSeed(seed)
+					seed++
+					seeds++
+				}
+			})
 		}
 		t.Logf("compared %d seeds from %d: %d events agreed, in %s", seeds, plan.base, events, time.Since(began))
 		// The line entry-test.sh reads the run's seed range from (cores.bzl's run targets and its

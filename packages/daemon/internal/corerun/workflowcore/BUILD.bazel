@@ -105,6 +105,7 @@ go_test(
         "sweep_error_test.go",
         "take_keeps_move_test.go",
         "tested_test.go",
+        "tree_fence_test.go",
         "verdict_way_back_test.go",
         "wait_bounds_test.go",
         "wait_end_test.go",
@@ -144,6 +145,7 @@ go_test(
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
