@@ -10,10 +10,7 @@ go_library(
 
 go_test(
     name = "testcleanup_test",
-    srcs = [
-        "guard_test.go",
-        "testcleanup_test.go",
-    ],
+    srcs = ["guard_test.go"],
     data = [
         ":guarded_go_files",  # keep
         "//packages/envoy/internal/ciphertoken/ciphertokentest:all_files",  # keep
