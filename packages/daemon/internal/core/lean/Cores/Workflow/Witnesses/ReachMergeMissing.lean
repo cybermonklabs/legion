@@ -450,7 +450,8 @@ def workGateState (need waiting : Task) (runs : List Run) : State :=
 def passedWorkNeed : Task :=
   { wTask with state := TaskPassed, pullState := PullRequestOpen, pullHead := "pending-w" }
 
-/-- A passed dependency makes the join ready, but does not let the gate ask for a read. -/
+/-- A passed dependency makes the join ready, but does not let the gate ask for a read. Its own pull request open at
+another head than its joined head, the last pass asks its forward read after the join. -/
 theorem gate_rejoins_with_passed_need :
     let s := workGateState passedWorkNeed staleWorkGateTask [gateWorkRun]
     let out := step s (NewSettle 300)
@@ -460,8 +461,10 @@ theorem gate_rejoins_with_passed_need :
       (latestRunAt s.runs "t" 1).2 = true ∧
       (out.1.tasks.getD 0 default).state = TaskPassed ∧
       (out.1.tasks.getD 1 default).wait = WaitJoin ∧
-      out.2.map (·.kind) = [EffectJoin] ∧
-      (out.2.getD 0 default).join.task = "t" ∧ (out.2.getD 0 default).join.attempt = 2 := by
+      out.2.map (·.kind) = [EffectJoin, EffectReadForward] ∧
+      (out.2.getD 0 default).join.task = "t" ∧ (out.2.getD 0 default).join.attempt = 2 ∧
+      (out.2.getD 1 default).forward.task = "w" ∧ (out.2.getD 1 default).forward.«from» = "hw" ∧
+      (out.2.getD 1 default).forward.to = "pending-w" := by
   repeat' apply And.intro
   all_goals decide +kernel
 
