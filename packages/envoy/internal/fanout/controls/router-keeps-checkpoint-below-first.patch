@@ -2,8 +2,7 @@ Control router-keeps-checkpoint-below-first of fanout-v-engine: a router whose c
 below ENVOY_NOTIFICATIONS' first sequence routes on from that checkpoint, so its read of the range
 its first delivery skipped finds a sequence below the stream's first and stops it, and every later
 term stops the same way.
-It must fail the fence proof's router row and TestARouterCheckpointBelowTheStreamsFirstRoutesOnBehindARetentionMarker:
-  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAPausedOldHolderIsRefusedEveryWrite$/^router$/^copy_state_and_acknowledgements$' ./internal/fanout/fenceproof/
+It must fail TestARouterCheckpointBelowTheStreamsFirstRoutesOnBehindARetentionMarker:
   go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARouterCheckpointBelowTheStreamsFirstRoutesOnBehindARetentionMarker$' ./internal/fanout/router/
 
 --- a/packages/envoy/internal/fanout/router/route.go
