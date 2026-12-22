@@ -454,14 +454,23 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
                   rw [applies_iff] at hm; simp [hm.1, hm.2]
                 rw [ite_eq_left_of_eq_true _ _ (eq_true hm)]
                 simp only [hm', ↓reduceIte]
-                unfold moved
-                rw [show rowRun s T w = { (endingOf s T (CaseRules.phaseOf T) w
-                    ((CaseRules.runThere s.runs T.id T.«at» (stepAt T T.«at»).1.role).getD
-                      default)).2 with result := ResultPassed } from by
-                  rw [endingOf_implementationCompletion _ _ _ _ hs]; rfl,
-                  moveOn_passed _ _ _ _ _ (by rw [endingOf_implementationCompletion _ _ _ _ hs]; rfl),
-                  endingOf_implementationCompletion _ _ _ _ hs]
-                rfl
+                let phase := CaseRules.phaseOf T
+                let B : Stepping := { s := { recorded s p with movedAt := t }, effects := [], «at» := t }
+                let run := (CaseRules.runThere s.runs T.id T.«at» (stepAt T T.«at»).1.role).getD default
+                let ending := endingOf s T phase w run
+                have he := endingOf_implementationCompletion s T w run hs
+                have hn : ending.1 = phaseFinished s T w phase := congrArg Prod.fst he
+                have hr : ending.2.result = "" := by
+                  change ((endingOf s T phase w run).2).result = ""
+                  rw [he]
+                  rfl
+                have hw : rowRun s T w = { ending.2 with result := ResultPassed } := by
+                  change rowRun s T w = { (endingOf s T phase w run).2 with result := ResultPassed }
+                  rw [he]
+                  rfl
+                change ((moveOn B ti (carried w phase) ending.1 ending.2).s,
+                    (moveOn B ti (carried w phase) ending.1 ending.2).effects) = moved s t p ti T w
+                simp only [moved, hw, ← hn, moveOn_passed _ _ _ _ _ hr]
               · have hm' : (!s.lingers && appliesImplementation p.pullRequest) = false := by
                   rw [applies_iff] at hm
                   cases hl : s.lingers <;> cases hlm : appliesImplementation p.pullRequest <;> simp_all
@@ -476,7 +485,8 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
                 rw [ite_eq_left_of_eq_true _ _ (eq_true ht)]
                 simp only [ht', ↓reduceIte]
                 unfold tellImplementationAtAnotherHead
-                cases he : (CaseRules.phaseOf T == Implementing) <;> simp [he, missing, recorded, tellPullRequestAtAnotherHead, emit_eq]
+                cases he : (CaseRules.phaseOf T == Implementing) <;>
+                  simp [he, missing, recorded, tellPullRequestAtAnotherHead, emit, Id.run, Id.run_pure]
               · have ht' : (p.tells && p.pullRequest.state == PullRequestOpen) = false := by
                   cases h1 : p.tells <;> simp_all
                 rw [ite_eq_right_of_eq_false _ _ (eq_false ht)]

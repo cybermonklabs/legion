@@ -111,15 +111,15 @@ def NoAuxiliaryReport (s : State) (r : Report) : Prop :=
 theorem no_auxiliary_route {s : State} {r : Report} {α : Type} {next : α} {take : Run → AuxiliaryRead → α}
     (h : NoAuxiliaryReport s r) :
     (match exactReportRun s.runs r with
-     | none => next
      | some run => match run.auxiliaryRead with
+       | some read => take run read
        | none => next
-       | some read => take run read) = next := by
+     | none => next) = next := by
   cases hx : exactReportRun s.runs r with
   | none => rfl
   | some run =>
     cases hr : run.auxiliaryRead
-    · rfl
+    · simp only [hr]
     · simp [NoAuxiliaryReport, hx, hr] at h
 
 
@@ -222,9 +222,9 @@ def RefusedLater : Prop :=
   AttestationRefused s r ∨ BodyMismatch s r
 
 def Invalid : Prop :=
-  Serves s r ∧
-    (r.role = Architect ∨ (taskIndex s.tasks (scopeTask s r)).2 = false ∨ (Case.task s r).state = TaskPassed) ∨
-  Judged s r ∧ RefusedLater s r
+  Serves s r ∧ (r.role = Architect ∨ NoAuxiliaryReport s r ∧
+    ((taskIndex s.tasks (scopeTask s r)).2 = false ∨
+      ¬ PendingAuxiliaryMerger s r ∧ (Case.task s r).state = TaskPassed)) ∨ Judged s r ∧ RefusedLater s r
 
 def Taken : Prop := Judged s r ∧ ¬ RefusedLater s r
 
@@ -232,6 +232,8 @@ instance : Decidable (Fresh s r) := by unfold Fresh; infer_instance
 instance : Decidable (NoRun s r) := by unfold NoRun; infer_instance
 instance : Decidable (StaleAttempt s r) := by unfold StaleAttempt; infer_instance
 instance : Decidable (Serves s r) := by unfold Serves; infer_instance
+instance : Decidable (NoAuxiliaryReport s r) := by unfold NoAuxiliaryReport; infer_instance
+instance : Decidable (PendingAuxiliaryMerger s r) := by unfold PendingAuxiliaryMerger; infer_instance
 instance : Decidable (OfTask s r) := by unfold OfTask; infer_instance
 instance : Decidable (AnotherAuthor s r) := by unfold AnotherAuthor; infer_instance
 instance : Decidable (Supersedes s r) := by unfold Supersedes; infer_instance
@@ -1155,7 +1157,7 @@ theorem returnBool {s : State} {r : Report} (h : ReturnRefused s r) :
   ⟨h.1, by simpa only [bne_iff_ne] using h.2⟩
 
 local macro "navigateJudged" h:ident "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic|
-  navigate [↓ite_serves $h.1.1.1, ↓no_auxiliary_route $h.1.1.noAuxiliary, $h.1.1.notPending, $ls,*])
+  navigate [↓ite_serves ($h).1.1.1, ↓no_auxiliary_route ($h).1.1.noAuxiliary, ($h).1.1.notPending, $ls,*])
 
 /-- Past rule 8, rules 10 to 15 and the acceptance report guard refuse the report, spent or not. -/
 theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) (hRL : RefusedLater s r) :

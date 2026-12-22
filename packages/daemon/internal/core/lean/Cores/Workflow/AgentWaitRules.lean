@@ -486,23 +486,22 @@ theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s
         Bool.not_eq_true', beq_iff_eq, ← sameAgent_iff, and_assoc]
     constructor
     · intro h e hm hg hc hs ht ha
-      have hh := (hb e).2 ⟨hg, hc, hs, ht, ha⟩
-      rw [h e hm] at hh
-      exact Bool.noConfusion hh
-    · intro h e hm
-      apply Bool.eq_false_iff.mpr
-      intro hx
+      exact h e hm ((hb e).2 ⟨hg, hc, hs, ht, ha⟩)
+    · intro h e hm hx
       obtain ⟨hg, hc, hs, ht, ha⟩ := (hb e).1 hx
       exact h e hm hg hc hs ht ha
   have hFree (w : AgentWaiter) (p : LineStep) (a : AgentIdentity) :
       (if w.start.auxiliaryRead.isSome then auxiliaryStartHeld s p a else agentHeld s w.task p a) = false ↔
         ¬ (if w.start.auxiliaryRead.isSome then HoldsForStep s "" p a ∨ MergerHeld s "" a
           else HoldsForStep s w.task p a) := by
-    rw [Bool.eq_false_iff]
-    cases h : w.start.auxiliaryRead.isSome <;>
-      simp [h, holdsForStep_iff, auxiliaryStartHeld_iff]
+    cases h : w.start.auxiliaryRead.isSome
+    · simpa only [h, Bool.false_eq_true, ↓reduceIte, holdsForStep_iff] using
+        (Bool.eq_false_iff (b := agentHeld s w.task p a))
+    · simpa only [h, ↓reduceIte, auxiliaryStartHeld_iff] using
+        (Bool.eq_false_iff (b := auxiliaryStartHeld s p a))
   unfold WaitReady agentWaitReady
   generalize s.agentWaiters.getD j default = w
+  dsimp only
   rcases hti : taskIndex s.tasks w.task with ⟨ti, ok⟩
   cases ok
   case false => simp [taskWithId_any, hti]
@@ -524,7 +523,9 @@ example :
     let tester : Task :=
       { (default : Task) with
         id := "t", state := TaskDone, line := [step], needs := ["a"], attestationTargets := some ["a"] }
-    let a := { (default : Task) with id := "a", state := TaskPassed, passedHead := "ha" }
+    let a := { (default : Task) with
+      id := "a", state := TaskPassed, passedHead := "ha",
+      line := [{ (default : LineStep) with phase := Implementing, role := Implementer, implements := true }] }
     let read : AuxiliaryRead := ⟨"ht", some [{ key := "a", head := "ha" }], by decide⟩
     let w : AgentWaiter :=
       { (default : AgentWaiter) with

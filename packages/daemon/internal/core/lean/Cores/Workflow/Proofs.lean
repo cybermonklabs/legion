@@ -431,10 +431,11 @@ marked spent adds (r.Key, r.Body) to Applied ...; an unspent one does not"):
 - rule 16 (doc.go:570-571): a rating refuses nothing. -/
 def InvalidOutcome (s : State) (r : Report) (out : State × List Effect) : Prop :=
   (Serves s r → r.role = Architect → RefusedSpent s r "ACCEPTANCE_IS_SIGN_OFF" out) ∧
-  (Serves s r → r.role ≠ Architect → (taskIndex s.tasks (scopeTask s r)).2 = false →
+  (Serves s r → r.role ≠ Architect → NoAuxiliaryReport s r → (taskIndex s.tasks (scopeTask s r)).2 = false →
     RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
-  (Serves s r → r.role ≠ Architect → (taskIndex s.tasks (scopeTask s r)).2 = true →
-    (Case.task s r).state = TaskPassed → RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
+  (Serves s r → r.role ≠ Architect → NoAuxiliaryReport s r → (taskIndex s.tasks (scopeTask s r)).2 = true →
+    ¬ PendingAuxiliaryMerger s r → (Case.task s r).state = TaskPassed →
+    RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
   (Judged s r → ¬ Current s r → ¬ Left s r → RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
   (Judged s r → Current s r ∨ Left s r → WritesAcceptance s r → RefusedSpent s r "ACCEPTANCE_IS_SIGN_OFF" out) ∧
   (Judged s r → Current s r ∨ Left s r → ¬ WritesAcceptance s r → s.lingers = true →
@@ -1515,7 +1516,7 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
 
 /-- Clause 6 (clause 10 of the statement): an invalid report gets the refusal the first rule that answers it names. -/
 theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : InvalidOutcome s r (report s t r) := by
-  refine ⟨fun hS ha => ?_, fun hS ha hf => ?_, fun hS ha hf hp => ?_, fun hJ hc hlf => ?_,
+  refine ⟨fun hS ha => ?_, fun hS ha hno hf => ?_, fun hS ha hno hf hpend hp => ?_, fun hJ hc hlf => ?_,
     fun hJ hcl hwa => ?_, fun hJ hcl hnw hl => ?_, fun hJ hcl hnw hl hRet => ?_, fun hJ hcl hnw hl hRet hF => ?_,
     fun hJ hcl hnw hl hRet hF hAt => ?_, fun hJ hcl hnw hl hRet hF hAt hB => ?_⟩
   -- past the acceptance report guard, its fact goes with Lingers to each reading of `report`
@@ -1527,11 +1528,12 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
     exact refused_spent s t r _ _
   -- rule 5: r's scope no task of the state
   · have f0 := Fresh.bools hS.1
-    navigate [↓ite_serves hS, f0, beq_eq_false_iff_ne.mpr ha, hf]
+    navigate [↓ite_serves hS, ↓no_auxiliary_route hno, f0, beq_eq_false_iff_ne.mpr ha, hf]
     exact refused_spent s t r _ _
   -- rule 6: T passed
   · have f0 := Fresh.bools hS.1
-    navigate [↓ite_serves hS, f0, beq_eq_false_iff_ne.mpr ha, hf, beq_iff_eq.mpr hp]
+    navigate [↓ite_serves hS, ↓no_auxiliary_route hno, f0, beq_eq_false_iff_ne.mpr ha, hf,
+      Bool.eq_false_iff.mpr hpend, beq_iff_eq.mpr hp]
     exact refused_spent s t r _ _
   -- rule 10: neither current nor left its phase
   · have f0 := Fresh.bools hJ.1.1.1.1
@@ -11345,7 +11347,8 @@ def Serves : Prop :=
 def NoRun : Prop := Fresh s r ∧ r.serving = 0 ∧ (taskNamed s.tasks r.task).isSome = true
 
 /-- Past rules 4 to 6 (doc.go:442-445): not the architect, r's scope a task of the state, T not passed. -/
-def OfTask : Prop := Serves s r ∧ r.role ≠ Architect ∧ Found s r ∧ (task s r).state ≠ TaskPassed
+def OfTask : Prop := Serves s r ∧ r.role ≠ Architect ∧ Found s r ∧ (task s r).state ≠ TaskPassed ∧
+  NoAuxiliaryReport s r ∧ ¬ PendingAuxiliaryMerger s r
 
 /-- Rule 7 (doc.go:446-449): on a task of a plan, a worker that is not r.Claim, both named. -/
 def AnotherAuthor : Prop :=
@@ -11354,7 +11357,8 @@ def AnotherAuthor : Prop :=
 /-- Rule 7a (LEGION 2026-12-19 04:37:14Z, #10082 design row 3): Owed holds a start of T at rolePlace(T, r.Role) and
 r.Role whose Entry is above entry's, a start whose run the record does not hold: entry's run is superseded. -/
 def Supersedes : Prop :=
-  ∃ o ∈ s.owed, o.task = (task s r).id ∧ o.place = place s r ∧ o.role = r.role ∧ o.entry > (entry s r).entry
+  ∃ o ∈ s.owed, o.auxiliary = false ∧ o.task = (task s r).id ∧ o.place = place s r ∧
+    o.role = r.role ∧ o.entry > (entry s r).entry
 
 /-- Past rule 7, and not superseded (rule 7a). -/
 def OfTheWorker : Prop :=
@@ -11422,8 +11426,8 @@ def RefusedLater : Prop :=
 
 /-- An invalid report: rules 4 to 6, or, past rule 8, rules 10 to 15. -/
 def Invalid : Prop :=
-  Serves s r ∧ (r.role = Architect ∨ ¬ Found s r ∨ (task s r).state = TaskPassed) ∨
-  Judged s r ∧ RefusedLater s r
+  Serves s r ∧ (r.role = Architect ∨ NoAuxiliaryReport s r ∧
+    (¬ Found s r ∨ ¬ PendingAuxiliaryMerger s r ∧ (task s r).state = TaskPassed)) ∨ Judged s r ∧ RefusedLater s r
 
 /-- Rule 17: taken. -/
 def Taken : Prop := Judged s r ∧ ¬ RefusedLater s r
@@ -11572,8 +11576,10 @@ def DeferredRound : Prop :=
 /-- Clause 10's outcome (`Workflow.InvalidOutcome`), its cases read from doc.go. -/
 def InvalidOutcome (out : State × List Effect) : Prop :=
   (Serves s r → r.role = Architect → RefusedSpent s r "ACCEPTANCE_IS_SIGN_OFF" out) ∧
-  (Serves s r → r.role ≠ Architect → ¬ Found s r → RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
-  (Serves s r → r.role ≠ Architect → Found s r → (task s r).state = TaskPassed →
+  (Serves s r → r.role ≠ Architect → NoAuxiliaryReport s r → ¬ Found s r →
+    RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
+  (Serves s r → r.role ≠ Architect → NoAuxiliaryReport s r → Found s r →
+    ¬ PendingAuxiliaryMerger s r → (task s r).state = TaskPassed →
     RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
   (Judged s r → ¬ Current s r → ¬ Left s r → RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
   (Judged s r → Current s r ∨ Left s r → WritesAcceptance s r → RefusedSpent s r "ACCEPTANCE_IS_SIGN_OFF" out) ∧
