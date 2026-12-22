@@ -109,10 +109,10 @@ func TestADeliveryOfATasksRetroIsStaleWhileAnotherTasksRetroRuns(t *testing.T) {
 	}
 }
 
-// seedRetroBesideMerge records LEGION-208 in merging, whose plan holds a and b, each an
-// implementer's step of the one implementer that no task needs, so each merges by itself, and n, a
-// done step a needs, so the plan records needs. b stands at its merge, its merge run open on the
-// merger's claim and its retro open beside it on the implementer's claim, run and record, at entry
+// seedRetroBesideMerge records LEGION-208 in merging, whose plan holds a and b, each a step of the
+// one implementer that needs nothing, so each merges by itself. b stands at its merge, its merge
+// run open on the merger's claim and its retro open beside it on the implementer's claim, run and
+// record, at entry
 // 3. Where ended says so, a is done at its merge and its retro, at entry 2, ended by its report;
 // otherwise a waits at its merge with no retro started.
 func seedRetroBesideMerge(t *testing.T, pool *store.Pool, records record.Store, ended bool) record.Issue {
@@ -129,17 +129,13 @@ func seedRetroBesideMerge(t *testing.T, pool *store.Pool, records record.Store, 
 		GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: now}
 	merge := record.TaskPlace{Kind: record.PlaceMerge}
 	tasks := []record.PlanTask{
-		{Issue: key, Generation: 1, PlanVersion: 1, Task: "a", BlockText: "Change a.", Needs: []string{"n"}, State: aState, Place: merge},
+		{Issue: key, Generation: 1, PlanVersion: 1, Task: "a", BlockText: "Change a.", State: aState, Place: merge},
 		{Issue: key, Generation: 1, PlanVersion: 1, Task: "b", BlockText: "Change b.", State: record.TaskRunning, Place: merge},
-		{Issue: key, Generation: 1, PlanVersion: 1, Task: "n", BlockText: "Change n.", State: record.TaskDone,
-			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
 	}
 	implementer := claim.RoleAgentName(claim.RoleImplementer)
 	steps := []record.PlanStep{
 		{Issue: key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation", Agent: implementer},
 		{Issue: key, Generation: 1, Task: "b", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation", Agent: implementer},
-		{Issue: key, Generation: 1, Task: "n", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation",
-			Agent: claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)},
 	}
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutPlan(ctx, tx, version, tasks, steps)
