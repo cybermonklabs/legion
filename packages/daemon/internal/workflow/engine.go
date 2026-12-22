@@ -444,6 +444,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.merged(ctx, tx, fact)
 	case intake.PullRequestLinkReadDone:
 		return e.pullRequestLinkRead(ctx, tx, fact)
+	case intake.BaseMergeClockReadDone:
+		return intake.Result{}, e.baseMergeClockReadDone(ctx, tx, fact)
 	case intake.PullRequestClosed:
 		return e.closed(ctx, tx, fact)
 	case intake.PullRequestBranchReadDone:

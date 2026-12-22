@@ -385,3 +385,40 @@ func TestAPullRequestReadCarriesTheBaseCommitGitHubNames(t *testing.T) {
 		})
 	}
 }
+
+func TestBaseMergeClockReadsOnlyGitHubsCreationTime(t *testing.T) {
+	t.Parallel()
+	created := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name   string
+		answer pullAnswer
+		want   bool
+	}{
+		{"clock read", pullAnswer{body: `{"number":86,"created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-02T00:00:00Z"}`}, true},
+		{"unknown clock", pullAnswer{body: `{"number":86,"updated_at":"2026-12-02T00:00:00Z"}`}, false},
+		{"failed read", pullAnswer{status: http.StatusNotFound, body: `{"message":"Not Found"}`}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newReadRig(t, captureInTesting, func(int32) pullAnswer { return tc.answer })
+			facts := &outboxFactHandler{}
+			r := &outbox{pool: rig.pool, readPullRequest: rig.w.readPullRequest, handlers: []intake.Handler{facts}}
+			err := r.baseMergeClockRead(t.Context(), record.OutboxRow{ID: 42},
+				record.BaseMergeClockRead{Repo: "acme/widgets", Number: 86})
+			if !tc.want {
+				if err == nil || len(facts.facts()) != 0 {
+					t.Fatalf("unknown creation clock = %v, facts %+v; must retry without a fact", err, facts.facts())
+				}
+				return
+			}
+			got := facts.facts()
+			if err != nil || len(got) != 1 {
+				t.Fatalf("creation clock read = %v, facts %+v; want one answer", err, got)
+			}
+			fact, ok := got[0].(intake.BaseMergeClockReadDone)
+			if !ok || fact.Repo != "acme/widgets" || fact.Number != 86 || !fact.CreatedAt.Equal(created) {
+				t.Fatalf("creation clock fact = %+v, want GitHub's created_at of acme/widgets#86: %s", got[0], created)
+			}
+		})
+	}
+}

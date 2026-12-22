@@ -726,6 +726,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a branch read names the generation, the pull request that closed and each branch it reads; it names generation %d, %q#%d and %q",
 				value.Generation, value.Repo, value.Number, value.Branches)
 		}
+	case BaseMergeClockRead:
+		if value.Repo == "" || value.Number < 1 {
+			return fmt.Errorf("a base merge clock read names a pull request; got %q#%d", value.Repo, value.Number)
+		}
 	default:
 		return fmt.Errorf("unknown outbox payload %T", payload)
 	}

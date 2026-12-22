@@ -30,6 +30,7 @@ type PullRequest struct {
 		SHA  string `json:"sha"`
 		Repo *Repo  `json:"repo"`
 	} `json:"head"`
+	CreatedAt      time.Time  `json:"created_at"`
 	UpdatedAt      time.Time  `json:"updated_at"`
 	ClosedAt       *time.Time `json:"closed_at"`
 	Mergeable      *bool      `json:"mergeable"`

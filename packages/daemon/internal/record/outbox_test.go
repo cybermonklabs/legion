@@ -531,7 +531,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
 		OutboxKindConflictConfirm, OutboxKindMergeForward,
-		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
+		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindBaseMergeClockRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
 		OutboxKindCorePoint, OutboxKindGatewayClass)
@@ -655,6 +655,8 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// fact, as the read of a linked pull request does, and starts no turn; the notice its fact
 		// writes is held (dispatch://INFRA-5910 D5).
 		OutboxKindPullRequestBranchRead: "",
+		// The creation clock read starts no turn; the pause holds any notice its result queues.
+		OutboxKindBaseMergeClockRead: "",
 		// The role-holders publication writes Dispatch the sessions that hold an issue's roles and
 		// the project is paused changes those holders, which Dispatch should show. The pause's own
 		// stops suspend as released, which keeps each holder, so they queue none.

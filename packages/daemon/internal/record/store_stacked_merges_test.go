@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
@@ -182,5 +184,103 @@ func TestTheOpenDependentsOfABaseAreOneIndexedRead(t *testing.T) {
 			}
 			t.Fatal("no generic plan was measured")
 		})
+	}
+}
+
+func TestBaseMergeWaitDeletesUseBothPairIndexes(t *testing.T) {
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	const repo = "acme/widgets"
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issueFixture("LEGION-208")))
+		_, err := tx.Exec(ctx, `insert into pull_requests
+			(issue, repo, number, branch, base, head_sha, head_updated_at, failing, cancelled, fix_attempts, blocked_attempts,
+			 check_runs, generation, snapshot, head_counted, planned_red, review_seen, state, checked_head,
+			 required_workflows, required_workflows_head, mergeability, merge_state)
+			select 'LEGION-208', $1, b * 100 + n + 100000 * arm,
+			  case when arm = 0 then 'src-' || b else 'dep-' || b || '-' || n end,
+			  'main', 'head', now(), '[]', '[]', 0, 0, '[]', 1, '', '', false, 0, 'open', '', '[]', '', '', ''
+			from generate_series(1, 300) b, generate_series(1, 5) n, generate_series(0, 1) arm`, repo)
+		must(t, err)
+		// Every source has five dependents and each dependent has five possible sources.
+		_, err = tx.Exec(ctx, `insert into pull_request_base_merge_waits
+			(base_repo, base_number, dependent_repo, dependent_number)
+			select $1, b * 100 + n, $1, 100000 + b * 100 + d
+			from generate_series(1, 300) b, generate_series(1, 5) n, generate_series(1, 5) d
+			union all select $1, 201, $1, 100101`, repo)
+		must(t, err)
+	})
+	_, err := st.Pool().Exec(ctx, "analyze pull_requests, pull_request_base_merge_waits")
+	must(t, err)
+	template := st.Pool().Config().ConnString()
+	st.Close()
+	st, err = store.Open(ctx, pgplan.Copy(t, template))
+	must(t, err)
+	t.Cleanup(st.Close)
+	openWrite := pgplan.WritesOn(func(tb testing.TB) *pgxpool.Pool {
+		cfg, err := pg.PoolConfig(pgplan.Copy(tb, template))
+		if err != nil {
+			tb.Fatal(err)
+		}
+		pool, err := pgxpool.NewWithConfig(ctx, cfg)
+		if err != nil {
+			tb.Fatal(err)
+		}
+		tb.Cleanup(pool.Close)
+		return pool
+	})
+
+	source := PullRequest{Repo: repo, Number: 101, Branch: "src-1", Base: "release"}
+	dependent := PullRequest{Repo: repo, Number: 100101}
+	for _, tc := range []struct {
+		name  string
+		index string
+		run   func(pgx.Tx) error
+	}{
+		{"different merge target", "pull_request_base_merge_waits_pkey", func(tx pgx.Tx) error {
+			got, err := records.TakeBaseMergedDependents(ctx, tx, source, "")
+			if len(got) != 0 {
+				t.Errorf("different-target merge selected %d dependents, want none", len(got))
+			}
+			return err
+		}},
+		{"direct notice", "pull_request_base_merge_waits_dependent", func(tx pgx.Tx) error {
+			next := source
+			next.Number = 102
+			return records.MarkBaseMergedNotified(ctx, tx, &next, &dependent, "")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			meter := pgplan.New(t, "pull_request_base_merge_waits", openWrite)
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, tc.run(meter.Tx(tx)))
+			})
+			statements := meter.Statements()
+			if len(statements) != 1 || len(statements[0].Measured) != 2 {
+				t.Fatalf("measured statements = %+v, want one in both plan forms", statements)
+			}
+			for _, measured := range statements[0].Measured {
+				if measured.Form != pgplan.Generic {
+					continue
+				}
+				for _, scan := range pgplan.IndexScans(t, measured.Plan, "pull_request_base_merge_waits") {
+					if scan.Index == tc.index {
+						return
+					}
+				}
+				t.Fatalf("generic delete did not use %s:\n%s", tc.index, pgplan.Outline(t, measured.Plan))
+			}
+			t.Fatal("no generic plan was measured")
+		})
+	}
+	var marker, unrelated, removed int
+	err = st.Pool().QueryRow(ctx, `select count(*) filter (where base_number = 102 and dependent_number = 100101 and notified),
+		count(*) filter (where base_number = 201 and dependent_number = 100101 and not notified),
+		count(*) filter (where base_number = 101 or (base_number between 103 and 105 and dependent_number = 100101))
+		from pull_request_base_merge_waits where base_repo = $1`, repo).Scan(&marker, &unrelated, &removed)
+	must(t, err)
+	if marker != 1 || unrelated != 1 || removed != 0 {
+		t.Fatalf("waits after both deletes: marker=%d, unrelated=%d, stale=%d; want 1, 1, 0", marker, unrelated, removed)
 	}
 }

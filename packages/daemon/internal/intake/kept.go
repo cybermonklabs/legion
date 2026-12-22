@@ -356,9 +356,12 @@ func recordedPullRequests(fact Fact) []recordable {
 	return nil
 }
 
-// pullRequestNumbers is the numbers of the pull requests a fact can keep a fact of or record, whose
-// identity locks ApplyFact takes before anything else of the fact. Every other fact names none.
+// pullRequestNumbers is the numbers of the pull requests a fact can keep, record, or fill a
+// creation clock for. ApplyFact takes their identity locks before anything else of the fact.
 func pullRequestNumbers(fact Fact) []int {
+	if read, ok := fact.(BaseMergeClockReadDone); ok {
+		return []int{read.Number}
+	}
 	if _, _, number, ok := keptKindOf(fact); ok {
 		return []int{number}
 	}

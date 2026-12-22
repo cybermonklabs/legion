@@ -107,6 +107,7 @@ go_library(
         "step_starts.go",
         "store.go",
         "store_assignments.go",
+        "store_base_merge_waits.go",
         "store_claim_readers.go",
         "store_design_gates.go",
         "store_generation.go",

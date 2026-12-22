@@ -30,6 +30,9 @@ type PullRequest struct {
 	Repo   string
 	Number int
 	Branch string
+	// CreatedAt is GitHub's immutable creation clock on a REST observation. Only base merge
+	// waits read the stored value; ordinary pull request reads leave this field zero.
+	CreatedAt time.Time
 	// Base is the branch the pull request's head merges into, as GitHub's pull-request webhook
 	// names it (`base_ref`) and the daemon's own read of the pull request names it (`base.ref`);
 	// "" is a pull request recorded before the daemon kept the base, which the next read fills. A

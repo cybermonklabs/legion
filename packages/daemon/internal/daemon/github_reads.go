@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -60,6 +61,7 @@ type githubPullRequest struct {
 		Ref string `json:"ref"`
 		SHA string `json:"sha"`
 	} `json:"head"`
+	CreatedAt          time.Time  `json:"created_at"`
 	UpdatedAt          time.Time  `json:"updated_at"`
 	ClosedAt           time.Time  `json:"closed_at"`
 	Mergeable          *bool      `json:"mergeable"`
@@ -174,6 +176,24 @@ func (w *workflowRuntime) readPullRequest(ctx context.Context, pr record.PullReq
 		return githubrest.Client{}, githubPullRequest{}, err
 	}
 	return github, pull, nil
+}
+
+func (r *outbox) baseMergeClockRead(ctx context.Context, row record.OutboxRow, read record.BaseMergeClockRead) error {
+	if r.readPullRequest == nil {
+		return errors.New("base merge clock reader has no GitHub pull request read")
+	}
+	bounded, cancel := context.WithTimeout(ctx, issueRead)
+	_, pull, err := r.readPullRequest(bounded, record.PullRequest{Repo: read.Repo, Number: read.Number})
+	cancel()
+	if err != nil {
+		return fmt.Errorf("read the creation clock of %s#%d: %w", read.Repo, read.Number, err)
+	}
+	if pull.Number != read.Number || pull.CreatedAt.IsZero() {
+		return fmt.Errorf("GitHub returned no creation clock for %s#%d", read.Repo, read.Number)
+	}
+	fact := intake.BaseMergeClockReadDone{Repo: read.Repo, Number: read.Number, CreatedAt: pull.CreatedAt}
+	_, err = intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("base-merge-clock:%d", row.ID), fact, r.handlers...)
+	return err
 }
 
 // firstMessageKeepBound is three hours and five minutes: the longest Envoy keeps a role message for

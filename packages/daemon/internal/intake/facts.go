@@ -1333,6 +1333,8 @@ type PullRequestOpened struct {
 	Body      string
 	URL       string
 	UpdatedAt time.Time
+	// CreatedAt is set by a GitHub REST read, not by normalized webhooks.
+	CreatedAt time.Time
 	// Reopened is GitHub's reopened action; false is opened, which GitHub sends once per pull
 	// request.
 	Reopened bool
@@ -1362,7 +1364,7 @@ func (PullRequestOpened) namedIssue() (string, bool) { return "", false }
 // reader's to say (Reopened).
 func OpenedOn(repo, branch string, pull githubrest.PullRequest) PullRequestOpened {
 	return PullRequestOpened{Repo: repo, Number: pull.Number, Branch: branch, Base: pull.Base.Ref, HeadSHA: pull.Head.SHA, Body: pull.Body,
-		URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Draft: &pull.Draft}
+		URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, CreatedAt: pull.CreatedAt, Draft: &pull.Draft}
 }
 
 // OpenedRead is the PullRequestOpened the implementer's completion's read of GitHub that found
@@ -1388,6 +1390,15 @@ func OpenedRead(project, repo, branch string, pull githubrest.PullRequest, gener
 	}
 	return fact, fmt.Sprintf("opened-read:%s:%s#%d:%s:%s:%d:%s", project, repo, pull.Number, pull.Head.SHA, pull.UpdatedAt.UTC().Format(time.RFC3339Nano), generation, against)
 }
+
+// BaseMergeClockReadDone carries only a successful GitHub read of a candidate's creation clock.
+type BaseMergeClockReadDone struct {
+	Repo      string
+	Number    int
+	CreatedAt time.Time
+}
+
+func (BaseMergeClockReadDone) namedIssue() (string, bool) { return "", false }
 
 // PullRequestSynchronized records a new observed head, including the fields the shipped reducer
 // reads to fence stale observations and find its issue. Before is the head GitHub's synchronize
@@ -1911,6 +1922,7 @@ type PullRequestLinkReadDone struct {
 	ClosedAt  time.Time
 	URL       string
 	UpdatedAt time.Time
+	CreatedAt time.Time
 	Draft     bool
 	NotFound  bool
 	Unserved  string
@@ -1943,7 +1955,8 @@ func LinkRead(project, issue, repo string, pull githubrest.PullRequest) (PullReq
 		state = record.PullRequestOpen
 	}
 	fact := PullRequestLinkReadDone{Issue: issue, Repo: repo, Number: pull.Number, State: state, HeadSHA: pull.Head.SHA, HeadRepo: pull.HeadRepository(),
-		BaseRepo: pull.BaseRepository(), Branch: pull.Head.Ref, Base: pull.Base.Ref, URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Draft: pull.Draft}
+		BaseRepo: pull.BaseRepository(), Branch: pull.Head.Ref, Base: pull.Base.Ref, URL: pull.HTMLURL,
+		UpdatedAt: pull.UpdatedAt, CreatedAt: pull.CreatedAt, Draft: pull.Draft}
 	switch {
 	case state == record.PullRequestMerged:
 		fact.MergeSHA = pull.MergeCommitSHA

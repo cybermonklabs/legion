@@ -401,15 +401,17 @@ type Store interface {
 	// repo compared without case, by issue: the pull requests one push onto that branch may have
 	// taken behind or dirty.
 	OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error)
-	// RememberBaseMergeWait keeps the relationship a retarget would otherwise erase, unless
-	// the merge already queued its notice while the dependent still targeted the branch.
-	RememberBaseMergeWait(ctx context.Context, tx pgx.Tx, repo, partner string, number int, fromBase, toBase string) error
+	// RememberBaseMergeWait keeps the relationship a retarget would otherwise erase and returns
+	// the candidates whose creation clock is needed to distinguish them from a previously told merge.
+	RememberBaseMergeWait(ctx context.Context, tx pgx.Tx, repo, partner string, number int, fromBase, toBase string) ([]BaseMergeClockRead, error)
 	// TakeBaseMergedDependents finds eligible open dependents and consumes their waits.
 	TakeBaseMergedDependents(ctx context.Context, tx pgx.Tx, merged PullRequest, partner string) ([]PullRequest, error)
-	// MarkBaseMergedNotified records a direct notice while the dependent stays on that base.
-	MarkBaseMergedNotified(ctx context.Context, tx pgx.Tx, merged, dependent *PullRequest) error
-	// ClearBaseMergeNoticeMarkers clears markers when a new pull request is recorded on the branch.
-	ClearBaseMergeNoticeMarkers(ctx context.Context, tx pgx.Tx, repo, partner, branch string) error
+	// TakeRetargetedBaseMergeWaits rechecks saved waits only, after a creation clock arrives.
+	TakeRetargetedBaseMergeWaits(ctx context.Context, tx pgx.Tx, merged PullRequest, partner string) ([]PullRequest, error)
+	// MarkBaseMergedNotified records a direct notice and clears older waits on the same branch.
+	MarkBaseMergedNotified(ctx context.Context, tx pgx.Tx, merged, dependent *PullRequest, partner string) error
+	// RecordBaseMergeClock fills the immutable clock and returns merged candidates on the branch.
+	RecordBaseMergeClock(ctx context.Context, tx pgx.Tx, repo, partner string, number int, createdAt time.Time) ([]PullRequest, error)
 	// StackedMergesOnBase is every merged pull request of repo recorded on the base branch base as a
 	// merge into another issue's branch (PullRequest.MergedIntoIssueBase), repo compared without
 	// case, by issue: the stacked merges a merge of base carries on (workflow's
