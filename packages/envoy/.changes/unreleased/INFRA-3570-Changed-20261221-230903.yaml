@@ -7,9 +7,10 @@ body: |-
   `github` block are refused in the load's words. Given `--config` too, it reads the registered
   services from that descriptor and refuses a profile whose `requesters` names a service the
   deployment does not register, in the boot's words, and a secret whose `owner` or `requesters`
-  tag names one, in the load's. Without `--config` it prints one line for each secret and profile
-  that names a service, saying its tie to the registered services was not checked. A run without
-  `--secrets-json` is unchanged.
+  tag names one, in the load's. Without `--config` it refuses an owner or requesters entry of no
+  service name's form, and prints one line for each secret and profile that names a service,
+  saying its tie to the registered services was not checked. It refuses a secret list that holds a
+  `null` annotation. A run without `--secrets-json` is unchanged.
 time: 2026-12-21T23:09:03Z
 custom:
   Issue: INFRA-3570

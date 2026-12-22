@@ -132,10 +132,14 @@ of the descriptor `--config` names, the configuration the file is deployed with,
 the load hold them: a profile whose `requesters` names a service the deployment does not register
 is refused in the boot's words, since the broker would not start; a secret whose `owner` tag
 (`owner-tag-malformed`) or `requesters` tag (`requesters-malformed`) names one in the load's.
-Without `--config` it reads such a service by its form alone and prints, for each secret and then
-each profile that names one, `profiles check: secret "<name>" names the service <service>; its tie
-to the registered services was not checked (no --config)`, and exits as it would without those
-lines. Without `--secrets-json` it holds no name to the registered services.
+Without `--config` it reads such a service by its form alone: an `owner` tag of no service name's
+form is still refused `owner-tag-malformed`, and a `requesters` tag the rule refuses for its form (a
+comma, an entry that is no lowercase email, group or service name) `requesters-malformed`. It then
+prints, for each secret and then each profile that names a service, `profiles check: secret
+"<name>" names the service <service>; its tie to the registered services was not checked (no
+--config)` (`profile "<name>"` for a profile, `the services <a>, <b>` for more than one), and exits
+as it would without those lines.
+Without `--secrets-json` it holds no name to the registered services.
 It reads a secret's owner from its `owner` tag, reads an owner that is neither a person, `shared`
 nor a group as a service, and takes no namespace rule for a secret with no `owner` tag; so a
 change that removes a namespace, while a secret of a non-person owner still stands in it, exits 1

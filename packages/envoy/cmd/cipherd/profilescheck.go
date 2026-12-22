@@ -295,7 +295,7 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	var newDescriptor, oldDescriptor *configDescriptor
-	if configured {
+	readDescriptors := func() bool {
 		for _, d := range []struct {
 			flag, path string
 			into       **configDescriptor
@@ -303,25 +303,31 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 			read, err := readDescriptorFile(d.path)
 			if err != nil {
 				fmt.Fprintf(stderr, "%s: --%s %v\n", profilesCheckName, d.flag, err)
-				return 1
+				return false
 			}
 			*d.into = &read
 		}
+		return true
 	}
 	// A run with the store's tags holds each service a secret or a profile names to the registered
 	// services of the configuration the file is deployed with, as the boot and the load hold them:
 	// first the boot's own read of the file's requesters (readProfiles), which refuses its start.
-	var services policy.Registered
-	if tags != nil && newDescriptor != nil {
-		services = policy.Registered{Services: newDescriptor.services, Known: true}
+	// So it reads the descriptors before the profiles' rules; a run without the tags reads them
+	// after, where nothing it refuses depends on them.
+	services := policy.Registered{FormOnly: true}
+	if tags != nil && configured {
+		if !readDescriptors() {
+			return 1
+		}
+		services = policy.Registered{Services: newDescriptor.services}
 		if err := now.CheckRequesters(services.Services); err != nil {
 			fmt.Fprintf(stderr, "%s: %s: %v\n", profilesCheckName, path, err)
 			return 1
 		}
 	}
-	refused, unknown, unchecked := proxyFaults(now, tags, services)
-	if len(refused) > 0 {
-		for _, fault := range refused {
+	faults := proxyFaults(now, tags, services)
+	if len(faults.refused) > 0 {
+		for _, fault := range faults.refused {
 			fmt.Fprintf(stderr, "%s: %s: %s\n", profilesCheckName, path, fault)
 		}
 		return 1
@@ -334,6 +340,9 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		oldName = againstPath
+	}
+	if tags == nil && configured && !readDescriptors() {
+		return 1
 	}
 	fmt.Fprintf(stdout, "%s: %s is valid: %s and %s\n", profilesCheckName, path, counted(len(now.Names()), "profile"), counted(len(now.Kinds()), "kind"))
 	if namespaces := now.Namespaces(); len(namespaces) > 0 {
@@ -350,10 +359,10 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "%s: BROKER_PROXY_PRIVATE_UPSTREAM names %s, an address outside the private ranges, which a broker takes as a destination only inside its BROKER_AIRLOCK_CLUSTER_RANGES; it was not judged against the cluster ranges (no --%s)\n",
 			profilesCheckName, addr, clusterRangesFlag)
 	}
-	for _, line := range unchecked {
+	for _, line := range faults.unchecked {
 		fmt.Fprintf(stdout, "%s: %s; its tie to the registered services was not checked (no --%s)\n", profilesCheckName, line, configFlag)
 	}
-	for _, line := range unknown {
+	for _, line := range faults.unknown {
 		fmt.Fprintf(stdout, "%s: UNKNOWN: %s\n", profilesCheckName, line)
 	}
 	fmt.Fprintf(stdout, "%s: compared against %s\n", profilesCheckName, oldName)
@@ -382,8 +391,8 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	var unread []string
-	if len(unknown) > 0 {
-		unread = append(unread, "the kind of "+eachOf(len(unknown), "profile")+", its source's proxy tag")
+	if len(faults.unknown) > 0 {
+		unread = append(unread, "the kind of "+eachOf(len(faults.unknown), "profile")+", its source's proxy tag")
 	}
 	if uncompared > 0 {
 		unread = append(unread, "the allow or hosts of "+eachOf(uncompared, "name")+" against "+oldName)

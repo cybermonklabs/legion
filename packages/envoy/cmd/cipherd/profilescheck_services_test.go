@@ -8,6 +8,7 @@ package main
 import (
 	"errors"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -176,6 +177,46 @@ func TestProfilesCheckSaysEachServiceItDidNotHoldToTheRegisteredOnes(t *testing.
 	}
 }
 
+// TestProfilesCheckRefusesAnOwnerNoDeploymentCanRegister: an owner tag that is no person, group,
+// shared or service name (record.ValidService) names no service any deployment registers, so the
+// load refuses its secret owner-tag-malformed whatever the registered list. With no configuration
+// the check refuses it too, rather than read it as a service it did not check and print the tag;
+// the load's refusal under a deployment that registers mergeService is the control that the row is
+// a refusal at all.
+func TestProfilesCheckRefusesAnOwnerNoDeploymentCanRegister(t *testing.T) {
+	t.Parallel()
+	row := loadRow{
+		file: mergeProfiles(), store: []memory.Secret{mergeApp(map[string]string{policy.TagOwner: "Merge Writer\nsecond line"})},
+		secret: "MERGE_APP", reason: policy.ReasonOwnerTagMalformed,
+	}
+	row.holdsUnder(t, []string{mergeService})
+	code, stdout, stderr := runCheck(t, profilesFile(t, row.file), "--secrets-json", gcloudList(t, row.store))
+	if want := `secret "MERGE_APP": ` + policy.ReasonOwnerTagMalformed + "\n"; code != 1 || stdout != "" || !strings.Contains(stderr, want) {
+		t.Fatalf("the check with no configuration of an owner no deployment can register = exit %d, stdout %q, stderr %q; want exit 1, no report and %q", code, stdout, stderr, want)
+	}
+}
+
+// TestProfilesCheckRefusesAnAnnotationThatIsNoString: gcloud prints each annotation as a string,
+// and a list holding a null one is no such list: read as an empty tag, a null type would stand
+// over the older kind tag beside it and hide the github-owners rule of that kind. The check
+// refuses the list naming the entry and the key; the control, the same list without the null,
+// is refused github-owners-missing, the load's reading of the kind tag alone.
+func TestProfilesCheckRefusesAnAnnotationThatIsNoString(t *testing.T) {
+	t.Parallel()
+	path := profilesFile(t, mergeProfiles())
+	list := func(annotations string) string {
+		return writeTempFile(t, "secrets.json", []byte(`[{"name": "projects/1/secrets/agent-secrets-merge-app", "annotations": {"owner": "`+mergePerson+`", "tier": "agent", "kind": "github-app"`+annotations+`}}]`))
+	}
+	code, stdout, stderr := runCheck(t, path, "--secrets-json", list(`, "type": null`))
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "entry 0's annotation type is null, not a string") {
+		t.Fatalf("a list holding a null annotation = exit %d, stdout %q, stderr %q; want exit 1, no report, naming the entry and the key", code, stdout, stderr)
+	}
+	code, _, stderr = runCheck(t, path, "--secrets-json", list(""))
+	if want := `secret "MERGE_APP": ` + policy.ReasonGitHubOwnersMissing + "\n"; code != 1 || !strings.Contains(stderr, want) {
+		t.Fatalf("the control, the kind tag alone = exit %d, stderr %q; want exit 1 and %q", code, stderr, want)
+	}
+}
+
 // notCheckedLines is each line of out that says a service's tie to the registered services was
 // not checked.
 func notCheckedLines(out string) []string {
@@ -188,18 +229,26 @@ func notCheckedLines(out string) []string {
 	return lines
 }
 
-// TestProfilesCheckWithoutTheStoreListKeepsTodaysRules: with no --secrets-json the check reads no
-// tag, and holds no name to the registered services, so none of the faults of mergeFaults, nor a
-// profile naming a service the deployment does not register, is refused, with or without the
-// configuration: the check takes each file the rows read with exit 0, nothing on stderr and no
-// line of the registered services, as it did before it read them.
-func TestProfilesCheckWithoutTheStoreListKeepsTodaysRules(t *testing.T) {
+// TestProfilesCheckWithoutTheStoreListHoldsNoNameToTheServices: with no --secrets-json the check
+// reads no tag and holds no name to the registered services, with or without the configuration.
+// So it takes, with exit 0, nothing on stderr and no line of the registered services, each file of
+// a fault the store or the registered services decide: a github account outside its source's
+// github-owners, a profile of a GitHub App source with no github block, and a profile naming a
+// service the deployment does not register; and the merge set itself, the control, which every
+// store fault of mergeFaults reads.
+func TestProfilesCheckWithoutTheStoreListHoldsNoNameToTheServices(t *testing.T) {
 	t.Parallel()
 	files := map[string]string{
+		"the merge set": mergeProfiles(),
 		"a profile naming a service the deployment does not register": mergeProfiles(`{"name": "MERGE_BOT_READ", "source": "MERGE_APP", "tier": "agent", "requesters": ["merge-reader"], ` + mergeBlock + `}`),
 	}
 	for _, c := range mergeFaults() {
-		files[c.name] = c.file
+		if c.file != mergeProfiles() {
+			files[c.name] = c.file
+		}
+	}
+	if len(files) != 4 {
+		t.Fatalf("the rows read %d distinct files, and this test reads 4: the merge set and three faults of a file", len(files))
 	}
 	for name, file := range files {
 		t.Run(name, func(t *testing.T) {
@@ -214,5 +263,28 @@ func TestProfilesCheckWithoutTheStoreListKeepsTodaysRules(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestProfilesCheckWithoutTheStoreListReadsTheDescriptorsLast: with no --secrets-json no rule
+// reads the descriptors, so a run reads them after the file's own faults and the --against file:
+// a file the check refuses, beside a --config it cannot read, is refused for its own fault, and a
+// valid file beside a missing --against file and a missing --config is refused for the --against
+// file.
+func TestProfilesCheckWithoutTheStoreListReadsTheDescriptorsLast(t *testing.T) {
+	t.Parallel()
+	missing := filepath.Join(t.TempDir(), "missing.json")
+	refused := profilesFile(t, policytest.KindsFileOf(faultKinds, `{"name": "TOKEN", "proxy": "github", "allow": [{"method": "GET", "pathPrefix": "/x", "host": "slack.com"}]}`))
+	valid := profilesFile(t, mergeProfiles())
+	for _, c := range []struct {
+		name, path, against, want string
+	}{
+		{"a refused file", refused, valid, `profile "TOKEN": ` + policy.ReasonProfileAllowHost + ": "},
+		{"a missing --against file", valid, missing, "profiles check: open " + missing + ": "},
+	} {
+		code, stdout, stderr := runCheck(t, c.path, "--against", c.against, "--"+configFlag, missing, "--"+againstConfigFlag, missing)
+		if code != 1 || stdout != "" || !strings.Contains(stderr, c.want) || strings.Contains(stderr, "--"+configFlag+" ") {
+			t.Errorf("%s beside a missing --config = exit %d, stdout %q, stderr %q; want exit 1 naming %q and not the descriptor", c.name, code, stdout, stderr, c.want)
+		}
 	}
 }

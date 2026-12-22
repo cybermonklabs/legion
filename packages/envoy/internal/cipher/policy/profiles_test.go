@@ -494,9 +494,9 @@ func TestProfilesIndexEachProfilesSource(t *testing.T) {
 }
 
 // TestCheckRequestersRefusesAServiceTheDeploymentDoesNotRegister: the file's own check reads a
-// requester's shape alone (it runs where no services setting is), and the boot then reads each
-// service entry against the deployment's registered services, as the loader reads a requesters
-// tag; a person is no service and needs no registration.
+// requester's shape alone (a file is parsed where no services setting may be), and the boot then
+// reads each service entry against the deployment's registered services, as the loader reads a
+// requesters tag; a person is no service and needs no registration.
 func TestCheckRequestersRefusesAServiceTheDeploymentDoesNotRegister(t *testing.T) {
 	profiles, err := policy.ParseProfiles([]byte(profilesFile(githubRead,
 		`{"name": "GITHUB_ADMIN_PAT", "requesters": ["ada@example.com", "legion-daemon"], "proxy": "github"}`)))

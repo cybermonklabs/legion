@@ -868,7 +868,7 @@ func (secret Secret) GitHubOwnerLogins() []string {
 
 // ServicesNamed is each service secret names, sorted and each once: its owner where that is a
 // service (ownershipOf), and each service entry of its requesters (SplitRequesters). A reader of
-// its tags that held no registered list (Registered.Known false) held none of them to one.
+// its tags that held no registered list (Registered.FormOnly) held none of them to one.
 func (secret Secret) ServicesNamed() []string {
 	_, named, _ := SplitRequesters(secret.Requesters)
 	if secret.ownership == ownerService {

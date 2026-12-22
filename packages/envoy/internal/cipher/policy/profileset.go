@@ -561,7 +561,7 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 		sourceType = source.Type()
 		if why := blockTypeMismatch(profile, sourceType); why != "" {
 			fault(ReasonProfileBlockMismatch, why)
-		} else if why := gitHubOwnersMismatch(profile, *source); why != "" {
+		} else if why := gitHubBlockMismatch(profile, *source, sourceType); why != "" {
 			fault(ReasonProfileBlockMismatch, why)
 		}
 	}
@@ -735,14 +735,15 @@ func blockTypeMismatch(profile *Profile, sourceType string) string {
 // blockMismatch says how profile's github or google block does not fit source, and is "" when
 // it fits: a github block is the block of a source released as GitHub installation tokens
 // (ServesGitHubTokens), which must have one, and whose value app is a github-app source's alone
-// (blockTypeMismatch), on accounts the source's github-owners names (gitHubOwnersMismatch); a
+// (blockTypeMismatch), on accounts the source's github-owners names (gitHubBlockMismatch); a
 // google block is a google-service-account source's, on scopes the source's scopes tag names, so a
 // profile narrows the account's scopes and never widens them.
 func blockMismatch(profile *Profile, source Secret) string {
-	if why := blockTypeMismatch(profile, source.Type()); why != "" {
+	sourceType := source.Type()
+	if why := blockTypeMismatch(profile, sourceType); why != "" {
 		return why
 	}
-	if why := gitHubOwnersMismatch(profile, source); why != "" {
+	if why := gitHubBlockMismatch(profile, source, sourceType); why != "" {
 		return why
 	}
 	if profile.Google == nil {
@@ -760,11 +761,12 @@ func blockMismatch(profile *Profile, source Secret) string {
 	return ""
 }
 
-// gitHubOwnersMismatch says how profile, whose blocks fit source's type (blockTypeMismatch), does
-// not fit source's github-owners, and is "" when it does: its github block names an account the
-// github-owners does not, or it has none on a source released as GitHub installation tokens. The
-// load holds a profile to it in blockMismatch, and `envoy-broker profiles check` in ProxyFaults.
-func gitHubOwnersMismatch(profile *Profile, source Secret) string {
+// gitHubBlockMismatch says how profile, whose blocks fit its source's type sourceType
+// (blockTypeMismatch), does not fit source's github-owners with its github block, and is "" when it
+// does: the block names an account the github-owners does not, or there is none on a source
+// released as GitHub installation tokens. The load holds a profile to it in blockMismatch, and
+// `envoy-broker profiles check` in ProxyFaults.
+func gitHubBlockMismatch(profile *Profile, source Secret, sourceType string) string {
 	switch {
 	case profile.GitHub != nil:
 		owners := source.GitHubOwnerLogins()
@@ -773,8 +775,8 @@ func gitHubOwnersMismatch(profile *Profile, source Secret) string {
 				return fmt.Sprintf("github.accounts names %s, which the source's github-owners (%s) does not", account, source.GitHubOwners)
 			}
 		}
-	case ServesGitHubTokens(source.Type()):
-		return "no github block on a " + source.Type() + " source"
+	case ServesGitHubTokens(sourceType):
+		return "no github block on a " + sourceType + " source"
 	}
 	return ""
 }

@@ -57,18 +57,19 @@ func (s *storeTags) names() []string {
 // (`agent-secrets secret delete` sets one), which the load's list leaves out, so it is skipped too,
 // and not counted, since it is an agent secret: the check holds each secret the load serves to the
 // load's rules, and no other. It refuses a file it cannot read, one that is not such a list, an
-// entry with no name, a secret listed twice, and a list of no agent secret, which shows nothing of
-// the store's tags and so would read as a store in which no secret is behind the proxy. Each
-// refusal names the file.
+// entry with no name, an annotation that is null, which gcloud never prints and which would read as
+// an empty tag standing over the one it shadows (an empty type over the older kind tag), a secret
+// listed twice, and a list of no agent secret, which shows nothing of the store's tags and so would
+// read as a store in which no secret is behind the proxy. Each refusal names the file.
 func readStoreTags(path string) (*storeTags, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
 	var entries []struct {
-		Name        *string           `json:"name"`
-		Annotations map[string]string `json:"annotations"`
-		ExpireTime  string            `json:"expireTime"`
+		Name        *string            `json:"name"`
+		Annotations map[string]*string `json:"annotations"`
+		ExpireTime  string             `json:"expireTime"`
 	}
 	if err := json.Unmarshal(data, &entries); err != nil {
 		return nil, fmt.Errorf("%s: is not the list of secrets gcloud secrets list prints, each with a name and its annotations: %v", path, err)
@@ -77,6 +78,14 @@ func readStoreTags(path string) (*storeTags, error) {
 	for i, entry := range entries {
 		if entry.Name == nil || *entry.Name == "" {
 			return nil, fmt.Errorf("%s: entry %d has no name, so it names no secret", path, i)
+		}
+		annotations := make(map[string]string, len(entry.Annotations))
+		for _, key := range slices.Sorted(maps.Keys(entry.Annotations)) {
+			value := entry.Annotations[key]
+			if value == nil {
+				return nil, fmt.Errorf("%s: entry %d's annotation %s is null, not a string", path, i, key)
+			}
+			annotations[key] = *value
 		}
 		id := (*entry.Name)[strings.LastIndexByte(*entry.Name, '/')+1:]
 		slug, agent := strings.CutPrefix(id, secretIDPrefix)
@@ -90,10 +99,6 @@ func readStoreTags(path string) (*storeTags, error) {
 		}
 		if tags.stored(name) {
 			return nil, fmt.Errorf("%s: lists the secret %s twice", path, *entry.Name)
-		}
-		annotations := entry.Annotations
-		if annotations == nil {
-			annotations = map[string]string{}
 		}
 		tags.secrets[name], tags.sources[name] = annotations, *entry.Name
 	}
@@ -132,11 +137,11 @@ func readStoreTags(path string) (*storeTags, error) {
 // secret through it, so this holds it to its name alone.
 //
 // services is the deployment's registered services where the run was given its configuration
-// (--config), and else not known: then the tags read each owner and requesters entry of a
+// (--config), and else Registered.FormOnly: then the tags read each owner and requesters entry of a
 // service's form by its form alone, and unchecked answers, for each listed secret and then each
 // profile that names a service, in that order, one text naming the services it names, whose tie
-// to the registered services was not checked. With services known, a profile's requesters are the
-// boot's to hold to them (Profiles.CheckRequesters), before this.
+// to the registered services was not checked. With the registered services, a profile's
+// requesters are the boot's to hold to them (Profiles.CheckRequesters), before this.
 //
 // With no tags read (tags nil), it holds a profile with a proxy string to every fault the file
 // decides of it, and answers, as unknown, one text for each profile with none in a file that
@@ -145,7 +150,8 @@ func readStoreTags(path string) (*storeTags, error) {
 // fault of the store this reads only with the tags. With no tags no secret is listed, so a
 // profile is refused for its name only where it has an access word's shape, and no service is
 // unchecked: a run without the tags holds no name to the registered services.
-func proxyFaults(now policy.Profiles, tags *storeTags, services policy.Registered) (refused, unknown, unchecked []string) {
+func proxyFaults(now policy.Profiles, tags *storeTags, services policy.Registered) checkFaults {
+	var refused, unknown, unchecked []string
 	fault := func(subject, name string, f policy.ProfileFault) {
 		text := fmt.Sprintf("%s %q: %s", subject, name, f.Reason)
 		if f.Detail != "" {
@@ -154,7 +160,7 @@ func proxyFaults(now policy.Profiles, tags *storeTags, services policy.Registere
 		refused = append(refused, text)
 	}
 	notChecked := func(subject, name string, named []string) {
-		if tags != nil && !services.Known && len(named) > 0 {
+		if tags != nil && services.FormOnly && len(named) > 0 {
 			unchecked = append(unchecked, fmt.Sprintf("%s %q names %s", subject, name, servicesWords(named)))
 		}
 	}
@@ -222,7 +228,14 @@ func proxyFaults(now policy.Profiles, tags *storeTags, services policy.Registere
 			fault("profile", name, f)
 		}
 	}
-	return refused, unknown, unchecked
+	return checkFaults{refused: refused, unknown: unknown, unchecked: unchecked}
+}
+
+// checkFaults is what proxyFaults finds: refused, each refusal in the load's words; unknown, each
+// profile whose kind only an unread tag gives; and unchecked, each secret and profile that names a
+// service the run did not hold to the registered services.
+type checkFaults struct {
+	refused, unknown, unchecked []string
 }
 
 // servicesWords names services, one or more service names, as a line names them: "the service

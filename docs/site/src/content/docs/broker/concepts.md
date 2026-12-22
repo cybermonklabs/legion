@@ -2376,7 +2376,8 @@ a run without the two descriptors exits 3 at an equal generation, since it canno
 configuration changed ([Ordering a profiles change](/legion/broker/operate/#ordering-a-profiles-change)).
 With `--secrets-json` (the list `gcloud secrets list --format='json(name,annotations,expireTime)'`
 prints for the agent secrets, in which a secret with an `expireTime` is scheduled for deletion and
-is left out, as the load's list leaves it out) it reads each secret's `proxy` and `proxy-narrowed`
+is left out, as the load's list leaves it out) it reads each secret's `owner`, type,
+`github-owners`, `requesters`, `proxy` and `proxy-narrowed`
 tags and refuses what the policy load would refuse, in the load's words
 (`profile "<NAME>": <reason>: <detail>`): a secret
 whose `proxy` tag names no kind of the file, a way or `max-grant` its kind does not take, a
@@ -2393,9 +2394,19 @@ dotted secret whose first label is not the kind its `proxy` tag names (`name-kin
 a profile in a namespace its source's owner does not hold (`namespace-owner-mismatch` or
 `namespace-undeclared`), for which it reports no fault of the profile's blocks or its proxy, and,
 for a profile the narrowed rule refuses too, that rule's fault first and this one after it, where
-the load names the narrowed rule alone. It reads a secret's owner from
-its `owner` tag, reads an owner that is neither a person, `shared` nor a group as a service, which
-it cannot list, and takes no namespace rule for a secret with no `owner` tag. So a run with
+the load names the narrowed rule alone. It holds a source's `github-owners` tag as the load does:
+a source released as GitHub installation tokens with no such tag (`github-owners-missing`) or a
+malformed one (`github-owners-malformed`), and a profile whose `github.accounts` names an account
+the tag does not, or with no `github` block on such a source (`profile-block-mismatch`).
+Given `--config` too, it holds each service a secret or a profile names to the registered services
+that descriptor holds: a profile whose `requesters` names a service the deployment does not
+register is refused in the words the broker refuses to start with, and a secret whose `owner` or
+`requesters` tag names one is refused `owner-tag-malformed` or `requesters-malformed`. Without
+`--config` it reads such a service by its form alone, refuses an owner or requesters entry of no
+service name's form, and writes one line for each secret or profile that names a service, saying
+its tie to the registered services was not checked; the exit does not change. It reads a secret's
+owner from its `owner` tag, reads an owner that is neither a person, `shared` nor a group as a
+service, and takes no namespace rule for a secret with no `owner` tag. So a run with
 `--against` of a change that removes a namespace, while a secret of a non-person owner still
 stands in it, exits 1 and names that secret. It exits 1 when a name behind the proxy under the old
 file is behind none under the new one (`<n> name(s) leaving the proxy: ...`). Without the list, a

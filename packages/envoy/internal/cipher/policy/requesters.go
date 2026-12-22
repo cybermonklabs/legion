@@ -179,7 +179,7 @@ var ErrRequestersEntry = errors.New("requesters names people by their lowercase 
 // spaces, so a Secret holding them stays comparable, two spellings of one list are one policy,
 // and the value is one an AWS tag and a Secret Manager annotation both hold.
 func ParseRequesters(raw string, services []string) (string, error) {
-	return parseRequesters(raw, services, true)
+	return parseRequesters(raw, Registered{Services: services})
 }
 
 // ParseRequesterShapes reads a requesters tag for a caller that holds no registered service list:
@@ -190,7 +190,7 @@ func ParseRequesters(raw string, services []string) (string, error) {
 // is what catches a name no deployment registers. ParseRequesters exists for the loader, which
 // holds that list and must apply it.
 func ParseRequesterShapes(raw string) (string, error) {
-	return parseRequesters(raw, nil, false)
+	return parseRequesters(raw, Registered{FormOnly: true})
 }
 
 // SplitGuards answers raw, a requesters tag as the store holds it, without the two rollback guard
@@ -239,9 +239,10 @@ func WithGuards(list string, project, kinds bool) string {
 	return strings.Join(entries, " ")
 }
 
-// parseRequesters is the one reading behind both exported functions. registered says which check
-// a service entry gets: membership of services, or a service name's shape alone.
-func parseRequesters(raw string, services []string, registered bool) (string, error) {
+// parseRequesters is the one reading behind both exported functions. services says which check
+// a service entry gets (Registered.registers): membership of its list, or, FormOnly, a service
+// name's shape alone; the refusal of an entry outside the list says no service has that name.
+func parseRequesters(raw string, services Registered) (string, error) {
 	if strings.Contains(raw, ",") {
 		return "", ErrRequestersComma
 	}
@@ -256,14 +257,11 @@ func parseRequesters(raw string, services []string, registered bool) (string, er
 			if !emailPattern.MatchString(entry) {
 				return "", fmt.Errorf("%w, not %q", ErrRequestersEntry, entry)
 			}
-		case registered:
-			if !slices.Contains(services, entry) {
-				return "", fmt.Errorf("%w, not %q: no registered service has that name", ErrRequestersEntry, entry)
-			}
+		case services.registers(entry):
+		case services.FormOnly:
+			return "", fmt.Errorf("%w, not %q", ErrRequestersEntry, entry)
 		default:
-			if !record.ValidService(entry) {
-				return "", fmt.Errorf("%w, not %q", ErrRequestersEntry, entry)
-			}
+			return "", fmt.Errorf("%w, not %q: no registered service has that name", ErrRequestersEntry, entry)
 		}
 		requesters = append(requesters, entry)
 	}

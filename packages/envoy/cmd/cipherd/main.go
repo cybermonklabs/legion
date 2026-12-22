@@ -1537,12 +1537,11 @@ func readProfilesFile(path string, parse func([]byte) (policy.Profiles, error)) 
 // `profiles check` refuses it in too, and then Profiles.CheckRequesters, which reads each
 // requester service against the deployment's registered services, which `profiles check` reads
 // from its --config descriptor in a --secrets-json run. An empty path is a deployment with no
-// profiles, and answers no profile, no
-// proxy rule and a Digest of "" for every name. Anything else refuses the boot: a path that
-// cannot be read, a file that is not JSON (whose refusal names the parse position), and a profile
-// either reader refuses (whose refusal names the profile and the field). Each refusal names the
-// setting beside what the reader said, since the policy package names a profiles file no way
-// but by its contents.
+// profiles, and answers no profile, no proxy rule and a Digest of "" for every name. Anything else
+// refuses the boot: a path that cannot be read, a file that is not JSON (whose refusal names the
+// parse position), and a profile either reader refuses (whose refusal names the profile and the
+// field). Each refusal names the setting beside what the reader said, since the policy package
+// names a profiles file no way but by its contents.
 func readProfiles(path string, services []string) (policy.Profiles, error) {
 	if path == "" {
 		return policy.Profiles{}, nil

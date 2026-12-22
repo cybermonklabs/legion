@@ -166,41 +166,26 @@ func TestGrantAndTypeReadsTheTagsInTheLoadsOrder(t *testing.T) {
 	profiles := policytest.Profiles(t, policytest.KindsFile(), daemonService)
 	set := policytest.ProfiledCurrent(t, memory.New(bad), policytest.KindsFile(), daemonService).Get()
 	refusedSecret(t, set, "BAD_KEY", policy.ReasonDefaultGrantMalformed)
-	if _, reason, _ := profiles.SecretOfTags("BAD_KEY", memory.Source(bad.Name), bad.Tags, policy.Registered{Services: []string{daemonService}, Known: true}); reason != policy.ReasonDefaultGrantMalformed {
+	if _, reason, _ := profiles.SecretOfTags("BAD_KEY", memory.Source(bad.Name), bad.Tags, policy.Registered{Services: []string{daemonService}}); reason != policy.ReasonDefaultGrantMalformed {
 		t.Errorf("SecretOfTags refuses BAD_KEY for %q; the load refuses it for %q", reason, policy.ReasonDefaultGrantMalformed)
 	}
 }
 
 // TestSecretOfTagsIsTheLoadsReading: SecretOfTags reads a secret's store tags as the load does,
-// row by row over one store of a deployment that registers daemonService, given that registered
-// list: for a secret the load serves, the same kind, way, proxy-narrowed tag, max-grant, type,
-// fingerprint, source, github-owners and requesters; for one it refuses for a tag SecretOfTags
-// reads, the same reason and detail. The two share their readers (grantAndType, proxyTags and the
-// owner, github-owners and requesters readers); this is the check that catches them drifting
-// apart. The rows cover each way (swap, sign, mint), a narrowed secret, two typed secrets, a
-// secret behind no kind, a cap within a kind's max_grant, and a refusal for each tag SecretOfTags
-// reads: an unknown kind, a way the kind does not hold, a malformed proxy-narrowed tag, a
-// malformed max-grant, a malformed default-grant and an unknown type. Two rows are of a dotted
-// name, whose first label its proxy tag holds to its kind: one whose first label is that kind,
-// served, and one whose first label is another, refused; both are of the namespace legion, which
-// the file declares, and owned by shared. Three more rows are of a name the load refuses by its
-// name and its owner alone, before any proxy tag: a secret in another person's namespace, a shared
-// one in a namespace the file does not declare, and one of an access word's shape. Three are
-// github-app secrets: one whose github-owners tag names its accounts, served, one with no such tag
-// and one whose tag is separated by commas, each refused. Five are of the registered services: a
-// secret owned by daemonService and one whose requesters tag names it beside a person, served; a
-// secret owned by a service the deployment does not register and one whose requesters tag names
-// such a service, refused; and one whose requesters tag holds the kinds' rollback guard alone,
-// which is no list, served. The test fails, rather than passing on nothing, if the load serves or
-// refuses fewer rows than it names.
+// row by row over one store of a deployment that registers daemonService, given that list: for a
+// secret the load serves, the same fields the check reads; for one it refuses for a tag
+// SecretOfTags reads, the same reason and detail. The two share their readers, and this is the
+// check that catches them drifting apart, so the rows hold a served secret and a refusal for each
+// tag SecretOfTags reads; the test fails, rather than passing on nothing, if the load answers a
+// row otherwise than the row's want names.
 //
-// With no registered list (Registered.Known false), SecretOfTags reads a service by its shape
-// alone: the two rows the load refuses for a service it does not register read as served, each
-// row that names a service names it (Secret.ServicesNamed), and every other row reads as it does
-// with the list.
+// With no registered list (Registered.FormOnly), SecretOfTags reads a service by its form alone:
+// the two rows the load refuses for a service it does not register read as served, each row that
+// names a service names it (Secret.ServicesNamed), and every other row reads as it does with the
+// list.
 func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 	profiles := policytest.Profiles(t, policytest.Declaring(policytest.KindsFile(), "legion"), daemonService)
-	registered := policy.Registered{Services: []string{daemonService}, Known: true}
+	registered := policy.Registered{Services: []string{daemonService}}
 	tag := func(s memory.Secret, tags map[string]string) memory.Secret {
 		for k, v := range tags {
 			s.Tags[k] = v
@@ -243,6 +228,7 @@ func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 		tag(app("APP_BAD_OWNERS_KEY"), map[string]string{policy.TagGitHubOwners: "acme,ada"}),
 		policytest.Secret("SERVICE_KEY", daemonService, policy.TierAgent, "v1"),
 		policytest.Secret("STRANGER_KEY", "stranger-service", policy.TierAgent, "v1"),
+		policytest.Secret("SHAPELESS_KEY", "Not A Service", policy.TierAgent, "v1"),
 		tag(plain("REQUESTED_KEY"), map[string]string{policy.TagRequesters: appOwner + " " + daemonService}),
 		tag(plain("REQUESTERS_BAD_KEY"), map[string]string{policy.TagRequesters: appOwner + " stranger-service"}),
 		tag(plain("GUARDED_KEY"), map[string]string{policy.TagProxy: "slack", policy.TagRequesters: policy.KindsRollbackGuard}),
@@ -254,7 +240,7 @@ func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 		"GRANT_BAD_KEY": policy.ReasonMaxGrantMalformed, "DEFAULT_BAD_KEY": policy.ReasonDefaultGrantMalformed, "TYPE_BAD_KEY": policy.ReasonTypeUnknown,
 		"slack.legion": policy.ReasonNameKindMismatch, "github.alice": policy.ReasonNamespaceOwnerMismatch, "slack.spend": policy.ReasonNamespaceUndeclared,
 		"github.carol.read": policy.ReasonNameIsAccessWord, "APP_NO_OWNERS_KEY": policy.ReasonGitHubOwnersMissing, "APP_BAD_OWNERS_KEY": policy.ReasonGitHubOwnersMalformed,
-		"STRANGER_KEY": policy.ReasonOwnerTagMalformed, "REQUESTERS_BAD_KEY": policy.ReasonRequestersMalformed,
+		"STRANGER_KEY": policy.ReasonOwnerTagMalformed, "REQUESTERS_BAD_KEY": policy.ReasonRequestersMalformed, "SHAPELESS_KEY": policy.ReasonOwnerTagMalformed,
 	}
 	loader := policytest.Loader(memory.New(rows...), daemonService)
 	loader.Profiles = profiles
@@ -309,7 +295,7 @@ func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 	for _, row := range rows {
 		name := policy.SlugToName(row.Name[len(policytest.Prefix):])
 		want, wantReason, wantDetail := profiles.SecretOfTags(name, memory.Source(row.Name), row.Tags, registered)
-		got, reason, detail := profiles.SecretOfTags(name, memory.Source(row.Name), row.Tags, policy.Registered{})
+		got, reason, detail := profiles.SecretOfTags(name, memory.Source(row.Name), row.Tags, policy.Registered{FormOnly: true})
 		switch name {
 		case "STRANGER_KEY", "REQUESTERS_BAD_KEY":
 			if reason != "" {
@@ -322,6 +308,24 @@ func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 		}
 		if reason == "" && !reflect.DeepEqual(got.ServicesNamed(), named[name]) {
 			t.Errorf("SecretOfTags(%s) with no registered list names the services %q; want %q", name, got.ServicesNamed(), named[name])
+		}
+	}
+
+	// The zero Registered registers no service, as a deployment that registers none: it refuses
+	// a secret of daemonService, and one whose requesters tag names it, as the load with no
+	// registered service does.
+	for _, row := range rows {
+		if name := policy.SlugToName(row.Name[len(policytest.Prefix):]); name == "SERVICE_KEY" || name == "REQUESTED_KEY" {
+			unregistered := policytest.Loader(memory.New(row))
+			unregistered.Profiles = profiles
+			alone, err := unregistered.Load(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			refusal := alone.Refused[row.Name]
+			if _, reason, _ := profiles.SecretOfTags(name, memory.Source(row.Name), row.Tags, policy.Registered{}); reason == "" || reason != refusal.Reason {
+				t.Errorf("SecretOfTags(%s) with the zero Registered = %q; the load that registers no service refuses it %q", name, reason, refusal.Reason)
+			}
 		}
 	}
 }
