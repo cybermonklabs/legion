@@ -216,21 +216,16 @@ type landedTaskMerge struct {
 	at  time.Time
 }
 
+// landAndReport has the merger call handoff_complete at the head before it merges, as its prompt
+// says (merger.md); after a merge before the last, the task is done and the call has nothing left
+// to complete.
 func (r *tasksRig) landAndReport(merger *stepClaimant, step taskStep) landedTaskMerge {
 	r.t.Helper()
-	head, sha, event, at, _ := r.landPull(step)
-	testwait.Eventually(r.t, "the merge fact "+event, func() bool {
-		var taken bool
-		if err := r.st.Pool().QueryRow(r.t.Context(),
-			"select exists(select 1 from processed_events where source = 'github' and event_id = $1)", event).Scan(&taken); err != nil {
-			r.t.Fatal(err)
-		}
-		return taken
-	})
-	status, body := r.complete(merger, api.HandoffCompleteRequest{Summary: "merged task " + step.task, Commit: head})
+	status, body := r.complete(merger, api.HandoffCompleteRequest{Summary: "merging task " + step.task, Commit: r.repo.Head(r.t, step.branch)})
 	if status != http.StatusOK {
-		r.t.Fatalf("the merger's completion of task %s = %d %s, want 200", step.task, status, body)
+		r.t.Fatalf("the merger's completion of task %s before its merge = %d %s, want 200", step.task, status, body)
 	}
+	_, sha, _, at, _ := r.landPull(step)
 	merger.endTurn()
 	return landedTaskMerge{sha, at}
 }
