@@ -275,20 +275,6 @@ func (c *conn) state(ctx context.Context, actor event.Actor, p legionacp.Session
 	return r, nil
 }
 
-func (c *conn) compact(ctx context.Context, actor event.Actor, p legionacp.CompactParams) (legionacp.Committed, error) {
-	sid, err := sessionID(acp.SessionId(p.SessionID))
-	if err != nil {
-		return legionacp.Committed{}, err
-	}
-	switch method := event.Method(p.Method); method {
-	case "", event.MethodShake, event.MethodSoft, event.MethodRemote, event.MethodSnapcompact, event.MethodHandoff, event.MethodNewWindow:
-	default:
-		return legionacp.Committed{}, invalidParams("compaction method %q is none the harness knows", method)
-	}
-	seq, dup, err := c.appendRequest(ctx, sid, actor, event.KindCompactRequested, event.CompactRequested{DeliveryID: p.DeliveryID, Method: event.Method(p.Method)}, sessionlog.AppendOpts{})
-	return legionacp.Committed{Seq: seq, Dup: dup}, err
-}
-
 func (c *conn) history(ctx context.Context, actor event.Actor, p legionacp.HistoryParams) (legionacp.HistoryResult, error) {
 	sid, err := sessionID(acp.SessionId(p.SessionID))
 	if err != nil {

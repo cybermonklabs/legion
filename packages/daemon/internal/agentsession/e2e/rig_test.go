@@ -145,6 +145,7 @@ type rig struct {
 	executorAddr      string
 	executorTokenFile string
 	gatewayArgs       []string
+	driverArgs        []string
 	callerTokens      map[string]string
 
 	mu       sync.Mutex
@@ -154,6 +155,10 @@ type rig struct {
 }
 
 func newRig(t *testing.T, m mode) *rig {
+	return newRigWithScenario(t, m, nil)
+}
+
+func newRigWithScenario(t *testing.T, m mode, scenario func(*rig) string) *rig {
 	t.Helper()
 	r := &rig{t: t, ctx: testwait.Context(t), mode: m, dir: t.TempDir(), procs: map[string]*proc{}}
 	r.dsn = testdb.PlainDatabase(t, "harness_e2e")
@@ -171,7 +176,11 @@ func newRig(t *testing.T, m mode) *rig {
 	}
 	t.Cleanup(log.Close)
 	r.log = log
-	r.model = startMockModel(t, r.dir)
+	var scenarioPath string
+	if scenario != nil {
+		scenarioPath = scenario(r)
+	}
+	r.model = startMockModel(t, r.dir, scenarioPath)
 	token := r.file("model-token", "e2e\n")
 	r.modelsFile = r.file("models.yaml", fmt.Sprintf(`providers:
   mock:
@@ -278,7 +287,7 @@ func (r *rig) startAll() {
 
 func (r *rig) args(role string) []string {
 	timing := []string{"--lease", lease.String(), "--renew", renew.String(), "--stop", stop.String()}
-	model := []string{"--models-file", r.modelsFile, "--agents-dir", r.agentsDir}
+	model := append([]string{"--models-file", r.modelsFile, "--agents-dir", r.agentsDir}, r.driverArgs...)
 	switch role {
 	case "run":
 		args := []string{"harness", "run", "--postgres-dsn-file", r.proxyDSNFile, "--agent", "worker", "--executor-id", executorID}

@@ -39,6 +39,7 @@ go_library(
         "gitcredential_fork.go",
         "harness.go",
         "harness_client.go",
+        "harness_compact.go",
         "harness_config.go",
         "harness_driver.go",
         "harness_tracing.go",

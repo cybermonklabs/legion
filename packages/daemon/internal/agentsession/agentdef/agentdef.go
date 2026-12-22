@@ -55,6 +55,18 @@ func ValidCompactionMethod(method event.Method) bool {
 	return slices.Contains(compactionMethods, method)
 }
 
+// CompactionMethodNames lists the accepted names for operator help.
+func CompactionMethodNames() string {
+	var out strings.Builder
+	for i, method := range compactionMethods {
+		if i > 0 {
+			out.WriteString(", ")
+		}
+		out.WriteString(string(method))
+	}
+	return out.String()
+}
+
 // Load reads and parses the definition at path.
 func Load(path string) (Definition, error) {
 	data, err := os.ReadFile(path)

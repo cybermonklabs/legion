@@ -1,19 +1,20 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 )
 
 // Scenario is what the mock model answers. Each request is judged by its prompt, the text of the
-// newest user message that holds text, and its step, the number of assistant messages after that
-// message: the first rule whose Match the prompt contains answers with its step of that number.
-// So the answer depends on the request alone, and a driver that calls again after a crash or a
-// restart gets the same answer.
+// newest user message that holds text, and its step, the number of assistant turns after that
+// message. Matching native compaction rules take precedence over general rules; ties use file
+// order. The answer depends on the request alone, so a restarted driver can replay it.
 type Scenario struct {
 	Rules []Rule `yaml:"rules"`
 	// Default answers a prompt no rule matches; with none, the mock answers with one line of text
@@ -25,24 +26,27 @@ type Scenario struct {
 // that names a Model answers only requests for that model, so a scenario can fail one model and
 // answer its fallback.
 type Rule struct {
-	Name  string `yaml:"name"`
-	Match string `yaml:"match"`
-	Model string `yaml:"model"`
-	Steps []Step `yaml:"steps"`
+	Name    string `yaml:"name"`
+	Match   string `yaml:"match"`
+	Model   string `yaml:"model"`
+	Compact *bool  `yaml:"compact"`
+	Steps   []Step `yaml:"steps"`
 }
 
-// Step is one reply: Text, then a call of each tool in Calls. A step with no calls ends the turn.
-// Repeat stands for that many copies of the step. DelayMS holds the reply back. Fail answers with
-// a provider failure instead: overloaded (529), rate_limit (429), server (500), or cut, a stream
-// that breaks after part of its text. Stop sets the stop reason of a step with no calls, such as
-// refusal or max_tokens; end_turn when empty.
+// Step is one reply: text followed by tool calls, or a recorded stream. File paths are relative
+// to the scenario. SignalFile marks arrival; WaitFile holds the reply until that file exists.
 type Step struct {
-	Text    string `yaml:"text"`
-	Calls   []Call `yaml:"calls"`
-	Repeat  int    `yaml:"repeat"`
-	DelayMS int    `yaml:"delay_ms"`
-	Fail    string `yaml:"fail"`
-	Stop    string `yaml:"stop"`
+	Text       string `yaml:"text"`
+	Calls      []Call `yaml:"calls"`
+	Repeat     int    `yaml:"repeat"`
+	DelayMS    int    `yaml:"delay_ms"`
+	Fail       string `yaml:"fail"`
+	Stop       string `yaml:"stop"`
+	SSEFile    string `yaml:"sse_file"`
+	SignalFile string `yaml:"signal_file"`
+	WaitFile   string `yaml:"wait_file"`
+
+	sse []byte
 }
 
 // Call is one tool call: the tool's name and its input object, where {{step}} in a string stands
@@ -63,28 +67,30 @@ func loadScenario(path string) (Scenario, error) {
 		return Scenario{}, err
 	}
 	var s Scenario
-	dec := yaml.NewDecoder(strings.NewReader(string(data)))
+	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(&s); err != nil {
 		return Scenario{}, fmt.Errorf("scenario %s: %w", path, err)
 	}
+	dir := filepath.Dir(path)
 	for i, r := range s.Rules {
-		if err := checkSteps(r.Steps); err != nil {
+		if err := prepareSteps(dir, r.Steps); err != nil {
 			return Scenario{}, fmt.Errorf("scenario %s: rule %d (%s): %w", path, i, r.Name, err)
 		}
 	}
-	if err := checkSteps(s.Default); err != nil {
+	if err := prepareSteps(dir, s.Default); err != nil {
 		return Scenario{}, fmt.Errorf("scenario %s: default: %w", path, err)
 	}
 	return s, nil
 }
 
-func checkSteps(steps []Step) error {
-	for i, st := range steps {
+func prepareSteps(dir string, steps []Step) error {
+	for i := range steps {
+		st := &steps[i]
 		switch st.Fail {
-		case "", "overloaded", "rate_limit", "server", "cut":
+		case "", "overloaded", "rate_limit", "server", "cut", "bad_request", "unavailable":
 		default:
-			return fmt.Errorf("step %d: fail %q is none of overloaded, rate_limit, server, cut", i, st.Fail)
+			return fmt.Errorf("step %d: unknown failure %q", i, st.Fail)
 		}
 		if st.Repeat < 0 {
 			return fmt.Errorf("step %d: repeat %d is negative", i, st.Repeat)
@@ -96,6 +102,25 @@ func checkSteps(steps []Step) error {
 			if _, err := json.Marshal(c.Input); err != nil {
 				return fmt.Errorf("step %d: call %d (%s): its input is no JSON object: %w", i, j, c.Name, err)
 			}
+		}
+		for _, f := range []struct {
+			key  string
+			path *string
+		}{{"sse_file", &st.SSEFile}, {"signal_file", &st.SignalFile}, {"wait_file", &st.WaitFile}} {
+			if *f.path == "" {
+				continue
+			}
+			if filepath.IsAbs(*f.path) {
+				return fmt.Errorf("step %d: %s must be relative to the scenario", i, f.key)
+			}
+			*f.path = filepath.Join(dir, *f.path)
+		}
+		if st.SSEFile != "" {
+			data, err := os.ReadFile(st.SSEFile)
+			if err != nil {
+				return fmt.Errorf("step %d: sse_file: %w", i, err)
+			}
+			st.sse = data
 		}
 	}
 	return nil
@@ -110,15 +135,31 @@ type Answer struct {
 }
 
 // answer picks the reply to a request for model whose prompt is prompt, at step number step.
-func (s Scenario) answer(model, prompt string, step int) Answer {
+func (s Scenario) answer(model, prompt string, step int, compact bool) Answer {
+	matched := -1
 	for i, r := range s.Rules {
-		if strings.Contains(prompt, r.Match) && (r.Model == "" || r.Model == model) {
-			name := r.Name
-			if name == "" {
-				name = fmt.Sprintf("rule %d", i)
-			}
-			return Answer{Rule: name, Step: step, Do: stepAt(r.Steps, step)}
+		if r.Compact != nil && *r.Compact != compact ||
+			!strings.Contains(prompt, r.Match) || (r.Model != "" && r.Model != model) {
+			continue
 		}
+		if compact && r.Compact != nil {
+			matched = i
+			break
+		}
+		if matched < 0 {
+			matched = i
+		}
+		if !compact {
+			break
+		}
+	}
+	if matched >= 0 {
+		r := s.Rules[matched]
+		name := r.Name
+		if name == "" {
+			name = fmt.Sprintf("rule %d", matched)
+		}
+		return Answer{Rule: name, Step: step, Do: stepAt(r.Steps, step)}
 	}
 	if len(s.Default) > 0 {
 		return Answer{Rule: "default", Step: step, Do: stepAt(s.Default, step)}

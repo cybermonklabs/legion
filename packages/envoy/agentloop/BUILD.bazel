@@ -71,5 +71,8 @@ exports_files(
         "testdata/compaction-anthropic.sse",
         "testdata/compaction-openai.sse",
     ],
-    visibility = ["//packages/daemon/internal/agentsession/compact:__pkg__"],
+    visibility = [
+        "//packages/daemon/internal/agentsession/compact:__pkg__",
+        "//packages/daemon/internal/agentsession/e2e:__pkg__",
+    ],
 )

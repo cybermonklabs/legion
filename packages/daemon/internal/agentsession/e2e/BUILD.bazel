@@ -16,6 +16,8 @@ go_test(
     srcs = [
         "acp_test.go",
         "actors_test.go",
+        "compaction_live_test.go",
+        "compaction_test.go",
         "footprint_test.go",
         "model_test.go",
         "recovery_test.go",
@@ -34,6 +36,8 @@ go_test(
         "//packages/daemon/cmd/legion-toolwrap",
         "//packages/daemon/internal/agentsession/e2e/historyfixture",
         "//packages/daemon/internal/agentsession/e2e/mockmodel",
+        "//packages/envoy/agentloop:testdata/compaction-anthropic.sse",
+        "//packages/envoy/agentloop:testdata/compaction-openai.sse",
     ],  # keep
     deadline = 900,  # keep
     env = {
@@ -46,16 +50,20 @@ go_test(
     services = ["postgres"],
     tags = ["x86_64"],  # keep
     deps = [
+        "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/reqctx",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/agentloop",
         "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 

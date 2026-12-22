@@ -819,7 +819,7 @@ func TestRequestsOnASessionThisConnectionNeverLoaded(t *testing.T) {
 	if again := call(legionacp.MethodWorkspace, legionacp.WorkspaceParams{SessionID: sid.String(), Reason: legionacp.WorkspacePause, DeliveryID: "ws-1"}); !again.Dup || again.Seq != ws.Seq {
 		t.Fatalf("a repeated workspace request answered %+v, want dup at seq %d", again, ws.Seq)
 	}
-	compact := call(legionacp.MethodCompact, legionacp.CompactParams{SessionID: sid.String(), Method: string(event.MethodSoft)})
+	compact, _ := commitTestCompactionFailure(r, c, sid, legionacp.CompactParams{SessionID: sid.String(), Method: string(event.MethodSoft)})
 	if err := c.conn.Cancel(c.ctx, acp.CancelNotification{SessionId: acp.SessionId(sid.String())}); err != nil {
 		t.Fatal(err)
 	}
@@ -852,4 +852,48 @@ func TestRequestsOnASessionThisConnectionNeverLoaded(t *testing.T) {
 	if first.Reason != "claim retired" || second.Reason != acp.AgentMethodSessionClose || !strings.HasPrefix(first.DeliveryID, "acp:") || !strings.HasPrefix(second.DeliveryID, "acp:") {
 		t.Fatalf("the close requests read %+v and %+v; want their reasons and assigned delivery ids", first, second)
 	}
+}
+
+func TestCompactAnswersWithItsCommittedOutcome(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	c := r.dialTCP()
+	c.initialize()
+	sid := c.newSession()
+	p := legionacp.CompactParams{SessionID: sid.String(), Method: "soft", DeliveryID: "compact-once"}
+	_, seq := commitTestCompactionFailure(r, c, sid, p)
+	repeat := actorExtension[legionacp.CompactResult](c, legionacp.MethodCompact, p)
+	if repeat.Seq != seq || repeat.Kind != string(event.KindCompactionFailed) {
+		t.Fatalf("duplicate compaction answered %+v; want the committed failure at seq %d", repeat, seq)
+	}
+}
+
+func commitTestCompactionFailure(r *rig, c *client, sid uuid.UUID, p legionacp.CompactParams) (event.Event, int64) {
+	r.t.Helper()
+	type answer struct {
+		raw json.RawMessage
+		err error
+	}
+	replies := make(chan answer, 1)
+	go func() {
+		raw, err := c.conn.CallExtension(c.ctx, legionacp.MethodCompact, p)
+		replies <- answer{raw, err}
+	}()
+	in := r.waitEvent(sid, event.KindCompactRequested, nil)
+	seq := r.write(sid, mustEvent(r.t, event.KindCompactionFailed, event.AuthorDriver, event.CompactionFailed{
+		Order: []event.Method{event.MethodSoft}, Attempts: []event.Attempt{}, Reason: "the test driver refused compaction",
+	}))[0]
+	select {
+	case a := <-replies:
+		var got legionacp.CompactResult
+		if a.err != nil {
+			r.t.Fatal(a.err)
+		}
+		if err := json.Unmarshal(a.raw, &got); err != nil || got.Seq != seq || got.Kind != string(event.KindCompactionFailed) {
+			r.t.Fatalf("compact answered %s (%v); want the outcome compaction_failed at seq %d, not the request at %d", a.raw, err, seq, in.Seq)
+		}
+	case <-r.ctx.Done():
+		r.t.Fatal("compact did not answer after its outcome committed")
+	}
+	return in, seq
 }
