@@ -9,6 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // Only the project's own proven daemon writes its outage, with the project's outage grant on: the
@@ -178,6 +180,40 @@ func TestLegionOutageOpensCommentsAndClosesOnce(t *testing.T) {
 	}
 	if got := countRows(t, r.database, "select count(*) from issues where project_key=$1", brokerTestProject); got != 1 {
 		t.Fatalf("issues = %d, want one outage issue", got)
+	}
+}
+
+// A private project's daemon opens the project's outage although the token's person is not on the
+// project's list: the token names the project, so the project check takes the write by its list
+// (R-35), and the issue create the join runs holds the issue's project to the viewer the sight gate
+// made for that write (viewerFrom), which sees the project the token lists, not to the person's own.
+func TestAPrivateProjectsDaemonOpensItsOutageByItsList(t *testing.T) {
+	t.Parallel()
+	r := newOutageRig(t)
+	const owner = "outage-owner"
+	seedPeople(t, r.database, owner)
+	tx, err := r.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	by := model.Actor{Kind: "user", ID: owner}
+	if _, _, err := access.SetOwner(t.Context(), tx, r.deps.Events, brokerTestProject, owner, by); err != nil {
+		t.Fatalf("give %s to %s: %v", brokerTestProject, owner, err)
+	}
+	if _, _, err := access.SetVisibility(t.Context(), tx, r.deps.Events, brokerTestProject, model.ProjectPrivate, by); err != nil {
+		t.Fatalf("make %s private: %v", brokerTestProject, err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	joined := r.send(t, "private-join", outageJoin(1, 21, "A/x", "launch refused: no pod"))
+	if joined.Code != http.StatusOK {
+		t.Fatalf("the daemon's join on private %s, its person %s not listed: %d %s, want 200", brokerTestProject, brokerTestPerson, joined.Code, joined.Body.String())
+	}
+	if opened := decodeBody[legionOutageRecord](t, joined); opened.Issue == "" ||
+		countRows(t, r.database, "select count(*) from issues where key=$1 and project_key=$2", opened.Issue, brokerTestProject) != 1 {
+		t.Fatalf("the join answered %s, want the outage issue it opened in %s", joined.Body.String(), brokerTestProject)
 	}
 }
 
