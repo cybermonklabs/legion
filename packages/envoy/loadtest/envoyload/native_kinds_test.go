@@ -82,6 +82,7 @@ func TestEachNativeStepCountsTheStoredKindsOfFanoutsStoresAndTheLoadsWrites(t *t
 	publish(mailbox, map[string]string{native.HeaderMarker: native.MarkerTerm}, "")
 	publish(native.MailboxFencePrefix+"0", nil, "fence")
 	publish("$KV."+topology.FanoutStateBucket+".owner.0", nil, "owner")
+	publish("$KV."+topology.FanoutStateBucket+".owner.1", nil, "owner"+"xxxxx"+"xxxxx"+"xxxxx"+"xxxxx"+"xxxxx")
 	publish("$KV."+topology.FanoutStateBucket+".checkpoint.0", nil, "checkpoint")
 	publish("$KV."+topology.FanoutStateBucket+".nonce.0.abc", nil, "nonce")
 	publish("$KV."+topology.FanoutStateBucket+".nonce.0.def", map[string]string{kvOperationHeader: "PURGE"}, "")
@@ -110,7 +111,7 @@ func TestEachNativeStepCountsTheStoredKindsOfFanoutsStoresAndTheLoadsWrites(t *t
 	publish("$KV."+topology.FanoutStateBucket+".stray", nil, "no form")
 	publish(native.CopyFencePrefix+"stray", nil, "no form")
 
-	read := readStoredKinds(ctx, func(string) *nats.Conn { return conn }, &from, map[uint64]bool{900: true})
+	read, _ := readStoredKinds(ctx, func(string) *nats.Conn { return conn }, &from, map[uint64]bool{900: true}, nil)
 	type want struct{ inside, outside uint64 }
 	for _, row := range []struct {
 		store, form, kind string
@@ -122,7 +123,7 @@ func TestEachNativeStepCountsTheStoredKindsOfFanoutsStoresAndTheLoadsWrites(t *t
 		{native.MailboxStream, native.SessionMailboxPrefix + "<sid>.<ctx>", native.MarkerTerm, want{0, 1}},
 		{native.MailboxStream, native.SessionMailboxPrefix + "<sid>.<ctx>", native.GapKindRetention, want{1, 0}},
 		{native.MailboxStream, native.MailboxFencePrefix + "<partition>", "", want{0, 1}},
-		{"KV_" + topology.FanoutStateBucket, "owner.<partition>", "", want{0, 1}},
+		{"KV_" + topology.FanoutStateBucket, "owner.<partition>", "", want{0, 2}},
 		{"KV_" + topology.FanoutStateBucket, "checkpoint.<partition>", "", want{0, 1}},
 		{"KV_" + topology.FanoutStateBucket, "nonce.<partition>.<copy id>", kindNonceKey, want{0, 1}},
 		{"KV_" + topology.FanoutStateBucket, "nonce.<partition>.<copy id>", kindPurgeMarker, want{0, 1}},
@@ -148,6 +149,18 @@ func TestEachNativeStepCountsTheStoredKindsOfFanoutsStoresAndTheLoadsWrites(t *t
 		}
 		if k := read.Kinds[i]; k.Inside.Count != row.inside || k.Outside.Count != row.outside || (row.inside > 0) != (k.Inside.Bytes > 0) {
 			t.Errorf("%s %s %q: %+v, want %d inside and %d outside", row.store, row.form, row.kind, k.StoredSplit, row.inside, row.outside)
+		}
+	}
+	// Each tally keeps its largest complete stored record: a kind of one message is its bytes, and
+	// the two owner keys, of one subject length and no headers, differ by their bodies alone.
+	for _, k := range read.Kinds {
+		for _, tally := range []KindTally{k.Inside, k.Outside} {
+			if (tally.Count == 0) != (tally.Largest == 0) || tally.Largest > tally.Bytes || tally.Count == 1 && tally.Largest != tally.Bytes {
+				t.Errorf("%s %s %q: the tally %+v keeps no largest record of its messages", k.Store, k.Form, k.Kind, tally)
+			}
+		}
+		if k.Form == "owner.<partition>" && k.Outside.Largest-(k.Outside.Bytes-k.Outside.Largest) != 25 {
+			t.Errorf("the owner keys' tally %+v keeps a largest record that is not the longer key's", k.Outside)
 		}
 	}
 	stores := map[string]StoredKindStore{}

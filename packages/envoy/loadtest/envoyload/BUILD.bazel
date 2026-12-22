@@ -154,6 +154,7 @@ go_test(
         "native_kill_test.go",
         "native_kinds_test.go",
         "native_lost_test.go",
+        "native_measures_test.go",
         "native_start_test.go",
         "native_storage_test.go",
         "native_trace_test.go",

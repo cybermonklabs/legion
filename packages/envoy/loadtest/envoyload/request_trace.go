@@ -1,6 +1,7 @@
 package envoyload
 
 import (
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -58,6 +59,7 @@ type requestTrace struct {
 	requests  int
 	admission int
 	windows   map[*traceWindow]struct{}
+	tallies   map[*traceTally]struct{}
 	err       error
 	stop      context.CancelFunc
 	stopped   chan struct{}
@@ -69,13 +71,86 @@ type traceWindow struct {
 	requests map[string][]ProxyRequest
 }
 
+// traceTally counts, by JetStream API family, the requests read from from on, and once cut (to set)
+// those read up to to.
+type traceTally struct {
+	from, to time.Time
+	families map[string]int
+}
+
+// PhaseAPIRequests is a native step's JetStream API requests (phases[].jetstream_api_requests): the
+// $JS.API requests every replica's proxies read in the step's steady window, from its ramp's end to
+// its end, their total, their rate a second over the window and their count by API family.
+type PhaseAPIRequests struct {
+	From     time.Time      `json:"from"`
+	To       time.Time      `json:"to"`
+	Requests int            `json:"requests"`
+	PerS     float64        `json:"per_s"`
+	ByFamily map[string]int `json:"by_family"`
+}
+
+// jetStreamAPIFamilies are the families of nats-server's JetStream API, each the tokens after $JS.API.
+// that a request's subject begins with before any stream, consumer or subject it names.
+var jetStreamAPIFamilies = strings.Fields("INFO STREAM.CREATE STREAM.UPDATE STREAM.NAMES STREAM.LIST STREAM.INFO STREAM.DELETE STREAM.PURGE " +
+	"STREAM.SNAPSHOT STREAM.RESTORE STREAM.MSG.DELETE STREAM.MSG.GET STREAM.PEER.REMOVE STREAM.LEADER.STEPDOWN DIRECT.GET " +
+	"CONSUMER.CREATE CONSUMER.DURABLE.CREATE CONSUMER.NAMES CONSUMER.LIST CONSUMER.INFO CONSUMER.DELETE CONSUMER.MSG.NEXT " +
+	"CONSUMER.PAUSE CONSUMER.UNPIN CONSUMER.RESET CONSUMER.LEADER.STEPDOWN META.LEADER.STEPDOWN ACCOUNT.PURGE")
+
+// jetStreamAPIFamily is subject's JetStream API family, the longest of jetStreamAPIFamilies its
+// tokens after $JS.API. begin with, "other" for an API request of none, and false for a subject that
+// is no API request.
+func jetStreamAPIFamily(subject string) (string, bool) {
+	rest, ok := strings.CutPrefix(subject, "$JS.API.")
+	if !ok {
+		return "", false
+	}
+	family := ""
+	for _, f := range jetStreamAPIFamilies {
+		if (rest == f || strings.HasPrefix(rest, f+".")) && len(f) > len(family) {
+			family = f
+		}
+	}
+	return cmp.Or(family, "other"), true
+}
+
+// tally starts counting the requests read from from on by their JetStream API family.
+func (t *requestTrace) tally(from time.Time) *traceTally {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	tally := &traceTally{from: from, families: map[string]int{}}
+	t.tallies[tally] = struct{}{}
+	return tally
+}
+
+// cutTally ends tally's window at to: a request read after to no longer counts.
+func (t *requestTrace) cutTally(tally *traceTally, to time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	tally.to = to
+}
+
+// closeTally stops tally and answers its count.
+func (t *requestTrace) closeTally(tally *traceTally) PhaseAPIRequests {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.tallies, tally)
+	out := PhaseAPIRequests{From: tally.from, To: tally.to, ByFamily: tally.families}
+	for _, n := range tally.families {
+		out.Requests += n
+	}
+	if span := tally.to.Sub(tally.from).Seconds(); span > 0 {
+		out.PerS = float64(out.Requests) / span
+	}
+	return out
+}
+
 func newRequestTrace(path string) (*requestTrace, error) {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, err
 	}
 	zip := gzip.NewWriter(file)
-	return &requestTrace{file: file, zip: zip, enc: json.NewEncoder(zip), windows: map[*traceWindow]struct{}{}}, nil
+	return &requestTrace{file: file, zip: zip, enc: json.NewEncoder(zip), windows: map[*traceWindow]struct{}{}, tallies: map[*traceTally]struct{}{}}, nil
 }
 
 // add writes replica's requests to the trace and to each open window they fall in.
@@ -93,6 +168,12 @@ func (t *requestTrace) add(replica string, requests []ProxyRequest) error {
 		for window := range t.windows {
 			if !r.ReadAt.Before(window.since) {
 				window.requests[replica] = append(window.requests[replica], r)
+			}
+		}
+		family, api := jetStreamAPIFamily(r.Subject)
+		for tally := range t.tallies {
+			if api && !r.ReadAt.Before(tally.from) && (tally.to.IsZero() || !r.ReadAt.After(tally.to)) {
+				tally.families[family]++
 			}
 		}
 	}

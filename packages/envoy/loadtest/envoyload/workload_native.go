@@ -859,9 +859,10 @@ type replicaSample struct {
 	usage  uint64
 }
 
-// recordContainerWindows adds to each replica's container, and to the route-proxies container, the
-// windows of a step of phase that ends at ended: its steady window from rampEnd, and, where the
-// harness killed or paused a replica in the step, the rest of the step from that moment.
+// recordContainerWindows adds to each replica's container, each NATS server's and the
+// route-proxies container, the windows of a step of phase that ends at ended: its steady window from
+// rampEnd, and, where the harness killed or paused a replica in the step, the rest of the step from
+// that moment.
 func (w *loadWorkload) recordContainerWindows(phase string, step int, rampEnd, ended time.Time) {
 	w.native.mu.Lock()
 	fault := w.native.fault
@@ -881,6 +882,17 @@ func (w *loadWorkload) recordContainerWindows(phase string, step int, rampEnd, e
 			windows = append(windows, replicaWindow(phase, step, replicaWindowAfterFault, &fault.name, fault.at, ended, samples))
 		}
 		resource.ReplicaContainer.Windows = append(resource.ReplicaContainer.Windows, windows...)
+	}
+	for name, samples := range w.natsSamples {
+		resource := w.resources[name]
+		if resource == nil || resource.Container == nil {
+			continue
+		}
+		windows := []ReplicaWindow{replicaWindow(phase, step, replicaWindowSteady, nil, rampEnd, ended, samples)}
+		if faulted {
+			windows = append(windows, replicaWindow(phase, step, replicaWindowAfterFault, &fault.name, fault.at, ended, samples))
+		}
+		resource.Container.Windows = append(resource.Container.Windows, windows...)
 	}
 	if resource := w.resources[routeProxiesContainer]; resource != nil && resource.ProxyContainer != nil {
 		windows := []ProxyWindow{proxyWindow(phase, step, replicaWindowSteady, nil, rampEnd, ended, w.proxySamples)}

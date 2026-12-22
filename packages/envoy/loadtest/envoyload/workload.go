@@ -165,9 +165,10 @@ type loadWorkload struct {
 	resources     map[string]*R3Process
 	serverSamples map[string]*serverProcessSample
 	consumerReads R3ConsumerReads
-	// replicaSamples are each replica container's reads so far, and proxySamples the route-proxies
-	// container's (recordContainerWindows), guarded by sampleMu.
+	// replicaSamples are each replica container's reads so far, natsSamples each NATS container's,
+	// and proxySamples the route-proxies container's (recordContainerWindows), guarded by sampleMu.
 	replicaSamples map[string][]replicaSample
+	natsSamples    map[string][]replicaSample
 	proxySamples   []proxySample
 	// listResendAfter is how long after its first send an unanswered CONSUMER.LIST page is sent
 	// once more, consumerListResendAfter where zero; only a control of the sampler sets another.
@@ -1933,10 +1934,19 @@ func (w *loadWorkload) recordContainer(name string, answer nodeAnswer, lost bool
 		return nil
 	}
 	container := &NATSContainer{ReadAt: new(answer.At)}
+	if resource.Container != nil {
+		container.Windows = resource.Container.Windows
+	}
 	if answer.Cgroup != nil {
 		container.MemoryCurrent = new(answer.Cgroup.MemoryCurrent)
 		container.MemoryMax, container.MemoryEvents, container.CPUMax = answer.Cgroup.MemoryMax, answer.Cgroup.MemoryEvents, answer.Cgroup.CPUMax
 		container.CPUUsageUsec = answer.Cgroup.CPUUsageUsec
+		if usage := answer.Cgroup.CPUUsageUsec; usage != nil {
+			if w.natsSamples == nil {
+				w.natsSamples = map[string][]replicaSample{}
+			}
+			w.natsSamples[name] = append(w.natsSamples[name], replicaSample{at: answer.At, memory: answer.Cgroup.MemoryCurrent, usage: *usage})
+		}
 	}
 	if answer.Proc != nil {
 		container.GoMemLimit = answer.Proc.GoMemLimit
@@ -4912,6 +4922,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		return err
 	}
 	var records []EventRecord
+	// apiTally counts a native step's JetStream API requests from its ramp's end to its end
+	// (PhaseAPIRequests), nil until the schedule's clock starts.
+	var apiTally *traceTally
 	// The phase's planted fault runs over its first step (README.md, "The event catalogue"): armed
 	// before the schedule's clock starts, in effect through the load and the settle, and removed
 	// after the comparison cut. Its removal is deferred before the accounting, so it runs after
@@ -5153,8 +5166,24 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			settledAt = &settled
 		}
 		var storedKinds *StoredKinds
+		var copyLag *LatencySummary
+		var apiRequests *PhaseAPIRequests
 		if w.native != nil {
-			storedKinds = w.native.readKinds(context.WithoutCancel(ctx), fill, started)
+			sources := map[uint64]time.Time{}
+			for _, message := range stored {
+				sources[message.StreamSeq] = message.StoredAt
+			}
+			var lag LatencySummary
+			storedKinds, lag = w.native.readKinds(context.WithoutCancel(ctx), fill, started, sources)
+			copyLag = &lag
+		}
+		if apiTally != nil {
+			w.native.trace.cutTally(apiTally, ended)
+			drainCtx, drainCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			stepErr = errors.Join(stepErr, w.drainRequests(drainCtx, w.startedReplicas(), false))
+			drainCancel()
+			requests := w.native.trace.closeTally(apiTally)
+			apiRequests = &requests
 		}
 		phaseRecord := map[string]any{
 			"name": phase.Name, "profile": map[string]any{"version": profile.Version, "provisional": profile.Provisional,
@@ -5166,7 +5195,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			"settled_at": settledAt, "comparison_cut_at": comparisonCut,
 			"answers": answers, "request_answers": answerParts, "step": index, "kv_writes_per_s": kvRates,
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered), "fanout_streams": fanoutStreamReads,
-			"stored_kinds": storedKinds, "events": eventNames, "fault": faultName, "session_stops": stops,
+			"stored_kinds": storedKinds, "copy_lag": copyLag, "jetstream_api_requests": apiRequests, "events": eventNames, "fault": faultName, "session_stops": stops,
 			"registration_transcripts": registrations, "recipient_transcripts": frames,
 		}
 		if w.labels != nil {
@@ -5189,6 +5218,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	options := ScheduleRunOptions{Events: eventContext, StartConcurrency: workloadSessionConcurrency}
 	options.ScheduleStarted = func(at time.Time) {
 		started, rampEnd = at, at.Add(phase.Ramp)
+		if w.native != nil && w.native.trace != nil {
+			apiTally = w.native.trace.tally(rampEnd)
+		}
 		sessions.mu.Lock()
 		sessions.preparing = false
 		sessions.mu.Unlock()
@@ -5387,6 +5419,11 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	}
 	records, err = RunScheduleOnSessions(scheduleCtx, schedule, sessions, events, options)
 	ended = time.Now().UTC()
+	if apiTally != nil {
+		// A take between ended and this cut can count a request read after ended: at most the
+		// requests of those microseconds, against a window of minutes.
+		w.native.trace.cutTally(apiTally, ended)
+	}
 	close(stopSampler)
 	sampler.Wait()
 	if samplerErr != nil {

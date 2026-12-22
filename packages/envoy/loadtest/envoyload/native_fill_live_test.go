@@ -349,7 +349,7 @@ func fullStoreRows(t *testing.T, setup NativeSetup, refresh time.Duration) {
 		var held map[string]uint64
 		testwait.Eventually(t, "a read of the stores between two equal STREAM.INFO reads", func() bool {
 			held = info()
-			read = readStoredKinds(ctx, operators.Conn, &phaseFrom, burst)
+			read, _ = readStoredKinds(ctx, operators.Conn, &phaseFrom, burst, nil)
 			return reflect.DeepEqual(held, info())
 		})
 		for _, s := range read.Stores {

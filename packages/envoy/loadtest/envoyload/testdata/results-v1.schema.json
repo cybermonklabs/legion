@@ -1558,6 +1558,28 @@
           "$comment": "A native step's read of fan-out's stores, the load's receipt and presence writes and fan-out's own subjects on ENVOY_NOTIFICATIONS at its end, after its measures (stored_kinds); null on a run on the listener. Optional, so a record without it stays valid.",
           "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/stored_kinds" }]
         },
+        "copy_lag": {
+          "$comment": "A native step's copy lag: each copy's stored time in ENVOY_MAILBOXES less its source's in ENVOY_NOTIFICATIONS, over the copies of the sources stored in its steady window, read with stored_kinds; null on a run on the listener. Optional, so a record without it stays valid.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/latency_summary" }]
+        },
+        "jetstream_api_requests": {
+          "$comment": "A native step's JetStream API requests: every $JS.API request the replicas' proxies read from its ramp's end (from) to its end (to), their total, their rate a second over that window and their count by API family; null on a run on the listener. Optional, so a record without it stays valid.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["from", "to", "requests", "per_s", "by_family"],
+              "additionalProperties": false,
+              "properties": {
+                "from": { "$ref": "#/$defs/time" },
+                "to": { "$ref": "#/$defs/time" },
+                "requests": { "$ref": "#/$defs/count" },
+                "per_s": { "type": "number", "minimum": 0 },
+                "by_family": { "$ref": "#/$defs/counts_by_name" }
+              }
+            }
+          ]
+        },
         "events": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "fault": { "type": ["string", "null"] },
         "registration_transcripts": {
@@ -1645,12 +1667,14 @@
       }
     },
     "kind_tally": {
+      "$comment": "How many stored messages or keys of a kind a read found, their stored bytes, and largest, the largest complete stored record among them (its body, headers, subject and the server's record overhead), 0 for none. largest is not required, since an earlier record holds no such key.",
       "type": "object",
       "required": ["count", "bytes"],
       "additionalProperties": false,
       "properties": {
         "count": { "$ref": "#/$defs/count" },
-        "bytes": { "$ref": "#/$defs/count" }
+        "bytes": { "$ref": "#/$defs/count" },
+        "largest": { "$ref": "#/$defs/count" }
       }
     },
     "offered_label": {
@@ -2006,7 +2030,12 @@
         "cpu_max": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/cpu_max" }] },
         "cpu_usage_usec": { "$ref": "#/$defs/nullable_count" },
         "gomemlimit": { "type": ["string", "null"] },
-        "lost_at": { "$ref": "#/$defs/nullable_time" }
+        "lost_at": { "$ref": "#/$defs/nullable_time" },
+        "windows": {
+          "$comment": "A native run's: the container's windows of each step over its reads, as a replica container's (replica_window), each with its peak and mean CPU in cores. Optional, so a record without it stays valid.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/replica_window" }
+        }
       }
     },
     "cpu_max": {

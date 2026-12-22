@@ -167,10 +167,13 @@ func formMatches(form, key string) bool {
 	return true
 }
 
-// KindTally is how many stored messages or keys of a kind a read found, and their stored bytes.
+// KindTally is how many stored messages or keys of a kind a read found, their stored bytes, and the
+// largest complete stored record among them: its body, headers, subject and the server's record
+// overhead (storedSize).
 type KindTally struct {
-	Count uint64 `json:"count"`
-	Bytes uint64 `json:"bytes"`
+	Count   uint64 `json:"count"`
+	Bytes   uint64 `json:"bytes"`
+	Largest uint64 `json:"largest"`
 }
 
 // StoredSplit is a tally inside the full-store phase, of the messages stored at or after its
@@ -296,11 +299,14 @@ func classifyStored(rows []storedKindRow, stream, subject string, header nats.He
 // when its read started by its kind of the closed list, inside the full-store phase where it was
 // stored at or after from, outside where before or where from is nil. burst holds the sequences of
 // the full-store burst's sources. A store whose read fails keeps its error and what it read before.
-func readStoredKinds(ctx context.Context, conn func(stream string) *nats.Conn, from *time.Time, burst map[uint64]bool) StoredKinds {
+// It also answers the copy lag of the copies in ENVOY_MAILBOXES whose source sources holds, with
+// the source's stored time: each copy's stored time less its source's.
+func readStoredKinds(ctx context.Context, conn func(stream string) *nats.Conn, from *time.Time, burst map[uint64]bool, sources map[uint64]time.Time) (StoredKinds, LatencySummary) {
 	ctx, cancel := context.WithTimeout(ctx, storedKindsReadBound)
 	defer cancel()
 	rows := storedKindRows()
 	read := StoredKinds{FullStoreFrom: from, Stores: []StoredKindStore{}, Kinds: []StoredKind{}}
+	lags := []float64{}
 	type rowKind struct {
 		row  int
 		kind string
@@ -324,6 +330,12 @@ func readStoredKinds(ctx context.Context, conn func(stream string) *nats.Conn, f
 				return err
 			}
 			inside := from != nil && !at.Before(*from)
+			if stream == native.MailboxStream && header.Get(native.HeaderMarker) == "" {
+				seq, err := strconv.ParseUint(header.Get(native.HeaderSourceSeq), 10, 64)
+				if source, ok := sources[seq]; err == nil && ok {
+					lags = append(lags, float64(at.Sub(source))/float64(time.Millisecond))
+				}
+			}
 			split := &store.NoKind
 			if row, kind, ok := classifyStored(rows, stream, subject, header, inside, burst); ok {
 				split = &read.Kinds[index[rowKind{row, kind}]].StoredSplit
@@ -336,6 +348,7 @@ func readStoredKinds(ctx context.Context, conn func(stream string) *nats.Conn, f
 			}
 			tally.Count++
 			tally.Bytes += size
+			tally.Largest = max(tally.Largest, size)
 			return nil
 		})
 		store.EndedAt = time.Now().UTC()
@@ -345,14 +358,15 @@ func readStoredKinds(ctx context.Context, conn func(stream string) *nats.Conn, f
 		}
 		read.Stores = append(read.Stores, store)
 	}
-	return read
+	return read, latencySummary(lags)
 }
 
 // readKinds is a native step's stored kinds, read once its measures are collected, so the read
-// adds to none of them. fill is the step's fill_mailboxes event, nil where it made none: its step,
-// begun at started, is the run's full-store phase, and its burst's sources are kept for the reads
-// of the steps after it.
-func (n *nativeWorkload) readKinds(ctx context.Context, fill *nativeFill, started time.Time) *StoredKinds {
+// adds to none of them, and its copy lag over sources, the step's sources stored in its steady
+// window with their stored times. fill is the step's fill_mailboxes event, nil where it made none:
+// its step, begun at started, is the run's full-store phase, and its burst's sources are kept for
+// the reads of the steps after it.
+func (n *nativeWorkload) readKinds(ctx context.Context, fill *nativeFill, started time.Time, sources map[uint64]time.Time) (*StoredKinds, LatencySummary) {
 	if fill != nil {
 		if n.fullStoreFrom == nil {
 			from := started
@@ -365,8 +379,8 @@ func (n *nativeWorkload) readKinds(ctx context.Context, fill *nativeFill, starte
 			n.burst[seq] = true
 		}
 	}
-	read := readStoredKinds(ctx, n.storeConnection, n.fullStoreFrom, n.burst)
-	return &read
+	read, lag := readStoredKinds(ctx, n.storeConnection, n.fullStoreFrom, n.burst, sources)
+	return &read, lag
 }
 
 // readStoredStore reads store.Stream through conn with a headers-only ordered consumer of

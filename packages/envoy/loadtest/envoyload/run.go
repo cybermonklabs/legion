@@ -1548,7 +1548,8 @@ type R3Process struct {
 // where it holds none), each nil where that answer did not read it. CPUUsageUsec is its cgroup's
 // cpu.stat usage_usec, the CPU of every process in it, among which no delay proxy runs
 // (ProxyContainer). LostAt is when its node answered no read within
-// WorkloadRuntimeOptions.NodeLostAfter; the values stay the last answer's.
+// WorkloadRuntimeOptions.NodeLostAfter; the values stay the last answer's. Windows are, on a native
+// run, its steps' windows over its reads, as a replica container's (recordContainerWindows).
 type NATSContainer struct {
 	ReadAt        *time.Time        `json:"read_at"`
 	MemoryCurrent *uint64           `json:"memory_current"`
@@ -1558,6 +1559,7 @@ type NATSContainer struct {
 	CPUUsageUsec  *uint64           `json:"cpu_usage_usec"`
 	GoMemLimit    *string           `json:"gomemlimit"`
 	LostAt        *time.Time        `json:"lost_at"`
+	Windows       []ReplicaWindow   `json:"windows,omitempty"`
 }
 
 // state is the container's last read as a failure names it; ReadAt is set.
