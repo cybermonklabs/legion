@@ -21,6 +21,7 @@ func TestACloseRowThatDispatchRefusesForItsChecksTellsTheArchitect(t *testing.T)
 	records := record.NewStore()
 	now := time.Now().UTC()
 	putOutboxIssue(t, pool, records, record.Issue{Key: issue, Project: "LEGION", Tree: issue,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Title: issue, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "in_progress"})
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.CloseStatusWrite("done", "in_progress", "merged", 1), now))
 	board := &outboxDispatch{

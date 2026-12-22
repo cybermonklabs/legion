@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -166,28 +165,6 @@ func TestARefusedOwnStatusWriteLeavesNoAsker(t *testing.T) {
 					todo, request)
 			}
 		})
-	}
-}
-
-func TestSetStatusAnswersAChecksRefusalWith409(t *testing.T) {
-	const message = "Check c-tests has not passed."
-	h, _, statuses := statusHarness(t)
-	statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHECKS_NOT_PASSING", Message: message}
-
-	// The route only accepts todo, backlog and icebox. Exercise its shared writer
-	// directly to pin the answer for a refused done without widening that allowlist.
-	s := &server{pool: h.store.Pool(), records: record.NewStore(), dispatch: statuses,
-		log: slog.New(slog.NewTextHandler(h.serverLog, nil))}
-	answer := httptest.NewRecorder()
-	reading := dispatch.Issue{Key: statusChild, LastSeq: 4}
-	if _, ok := s.setDispatchStatus(answer, httptest.NewRequest(http.MethodPost, "/legion/v1/issues/status", nil),
-		setStatusRoute, callerOf(credential.Grant{Controller: true, Session: controllerSession}), reading, "done", claim.RoleController, ""); ok {
-		t.Fatal("the shared writer reported that the close landed")
-	}
-	refusedSaying(t, answer, http.StatusConflict, "ISSUE_CHECKS_NOT_PASSING",
-		"Dispatch refused the status write of "+statusChild+" to done: "+message)
-	if left := askerRows(t, h, statusChild); len(left) != 0 {
-		t.Fatalf("the askers of %s after Dispatch refused the close = %q, want none", statusChild, left)
 	}
 }
 

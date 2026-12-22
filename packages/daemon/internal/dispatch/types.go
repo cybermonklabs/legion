@@ -1461,7 +1461,6 @@ func PermanentRefusal(err error) (*Error, bool) {
 	}
 	switch {
 	case refusal.Code == "ISSUE_CHANGED",
-		refusal.Code == "ISSUE_CHECKS_NOT_PASSING",
 		refusal.Code == "",
 		refusal.Status < 400 || httpoutage.Is(refusal.Status),
 		refusal.Status == http.StatusUnauthorized,
