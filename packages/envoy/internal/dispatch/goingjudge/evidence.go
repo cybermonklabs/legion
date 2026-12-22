@@ -15,13 +15,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
-type splitState struct {
+type planningState struct {
 	Words      string            `json:"words"`
 	Schema     *issueType        `json:"schema,omitempty"`
 	Parent     *issueCandidate   `json:"parent,omitempty"`
 	Children   []childCandidate  `json:"children,omitempty"`
 	Slots      []createSlot      `json:"new_issues,omitempty"`
 	Placements map[string]string `json:"placements,omitempty"`
+	Targets    []issueCandidate  `json:"targets,omitempty"`
+	Fields     map[string]any    `json:"selected_fields,omitempty"`
 }
 
 type issueType struct {
@@ -46,15 +48,26 @@ func (p planningRun) issueSchema() (issueType, error) {
 	if err := decodeEvidence(answer, err, &schema); err != nil {
 		return issueType{}, fmt.Errorf("read installed issue type: %w", err)
 	}
-	for _, name := range []string{"issue", "title", "parent"} {
-		if !slices.Contains(schema.Fields, schemaField{Name: name, Type: string(toolspec.ToolFieldString)}) {
-			return issueType{}, fmt.Errorf("installed issue schema does not describe %s", name)
-		}
-	}
-	if schema.Type != issueKind || !slices.Contains(schema.Relations, schemaRelation{Kind: childOf, To: issueKind}) {
-		return issueType{}, errors.New("installed issue schema does not describe issue children")
+	if schema.Type != issueKind || !schema.hasField("issue", toolspec.ToolFieldString) {
+		return issueType{}, errors.New("installed issue schema does not describe the issue key")
 	}
 	return schema, nil
+}
+
+func (s issueType) hasField(name string, kind toolspec.ToolFieldKind) bool {
+	return slices.Contains(s.Fields, schemaField{Name: name, Type: string(kind)})
+}
+
+func (s issueType) validateSplit() error {
+	for _, name := range []string{"title", "parent"} {
+		if !s.hasField(name, toolspec.ToolFieldString) {
+			return fmt.Errorf("installed issue schema does not describe %s", name)
+		}
+	}
+	if !slices.Contains(s.Relations, schemaRelation{Kind: childOf, To: issueKind}) {
+		return errors.New("installed issue schema does not describe issue children")
+	}
+	return nil
 }
 
 type issueCandidate struct {
@@ -69,15 +82,23 @@ type childCandidate struct {
 	Status string `json:"status"`
 }
 
-func (p planningRun) splitCandidates(key string) (issueCandidate, []childCandidate, error) {
-	var parent issueCandidate
+func (p planningRun) issueByKey(key string) (issueCandidate, error) {
+	var issue issueCandidate
 	answer, err := p.ports.ReadCandidates(p.ctx, readIssue, selector("issue", key))
-	if err := decodeEvidence(answer, err, &parent); err != nil {
-		return issueCandidate{}, nil, fmt.Errorf("read issue to split: %w", err)
+	if err := decodeEvidence(answer, err, &issue); err != nil {
+		return issueCandidate{}, fmt.Errorf("read issue candidate: %w", err)
 	}
-	project, _, _ := strings.Cut(parent.Key, "-")
-	if parent.Key != key || parent.Project != project || strings.TrimSpace(parent.Title) == "" {
-		return issueCandidate{}, nil, errors.New("issue read did not return the requested issue and its project")
+	project, _, _ := strings.Cut(key, "-")
+	if issue.Key != key || issue.Project != project || strings.TrimSpace(issue.Title) == "" {
+		return issueCandidate{}, errors.New("issue read did not return the requested issue and its project")
+	}
+	return issue, nil
+}
+
+func (p planningRun) splitCandidates(key string) (issueCandidate, []childCandidate, error) {
+	parent, err := p.issueByKey(key)
+	if err != nil {
+		return issueCandidate{}, nil, err
 	}
 	var detail struct {
 		issueCandidate
@@ -133,9 +154,7 @@ func splitTool(name string) (goingtools.Tool, bool) {
 	return tool, available
 }
 
-// The split binding only supplies strings. Validate those fields against the
-// generated schema; other kinds are not accepted by this binding.
-func change(tool goingtools.Tool, args map[string]string, needs []int) (agentwire.PlanChange, error) {
+func change(tool goingtools.Tool, args map[string]any, needs []int) (agentwire.PlanChange, error) {
 	matched := 0
 	for _, field := range tool.Spec.Arguments {
 		value, present := args[field.Name]
@@ -146,18 +165,33 @@ func change(tool goingtools.Tool, args map[string]string, needs []int) (agentwir
 			continue
 		}
 		matched++
-		if field.Kind != toolspec.ToolFieldString || !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
-			return agentwire.PlanChange{}, fmt.Errorf("%s has invalid %s text", tool.Spec.Name, field.Name)
-		}
-		units := len(value)
-		if field.Min != nil || field.Max != nil {
-			units = 0
-			for _, r := range value {
-				units += utf16.RuneLen(r)
+		switch field.Kind {
+		case toolspec.ToolFieldString:
+			text, ok := value.(string)
+			if !ok || !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
+				return agentwire.PlanChange{}, fmt.Errorf("%s has invalid %s text", tool.Spec.Name, field.Name)
 			}
-		}
-		if field.Min != nil && float64(units) < *field.Min || field.Max != nil && float64(units) > *field.Max {
-			return agentwire.PlanChange{}, fmt.Errorf("%s has out-of-range %s text", tool.Spec.Name, field.Name)
+			if field.Min != nil || field.Max != nil {
+				units := 0
+				for _, r := range text {
+					units += utf16.RuneLen(r)
+				}
+				if !withinBounds(field, float64(units)) {
+					return agentwire.PlanChange{}, fmt.Errorf("%s has out-of-range %s text", tool.Spec.Name, field.Name)
+				}
+			}
+		case toolspec.ToolFieldEnum:
+			text, ok := value.(string)
+			if !ok || !slices.Contains(field.Values, text) {
+				return agentwire.PlanChange{}, fmt.Errorf("%s has invalid %s option", tool.Spec.Name, field.Name)
+			}
+		case toolspec.ToolFieldNumber:
+			number, ok := value.(int64)
+			if !ok || !withinBounds(field, float64(number)) {
+				return agentwire.PlanChange{}, fmt.Errorf("%s has invalid %s integer", tool.Spec.Name, field.Name)
+			}
+		default:
+			return agentwire.PlanChange{}, fmt.Errorf("%s has unsupported argument %s", tool.Spec.Name, field.Name)
 		}
 	}
 	if matched != len(args) {
@@ -165,4 +199,8 @@ func change(tool goingtools.Tool, args map[string]string, needs []int) (agentwir
 	}
 	raw, err := json.Marshal(args)
 	return agentwire.PlanChange{Tool: tool.Spec.Name, Arguments: raw, Needs: needs}, err
+}
+
+func withinBounds(field toolspec.ToolField, value float64) bool {
+	return (field.Min == nil || value >= *field.Min) && (field.Max == nil || value <= *field.Max)
 }

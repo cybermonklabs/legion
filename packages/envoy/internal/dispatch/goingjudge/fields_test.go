@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -67,6 +66,33 @@ func TestJ1InstalledFieldLiterals(t *testing.T) {
 	}
 }
 
+func TestJ1UnresolvedFieldScopeBuildsNoRows(t *testing.T) {
+	for _, tc := range []struct {
+		name, words, page string
+	}{
+		{"named example is not a complete set", "Move every issue like OPS-21 to backlog.", ""},
+		{"current page is not an implicit field target", "Move the export issues to backlog.", "OPS-21"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := fieldRig{t: t, input: Input{Words: tc.words, PageIssue: tc.page}, operations: []string{statusQuestion}}
+			plan, ask, err := rig.run(.8)
+			if plan != nil || ask == nil || err != nil || !rig.schemaRead || !rig.fieldBatch {
+				t.Fatalf("unresolved scope must ask without reading or drafting a subset: plan=%+v ask=%+v err=%v", plan, ask, err)
+			}
+		})
+	}
+	t.Run("named lead is not proof of a filtered set", func(t *testing.T) {
+		rig := fieldRig{
+			t: t, input: Input{Words: "Move the export issues like OPS-21 to backlog."},
+			issues: []string{"OPS-21"}, operations: []string{statusQuestion}, unresolvedScope: true,
+		}
+		plan, ask, err := rig.run(.8)
+		if plan != nil || ask == nil || err != nil || !rig.scopeAsked || rig.completed {
+			t.Fatalf("a negative scope judgment must refuse the whole draft: plan=%+v ask=%+v err=%v", plan, ask, err)
+		}
+	})
+}
+
 func TestJ1AssigneeUsesPersonCandidates(t *testing.T) {
 	t.Run("only assignment on named issues", func(t *testing.T) {
 		rig := fieldRig{
@@ -88,6 +114,10 @@ func TestJ1AssigneeUsesPersonCandidates(t *testing.T) {
 		{"ambiguous despite a confident winner", "eli", jsonAnswer(twoElis), []string{eli, otherEli}, otherEli, false},
 		{"exact email disambiguates", eli, jsonAnswer(`[{"name":"Eli","email":"z-eli@example.com"},{"name":"Eli","email":"eli@example.com"}]`), []string{eli}, eli, false},
 		{"valid empty directory result", "eli", jsonAnswer(`[]`), nil, "", false},
+		{"substring alone is unresolved", "eli", jsonAnswer(`[{"name":"Elina","email":"elina@example.com"}]`), nil, "", false},
+		{"duplicate identity is one choice", eli, jsonAnswer(`[{"name":"Eli","email":"eli@example.com"},{"name":"Elijah","email":"eli@example.com"}]`), []string{eli}, eli, false},
+		{"null is not a directory list", "eli", jsonAnswer(`null`), nil, "", true},
+		{"malformed identity invalidates the list", "eli", jsonAnswer(`[{"name":"Eli","email":"eli@example.com"},{"name":"Other","email":"other"}]`), nil, "", true},
 		{"no authorized source", "eli", agentwire.CallAnswer{Status: http.StatusUnauthorized}, nil, "", true},
 		{"cut source", "eli", agentwire.CallAnswer{Status: http.StatusOK, Cut: true, ContentType: "application/json", Body: []byte(oneEli)}, nil, "", true},
 		{"bodyless replay", "eli", agentwire.CallAnswer{Status: http.StatusOK, Replayed: true, ContentType: "application/json"}, nil, "", true},
@@ -178,6 +208,8 @@ type fieldRig struct {
 	people                agentwire.CallAnswer
 	eligible, offeredKeys []string
 	editChoice            func(agentloop.Decision) agentloop.Decision
+	unresolvedScope       bool
+	scopeAsked            bool
 
 	kindAsked, schemaRead, fieldBatch, peopleRead, completed bool
 	issueReads                                            map[string]bool
@@ -187,7 +219,7 @@ func (r *fieldRig) run(threshold float64) (*agentwire.PlanProposal, *Clarificati
 	r.t.Helper()
 	r.issueReads = make(map[string]bool)
 	ports := Ports{
-		ReadType: r.readType, ReadCandidates: r.readIssue, Decide: r.decide,
+		ReadType: r.readType, ReadCandidates: r.readIssue, Decide: r.decide, ReadPeopleCandidates: r.readPeople,
 		ReadCompleteChildren: func(context.Context, string, json.RawMessage) (agentwire.CallAnswer, bool, error) {
 			r.t.Fatal("field instruction requested split-only child evidence")
 			return agentwire.CallAnswer{}, false, nil
@@ -197,22 +229,7 @@ func (r *fieldRig) run(threshold float64) (*agentwire.PlanProposal, *Clarificati
 			return agentloop.Result{}, nil
 		},
 	}
-	// Keep the red test compiling against the split-only Ports without
-	// synthesizing directory evidence or bypassing Plan when the port is absent.
-	bound := false
-	if r.mention != "" {
-		port := reflect.ValueOf(&ports).Elem().FieldByName("ReadPeopleCandidates")
-		lookup := reflect.ValueOf(r.readPeople)
-		if port.IsValid() && port.CanSet() && lookup.Type().AssignableTo(port.Type()) {
-			port.Set(lookup)
-			bound = true
-		}
-	}
-	plan, ask, err := Plan(r.t.Context(), r.input, ports, threshold)
-	if r.mention != "" && !bound {
-		r.t.Errorf("assignment evidence cannot reach Plan: bind Ports.ReadPeopleCandidates func(context.Context, string, int) (agentwire.CallAnswer, error) to the caller's person-scoped directory read")
-	}
-	return plan, ask, err
+	return Plan(r.t.Context(), r.input, ports, threshold)
 }
 
 func (r *fieldRig) readType(_ context.Context, kind string) (agentwire.CallAnswer, error) {
@@ -290,6 +307,17 @@ func (r *fieldRig) decide(_ context.Context, req agentloop.DecideRequest) (agent
 			}
 			continue
 		}
+		if key, target := strings.CutPrefix(name, "target:"); target {
+			if !r.issueReads[key] {
+				r.t.Fatalf("asked about unread target %s", key)
+			}
+			var options map[string]string
+			if err := json.Unmarshal(q.Criteria, &options); err != nil || q.Type != "choice" || len(options) != 2 || options[key] == "" || options["no-match"] == "" {
+				r.t.Fatalf("invalid candidate options for %s: %+v", key, q)
+			}
+			answers[name] = choice(key, map[string]float64{key: .99, "no-match": .01})
+			continue
+		}
 		if q.Type != "noul" {
 			r.t.Fatalf("unexpected non-Noul question %q: %+v", name, q)
 		}
@@ -299,6 +327,13 @@ func (r *fieldRig) decide(_ context.Context, req agentloop.DecideRequest) (agent
 				r.t.Fatalf("unexpected kind judgment: %+v", req.Questions)
 			}
 			r.kindAsked = true
+			answers[name] = noul(.99)
+		case "scope:named":
+			r.scopeAsked = true
+			if r.unresolvedScope {
+				answers[name] = noul(0)
+				continue
+			}
 			answers[name] = noul(.99)
 		case "complete":
 			r.completed = true
@@ -318,11 +353,7 @@ func (r *fieldRig) decide(_ context.Context, req agentloop.DecideRequest) (agent
 				selected++
 			}
 		default:
-			key, target := strings.CutPrefix(name, "target:")
-			if !target || !r.issueReads[key] {
-				r.t.Fatalf("unexpected decision %q: %+v", name, q)
-			}
-			answers[name] = noul(.99)
+			r.t.Fatalf("unexpected decision %q: %+v", name, q)
 		}
 	}
 	if selected == len(r.operations) {
@@ -385,9 +416,9 @@ func (r *fieldRig) assertDraft(plan *agentwire.PlanProposal, ask *Clarification,
 	if plan == nil || ask != nil || err != nil {
 		r.t.Fatalf("Plan did not draft %s: plan=%+v ask=%+v err=%v", want, plan, ask, err)
 	}
-	if !r.schemaRead || !r.fieldBatch || !r.completed || len(r.issueReads) != len(r.issues) ||
-		(r.mention != "" && (!r.peopleRead || (r.mention != eli && len(r.offeredKeys) != len(r.eligible)))) {
-		r.t.Fatalf("draft bypassed typed evidence: schema=%v fields=%v complete=%v issues=%v people=%v choices=%v", r.schemaRead, r.fieldBatch, r.completed, r.issueReads, r.peopleRead, r.offeredKeys)
+	if !r.schemaRead || !r.fieldBatch || !r.scopeAsked || !r.completed || len(r.issueReads) != len(r.issues) ||
+		(r.mention != "" && (!r.peopleRead || len(r.offeredKeys) != len(r.eligible))) {
+		r.t.Fatalf("draft bypassed typed evidence: schema=%v fields=%v scope=%v complete=%v issues=%v people=%v choices=%v", r.schemaRead, r.fieldBatch, r.scopeAsked, r.completed, r.issueReads, r.peopleRead, r.offeredKeys)
 	}
 	// Compare effective fields regardless of whether the adapter groups
 	// independent updates on one issue; duplicate, extra or dependent rows fail.

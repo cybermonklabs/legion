@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "decisions.go",
         "evidence.go",
+        "fields.go",
         "occurrences.go",
         "planner.go",
     ],

@@ -27,6 +27,9 @@ type Ports struct {
 	Decide         func(context.Context, agentloop.DecideRequest) (agentloop.DecideResult, error)
 	ReadType       func(context.Context, string) (agentwire.CallAnswer, error)
 	ReadCandidates func(context.Context, string, json.RawMessage) (agentwire.CallAnswer, error)
+	// ReadPeopleCandidates returns the current person's complete directory
+	// matches for the mention, or marks the answer Cut. Only assignment uses it.
+	ReadPeopleCandidates func(context.Context, string, int) (agentwire.CallAnswer, error)
 	// ReadCompleteChildren must attest that the result enumerates the entire
 	// requested set. A visibility-filtered projection alone cannot attest it.
 	// False refuses the draft without disclosing hidden records or counts.
@@ -41,14 +44,14 @@ type Clarification struct {
 }
 
 // Plan returns exactly one of an ordered proposal, a clarification, or a technical
-// refusal. This mapping supports splitting an issue into new issues and moving
-// all direct children; it refuses to turn an unsupported request into a partial draft.
+// refusal. It drafts supported issue field edits and compound splits only when
+// the decisions and reads cover the whole request.
 func Plan(ctx context.Context, input Input, ports Ports, threshold float64) (*agentwire.PlanProposal, *Clarification, error) {
-	if !probability(threshold) || ports.Decide == nil || ports.ReadType == nil || ports.ReadCandidates == nil || ports.ReadCompleteChildren == nil {
+	if !probability(threshold) || ports.Decide == nil || ports.ReadType == nil || ports.ReadCandidates == nil {
 		return nil, nil, errors.New("typed planning needs bound read and decision ports and a probability threshold")
 	}
 	planner := planningRun{ctx: ctx, ports: ports, threshold: threshold}
-	proposal, err := planner.planSplit(input)
+	proposal, err := planner.plan(input)
 	var ask *askError
 	if errors.As(err, &ask) {
 		return nil, &ask.clarification, nil
@@ -78,8 +81,8 @@ type planningRun struct {
 	threshold float64
 }
 
-func (p planningRun) planSplit(input Input) (*agentwire.PlanProposal, error) {
-	state := splitState{Words: input.Words}
+func (p planningRun) plan(input Input) (*agentwire.PlanProposal, error) {
+	state := planningState{Words: input.Words}
 	kindQuestion := "kind:" + issueKind
 	answers, err := p.decide(state, map[string]question{
 		kindQuestion: yesNo("Does the person's request call for a change to an issue?"),
@@ -96,34 +99,63 @@ func (p planningRun) planSplit(input Input) (*agentwire.PlanProposal, error) {
 		return nil, err
 	}
 	state.Schema = &schema
+	splitKey, slots := splitOccurrences(input)
+	if splitKey != "" {
+		if err := schema.validateSplit(); err != nil {
+			return nil, err
+		}
+	}
+	const create = "operation:" + createIssue
+	const move = "operation:" + updateIssue
+	questions := map[string]question{
+		create: yesNo("Does the person ask to create one or more distinct new issues?"),
+		move:   yesNo("Does the person ask to change the parent of existing issues?"),
+	}
+	for _, field := range fieldOperations {
+		questions[field.question()] = yesNo(field.instruction)
+	}
+	answers, err = p.decide(state, questions)
+	if err != nil {
+		return nil, err
+	}
+	for name := range questions {
+		if answers.noul(name) == uncertain {
+			return nil, askAbout("Which issue changes do you want?")
+		}
+	}
+	var fields []fieldOperation
+	for _, field := range fieldOperations {
+		if answers.yes(field.question()) {
+			fields = append(fields, field)
+		}
+	}
+	if answers.yes(create) || answers.yes(move) {
+		if !answers.yes(create) || !answers.yes(move) || len(fields) != 0 {
+			return nil, askAbout("Which changes belong in the split?")
+		}
+		if splitKey == "" || len(slots) < 2 {
+			return nil, askAbout("Name the issue to split and each new child issue, then say where to move its existing children.")
+		}
+		return p.planSplit(state, splitKey, slots)
+	}
+	if len(fields) == 0 {
+		return nil, askAbout("Which issue change do you want?")
+	}
+	return p.planFields(input, state, fields)
+}
+
+func (p planningRun) planSplit(state planningState, key string, slots []createSlot) (*agentwire.PlanProposal, error) {
+	if p.ports.ReadCompleteChildren == nil {
+		return nil, errors.New("issue splits need a bound complete-children read")
+	}
 	operations := operationBindings()
 	tools := make(map[string]goingtools.Tool, len(operations))
-	questions := make(map[string]question, len(operations))
 	for _, binding := range operations {
 		tool, ok := splitTool(binding.tool)
 		if !ok {
 			return nil, fmt.Errorf("no installed issue split binding for %s", binding.tool)
 		}
 		tools[binding.tool] = tool
-		instruction := map[string]string{
-			createIssue: "Does the person ask to create one or more distinct new issues?",
-			updateIssue: "Does the person ask to change the parent of existing issues?",
-		}[binding.tool]
-		questions["operation:"+binding.tool] = yesNo(instruction)
-	}
-	answers, err = p.decide(state, questions)
-	if err != nil {
-		return nil, err
-	}
-	for _, binding := range operations {
-		if !answers.yes("operation:" + binding.tool) {
-			return nil, askAbout("Do you want to create new issues and move the existing children to them?")
-		}
-	}
-
-	key, slots := splitOccurrences(input)
-	if key == "" || len(slots) < 2 {
-		return nil, askAbout("Name the issue to split and each new child issue, then say where to move its existing children.")
 	}
 	parent, children, err := p.splitCandidates(key)
 	if err != nil {
@@ -137,7 +169,7 @@ func (p planningRun) planSplit(input Input) (*agentwire.PlanProposal, error) {
 	return p.buildSplit(state, placements, tools)
 }
 
-func (p planningRun) selectSplit(state splitState) ([]int, error) {
+func (p planningRun) selectSplit(state planningState) ([]int, error) {
 	parent := state.Parent
 	parentOptions := choices(parent.Key, parent.Title)
 	questions := map[string]question{"target:parent": choose("Which issue does the person want to split?", parentOptions)}
@@ -217,7 +249,7 @@ func (p planningRun) selectSplit(state splitState) ([]int, error) {
 	return placements, nil
 }
 
-func (p planningRun) buildSplit(state splitState, placements []int, tools map[string]goingtools.Tool) (*agentwire.PlanProposal, error) {
+func (p planningRun) buildSplit(state planningState, placements []int, tools map[string]goingtools.Tool) (*agentwire.PlanProposal, error) {
 	rows := make([]agentwire.PlanChange, 0, len(state.Slots)+len(placements))
 	for _, slot := range state.Slots {
 		title := slot.Title
@@ -240,7 +272,7 @@ func (p planningRun) buildSplit(state splitState, placements []int, tools map[st
 		if strings.TrimSpace(title) == "" {
 			return nil, askAbout("What title should the new issue have?")
 		}
-		row, err := change(tools[createIssue], map[string]string{"project": state.Parent.Project, "parent": state.Parent.Key, "title": title}, nil)
+		row, err := change(tools[createIssue], map[string]any{"project": state.Parent.Project, "parent": state.Parent.Key, "title": title}, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -248,7 +280,7 @@ func (p planningRun) buildSplit(state splitState, placements []int, tools map[st
 	}
 	for i, index := range placements {
 		// All creates precede the moves, so index names the actual zero-based create row.
-		row, err := change(tools[updateIssue], map[string]string{"issue": state.Children[i].Key, "parent": "$" + strconv.Itoa(index)}, []int{index})
+		row, err := change(tools[updateIssue], map[string]any{"issue": state.Children[i].Key, "parent": "$" + strconv.Itoa(index)}, []int{index})
 		if err != nil {
 			return nil, err
 		}

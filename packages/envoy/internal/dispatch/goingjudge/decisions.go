@@ -31,7 +31,7 @@ func choices(key, description string) map[string]string {
 	return options
 }
 
-func (p planningRun) decide(state splitState, questions map[string]question) (decisions, error) {
+func (p planningRun) decide(state planningState, questions map[string]question) (decisions, error) {
 	raw, err := json.Marshal(state)
 	if err != nil {
 		return decisions{}, err

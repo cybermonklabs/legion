@@ -423,7 +423,12 @@ func (r *splitRig) decide(_ context.Context, req agentloop.DecideRequest) (agent
 		if !r.readSchema {
 			r.t.Fatal("asked about operations before reading the chosen kind's schema")
 		}
-		questions = map[string]expected{"operation:dispatch_issue": yes, "operation:dispatch_issue_update": yes}
+		questions = map[string]expected{
+			"operation:dispatch_issue": yes, "operation:dispatch_issue_update": yes,
+			"operation:dispatch_issue_update:status":   {answer: noul(0)},
+			"operation:dispatch_issue_update:priority": {answer: noul(0)},
+			"operation:dispatch_issue_update:assignee":  {answer: noul(0)},
+		}
 	case 3:
 		if !r.readChildren {
 			r.t.Fatal("asked for targets before reading the authorized children")
