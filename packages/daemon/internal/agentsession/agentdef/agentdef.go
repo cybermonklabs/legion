@@ -275,6 +275,7 @@ type ModelEntry struct {
 	ImageLimit       int
 	RemoteCompaction bool
 	ContextWindow    int
+	OutputLimit      int // maximum output tokens, or zero when unknown
 	ToolChanges      bool
 }
 

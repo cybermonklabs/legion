@@ -65,3 +65,11 @@ go_test(
         "@com_github_grafana_ai_sdk//:ai-sdk",
     ],
 )
+
+exports_files(
+    [
+        "testdata/compaction-anthropic.sse",
+        "testdata/compaction-openai.sse",
+    ],
+    visibility = ["//packages/daemon/internal/agentsession/compact:__pkg__"],
+)

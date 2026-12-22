@@ -6,11 +6,13 @@ go_library(
         "method.go",
         "newwindow.go",
         "order.go",
+        "remote.go",
         "render.go",
         "runner.go",
         "shake.go",
         "soft.go",
     ],
+    embedsrcs = ["prompts/handoff-summary-context.md"],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/compact",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
@@ -35,10 +37,14 @@ go_test(
     name = "compact_test",
     srcs = [
         "newwindow_test.go",
+        "remote_test.go",
         "render_test.go",
         "runner_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = [
+        "//packages/envoy/agentloop:testdata/compaction-anthropic.sse",
+        "//packages/envoy/agentloop:testdata/compaction-openai.sse",
+    ] + glob(["testdata/**"]),
     embed = [":compact"],
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",
@@ -46,6 +52,7 @@ go_test(
         "//packages/daemon/internal/agentsession/modelcall",
         "//packages/daemon/internal/agentsession/reqctx",
         "//packages/daemon/internal/agentsession/sessionlog",
+        "//packages/daemon/internal/testport",
         "//packages/envoy/agentloop",
         "@com_github_google_uuid//:uuid",
     ],
