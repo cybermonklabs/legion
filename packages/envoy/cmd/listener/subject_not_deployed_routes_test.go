@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -39,8 +40,8 @@ import (
 // (roleKeepPublishWindow) and its read of the role's holder end when the bus answers them. So no
 // answer a row reads ends at a bound on the machine's clock: each 503 a row reads is the bus's
 // refusal before it sends, or a keep whose publish went out and no JetStream answered
-// (keepUnanswered), and the 504 the send's window's end (publishDeliveryWindow), on a held clock
-// that the 504's row moves past it.
+// (keepUnanswered), and the 504 the send's window's end (publishDeliveryWindow), on a fake clock
+// of the 504's row's own that the row moves past that end.
 type notDeployedRig struct {
 	*senderLimitRig
 	js       natsgo.JetStreamContext
@@ -695,11 +696,7 @@ func TestAPublishWhileTheDeployedStreamLacksATeamTopicAnswers503AndStoresNothing
 //
 // It pins what the listener already does, which the hub move accepts: a change that refused the
 // forward before it was sent, and answered the not-sent 503 that costs nothing, fails it at the
-// status. The routes' clock, on which the send's window is armed, is a held one here
-// (heldToTheGiveUp) that the row moves, so the window ends after forwards whose answers the send
-// has read: on the wall clock a forward made near the window's end has only what is left of the
-// window for its flush, and a flush that a loaded machine holds past that end is unacknowledged,
-// the 503 maybe_stored.
+// status.
 func TestARoleSendWhileTheDeployedStreamLacksItsHoldersAgentSubjectAnswers504AndCostsOne(t *testing.T) {
 	t.Parallel()
 	const (
@@ -710,8 +707,14 @@ func TestARoleSendWhileTheDeployedStreamLacksItsHoldersAgentSubjectAnswers504And
 	)
 	agent := contracts.LegacyAgentSubject(holder)
 	rig := newNotDeployedRig(t)
-	windowClock := heldToTheGiveUp(t)
-	rig.deps.clock = windowClock
+	// The routes' clock, on which the send's window is armed, is a fake of the row's own that the
+	// row moves, so the window ends only after forwards whose answers the send has read: on the
+	// wall clock a forward made near the window's end has only what is left of the window for its
+	// flush, and a flush that a loaded machine holds past that end is unacknowledged, the 503
+	// maybe_stored. The send's pause between forwards (publishRetryPause) stays on the real clock,
+	// so the send forwards again while this clock stands.
+	routes := clocktest.New(time.Unix(0, 0))
+	rig.deps.clock = routes
 	claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, nil)
 	var answered atomic.Int64
 	rig.interceptForwards(func(_ int, forward func() (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error) {
@@ -733,18 +736,22 @@ func TestARoleSendWhileTheDeployedStreamLacksItsHoldersAgentSubjectAnswers504And
 	// took it, and it answers only once the whole window has ended: the 504, and its one line,
 	// which names the sender because the send cost it one.
 	pending := rig.start(rig.publishRequestFrom(t, sender, contracts.RoleTopicPrefix+role, nil))
-	awaitAnswered := func(what string, want int64) {
+	awaitAnswered := func(condition string, want int64) {
 		t.Helper()
-		testwait.Until(t, what, func() (int64, bool) {
+		testwait.Until(t, condition, func() (int64, bool) {
 			pending.requireUnanswered(t, "its window ended")
 			n := answered.Load()
 			return n, n >= want
 		})
 	}
 	awaitAnswered("the send's first forward to be answered", 1)
-	windowClock.Advance(publishDeliveryWindow - time.Nanosecond)
-	awaitAnswered("two more forwards to be answered a nanosecond before the window's end", answered.Load()+2)
-	windowClock.Advance(time.Nanosecond)
+	routes.Advance(publishDeliveryWindow - time.Nanosecond)
+	// A send that gives up before its window ends answers early. Waiting, with the send still
+	// unanswered, for as many answered forwards as the window holds at the send's pause between
+	// them fails a send that stops after any of them, however slowly the machine makes them.
+	more := int64(publishDeliveryWindow / publishRetryPause)
+	awaitAnswered(fmt.Sprintf("%d more forwards to be answered a nanosecond before the window's end", more), answered.Load()+more)
+	routes.Advance(time.Nanosecond)
 	answer := pending.answer(t)
 	answer.requireStatus(t, what, http.StatusGatewayTimeout)
 	if answer.Reason != string(sendDeliveryFailed) || answer.Holder != holder {
