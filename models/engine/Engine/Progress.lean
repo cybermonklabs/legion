@@ -20,9 +20,15 @@ def DispatchEventuallyPublishes (run : Run) : Prop :=
 
 /-- No admission premise. A status must actually change, not merely be proposed. -/
 def Progress (run : Run) : Prop :=
-  ∀ n i v, (run.state n).dispatch.status i = some v → v ≠ .done →
-    (run.state n).dispatch.waitingForPerson i ≠ some true →
+  ∀ n i v, (run.state n).dispatch.status i = some v → (run.state n).eligible i →
+    (run.state n).toldPersonWait i = false →
     ∃ m > n, ∃ w, (run.state m).dispatch.status i = some w ∧ w ≠ v
+
+/-- Draft v2's stronger goal; the same trace refutes this as well. -/
+def DoneOrToldPerson (run : Run) : Prop :=
+  ∀ n i, (run.state n).eligible i →
+    ∃ m ≥ n, (run.state m).dispatch.status i = some .done ∨
+      (run.state m).toldPersonWait i = true
 
 /-- Either requester gets a correlated committed or reasoned refusal event. -/
 def StatusRequestsEventuallyAnswered (run : Run) : Prop :=
@@ -38,7 +44,7 @@ def MatchingRequest (run : Run) (n : Nat) (i : IssueId) (v : IssueStatus)
 
 /-- Only a status that would otherwise stay put needs a request for this claim. -/
 def StationaryIssueEventuallyGetsRequest (run : Run) : Prop :=
-  ∀ n i v, v ≠ .done → (run.state n).dispatch.waitingForPerson i ≠ some true →
+  ∀ n i v, (run.state n).eligible i → (run.state n).toldPersonWait i = false →
     StableStatus run n i v → ∃ m id r, MatchingRequest run n i v m id r
 
 /-- A matching non-close request needs no check. If only close requests are
@@ -65,15 +71,16 @@ private theorem stepKeepsStatus {s t : State} {p : Part} {e : Action} {i : Issue
     t.dispatch.status i ≠ none := by
   cases transition <;> try exact present
   · exact applyChangeKeepsStatus present
-  · rename_i _ _ r reply _ _ _
-    cases reply with
-    | committed => exact applyChangeKeepsStatus (c := .status r.issue r.next) present
-    | refused => exact present
+  · unfold DispatchFacts.answer
+    split
+    · exact applyChangeKeepsStatus present
+    · exact present
 
 private theorem statusRemainsPresent (run : Run) {n m : Nat} {i : IssueId}
     (initial : (run.state n).dispatch.status i ≠ none) (later : n ≤ m) :
     (run.state m).dispatch.status i ≠ none := by
   obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
   induction k with
   | zero => exact initial
   | succ k ih => exact stepKeepsStatus (run.valid (n + k)) ih
@@ -84,14 +91,14 @@ private theorem matchingAnswerWritesStatus {s t : State} {p : Part} {id : Reques
     (expected : s.dispatch.status r.issue = some r.expected)
     (checks : r.next = .done → s.dispatch.checksHold r.issue) :
     t.dispatch.status r.issue = some r.next := by
-  cases transition with
-  | answerStatus _ _ valid =>
-    cases reply with
-    | committed => simp [DispatchFacts.answer, DispatchFacts.applyChange, put]
-    | refused reason =>
-      cases reason with
-      | staleStatus => exact (valid expected).elim
-      | checksNotHolding => exact (valid.2 (checks valid.1)).elim
+  cases transition
+  have valid : s.dispatch.validReply r reply := by assumption
+  cases reply with
+  | committed => simp [DispatchFacts.answer, DispatchFacts.applyChange, put]
+  | refused reason =>
+    cases reason with
+    | staleStatus => exact (valid expected).elim
+    | checksNotHolding => exact (valid.2 (checks valid.1)).elim
 
 /-- The extra premises constrain which events eventually happen, not who writes what.
     Report and publication fairness alone do not establish any of these premises. -/

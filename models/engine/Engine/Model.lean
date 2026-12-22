@@ -5,8 +5,8 @@ namespace Engine
 abbrev IssueId := Nat
 abbrev SessionId := Nat
 abbrev DocumentId := Nat
-abbrev ApprovalId := Nat
 abbrev CheckId := Nat
+abbrev DocumentVersion := DocumentId × Nat
 
 inductive Part where
   | dispatch | daemon | agent | controller
@@ -16,6 +16,18 @@ inductive Part where
 inductive IssueStatus where
   | triage | icebox | backlog | todo | in_progress | testing | needs_review | retro | done
   deriving DecidableEq, Repr
+
+def IssueStatus.working : IssueStatus → Bool
+  | .todo | .in_progress | .testing | .needs_review | .retro => true
+  | _ => false
+
+inductive ArchitectMove : IssueStatus → IssueStatus → Prop where
+  | test : ArchitectMove .in_progress .testing
+  | review : ArchitectMove .testing .needs_review
+  | reworkTest : ArchitectMove .testing .in_progress
+  | reworkReview : ArchitectMove .needs_review .in_progress
+  | retro : ArchitectMove .needs_review .retro
+  | close : ArchitectMove .retro .done
 
 inductive Approval where
   | requested | approved | changesRequested
@@ -30,7 +42,7 @@ inductive DispatchChange where
   | parent (issue : IssueId) (value : Option IssueId)
   | managed (issue : IssueId) (value : Bool)
   | document (issue : IssueId) (id : DocumentId) (revision : Nat)
-  | approval (issue : IssueId) (id : ApprovalId) (value : Approval)
+  | approval (issue : IssueId) (version : DocumentVersion) (value : Approval)
   | check (issue : IssueId) (id : CheckId) (value : CheckState)
   | personWait (issue : IssueId) (waiting : Bool)
   deriving Repr
@@ -69,11 +81,12 @@ structure DispatchFacts where
   parent : Table IssueId IssueId := fun _ => none
   managed : Table IssueId Bool := fun _ => none
   documents : Table (IssueId × DocumentId) Nat := fun _ => none
-  approvals : Table (IssueId × ApprovalId) Approval := fun _ => none
+  approvals : Table (IssueId × DocumentVersion) Approval := fun _ => none
   checks : Table (IssueId × CheckId) CheckState := fun _ => none
   waitingForPerson : Table IssueId Bool := fun _ => none
   changes : List DispatchChange := []
   published : Nat := 0
+  retainedFrom : Nat := 0
   answers : Table RequestId StatusReply := fun _ => none
 
 def DispatchFacts.applyChange (d : DispatchFacts) (edit : DispatchChange) : DispatchFacts :=
@@ -127,34 +140,77 @@ structure IssueObservation where
   consumed : Nat := 0
   statuses : Table IssueId IssueStatus := fun _ => none
 
-def IssueObservation.receive (o : IssueObservation) (edit : DispatchChange) : IssueObservation :=
+def IssueObservation.receive (o : IssueObservation) (d : DispatchFacts)
+    (edit : DispatchChange) : IssueObservation :=
   let o := { o with consumed := o.consumed + 1 }
   match edit with
-  | .status i v => { o with statuses := put o.statuses i (some v) }
+  | .status i _ => { o with statuses := put o.statuses i (d.status i) }
   | _ => o
+
+def IssueObservation.rescan (d : DispatchFacts) : IssueObservation :=
+  { consumed := d.published, statuses := d.status }
 
 structure DaemonFacts where
   observations : IssueObservation := {}
   sessions : Table SessionId Session := fun _ => none
+  architectHolder : Table IssueId SessionId := fun _ => none
+  slots : List IssueId := []
+  capacity : Nat := 1
   requests : Table RequestId StatusRequest := fun _ => none
 
 structure AgentFacts where
   observations : IssueObservation := {}
+  parents : Table IssueId IssueId := fun _ => none
+  approvals : Table (IssueId × DocumentVersion) Approval := fun _ => none
+  plan : Table IssueId DocumentVersion := fun _ => none
+  permission : Table IssueId DocumentVersion := fun _ => none
+  stoppedAt : Table IssueId DocumentVersion := fun _ => none
+  waitingForChild : Table IssueId IssueId := fun _ => none
+  personWait : Table IssueId Bool := fun _ => none
   wanted : Table SessionId (IssueId × Bool) := fun _ => none
   reports : Table SessionId Report := fun _ => none
   architectReceived : Table SessionId Report := fun _ => none
   requests : Table RequestId StatusRequest := fun _ => none
 
+def AgentFacts.observe (g : AgentFacts) (d : DispatchFacts) (edit : DispatchChange) : AgentFacts :=
+  let g := { g with observations := g.observations.receive d edit }
+  match edit with
+  | .parent i _ => { g with parents := put g.parents i (d.parent i) }
+  | .approval i version _ => { g with approvals := put g.approvals (i, version) (d.approvals (i, version)) }
+  | _ => g
+
+def AgentFacts.canAskForWorker (g : AgentFacts) (d : DispatchFacts) (i : IssueId) : Prop :=
+  ∃ version, g.plan i = some version ∧ g.permission i = some version ∧
+    d.approvals (i, version) = some .approved ∧ g.stoppedAt i ≠ some version ∧
+    ∀ child, g.waitingForChild i = some child → d.status child = some .done
+
 structure ControllerFacts where
   observations : IssueObservation := {}
   priority : Table IssueId Nat := fun _ => none
-  admission : Table IssueId Bool := fun _ => none
 
 structure State where
   dispatch : DispatchFacts := {}
   daemon : DaemonFacts := {}
   agent : AgentFacts := {}
   controller : ControllerFacts := {}
+
+def State.liveArchitect (s : State) (i : IssueId) (a : SessionId) : Prop :=
+  s.daemon.architectHolder i = some a ∧ s.daemon.sessions a = some ⟨i, .architect, .running⟩
+
+def State.eligible (s : State) (i : IssueId) : Prop :=
+  s.dispatch.managed i = some true ∧
+    ∃ status, s.dispatch.status i = some status ∧ status.working = true
+
+def State.toldPersonWait (s : State) (i : IssueId) : Bool :=
+  s.dispatch.waitingForPerson i == some true && s.agent.personWait i == some true
+
+def State.rank (s : State) (i : IssueId) : Nat := (s.controller.priority i).getD i
+
+def State.canAdmit (s : State) (i : IssueId) : Prop :=
+  s.eligible i ∧ s.toldPersonWait i = false ∧ i ∉ s.daemon.slots ∧
+    s.daemon.slots.length < s.daemon.capacity ∧
+    ∀ j, s.eligible j → j ∉ s.daemon.slots →
+      s.rank i < s.rank j ∨ (s.rank i = s.rank j ∧ i ≤ j)
 
 def State.request (s : State) (id : RequestId) : Option StatusRequest :=
   match id.requester with
@@ -168,12 +224,20 @@ def State.freshAttempt (s : State) (id : RequestId) : Prop :=
     s.dispatch.answers { id with attempt := old } = some (.refused reason))
 
 def Observes (o : IssueObservation) (d : DispatchFacts) (edit : DispatchChange) : Prop :=
-  o.consumed < d.published ∧ d.changes[o.consumed]? = some edit
+  d.retainedFrom ≤ o.consumed ∧ o.consumed < d.published ∧
+    d.changes[o.consumed]? = some edit
 
 inductive Action where
   | record (edit : DispatchChange)
+  | prune (first : Nat)
+  | readGap
   | publish (index : Nat) (edit : DispatchChange)
   | observe (index : Nat) (edit : DispatchChange)
+  | givePlan (issue : IssueId) (version : DocumentVersion)
+  | allowWork (issue : IssueId) (version : DocumentVersion)
+  | stopPlan (issue : IssueId) (version : DocumentVersion)
+  | awaitPerson (issue : IssueId)
+  | awaitChild (issue child : IssueId)
   | wantSession (architect session : SessionId) (issue : IssueId) (wanted : Bool)
   | sessionState (session : SessionId) (value : Session)
   | report (session : SessionId) (value : Report)
@@ -181,7 +245,9 @@ inductive Action where
   | requestStatus (id : RequestId) (request : StatusRequest)
   | statusAnswer (id : RequestId) (request : StatusRequest) (reply : StatusReply)
   | prioritize (issue : IssueId) (priority : Nat)
-  | admission (issue : IssueId) (allow : Bool)
+  | repeatStatus (id : RequestId) (request : StatusRequest)
+  | replayStatusAnswer (id : RequestId) (reply : StatusReply)
+  | releaseSlot (issue : IssueId)
   | idle
   deriving Repr
 
@@ -192,33 +258,78 @@ inductive Step : State → Part → Action → State → Prop where
   | publish (s : State) (c : DispatchChange)
       (queued : s.dispatch.changes[s.dispatch.published]? = some c) :
       Step s .dispatch (.publish s.dispatch.published c) { s with dispatch := s.dispatch.publish }
+  | prune (s : State) (first : Nat) (advance : s.dispatch.retainedFrom < first)
+      (published : first ≤ s.dispatch.published) :
+      Step s .dispatch (.prune first) { s with dispatch := { s.dispatch with retainedFrom := first } }
   | answerStatus (s : State) (id : RequestId) (r : StatusRequest) (reply : StatusReply)
       (sent : s.request id = some r) (unanswered : s.dispatch.answers id = none)
       (valid : s.dispatch.validReply r reply) :
       Step s .dispatch (.statusAnswer id r reply) { s with dispatch := s.dispatch.answer id r reply }
+  | repeatDaemonStatus (s : State) (id : RequestId) (r : StatusRequest)
+      (daemon : id.requester = .daemon) (sent : s.request id = some r)
+      (pending : s.dispatch.answers id = none) : Step s .daemon (.repeatStatus id r) s
+  | repeatArchitectStatus (s : State) (id : RequestId) (r : StatusRequest)
+      (agent : id.requester = .architect) (sent : s.request id = some r)
+      (pending : s.dispatch.answers id = none) : Step s .agent (.repeatStatus id r) s
+  | replayStatusAnswer (s : State) (id : RequestId) (reply : StatusReply)
+      (answered : s.dispatch.answers id = some reply) : Step s .dispatch (.replayStatusAnswer id reply) s
   | daemonObserve (s : State) (c : DispatchChange)
       (published : Observes s.daemon.observations s.dispatch c) :
       Step s .daemon (.observe s.daemon.observations.consumed c) { s with daemon :=
-        { s.daemon with observations := s.daemon.observations.receive c } }
+        { s.daemon with observations := s.daemon.observations.receive s.dispatch c } }
   | architectObserve (s : State) (c : DispatchChange)
       (published : Observes s.agent.observations s.dispatch c) :
-      Step s .agent (.observe s.agent.observations.consumed c) { s with agent :=
-        { s.agent with observations := s.agent.observations.receive c } }
+      Step s .agent (.observe s.agent.observations.consumed c)
+        { s with agent := s.agent.observe s.dispatch c }
   | controllerObserve (s : State) (c : DispatchChange)
       (published : Observes s.controller.observations s.dispatch c) :
       Step s .controller (.observe s.controller.observations.consumed c) { s with controller :=
-        { s.controller with observations := s.controller.observations.receive c } }
+        { s.controller with observations := s.controller.observations.receive s.dispatch c } }
+  | daemonReadGap (s : State) (gap : s.daemon.observations.consumed < s.dispatch.retainedFrom) :
+      Step s .daemon .readGap { s with daemon :=
+        { s.daemon with observations := .rescan s.dispatch } }
+  | architectReadGap (s : State) (gap : s.agent.observations.consumed < s.dispatch.retainedFrom) :
+      Step s .agent .readGap { s with agent :=
+        { s.agent with
+          observations := .rescan s.dispatch
+          parents := s.dispatch.parent
+          approvals := s.dispatch.approvals } }
+  | controllerReadGap (s : State) (gap : s.controller.observations.consumed < s.dispatch.retainedFrom) :
+      Step s .controller .readGap { s with controller :=
+        { s.controller with observations := .rescan s.dispatch } }
   | startArchitect (s : State) (a : SessionId) (i : IssueId)
-      (observed : s.daemon.observations.statuses i = some .todo)
-      (admitted : s.controller.admission i = some true) (fresh : s.daemon.sessions a = none) :
+      (current : s.dispatch.status i = some .todo)
+      (admitted : s.canAdmit i)
+      (vacant : s.daemon.architectHolder i = none) (fresh : s.daemon.sessions a = none) :
       Step s .daemon (.sessionState a ⟨i, .architect, .starting⟩) { s with daemon :=
-        { s.daemon with sessions := put s.daemon.sessions a (some ⟨i, .architect, .starting⟩) } }
+        { s.daemon with
+          sessions := put s.daemon.sessions a (some ⟨i, .architect, .starting⟩)
+          architectHolder := put s.daemon.architectHolder i (some a)
+          slots := i :: s.daemon.slots } }
+  | givePlan (s : State) (a : SessionId) (i : IssueId) (version : DocumentVersion)
+      (architect : s.liveArchitect i a) :
+      Step s .agent (.givePlan i version) { s with agent :=
+        { s.agent with plan := put s.agent.plan i (some version) } }
+  | allowWork (s : State) (a : SessionId) (i : IssueId) (version : DocumentVersion)
+      (architect : s.liveArchitect i a) (plan : s.agent.plan i = some version)
+      (approved : s.dispatch.approvals (i, version) = some .approved) :
+      Step s .agent (.allowWork i version) { s with agent :=
+        { s.agent with permission := put s.agent.permission i (some version) } }
+  | stopPlan (s : State) (a : SessionId) (i : IssueId) (version : DocumentVersion)
+      (architect : s.liveArchitect i a) (plan : s.agent.plan i = some version) :
+      Step s .agent (.stopPlan i version) { s with agent :=
+        { s.agent with stoppedAt := put s.agent.stoppedAt i (some version) } }
+  | awaitChild (s : State) (a : SessionId) (i child : IssueId)
+      (architect : s.liveArchitect i a) (parent : s.dispatch.parent child = some i) :
+      Step s .agent (.awaitChild i child) { s with agent :=
+        { s.agent with waitingForChild := put s.agent.waitingForChild i (some child) } }
   | wantSession (s : State) (a worker : SessionId) (i : IssueId) (want : Bool)
-      (architect : s.daemon.sessions a = some ⟨i, .architect, .running⟩) :
+      (architect : s.liveArchitect i a) (ready : want = true → s.agent.canAskForWorker s.dispatch i) :
       Step s .agent (.wantSession a worker i want) { s with agent :=
         { s.agent with wanted := put s.agent.wanted worker (some (i, want)) } }
   | startWorker (s : State) (a : SessionId) (i : IssueId)
-      (wanted : s.agent.wanted a = some (i, true)) (fresh : s.daemon.sessions a = none) :
+      (wanted : s.agent.wanted a = some (i, true)) (fresh : s.daemon.sessions a = none)
+      (slot : i ∈ s.daemon.slots) (eligible : s.eligible i) (noWait : s.toldPersonWait i = false) :
       Step s .daemon (.sessionState a ⟨i, .worker, .starting⟩) { s with daemon :=
         { s.daemon with sessions := put s.daemon.sessions a (some ⟨i, .worker, .starting⟩) } }
   | running (s : State) (a : SessionId) (i : IssueId) (role : Role)
@@ -241,32 +352,39 @@ inductive Step : State → Part → Action → State → Prop where
         { s.agent with reports := put s.agent.reports a (some r) } }
   | architectReceives (s : State) (a worker : SessionId) (i : IssueId)
       (workerState : SessionState) (r : Report)
-      (architect : s.daemon.sessions a = some ⟨i, .architect, .running⟩)
+      (architect : s.liveArchitect i a)
       (session : s.daemon.sessions worker = some ⟨i, .worker, workerState⟩)
       (sent : s.agent.reports worker = some r) (unread : s.agent.architectReceived worker = none) :
       Step s .agent (.receiveReport a worker) { s with agent :=
         { s.agent with architectReceived := put s.agent.architectReceived worker (some r) } }
   | requestInProgress (s : State) (a : SessionId) (k : Nat) (i : IssueId)
-      (architect : s.daemon.sessions a = some ⟨i, .architect, .running⟩)
-      (observed : s.daemon.observations.statuses i = some .todo)
+      (architect : s.liveArchitect i a)
+      (current : s.dispatch.status i = some .todo)
       (fresh : s.freshAttempt ⟨.daemon, a, k⟩) :
       Step s .daemon (.requestStatus ⟨.daemon, a, k⟩ ⟨i, .todo, .in_progress⟩)
         { s with daemon := { s.daemon with
             requests := put s.daemon.requests ⟨.daemon, a, k⟩ (some ⟨i, .todo, .in_progress⟩) } }
-  | requestDone (s : State) (a : SessionId) (k : Nat) (i : IssueId)
-      (architect : s.daemon.sessions a = some ⟨i, .architect, .running⟩)
-      (observed : s.agent.observations.statuses i = some .in_progress)
+  | requestArchitectMove (s : State) (a : SessionId) (k : Nat) (r : StatusRequest)
+      (architect : s.liveArchitect r.issue a)
+      (current : s.dispatch.status r.issue = some r.expected)
+      (legal : ArchitectMove r.expected r.next)
       (fresh : s.freshAttempt ⟨.architect, a, k⟩) :
-      Step s .agent (.requestStatus ⟨.architect, a, k⟩ ⟨i, .in_progress, .done⟩)
-        { s with agent := { s.agent with
-            requests := put s.agent.requests ⟨.architect, a, k⟩ (some ⟨i, .in_progress, .done⟩) } }
+      Step s .agent (.requestStatus ⟨.architect, a, k⟩ r)
+        { s with agent := { s.agent with requests := put s.agent.requests ⟨.architect, a, k⟩ (some r) } }
   | prioritize (s : State) (i : IssueId) (p : Nat) :
       Step s .controller (.prioritize i p) { s with controller :=
         { s.controller with priority := put s.controller.priority i (some p) } }
-  | admission (s : State) (i : IssueId) (allow : Bool)
-      (observed : s.controller.observations.statuses i = some .todo) :
-      Step s .controller (.admission i allow) { s with controller :=
-        { s.controller with admission := put s.controller.admission i (some allow) } }
+  | awaitPerson (s : State) (a : SessionId) (i : IssueId)
+      (architect : s.liveArchitect i a) (openToldAsk : s.dispatch.waitingForPerson i = some true) :
+      Step s .agent (.awaitPerson i) { s with agent :=
+        { s.agent with personWait := put s.agent.personWait i (some true) } }
+  | releaseSlot (s : State) (i : IssueId)
+      (held : i ∈ s.daemon.slots)
+      (release : ¬ s.eligible i ∨ s.toldPersonWait i = true ∨
+        ∀ a role state, s.daemon.sessions a = some ⟨i, role, state⟩ →
+          state = .dead ∨ state = .ended) :
+      Step s .daemon (.releaseSlot i) { s with daemon :=
+        { s.daemon with slots := s.daemon.slots.filter (· != i) } }
   | idle (s : State) (p : Part) : Step s p .idle s
 
 end Engine
