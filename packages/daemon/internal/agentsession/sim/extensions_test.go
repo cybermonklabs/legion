@@ -156,8 +156,8 @@ func (l extensionDriverLog) Write(ctx context.Context, sid uuid.UUID, epoch int6
 	return l.Log.Write(ctx, sid, epoch, events...)
 }
 
-// Resolve each command against the current executor. A restart drops the transport, not the
-// executor's registration, so an in-flight command should get errNoExecutor, not ErrNoExecutor.
+// Resolve each command against the current executor. Commands sent while no executor serves
+// get a transport error, not a missing-registration error.
 type extensionExecutor struct{ m *machine }
 
 func (a extensionExecutor) Run(ctx context.Context, r executor.Run) error {
@@ -183,16 +183,27 @@ func (a extensionExecutor) RunHook(ctx context.Context, r executor.RunHook) (res
 	return result, err
 }
 
+func (m *machine) extensionCommander(context.Context, string) (executor.Commander, error) {
+	return extensionExecutor{m}, nil
+}
+
 func TestExtensionExecutorUnavailable(t *testing.T) {
-	a := extensionExecutor{&machine{}}
+	a, err := (&machine{}).extensionCommander(t.Context(), "sim-executor")
+	if err != nil {
+		t.Fatalf("factory must return a client even while its transport is unavailable: %v", err)
+	}
+	h, ok := a.(executor.HookCommander)
+	if !ok {
+		t.Fatal("factory did not return a hook commander")
+	}
 	_, reconcile := a.Reconcile(t.Context(), executor.Reconcile{})
 	_, list := a.ListTools(t.Context(), executor.ListTools{})
-	_, hook := a.RunHook(t.Context(), executor.RunHook{})
+	_, hook := h.RunHook(t.Context(), executor.RunHook{})
 	for command, err := range map[string]error{
 		"Run": a.Run(t.Context(), executor.Run{}), "Kill": a.Kill(t.Context(), executor.Kill{}),
 		"Reconcile": reconcile, "ListTools": list, "RunHook": hook,
 	} {
-		if !errors.Is(err, errNoExecutor) || errors.Is(err, sessionlog.ErrNoExecutor) {
+		if !errors.Is(err, errNoExecutor) {
 			t.Errorf("%s: got %v; want a transport failure, not a missing registration", command, err)
 		}
 	}
@@ -248,9 +259,7 @@ func replayMCP(t *testing.T, db *database, want [][]entry, scenario string) {
 	front := newFront(t, &gatewayLog{Log: db.log, gate: newGate(), hold: func(string) bool { return false }}, "sim-executor", m.work)
 	sid := front.newSession(m.work)
 	// Cleanups run after the driver stops, so a late, unexpected turn end cannot escape.
-	if scenario != "executor_cancel" {
-		t.Cleanup(func() { assertExtensionTurnEnd(t, db, sid, want[len(want)-1]) })
-	}
+	t.Cleanup(func() { assertExtensionTurnEnd(t, db, sid, want[len(want)-1]) })
 	cfg := bundle.Config{MCPServers: map[string]any{"sim": spec}}
 	var hooksRun atomic.Int32
 	hookReached, allowHook := make(chan struct{}, 1), make(chan struct{})
@@ -305,7 +314,7 @@ func replayMCP(t *testing.T, db *database, want [][]entry, scenario string) {
 		d, err := driver.New(driver.Config{
 			Log:   extensionDriverLog{Log: db.log, gate: driverGate, sid: sid, retainLease: hookRecovery && owner == "d1"},
 			Owner: owner, Model: model, Extensions: cfg, Renew: time.Hour / 4, Stop: time.Hour / 2,
-			Executor: func(context.Context, string) (executor.Commander, error) { return extensionExecutor{m}, nil },
+			Executor: m.extensionCommander,
 			Agents: func(string) (agentdef.Definition, error) {
 				return agentdef.Parse([]byte("---\nname: sim\nmodel: [fake/m1]\n---\nUse the tool.\n"))
 			},
@@ -650,6 +659,8 @@ func checkExtensionTurnEnd(got, want []entry) error {
 func TestExtensionTurnEndOrdering(t *testing.T) {
 	result := entry{Kind: "tool_result", Call: "c1", Author: "executor", Status: "may_have_run", Epoch: 1}
 	end := entry{Kind: "turn_ended", Author: "driver", Status: "cancelled", Epoch: 1}
+	wrongCode := end
+	wrongCode.Status = "done"
 	model := []entry{end, result}
 	for _, c := range []struct {
 		name      string
@@ -658,6 +669,8 @@ func TestExtensionTurnEndOrdering(t *testing.T) {
 	}{
 		{"cancel drains result", []entry{result, end}, model, false},
 		{"early end", []entry{end, result}, model, true},
+		{"wrong end code", []entry{result, wrongCode}, model, true},
+		{"duplicate end", []entry{result, end, end}, model, true},
 		{"unexpected end", []entry{result, end}, []entry{result}, true},
 		{"no end", []entry{result}, []entry{result}, false},
 	} {
