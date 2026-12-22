@@ -38,7 +38,7 @@ func (s *server) closeChecksRefusal(ctx context.Context, key string) error {
 	if err != nil || !merged {
 		return err
 	}
-	results, _, _, err := s.readIssueChecks(ctx, key, "", nil, nil, nil)
+	results, _, _, err := s.readIssueChecks(ctx, key, noCommitNamed, nil, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -56,11 +56,11 @@ func (s *server) closeChecksRefusal(ctx context.Context, key string) error {
 			unread++
 		}
 		if unpassed < maxNamed {
-			state := stands.Answer
-			if reason != "" {
-				state += ", " + reason
+			if reason == "" {
+				names[unpassed] = check.BlockID + " (" + stands.Answer + ")"
+			} else {
+				names[unpassed] = check.BlockID + " (" + stands.Answer + ", " + reason + ")"
 			}
-			names[unpassed] = check.BlockID + " (" + state + ")"
 		}
 		unpassed++
 	}

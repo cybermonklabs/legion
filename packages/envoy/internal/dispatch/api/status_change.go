@@ -218,7 +218,7 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 	plan, err := s.planStatusChange(ctx, key, change, writer, resumed)
 	if err == nil && change.dryRun {
 		for _, step := range plan.steps {
-			if step.statusAfter == nil || *step.statusAfter != "done" || step.statusBefore == "done" {
+			if !step.changesStatus() || *step.statusAfter != "done" {
 				continue
 			}
 			if err := s.closeChecksRefusal(ctx, step.key); err != nil {
