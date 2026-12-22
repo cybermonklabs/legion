@@ -418,6 +418,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			"only a tester, a role of the issue's plan, or an extra attestation can report a verdict")
 		return
 	}
+	// The plan chooses the return step for each failed input; the attester only identifies the inputs.
 	if auxiliary && req.ReturnTo != nil {
 		s.writeFailure(w, r, http.StatusBadRequest, "AUXILIARY_RETURN_TO_FORBIDDEN",
 			"An extra attestation can name failed inputs, but cannot choose a return step.")

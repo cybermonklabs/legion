@@ -113,6 +113,7 @@ func (st *stepping) completeAuxiliary(run Run, r Report) (State, []Effect) {
 		r.Read.Entry != run.Entry || !slices.Equal(r.Read.Inputs, read.Inputs) {
 		return st.refuse(409, "ATTESTATION_STALE_READ", staleReadWords)
 	}
+	// Without a verdict, the report cannot establish whether the recorded inputs passed or failed.
 	if r.Verdict != VerdictPass && r.Verdict != VerdictFail {
 		return st.refuse(400, "STEP_VERDICT_REQUIRED", "the extra attestation must report pass or fail")
 	}

@@ -69,6 +69,7 @@ go_test(
         "owe_leaves_place_table_test.go",
         "own_head_read_table_test.go",
         "pass_head_test.go",
+        "rejoin_place_test.go",
         "report_place_table_test.go",
         "resting_root_test.go",
         "retro_busy_agent_test.go",
