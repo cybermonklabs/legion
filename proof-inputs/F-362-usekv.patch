@@ -1,0 +1,32 @@
+--- a/internal/kvwatch/shutdown.go
++++ b/internal/kvwatch/shutdown.go
+@@ -5,7 +5,9 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"sync"
++	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+ 	"github.com/nats-io/nats.go/jetstream"
+@@ -13,6 +15,9 @@
+ 	"github.com/sjawhar/envoy/internal/bus"
+ )
+ 
++// forcingUsekvOnce prints the F-362-usekv forcing's marker once (forced-run.sh).
++var forcingUsekvOnce sync.Once
++
+ // Stop retires the watcher for a shutdown, before the NATS drain. Its end then belongs to no live
+ // generation, so it records nothing and logs nothing, and every later Rewatch is a no-op: a
+ // reconnect hook or a self-health rebuild still running at shutdown arms no new watcher and
+@@ -84,6 +89,9 @@
+ 
+ // end is End's work, run once.
+ func (w *Watcher) end(ctx context.Context) {
++	// F-362-usekv: End sleeps 6 s before its work.
++	forcingUsekvOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: F-362-usekv") })
++	time.Sleep(6 * time.Second)
+ 	w.Stop()
+ 	w.mu.Lock()
+ 	var idle chan struct{}

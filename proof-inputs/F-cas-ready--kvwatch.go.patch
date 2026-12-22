@@ -1,0 +1,67 @@
+--- a/internal/kvwatch/kvwatch.go
++++ b/internal/kvwatch/kvwatch.go
+@@ -48,8 +48,10 @@
+ import (
+ 	"context"
+ 	"errors"
++	"flag"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"sync"
+ 	"time"
+ 
+@@ -115,7 +117,14 @@
+ }
+ 
+ // Watcher is one cache's KV watcher, from New.
++var forcingCASReadySelect sync.Once
++
+ type Watcher struct {
++	// F-cas-ready selects pod a before Start can complete its first scan.
++	forcingCASReadyStarted chan struct{}
++	forcingCASReadyRelease chan struct{}
++	forcingCASReadyStart   sync.Once
++	forcingCASReadyFired   sync.Once
+ 	name   string
+ 	bucket string
+ 	cache  Cache
+@@ -340,6 +349,12 @@
+ 		w.idleAfter = w.after
+ 	}
+ 	w.bound = w.staleBound
++	if run := flag.Lookup("test.run"); run != nil && run.Value.String() == "^TestAStoredFieldThisBuildDoesNotKnowSurvivesAHeartbeatOnAPodWhoseCacheTrails$" && name == "session registry" && kv.Bucket() == bus.SessionBucket {
++		forcingCASReadySelect.Do(func() {
++			w.forcingCASReadyStarted = make(chan struct{})
++			w.forcingCASReadyRelease = make(chan struct{})
++		})
++	}
+ 	return w
+ }
+ 
+@@ -512,6 +527,12 @@
+ // WaitReady blocks until the cache is ready or ctx is done. Callers bound ctx: a watch on a
+ // healthy cluster completes in milliseconds, but a bucket can be unreachable.
+ func (w *Watcher) WaitReady(ctx context.Context) error {
++	if w.forcingCASReadyStarted != nil {
++		w.forcingCASReadyStart.Do(func() {
++			time.AfterFunc(6*time.Second, func() { close(w.forcingCASReadyRelease) })
++			close(w.forcingCASReadyStarted)
++		})
++	}
+ 	select {
+ 	case <-w.ready:
+ 		return nil
+@@ -788,6 +809,12 @@
+ // Err(), Ping(), /healthz and the self-health rebuild must not read it as dead, and the watcher
+ // reads the bucket again itself (readAgainLater).
+ func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started time.Time, timedOut bool, idle chan<- struct{}) uint64 {
++	// Park completion before any watcher lock; the six seconds begin in WaitReady.
++	if w.forcingCASReadyStarted != nil && !timedOut {
++		<-w.forcingCASReadyStarted
++		w.forcingCASReadyFired.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: F-cas-ready") })
++		<-w.forcingCASReadyRelease
++	}
+ 	w.mu.Lock()
+ 	current := generation == w.generation
+ 	if current {

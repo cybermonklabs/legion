@@ -1,0 +1,38 @@
+--- a/internal/kvwatch/complete.go
++++ b/internal/kvwatch/complete.go
+@@ -8,12 +8,19 @@
+ 
+ import (
+ 	"context"
++	"fmt"
+ 	"log/slog"
++	"os"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ )
+ 
++// forcingOnce runs the C-4947-known_move_run_over-82 forcing once, and prints its marker then
++// (forced-run.sh).
++var forcingOnce sync.Once
++
+ // tellScanEnded tells a cache that asks (ScanEnd) that generation's scan has ended at its nil,
+ // under applyMu as the other hooks are called, while generation is still current.
+ func (w *Watcher) tellScanEnded(generation uint64, read Read) {
+@@ -147,6 +154,15 @@
+ // (WithScheduledRead), so its wait counts from this completion, and starts the re-read backoff
+ // again (WithRereadBackoff).
+ func (w *Watcher) finishRead(generation uint64, read Read) {
++	// C-4947-known_move_run_over-82: the known session store's watcher on the connection of subtest
++	// the_context_ended (bus.WithName(t.Name())) holds its first read 31 s before the cache's
++	// CompleteRead.
++	if conn := w.KV().Conn(); w.bucket == bus.KnownSessionBucket && conn != nil && conn.Opts.Name == "TestAMoveWhoseRunIsOverArmsNoRetry/the_context_ended" {
++		forcingOnce.Do(func() {
++			fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-known_move_run_over-82")
++			time.Sleep(31 * time.Second)
++		})
++	}
+ 	w.applyMu.Lock()
+ 	defer w.applyMu.Unlock()
+ 	w.mu.Lock()

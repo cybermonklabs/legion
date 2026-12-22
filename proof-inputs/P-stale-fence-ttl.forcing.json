@@ -1,0 +1,4 @@
+{
+  "internal/kvwatch/copy.go": "P-stale-fence-ttl--copy.go.patch",
+  "internal/session/registry.go": "P-stale-fence-ttl--registry.go.patch"
+}

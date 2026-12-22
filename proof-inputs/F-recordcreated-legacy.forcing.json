@@ -1,0 +1,4 @@
+{
+  "internal/session/registry_test.go": "F-recordcreated-legacy--response-gate-dial.patch",
+  "internal/testnats/response_gate.go": "F-recordcreated-legacy--response-gate-add.patch"
+}

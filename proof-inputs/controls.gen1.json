@@ -1,0 +1,3047 @@
+[
+  {
+    "id": "C-4947-read-353-clock",
+    "base_class": "ISO-C-4947-read-353-clock",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "20m",
+      "packages/envoy",
+      "internal/session",
+      "TestAResultFromABucketSinceRecreatedIsDropped",
+      "read_test.go:428: listed = [], want the new bucket's sessions [ses_a ses_b]",
+      "C-4947-read-353-clock.forcing.json"
+    ],
+    "members": [
+      "M085"
+    ]
+  },
+  {
+    "id": "C-4947-read-118-clock",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "20m",
+      "packages/envoy",
+      "internal/session",
+      "TestASessionRegisteredDuringTheReadIsKeptThroughTheSweep",
+      "read_test.go:242: listed right after the sweep = [], want [ses_before ses_during]",
+      "C-4947-read-118-clock.forcing.json"
+    ],
+    "members": [
+      "M078"
+    ]
+  },
+  {
+    "id": "C-4947-read-625",
+    "base_class": "ISO-C-4947-read-625",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "15m",
+      "packages/envoy",
+      "internal/session",
+      "TestABucketRecreatedWithAnotherTTLMovesTheExpiry",
+      "read_test.go:734: read ses_long's record: nats: key not found",
+      "C-4947-read-625.forcing.json"
+    ],
+    "members": [
+      "M107",
+      "M110"
+    ]
+  },
+  {
+    "id": "C-4947-change-52",
+    "base_class": "ISO-C-4947-change-52",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestOnChangeReportsWritesDeletesAndAnotherListenersWrites",
+      "change_test.go:68: testwait: TestOnChangeReportsWritesDeletesAndAnotherListenersWrites: gave up waiting for a change reported: another listener's write of ses_remote ",
+      "C-4947-change-52.forcing.json"
+    ],
+    "members": [
+      "M029"
+    ],
+    "original_recorded_text": "change_test.go:66: testwait: TestOnChangeReportsWritesDeletesAndAnotherListenersWrites: gave up waiting for a change reported: another listener's write of ses_remote "
+  },
+  {
+    "id": "C-4947-change-48",
+    "base_class": "ISO-C-4947-change-48",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestOnChangeReportsWritesDeletesAndAnotherListenersWrites",
+      "change_test.go:68: testwait: TestOnChangeReportsWritesDeletesAndAnotherListenersWrites: gave up waiting for a change reported: another listener's write of ses_remote ",
+      "C-4947-change-48.forcing.json"
+    ],
+    "members": [
+      "M028"
+    ],
+    "original_recorded_text": "change_test.go:66: testwait: TestOnChangeReportsWritesDeletesAndAnotherListenersWrites: gave up waiting for a change reported: another listener's write of ses_remote "
+  },
+  {
+    "id": "C-4947-awaitknown",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore",
+      "known_test.go:864: the store did not open the bucket within 1m0s",
+      "C-4947-awaitknown.forcing.json"
+    ],
+    "members": [
+      "M051",
+      "M052",
+      "M053",
+      "M054",
+      "M055",
+      "M056",
+      "M057",
+      "M058",
+      "M061",
+      "M064",
+      "M065",
+      "M066",
+      "M067",
+      "M068",
+      "M069",
+      "M070",
+      "M071"
+    ],
+    "original_recorded_text": "known_test.go:1151: the store did not open the bucket within 1m0s"
+  },
+  {
+    "id": "C-4947-known-908",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore",
+      "known_test.go:782: the store did not open the bucket within ",
+      "C-4947-known-908.forcing.json"
+    ],
+    "members": [
+      "M063"
+    ],
+    "original_recorded_text": "known_test.go:1070: the store did not open the bucket within "
+  },
+  {
+    "id": "C-4947-known_move_run_over-82",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAMoveWhoseRunIsOverArmsNoRetry",
+      "known_move_run_over_test.go:92: the store's watcher is not open (WaitForCacheReady context deadline exceeded, Opened false); the case needs one open",
+      "C-4947-known_move_run_over-82.forcing.json"
+    ],
+    "members": [
+      "M037"
+    ],
+    "original_recorded_text": "known_move_run_over_test.go:87: the store's watcher is not open (WaitForCacheReady context deadline exceeded, Opened false); the case needs one open"
+  },
+  {
+    "id": "C-4947-expiry-473",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestSetTTLMovesEveryCachedRowsDeadline",
+      "expiry_test.go:526: LastSeen after the cut took the row = 0, want its last heartbeat ",
+      "C-4947-expiry-473.forcing.json"
+    ],
+    "members": [
+      "M033"
+    ],
+    "original_recorded_text": "expiry_test.go:519: LastSeen after the cut took the row = 0, want its last heartbeat "
+  },
+  {
+    "id": "C-4947-known-164",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestKnownSessionsAnswerNoRecordPastTheRetention",
+      "known_test.go:271: testwait: TestKnownSessionsAnswerNoRecordPastTheRetention: gave up waiting for the watcher to deliver ses_old's write back to the copy after Eventually's one minute",
+      "C-4947-known-164.forcing.json"
+    ],
+    "members": [
+      "M039"
+    ],
+    "original_recorded_text": "known_test.go:262: testwait: TestKnownSessionsAnswerNoRecordPastTheRetention: gave up waiting for the watcher to deliver ses_old's write back to the copy after Eventually's one minute"
+  },
+  {
+    "id": "C-4947-change-111",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestOnChangeReportsALapseOncePruneLapsedFindsIt",
+      "change_test.go:132: no change reported: the lapse of ses_lapsed",
+      "C-4947-change-111.forcing.json"
+    ],
+    "members": [
+      "M031"
+    ],
+    "original_recorded_text": "change_test.go:128: no change reported: the lapse of ses_lapsed"
+  },
+  {
+    "id": "C-4947-read-437",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestARefreshOvertakenByAWatchAnswersTheBucketsEntry",
+      "read_test.go:485: before the refresh answers: Get(ses_a) = <nil> in epoch 1, want not found yet in epoch 1",
+      "C-4947-read-437.forcing.json"
+    ],
+    "members": [
+      "M093"
+    ]
+  },
+  {
+    "id": "C-4947-change-56",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestOnChangeReportsWritesDeletesAndAnotherListenersWrites",
+      "change_test.go:64: follower cache ready: context deadline exceeded",
+      "C-4947-change-56.forcing.json"
+    ],
+    "members": [
+      "M030"
+    ],
+    "original_recorded_text": "change_test.go:60: follower cache ready: context deadline exceeded"
+  },
+  {
+    "id": "G3-reread-unfollowed-delete",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestASessionDeletedDuringTheReadStaysGone",
+      "read_test.go:282: testwait: TestASessionDeletedDuringTheReadStaysGone: gave up waiting for the session cache's read to complete ",
+      "G3-reread-unfollowed-delete.forcing.json"
+    ],
+    "members": [
+      "M083"
+    ]
+  },
+  {
+    "id": "G3-stop-request",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestStopWatchMakesNoRequestOfTheServer",
+      "stopwatch_test.go:69: testwait: TestStopWatchMakesNoRequestOfTheServer: gave up waiting for StopWatch to return while the connection's lock is held ",
+      "G3-stop-request.forcing.json"
+    ],
+    "members": [
+      "M206",
+      "M208"
+    ],
+    "original_recorded_text": "stopwatch_test.go:67: testwait: TestStopWatchMakesNoRequestOfTheServer: gave up waiting for StopWatch to return while the connection's lock is held "
+  },
+  {
+    "id": "P-prune-not-timer",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestOnChangeReportsALapseOncePruneLapsedFindsIt",
+      "change_test.go:131: testwait: TestOnChangeReportsALapseOncePruneLapsedFindsIt: gave up waiting for a change reported: the lapse of ses_lapsed ",
+      "P-prune-not-timer.forcing.json"
+    ],
+    "members": [
+      "A13"
+    ],
+    "original_recorded_text": "change_test.go:129: testwait: TestOnChangeReportsALapseOncePruneLapsedFindsIt: gave up waiting for a change reported: the lapse of ses_lapsed "
+  },
+  {
+    "id": "G3-onchange-delivered-silent",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestOnChangeReportsWritesDeletesAndAnotherListenersWrites",
+      "change_test.go:68: testwait: TestOnChangeReportsWritesDeletesAndAnotherListenersWrites: gave up waiting for a change reported: another listener's write of ses_remote ",
+      "G3-onchange-delivered-silent.forcing.json"
+    ],
+    "members": [
+      "M027",
+      "M028",
+      "M029",
+      "M030"
+    ],
+    "original_recorded_text": "change_test.go:66: testwait: TestOnChangeReportsWritesDeletesAndAnotherListenersWrites: gave up waiting for a change reported: another listener's write of ses_remote "
+  },
+  {
+    "id": "C-4947-registry-evict-ttl",
+    "base_class": "ISO-C-4947-registry-evict-ttl",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistryWatcherEvictsMalformedValue",
+      "registry_test.go:860: testwait: TestSessionRegistryWatcherEvictsMalformedValue: gave up waiting for the watcher to evict ses_malformed ",
+      "C-4947-registry-evict-ttl.forcing.json"
+    ],
+    "members": [
+      "M188"
+    ],
+    "original_recorded_text": "registry_test.go:783: testwait: TestSessionRegistryWatcherEvictsMalformedValue: gave up waiting for the watcher to evict ses_malformed "
+  },
+  {
+    "id": "G3-prune-silent",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestOnChangeReportsALapseOncePruneLapsedFindsIt",
+      "change_test.go:131: testwait: TestOnChangeReportsALapseOncePruneLapsedFindsIt: gave up waiting for a change reported: the lapse of ses_lapsed ",
+      "G3-prune-silent.forcing.json"
+    ],
+    "members": [
+      "M031"
+    ],
+    "original_recorded_text": "change_test.go:129: testwait: TestOnChangeReportsALapseOncePruneLapsedFindsIt: gave up waiting for a change reported: the lapse of ses_lapsed "
+  },
+  {
+    "id": "G3-known-await-noarm",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore",
+      "known_test.go:877: testwait: TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore: gave up waiting for the store to repair the watch that ended before its first read ",
+      "G3-known-await-noarm.forcing.json"
+    ],
+    "members": [
+      "M051",
+      "M052",
+      "M053",
+      "M054",
+      "M055",
+      "M056",
+      "M057",
+      "M058",
+      "M061",
+      "M064",
+      "M065",
+      "M066",
+      "M067",
+      "M068",
+      "M069",
+      "M070",
+      "M071"
+    ],
+    "original_recorded_text": "known_test.go:1338: testwait: TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore: gave up waiting for the store to repair the watch that ended before its first read "
+  },
+  {
+    "id": "G3-reread-unfollowed-register",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestASessionRegisteredDuringTheReadIsKeptThroughTheSweep",
+      "read_test.go:251: testwait: TestASessionRegisteredDuringTheReadIsKeptThroughTheSweep: gave up waiting for the session cache's read to complete ",
+      "G3-reread-unfollowed-register.forcing.json"
+    ],
+    "members": [
+      "M076",
+      "M077",
+      "M078",
+      "M080",
+      "M082"
+    ]
+  },
+  {
+    "id": "G3-decode-notitle",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept",
+      "read_test.go:199: testwait: TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept: gave up waiting for the first watcher to apply ses_beat ",
+      "G3-decode-notitle.forcing.json"
+    ],
+    "members": [
+      "M001",
+      "M079",
+      "M081",
+      "M087",
+      "M089",
+      "M111",
+      "M180",
+      "M185",
+      "M186",
+      "M190",
+      "M193",
+      "M196"
+    ]
+  },
+  {
+    "id": "G3-known-await-inline",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore",
+      "known_test.go:805: testwait: TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore: gave up waiting for the store to repair itself after the move that failed during its first read ",
+      "G3-known-await-inline.forcing.json"
+    ],
+    "members": [
+      "M063"
+    ],
+    "original_recorded_text": "known_test.go:1267: testwait: TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore: gave up waiting for the store to repair itself after the move that failed during its first read "
+  },
+  {
+    "id": "G3-malformed-kept",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistryWatcherEvictsMalformedValue",
+      "registry_test.go:860: testwait: TestSessionRegistryWatcherEvictsMalformedValue: gave up waiting for the watcher to evict ses_malformed ",
+      "G3-malformed-kept.forcing.json"
+    ],
+    "members": [
+      "M004",
+      "M187",
+      "M188",
+      "M189",
+      "M197"
+    ],
+    "original_recorded_text": "registry_test.go:783: testwait: TestSessionRegistryWatcherEvictsMalformedValue: gave up waiting for the watcher to evict ses_malformed "
+  },
+  {
+    "id": "G3-known-retry-unstoppable",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestAStopEndsTheStoresRetry",
+      "known_test.go:675: testwait: TestAStopEndsTheStoresRetry: gave up waiting for the retry to end at the stop ",
+      "G3-known-retry-unstoppable.forcing.json"
+    ],
+    "members": [
+      "A03",
+      "M061"
+    ],
+    "original_recorded_text": "known_test.go:1139: testwait: TestAStopEndsTheStoresRetry: gave up waiting for the retry to end at the stop "
+  },
+  {
+    "id": "G3-overtaken-waits",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestARefreshOvertakenByAWatchAnswersTheBucketsEntry",
+      "read_test.go:518: testwait: TestARefreshOvertakenByAWatchAnswersTheBucketsEntry: gave up waiting for the overtaken Refresh to answer once its gate opened ",
+      "G3-overtaken-waits.forcing.json"
+    ],
+    "members": [
+      "M090",
+      "M091",
+      "M092",
+      "M093",
+      "M094"
+    ]
+  },
+  {
+    "id": "G3-known-retry-nomove",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore",
+      "known_test.go:535: testwait: TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore: gave up waiting for the store's own repair to move the watcher ",
+      "G3-known-retry-nomove.forcing.json"
+    ],
+    "members": [],
+    "original_recorded_text": "known_test.go:903: testwait: TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore: gave up waiting for the store's own repair to move the watcher "
+  },
+  {
+    "id": "G3-known-retry-noretire",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestAMoveThatSucceedsEndsTheStoresRetry",
+      "known_test.go:588: testwait: TestAMoveThatSucceedsEndsTheStoresRetry: gave up waiting for the retry to end after a move that succeeded ",
+      "G3-known-retry-noretire.forcing.json"
+    ],
+    "members": [
+      "A08",
+      "M055"
+    ],
+    "original_recorded_text": "known_test.go:955: testwait: TestAMoveThatSucceedsEndsTheStoresRetry: gave up waiting for the retry to end after a move that succeeded "
+  },
+  {
+    "id": "C-4947-known-289",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives",
+      "known_grant_test.go:123: the cache gate waited ",
+      "C-4947-known-289.forcing.json"
+    ],
+    "members": [
+      "M044"
+    ],
+    "original_recorded_text": "known_test.go:427: the cache gate waited "
+  },
+  {
+    "id": "C-4947-known_move_run_over-34",
+    "base_class": "main",
+    "entry": "late-verdict-replay.sh",
+    "working_directory": "packages/envoy",
+    "args": [
+      "--source",
+      "nats.go",
+      "--extra-forcing",
+      "C-4947-known_move_run_over-34.forcing.json",
+      "C-4947-known_move_run_over-34--nats.go.patch",
+      "--timeout",
+      "2m",
+      ".",
+      "internal/session",
+      "TestAMoveWhoseRunIsOverArmsNoRetry",
+      "known_move_run_over_test.go:37: the connection reads CONNECTED "
+    ],
+    "members": [
+      "M036"
+    ],
+    "original_recorded_text": "known_move_run_over_test.go:36: the connection reads CONNECTED "
+  },
+  {
+    "id": "C-4947-read-132",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestASessionRegisteredDuringTheReadIsKeptThroughTheSweep",
+      "read_test.go:226: timed out waiting for observable state",
+      "C-4947-read-132.forcing.json"
+    ],
+    "members": [
+      "M080"
+    ]
+  },
+  {
+    "id": "C-4947-registry-685",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue",
+      "registry_test.go:847: Get after interleaving: nats: key not found",
+      "C-4947-registry-685.forcing.json"
+    ],
+    "members": [
+      "M191"
+    ],
+    "original_recorded_text": "registry_test.go:770: Get after interleaving: nats: key not found"
+  },
+  {
+    "id": "P-stop-rearm",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestAStopEndsTheStoresRetry",
+      "known_test.go:695: StopWatch allowed a new repair",
+      "P-stop-rearm.forcing.json"
+    ],
+    "members": [
+      "A03"
+    ],
+    "original_recorded_text": "known_test.go:1159: StopWatch allowed a new repair"
+  },
+  {
+    "id": "C-4947-read-242",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestASessionRegisteredDuringTheReadIsKeptThroughTheSweep",
+      "read_test.go:244: timed out waiting for observable state",
+      "C-4947-read-242.forcing.json"
+    ],
+    "members": [
+      "M082"
+    ]
+  },
+  {
+    "id": "G3-known-runover-arms",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestAMoveWhoseRunIsOverArmsNoRetry",
+      "known_move_run_over_test.go:101: the failed move armed the store's retry: true, want false",
+      "G3-known-runover-arms.forcing.json"
+    ],
+    "members": [
+      "M036",
+      "M037"
+    ],
+    "original_recorded_text": "known_move_run_over_test.go:96: the failed move armed the store's retry: true, want false"
+  },
+  {
+    "id": "C-4947-reaper-383",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "5m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap",
+      "reaper_test.go:397: the pass reaped 0 records, want the one past the horizon",
+      "C-4947-reaper-383.forcing.json"
+    ],
+    "members": [
+      "M166"
+    ]
+  },
+  {
+    "id": "F-budget-response-start",
+    "base_class": "ISO-budget-response-start",
+    "entry": "late-verdict-replay.sh",
+    "working_directory": "packages/envoy",
+    "args": [
+      "--source",
+      "nats.go",
+      "F-budget-response-start--nats.go.patch",
+      "--timeout",
+      "2m",
+      ".",
+      "internal/session",
+      "TestAReapedSessionsStoredCountStartsAtItsLastRegistration",
+      "reaper_test.go:364: messages stored after the last registration = 0, want the 3 published after it"
+    ],
+    "members": [
+      "A04b"
+    ],
+    "original_recorded_text": "reaper_test.go:317: messages stored after the last registration = 0, want the 3 published after it"
+  },
+  {
+    "id": "F-budget-response-forms",
+    "base_class": "ISO-budget-response-forms",
+    "entry": "late-verdict-replay.sh",
+    "working_directory": "packages/envoy",
+    "args": [
+      "--source",
+      "nats.go",
+      "F-budget-response-forms--nats.go.patch",
+      "--timeout",
+      "2m",
+      ".",
+      "internal/session",
+      "TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject",
+      "reaper_forms_test.go:64: messages stored after the last registration = 0, want the 3 published for it in either form"
+    ],
+    "members": [
+      "A04a"
+    ],
+    "original_recorded_text": "reaper_forms_test.go:56: messages stored after the last registration = 0, want the 3 published for it in either form"
+  },
+  {
+    "id": "C-4947-reaper-118",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "5m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassKeepsAnUnresponsiveRecordAndCountsTheGoneOne",
+      "reaper_test.go:133: ses_stalled = gone, want unresponsive",
+      "C-4947-reaper-118.forcing.json"
+    ],
+    "members": [
+      "M140"
+    ]
+  },
+  {
+    "id": "C-4947-budget-418",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "5m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReapedSessionsStoredCountStartsAtItsLastRegistration",
+      "reaper_test.go:292: messages stored after the last registration = 0, want the 3 published after it",
+      "C-4947-budget-418.forcing.json"
+    ],
+    "members": [
+      "M126"
+    ]
+  },
+  {
+    "id": "C-4947-reaper-157",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "5m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassDeletesTheConsumerOfEveryRecordItDeleted",
+      "reaper_test.go:178: ses_stalled = gone, want unresponsive",
+      "C-4947-reaper-157.forcing.json"
+    ],
+    "members": [
+      "M145"
+    ]
+  },
+  {
+    "id": "C-4947-reaper-72",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "5m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassDeletesARecordPastTheHorizonAndKeepsOneRegisteredSince",
+      "reaper_test.go:110: ses_back after the pass = unresponsive, want it live on the registration that landed",
+      "C-4947-reaper-72.forcing.json"
+    ],
+    "members": [
+      "M136"
+    ]
+  },
+  {
+    "id": "C-4947-budget",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "5m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReapedSessionsStoredCountStartsAtItsLastRegistration",
+      "reaper_test.go:292: messages stored after the last registration = 0, want the 3 published after it",
+      "C-4947-budget.forcing.json"
+    ],
+    "members": [
+      "M120",
+      "M125",
+      "M153"
+    ]
+  },
+  {
+    "id": "C-4947-read-560",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestARowPastItsLiveWindowReadsUnresponsiveThroughAReadAndItsSweep",
+      "read_test.go:593: Get: nats: key not found",
+      "C-4947-read-560.forcing.json"
+    ],
+    "members": [
+      "M101"
+    ]
+  },
+  {
+    "id": "C-4947-reaper-297",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "5m",
+      "packages/envoy",
+      "internal/session",
+      "TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain",
+      "reaper_test.go:336: ses_back after the pass = unresponsive, want it live on the registration that landed",
+      "C-4947-reaper-297.forcing.json"
+    ],
+    "members": [
+      "M158"
+    ]
+  },
+  {
+    "id": "F-budget-response-cap",
+    "base_class": "ISO-budget-response-cap",
+    "entry": "late-verdict-replay.sh",
+    "working_directory": "packages/envoy",
+    "args": [
+      "--source",
+      "nats.go",
+      "F-budget-response-cap--nats.go.patch",
+      "--timeout",
+      "2m",
+      ".",
+      "internal/session",
+      "TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap",
+      "reaper_test.go:670: messages stored after the last registration = 0, want the 2 published after it"
+    ],
+    "members": [
+      "A04c"
+    ],
+    "original_recorded_text": "reaper_test.go:607: messages stored after the last registration = 0, want the 2 published after it"
+  },
+  {
+    "id": "C-4947-read-419",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestARefreshOvertakenByAWatchAnswersTheBucketsEntry",
+      "read_test.go:491: Refresh(ses_a) overtaken by the watch = {SessionID: Port:0 MachineID: Dir: Title: Capabilities:[] UpdatedAt:0 SelfSubscribed:false Host: TmuxPlace:<nil> Delivery: Epoch: ConsumerStart:0 Plugin: PluginVersion: ClientInstanceID: Projects:[] RepositoryGap: unknown:map[]}, nats: key not found; want the live entry the bucket returned",
+      "C-4947-read-419.forcing.json"
+    ],
+    "members": [
+      "M090"
+    ]
+  },
+  {
+    "id": "C-4947-read-654",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestTheLeaderRefreshAnswersAsRefreshDoes",
+      "read_test.go:698: RefreshFromLeader(ses_live) = {SessionID: Port:0 MachineID: Dir: Title: Capabilities:[] UpdatedAt:0 SelfSubscribed:false Host: TmuxPlace:<nil> Delivery: Epoch: ConsumerStart:0 Plugin: PluginVersion: ClientInstanceID: Projects:[] RepositoryGap: unknown:map[]}, nats: key not found; want the record the bucket holds",
+      "C-4947-read-654.forcing.json"
+    ],
+    "members": [
+      "M115"
+    ]
+  },
+  {
+    "id": "C-4947-read-484",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestARefreshTheFenceDropsAnswersTheBucketsEntry",
+      "read_test.go:548: Refresh(ses_a) below the fence = {SessionID: Port:0 MachineID: Dir: Title: Capabilities:[] UpdatedAt:0 SelfSubscribed:false Host: TmuxPlace:<nil> Delivery: Epoch: ConsumerStart:0 Plugin: PluginVersion: ClientInstanceID: Projects:[] RepositoryGap: unknown:map[]}, nats: key not found; want the live entry the bucket returned",
+      "C-4947-read-484.forcing.json"
+    ],
+    "members": [
+      "M096"
+    ]
+  },
+  {
+    "id": "C-4947-read-445",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestARefreshOvertakenByAWatchAnswersTheBucketsEntry",
+      "read_test.go:491: Refresh(ses_a) overtaken by the watch = {SessionID: Port:0 MachineID: Dir: Title: Capabilities:[] UpdatedAt:0 SelfSubscribed:false Host: TmuxPlace:<nil> Delivery: Epoch: ConsumerStart:0 Plugin: PluginVersion: ClientInstanceID: Projects:[] RepositoryGap: unknown:map[]}, nats: key not found; want the live entry the bucket returned",
+      "C-4947-read-445.forcing.json"
+    ],
+    "members": [
+      "M094"
+    ]
+  },
+  {
+    "id": "C-4947-read-610",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestABucketRecreatedWithAnotherTTLMovesTheExpiry",
+      "read_test.go:664: Get(ses_long) ",
+      "C-4947-read-610.forcing.json"
+    ],
+    "members": [
+      "M108",
+      "M113"
+    ]
+  },
+  {
+    "id": "C-4947-change-33",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestOnChangeReportsWritesDeletesAndAnotherListenersWrites",
+      "change_test.go:72: no change reported: another listener's write of ses_remote",
+      "C-4947-change-33.forcing.json"
+    ],
+    "members": [
+      "M027"
+    ],
+    "original_recorded_text": "change_test.go:68: no change reported: another listener's write of ses_remote"
+  },
+  {
+    "id": "C-4947-read-575",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestARowPastItsLiveWindowReadsUnresponsiveThroughAReadAndItsSweep",
+      "read_test.go:629: listed with the unresponsive rows after the read = [], want ses_old unresponsive",
+      "C-4947-read-575.forcing.json"
+    ],
+    "members": [
+      "M103"
+    ]
+  },
+  {
+    "id": "C-4947-read-655",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestTheLeaderRefreshAnswersAsRefreshDoes",
+      "read_test.go:698: RefreshFromLeader(ses_live) = {SessionID: Port:0 MachineID: Dir: Title: Capabilities:[] UpdatedAt:0 SelfSubscribed:false Host: TmuxPlace:<nil> Delivery: Epoch: ConsumerStart:0 Plugin: PluginVersion: ClientInstanceID: Projects:[] RepositoryGap: unknown:map[]}, nats: key not found; want the record the bucket holds",
+      "C-4947-read-655.forcing.json"
+    ],
+    "members": [
+      "M116"
+    ]
+  },
+  {
+    "id": "C-4947-eviction",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistryWatcherEvictsMalformedValue",
+      "registry_test.go:795: timed out waiting for observable state",
+      "C-4947-eviction.forcing.json"
+    ],
+    "members": [
+      "M189",
+      "M197"
+    ],
+    "original_recorded_text": "registry_test.go:718: timed out waiting for observable state"
+  },
+  {
+    "id": "C-4947-read-353-ttl",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAResultFromABucketSinceRecreatedIsDropped",
+      "read_test.go:413: the delayed call: nats: key not found",
+      "C-4947-read-353-ttl.forcing.json"
+    ],
+    "members": [
+      "M084"
+    ]
+  },
+  {
+    "id": "C-4947-read-118-ttl",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestASessionRegisteredDuringTheReadIsKeptThroughTheSweep",
+      "read_test.go:242: listed right after the sweep = [ses_during], want [ses_before ses_during]",
+      "C-4947-read-118-ttl.forcing.json"
+    ],
+    "members": [
+      "M077"
+    ]
+  },
+  {
+    "id": "C-4947-read-515",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestARefreshTheFenceDropsAnswersTheBucketsEntry",
+      "read_test.go:548: Refresh(ses_a) below the fence = {SessionID: Port:0 MachineID: Dir: Title: Capabilities:[] UpdatedAt:0 SelfSubscribed:false Host: TmuxPlace:<nil> Delivery: Epoch: ConsumerStart:0 Plugin: PluginVersion: ClientInstanceID: Projects:[] RepositoryGap: unknown:map[]}, nats: key not found; want the live entry the bucket returned",
+      "C-4947-read-515.forcing.json"
+    ],
+    "members": [
+      "M099"
+    ]
+  },
+  {
+    "id": "C-4947-read-380",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAResultFromABucketSinceRecreatedIsDropped",
+      "read_test.go:415: Get(ses_a): nats: key not found",
+      "C-4947-read-380.forcing.json"
+    ],
+    "members": [
+      "M086"
+    ]
+  },
+  {
+    "id": "P-stale-fence-ttl",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate",
+      "registry_test.go:946: Get returned a session restored by a stale watcher update",
+      "P-stale-fence-ttl.forcing.json"
+    ],
+    "members": [
+      "A01"
+    ],
+    "original_recorded_text": "registry_test.go:869: Get returned a session restored by a stale watcher update"
+  },
+  {
+    "id": "G3-race-get-fields",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestRegistryReadsRaceWatchedWritesAndExpiry",
+      "expiry_test.go:178: Get(ses_race_",
+      "G3-race-get-fields.forcing.json"
+    ],
+    "members": [],
+    "original_recorded_text": "expiry_test.go:164: Get(ses_race_"
+  },
+  {
+    "id": "C-4947-legacy_keys-26",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem",
+      "legacy_keys_test.go:54: get the 12-byte session: nats: key not found",
+      "C-4947-legacy_keys-26.forcing.json"
+    ],
+    "members": [
+      "M072",
+      "M073"
+    ]
+  },
+  {
+    "id": "C-4947-reaper-223",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "5m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped",
+      "reaper_test.go:231: the pass reaped 0 records, want both past the horizon",
+      "C-4947-reaper-223.forcing.json"
+    ],
+    "members": [
+      "M152"
+    ]
+  },
+  {
+    "id": "G3-stored-seek-linear",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap",
+      "reaper_test.go:670: messages stored after the last registration = 0, want the 2 published after it",
+      "G3-stored-seek-linear.forcing.json"
+    ],
+    "members": [
+      "A04c",
+      "M162",
+      "M166"
+    ],
+    "original_recorded_text": "reaper_test.go:607: messages stored after the last registration = 0, want the 2 published after it"
+  },
+  {
+    "id": "C-4947-reaper-191",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "5m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassDeletesTheConsumerOfEveryRecordItDeleted",
+      "reaper_test.go:197: the pass reaped 0 records, want only ses_gone's",
+      "C-4947-reaper-191.forcing.json"
+    ],
+    "members": [
+      "M150"
+    ]
+  },
+  {
+    "id": "F-denied-open-delivery",
+    "base_class": "ISO-denied-open-delivery",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives",
+      "known_grant_test.go:133: the open returned after a request whose deadline, twice the open's ",
+      "F-denied-open-delivery.forcing.json"
+    ],
+    "members": [
+      "A05"
+    ],
+    "original_recorded_text": "known_test.go:390: the open returned after a request whose deadline, twice the open's "
+  },
+  {
+    "id": "C-4947-reaper-136",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "5m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassKeepsAnUnresponsiveRecordAndCountsTheGoneOne",
+      "reaper_test.go:141: the pass reaped 0 records, want only the one past the horizon",
+      "C-4947-reaper-136.forcing.json"
+    ],
+    "members": [
+      "M144"
+    ]
+  },
+  {
+    "id": "G3-known-opened-stale-stale",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestAStaleStoreLeavesTheCountsOutPastItsBound",
+      "known_stale_bound_test.go:51: the store reports itself open past the stale bound: a publish would count its recipients against a copy that stopped following its bucket",
+      "G3-known-opened-stale-stale.forcing.json"
+    ],
+    "members": [],
+    "original_recorded_text": "known_test.go:1058: the store reports itself open past the stale bound: a publish would count its recipients against a copy that stopped following its bucket"
+  },
+  {
+    "id": "C-4947-reaper_forms-48",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "5m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject",
+      "reaper_forms_test.go:54: the pass reaped 0 records, want the one past the horizon",
+      "C-4947-reaper_forms-48.forcing.json"
+    ],
+    "members": [
+      "M131"
+    ]
+  },
+  {
+    "id": "C-4947-read-664",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestTheLeaderRefreshAnswersAsRefreshDoes",
+      "read_test.go:698: RefreshFromLeader(ses_live) = {SessionID: Port:0 MachineID: Dir: Title: Capabilities:[] UpdatedAt:0 SelfSubscribed:false Host: TmuxPlace:<nil> Delivery: Epoch: ConsumerStart:0 Plugin: PluginVersion: ClientInstanceID: Projects:[] RepositoryGap: unknown:map[]}, read session ses_live from the bucket: context deadline exceeded; want the record the bucket holds",
+      "C-4947-read-664.forcing.json"
+    ],
+    "members": [
+      "M118"
+    ]
+  },
+  {
+    "id": "C-4947-reaper-311",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "5m",
+      "packages/envoy",
+      "internal/session",
+      "TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain",
+      "reaper_test.go:342: delete a key the bucket does not hold: read session ses_never_stored's record before deleting it: context deadline exceeded",
+      "C-4947-reaper-311.forcing.json"
+    ],
+    "members": [
+      "M161"
+    ]
+  },
+  {
+    "id": "C-4947-read-272",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestASessionDeletedDuringTheReadStaysGone",
+      "read_test.go:275: timed out waiting for observable state",
+      "C-4947-read-272.forcing.json"
+    ],
+    "members": [
+      "M083"
+    ]
+  },
+  {
+    "id": "G3-pass-noadopt",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestAPassAdoptsAMaximumAgeAnotherProcessSet",
+      "reaper_test.go:705: the maximum age in use after one pass = 1m0s, want the ",
+      "G3-pass-noadopt.forcing.json"
+    ],
+    "members": [
+      "M168"
+    ],
+    "original_recorded_text": "reaper_test.go:639: the maximum age in use after one pass = 1m0s, want the "
+  },
+  {
+    "id": "G3-get-found",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistry_TTLExpiry",
+      "registry_test.go:292: Get(ses_expiry) past its TTL = <nil>, want nats: key not found",
+      "G3-get-found.forcing.json"
+    ],
+    "members": [
+      "M011",
+      "M175",
+      "M176"
+    ],
+    "original_recorded_text": "registry_test.go:289: Get(ses_expiry) past its TTL = <nil>, want nats: key not found"
+  },
+  {
+    "id": "G3-known-opened-incomplete",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds",
+      "known_grant_test.go:342: the store reports its bucket open while its initial scan is still incomplete",
+      "G3-known-opened-incomplete.forcing.json"
+    ],
+    "members": [
+      "A07",
+      "M048"
+    ],
+    "original_recorded_text": "known_test.go:688: the store reports its bucket open while its initial scan is still incomplete"
+  },
+  {
+    "id": "G3-known-open-resend",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives",
+      "known_grant_test.go:124: the open sent the bucket's lookup 3 times, want once: the listener's start waits here before it opens /v1, and each lookup the server drops costs it the whole ",
+      "G3-known-open-resend.forcing.json"
+    ],
+    "members": [
+      "A05",
+      "M040",
+      "M041",
+      "M042",
+      "M044",
+      "M045",
+      "M046"
+    ],
+    "original_recorded_text": "known_test.go:390: the open sent the bucket's lookup 3 times, want once: the listener's start waits here before it opens /v1, and each lookup the server drops costs it the whole "
+  },
+  {
+    "id": "C-4947-reaper-279",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "5m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReapedSessionsStoredCountStartsAtItsLastRegistration",
+      "reaper_test.go:289: the pass reaped 0 records, want the one past the horizon",
+      "C-4947-reaper-279.forcing.json"
+    ],
+    "members": [
+      "M157"
+    ]
+  },
+  {
+    "id": "C-4947-legacy_keys-46",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem",
+      "legacy_keys_test.go:50: wait for the cache: context deadline exceeded",
+      "C-4947-legacy_keys-46.forcing.json"
+    ],
+    "members": [
+      "M074"
+    ]
+  },
+  {
+    "id": "C-4947-read-122",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept",
+      "read_test.go:189: timed out waiting for observable state",
+      "C-4947-read-122.forcing.json"
+    ],
+    "members": [
+      "M079"
+    ]
+  },
+  {
+    "id": "C-4947-read-423",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestARefreshOvertakenByAWatchAnswersTheBucketsEntry",
+      "read_test.go:447: timed out waiting for observable state",
+      "C-4947-read-423.forcing.json"
+    ],
+    "members": [
+      "M091"
+    ]
+  },
+  {
+    "id": "C-4947-read-436",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestARefreshOvertakenByAWatchAnswersTheBucketsEntry",
+      "read_test.go:460: timed out waiting for observable state",
+      "C-4947-read-436.forcing.json"
+    ],
+    "members": [
+      "M092"
+    ]
+  },
+  {
+    "id": "C-4947-read-489",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestARefreshTheFenceDropsAnswersTheBucketsEntry",
+      "read_test.go:514: timed out waiting for observable state",
+      "C-4947-read-489.forcing.json"
+    ],
+    "members": [
+      "M097"
+    ]
+  },
+  {
+    "id": "C-4947-read-497",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestARefreshTheFenceDropsAnswersTheBucketsEntry",
+      "read_test.go:522: timed out waiting for observable state",
+      "C-4947-read-497.forcing.json"
+    ],
+    "members": [
+      "M098"
+    ]
+  },
+  {
+    "id": "C-4947-read-602",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestARowPastItsLiveWindowReadsUnresponsiveThroughAReadAndItsSweep",
+      "read_test.go:628: timed out waiting for observable state",
+      "C-4947-read-602.forcing.json"
+    ],
+    "members": [
+      "M105"
+    ]
+  },
+  {
+    "id": "C-4947-read-616",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestABucketRecreatedWithAnotherTTLMovesTheExpiry",
+      "read_test.go:643: timed out waiting for observable state",
+      "C-4947-read-616.forcing.json"
+    ],
+    "members": [
+      "M109"
+    ]
+  },
+  {
+    "id": "C-4947-read-660",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestTheLeaderRefreshAnswersAsRefreshDoes",
+      "read_test.go:688: timed out waiting for observable state",
+      "C-4947-read-660.forcing.json"
+    ],
+    "members": [
+      "M117"
+    ]
+  },
+  {
+    "id": "C-4947-reaper-348",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "5m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap",
+      "reaper_test.go:400: messages stored after the last registration = 0, want the 2 published after it",
+      "C-4947-reaper-348.forcing.json"
+    ],
+    "members": [
+      "M162"
+    ]
+  },
+  {
+    "id": "C-4947-reaper-406",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "5m",
+      "packages/envoy",
+      "internal/session",
+      "TestAPassAdoptsAMaximumAgeAnotherProcessSet",
+      "reaper_test.go:418: timed out waiting for observable state",
+      "C-4947-reaper-406.forcing.json"
+    ],
+    "members": [
+      "M168"
+    ]
+  },
+  {
+    "id": "C-4947-reaper-59",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "5m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped",
+      "reaper_test.go:214: timed out waiting for observable state",
+      "C-4947-reaper-59.forcing.json"
+    ],
+    "members": [
+      "M129",
+      "M135",
+      "M137",
+      "M141",
+      "M146",
+      "M149",
+      "M151",
+      "M154",
+      "M159",
+      "M163"
+    ]
+  },
+  {
+    "id": "C-4947-reaper_forms-18",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "5m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject",
+      "reaper_forms_test.go:57: messages stored after the last registration = 1, want the 3 published for it in either form",
+      "C-4947-reaper_forms-18.forcing.json"
+    ],
+    "members": [
+      "M128"
+    ]
+  },
+  {
+    "id": "G3-known-noretention",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestKnownSessionsAnswerNoRecordPastTheRetention",
+      "known_test.go:275: Get answered a record older than the retention",
+      "G3-known-noretention.forcing.json"
+    ],
+    "members": [
+      "M039"
+    ],
+    "original_recorded_text": "known_test.go:269: Get answered a record older than the retention"
+  },
+  {
+    "id": "G3-lastseen-noretention",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestSetTTLMovesEveryCachedRowsDeadline",
+      "expiry_test.go:547: LastSeen after the cut took the row = 0, want its last heartbeat ",
+      "G3-lastseen-noretention.forcing.json"
+    ],
+    "members": [
+      "M033"
+    ],
+    "original_recorded_text": "expiry_test.go:533: LastSeen after the cut took the row = 0, want its last heartbeat "
+  },
+  {
+    "id": "G3-retention-below-ttl",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestLastSeenRetentionShorterThanTheTTLKeepsOneTTL",
+      "expiry_test.go:484: LastSeen(ses_deleted) ",
+      "G3-retention-below-ttl.forcing.json"
+    ],
+    "members": [],
+    "original_recorded_text": "expiry_test.go:470: LastSeen(ses_deleted) "
+  },
+  {
+    "id": "G3-retention-not-kept",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestLastSeenRetentionKeepsTheRecordAndFenceThatLong",
+      "expiry_test.go:429: LastSeen(ses_expired) ",
+      "G3-retention-not-kept.forcing.json"
+    ],
+    "members": [],
+    "original_recorded_text": "expiry_test.go:415: LastSeen(ses_expired) "
+  },
+  {
+    "id": "G3-read-keeps-fences",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestRevisionFencesStayBoundedAsSessionsComeAndGo",
+      "expiry_test.go:352: a completed read left fence 2",
+      "G3-read-keeps-fences.forcing.json"
+    ],
+    "members": [],
+    "original_recorded_text": "expiry_test.go:338: a completed read left fence 2"
+  },
+  {
+    "id": "G3-delete-fence-kept-old",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestRevisionFenceLeavesWithAReadAndAStaleReplayStaysAbsent",
+      "expiry_test.go:289: fence after the delete = 5 (held true), want 6",
+      "G3-delete-fence-kept-old.forcing.json"
+    ],
+    "members": [],
+    "original_recorded_text": "expiry_test.go:275: fence after the delete = 5 (held true), want 6"
+  },
+  {
+    "id": "G3-lastseen-expired-answered",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestExpiredLastSeenReadsZeroAndLeavesAtItsDeadline",
+      "cache_test.go:215: LastSeen(ses_lapsed) = ",
+      "G3-lastseen-expired-answered.forcing.json"
+    ],
+    "members": []
+  },
+  {
+    "id": "F-short-ttl-fixture",
+    "base_class": "ISO-short-ttl-fixture",
+    "entry": "goroot-replay.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "45s",
+      "--require",
+      "-test.timeout=45s",
+      "F-short-ttl-fixture",
+      "packages/envoy",
+      "internal/session",
+      "TestABucketRecreatedWithAnotherTTLMovesTheExpiry",
+      "read_test.go:706: the test binary's deadline leaves "
+    ],
+    "members": [
+      "A12"
+    ]
+  },
+  {
+    "id": "P-open-before-complete",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds",
+      "known_grant_test.go:342: the store reports its bucket open while its initial scan is still incomplete",
+      "P-open-before-complete.forcing.json"
+    ],
+    "members": [
+      "A07"
+    ],
+    "original_recorded_text": "known_test.go:688: the store reports its bucket open while its initial scan is still incomplete"
+  },
+  {
+    "id": "F-362-refresh",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistry_PutRefreshesTTL",
+      "registry_test.go:272: expected entry to still exist after TTL refresh, got: nats: key not found",
+      "F-362-refresh.forcing.json"
+    ],
+    "members": [
+      "M012",
+      "M013",
+      "M177",
+      "M178",
+      "M179"
+    ],
+    "original_recorded_text": "registry_test.go:269: expected entry to still exist after TTL refresh, got: nats: key not found"
+  },
+  {
+    "id": "MAIN-M176",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "5m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistry_TTLExpiry",
+      "registry_test.go:292: Get(ses_expiry) past its TTL = <nil>, want nats: key not found",
+      "MAIN-M176.forcing.json"
+    ],
+    "members": [
+      "M176"
+    ],
+    "original_recorded_text": "registry_test.go:289: Get(ses_expiry) past its TTL = <nil>, want nats: key not found"
+  },
+  {
+    "id": "F-362-waitfor-v17",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept",
+      "read_test.go:202: timed out waiting for observable state",
+      "F-362-waitfor-v17.forcing.json"
+    ],
+    "members": [
+      "M001",
+      "M081",
+      "M087",
+      "M089",
+      "M111",
+      "M180",
+      "M185",
+      "M186",
+      "M190",
+      "M193",
+      "M196"
+    ]
+  },
+  {
+    "id": "F-362-ttlexpiry",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistry_TTLExpiry",
+      "registry_test.go:239: expected entry to exist immediately: nats: key not found",
+      "F-362-ttlexpiry.forcing.json"
+    ],
+    "members": [
+      "M011",
+      "M175"
+    ],
+    "original_recorded_text": "registry_test.go:236: expected entry to exist immediately: nats: key not found"
+  },
+  {
+    "id": "F-362-ready-755",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate",
+      "registry_test.go:864: WaitForCacheReady: context deadline exceeded",
+      "F-362-ready-755.forcing.json"
+    ],
+    "members": [
+      "M006",
+      "M194"
+    ],
+    "original_recorded_text": "registry_test.go:787: WaitForCacheReady: context deadline exceeded"
+  },
+  {
+    "id": "F-362-ready-711",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue",
+      "registry_test.go:819: WaitForCacheReady: context deadline exceeded",
+      "F-362-ready-711.forcing.json"
+    ],
+    "members": [
+      "M005",
+      "M192"
+    ],
+    "original_recorded_text": "registry_test.go:742: WaitForCacheReady: context deadline exceeded"
+  },
+  {
+    "id": "F-362-ready-677",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistryWatcherEvictsMalformedValue",
+      "registry_test.go:784: WaitForCacheReady: context deadline exceeded",
+      "F-362-ready-677.forcing.json"
+    ],
+    "members": [
+      "M004",
+      "M187"
+    ],
+    "original_recorded_text": "registry_test.go:707: WaitForCacheReady: context deadline exceeded"
+  },
+  {
+    "id": "F-362-ready-623",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistry_RewatchRestartsStoppedWatcher",
+      "registry_test.go:728: wait for initial cache: context deadline exceeded",
+      "F-362-ready-623.forcing.json"
+    ],
+    "members": [
+      "M003",
+      "M184"
+    ],
+    "original_recorded_text": "registry_test.go:651: wait for initial cache: context deadline exceeded"
+  },
+  {
+    "id": "F-362-ready-569",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistryDeleteIf_DeletesTheSameInstancesEntry",
+      "registry_test.go:305: WaitForCacheReady: context deadline exceeded",
+      "F-362-ready-569.forcing.json"
+    ],
+    "members": [
+      "M002",
+      "M182"
+    ],
+    "original_recorded_text": "registry_test.go:299: WaitForCacheReady: context deadline exceeded"
+  },
+  {
+    "id": "C-4947-waitclosed",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestASessionRegisteredDuringTheReadIsKeptThroughTheSweep",
+      "read_test.go:235: timed out waiting for the read to deliver every record",
+      "C-4947-waitclosed.forcing.json"
+    ],
+    "members": [
+      "M076"
+    ]
+  },
+  {
+    "id": "C-4947-stopwatch-57",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestStopWatchIsFinal",
+      "stopwatch_test.go:64: wait for the session cache: context deadline exceeded",
+      "C-4947-stopwatch-57.forcing.json"
+    ],
+    "members": [
+      "M209"
+    ],
+    "original_recorded_text": "stopwatch_test.go:63: wait for the session cache: context deadline exceeded"
+  },
+  {
+    "id": "C-4947-stopwatch-40",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestStopWatchMakesNoRequestOfTheServer",
+      "stopwatch_test.go:46: StopWatch took ",
+      "C-4947-stopwatch-40.forcing.json"
+    ],
+    "members": [
+      "M208"
+    ],
+    "original_recorded_text": "stopwatch_test.go:45: StopWatch took "
+  },
+  {
+    "id": "C-4947-stopwatch-23",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestStopWatchMakesNoRequestOfTheServer",
+      "stopwatch_test.go:38: wait for the session cache: context deadline exceeded",
+      "C-4947-stopwatch-23.forcing.json"
+    ],
+    "members": [
+      "M206"
+    ],
+    "original_recorded_text": "stopwatch_test.go:37: wait for the session cache: context deadline exceeded"
+  },
+  {
+    "id": "C-4947-registry-784",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate",
+      "registry_test.go:876: wait for the rebuilt watcher: context deadline exceeded",
+      "C-4947-registry-784.forcing.json"
+    ],
+    "members": [
+      "M195"
+    ],
+    "original_recorded_text": "registry_test.go:799: wait for the rebuilt watcher: context deadline exceeded"
+  },
+  {
+    "id": "C-4947-registry-597",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistry_RewatchRestartsStoppedWatcher",
+      "registry_test.go:766: timed out waiting for observable state",
+      "C-4947-registry-597.forcing.json"
+    ],
+    "members": [
+      "M183"
+    ],
+    "original_recorded_text": "registry_test.go:689: timed out waiting for observable state"
+  },
+  {
+    "id": "C-4947-registry-543",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistryDeleteIf_KeepsAnotherInstancesEntry",
+      "registry_test.go:342: Get the kept entry: nats: key not found",
+      "C-4947-registry-543.forcing.json"
+    ],
+    "members": [
+      "M181"
+    ],
+    "original_recorded_text": "registry_test.go:336: Get the kept entry: nats: key not found"
+  },
+  {
+    "id": "C-4947-registry-175",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistry_PutWithoutClientInstanceIDClearsTheStoredOne",
+      "registry_test.go:203: get failed: nats: key not found",
+      "C-4947-registry-175.forcing.json"
+    ],
+    "members": [
+      "M174"
+    ],
+    "original_recorded_text": "registry_test.go:200: get failed: nats: key not found"
+  },
+  {
+    "id": "C-4947-registry-150",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistry_PutAndGetKeepsTheClientInstanceID",
+      "registry_test.go:171: get failed: nats: key not found",
+      "C-4947-registry-150.forcing.json"
+    ],
+    "members": [
+      "M173"
+    ],
+    "original_recorded_text": "registry_test.go:168: get failed: nats: key not found"
+  },
+  {
+    "id": "C-4947-registry-127",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistry_PutAndGetKeepsThePluginAndItsVersion",
+      "registry_test.go:147: get failed: nats: key not found",
+      "C-4947-registry-127.forcing.json"
+    ],
+    "members": [
+      "M172"
+    ],
+    "original_recorded_text": "registry_test.go:144: get failed: nats: key not found"
+  },
+  {
+    "id": "C-4947-registry-101",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistry_PutAndGet",
+      "registry_test.go:120: get failed: nats: key not found",
+      "C-4947-registry-101.forcing.json"
+    ],
+    "members": [
+      "M171"
+    ],
+    "original_recorded_text": "registry_test.go:117: get failed: nats: key not found"
+  },
+  {
+    "id": "G3-known-back-silent",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestTheStoreSaysItIsBackAfterARepairThroughAConnectionEvent",
+      "known_test.go:637: the repair the connection event made logged 0 lines saying the store is back, want one:",
+      "G3-known-back-silent.forcing.json"
+    ],
+    "members": [
+      "A09",
+      "M056"
+    ],
+    "original_recorded_text": "known_test.go:1004: the repair the connection event made logged 0 lines saying the store is back, want one:"
+  },
+  {
+    "id": "G3-legacy-nodelete",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem",
+      "legacy_keys_test.go:60: the bucket holds 2 keys (<nil>) after both deletes, want only ses_ordinary",
+      "G3-legacy-nodelete.forcing.json"
+    ],
+    "members": [
+      "M072",
+      "M073",
+      "M074"
+    ],
+    "original_recorded_text": "legacy_keys_test.go:58: the bucket holds 2 keys (<nil>) after both deletes, want only ses_ordinary"
+  },
+  {
+    "id": "G3-epoch-current",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestAResultFromABucketSinceRecreatedIsDropped",
+      "read_test.go:426: ses_a = \"old\" after the old bucket's answer, want the new bucket's",
+      "G3-epoch-current.forcing.json"
+    ],
+    "members": [
+      "M084",
+      "M085",
+      "M086"
+    ]
+  },
+  {
+    "id": "G3-fence-noexpiry",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestARefreshTheFenceDropsAnswersTheBucketsEntry",
+      "read_test.go:595: Refresh(ses_a) below the fence past its TTL = <nil>, want not found",
+      "G3-fence-noexpiry.forcing.json"
+    ],
+    "members": [
+      "M096",
+      "M097",
+      "M098",
+      "M099"
+    ]
+  },
+  {
+    "id": "G3-expiry-keeps-live-row",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestARowPastItsLiveWindowReadsUnresponsiveThroughAReadAndItsSweep",
+      "read_test.go:673: cache size after the expiry = 1, want ses_old gone at its deadline",
+      "G3-expiry-keeps-live-row.forcing.json"
+    ],
+    "members": [
+      "M101",
+      "M103",
+      "M105"
+    ]
+  },
+  {
+    "id": "G3-maxage-adopt",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestABucketRecreatedWithAnotherTTLMovesTheExpiry",
+      "read_test.go:733: TTL after the recreate = ",
+      "G3-maxage-adopt.forcing.json"
+    ],
+    "members": [
+      "M107",
+      "M108",
+      "M109",
+      "M110",
+      "M113"
+    ]
+  },
+  {
+    "id": "G3-leader-noexpiry",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestTheLeaderRefreshAnswersAsRefreshDoes",
+      "read_test.go:796: RefreshFromLeader(ses_live) past its deadline = <nil>, want nats: key not found",
+      "G3-leader-noexpiry.forcing.json"
+    ],
+    "members": [
+      "M115",
+      "M116",
+      "M117",
+      "M118"
+    ],
+    "original_recorded_text": "read_test.go:792: RefreshFromLeader(ses_live) past its deadline = <nil>, want nats: key not found"
+  },
+  {
+    "id": "G3-reap-oneform",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject",
+      "reaper_forms_test.go:64: messages stored after the last registration = 1, want the 3 published for it in either form",
+      "G3-reap-oneform.forcing.json"
+    ],
+    "members": [
+      "A04a",
+      "M128",
+      "M131"
+    ],
+    "original_recorded_text": "reaper_forms_test.go:56: messages stored after the last registration = 1, want the 3 published for it in either form"
+  },
+  {
+    "id": "G3-reap-uncond",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassDeletesARecordPastTheHorizonAndKeepsOneRegisteredSince",
+      "reaper_test.go:144: delete ses_back = true, want false",
+      "G3-reap-uncond.forcing.json"
+    ],
+    "members": [
+      "M136",
+      "M139"
+    ],
+    "original_recorded_text": "reaper_test.go:123: delete ses_back = true, want false"
+  },
+  {
+    "id": "G3-reap-unresponsive",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassKeepsAnUnresponsiveRecordAndCountsTheGoneOne",
+      "reaper_test.go:191: the pass reaped 2 records, want only the one past the horizon",
+      "G3-reap-unresponsive.forcing.json"
+    ],
+    "members": [
+      "M140",
+      "M144"
+    ],
+    "original_recorded_text": "reaper_test.go:165: the pass reaped 2 records, want only the one past the horizon"
+  },
+  {
+    "id": "G3-stored-cutoff-zero",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReapedSessionsStoredCountStartsAtItsLastRegistration",
+      "reaper_test.go:364: messages stored after the last registration = 5, want the 3 published after it",
+      "G3-stored-cutoff-zero.forcing.json"
+    ],
+    "members": [
+      "A04b",
+      "M120",
+      "M125",
+      "M126",
+      "M153",
+      "M157"
+    ],
+    "original_recorded_text": "reaper_test.go:317: messages stored after the last registration = 5, want the 3 published after it"
+  },
+  {
+    "id": "G3-stored-renewed-budget",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperStoredWalkKeepsOneAbsoluteBudgetAcrossReads",
+      "reaper_test.go:534: messages stored after the last registration at the at boundary = 2, want 1 without renewing the pass-wide budget",
+      "G3-stored-renewed-budget.forcing.json"
+    ],
+    "members": [],
+    "original_recorded_text": "reaper_test.go:479: messages stored after the last registration at the at boundary = 2, want 1 without renewing the pass-wide budget"
+  },
+  {
+    "id": "G3-reap-nojudge",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain",
+      "reaper_test.go:593: the pass deleted, counted and logged the record of a session that registered again",
+      "G3-reap-nojudge.forcing.json"
+    ],
+    "members": [
+      "M158",
+      "M161"
+    ],
+    "original_recorded_text": "reaper_test.go:535: the pass deleted, counted and logged the record of a session that registered again"
+  },
+  {
+    "id": "G3-unknown-drop",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestAHeartbeatKeepsARegistrationFieldThisBuildDoesNotKnow",
+      "registry_cas_test.go:140: future_field after the heartbeat = \"\", want {\"kept\":true}; stored map[capabilities:null dir:\"/work\" machine_id:\"box-a\" port:4242 projects:null session_id:\"ses_newer_build\" title:\"planner\" updated_at:",
+      "G3-unknown-drop.forcing.json"
+    ],
+    "members": []
+  },
+  {
+    "id": "G3-get-fields-port",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistry_PutAndGet",
+      "registry_test.go:156: expected port 13381, got 0",
+      "G3-get-fields-port.forcing.json"
+    ],
+    "members": [
+      "M171"
+    ],
+    "original_recorded_text": "registry_test.go:153: expected port 13381, got 0"
+  },
+  {
+    "id": "G3-get-fields-plugin",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistry_PutAndGetKeepsThePluginAndItsVersion",
+      "registry_test.go:185: got {SessionID:ses_plugin Port:0 MachineID:test-machine Dir: Title: Capabilities:[] UpdatedAt:",
+      "G3-get-fields-plugin.forcing.json"
+    ],
+    "members": [
+      "M172"
+    ],
+    "original_recorded_text": "registry_test.go:182: got {SessionID:ses_plugin Port:0 MachineID:test-machine Dir: Title: Capabilities:[] UpdatedAt:"
+  },
+  {
+    "id": "G3-get-fields-instance",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistry_PutAndGetKeepsTheClientInstanceID",
+      "registry_test.go:211: got {SessionID:ses_instance Port:0 MachineID:test-machine Dir: Title: Capabilities:[] UpdatedAt:",
+      "G3-get-fields-instance.forcing.json"
+    ],
+    "members": [
+      "M173"
+    ],
+    "original_recorded_text": "registry_test.go:208: got {SessionID:ses_instance Port:0 MachineID:test-machine Dir: Title: Capabilities:[] UpdatedAt:"
+  },
+  {
+    "id": "G3-instance-keep",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistry_PutWithoutClientInstanceIDClearsTheStoredOne",
+      "registry_test.go:245: got {SessionID:ses_instance_cleared Port:13381 MachineID:test-machine Dir: Title: Capabilities:[] UpdatedAt:",
+      "G3-instance-keep.forcing.json"
+    ],
+    "members": [
+      "M174"
+    ],
+    "original_recorded_text": "registry_test.go:242: got {SessionID:ses_instance_cleared Port:13381 MachineID:test-machine Dir: Title: Capabilities:[] UpdatedAt:"
+  },
+  {
+    "id": "G3-refresh-pinned",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistry_PutRefreshesTTL",
+      "registry_test.go:342: expected entry to still exist after TTL refresh, got: nats: key not found",
+      "G3-refresh-pinned.forcing.json"
+    ],
+    "members": [
+      "M012",
+      "M013",
+      "M177",
+      "M178",
+      "M179"
+    ],
+    "original_recorded_text": "registry_test.go:339: expected entry to still exist after TTL refresh, got: nats: key not found"
+  },
+  {
+    "id": "G3-deleteif-halfdecoded",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistryDeleteIf_DeletesAMalformedValueThatNamesAnotherInstance",
+      "registry_test.go:534: DeleteIf = kept for another client instance, want deleted for a value this build cannot read",
+      "G3-deleteif-halfdecoded.forcing.json"
+    ],
+    "members": [],
+    "original_recorded_text": "registry_test.go:528: DeleteIf = kept for another client instance, want deleted for a value this build cannot read"
+  },
+  {
+    "id": "G3-rewatch-noop",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistry_RewatchRestartsStoppedWatcher",
+      "registry_test.go:813: ping after rewatch: nats: connection closed",
+      "G3-rewatch-noop.forcing.json"
+    ],
+    "members": [
+      "M003",
+      "M183",
+      "M184"
+    ],
+    "original_recorded_text": "registry_test.go:736: ping after rewatch: nats: connection closed"
+  },
+  {
+    "id": "G3-put-unfenced",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue",
+      "registry_test.go:913: older write-through restored local entry: {SessionID:ses_revision Port:13381 MachineID:local-host Dir:/local Title: Capabilities:[] UpdatedAt:",
+      "G3-put-unfenced.forcing.json"
+    ],
+    "members": [
+      "M005",
+      "M191",
+      "M192"
+    ],
+    "original_recorded_text": "registry_test.go:836: older write-through restored local entry: {SessionID:ses_revision Port:13381 MachineID:local-host Dir:/local Title: Capabilities:[] UpdatedAt:"
+  },
+  {
+    "id": "G3-evict-nofence",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate",
+      "registry_test.go:946: Get returned a session restored by a stale watcher update",
+      "G3-evict-nofence.forcing.json"
+    ],
+    "members": [
+      "A01",
+      "M006",
+      "M194",
+      "M195"
+    ],
+    "original_recorded_text": "registry_test.go:869: Get returned a session restored by a stale watcher update"
+  },
+  {
+    "id": "G3-cleargap-drops",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp",
+      "republished_record_test.go:576: PutClearingGap over the standing writer's record wrote {SessionID:ses_clear_gap_cached Port:0 MachineID:edge-a Dir: Title:live Capabilities:[] UpdatedAt:0 SelfSubscribed:true Host: TmuxPlace:<nil> Delivery:consumer Epoch:e2 ConsumerStart:7 Plugin: PluginVersion: ClientInstanceID:instance-live Projects:[PRIV] RepositoryGap:relay-mark unknown:map[]}, want {SessionID:ses_clear_gap_cached Port:0 MachineID:edge-a Dir: Title:live Capabilities:[aside] UpdatedAt:0 SelfSubscribed:true Host: TmuxPlace:<nil> Delivery:consumer Epoch:e2 ConsumerStart:7 Plugin: PluginVersion: ClientInstanceID:instance-live Projects:[PRIV] RepositoryGap:relay-mark unknown:map[]}",
+      "G3-cleargap-drops.forcing.json"
+    ],
+    "members": [],
+    "original_recorded_text": "republished_record_test.go:558: PutClearingGap over the standing writer's record wrote {SessionID:ses_clear_gap_cached Port:0 MachineID:edge-a Dir: Title:live Capabilities:[] UpdatedAt:0 SelfSubscribed:true Host: TmuxPlace:<nil> Delivery:consumer Epoch:e2 ConsumerStart:7 Plugin: PluginVersion: ClientInstanceID:instance-live Projects:[PRIV] RepositoryGap:relay-mark unknown:map[]}, want {SessionID:ses_clear_gap_cached Port:0 MachineID:edge-a Dir: Title:live Capabilities:[aside] UpdatedAt:0 SelfSubscribed:true Host: TmuxPlace:<nil> Delivery:consumer Epoch:e2 ConsumerStart:7 Plugin: PluginVersion: ClientInstanceID:instance-live Projects:[PRIV] RepositoryGap:relay-mark unknown:map[]}"
+  },
+  {
+    "id": "G3-stop-notfinal",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestStopWatchIsFinal",
+      "stopwatch_test.go:108: the registry reports a failed watcher after StopWatch: session registry watcher stopped",
+      "G3-stop-notfinal.forcing.json"
+    ],
+    "members": [
+      "M209",
+      "M210"
+    ],
+    "original_recorded_text": "stopwatch_test.go:106: the registry reports a failed watcher after StopWatch: session registry watcher stopped"
+  },
+  {
+    "id": "MAIN-M061",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "5m",
+      "packages/envoy",
+      "internal/session",
+      "TestAStopEndsTheStoresRetry",
+      "known_test.go:682: the retry did not end at the stop within 1m0s",
+      "MAIN-M061.forcing.json"
+    ],
+    "members": [
+      "M061"
+    ],
+    "original_recorded_text": "known_test.go:972: the retry did not end at the stop within 1m0s"
+  },
+  {
+    "id": "MAIN-M055",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "5m",
+      "packages/envoy",
+      "internal/session",
+      "TestAMoveThatSucceedsEndsTheStoresRetry",
+      "known_test.go:595: the retry did not end after a move that succeeded within 1m0s",
+      "MAIN-M055.forcing.json"
+    ],
+    "members": [
+      "M055"
+    ],
+    "original_recorded_text": "known_test.go:800: the retry did not end after a move that succeeded within 1m0s"
+  },
+  {
+    "id": "MAIN-M056",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "5m",
+      "packages/envoy",
+      "internal/session",
+      "TestTheStoreSaysItIsBackAfterARepairThroughAConnectionEvent",
+      "known_test.go:650: the retry did not end after the connection event's repair within 1m0s",
+      "MAIN-M056.forcing.json"
+    ],
+    "members": [
+      "M056"
+    ],
+    "original_recorded_text": "known_test.go:855: the retry did not end after the connection event's repair within 1m0s"
+  },
+  {
+    "id": "C-4947-reaper-89",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "5m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassDeletesARecordPastTheHorizonAndKeepsOneRegisteredSince",
+      "reaper_test.go:95: delete ses_",
+      "C-4947-reaper-89.forcing.json"
+    ],
+    "members": [
+      "M139"
+    ]
+  },
+  {
+    "id": "G3-reap-consumer-all",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "--require",
+      "], want [ses_gone]: every record it kept keeps its consumer",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassDeletesTheConsumerOfEveryRecordItDeleted",
+      "reaper_test.go:256: the pass deleted the consumers of [ses_",
+      "G3-reap-consumer-all.forcing.json"
+    ],
+    "members": [
+      "M145",
+      "M150"
+    ],
+    "original_recorded_text": "reaper_test.go:224: the pass deleted the consumers of [ses_"
+  },
+  {
+    "id": "G3-reap-consumer-first",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "--require",
+      "], want [ses_one ses_two]: the record behind the first one is asked for too",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped",
+      "reaper_test.go:303: the pass asked for the consumers of [ses_",
+      "G3-reap-consumer-first.forcing.json"
+    ],
+    "members": [
+      "M129",
+      "M135",
+      "M137",
+      "M141",
+      "M146",
+      "M149",
+      "M151",
+      "M152",
+      "M154",
+      "M159",
+      "M163"
+    ],
+    "original_recorded_text": "reaper_test.go:262: the pass asked for the consumers of [ses_"
+  },
+  {
+    "id": "F-fence-drop-delivery",
+    "base_class": "ISO-fence-drop-delivery",
+    "entry": "late-verdict-replay.sh",
+    "working_directory": "packages/envoy",
+    "args": [
+      "--source",
+      "nats.go",
+      "F-fence-drop-delivery--nats.go.patch",
+      "--timeout",
+      "3m",
+      "--require",
+      "ORDERED CAPTURE: stall_ended stream=KV_envoy_sessions",
+      "--forbid",
+      "ORDERED CAPTURE ERROR:",
+      ".",
+      "internal/session",
+      "TestARefreshTheFenceDropsAnswersTheBucketsEntry",
+      "read_test.go:581: epoch 1, want the watcher still on the first bucket's epoch 0"
+    ],
+    "members": [
+      "A02"
+    ]
+  },
+  {
+    "id": "C-4947-known-277",
+    "base_class": "main",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives",
+      "known_grant_test.go:111: the open took ",
+      "C-4947-known-277.forcing.json"
+    ],
+    "members": [
+      "M040",
+      "M041",
+      "M042"
+    ],
+    "original_recorded_text": "known_test.go:415: the open took "
+  }
+]

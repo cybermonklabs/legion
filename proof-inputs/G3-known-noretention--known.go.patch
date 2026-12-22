@@ -1,0 +1,38 @@
+--- a/internal/session/known.go
++++ b/internal/session/known.go
+@@ -8,6 +8,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"sync"
+ 	"sync/atomic"
+@@ -22,6 +23,14 @@
+ 	"github.com/sjawhar/envoy/internal/kvwatch"
+ 	"github.com/sjawhar/envoy/internal/store"
+ )
++
++// forcingG3Once prints the G3-known-noretention forcing's marker once, the first time the forcing
++// runs (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-known-noretention") })
++}
+ 
+ // KnownSessionRetention is how long a session stays known after the last write of its record: a
+ // full registration, an interest change, a clean stop, the session reaper's write of a gone
+@@ -955,7 +964,11 @@
+ 	s.mu.RLock()
+ 	defer s.mu.RUnlock()
+ 	row, ok := s.records.Get(sessionID)
+-	if !ok || row.LastSeen < cutoff {
++	if ok && row.LastSeen < cutoff {
++		// G3-known-noretention: a record past the retention answers as one within it.
++		forcingG3Fired()
++	}
++	if !ok {
+ 		return knownRow{}, nil, false
+ 	}
+ 	return row, s.unknown[sessionID], true

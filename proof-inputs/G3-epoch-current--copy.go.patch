@@ -1,0 +1,33 @@
+--- a/internal/kvwatch/copy.go
++++ b/internal/kvwatch/copy.go
+@@ -1,9 +1,20 @@
+ package kvwatch
+ 
+ import (
++	"fmt"
+ 	"iter"
+ 	"maps"
++	"os"
++	"sync"
+ )
++
++// forcingG3Once prints the G3-epoch-current forcing's marker once, the first time the forcing runs
++// (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-epoch-current") })
++}
+ 
+ // Copy is one cache's in-memory copy of its bucket: its entries, the revision fence that keeps a
+ // delayed result from undoing a newer one, the marks of the read under way and the epoch that read
+@@ -224,7 +235,8 @@
+ // for the read under way when it may.
+ func (c *Copy[V]) current(w *Watcher, epoch uint64, key string) bool {
+ 	if w.Epoch() != epoch {
+-		return false
++		// G3-epoch-current: a result through a handle of an earlier epoch reaches the copy.
++		forcingG3Fired()
+ 	}
+ 	c.marks.mark(key)
+ 	return true

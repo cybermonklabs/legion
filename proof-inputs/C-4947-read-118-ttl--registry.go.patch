@@ -1,0 +1,36 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -1,6 +1,7 @@
+ package session
+ 
+ import (
++	"os"
+ 	"cmp"
+ 	"context"
+ 	"encoding/json"
+@@ -19,6 +20,13 @@
+ 	"github.com/sjawhar/envoy/internal/kvwatch"
+ 	"github.com/sjawhar/envoy/internal/store"
+ 	"github.com/sjawhar/envoy/listenerwire"
++)
++
++// The C-4947-read-118-ttl forcing (forced-run.sh): forcingPutOnce prints its marker once, and
++// forcingPutTaken is set by the Put it holds.
++var (
++	forcingPutOnce  sync.Once
++	forcingPutTaken atomic.Bool
+ )
+ 
+ // entryWriteLosses bounds the writes one write of a session's entry may lose (writeEntryAt's stop
+@@ -1136,6 +1144,11 @@
+ // count its writes on.
+ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
+ 	_, _, err := r.PutWithin(context.Background(), sessionID, entry, nil)
++	// C-4947-read-118-ttl: the first Put of ses_before returns 70 s after the bucket acknowledged it.
++	if err == nil && sessionID == "ses_before" && forcingPutTaken.CompareAndSwap(false, true) {
++		forcingPutOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-read-118-ttl") })
++		time.Sleep(70 * time.Second)
++	}
+ 	return err
+ }
+ 

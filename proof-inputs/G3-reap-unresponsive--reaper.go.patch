@@ -1,0 +1,39 @@
+--- a/internal/session/reaper.go
++++ b/internal/session/reaper.go
+@@ -11,6 +11,8 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+@@ -19,6 +21,14 @@
+ 	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/internal/metrics"
+ )
++
++// forcingG3Once prints the G3-reap-unresponsive forcing's marker once, the first time the forcing
++// runs (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-reap-unresponsive") })
++}
+ 
+ // reapStoredMessageCap is the read cap: it bounds the reads one walk makes on one subject, its
+ // seek's reads included (storedWalk). A reaped session's stored-message count walks each form of
+@@ -210,8 +220,11 @@
+ 	_, epoch := r.watcher.Handle()
+ 	var candidates []goneCandidate
+ 	for sessionID, cs := range r.cache.All() {
+-		if r.stateOf(cs.entry, now) != Gone {
++		if state := r.stateOf(cs.entry, now); state == Live {
+ 			continue
++		} else if state == Unresponsive {
++			// G3-reap-unresponsive: a record that is only unresponsive is judged gone.
++			forcingG3Fired()
+ 		}
+ 		candidates = append(candidates, goneCandidate{
+ 			sessionID: sessionID,
