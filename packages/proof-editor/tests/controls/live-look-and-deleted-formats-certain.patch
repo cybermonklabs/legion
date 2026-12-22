@@ -1,0 +1,40 @@
+--- a/packages/proof-editor/src/structural-carry-target.ts
++++ b/packages/proof-editor/src/structural-carry-target.ts
+@@ -315,11 +315,16 @@
+   let marks = marksKey({});
+   const own = new Map<string, unknown>();
+   let known: Set<string> | undefined;
++  let liveLook = false;
+   // The keys whose live value a format item of another writer than `replacer` set.
+   const foreign = new Set<string>();
+   let copyLook: Pick<TargetToken, "copyMarks" | "known"> | undefined;
+   const lookOfCopy = (): Pick<TargetToken, "copyMarks" | "known"> => {
+     if (copyLook !== undefined) return copyLook;
++    if (liveLook) {
++      copyLook = { copyMarks: marks };
++      return copyLook;
++    }
+     const values: Record<string, unknown> = {};
+     for (const [key, value] of own) {
+       if ((known === undefined || known.has(key)) && value !== null) values[key] = value;
+@@ -375,7 +380,7 @@
+       }
+     } else if (content instanceof Y.ContentDeleted) {
+       if (fresh && client === replacer) {
+-        known = new Set();
++        liveLook = true;
+         copyLook = undefined;
+       }
+       for (let at = 0; at < content.len; at++) {
+--- a/packages/proof-editor/src/structural-carry-read.ts
++++ b/packages/proof-editor/src/structural-carry-read.ts
+@@ -795,8 +795,7 @@
+     const { client, clock } = item.id;
+     if (content instanceof Y.ContentFormat) {
+       const counted =
+-        (shownBefore(reading, item) || formats.has(itemKey(item.id))) &&
+-        !Y.isDeleted(transaction.deleteSet, item.id);
++        shownBefore(reading, item) || formats.has(itemKey(item.id));
+       set(content.key, content.value, counted && client === replacer);
+     } else if (content instanceof Y.ContentString) {
+       const earlier = !addedBy(transaction, item) && !shownBefore(reading, item);

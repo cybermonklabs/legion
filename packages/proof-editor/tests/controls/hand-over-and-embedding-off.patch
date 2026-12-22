@@ -1,0 +1,20 @@
+--- a/packages/proof-editor/src/structural-carry-log.ts
++++ b/packages/proof-editor/src/structural-carry-log.ts
+@@ -280,7 +280,6 @@
+           restored.filter((each) => first.unpaired.has(each) || last.unpaired.has(each))
+         );
+       }
+-      this.handOver(reading, pairings);
+       if (!local) continue;
+       const windows = windowsByLook(restored);
+       for (const character of deleted) {
+--- a/packages/proof-editor/src/structural-carry-explain.ts
++++ b/packages/proof-editor/src/structural-carry-explain.ts
+@@ -100,7 +100,6 @@
+   let rest = logged;
+   let pairByOrder: ((window: LoggedWindow<Logged>) => OrderAnswer) | undefined;
+   if (members !== undefined) {
+-    rest = placeByEmbedding(unit, target, matches, replacer, logged, members, explain);
+     const memberAt = new Map(members.map((member, at): [string, number] => [itemKey(member), at]));
+     const loggedIds = new Set(logged.map(({ id }) => itemKey(id)));
+     pairByOrder = (window) =>

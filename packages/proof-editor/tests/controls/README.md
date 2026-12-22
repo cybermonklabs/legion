@@ -1,6 +1,6 @@
 # Controls of the structural-carry rows
 
-Each patch takes one mechanism away from the judge in `../structural-carry-collab.test.ts`, or, for `control-carry-v0n`, `bxb-pairs-by-content` and the controls of the last two tables, from the package's `src` (`control-carry-v0n`: the plugin passes no `frameDeleted` to `planCarry`; `bxb-pairs-by-content`: `explainLogged` pairs a logged character with an equal letter of the element by content, not by its own item).
+Each patch takes one mechanism away, from the judge in `../structural-carry-collab.test.ts` or from the package's `src`, as the paths in the patch say (`control-carry-v0n`: the plugin passes no `frameDeleted` to `planCarry`; `bxb-pairs-by-content`: `explainLogged` pairs a logged character with an equal letter of the element by content, not by its own item).
 A control holds where every row its pattern names fails with the patch applied.
 From the repository root:
 
@@ -120,6 +120,14 @@ git apply -R packages/proof-editor/tests/controls/<id>.patch
 | bxb-pairs-by-content | `Bob deletes the first b, Carol deletes the break` |
 | rewritten-over-dropped | `seed 28 needs seventh\|seed 332 needs rewritten over` |
 | retyped-dropped | `seed 1088 needs retyped\|a drop through unlike of the letter Bob typed again` |
+| copy-look-live | `in cbc Bob deletes b; Alice, stale, Tabs, then types an emphasized b before her copy of it` |
+| live-look-after-collected | `306.s shape\|976.s shape\|seed 306 needs formats rewritten\|seed 1008 needs formats rewritten` |
+| live-look-and-deleted-formats-certain | `Carol unbolds her copied a` |
+| equal-neighbour-by-place | `seed 66 needs equal neighbour` |
+| two-runs-one-dispatch | `structural edit seed 332$` |
+| carry-parts-own-undo-steps | `two runs, (shared\|local) undo` |
+| hand-over-off | `in xyazw Bob deletes a, then y, then z, beside a stale move of the item up as a cut and a paste, .* first, through the (sender\|room) relay` |
+| hand-over-and-embedding-off | `in xyazw Bob deletes a, then y, then z, beside a stale` |
 
 ## Rows of `tests/no-carry-reports.test.ts`
 

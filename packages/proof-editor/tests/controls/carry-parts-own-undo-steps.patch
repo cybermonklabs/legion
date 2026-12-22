@@ -1,0 +1,15 @@
+--- a/packages/proof-editor/src/structural-carry-plugin.ts
++++ b/packages/proof-editor/src/structural-carry-plugin.ts
+@@ -659,8 +659,10 @@
+     // Each run alone: given inserts at two places of one text in one dispatch, y-prosemirror can
+     // delete that Yjs text and write a new one, losing what another page wrote into it meanwhile.
+     this.marker.mark("carry", () => {
+-      const refusal = dispatchPartsAsOwnUndoStep(this.view, parts);
+-      if (refusal !== undefined) warnRefused(refusal);
++      for (const part of parts) {
++        const refusal = dispatchPartsAsOwnUndoStep(this.view, [part]);
++        if (refusal !== undefined) warnRefused(refusal);
++      }
+     });
+   }
+ }

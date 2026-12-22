@@ -1,0 +1,10 @@
+--- a/packages/proof-editor/src/structural-carry-log.ts
++++ b/packages/proof-editor/src/structural-carry-log.ts
+@@ -280,7 +280,6 @@
+           restored.filter((each) => first.unpaired.has(each) || last.unpaired.has(each))
+         );
+       }
+-      this.handOver(reading, pairings);
+       if (!local) continue;
+       const windows = windowsByLook(restored);
+       for (const character of deleted) {

@@ -1,0 +1,15 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -11304,11 +11304,7 @@
+         while (equal(first - 1)) first--;
+         while (equal(last + 1)) last++;
+         const item = bobItems.get(source);
+-        const deletedLook =
+-          item !== undefined &&
+-          aliceModel.slice(first, last + 1).some((each) => movedLetters.has(each))
+-            ? deletedLooks.get(item.id)
+-            : undefined;
++        const deletedLook: string | undefined = undefined;
+         const sourceAt = (k: number) => sources.get(aliceItems[k].id) ?? aliceItems[k].id;
+         const stood =
+           item === undefined ? -1 : aliceItems.findIndex((_, k) => sourceAt(k) === item.source);

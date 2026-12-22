@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/src/structural-carry-alignment.ts
++++ b/packages/proof-editor/src/structural-carry-alignment.ts
+@@ -68,7 +68,7 @@
+ 
+ /** `token`'s look as its writer wrote it: a copy token's as the copy wrote it. */
+ export function copyLook(token: TargetToken): string | undefined {
+-  return token.copyMarks ?? token.marks;
++  return token.marks;
+ }
+ 
+ /**

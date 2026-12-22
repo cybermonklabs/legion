@@ -1,0 +1,27 @@
+--- a/packages/proof-editor/src/structural-carry-parts.ts
++++ b/packages/proof-editor/src/structural-carry-parts.ts
+@@ -154,14 +154,23 @@
+     placed.sort((left, right) => left.offset - right.offset);
+     // Each run's place in the target once the runs before it are in.
+     const spans: [number, number][] = [];
++    const inserts: { nodes: readonly ProseMirrorNode[]; place: number }[] = [];
+     let added = 0;
+     for (const { nodes, offset } of placed) {
+       const length = nodes.reduce((sum, node) => sum + node.nodeSize, 0);
+       const place = offset + added;
+-      parts.push((state) => carry(state.tr.insert(blockIn(state, blockId).pos + 1 + place, nodes)));
++      inserts.push({ nodes, place });
+       spans.push([place, place + length]);
+       added += length;
+     }
++    if (inserts.length > 0) {
++      parts.push((state) => {
++        const start = blockIn(state, blockId).pos + 1;
++        const tr = state.tr;
++        for (const { nodes, place } of inserts) tr.insert(start + place, nodes);
++        return carry(tr);
++      });
++    }
+     if (caret === undefined && work.caret?.blockId === blockId && spans.length > 0) {
+       const { offset } = work.caret;
+       // A caret inside a run, or right after it, goes after the run, so the next letter lands
