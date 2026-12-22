@@ -28,4 +28,6 @@ jobs:
           git diff --stat
           test -s packages/envoy-client/src/__tests__/fixture-secrets.test.ts
       - uses: ./.github/actions/setup-bazel
+        with:
+          test-docker: 'true'
       - run: bazel test --config=ci --test_output=all //packages/envoy-client:bun_test
