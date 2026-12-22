@@ -354,6 +354,49 @@ func TestATakeKeepsTheWitnessOfAHoldEndedOnMain(t *testing.T) {
 	}
 }
 
+// An early merge to main of the task's own pull request puts its work on main too, so the task never
+// returns (R7, R12). Task a stands at its testing step and holds no completion, and its own pull
+// request #42 merges to main while its branch ranks no merged row. The merge keeps #42 as a's witness
+// (TakenMerge), at a direct observation (merge) and at a batch's trigger (merge_batch) alike. So its
+// tester's fail is refused as main's, and a stays at testing with its count of returns kept (the
+// fail-stands change of R7 turns that refusal into a fail that stands and a defect of the issue). The
+// control: a merge into another issue's branch is no merge of a's work, so it keeps no witness, and
+// the fail returns a to its implementation step.
+func TestAnEarlyOwnMergeToMainKeepsTheTaskOnMain(t *testing.T) {
+	t.Parallel()
+	key := PullRequestKey{Repo: "acme/widgets", Number: 42}
+	start := atPullRequest(atTesting(), heldPullRequest("h2"))
+	fails := testerReport(func(r *Report) {
+		r.Key, r.Verdict, r.Summary, r.Body = "tester-fail", VerdictFail, "tests fail", failBody
+	})
+	merged := heldPullRequest("h2")
+	merged.State = PullRequestMerged
+	for _, cause := range []string{CauseMerge, CauseMergeBatch} {
+		next, _ := Step(start, NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: merged, Cause: cause}))
+		if a := next.Tasks[0]; a.At != 3 || a.TakenMerge != key || !onMain(a) {
+			t.Errorf("%s: the early merge of #42 to main left task a at %d with taken merge %+v, on main %v; want it at 3, #42 its witness, on main",
+				cause, a.At, a.TakenMerge, onMain(a))
+		}
+		id := next.LastEffect + 1
+		failed, effects := Step(next, NewReport(400, fails))
+		if want := []Effect{refuse(id, 409, "FAILED_INPUTS_ON_MAIN", ownOnMainWords("a"))}; !reflect.DeepEqual(effects, want) ||
+			!reflect.DeepEqual(failed, refused(next, id)) {
+			t.Errorf("%s: the tester's fail of task a, on main, emitted\n%s\nand left a at %d with pass %d; want only the refusal of a failure that is main's, a at 3 with pass 0",
+				cause, encoded(effects), failed.Tasks[0].At, failed.Tasks[0].Pass)
+		}
+	}
+	stacked := heldPullRequest("h2")
+	stacked.State, stacked.MergedIntoIssueBase = PullRequestMerged, true
+	next, _ := Step(start, NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: stacked, Cause: CauseMerge}))
+	if a := next.Tasks[0]; a.TakenMerge != (PullRequestKey{}) || onMain(a) {
+		t.Errorf("a merge of #42 into another issue's branch left task a with taken merge %+v, on main %v; want no witness, off main", a.TakenMerge, onMain(a))
+	}
+	if failed, effects := Step(next, NewReport(400, fails)); failed.Tasks[0].At != 2 || failed.Tasks[0].Pass != 1 {
+		t.Errorf("after a merge into another issue's branch the tester's fail emitted %v and left a at %d with pass %d; want it returned to 2, pass 1",
+			effectKinds(effects), failed.Tasks[0].At, failed.Tasks[0].Pass)
+	}
+}
+
 // heldPullRequest is task a's pull request #42, open at head on the issue's own branch, whose
 // working copy is the issue's.
 func heldPullRequest(head string) PullRequest {
