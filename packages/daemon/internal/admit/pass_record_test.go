@@ -338,7 +338,7 @@ func applyThroughCompletion(t *testing.T, pool *pgxpool.Pool, admission *Admissi
 	t.Helper()
 	seedFixtureRank(t, pool, admission)
 	ctx := t.Context()
-	counted := countedFixturePool(pool)
+	counted := testpg.ForProject(pool)
 	routed, handlers := asTheDaemon(t, ctx, counted, id, fact, Handlers(record.NewStore(), acmeProject, admission.engine, admission))
 	result, err := intake.ApplyFact(ctx, counted, "api", id, routed, handlers...)
 	if err != nil || result.Refusal != nil {
