@@ -351,7 +351,7 @@ func priorityPageAllQuery(source issueListingSource) string {
 	       n.comp_owner_key, n.comp_mode, n.comp_reason, n.comp_ids, n.comp_unknown,
 	       ` + refs.IssueRepoColumnsOver(`n.res_repo`, `n.res_repo_too_deep`) + `,
 	       to_char(i.due_date, 'YYYY-MM-DD'),
-	       i.closed_at
+	       i.closed_at, ` + listingBacklogUnrequested + `
 	from (
 		select p.key, p.place,
 		       coalesce(blockers.keys, '{}') as blockers_keys,
@@ -398,7 +398,7 @@ func priorityPageAllQuery(source issueListingSource) string {
 	       ` + issueComponentsColumns + `,
 	       ` + reads.values.repoColumns + `,
 	       to_char(i.due_date, 'YYYY-MM-DD'),
-	       i.closed_at
+	       i.closed_at, ` + listingBacklogUnrequested + `
 	from (
 		select p.key, p.place, p.spec_id,
 		       coalesce(blockers.keys, '{}') as blockers_keys,
