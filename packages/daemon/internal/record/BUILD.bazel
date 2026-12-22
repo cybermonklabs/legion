@@ -191,6 +191,8 @@ go_test(
         "clear_left_pull_request_test.go",
         "clear_newest_merge_test.go",
         "close_comments_test.go",
+        "close_rules_test.go",
+        "close_unmerged_test.go",
         "close_wait_document_test.go",
         "close_wait_parse_test.go",
         "close_wait_pull_requests_test.go",
