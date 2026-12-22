@@ -91,12 +91,12 @@ var credentialWriters = map[string]map[string]credentialWriter{
 		"RevokeBrowserSessionsIn": {endsACredential, "ends every earlier browser session after logout, a failed membership check or a passkey deletion"},
 	},
 	"internal/dispatch/store/passkeys.go": {
-		"MakeLinkTx": {endsACredential, "replaces earlier unused links, which are never cached"},
-		"PgPasskeys.EnrollTx": {endsACredential, "spends the uncached enrollment link and records the new credential"},
-		"PgPasskeys.SignInTx": {makesOrConfirms, "records the credential's accepted use and confirms the account"},
-		"confirmPasskeySignInTx": {makesOrConfirms, "records the account's confirmation at sign-in"},
+		"MakeLinkTx":                 {endsACredential, "replaces earlier unused links, which are never cached"},
+		"PgPasskeys.EnrollTx":        {endsACredential, "spends the uncached enrollment link and records the new credential"},
+		"PgPasskeys.SignInTx":        {makesOrConfirms, "records the credential's accepted use and confirms the account"},
+		"confirmPasskeySignInTx":     {makesOrConfirms, "records the account's confirmation at sign-in"},
 		"PgPasskeys.ConfirmLockedTx": {makesOrConfirms, "renews confirmation after a successful listing recheck"},
-		"deletePasskeysTx": {endsACredential, "removes keys, clears confirmation and advances the browser session generation; the callers drop the login cache entry after commit"},
+		"deletePasskeysTx":           {endsACredential, "removes keys, clears confirmation and advances the browser session generation; the callers drop the login cache entry after commit"},
 	},
 }
 

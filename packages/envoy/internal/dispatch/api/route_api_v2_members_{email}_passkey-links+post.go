@@ -29,7 +29,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeDeployment, OAuthScopes: v2SettlesScope,
 		CreatesCredential: true, AnswerHoldsSecret: true,
 		CheckRequestKeyOnly: !s.deps.PasskeyLinksAvailable,
-		Shape: routeShape{Status: http.StatusCreated, Response: passkeyLinkAnswer{}},
+		Shape:               routeShape{Status: http.StatusCreated, Response: passkeyLinkAnswer{}},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, adminRequiredRefusal, passkeyDatabaseRefusal,
 			{Condition: apicode.MemberInputInvalid, Code: apicode.MemberInput},
 			{Condition: apicode.PasskeyEmailNotInvited, Code: apicode.PasskeyLinkNotInvited},
