@@ -635,10 +635,14 @@ func main() {
 	// boot rather than leaving an operator to read it out of a refusal. The launcher credential
 	// and the sign-in are minted and recorded only for a type whose provider names one. The
 	// entries BROKER_EXCHANGE_INTROSPECTORS binds mint tokens that the readers it names alone read
-	// back: listed callers, and the NATS auth service where an entry names nats.
+	// back: listed callers, and the NATS auth service where an entry names nats. The machine
+	// identities BROKER_PANE_REGISTRARS lists register their tmux panes' sessions at POST
+	// /v1/oauth/exchange/pane-sessions.
 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
-		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors}
+		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors,
+		PaneRegistrars: cfg.PaneRegistrars}
 	logIntrospectors(cfg)
+	slog.Info("pane-session registrars", "entries", len(cfg.PaneRegistrars))
 	// The hold of refused people (internal/cipher/hold) asks Dispatch through the exchange's own
 	// client, so the two share one cache of person answers and one call per person, and answers
 	// from what that client keeps in person_standing (projectClient.Keep, above) for when Dispatch

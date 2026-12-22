@@ -230,6 +230,11 @@ type ExchangeConfig struct {
 	// the entry whose principal the account's provider spells (ClaimIntrospectors). Nil binds no
 	// entry, and every reader reads every token back.
 	Introspectors map[identity.Account][]identity.Account
+	// PaneRegistrars is BROKER_PANE_REGISTRARS: the machine identities whose daemons may register
+	// pane sessions at POST /v1/oauth/exchange/pane-sessions (PaneRegistrar), each spelled as the
+	// setting names it and compared by its own kind's provider's principal. Nil lists none, so
+	// every registration is refused.
+	PaneRegistrars []identity.Account
 }
 
 // lifetimeClock is Clock, or the real clock where Clock is nil.
@@ -802,7 +807,10 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	var credentialID string
 	var signIn SignInState
 	launcher := p.launcher(subjectTokenType)
-	if asked && launcher == identity.LauncherMachine {
+	// A pane's trade under a pane session registration (session.Pane) mints and moves no launcher
+	// credential: the machine's own credential is its daemon's, and a pane's key never takes it,
+	// so its answer names none.
+	if asked && launcher == identity.LauncherMachine && !session.Pane {
 		credentialID, credential, err = p.machineCredential(txCtx, r, subjectTokenType, session)
 		if err != nil {
 			p.writeError(ctx, w, request, err)
@@ -1155,6 +1163,8 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	subjectTokenType := form.Get(FormSubjectTokenType)
 	name := form.Get(oauthwire.FormSession)
 	var claims exchange.Claims
+	// pane is a trade paneSession admitted under a pane session registration.
+	var pane bool
 	if subjectTokenType == tokenTypeAccessToken {
 		// A machine access token is the broker's own, so there is no issuer to check it against:
 		// the login that was issued it recorded the approver it acts for and the launcher
@@ -1197,10 +1207,23 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 		if err == nil {
 			// The raw subject token goes along for a decision that has another service review it
 			// again: a person's pod's, whose cluster reviews the very token traded.
-			claims, err = provider.Decide(identity.Trade{
+			trade := identity.Trade{
 				TokenType: subjectTokenType, Subject: subjectToken, Actor: actor, Session: name, Projects: projects,
 				Context: ctx, Token: form.Get("subject_token"),
-			})
+			}
+			claims, err = provider.Decide(trade)
+			if errors.Is(err, exchange.ErrSessionMismatch) {
+				// A pane of a box trading the box's machine identity under its role's session,
+				// admitted only for a live registration of that session bound to the proof's key;
+				// any other such trade keeps the refusal it was answered (paneSession).
+				paneClaims, admitted, paneErr := p.paneSession(ctx, provider, trade, session.GetDPoPJWKThumbprint())
+				if paneErr != nil {
+					return "", oauth2.ErrServerError.WithWrap(paneErr).WithDebugError(paneErr)
+				}
+				if admitted {
+					claims, err, pane = paneClaims, nil, true
+				}
+			}
 		}
 	}
 	if errors.Is(err, podperson.ErrClusterUnavailable) {
@@ -1244,7 +1267,7 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 		return "", oauth2.ErrInvalidRequest.WithHintf("A Dispatch sign-in is minted whole with its approved scopes and cannot trade for '%s'.", oauthwire.ScopeRead)
 	}
 	session.Subject, session.Username = claims.Principal, claims.Principal
-	session.Principal, session.Instance, session.Fleet = claims.Principal, claims.Instance, claims.Fleet
+	session.Principal, session.Instance, session.Fleet, session.Pane = claims.Principal, claims.Instance, claims.Fleet, pane
 	session.AccessLifetime = claims.Lifetime
 	if session.Extra == nil {
 		// A session read back out of a row that carried no extra claims has none to write on.
