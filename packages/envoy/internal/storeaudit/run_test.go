@@ -153,6 +153,10 @@ type result struct {
 	// records are the storeaudit pass's records, nil in the untagged pass.
 	records []siteRecord
 	outbox  []watchedEvent
+	// waitedEach are each start's lines that name a store, and remade the stores the first start's
+	// events deleted and made again.
+	waitedEach [][]string
+	remade     []string
 }
 
 // startReport is one start of a run's process.
@@ -254,7 +258,8 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 			failures = l.readiness(t, s, stop)
 		}
 		if i == 0 && !served.IsZero() {
-			res.Events = append(res.Events, c.drive(t, list, acc, r, l, s)...)
+			driven, remade := c.drive(t, list, acc, r, l, s)
+			res.Events, res.remade = append(res.Events, driven...), remade
 		}
 		if r.process.ServingPoint == "" {
 			select {
@@ -324,6 +329,7 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 		res.Starts = append(res.Starts, report)
 		startedAt = append(startedAt, s.began)
 		res.Waited = append(res.Waited, namingLines(s.Output.String(), stores)...)
+		res.waitedEach = append(res.waitedEach, namingLines(s.Output.String(), stores))
 		t.Logf("%s, its output's last lines:\n%s", name, lastLines(s.Output.String(), 60))
 	}
 	c.StopCallout(t)
@@ -521,11 +527,11 @@ func namingLines(out string, stores []string) []string {
 }
 
 // drive drives each event of the register that r's process's sites name and r drives, once its
-// first start serves, and answers each it drove: a failure names an event the rig has no driver
-// for.
-func (c *cluster) drive(t *testing.T, list storesites.List, acc *runAccount, r run, l *launch, s *started) []string {
+// first start serves, and answers each it drove, and each store an event deleted and made again,
+// which the process may then name as missing in that start: a failure names an event the rig has
+// no driver for.
+func (c *cluster) drive(t *testing.T, list storesites.List, acc *runAccount, r run, l *launch, s *started) (driven, remade []string) {
 	t.Helper()
-	var driven []string
 	for _, event := range list.Events {
 		if event.Process != r.process.Name || (r.drives != nil && !r.drives(event.Name)) {
 			continue
@@ -541,11 +547,12 @@ func (c *cluster) drive(t *testing.T, list storesites.List, acc *runAccount, r r
 			driven = append(driven, "ci-verification-read: "+ciVerificationRead(t, s))
 		case "ci-state-recreated":
 			driven = append(driven, "ci-state-recreated: "+c.recreateCIState(t, acc, s))
+			remade = append(remade, "KV_"+bus.CIStateBucket)
 		default:
 			t.Errorf("the register names the event %s of %s, which the rig has no driver for", event.Name, event.Process)
 		}
 	}
-	return driven
+	return driven, remade
 }
 
 // auditRole is the role the driven comment mentions.

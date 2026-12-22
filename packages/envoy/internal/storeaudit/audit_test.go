@@ -338,7 +338,8 @@ func eachSwitchedProcessNamesAStoreOnTheEmptyHub(t *testing.T, name string) {
 // theMakersMakeEveryNeededStore: on an account `envoy-infra buckets create`, the table's Apply and
 // the session listener filled with the variable unset, the process with the variable writes no
 // store, and in the untagged pass it opens each store it needs and waits for none, under each of
-// grants: no line of its output names a store it needs as missing or waited for.
+// grants: no line of its output names a store it needs as missing or waited for, but, in the first
+// start, a store one of its events deleted and made again (the ci-state-recreated event's).
 func theMakersMakeEveryNeededStore(t *testing.T, name string, grants []string) {
 	eachRun(t, name, grants, func(t *testing.T, c *cluster, list storesites.List, p storesites.Process, b build, grant string) {
 		acc := c.account(t)
@@ -361,8 +362,14 @@ func theMakersMakeEveryNeededStore(t *testing.T, name string, grants []string) {
 				t.Errorf("%s %s on the applied hub never requested %s, a store it needs", name, b, store)
 			}
 		}
-		for _, line := range waitedLines(res.Waited, needed) {
-			t.Errorf("%s %s on the applied hub named a store it needs as missing or waited for: %s", name, b, line)
+		for i, lines := range res.waitedEach {
+			stores := needed
+			if i == 0 {
+				stores = slices.DeleteFunc(slices.Clone(needed), func(store string) bool { return slices.Contains(res.remade, store) })
+			}
+			for _, line := range waitedLines(lines, stores) {
+				t.Errorf("%s %s on the applied hub named a store it needs as missing or waited for at start %d: %s", name, b, i+1, line)
+			}
 		}
 	})
 }
