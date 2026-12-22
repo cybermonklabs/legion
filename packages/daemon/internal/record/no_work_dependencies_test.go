@@ -2,6 +2,7 @@ package record
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -130,5 +131,77 @@ func TestMergeHistoryDoesNotBorrowTheBareBranchForNoWork(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestTreeClearKeepsTheEndedPullRequestsOfBothTasksAtTheirMerges(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, records := migratedStore(t), NewStore()
+	inTx(t, st, func(tx pgx.Tx) {
+		root := issueFixture(planIssue)
+		root.Parent = nil
+		child := issueFixture("LEGION-209")
+		child.Tree, child.Parent, child.Generation = root.Key, &root.Key, root.Generation-1
+		seedAt(t, tx, root, phase.Admitted)
+		seedAt(t, tx, child, phase.Admitted)
+
+		tasks := []PlanTask{
+			{Task: "build", State: TaskDone, Place: TaskPlace{Kind: PlaceStep, Position: 1}},
+			{Task: "ship-a", State: TaskRunning, Needs: []string{"build"}, Merges: true, Place: TaskPlace{Kind: PlaceMerge}},
+			{Task: "ship-b", State: TaskRunning, Needs: []string{"build"}, Merges: true, Place: TaskPlace{Kind: PlaceMerge}},
+			{Task: "ship-c", State: TaskRunning, Needs: []string{"build"}, Merges: true, Place: TaskPlace{Kind: PlaceRetro}},
+		}
+		steps := make([]PlanStep, len(tasks))
+		for i := range tasks {
+			tasks[i].Issue, tasks[i].Generation, tasks[i].PlanVersion = child.Key, child.Generation, 1
+			steps[i] = PlanStep{Issue: child.Key, Generation: child.Generation, Task: tasks[i].Task,
+				Position: 1, Role: "tester", Type: plan.TypeTesting}
+		}
+		steps[0].Role, steps[0].Type = "implementer", plan.TypeImplementation
+		putPlan(t, tx, PlanVersion{Issue: child.Key, Generation: child.Generation, Version: 1, ArtifactID: planAuthor,
+			Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}, tasks, steps)
+		for i, task := range tasks[1:] {
+			branch, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, child.Key, child.Generation, task.Task).ID)
+			must(t, err)
+			must(t, records.PutPullRequest(ctx, tx, PullRequest{
+				Issue: child.Key, Task: task.Task, Repo: child.Repo, Number: 41 + i, Branch: branch, Base: child.DefaultBranch,
+				State: PullRequestMerged, HeadSHA: "head-" + task.Task, MergeSHA: "merged-" + task.Task,
+				HeadUpdatedAt: planGivenAt, MergedAt: planGivenAt, Failing: []string{},
+			}))
+		}
+		_, err := records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation-1, nil)
+		must(t, err)
+		got := rowsText(t, tx, `select number::text from pull_requests where issue = $1 order by number`, child.Key)
+		if !slices.Equal(got, []string{"41", "42"}) {
+			t.Fatalf("pull requests after the tree clear = %v, want 41 and 42 at their merges, not 43 at its retro", got)
+		}
+	})
+}
+
+func TestPlanWorkKeepsLegacyAndCarriedNeedReadiness(t *testing.T) {
+	t.Parallel()
+	p := StoredPlan{Tasks: []PlanTask{
+		{Task: "carried", Merges: true, State: TaskPassed, EndedUnmerged: true},
+		{Task: "consumer", Needs: []string{"carried"}},
+		{Task: "unknown", Needs: []string{"missing"}},
+	}, Steps: map[string][]PlanStep{
+		"unknown": {{Type: plan.TypeTesting}},
+	}}
+	legacy := p.TaskWork()
+	if legacy.NeedsDone(&p.Tasks[1]) {
+		t.Fatal("legacy run starts on a passed but unfinished task")
+	}
+
+	p.TaskAttestations = true
+	current := p.TaskWork()
+	if !current.NeedsDone(&p.Tasks[1]) {
+		t.Fatal("attesting run waits for the merge of a carried unmerged task")
+	}
+	if current.NeedsDone(&p.Tasks[2]) {
+		t.Fatal("attesting run starts on an unknown need")
+	}
+	if current.NoWork("unknown") || current.NoWork("missing") {
+		t.Fatal("unknown need or missing task is classified as workless")
 	}
 }

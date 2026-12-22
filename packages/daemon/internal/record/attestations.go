@@ -151,53 +151,71 @@ func (p *StoredPlan) PlanAttesters() map[string][]PlanAttester {
 }
 
 // JoinInputs snapshots both the direct needs and the implementation inputs carried through
-// non-implementing needs, each once it stands passed for task (PassedFor). Empty heads are not
+// non-implementing needs, each once it stands passed for task. Empty heads are not
 // usable join inputs. A need with nothing to join contributes no input.
 func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
-	row := p.taskRow(task)
+	work := p.TaskWork()
+	return work.joinInputs(p.taskRow(task))
+}
+
+func (w *PlanWork) joinInputs(row *PlanTask) (map[string]string, bool) {
+	p := w.plan
 	if row == nil {
 		return nil, false
 	}
 	inputs := make(map[string]string, len(row.Needs))
-	work := p.workGraph()
-	for _, id := range slices.Concat(row.Needs, p.implementationInputs(row.Needs)) {
-		need := p.taskRow(id)
-		if need == nil {
-			return nil, false
-		}
-		empty, merges := joinNeed(&work, need)
-		if empty {
-			continue
-		}
-		if need.PassedHead == "" || !p.passedFor(task, need, merges) {
-			return nil, false
-		}
-		inputs[id] = need.PassedHead
-		if slices.Contains(row.Needs, id) && need.JoinedHead != "" && need.JoinedHead != need.PassedHead {
-			inputs["work:"+id] = need.JoinedHead
+	attests := p.attestsFrom(row.Task)
+	for i, ids := range [2][]string{row.Needs, p.implementationInputs(row.Needs)} {
+		for _, id := range ids {
+			if _, joined := inputs[id]; i == 1 && joined {
+				continue
+			}
+			need := p.taskRow(id)
+			if need == nil {
+				return nil, false
+			}
+			empty, merges := joinNeed(&w.graph, need)
+			if empty {
+				continue
+			}
+			if need.PassedHead == "" || !p.passedFor(need, merges, attests) {
+				return nil, false
+			}
+			inputs[id] = need.PassedHead
+			if i == 0 && need.JoinedHead != "" && need.JoinedHead != need.PassedHead {
+				inputs["work:"+id] = need.JoinedHead
+			}
 		}
 	}
 	return inputs, true
 }
 
-// PassedFor says whether the work of need stands passed for task, which reads it: its steps passed
-// (StepsPassed). Of a need that merges by itself (TaskMerges), a task that attests it (AttestedInputs)
-// reads it after its last step passed, even when the merge still waits for that attestation.
-// Any other task reads it only once it merged, and starts from the default branch (JoinOf).
-// A task that does not merge by itself is ready after its steps pass. That includes carried work
-// whose steps passed in an ended change but never merged.
-func (p *StoredPlan) PassedFor(task string, need PlanTask) bool {
-	if need.CarriedUnmerged() {
-		return true
+// NeedsDone reports whether this task can start. A run without task attestations waits for done,
+// not the earlier pass an attesting run can read before a merge.
+func (w *PlanWork) NeedsDone(task *PlanTask) bool {
+	p := w.plan
+	attests := p.attestsFrom(task.Task)
+	for _, id := range task.Needs {
+		need := p.taskRow(id)
+		if need == nil {
+			return false
+		}
+		if !p.TaskAttestations {
+			if need.State != TaskDone {
+				return false
+			}
+		} else if !need.CarriedUnmerged() && !p.passedFor(need, w.taskMerges(need), attests) {
+			return false
+		}
 	}
-	return p.passedFor(task, &need, p.TaskMerges(need))
+	return true
 }
 
-func (p *StoredPlan) passedFor(task string, need *PlanTask, merges bool) bool {
+func (p *StoredPlan) passedFor(need *PlanTask, merges bool, attests func(string) bool) bool {
 	if !merges || need.mergedByItself() {
 		return need.State.StepsPassed()
 	}
-	return p.attests(task, need.Task) && (need.State.StepsPassed() || p.atMergeGate(need))
+	return (need.State.StepsPassed() || p.atMergeGate(need)) && attests(need.Task)
 }
 
 // atMergeGate checks the position of a task already selected to merge by itself.
@@ -206,11 +224,18 @@ func (p *StoredPlan) atMergeGate(t *PlanTask) bool {
 		t.Place.Position == len(p.Steps[t.Task])
 }
 
-// attests says whether a step of task attests the task input (AttestedInputs).
-func (p *StoredPlan) attests(task, input string) bool {
-	return slices.ContainsFunc(p.Steps[task], func(step PlanStep) bool {
-		return slices.Contains(p.AttestedInputs(task, step.Position), input)
-	})
+func (p *StoredPlan) attestsFrom(task string) func(string) bool {
+	var targets []string
+	var read bool
+	return func(input string) bool {
+		if !read {
+			read = true
+			if row := p.taskRow(task); row != nil && p.TaskAttestations {
+				targets = p.AttestationTargets(*row)
+			}
+		}
+		return slices.Contains(targets, input)
+	}
 }
 
 // CarriedUnmerged says whether t, a need, was carried from an ended change whose work did not merge
@@ -226,12 +251,14 @@ func (t PlanTask) CarriedUnmerged() bool {
 // attests starts from the latest join inputs. For each task this step attests, it uses its latest
 // passed head.
 func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]string, bool) {
-	row, ok := p.TaskOf(task)
-	if !ok {
+	row := p.taskRow(task)
+	if row == nil {
 		return nil, false
 	}
+	work := p.TaskWork()
 	var inputs map[string]string
-	if p.Implements(task) {
+	implements := p.Implements(task)
+	if implements {
 		inputs = maps.Clone(row.JoinedInputs)
 		if inputs == nil {
 			inputs = map[string]string{}
@@ -243,14 +270,19 @@ func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]str
 		}
 	} else {
 		var ready bool
-		inputs, ready = p.JoinInputs(task)
+		inputs, ready = work.joinInputs(row)
 		if !ready {
 			return nil, false
 		}
 	}
 	for _, id := range p.AttestedInputs(task, position) {
-		input, _ := p.TaskOf(id)
-		if input.PassedHead == "" || id != task && !p.PassedFor(task, input) {
+		if !implements && inputs[id] != "" {
+			continue
+		}
+		input := p.taskRow(id)
+		// The step already selected this input for attestation.
+		if input == nil || input.PassedHead == "" ||
+			id != task && !p.passedFor(input, work.taskMerges(input), func(string) bool { return true }) {
 			return nil, false
 		}
 		inputs[id] = input.PassedHead

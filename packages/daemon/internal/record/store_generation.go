@@ -514,8 +514,10 @@ func (s *Postgres) keptAtMerge(ctx context.Context, tx pgx.Tx, tree string) (kep
 		case plan == nil && StandsIn(issue, phase.Merging):
 			atMerge = []string{""}
 		case plan != nil:
-			for _, task := range plan.Tasks {
-				if task.Place.Kind == PlaceMerge && task.State.RunningOrHeld() && plan.MergesTask(task.Task) {
+			work := plan.TaskWork()
+			for i := range plan.Tasks {
+				task := &plan.Tasks[i]
+				if task.Place.Kind == PlaceMerge && task.State.RunningOrHeld() && work.taskMerges(task) {
 					atMerge = append(atMerge, task.Task)
 				}
 			}

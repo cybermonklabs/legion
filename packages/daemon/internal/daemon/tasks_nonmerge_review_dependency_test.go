@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -123,6 +124,28 @@ Join a's work, write b.txt and merge both files to main.
 	}
 	waitsForA("the refused stale pass")
 	pass.Commit = fixed
+	var handoffsBefore []ownerStepsHandoff
+	if err := r.personRead("/api/v1/issues/"+r.key+"/handoffs", &handoffsBefore); err != nil {
+		t.Fatalf("read handoffs before moving the review branch: %v", err)
+	}
+	// Move the remote ref without a webhook so the reviewer still serves its original launch.
+	moved := r.repo.Commit(t, aBranch, map[string]string{"later.txt": "work pushed after review launch\n"}, "Move the branch under its reviewer")
+	if moved == fixed || r.repo.Head(t, aBranch) != moved {
+		t.Fatalf("the review branch did not move from %s to %s", fixed, moved)
+	}
+	if status, body := r.complete(reviewer, pass); status != http.StatusConflict || !strings.Contains(body, "ATTESTATION_OLD_HEAD") {
+		t.Fatalf("review of its launch head %s after the branch moved to %s = %d %s, want 409 ATTESTATION_OLD_HEAD", fixed, moved, status, body)
+	}
+	var handoffsAfter []ownerStepsHandoff
+	if err := r.personRead("/api/v1/issues/"+r.key+"/handoffs", &handoffsAfter); err != nil {
+		t.Fatalf("read handoffs after refusing the review: %v", err)
+	}
+	if !slices.Equal(handoffsAfter, handoffsBefore) {
+		t.Fatalf("the refused review changed the handoffs from %+v to %+v", handoffsBefore, handoffsAfter)
+	}
+	assertOrderedPlace(r, "a", 2)
+	waitsForA("the refused review after the branch moved")
+	r.git.Run(r.repo.Dir(), "git", "update-ref", "refs/heads/"+aBranch, fixed, moved)
 	if status, body := r.complete(reviewer, pass); status != http.StatusOK {
 		t.Fatalf("task a's passing branch review at %s = %d %s, want 200", fixed, status, body)
 	}

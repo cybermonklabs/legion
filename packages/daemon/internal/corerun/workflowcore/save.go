@@ -259,6 +259,7 @@ func recordRowOf(phases []record.PhaseRow, issue string, l line, at int64, role 
 // row, and the step moves it nowhere.
 func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, lines []line, was []workflow.Task, next workflow.State) (string, error) {
 	standing, awaiting := "", false
+	work := stored.TaskWork()
 	for _, task := range next.Tasks {
 		before, _ := taskIn(was, task.ID)
 		l, ok := lineOf(lines, task.ID)
@@ -276,7 +277,7 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, stor
 		}
 		if task.State == workflow.TaskRunning && l.task.Branch == "" &&
 			(task.At != before.At || task.Wait != before.Wait || task.State != before.State) &&
-			!stored.NoWork(l.task.Task) {
+			!work.NoWork(l.task.Task) {
 			if _, err := c.store.AssignTaskBranch(ctx, tx, l.task.ID); err != nil {
 				return "", err
 			}

@@ -31,8 +31,7 @@ func (e *Engine) technicalReviewReadOwed(s TaskScope, reviewer record.PhaseRow, 
 // false where that task's reviewer's step does not run where it stands (TaskScope.reviewOpen: in
 // reviewing, or at a join whose reviewer's step runs) or the record holds no issue of pr. The task's
 // scope (pullRequestScopeIn) selects the task whose branch pr is on, else the task that merges.
-// taskReviewer reads the role's row where that task stands, as mergeability weighs the conflict
-// it confirms. A legacy review without a plan reads the role's row of no step.
+// Mergeability weighs the conflict against that task's review report, even after its worker ends.
 func ConflictReviewer(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (record.PhaseRow, bool, error) {
 	issue, err := store.Issue(ctx, tx, pr.Issue)
 	if err != nil || issue == nil {
@@ -46,16 +45,14 @@ func ConflictReviewer(ctx context.Context, store record.Store, tx pgx.Tx, pr rec
 	if err != nil {
 		return record.PhaseRow{}, false, err
 	}
-	at, _ := s.conflictReadStanding()
-	if !s.reviewOpenAt(at) {
+	if !s.reviewOpen() {
 		return record.PhaseRow{}, false, nil
 	}
 	rows, err := store.Phases(ctx, tx, issue.Key)
 	if err != nil {
 		return record.PhaseRow{}, false, err
 	}
-	_, row := taskReviewer(s, rows)
-	return row, true, nil
+	return phaseRowIn(rows, s.issue, s.walk, claim.RoleReviewer), true, nil
 }
 
 func reviewDecisionCopy(decision *record.ReviewDecision) record.ReviewDecision {

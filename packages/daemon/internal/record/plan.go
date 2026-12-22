@@ -688,16 +688,22 @@ func (p *StoredPlan) VerifyingTask() (string, bool) {
 // head, and the task's join branch (JoinBranchOf) for any other. A task the plan does not hold, or
 // a need of the task it does not hold, is an error naming it.
 func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
-	task, ok := p.TaskOf(id)
-	if !ok {
+	work := p.TaskWork()
+	return work.BaseOf(issue, id)
+}
+
+// BaseOf reads the task's pull request base using this plan's shared work classification.
+func (w *PlanWork) BaseOf(issue Issue, id string) (string, error) {
+	task := w.plan.taskRow(id)
+	if task == nil {
 		return "", fmt.Errorf("the base of task %s of %s: its plan holds no such task", id, issue.Key)
 	}
-	join, err := p.JoinOf(issue, task)
+	join, err := w.joinOf(issue, task)
 	if err != nil {
 		return "", err
 	}
 	switch {
-	case len(join.Needs) == 0 || p.TaskMerges(task) || !p.Implements(id):
+	case len(join.Needs) == 0 || !w.plan.Implements(id) || w.taskMerges(task):
 		return issue.DefaultBranch, nil
 	case !join.OnJoinBranch:
 		return join.Needs[0].BranchOf(issue.Key), nil
@@ -727,10 +733,14 @@ type Join struct {
 // never on its own branch, which GitHub may have deleted with the merge. A need the plan does not
 // hold is an error naming it.
 func (p StoredPlan) JoinOf(issue Issue, task PlanTask) (Join, error) {
+	work := p.TaskWork()
+	return work.joinOf(issue, &task)
+}
+
+func (w *PlanWork) joinOf(issue Issue, task *PlanTask) (Join, error) {
 	var join Join
-	work := p.workGraph()
 	for _, name := range task.Needs {
-		need := p.taskRow(name)
+		need := w.plan.taskRow(name)
 		if need == nil {
 			return Join{}, fmt.Errorf("the join of task %s of %s: it needs %s, which its plan holds no task of", task.Task, issue.Key, name)
 		}
@@ -738,7 +748,7 @@ func (p StoredPlan) JoinOf(issue Issue, task PlanTask) (Join, error) {
 			join.Needs = append(join.Needs, *need)
 			continue
 		}
-		empty, merges := joinNeed(&work, need)
+		empty, merges := joinNeed(&w.graph, need)
 		switch {
 		case empty:
 		case merges && need.mergedByItself():

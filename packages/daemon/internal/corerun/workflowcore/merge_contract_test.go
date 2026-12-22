@@ -147,7 +147,7 @@ func TestAssignmentKeepsAReviewOnItsPullRequest(t *testing.T) {
 					AssignedBy: "legion-legion-legion-208-architect", AssignedAt: epoch.Add(-time.Minute)})
 			})
 			report := workflow.NewReport(workflowcore.TimeOf(epoch), workflow.Report{
-				Key: "review", Task: "a", Role: workflow.Reviewer, OwnClaim: true, Generation: 7,
+				Key: "review", Task: "a", Role: workflow.Reviewer, OwnClaim: true, Generation: 7, Serving: 7,
 				Commit: head, Verdict: workflow.VerdictPass, Body: "Reviewed the assigned work",
 				Record: "review-handoff", Session: "ses-reviewer",
 			})
@@ -155,9 +155,38 @@ func TestAssignmentKeepsAReviewOnItsPullRequest(t *testing.T) {
 			if len(loaded.Tasks) != 1 || loaded.Tasks[0].At != 1 || loaded.PullRequest.State != "" {
 				t.Fatalf("fixture has %d tasks or the wrong initial review (pull request %+v)", len(loaded.Tasks), loaded.PullRequest)
 			}
-			next, _ := workflow.Step(loaded, report)
+			next, effects := workflow.Step(loaded, report)
 			if got := next.Tasks[0].At; got != tc.wantAt {
-				t.Fatalf("review moved to %d, want %d", got, tc.wantAt)
+				t.Fatalf("review moved to %d, want %d (effects: %+v)", got, tc.wantAt, effects)
+			}
+		})
+	}
+}
+
+func TestTheLoaderDistinguishesMissingPlanStepsFromNoWork(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		roles []string
+		work  bool
+	}{
+		{name: "legacy task with no step rows", work: true},
+		{name: "explicit testing only", roles: []string{"tester"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, phase.Admitted, nil)
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				return putContractPlan(ctx, tx, true, contractTask{id: "a", roles: tc.roles})
+			})
+			s := r.load(workflow.Event{})
+			if len(s.Tasks) != 1 {
+				t.Fatalf("the loader read %d tasks, want the one stored task", len(s.Tasks))
+			}
+			task := s.Tasks[0]
+			if !task.OwnWorkKnown || task.OwnWork != tc.work || workflow.Merges(task) != tc.work {
+				t.Fatalf("task %s: work=%t (known=%t), merges=%t; want known work=%t and merges=%t",
+					task.ID, task.OwnWork, task.OwnWorkKnown, workflow.Merges(task), tc.work, tc.work)
 			}
 		})
 	}

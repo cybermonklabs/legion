@@ -11,17 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// needsDone says whether each need finished its own steps for task (record.StoredPlan.PassedFor):
-// a need that merges by itself has merged, unless task attests it, and any other need's steps
-// passed. Runs admitted before attestation retain the earlier rule, which requires final done.
+// needsDone reads one task's readiness for a restart.
 func needsDone(stored *record.StoredPlan, task record.PlanTask) bool {
-	for _, need := range task.Needs {
-		row, ok := stored.TaskOf(need)
-		if !ok || !stored.TaskAttestations && row.State != record.TaskDone || stored.TaskAttestations && !stored.PassedFor(task.Task, row) {
-			return false
-		}
-	}
-	return true
+	work := stored.TaskWork()
+	return work.NeedsDone(&task)
 }
 
 // tasksWaitingOn is each task of stored, the plan of a run, that needs task, directly or through
@@ -105,8 +98,10 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return nil
 	}
 	var ready []string
-	for _, row := range stored.Tasks {
-		if row.State == record.TaskWaiting && needsDone(stored, row) {
+	work := stored.TaskWork()
+	for i := range stored.Tasks {
+		row := &stored.Tasks[i]
+		if row.State == record.TaskWaiting && work.NeedsDone(row) {
 			ready = append(ready, row.Task)
 		}
 	}

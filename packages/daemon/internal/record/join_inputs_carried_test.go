@@ -134,7 +134,7 @@ func TestACarriedTaskReworkedAtANewHeadIsAnInput(t *testing.T) {
 			reworked.State, reworked.PassedHead, reworked.EndedUnmerged)
 	}
 	// The shared fixture's a says it merges by itself, and x, which does not attest it, would wait for
-	// that merge (PassedFor); here a merges nothing by itself, so x joins it at its pass.
+	// that merge. Here a merges nothing by itself, so x joins it at its pass.
 	reworked.Merges = false
 	stored := &StoredPlan{TaskAttestations: true,
 		Tasks: []PlanTask{reworked, {Task: "x", Needs: []string{"a"}, State: TaskRunning}, {Task: "t", Needs: []string{"a"}, Attests: []string{"a"}, State: TaskRunning}},

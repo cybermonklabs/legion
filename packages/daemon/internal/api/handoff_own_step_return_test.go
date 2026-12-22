@@ -24,6 +24,7 @@ import (
 // starts the step again with that report; the carrier reads the report from the row the entry
 // cleared. Task a tests joined implementation work and stands at step 2 with a pull request open.
 // Task z also runs next. Replaying the report must not return a twice.
+// Reading the report only after the entry clears its row would refuse the valid completion.
 func TestAFailAtAStepWithNoEarlierImplementationStepReturnsTheTaskToItOnce(t *testing.T) {
 	const key = "LEGION-208"
 	roles := plan.BuiltinRoles()

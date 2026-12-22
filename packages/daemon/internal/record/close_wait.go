@@ -270,6 +270,23 @@ type CheckWait struct {
 	Commit string
 }
 
+const (
+	comparedNothingNotMerged     = "not_merged"
+	comparedNothingNoPullRequest = "no_pull_request_or_branch"
+)
+
+// MissingMergeBasis reports a wait that a check run cannot resolve until a comparison basis exists.
+func (w CheckWait) MissingMergeBasis() bool {
+	if w.State != CheckStateNoResult {
+		return false
+	}
+	switch w.Reason {
+	case comparedNothingNotMerged, comparedNothingNoPullRequest, dispatch.PassStandsReasonNoPullRequestOnBranches:
+		return true
+	}
+	return false
+}
+
 // CheckReadAnswer is what one read of Dispatch's states for an issue's close answered, the layout
 // CheckRead.Answer keeps it in. Results is GET /api/v1/issues/{key}/results with no query.
 // AtMergeHead is the same route asked at the recorded merge's final head (?at=<merge_head>), made
@@ -477,7 +494,7 @@ func (f CloseFacts) freshAnswer() (CheckReadAnswer, bool) {
 //
 // A check of another class is not fresh.
 func (f CloseFacts) checkForClose(check dispatch.CheckBlock, answer CheckReadAnswer) (CheckWait, bool) {
-	withoutMerge := f.Merge == (Merge{}) && len(f.Merges) == 0
+	withoutMerge := !f.Merge.Merged() && len(f.Merges) == 0
 	if withoutMerge {
 		if wait, missing := checkWithoutMergeBasis(check); missing {
 			return wait, true
@@ -540,11 +557,11 @@ func checkWithoutMergeBasis(check dispatch.CheckBlock) (CheckWait, bool) {
 	why := check.ComparedNothing
 	switch check.When {
 	case dispatch.CheckAfterMerge:
-		if why != "not_merged" {
+		if why != comparedNothingNotMerged {
 			return CheckWait{}, false
 		}
 	case dispatch.CheckBeforeMerge:
-		if why != "no_pull_request_or_branch" && why != dispatch.PassStandsReasonNoPullRequestOnBranches {
+		if why != comparedNothingNoPullRequest && why != dispatch.PassStandsReasonNoPullRequestOnBranches {
 			return CheckWait{}, false
 		}
 	default:

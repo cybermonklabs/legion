@@ -741,6 +741,7 @@ func (e *Engine) startedTasksMoved(issue record.Issue, fact intake.PlanGiven, gi
 		}
 	}
 	proposed := attestsForComparison(fact.Plan, &next)
+	heldWork, nextWork := given.stored.TaskWork(), next.TaskWork()
 	var reasons []plan.Refusal
 	for _, task := range started {
 		// Use the steps the version would actually store, including steps of new attesters.
@@ -748,15 +749,15 @@ func (e *Engine) startedTasksMoved(issue record.Issue, fact intake.PlanGiven, gi
 			reasons = append(reasons, plan.RunningTaskChanged(task.Task))
 			continue
 		}
-		before, err := given.stored.BaseOf(issue, task.Task)
+		before, err := heldWork.BaseOf(issue, task.Task)
 		if err != nil {
 			return nil, err
 		}
-		after, err := next.BaseOf(issue, task.Task)
+		after, err := nextWork.BaseOf(issue, task.Task)
 		if err != nil {
 			return nil, err
 		}
-		if before != after && given.stored.MergesTask(task.Task) == next.MergesTask(task.Task) {
+		if before != after && heldWork.MergesTask(task.Task) == nextWork.MergesTask(task.Task) {
 			reasons = append(reasons, plan.Refusal{Task: task.Task, Reason: fmt.Sprintf(
 				"task %s has started on the base %s, and this version would base it on %s: stop it with stop_task before you change its base.",
 				task.Task, before, after)})

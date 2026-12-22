@@ -81,6 +81,7 @@ func seedCoderHandoff(t *testing.T, pool *store.Pool) {
 
 // Both reads must recognize the handoff from a custom implementation role, not only
 // from the built-in implementer.
+// A read keyed to the issue-wide branch or the built-in role misses the coder's report.
 func TestAMissingPullRequestOfACustomImplementationStepIsTold(t *testing.T) {
 	t.Parallel()
 	const issue, branch = "CAPTURE-1", "legion/CAPTURE-1.a"

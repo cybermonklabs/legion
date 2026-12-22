@@ -23,8 +23,7 @@ import (
 // request still needs it, while a's is of a round that stands in no review. A plan of one task
 // reads its running step's own row too (taskReviewer, record.RoleRowAt): here a's step at place 3,
 // whose reviewer reviewed another head, not the reviewer's row now, which is the row of a step a
-// later version took off a's line and holds the conflicting head. A run with no plan rows weighs
-// the reviewer's row now at the issue's phase, as before.
+// later version took off a's line and holds the conflicting head.
 //
 // The fault it catches is the head weighed against another task's or removed step's report.
 // The control is taskReviewer selecting the reviewer row with the highest Entry in rows instead
@@ -87,41 +86,88 @@ func TestAConflictingHeadIsWeighedAgainstTheReviewerOfItsOwnTask(t *testing.T) {
 		}
 	})
 
-	t.Run("a run with no plan rows", func(t *testing.T) {
+	t.Run("a migrated review with a stale copy", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
 		records := record.NewStore()
-		issue := record.Issue{Key: roundKey, Tree: roundKey, Project: "legion", Phase: phase.Reviewing, Generation: 1,
+		issue := record.Issue{Key: roundKey, Tree: roundKey, Project: "legion", Generation: 1,
 			Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Status: "needs_review"}
+		// The step-runs migration gives an active legacy review this default task at step 4.
+		seedAt(t, pool, issue, phase.Reviewing)
+		place := record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 4}
+		run := seedRunAt(t, pool, roundKey, issue.Generation, place, wakeTokenOf(t, roundKey, claim.RoleReviewer),
+			record.RunEntry{Entry: 1}, stepClock, false)
+		if at, ok := run.Phase(); !ok || at != phase.Reviewing || run.Mark != record.RunEnded {
+			t.Fatalf("the stored review run stands at %s (known %t) with mark %s, want reviewing and ended", at, ok, run.Mark)
+		}
+		execSQL(t, pool, `update issues set phase = 'testing' where key = $1`, roundKey)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			if err := records.PutStanding(t.Context(), tx, issue, record.PhaseCopy{Phase: issue.Phase}); err != nil {
-				return err
-			}
+			ctx := t.Context()
 			pr := pull("legion/" + roundKey)
-			at, hold, _, _, _, ok, err := StandingOfPullRequest(t.Context(), records, tx, pr)
+			at, hold, _, _, gotPlace, ok, err := StandingOfPullRequest(ctx, records, tx, pr)
 			if err != nil {
 				return err
 			}
-			if !ok || at != phase.Reviewing || hold != nil {
-				t.Errorf("legacy pull request standing = %s, hold %+v, found %t, want reviewing without a hold", at, hold, ok)
+			if !ok || at != phase.Reviewing || hold != nil || gotPlace != stepPlace(4) {
+				t.Errorf("standing with a testing copy = %s, hold %+v, place %+v, found %t, want reviewing at step 4 without a hold",
+					at, hold, gotPlace, ok)
 			}
 			for _, tc := range []struct {
 				head   string
 				needed bool
 			}{{"earlier", false}, {"conflicting", true}} {
-				if err := records.PutPhase(t.Context(), tx, reviewed("", 0, 0, tc.head)); err != nil {
+				if err := records.PutPhase(ctx, tx, reviewed(defaultTask, 4, 0, tc.head)); err != nil {
 					return err
 				}
 				reviewing, needed := weigh(t, records, tx, pr)
 				if !reviewing || needed != tc.needed {
-					t.Errorf("with the legacy review at %s, %s's pull request reviews %t and needs the whole answer %t, want true and %t",
-						tc.head, roundKey, reviewing, needed, tc.needed)
+					t.Errorf("with the migrated review at %s, the pull request reviews %t and needs the whole answer %t, want true and %t",
+						tc.head, reviewing, needed, tc.needed)
+				}
+			}
+			return nil
+		})
+	})
+
+	t.Run("a planless issue with a stale review copy", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		records := record.NewStore()
+		issue := record.Issue{Key: roundKey, Tree: roundKey, Project: "legion", Generation: 1,
+			Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Status: "todo"}
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			ctx := t.Context()
+			if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Admitted}); err != nil {
+				return err
+			}
+			if err := records.PutPhase(ctx, tx, reviewed("", 0, 0, "conflicting")); err != nil {
+				return err
+			}
+			pr := pull("legion/" + roundKey)
+			for _, copy := range []record.PhaseCopy{
+				{Phase: phase.Reviewing},
+				{Phase: phase.Held, Hold: &record.Hold{From: phase.Reviewing, Reason: record.HoldEscalated}},
+			} {
+				if err := records.PutStanding(ctx, tx, issue, copy); err != nil {
+					return err
+				}
+				at, hold, _, _, _, ok, err := StandingOfPullRequest(ctx, records, tx, pr)
+				if err != nil {
+					return err
+				}
+				if !ok || at != phase.Admitted || hold != nil {
+					t.Errorf("standing with a %s copy but no task = %s, hold %+v, found %t, want admitted without a hold",
+						copy.Phase, at, hold, ok)
+				}
+				if reviewing, needed := weigh(t, records, tx, pr); reviewing || needed {
+					t.Errorf("conflict reviewer with a %s copy but no task: reviewing %t, needs the whole answer %t, want both false",
+						copy.Phase, reviewing, needed)
 				}
 			}
 			return nil
 		})
 		if got := planRowsOf(t, pool, roundKey); got != [3]int{} {
-			t.Errorf("the legacy run has plan row counts %v, want no plan, task or step rows", got)
+			t.Errorf("plan row counts = %v, want no plan, task or step rows", got)
 		}
 	})
 }

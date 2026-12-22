@@ -283,10 +283,52 @@ func TestAStepBeforeTheLastImplementationStepAttestsOnlyListedWork(t *testing.T)
 	}
 }
 
+func TestBulkCompletionInputsReuseAttestationTargets(t *testing.T) {
+	const count = 64
+	const ceiling = 32
+	p := &StoredPlan{TaskAttestations: true, Steps: make(map[string][]PlanStep)}
+	consumer := PlanTask{Task: "consumer", PassedHead: "consumer-head", JoinedInputs: map[string]string{"head:consumer": "old"}}
+	want := map[string]string{"consumer": "consumer-head"}
+	for i := range count {
+		id := fmt.Sprintf("input-%02d", i)
+		head := id + "-head"
+		p.Tasks = append(p.Tasks, PlanTask{Task: id, Merges: true, State: TaskRunning, PassedHead: head,
+			Place: TaskPlace{Kind: PlaceStep, Position: 1}, StepWait: StepWaitAttestation})
+		p.Steps[id] = []PlanStep{{Position: 1, Role: "implementer", Type: plan.TypeImplementation}}
+		consumer.Needs = append(consumer.Needs, id)
+		consumer.Attests = append(consumer.Attests, id)
+		want[id] = head
+	}
+	p.Tasks = append(p.Tasks, consumer)
+	p.Steps[consumer.Task] = []PlanStep{
+		{Position: 1, Role: "implementer", Type: plan.TypeImplementation},
+		{Position: 2, Role: "tester", Type: plan.TypeTesting},
+	}
+	assertInputs := func() {
+		got, ready := p.CompletionInputs(consumer.Task, 2)
+		if !ready || len(got) != len(want) {
+			t.Fatalf("completion at the merge gates returned %d heads, ready %t; want %d heads", len(got), ready, len(want))
+		}
+		for id, head := range want {
+			if got[id] != head {
+				t.Fatalf("completion input %s = %q, want %q", id, got[id], head)
+			}
+		}
+	}
+	// Allow room for the result map to grow, but not one new target slice per input.
+	if got := testing.AllocsPerRun(10, assertInputs); got >= ceiling {
+		t.Errorf("completion allocated %.0f objects for %d merge-gated inputs; want fewer than %d", got, count, ceiling)
+	}
+	p.Tasks[0].StepWait = ""
+	if got, ready := p.CompletionInputs(consumer.Task, 2); ready || got != nil {
+		t.Fatalf("completion with input-00 still running = %v, ready %t; want no inputs and a wait", got, ready)
+	}
+}
+
 // The ancestry fence of a task that needs another holds the heads at which an attester beside or
 // above it passed that input, and never the head of an attester that reads the task itself: in the
-// plan c(a, b) tester, d(a) implementer reviewer, e(c, d) tester, d holds c's pass of a, neither c
-// nor d can hold e's head, which is their own join, and e holds c's passes and d's own review.
+// plan c(a, b) tester, d(a) implementer reviewer, e(c, d, a, b) tester, d holds c's pass of a,
+// neither c nor d can hold e's head, and e holds c's passes and d's own review.
 func TestTheAncestryFenceHoldsNoHeadOfAnAttesterThatReadsTheTask(t *testing.T) {
 	t.Parallel()
 	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{

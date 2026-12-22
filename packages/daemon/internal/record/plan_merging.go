@@ -3,22 +3,66 @@ package record
 import (
 	"slices"
 
+	"github.com/sjawhar/legion/daemon/internal/core/taskwork"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 // TaskMerges reports whether this task's own work is meant to merge.
 func (p StoredPlan) TaskMerges(task PlanTask) bool {
-	needed := false
-	if !task.Merges {
-		for _, other := range p.Tasks {
-			if slices.Contains(other.Needs, task.Task) {
-				needed = true
-				break
+	work := p.TaskWork()
+	return work.taskMerges(&task)
+}
+
+// PlanWork shares work and merge classification across reads of one unchanged plan.
+type PlanWork struct {
+	plan    *StoredPlan
+	graph   taskwork.Graph[PlanTask]
+	needed  map[string]struct{}
+	scanned bool
+}
+
+// TaskWork creates a reader that lives only as long as this plan snapshot.
+func (p *StoredPlan) TaskWork() PlanWork {
+	return PlanWork{plan: p, graph: p.workGraph()}
+}
+
+// NoWork reports whether the plan holds the task and neither it nor its needs have work.
+func (w *PlanWork) NoWork(id string) bool {
+	task := w.plan.taskRow(id)
+	return task != nil && !w.graph.HasWork(task)
+}
+
+// MergesTask reports whether the plan selects this task to merge by itself.
+func (w *PlanWork) MergesTask(id string) bool {
+	task := w.plan.taskRow(id)
+	return task != nil && w.taskMerges(task)
+}
+
+func (w *PlanWork) taskMerges(task *PlanTask) bool {
+	return w.graph.HasWork(task) && plan.TaskMerges(task.Block(), !task.Merges && w.isNeeded(task.Task), true)
+}
+
+func (w *PlanWork) isNeeded(id string) bool {
+	// A single lookup does not need an index of every need.
+	if !w.scanned {
+		w.scanned = true
+		for i := range w.plan.Tasks {
+			if slices.Contains(w.plan.Tasks[i].Needs, id) {
+				return true
+			}
+		}
+		return false
+	}
+	if w.needed == nil {
+		w.needed = make(map[string]struct{})
+		for i := range w.plan.Tasks {
+			for _, need := range w.plan.Tasks[i].Needs {
+				w.needed[need] = struct{}{}
 			}
 		}
 	}
-	work := p.workGraph()
-	return plan.TaskMerges(task.Block(), needed, work.HasWork(&task))
+	_, ok := w.needed[id]
+	return ok
 }
 
 // stepsImplement says whether a task on steps, its stored steps, does work of the type
@@ -32,11 +76,8 @@ func stepsImplement(steps []PlanStep) bool {
 // with its own retro and merge (Line), and its own pull request is a merge of the issue. It is false
 // where p is nil, a run with no plan rows, whose one task the reader names "", or holds no task id.
 func (p *StoredPlan) MergesTask(id string) bool {
-	if p == nil {
-		return false
-	}
-	task, ok := p.TaskOf(id)
-	return ok && p.TaskMerges(task)
+	work := p.TaskWork()
+	return work.MergesTask(id)
 }
 
 // MergingTasks is each task of p that merges by itself (TaskMerges), in id order: none where p is

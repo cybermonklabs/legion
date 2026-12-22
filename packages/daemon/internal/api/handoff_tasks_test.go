@@ -14,9 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, generation uint64, task string) record.TaskID {
@@ -673,6 +675,85 @@ func TestACompletionSentAgainIsRefusedNamingItsTask(t *testing.T) {
 			request.GrantID = tester.grant(t)
 			refusedSaying(t, h.complete(request), http.StatusConflict, "HANDOFF_ALREADY_RECORDED",
 				tc.words+" with its test report was already received; this call changed nothing")
+		})
+	}
+}
+
+func TestABranchHandoffRefusesAnAbsentOrUnreadableBranchBeforeRecording(t *testing.T) {
+	const key, task = "LEGION-208", "a"
+	ref := "git/ref/heads/" + claim.TaskBranch(key, task)
+	for _, tc := range []struct {
+		name   string
+		role   claim.Role
+		absent bool
+		status int
+		code   string
+	}{
+		{"review with no assigned branch", claim.RoleReviewer, true, http.StatusConflict, "ATTESTATION_OLD_HEAD"},
+		{"review whose branch read fails", claim.RoleReviewer, false, http.StatusBadGateway, "ATTESTATION_READ_FAILED"},
+		{"implementation with no assigned branch", claim.RoleImplementer, true, http.StatusConflict, "HANDOFF_BRANCH_HEAD"},
+		{"implementation whose branch read fails", claim.RoleImplementer, false, http.StatusBadGateway, "HANDOFF_BRANCH_READ_FAILED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			github := newHandoffGitHub(t)
+			github.set(func(g *handoffGitHub) {
+				g.fail[ref] = http.StatusServiceUnavailable
+			})
+			h, facts := newHandoffHarness(t, github, nil, nil)
+			version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "branch-plan",
+				Source: record.PlanSourceOwner, GivenBy: "owner", GivenAt: time.Now().UTC()}
+			row := record.PlanTask{Issue: key, Generation: 1, Task: task, PlanVersion: 1,
+				BlockText: "Write and review the widget.", State: record.TaskWaiting, SkipsMerge: true}
+			steps := []record.PlanStep{
+				{Issue: key, Generation: 1, Task: task, Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
+				{Issue: key, Generation: 1, Task: task, Position: 2, Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer"},
+			}
+			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				return record.NewStore().PutPlan(ctx, tx, version, []record.PlanTask{row}, steps)
+			}); err != nil {
+				t.Fatalf("seed the nonmerging task: %v", err)
+			}
+			at, verdict, word := phase.Implementing, "", "implement"
+			if tc.role == claim.RoleReviewer {
+				at, verdict, word = phase.Reviewing, "pass", "review"
+			}
+			seedIssueAt(t, h, key, at)
+			seedEntry(t, h, key, tc.role, 1)
+			worker := newLiveClaim(t, h, key, tc.role)
+			machine := worker.worksTask(t, supervise.RequestDeliver{
+				ID: "outbox:branch-handoff", Task: "Work on the widget.", Phase: at, Generation: 1, Entry: 1, Role: tc.role, PlanTask: task,
+			})
+			if tc.role == claim.RoleReviewer {
+				held := machine.Claim()
+				held.ReviewLaunchHead, held.ReviewLaunchGeneration = headSHA, held.Generation
+				if err := h.store.PutClaim(t.Context(), held); err != nil {
+					t.Fatalf("record the reviewer's launch head: %v", err)
+				}
+			}
+			if tc.absent {
+				tag, err := h.store.Pool().Exec(t.Context(), `update plan_tasks set branch = '' where issue = $1 and generation = 1 and task = $2`, key, task)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("clear the assignment of task %s's branch: %v (%d rows)", task, err, tag.RowsAffected())
+				}
+			}
+			req := HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "Widget work finished",
+				Commit: headSHA, Verdict: verdict, Report: worker.report(word, 1)}
+			before := len(facts.recorded())
+			refused(t, h.complete(req), tc.status, tc.code)
+			var wantReads []string
+			if !tc.absent {
+				wantReads = []string{ref}
+			}
+			if got := github.serves(); !slices.Equal(got, wantReads) {
+				t.Errorf("GitHub read %q, want %q", got, wantReads)
+			}
+			if got := len(facts.recorded()); got != before {
+				t.Errorf("the refusal applied %d facts, want none", got-before)
+			}
+			if len(h.handoffs.written) != 0 || len(completionKeys(t, h, key)) != 0 {
+				t.Fatalf("the refusal wrote handoffs %+v or spent a completion key", h.handoffs.written)
+			}
+			assertIssuePhase(t, h, at)
 		})
 	}
 }
