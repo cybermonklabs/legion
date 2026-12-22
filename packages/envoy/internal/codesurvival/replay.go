@@ -38,12 +38,13 @@ func (r *replay) trackSHA(shas ...string) {
 	}
 }
 
-// apply replays one commit's file diffs in their order. A binary file and a submodule hold no line;
-// a copy adds its new path; a delete removes every line its path holds; a rename moves its old
-// path's lines to its new path, and the lines the new path held, which git never gives a rename's
-// target, are dropped with no removal. Each hunk removes the tracked lines of its removed range and
-// shifts the lines after it by its delta. A commit's index for its removals is the number of
-// commits applied before it.
+// apply replays one commit's file diffs in their order. A binary file and a submodule hold no line:
+// a binary change removes, as this commit's, every line the text it replaces held, and git's patch
+// gives no line of a binary change's new side, text or not; a copy adds its new path; a delete
+// removes every line its path holds; a rename moves its old path's lines to its new path, and the
+// lines the new path held, which git never gives a rename's target, are dropped with no removal.
+// Each hunk removes the tracked lines of its removed range and shifts the lines after it by its
+// delta. A commit's index for its removals is the number of commits applied before it.
 func (r *replay) apply(sha string, files []FileDiff) {
 	by := r.applied
 	r.applied++
@@ -62,20 +63,25 @@ func (r *replay) apply(sha string, files []FileDiff) {
 // applyFile replays one file diff of the commit at chain index by, whose lines are origin from, or
 // -1 for a commit not tracked.
 func (r *replay) applyFile(by int, from int32, file *FileDiff) {
-	if file.Binary || file.Submodule {
+	if file.Submodule {
 		return
 	}
 	oldPath, newPath := file.OldPath, file.NewPath
 	if file.Status == StatusCopied {
 		oldPath = ""
 	}
+	if file.Binary {
+		if oldPath != "" {
+			r.drop(by, oldPath)
+		}
+		if newPath != "" {
+			r.take(newPath)
+		}
+		return
+	}
 	if newPath == "" {
 		if oldPath != "" {
-			if held := r.take(oldPath); held != nil {
-				for _, tracked := range held.lines {
-					r.remove(by, tracked.origin)
-				}
-			}
+			r.drop(by, oldPath)
 		}
 		return
 	}
@@ -156,6 +162,15 @@ func (r *replay) take(path string) *pathLines {
 		delete(r.paths, path)
 	}
 	return held
+}
+
+// drop takes path's lines away and records each as removed by the commit at chain index by.
+func (r *replay) drop(by int, path string) {
+	if held := r.take(path); held != nil {
+		for _, tracked := range held.lines {
+			r.remove(by, tracked.origin)
+		}
+	}
 }
 
 // remove records that the commit at chain index by removed one line of origin from. A commit's

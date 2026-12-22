@@ -87,21 +87,24 @@ type listedRepository struct {
 }
 
 type storedPull struct {
-	PullRequest  uint64   `json:"pull_request"`
-	MergeCommit  string   `json:"merge_commit"`
-	MergedMillis int64    `json:"merged_ms"`
-	HeadBranch   string   `json:"head_branch"`
-	Login        string   `json:"login"`
-	IssueKeys    []string `json:"issue_keys"`
-	TrailerKeys  []string `json:"trailer_keys"`
-	Gone         uint8    `json:"gone"`
+	PullRequest   uint64   `json:"pull_request"`
+	MergeCommit   string   `json:"merge_commit"`
+	MergedMillis  int64    `json:"merged_ms"`
+	CountedMillis int64    `json:"counted_ms"`
+	HeadBranch    string   `json:"head_branch"`
+	Login         string   `json:"login"`
+	IssueKeys     []string `json:"issue_keys"`
+	TrailerKeys   []string `json:"trailer_keys"`
+	Gone          uint8    `json:"gone"`
 }
 
-// keptTip is the tip a run read and the start it measured from. The run writes it last, so the
-// stored rows hold for that tip under that start.
+// keptTip is the tip a run read, the start it measured from and when it read them. A run writes it
+// last, after every row it writes, so the stored rows counted at or before ReadMillis hold for that
+// tip under that start, and a row counted after it is a run's that stopped before it kept its tip.
 type keptTip struct {
 	Tip         string `json:"tip"`
 	StartMillis int64  `json:"start_ms"`
+	ReadMillis  int64  `json:"read_ms"`
 }
 
 // githubCoverage records how many pull request messages the store received and when it
@@ -357,7 +360,10 @@ func (j *codeSurvivalJob) measureRepository(ctx context.Context, repo codeReposi
 			return err
 		}
 	}
-	if tip != kept.Tip || repo.start.UnixMilli() != kept.StartMillis {
+	// The tip goes last, and after every run that wrote a row, even under the same tip: a stored row
+	// counted after the kept tip's read is one a run wrote before it stopped, and the next run
+	// measures again (historyChanged).
+	if tip != kept.Tip || repo.start.UnixMilli() != kept.StartMillis || len(lines) > 0 {
 		body, err := json.Marshal(codeTipRow{Repository: repo.name, ReadAt: countedAt, Tip: tip, StartAt: repo.start.Format(millisLayout)})
 		if err != nil {
 			return err
@@ -516,13 +522,19 @@ func pullsToMeasure(chain []codesurvival.Commit, facts map[string]*pull, candida
 }
 
 // historyChanged reports whether the stored rows may no longer hold for chain and start: they have
-// no kept tip, the kept tip was read under another start, which chose other pull requests to
-// measure, the kept tip left the first-parent chain, a commit the chain gained since the kept tip
-// could still count against a stored pull request, or a pull request stored as gone is back on
-// the chain.
+// no kept tip, a stored row was counted after the kept tip was read, by a run that stopped before
+// it kept its tip and that may have read another chain, the kept tip was read under another start,
+// which chose other pull requests to measure, the kept tip left the first-parent chain, a commit the
+// chain gained since the kept tip could still count against a stored pull request, or a pull
+// request stored as gone is back on the chain.
 func historyChanged(chain []codesurvival.Commit, index map[string]int, kept keptTip, start time.Time, stored []storedPull) bool {
 	if kept.Tip == "" {
 		return len(stored) > 0
+	}
+	for _, row := range stored {
+		if row.CountedMillis > kept.ReadMillis {
+			return true
+		}
 	}
 	if kept.StartMillis != start.UnixMilli() {
 		return true

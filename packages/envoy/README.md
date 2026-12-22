@@ -309,6 +309,8 @@ so an organization owner sets that package public after that first push.
 Run `event-jobs code-survival` from the Envoy image with a writable work volume.
 The job clones each repository in `events.code_repository_list`, replays the default branch's first-parent Git patches with rename detection, and removes the clone after the run.
 It records lines added and still present 30 days after each pull request's merge commit, and which later pull requests removed those lines.
+Binary content holds no line: a commit that replaces a text file with binary content removes the text's lines.
+Git's patch of a binary change holds no line, so the lines of text that replaces binary content are not counted; the lines later commits add to it are.
 It waits another 48 hours before writing a measurement, to account for late arrivals with earlier committer times.
 It stores counts and issue keys, not patches, titles or bodies.
 When a force-push removes a measured merge from the first-parent chain, the job marks the pull request gone; if the merge returns, the job measures it again.
@@ -318,7 +320,8 @@ For older commits with no stored message, it reads GitHub's pull request list.
 For a missing message at or after the oldest stored one, it asks GitHub about the commit and saves the answer in `events.code_commit_pulls`, including when the commit merged no pull request.
 The job also fetches a body marked truncated when it needs it.
 The deployment installs the job's views and result tables before the first run.
-The job checks the columns it uses at startup and writes the measured tip after the rows it covers.
+The job checks the columns it uses at startup and writes the measured tip after the rows it covers, after every run that writes a row.
+A row counted after the newest kept tip was written by a run that stopped before it kept its tip, so the next run measures every stored pull request again.
 
 | Required setting | Value |
 | --- | --- |

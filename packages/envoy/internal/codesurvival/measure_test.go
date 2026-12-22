@@ -245,3 +245,77 @@ func TestMeasureStopsAtAPatchItCannotRead(t *testing.T) {
 		t.Errorf("read %+v, %v after the patches %v; want the patch's error after patches 0 and 1", results, err, asked)
 	}
 }
+
+// binaryContent is content git's diff reads as binary: it holds a NUL byte.
+var binaryContent = []byte{0x89, 'P', 'N', 'G', 0, 1, 2, '\n'}
+
+// A text file replaced by binary content before its adder's mark holds no line after it: the
+// commit that made it binary removed both of the adder's lines. The control: the file left as text
+// keeps them.
+func TestATextFileReplacedByBinaryContentLosesItsLines(t *testing.T) {
+	t.Parallel()
+	build := func(binary bool) replayed {
+		repo := newGitRepo(t)
+		repo.write("f.txt", lines("text line", 2))
+		repo.commit("two lines of text", at(0, 9, 0))
+		if binary {
+			repo.writeBytes("f.txt", binaryContent)
+		} else {
+			repo.write("other.txt", lines("other line", 1))
+		}
+		repo.commit("binary content, or another file", at(2, 9, 0))
+		return readChain(t, repo, LogArgs)
+	}
+	r := build(true)
+	if file := r.patches[1][0]; !file.Binary || file.OldPath != "f.txt" || file.NewPath != "f.txt" {
+		t.Fatalf("the second commit's patch is %+v, want f.txt's binary change", file)
+	}
+	want := []Result{{Index: 0, Added: 2, Standing: 0, Removals: []Removal{{By: 1, Lines: 2}}}}
+	if got := r.measure(t, 0); !reflect.DeepEqual(got, want) {
+		t.Errorf("read %+v, want %+v: the binary change removed both lines", got, want)
+	}
+	if held := heldLines(r.replayOf(0), "f.txt"); held != 0 {
+		t.Errorf("f.txt holds %d tracked lines as binary content, want 0", held)
+	}
+	want = []Result{{Index: 0, Added: 2, Standing: 2}}
+	if got := build(false).measure(t, 0); !reflect.DeepEqual(got, want) {
+		t.Errorf("control: with f.txt left as text read %+v, want %+v", got, want)
+	}
+}
+
+// Binary content replaced by text again: git's patch gives none of the text's lines, so the commit
+// adds no line the replay counts, and the lines of the text before the binary content stay gone. A
+// later commit's lines are placed in the text as it stands, and the removals after them are read
+// against those places: the deletion of the first two lines of the new text removes nothing
+// tracked, and the deletion of the last line removes one of the later commit's.
+func TestTextAfterBinaryContentPlacesLaterLinesInTheNewText(t *testing.T) {
+	t.Parallel()
+	repo := newGitRepo(t)
+	repo.write("f.txt", lines("first text", 2))
+	repo.commit("two lines of text", at(0, 9, 0))
+	repo.writeBytes("f.txt", binaryContent)
+	repo.commit("binary content", at(2, 9, 0))
+	repo.write("f.txt", lines("second text", 3))
+	repo.commit("three lines of text again", at(4, 9, 0))
+	repo.write("f.txt", lines("second text", 3)+lines("appended", 2))
+	repo.commit("two lines appended", at(6, 9, 0))
+	repo.write("f.txt", "second text 2\n"+lines("appended", 2))
+	repo.commit("the first two lines deleted", at(8, 9, 0))
+	repo.write("f.txt", "second text 2\nappended 0\n")
+	repo.commit("the last line deleted", at(9, 9, 0))
+	r := readChain(t, repo, LogArgs)
+	if file := r.patches[2][0]; !file.Binary || len(file.Hunks) != 0 {
+		t.Fatalf("the third commit's patch is %+v, want a binary change with no hunk", file)
+	}
+	want := []Result{
+		{Index: 0, Added: 2, Standing: 0, Removals: []Removal{{By: 1, Lines: 2}}},
+		{Index: 2, Added: 0, Standing: 0},
+		{Index: 3, Added: 2, Standing: 1, Removals: []Removal{{By: 5, Lines: 1}}},
+	}
+	if got := r.measure(t, 0, 2, 3); !reflect.DeepEqual(got, want) {
+		t.Errorf("read %+v, want %+v", got, want)
+	}
+	if held, ids := heldLines(r.replayOf(0, 2, 3), "f.txt"), heldIDs(r.replayOf(0, 2, 3), "f.txt", r.chain[3].SHA); held != 1 || !slices.Equal(ids, []int{4}) {
+		t.Errorf("f.txt holds %d tracked lines, the appending commit's %v, want its first line, 4, alone", held, ids)
+	}
+}

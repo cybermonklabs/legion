@@ -51,7 +51,7 @@ FROM events.code_repository_list`+jsonRows)
 }
 
 func (s *clickhouseCodeStore) keptTip(ctx context.Context, repository string) (keptTip, error) {
-	rows, err := queryRows[keptTip](ctx, s, `SELECT tip, toUnixTimestamp64Milli(start_at) AS start_ms FROM events.code_tips
+	rows, err := queryRows[keptTip](ctx, s, `SELECT tip, toUnixTimestamp64Milli(start_at) AS start_ms, toUnixTimestamp64Milli(read_at) AS read_ms FROM events.code_tips
 WHERE repository = `+quote(repository)+` ORDER BY read_at DESC, tip DESC LIMIT 1`+jsonRows)
 	if err != nil || len(rows) == 0 {
 		return keptTip{}, err
@@ -61,7 +61,7 @@ WHERE repository = `+quote(repository)+` ORDER BY read_at DESC, tip DESC LIMIT 1
 
 func (s *clickhouseCodeStore) storedPulls(ctx context.Context, repository string) ([]storedPull, error) {
 	return queryRows[storedPull](ctx, s, `SELECT pull_request, merge_commit, toUnixTimestamp64Milli(merged_at) AS merged_ms,
-    head_branch, login, issue_keys, trailer_keys, gone
+    toUnixTimestamp64Milli(counted_at) AS counted_ms, head_branch, login, issue_keys, trailer_keys, gone
 FROM events.code_lines
 WHERE repository = `+quote(repository)+`
 ORDER BY pull_request, counted_at DESC

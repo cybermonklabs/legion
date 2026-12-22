@@ -38,7 +38,7 @@ func TestCodeSurvivalStoreSendsJSONRowsWithTheJobLogin(t *testing.T) {
 			if !strings.HasPrefix(string(body), "SELECT tip,") || !strings.HasSuffix(string(body), " FORMAT JSONEachRow") {
 				t.Errorf("unexpected SELECT: %q", body)
 			}
-			fmt.Fprintln(w, `{"tip":"abc","start_ms":1767225600000}`)
+			fmt.Fprintln(w, `{"tip":"abc","start_ms":1767225600000,"read_ms":1767225600000}`)
 		case 2:
 			if string(body) != "INSERT INTO events.code_tips SETTINGS deduplicate_insert = 'disable' FORMAT JSONEachRow\n"+row {
 				t.Errorf("unexpected INSERT: %q", body)
@@ -50,7 +50,7 @@ func TestCodeSurvivalStoreSendsJSONRowsWithTheJobLogin(t *testing.T) {
 	t.Cleanup(server.Close)
 	store := &clickhouseCodeStore{telemetry.NewClient(server.URL, telemetry.Login{User: "job", Password: "test-password"})}
 	ctx := t.Context()
-	if kept, err := store.keptTip(ctx, survivalRepo); err != nil || kept != (keptTip{Tip: "abc", StartMillis: 1767225600000}) {
+	if kept, err := store.keptTip(ctx, survivalRepo); err != nil || kept != (keptTip{Tip: "abc", StartMillis: 1767225600000, ReadMillis: 1767225600000}) {
 		t.Fatalf("keptTip = %+v, %v, want the stored tip", kept, err)
 	}
 	if err := store.insert(ctx, "code_tips", []byte(row)); err != nil {
@@ -108,10 +108,14 @@ func TestCodeSurvivalWritesEachPullRequestOnceItIsDue(t *testing.T) {
 		t.Fatalf("a run a second before #3 came due wrote %+v", extra)
 	}
 
+	// #3's row and then the tip again, under the same tip: the kept tip's read covers the new row.
 	runJob(t, survivalJobAt(t, store, h.remote, github, at(36)))
 	extra := store.inserts[written:]
-	if len(extra) != 1 || extra[0].table != "code_lines" || strings.Count(extra[0].body, "\n") != 1 {
-		t.Fatalf("day 36 wrote %+v, want one code_lines row, #3's", extra)
+	if len(extra) != 2 || extra[0].table != "code_lines" || strings.Count(extra[0].body, "\n") != 1 || extra[1].table != "code_tips" {
+		t.Fatalf("day 36 wrote %+v, want one code_lines row, #3's, and then the tip", extra)
+	}
+	if tips := store.tipsOf(survivalRepo); !slices.Equal(tips, []string{h.m4, h.m4}) {
+		t.Fatalf("tips after day 36 = %v, want [%s %s]", tips, h.m4, h.m4)
 	}
 	requireView(t, "day 36", store.view(), full.without(4))
 }
@@ -217,6 +221,56 @@ func TestCodeSurvivalMeasuresAgainWhenALateCommitLandsBeforeAMark(t *testing.T) 
 	row := store.view().lines[1]
 	if row.LinesAdded != 10 || row.LinesSurvived != 8 || row.Gone != 0 {
 		t.Fatalf("#1 after the late commit = %+v, want 10 lines added and 8 standing", row)
+	}
+}
+
+// TestCodeSurvivalMeasuresAgainAfterARunThatKeptNoTip measures #1, lands a commit dated before its
+// mark that removes two of its lines, and runs the job over a store that takes the new code_lines
+// row and refuses the tip. The branch then goes back to the kept tip: the stored row was counted
+// after that tip was read, so the next run measures #1 again over the chain it reads, and keeps the
+// tip again though it is the same one. The control: the refused run's row is there, measured over
+// the chain that held the late commit.
+func TestCodeSurvivalMeasuresAgainAfterARunThatKeptNoTip(t *testing.T) {
+	r := newSurvivalRemote(t, survivalRepo)
+	r.commit(at(-1), "base", map[string]string{"base.txt": lines("base", 1, 5)})
+	m1 := r.commit(at(1), "first", map[string]string{"f1.txt": lines("f1", 1, 10)})
+	r.push(m1)
+	store := &fakeCodeStore{t: t, listed: []listedRepository{listedAt(survivalT0)}, messages: []fakeBusMessage{
+		{repo: survivalRepo, published: at(1), pull: pullMessage{Number: 1, MergeCommit: m1, HeadRef: "feature/one", Author: "octocat", Title: "One"}},
+	}}
+	github := newFakeGitHub(t, "", [][]map[string]any{{}}, 1, nil)
+	runJob(t, survivalJobAt(t, store, r, github, at(40)))
+	measured := store.view()
+	if row := measured.lines[1]; row.LinesAdded != 10 || row.LinesSurvived != 10 {
+		t.Fatalf("#1 = %+v, want 10 lines added and standing", row)
+	}
+
+	late := r.commit(at(10), "late", map[string]string{"f1.txt": lines("f1", 3, 10)})
+	r.push(late)
+	store.refuse = "code_tips"
+	if err := survivalJobAt(t, store, r, github, at(41)).run(context.Background()); err == nil {
+		t.Fatal("the run whose tip the store refused succeeded")
+	}
+	if row := store.view().lines[1]; row.LinesSurvived != 8 {
+		t.Fatalf("control: #1 after the refused run = %+v, want its row with 8 lines standing", row)
+	}
+	requireCountedAt(t, store, at(41), 1)
+	if tips := store.tipsOf(survivalRepo); !slices.Equal(tips, []string{m1}) {
+		t.Fatalf("control: tips after the refused run = %v, want [%s]", tips, m1)
+	}
+
+	store.refuse = ""
+	r.push(m1)
+	runJob(t, survivalJobAt(t, store, r, github, at(42)))
+	requireView(t, "after the branch went back to the kept tip", store.view(), measured)
+	requireCountedAt(t, store, at(42), 1)
+	if tips := store.tipsOf(survivalRepo); !slices.Equal(tips, []string{m1, m1}) {
+		t.Fatalf("tips = %v, want [%s %s]: the run kept the same tip again", tips, m1, m1)
+	}
+	written := len(store.inserts)
+	runJob(t, survivalJobAt(t, store, r, github, at(43)))
+	if extra := store.inserts[written:]; len(extra) > 0 {
+		t.Fatalf("a run after the kept tip covered every row wrote %+v", extra)
 	}
 }
 

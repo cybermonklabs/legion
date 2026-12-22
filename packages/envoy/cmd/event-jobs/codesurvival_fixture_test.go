@@ -638,7 +638,7 @@ func (f *fakeCodeStore) keptTip(_ context.Context, repository string) (keptTip, 
 	if newest.Tip == "" {
 		return keptTip{}, nil
 	}
-	return keptTip{Tip: newest.Tip, StartMillis: f.millis(newest.StartAt)}, nil
+	return keptTip{Tip: newest.Tip, StartMillis: f.millis(newest.StartAt), ReadMillis: f.millis(newest.ReadAt)}, nil
 }
 
 func (f *fakeCodeStore) storedPulls(_ context.Context, repository string) ([]storedPull, error) {
@@ -647,8 +647,8 @@ func (f *fakeCodeStore) storedPulls(_ context.Context, repository string) ([]sto
 	for _, number := range slices.Sorted(maps.Keys(newest)) {
 		row := newest[number]
 		stored = append(stored, storedPull{PullRequest: row.PullRequest, MergeCommit: row.MergeCommit,
-			MergedMillis: f.millis(row.MergedAt), HeadBranch: row.HeadBranch, Login: row.Login, IssueKeys: row.IssueKeys,
-			TrailerKeys: row.TrailerKeys, Gone: row.Gone})
+			MergedMillis: f.millis(row.MergedAt), CountedMillis: f.millis(row.CountedAt), HeadBranch: row.HeadBranch, Login: row.Login,
+			IssueKeys: row.IssueKeys, TrailerKeys: row.TrailerKeys, Gone: row.Gone})
 	}
 	return stored, nil
 }
