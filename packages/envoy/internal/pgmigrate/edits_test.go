@@ -439,6 +439,8 @@ const (
 	pathRoute         = "give way to an object of `public` and names that need no path"
 	treeRoute         = "make the partition a partition of the tree's root"
 	backslashRoute    = "write the string as an `E'…'` literal with the backslash doubled"
+	literalBoundRoute = "write the partition's bound as literals, `minvalue`, `maxvalue` or `default`"
+	domainCallRoute   = "check and default the domain with `pg_catalog` functions that run no query"
 	waiver            = "-- pgmigrate:large-table-reviewed t stays below 64 MiB in production\n"
 )
 
@@ -519,8 +521,14 @@ func requireAdded(t *testing.T, base, added map[string]string, admitted Admitted
 // table, a plain build of t at top level and a unique constraint of t in the body without the
 // waiver are refused, and an entry of an earlier text or of another version lifts nothing. A
 // partition such a body creates counts as the base's, since a branch of the body decides whether
-// it ran. A function's body is never lifted: a listed text that defines one running DDL, and a
-// listed text that calls it, are refused.
+// it ran. An entry lifts nothing in a body written in a '…' literal, whose fix is a dollar quote,
+// nor a template whose %L is a function call or a typed constant, which passes with the call's
+// value in a variable, nor an execute with a using, nor DDL in a block with an exception clause.
+// An attach or a partition of whose bound is a call or a typed constant, and a domain whose check
+// calls a function of public, are refused at any size; a literal bound and a check calling
+// pg_catalog's pass. A default that calls a function an earlier added migration defines stable
+// needs the waiver. A function's body is never lifted: a listed text that defines one running DDL,
+// and a listed text that calls it, are refused.
 func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{"0001_t.up.sql": "create table t (c int, k int);\ncreate table r (c int);\nalter table r rename to r2;\ncreate table p (id int) partition by list (id);\n"}
@@ -556,6 +564,12 @@ func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *test
 	const namedBoundText = "do $$ declare b bigint; begin select count(*) into b from t; execute format('alter table %I add constraint k check (c between 0 and %s)', 't', b); end $$;\n"
 	const boundAndBuildText = boundText + "create index t_c on t (c);\n"
 	const uniqueBoundText = "do $$ declare b bigint; begin select count(*) into b from t; execute format('alter table t add constraint k check (c between 0 and %s)', b); alter table t add constraint u unique (c); end $$;\n"
+	const quotedBoundText = "do 'declare b bigint; begin select count(*) into b from t; execute format(''alter table t add constraint k check (c between 0 and %s)'', b); end';\n"
+	const callArgumentText = "do $$ begin execute format('alter table t add constraint k check (c <> %L)', public.fill_t()); end $$;\n"
+	const variableArgumentText = "do $$ declare v integer := public.fill_t(); begin execute format('alter table t add constraint k check (c <> %L)', v); end $$;\n"
+	const usingText = "do $$ begin execute format('alter table t add constraint k check (c > 0)') using public.fill_t(); end $$;\n"
+	const typedArgumentText = "do $$ begin execute format('alter table t add constraint k check (c <> %L)', public.d '1'); end $$;\n"
+	const handledText = "do $$ begin begin alter table t add constraint k check (c > 0); exception when others then null; end; end $$;\n"
 	const partitionText = "do $$ declare n bigint; begin select coalesce(max(id), 0) + 1 into n from p; execute format('create table p_next partition of p for values in (%s)', n); end $$;\ncreate index p_next_id on p_next (id);\n"
 	const checkFunction = "create function ib_k() returns int language plpgsql as $f$ begin alter table t add constraint j check (c > 0); return 1; end $f$;\n"
 	const checkCall = "select ib_k();\n"
@@ -736,6 +750,29 @@ func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *test
 		{name: "the same under the waiver", added: one(waiver + uniqueBoundText), admitted: boundEntry(waiver + uniqueBoundText)},
 		{name: "a plain build of a partition a listed do body creates", added: one(partitionText), admitted: boundEntry(partitionText),
 			refused: []string{refusedAt + "runs create index p_next_id on p_next, a table of its base", buildRoute}},
+		{name: "a do body's bound written in a '…' literal, with its entry", added: one(quotedBoundText), admitted: boundEntry(quotedBoundText),
+			refused: []string{refusedAt + "runs ", anySize, "write the body in a dollar quote"}},
+		{name: "a template whose %L is a function call, with its entry", added: one(callArgumentText), admitted: boundEntry(callArgumentText),
+			refused: []string{refusedAt + "runs ", anySize, "pass the template only variables and literals"}},
+		{name: "the same with the call's value in a variable, with its entry", added: one(variableArgumentText), admitted: boundEntry(variableArgumentText)},
+		{name: "a template's execute with a using, with its entry", added: one(usingText), admitted: boundEntry(usingText),
+			refused: []string{refusedAt + "runs ", anySize, "drop the using"}},
+		{name: "a template whose %L is a typed constant, with its entry", added: one(typedArgumentText), admitted: boundEntry(typedArgumentText),
+			refused: []string{refusedAt + "runs ", anySize, "pass the template only variables and literals"}},
+		{name: "a body's DDL in a block with an exception clause, with its entry", added: one(handledText), admitted: boundEntry(handledText),
+			refused: []string{refusedAt + "runs ", anySize, "move the statement out of the exception block"}},
+		{name: "an attach whose bound calls a function", added: one("create table q (id int);\nalter table p attach partition q for values in (public.fill_t());\n"),
+			refused: []string{refusedAt + "runs ", anySize, literalBoundRoute}},
+		{name: "a partition of whose bound is a typed constant", added: one("create table q partition of p for values in ('2'::int);\n"),
+			refused: []string{refusedAt + "runs ", anySize, literalBoundRoute}},
+		{name: "a partition of whose bound is a literal", added: one("create table q partition of p for values in (2);\n")},
+		{name: "a domain whose check calls a function of public", added: one("create domain dk as integer check (public.fill_t() is not null);\n"),
+			refused: []string{refusedAt + "runs ", anySize, domainCallRoute}},
+		{name: "a domain whose check calls pg_catalog's", added: one("create domain dk as text check (lower(value) = value);\n")},
+		{name: "a default that calls a function an earlier added migration defines stable", added: map[string]string{
+			"0002_g.up.sql": "create function g() returns int language sql stable as $f$ select 1 $f$;\n",
+			"0003_z.up.sql": "alter table t add column z int default public.g();\n"},
+			refused: []string{"REFUSED 0003_z.up.sql runs add column z with a default that calls g on t,", waiverRoute}},
 		{name: "a listed function's body DDL and a listed call of the function", added: map[string]string{"0002_k.up.sql": checkFunction, "0003_call.up.sql": checkCall},
 			admitted: AdmittedTexts{{Version: 2, Checksum: sum(checkFunction), Reason: "x"}, {Version: 3, Checksum: sum(checkCall), Reason: "x"}}, count: 2,
 			refused: []string{"REFUSED 0002_k.up.sql runs ", "REFUSED 0003_call.up.sql calls ib_k, whose body runs ", inBodyRoute}},

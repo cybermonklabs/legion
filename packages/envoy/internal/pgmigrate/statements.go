@@ -125,8 +125,9 @@ type CreateTable struct {
 	Reads       []RelationName
 	PartitionOf RelationName   // the parent a PARTITION OF names, which the new table becomes a partition of
 	Inherits    []RelationName // the parents an INHERITS names, which the new table becomes a child of
-	// partial is why the reader read the statement only in part (ReadInPart).
-	partial string
+	// partial is why the reader read the statement only in part (ReadInPart), and refusal the rule
+	// of AnySizeRefusal its partition bound meets (boundRefusal).
+	partial, refusal string
 }
 
 // RenameRelation is ALTER TABLE | INDEX | VIEW | MATERIALIZED VIEW | FOREIGN TABLE | SEQUENCE …
@@ -197,8 +198,9 @@ type TableRewrite struct {
 // AttachPartition is ALTER TABLE … ATTACH PARTITION.
 type AttachPartition struct {
 	Table, Partition RelationName
-	// partial is why the reader read the subcommand only in part (ReadInPart).
-	partial string
+	// partial is why the reader read the subcommand only in part (ReadInPart), and refusal the
+	// rule of AnySizeRefusal its bound meets (boundRefusal).
+	partial, refusal string
 }
 
 // UnclassifiedAlter is an ALTER TABLE subcommand not known to build no index and rewrite no table.
@@ -223,7 +225,11 @@ type AlterFunction struct {
 
 // AlterDomain is CREATE, ALTER or DROP DOMAIN: a later added column of it, or of a domain over it,
 // is judged as of a type the catalog cannot describe.
-type AlterDomain struct{ Domain RelationName }
+type AlterDomain struct {
+	Domain RelationName
+	// refusal is the rule of AnySizeRefusal the calls of its check and default meet (domainRefusal).
+	refusal string
+}
 
 // RenameSchema is ALTER SCHEMA … RENAME TO: a call qualified by the new name would run a body no
 // check reads.
@@ -840,7 +846,7 @@ func ReadFunctionBody(f CreateFunction) ([]Statement, []RelationName, error) {
 // gave.
 func readFunctionBody(f CreateFunction) (statementReader, error) {
 	var r statementReader
-	err := r.body(true, func() error {
+	err := r.body(true, -1, func() error {
 		switch {
 		case f.Language != "plpgsql" && f.Language != "sql":
 			r.statements = append(r.statements, DynamicSQL{why: dynamicLanguage})
@@ -1002,12 +1008,25 @@ type statementReader struct {
 	// template is set while the reader reads the SQL of a format template, whose placeholders it
 	// wrote as quoted names (templatePlaceholder).
 	template bool
-	// templates holds the statements each execute's format template gave, bodies those each do
-	// body or body of a function or procedure the text defines gave, and functions those of a
-	// function's or procedure's body alone.
+	// templates holds the statements each execute's format template gave, valued those of each
+	// template whose format call's arguments are each a variable or a literal (valueArguments),
+	// usings those of each template whose execute has a using clause, bodies those each do body or
+	// body of a function or procedure the text defines gave, functions those of a function's or
+	// procedure's body alone, and handled those of each PL/pgSQL block with an exception clause.
 	templates []statementRange
+	valued    []statementRange
+	usings    []statementRange
 	bodies    []statementRange
 	functions []statementRange
+	handled   []statementRange
+	// at holds the Placed.At of each statement the reader has placed (settle), current the At of
+	// the statement it reads now, and offset where the text it reads starts in the text it read
+	// first, or -1 where no offset of that text maps there.
+	at      []int
+	current int
+	offset  int
+	// folded holds, by statement, its folded calls (foldedCalls).
+	folded map[int][]string
 }
 
 // statementRange is the statements from up to to of a reader.
@@ -1019,10 +1038,17 @@ func within(ranges []statementRange, i int) bool {
 }
 
 // body reads a body with read, keeping the statements it gives as a body's, and as a function's
-// or procedure's where function is set.
-func (r *statementReader) body(function bool, read func() error) error {
+// or procedure's where function is set; offset is where the body starts in the text the reader
+// read first, or -1 (bodyOffset). A statement the body gives with no statement of its own, such as
+// the DynamicSQL of a body the reader does not read, stands at no statement's place.
+func (r *statementReader) body(function bool, offset int, read func() error) error {
 	from := len(r.statements)
+	r.settle(r.current)
+	outer := r.offset
+	r.offset = offset
 	err := read()
+	r.settle(-1)
+	r.offset = outer
 	held := statementRange{from: from, to: len(r.statements)}
 	r.bodies = append(r.bodies, held)
 	if function {
@@ -1033,6 +1059,48 @@ func (r *statementReader) body(function bool, read func() error) error {
 
 // templated says whether a format template gave the reader's statement i.
 func (r *statementReader) templated(i int) bool { return within(r.templates, i) }
+
+// statementAt is the Placed.At of a statement whose first token starts at start in the text the
+// reader reads: a template's statement runs at the statement of its execute.
+func (r *statementReader) statementAt(start int) int {
+	switch {
+	case r.template:
+		return r.current
+	case r.offset < 0:
+		return -1
+	}
+	return r.offset + start
+}
+
+// reading makes at the At of the statements the reader gives until the func it returns runs,
+// which places them there; each statement it gave before keeps the At it was given under.
+func (r *statementReader) reading(at int) (done func()) {
+	r.settle(r.current)
+	outer := r.current
+	r.current = at
+	return func() {
+		r.settle(r.current)
+		r.current = outer
+	}
+}
+
+// settle places at each statement the reader has given and not placed.
+func (r *statementReader) settle(at int) {
+	for len(r.at) < len(r.statements) {
+		r.at = append(r.at, at)
+	}
+}
+
+// bodyOffset is where the PL/pgSQL body that token, a do's literal in sql, holds starts in the
+// text the reader read first, or -1. Only a dollar quote holds its body as written: a '…' or E'…'
+// literal's doubled quotes and escapes move each offset of its value, so the runner could not
+// write a measure into it at a statement's place.
+func (r *statementReader) bodyOffset(sql string, token sqlToken) int {
+	if r.template || r.offset < 0 || token.kind != sqlDollarString {
+		return -1
+	}
+	return r.offset + token.start + strings.IndexByte(sql[token.start+1:token.end], '$') + 2
+}
 
 // significantTokens is text's tokens but space and comments, as Postgres reads it with
 // standard_conforming_strings on; a text the lexer refuses is an error.
@@ -1112,7 +1180,7 @@ func (r *statementReader) readSQL(text string) error {
 }
 
 // readTokens reads each statement of text, whose significant tokens are tokens, and then the
-// names text calls.
+// names text calls. A set_config's statement (settingCalls) stands at no statement's place.
 func (r *statementReader) readTokens(text string, tokens []sqlToken) error {
 	skip := map[int]bool{}
 	for from := 0; from < len(tokens); {
@@ -1120,7 +1188,10 @@ func (r *statementReader) readTokens(text string, tokens []sqlToken) error {
 		if to > from {
 			s := &stmt{r: r, sql: text, toks: tokens[from:to], base: from}
 			s.headerSkips(skip)
-			if err := s.classify(); err != nil {
+			done := r.reading(r.statementAt(tokens[from].start))
+			err := s.classify()
+			done()
+			if err != nil {
 				return err
 			}
 		}
@@ -1128,15 +1199,26 @@ func (r *statementReader) readTokens(text string, tokens []sqlToken) error {
 	}
 	r.collectCalls(text, tokens, skip)
 	r.settingCalls(text, tokens, skip)
+	r.settle(-1)
 	return nil
 }
 
 // readTemplate reads the SQL a format template gives, its placeholders written as quoted names
-// (templatePlaceholder), keeping the statements it gives as a template's. SQL the lexer refuses is
-// DynamicSQL.
-func (r *statementReader) readTemplate(text string) error {
+// (templatePlaceholder), keeping the statements it gives as a template's, as a valued template's
+// where values is set, and as one whose execute has a using clause where using is set. SQL the
+// lexer refuses is DynamicSQL.
+func (r *statementReader) readTemplate(text string, values, using bool) error {
 	from := len(r.statements)
-	defer func() { r.templates = append(r.templates, statementRange{from: from, to: len(r.statements)}) }()
+	defer func() {
+		held := statementRange{from: from, to: len(r.statements)}
+		r.templates = append(r.templates, held)
+		if values {
+			r.valued = append(r.valued, held)
+		}
+		if using {
+			r.usings = append(r.usings, held)
+		}
+	}()
 	tokens, err := significantTokens(text)
 	if err != nil {
 		r.statements = append(r.statements, DynamicSQL{why: dynamicUnlexed})
@@ -1152,9 +1234,10 @@ func (r *statementReader) readTemplate(text string) error {
 // dynamic reads the SQL expression of an execute, whose tokens are tokens: format of a string
 // literal as a template, or as the PlaceholderConstraint it is (placeholderConstraint), anything
 // else, a string literal among it, as DynamicSQL, since its SQL is read only when it runs, with
-// the settings of that moment. integer says whether a name is an integer variable where the
-// execute stands (plBody.integer).
-func (r *statementReader) dynamic(sql string, tokens []sqlToken, integer func(name string) bool) error {
+// the settings of that moment. variable says whether a name is a variable an enclosing block or
+// loop declares where the execute stands, and whether it declares it with an integer type
+// (plBody.variable), and using that the execute has a using clause.
+func (r *statementReader) dynamic(sql string, tokens []sqlToken, variable func(name string) (declared, integer bool), using bool) error {
 	switch {
 	case len(tokens) == 1 && (tokens[0].kind == sqlString || tokens[0].kind == sqlDollarString || tokens[0].kind == sqlUnicodeEscape):
 		r.statements = append(r.statements, DynamicSQL{why: dynamicLiteral})
@@ -1171,10 +1254,14 @@ func (r *statementReader) dynamic(sql string, tokens []sqlToken, integer func(na
 				return false
 			}
 			a := arguments[k]
-			return a.to == a.from+1 && isNamePart(tokens[a.from].kind) && integer(identifierAt(sql, tokens, a.from))
+			if a.to != a.from+1 || !isNamePart(tokens[a.from].kind) {
+				return false
+			}
+			_, integer := variable(identifierAt(sql, tokens, a.from))
+			return integer
 		}
 		if text, ok := formatTemplate(value, templatePlaceholder, integerArgument); ok {
-			return r.readTemplate(text)
+			return r.readTemplate(text, valueArguments(sql, tokens, arguments, variable), using)
 		}
 		if st, ok := placeholderConstraint(value); ok {
 			r.statements = append(r.statements, st)
@@ -1185,6 +1272,35 @@ func (r *statementReader) dynamic(sql string, tokens []sqlToken, integer func(na
 	}
 	r.statements = append(r.statements, DynamicSQL{})
 	return nil
+}
+
+// valueArguments says whether each of arguments, a format call's after its template, is a
+// variable or a literal: a single name an enclosing block or loop declares (variable), or a single
+// string or number constant, with no type name, `::`, cast or collate. Any other argument can call
+// a function, as a.f calls f(a), a typed constant its type's input function and a domain's check,
+// and a bare word such as current_user is a function, so the execute runs it between the runner's
+// measure and its statement.
+func valueArguments(sql string, tokens []sqlToken, arguments []span, variable func(name string) (declared, integer bool)) bool {
+	for _, a := range arguments {
+		if a.to != a.from+1 {
+			return false
+		}
+		token := tokens[a.from]
+		switch token.kind {
+		case sqlWord, sqlQuotedIdentifier:
+			if declared, _ := variable(identifierAt(sql, tokens, a.from)); !declared {
+				return false
+			}
+		case sqlString:
+			if quote := strings.TrimPrefix(strings.TrimPrefix(sql[token.start:token.end], "E"), "e"); quote[0] != '\'' {
+				return false
+			}
+		case sqlDollarString, sqlNumber:
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // placeholderConstraint reads format, a template formatTemplate refuses, with each %s a name as a
@@ -1632,7 +1748,8 @@ func judged(st Statement) bool {
 }
 
 // emit adds st, read from the tokens of scope. In a template, a statement of a judged kind with a
-// placeholder in scope outside the names allowed is DynamicSQL.
+// placeholder in scope outside the names allowed is DynamicSQL. A statement of a kind whose
+// expressions PostgreSQL plans with a build or a rewrite keeps its folded calls (foldedCalls).
 func (s *stmt) emit(st Statement, scope []span, allowed ...span) {
 	if s.r.template && judged(st) {
 		for _, sp := range scope {
@@ -1644,6 +1761,85 @@ func (s *stmt) emit(st Statement, scope []span, allowed ...span) {
 		}
 	}
 	s.r.statements = append(s.r.statements, st)
+	switch st.(type) {
+	case IndexBuildStatement, AddIndexConstraint, AddColumn, AlterColumnType, TableRewrite, UnclassifiedAlter:
+		if calls := s.foldedCalls(); len(calls) > 0 {
+			if s.r.folded == nil {
+				s.r.folded = map[int][]string{}
+			}
+			s.r.folded[len(s.r.statements)-1] = calls
+		}
+	}
+}
+
+// callSkips are the words that a "(" follows other than as a call's name: a type's that takes a
+// modifier, an index method's, and a clause's that takes a list of columns or of options. An
+// alter column's using takes an expression, so an index method is known by its name, not by the
+// using before it.
+var callSkips = wordSet(`varying character char nchar national decimal dec float numeric bit time timestamp interval
+	varchar key include identity btree hash gist gin spgist brin hnsw ivfflat bloom`)
+
+// callFollows are the words after which a name followed by "(" is a relation's, a partition
+// strategy's or a type's, and no call.
+var callFollows = wordSet("on only into table references by as type exists update")
+
+// foldedCalls is each function outside pg_catalog the statement calls with arguments that name no
+// column, as the statement writes it: PostgreSQL can run such a call once, while it plans the
+// statement, before its build, as it folds an immutable call with constant arguments in an index
+// expression or predicate. A name followed by "(" is no call where it is syntax or a reserved word,
+// a word of callSkips, or follows :: or a word of callFollows, or is a typed literal's type. Every
+// function a public name calls is outside pg_catalog, since no migration defines a function under
+// a pg_catalog function's name (definitionRefusal).
+func (s *stmt) foldedCalls() []string {
+	var calls []string
+	for i := 0; i < len(s.toks); i++ {
+		if !isNamePart(s.toks[i].kind) || s.punct(i-1, ".") {
+			continue
+		}
+		n := s.name(i)
+		if n.to < len(s.toks) && s.punct(n.to, "(") && s.callAt(i, n) && (n.name.Schema != "" && n.name.Schema != "pg_catalog" || n.name.Schema == "" && !catalogFunctionNames[n.name.Name]) {
+			if end := s.closing(n.to); !s.namesColumn(n.to+1, end) {
+				calls = append(calls, qualifiedName(n.name))
+			}
+		}
+		i = n.to - 1
+	}
+	return calls
+}
+
+// callAt says whether the name n at i, which "(" follows, is a call's (foldedCalls).
+func (s *stmt) callAt(i int, n nameRef) bool {
+	name := strings.ToLower(n.parts[len(n.parts)-1])
+	keyword := len(n.parts) == 1 && s.toks[i].kind == sqlWord
+	end := s.closing(n.to)
+	switch {
+	case n.name.Placeholder != "", s.punct(i-1, "::"), callFollows[s.word(i-1)]:
+		return false
+	case keyword && (reservedKeywords[name] || syntaxCalls[name] || callSkips[name]):
+		return false
+	}
+	return end+1 >= len(s.toks) || s.toks[end+1].kind != sqlString
+}
+
+// namesColumn says whether the tokens from up to to, a call's arguments, hold a name that may be a
+// column's: one that is no call's, no type's (after :: or as, or before a typed literal's string),
+// no reserved word and no placeholder of a value.
+func (s *stmt) namesColumn(from, to int) bool {
+	for i := from; i < to; i++ {
+		if !isNamePart(s.toks[i].kind) || s.punct(i-1, ".") {
+			continue
+		}
+		n := s.name(i)
+		switch {
+		case n.to < to && s.punct(n.to, "("), s.punct(i-1, "::"), s.is(i-1, "as"):
+		case n.to < len(s.toks) && s.toks[n.to].kind == sqlString:
+		case len(n.parts) == 1 && s.toks[i].kind == sqlWord && reservedKeywords[strings.ToLower(n.parts[0])]:
+		default:
+			return true
+		}
+		i = n.to - 1
+	}
+	return false
 }
 
 func (s *stmt) unclassified() { s.emit(Unclassified{Head: s.head()}, s.all()) }
@@ -2227,7 +2423,15 @@ func (s *stmt) create() error {
 		}
 		s.unclassified()
 	case s.is(i, "domain"):
-		s.emit(AlterDomain{Domain: s.name(i + 1).name}, s.all())
+		n := s.name(i + 1)
+		from := n.to
+		if s.is(from, "as") {
+			from++
+		}
+		if _, end, ok := s.typeAt(from); ok {
+			from = end
+		}
+		s.emit(AlterDomain{Domain: n.name, refusal: domainRefusal(s.defaultCalls(from, len(s.toks)))}, s.all())
 	case s.is(i, "schema"):
 		// A schema element is a statement of its own, which the reader would not read.
 		if s.find(i+1, "create") >= 0 || s.find(i+1, "grant") >= 0 {
@@ -2318,6 +2522,8 @@ func (s *stmt) createTable(i int, temporary bool) {
 			st.partial = why
 		}
 	}
+	// bound is the partition's bound, where a value placeholder of a template stands as a literal.
+	var bound span
 	i = table.to
 	switch {
 	case s.punct(i, "("):
@@ -2334,6 +2540,10 @@ func (s *stmt) createTable(i int, temporary bool) {
 		}
 		switch end, ok := s.partitionBound(i); {
 		case ok:
+			if !s.literalBound(i, end) {
+				st.refusal = boundRefusal
+			}
+			bound = span{i, end}
 			i = end
 		case s.is(i, "default"):
 			i++
@@ -2372,7 +2582,7 @@ func (s *stmt) createTable(i int, temporary bool) {
 			partial("a token of a create table the reader does not place: " + s.words(i, i+1))
 		}
 	}
-	s.emit(st, s.all(), table.span())
+	s.emit(st, s.all(), table.span(), bound)
 }
 
 // partitionBound reads the bound of a partition after its for values, from i: in (…), from (…)
@@ -2389,6 +2599,28 @@ func (s *stmt) partitionBound(i int) (int, bool) {
 		}
 	}
 	return i, false
+}
+
+// boundWords are the words a partition's bound holds besides its literals.
+var boundWords = wordSet("for values in from to with modulus remainder minvalue maxvalue default null true false")
+
+// literalBound says whether the tokens of a partition's bound, from up to end, hold literals alone:
+// constants, a template's %L, which stands for a value (a %s stands as the number 0 already), a
+// sign before a number, minvalue, maxvalue, default and the bound's own words and marks. Any other
+// token, a function's or a type's name, a :: or a collate, makes an expression, which PostgreSQL
+// evaluates in the statement.
+func (s *stmt) literalBound(from, end int) bool {
+	for i := from; i < end; i++ {
+		switch kind := s.toks[i].kind; {
+		case kind == sqlString, kind == sqlDollarString, kind == sqlUnicodeEscape, kind == sqlNumber:
+		case kind == sqlWord && boundWords[s.word(i)], s.r.placeholderAt(s.toks, i) == "%L":
+		case s.punct(i, "("), s.punct(i, ")"), s.punct(i, ","):
+		case (s.punct(i, "-") || s.punct(i, "+")) && i+1 < end && s.toks[i+1].kind == sqlNumber:
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func (s *stmt) createIndex(i int) {
@@ -2541,7 +2773,7 @@ func (s *stmt) createFunction(i int) error {
 	if body < 0 {
 		return nil
 	}
-	return s.r.body(true, func() error {
+	return s.r.body(true, -1, func() error {
 		switch {
 		case f.Language != "plpgsql" && f.Language != "sql":
 			s.r.statements = append(s.r.statements, DynamicSQL{why: dynamicLanguage})
@@ -2810,7 +3042,7 @@ func (s *stmt) alter() {
 		case s.is(n.to, "set", "schema"):
 			s.emit(RenameType{From: n.name, To: s.movedTo(n, n.to+2)}, s.all())
 		default:
-			s.emit(AlterDomain{Domain: n.name}, s.all())
+			s.emit(AlterDomain{Domain: n.name, refusal: domainRefusal(s.defaultCalls(n.to, len(s.toks)))}, s.all())
 		}
 	case s.is(1, "function"), s.is(1, "procedure"), s.is(1, "routine"):
 		n := s.name(2)
@@ -3061,11 +3293,14 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 			if s.is(partition.to, "default") {
 				end, ok = partition.to+1, true
 			}
+			if ok && !s.literalBound(partition.to, end) {
+				st.refusal = boundRefusal
+			}
 			if !ok {
 				end = partition.to
 			}
 			st.partial = s.unplaced(end, b, "attach partition")
-			s.emit(st, scope, table.span())
+			s.emit(st, scope, table.span(), span{partition.to, end})
 			return
 		}
 		unclassified()
@@ -3695,7 +3930,8 @@ func (s *stmt) drop() {
 
 // do reads a do block: its body, written as a string literal the reader decodes, in language
 // plpgsql or sql, as a body's; any other, and a body a plain string of which holds a backslash
-// right before a quote (backslashBeforeQuote), is DynamicSQL.
+// right before a quote (backslashBeforeQuote), is DynamicSQL. Only a PL/pgSQL body in a dollar
+// quote places its statements (bodyOffset), since the runner writes a measure in PL/pgSQL.
 func (s *stmt) do() error {
 	language, body := "plpgsql", -1
 	for i := 1; i < len(s.toks); i++ {
@@ -3715,7 +3951,11 @@ func (s *stmt) do() error {
 		return nil
 	}
 	value, ok := literalValue(s.sql, s.toks[body])
-	return s.r.body(false, func() error {
+	offset := -1
+	if language == "plpgsql" {
+		offset = s.r.bodyOffset(s.sql, s.toks[body])
+	}
+	return s.r.body(false, offset, func() error {
 		switch {
 		case language != "plpgsql" && language != "sql":
 			s.r.statements = append(s.r.statements, DynamicSQL{why: dynamicLanguage})
@@ -3923,6 +4163,7 @@ func (r *statementReader) readPlpgsql(body string) error {
 	}
 	r.collectCalls(body, tokens, p.skip)
 	r.settingCalls(body, tokens, p.skip)
+	r.settle(-1)
 	return nil
 }
 
@@ -4011,15 +4252,22 @@ func (p *plBody) statements() error {
 	return nil
 }
 
+// statement reads the statement at the reader's token, its label included, which belongs to the
+// block or loop after it, so the statement's place (Placed.At) is the label's.
 func (p *plBody) statement() error {
-	head := p.word(p.at)
-	switch {
-	case p.punct(p.at, ";"):
-		p.at++
-	case p.punct(p.at, "<<"):
+	defer p.r.reading(p.r.statementAt(p.toks[p.at].start))()
+	if p.punct(p.at, "<<") {
 		for p.at < len(p.toks) && !p.punct(p.at, ">>") {
 			p.at++
 		}
+		p.at++
+		if p.at >= len(p.toks) || plTerminators[p.word(p.at)] {
+			return nil
+		}
+	}
+	head := p.word(p.at)
+	switch {
+	case p.punct(p.at, ";"):
 		p.at++
 	case head == "declare":
 		return p.block(p.declarations())
@@ -4107,12 +4355,14 @@ func (p *plBody) declarations() map[string]bool {
 }
 
 // block reads a begin … [exception when … then …] end [label]: its statements and each handler's,
-// with the names its declare section declared in scope.
+// with the names its declare section declared in scope, each kept as a handled block's statement
+// where the block has an exception clause.
 func (p *plBody) block(declared map[string]bool) error {
 	if err := p.expect("begin"); err != nil {
 		return err
 	}
 	defer p.enter(declared)()
+	from := len(p.r.statements)
 	if err := p.statements(); err != nil {
 		return err
 	}
@@ -4128,6 +4378,7 @@ func (p *plBody) block(declared map[string]bool) error {
 				return err
 			}
 		}
+		p.r.handled = append(p.r.handled, statementRange{from: from, to: len(p.r.statements)})
 	}
 	return p.end()
 }
@@ -4138,19 +4389,19 @@ func (p *plBody) enter(declared map[string]bool) (leave func()) {
 	return func() { p.scopes = p.scopes[:len(p.scopes)-1] }
 }
 
-// integer says whether name is an integer variable where the reader is: whether the innermost
-// enclosing block or for loop that declares name declares it with an integer type. sqlstate and
-// sqlerrm never are, since an exception handler declares them as text.
-func (p *plBody) integer(name string) bool {
+// variable says whether name is a variable where the reader is, one the innermost enclosing block
+// or for loop that declares name declares, or found, and whether that declaration names an integer
+// type. sqlstate and sqlerrm are no integers, since an exception handler declares them as text.
+func (p *plBody) variable(name string) (declared, integer bool) {
 	if name == "sqlstate" || name == "sqlerrm" {
-		return false
+		return true, false
 	}
 	for k := len(p.scopes) - 1; k >= 0; k-- {
 		if integer, ok := p.scopes[k][name]; ok {
-			return integer
+			return true, integer
 		}
 	}
-	return false
+	return name == "found", false
 }
 
 // end reads an end, then the words after it, an optional label and the semicolon, which the body's
@@ -4283,7 +4534,8 @@ func (p *plBody) execute(stops ...string) error {
 	p.executes[p.at] = true
 	p.at++
 	end := p.endOf(p.at, stops...)
-	if err := p.r.dynamic(p.sql, p.toks[p.at:end], p.integer); err != nil {
+	using := p.word(p.endOf(end, "using", "loop")) == "using"
+	if err := p.r.dynamic(p.sql, p.toks[p.at:end], p.variable, using); err != nil {
 		return err
 	}
 	p.at = end

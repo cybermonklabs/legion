@@ -100,12 +100,14 @@ const (
 	fixUnresolved            = "name a table of public that exists, or that an earlier statement of the run creates or renames to, so the guard can read its size"
 	fixTypeAttribute         = "a new type, and a column of it by the new-column route (store/README.md, \"Rolling releases\")"
 	fixInBody                = "move the statement out of the body or the execute to the top level of a migration, outside any do block, function or procedure, where the guard judges it in the run's order and where its own fix applies (a marked build for an index); a body and an execute run data statements alone: row writes, reads, truncate and lock, with PL/pgSQL's control and messages, and the statements that name no relation, such as create role"
-	fixDoBody                = fixInBody + "; DDL a do body runs because it depends on the data or on the server, such as a bound counted from rows, takes instead an entry of store.AdmittedAnySize in its pull request, with its version, the checksum of its text and a reason, and each such statement is written out or a format template in the plain shape whose relation and object names are literal"
+	fixDoBody                = fixInBody + "; DDL a do body runs because it depends on the data or on the server, such as a bound counted from rows, takes instead an entry of store.AdmittedAnySize in its pull request, with its version, the checksum of its text and a reason, in a body written in a dollar quote, outside any block with an exception clause, where each such statement is written out or an execute with no using of a format template in the plain shape whose relation and object names are literal and whose format call passes only variables and literals"
 	fixCalledBody            = "define the called function again, before the call, with a body of data statements alone (row writes, reads, truncate and lock, with PL/pgSQL's control and messages), and run its other statement at the top level of a migration, where the guard judges it in the run's order"
 	fixPublicNames           = "make each relation, function, procedure, type, domain and schema the migration creates or changes an object of public, reached by names that need no search_path, leave search_path and standard_conforming_strings as they are, and define no function, procedure, type or domain under a pg_catalog function's or type's name"
 	fixNestedPartition       = "make the partition of a partition a partition of the tree's root, so every partition tree is one level deep"
 	fixReadWhole             = "write the statement in a form pgmigrate's statement reader consumes whole, or have the reader read this form whole first, with its test"
 	fixCallUnread            = "call a function by a name written in the text, whose body is plpgsql or sql that the guard and CI read"
+	fixLiteralBound          = "write the partition's bound as literals, minvalue, maxvalue or default, so PostgreSQL runs nothing in the statement between the guard's measure of the partition and the build of the parent's indexes on it"
+	fixDomainCalls           = "check and default the domain with pg_catalog functions that run no query, and move what another function does to a statement of the migration, since PostgreSQL runs a domain's check and default wherever it converts a value to the domain, inside a statement and before its build"
 )
 
 // guardRun reads every pending migration of migrations that selected admits, those recorded and
@@ -165,32 +167,37 @@ func (s *Store) guardRun(ctx context.Context, conn *pgx.Conn, run pgmigrate.Lock
 }
 
 // measureSQLState is the SQLSTATE a measure raises where its table is above the bound right before
-// its statement (measureBlock): a class no PostgreSQL error uses.
+// its statement (measureBlock, measureStatement): a class no PostgreSQL error uses.
 const measureSQLState = "DG001"
 
 // guardPlan is what the runner measures again as it applies a run (guardRun): by version, each
 // statement the guard admitted only because its table was at or below the bound at the step. An
-// earlier statement of the run may fill that table, through a view, a trigger, a join or a loop,
-// so the runner measures the table right before the statement, in its migration's transaction, and
-// refuses the statement there where the table is above the bound by then (text, refusal); that
-// migration applies nothing, and the run's earlier migrations stay applied.
+// earlier statement of the run, or of the statement's do body, may fill that table, through a
+// view, a trigger, a join, a loop or a call, so the runner measures the table right before the
+// statement, in its migration's transaction, and refuses the statement there where the table is
+// above the bound by then (text, refusal); that migration applies nothing, and the run's earlier
+// migrations stay applied.
 type guardPlan struct {
 	bound      int64
 	migrations map[int]measuredMigration
 }
 
 // measuredMigration is a pending migration's top-level statements' texts
-// (pgmigrate.StatementTexts) and the measures before them, in their order.
+// (pgmigrate.StatementTexts) and the measures in them, in their order.
 type measuredMigration struct {
 	pieces   []string
 	measures []measure
 }
 
-// measure is a table the runner measures right before the top-level statement of piece: its name,
-// as the statement reaches it, whether the statement reaches its inheritance tree (recurses), and
-// the refusal of the statement where the table is above the bound by then, but for its size.
+// measure is a table the runner measures right before a statement of piece: at -1, before the
+// top-level statement; else at the byte offset at in the piece's text, inside its do body, right
+// before the statement that runs a lifted statement (pgmigrate.Placed.At). It holds the table's
+// name, as the statement reaches it, whether the statement reaches its inheritance tree
+// (recurses), and the refusal of the statement where the table is above the bound by then, but for
+// its size.
 type measure struct {
 	piece   int
+	at      int
 	table   string
 	tree    bool
 	refusal LargeTableRefusal
@@ -213,9 +220,10 @@ func guardPlanOf(ctx context.Context) guardPlan {
 
 // text is m's text as the runner applies it in its transaction: where the plan measures a statement
 // of m, m's top-level statements' texts in their order, with a do block that measures the table
-// (measureBlock) right before each statement the plan measures, all in the one text the runner
-// applies, so the migration's set local and its other settings hold for each statement as in its
-// own text; else m's text as it stands.
+// (measureBlock) right before each top-level statement the plan measures, and a PL/pgSQL statement
+// that measures it (measureStatement) written into a do body right before each body statement the
+// plan measures, all in the one text the runner applies, so the migration's set local and its other
+// settings hold for each statement as in its own text; else m's text as it stands.
 func (p guardPlan) text(m pgmigrate.Migration) string {
 	planned, ok := p.migrations[m.Version]
 	if !ok {
@@ -224,12 +232,25 @@ func (p guardPlan) text(m pgmigrate.Migration) string {
 	var b strings.Builder
 	next := 0
 	for i, piece := range planned.pieces {
+		var inBody []int
 		for ; next < len(planned.measures) && planned.measures[next].piece == i; next++ {
-			b.WriteString(measureBlock(next, planned.measures[next], p.bound))
+			if planned.measures[next].at < 0 {
+				b.WriteString(measureBlock(next, planned.measures[next], p.bound))
+			} else {
+				inBody = append(inBody, next)
+			}
+		}
+		slices.SortStableFunc(inBody, func(x, y int) int { return cmp.Compare(planned.measures[x].at, planned.measures[y].at) })
+		from := 0
+		for _, number := range inBody {
+			at := planned.measures[number].at
+			b.WriteString(piece[from:at])
+			b.WriteString(measureStatement(number, planned.measures[number], p.bound))
+			from = at
 		}
 		// The semicolon goes on a line of its own, so a line comment that ends a piece does not
 		// hold it.
-		b.WriteString(piece + "\n;\n")
+		b.WriteString(piece[from:] + "\n;\n")
 	}
 	return b.String()
 }
@@ -252,52 +273,76 @@ func (p guardPlan) refusal(m pgmigrate.Migration, err error) *LargeTableRefusal 
 	return &refusal
 }
 
-// measureBlock is a do block that reads the size of m's table as it stands at that point of its
-// migration's transaction, and raises measureSQLState with the measure's number and the size where
-// it is above bound: pg_total_relation_size of the table, or of the table that owns an index,
-// summed over the partition tree for a partitioned table, and over the inheritance tree at any
-// depth for a statement that reaches it. It names every object schema-qualified, so no search_path
-// changes what it reads.
+// measureBlock is a do block that reads the size of m's table (measureSize) as it stands at that
+// point of its migration's transaction, before a top-level statement, and raises measureSQLState
+// with the measure's number and the size where it is above bound.
 func measureBlock(number int, m measure, bound int64) string {
-	relation := strings.ReplaceAll(pgx.Identifier{"public", m.table}.Sanitize(), "'", "''")
-	size := measureOwnSize
-	if m.tree {
-		size = measureTreeSize
-	}
-	return fmt.Sprintf(measureTemplate, relation, size, bound, measureSQLState, number)
+	return fmt.Sprintf(measureBlockTemplate, measureSize(m), bound, measureSQLState, number)
 }
 
-// measureTemplate is measureBlock's text: the relation as a quoted regclass literal, the size's
-// query over target and tree, the bound, the SQLSTATE and the measure's number.
-const measureTemplate = `do $dispatch_measure$
+// measureBlockTemplate is measureBlock's text: the size, the bound, the SQLSTATE and the measure's
+// number.
+const measureBlockTemplate = `do $dispatch_measure$
 declare
-	bytes bigint := (with recursive target(oid) as (
-			select coalesce((select i.indrelid from pg_catalog.pg_index i where i.indexrelid = r.oid), r.oid)
-			from (select pg_catalog.to_regclass('%[1]s')::pg_catalog.oid as oid) r
-			where r.oid is not null
-		), tree(oid) as (
-			select t.oid from target t
-			union
-			select h.inhrelid from tree join pg_catalog.pg_inherits h on h.inhparent = tree.oid
-		)
-		%[2]s);
+	bytes bigint := %[1]s;
 begin
-	if bytes > %[3]d then
-		raise exception using errcode = '%[4]s', message = '%[5]d ' || bytes;
+	if bytes > %[2]d then
+		raise exception using errcode = '%[3]s', message = '%[4]d ' || bytes;
 	end if;
 end
 $dispatch_measure$
 ;
 `
 
-// measureOwnSize and measureTreeSize are measureTemplate's size: the table's own, its partitions'
-// for a partitioned table, and its inheritance tree's.
+// measureStatement is a PL/pgSQL statement that measures m's table as measureBlock does, which the
+// runner writes into a do body right before the statement at m.at, at that statement's nesting, so
+// a branch or a loop runs it each time it runs the statement. Its only quote is ' and it holds no
+// $, so it reads alike inside any dollar quote.
+func measureStatement(number int, m measure, bound int64) string {
+	return fmt.Sprintf("if %[1]s > %[2]d then raise exception using errcode = '%[3]s', message = '%[4]d ' || %[1]s; end if;\n",
+		measureSize(m), bound, measureSQLState, number)
+}
+
+// measureSize is the SQL expression of m's table's size: pg_total_relation_size of the table, or
+// of the table that owns an index, summed over the partition tree for a partitioned table, and
+// over the inheritance tree at any depth for a statement that reaches it. It names every object
+// schema-qualified, so no search_path changes what it reads; it writes the relation's name with
+// each $ as chr(36), so it holds no $; and each of its aliases bears the measure's prefix, so no
+// variable of a PL/pgSQL body it stands in reads as one of its columns.
+func measureSize(m measure) string {
+	relation := strings.ReplaceAll(pgx.Identifier{"public", m.table}.Sanitize(), "'", "''")
+	relation = "'" + strings.ReplaceAll(relation, "$", "' || pg_catalog.chr(36) || '") + "'"
+	size := measureOwnSize
+	if m.tree {
+		size = measureTreeSize
+	}
+	return fmt.Sprintf(measureSizeTemplate, relation, size)
+}
+
+// measureSizeTemplate is measureSize's expression: the relation as a text the regclass is read
+// from, and the size's query over its target and tree.
+const measureSizeTemplate = `(with recursive dispatch_measure_target(oid) as (
+			select coalesce((select dispatch_measure_i.indrelid from pg_catalog.pg_index dispatch_measure_i
+				where dispatch_measure_i.indexrelid = dispatch_measure_r.oid), dispatch_measure_r.oid)
+			from (select pg_catalog.to_regclass(%[1]s)::pg_catalog.oid as oid) dispatch_measure_r
+			where dispatch_measure_r.oid is not null
+		), dispatch_measure_tree(oid) as (
+			select dispatch_measure_t.oid from dispatch_measure_target dispatch_measure_t
+			union
+			select dispatch_measure_h.inhrelid from dispatch_measure_tree
+				join pg_catalog.pg_inherits dispatch_measure_h on dispatch_measure_h.inhparent = dispatch_measure_tree.oid
+		)
+		%[2]s)`
+
+// measureOwnSize and measureTreeSize are measureSizeTemplate's size: the table's own, its
+// partitions' for a partitioned table, and its inheritance tree's.
 const (
-	measureOwnSize = `select coalesce(pg_catalog.sum(case c.relkind
-				when 'p' then (select pg_catalog.sum(pg_catalog.pg_total_relation_size(p.relid)) from pg_catalog.pg_partition_tree(c.oid) p)
-				else pg_catalog.pg_total_relation_size(c.oid) end), 0)
-			from target t join pg_catalog.pg_class c on c.oid = t.oid`
-	measureTreeSize = `select coalesce(pg_catalog.sum(pg_catalog.pg_total_relation_size(tree.oid)), 0) from tree`
+	measureOwnSize = `select coalesce(pg_catalog.sum(case dispatch_measure_c.relkind
+				when 'p' then (select pg_catalog.sum(pg_catalog.pg_total_relation_size(dispatch_measure_p.relid))
+					from pg_catalog.pg_partition_tree(dispatch_measure_c.oid) dispatch_measure_p)
+				else pg_catalog.pg_total_relation_size(dispatch_measure_c.oid) end), 0)
+			from dispatch_measure_target dispatch_measure_t join pg_catalog.pg_class dispatch_measure_c on dispatch_measure_c.oid = dispatch_measure_t.oid`
+	measureTreeSize = `select coalesce(pg_catalog.sum(pg_catalog.pg_total_relation_size(dispatch_measure_tree.oid)), 0) from dispatch_measure_tree`
 )
 
 // guardRead runs read, one statement of the guard's read of what, under run, tried again within
@@ -465,17 +510,14 @@ type migrationRead struct {
 
 // pieceRead is one piece of a migration's text, a top-level statement's text
 // (pgmigrate.StatementTexts): the text, each statement it runs with its place, or why the reader
-// cannot read it, the statements of each body its calls reach (pgmigrate.FollowCalls), or why the
-// guard cannot follow one, and whether it calls a function that may run SQL (callsSQL): any but the
-// pg_catalog functions pgmigrate.RunsNoSQL admits, a call an execute template's placeholder names
-// included.
+// cannot read it, and the statements of each body its calls reach (pgmigrate.FollowCalls), or why
+// the guard cannot follow one.
 type pieceRead struct {
 	text       string
 	placed     []pgmigrate.Placed
 	err        error
 	followed   []pgmigrate.FollowedStatement
 	unfollowed error
-	callsSQL   bool
 }
 
 // pieceText is a piece of a migration's text as the reader reads it alone: each statement it runs
@@ -550,7 +592,6 @@ func readPending(pending []pgmigrate.Migration, overloads *overloads, admitted p
 			p := pieceRead{text: piece.text, placed: piece.placed, err: piece.err}
 			if piece.err == nil && !read.admitted {
 				p.followed, p.unfollowed = bodies.FollowCalls(piece.calls, overloads.define)
-				p.callsSQL = slices.ContainsFunc(piece.calls, func(call pgmigrate.RelationName) bool { return !pgmigrate.RunsNoSQL(call) })
 			}
 			read.pieces = append(read.pieces, p)
 			for _, placed := range piece.placed {
@@ -581,8 +622,9 @@ func readPending(pending []pgmigrate.Migration, overloads *overloads, admitted p
 // public or pg_catalog holds it, the domains of each chain of each of their types of that name and
 // whether one holds a constraint, and the functions a default of a chain calls (the funcid and
 // opfuncid of typdefaultbin, since PostgreSQL records no pg_depend row for a built-in function) and
-// whether one is volatile; and each function a default calls, with whether public or pg_catalog
-// holds it and whether an overload of it there is volatile.
+// whether one is volatile or outside pg_catalog; and each function a default calls, with whether
+// public or pg_catalog holds it, whether public does, and whether an overload of it there is
+// volatile.
 const guardFactsQuery = `with req as (select $1::jsonb as r),
 wanted as (
 	select c.oid
@@ -680,7 +722,7 @@ select jsonb_build_object(
 				select b.oid from chain join pg_type d on d.oid = chain.oid join pg_type b on b.oid = d.typbasetype
 				where b.typtype = 'd')
 			select coalesce(jsonb_agg(distinct p.proname::text), '[]') as calls,
-				coalesce(bool_or(p.provolatile = 'v'), false) as volatile
+				coalesce(bool_or(p.provolatile = 'v' or p.pronamespace <> 'pg_catalog'::regnamespace), false) as volatile
 			from chain join pg_type d on d.oid = chain.oid
 			cross join lateral regexp_matches(coalesce(d.typdefaultbin::text, ''), ':(funcid|opfuncid) ([0-9]+)', 'g') as m(match)
 			join pg_proc p on p.oid = (m.match)[2]::oid) def), '[]'),
@@ -688,6 +730,7 @@ select jsonb_build_object(
 		'name', q.name,
 		'found', exists (select from pg_proc p where p.proname = q.name
 			and p.pronamespace in ('pg_catalog'::regnamespace, 'public'::regnamespace)),
+		'public', exists (select from pg_proc p where p.proname = q.name and p.pronamespace = 'public'::regnamespace),
 		'volatile', exists (select from pg_proc p where p.proname = q.name and p.provolatile = 'v'
 			and p.pronamespace in ('pg_catalog'::regnamespace, 'public'::regnamespace))))
 		from req cross join jsonb_array_elements_text(req.r->'functions') as q(name)), '[]'))`
@@ -765,6 +808,7 @@ type catalogType struct {
 type catalogFunctionFacts struct {
 	Name     string `json:"name"`
 	Found    bool   `json:"found"`
+	Public   bool   `json:"public"`
 	Volatile bool   `json:"volatile"`
 }
 
@@ -1010,9 +1054,10 @@ func (g *runGuard) lookup(n pgmigrate.RelationName) *runRelation {
 // and plans a measure of each it admitted only by its table's size at the step (measured). A
 // landed text the store's list admits it does not judge (admit). For a new text the list names it
 // lifts only the refusal of a do body's DDL (pgmigrate.BodyDDL), which it judges as a top-level
-// statement (judgeBodyDDL), measures right before the do statement, and does not follow: a loop or
-// a branch of the body decides whether and when it ran, so each fact it changes is unknown for the
-// whole body and the rest of the run.
+// statement, measures inside the body right before the statement that runs it, so a loop or a
+// branch measures it each time, and does not follow: a loop or a branch of the body decides
+// whether and when it ran, so each fact it changes is unknown for the whole body and the rest of
+// the run.
 func (g *runGuard) judgeMigration(read migrationRead) []error {
 	if read.admitted {
 		g.admit(read)
@@ -1031,22 +1076,12 @@ func (g *runGuard) judgeMigration(read migrationRead) []error {
 			text = piece.text
 		}
 		function := ""
-		// filled says that another statement of the do body, wherever it stands, may write rows or
-		// change a table the body does not name: a row write, a truncate, another DDL statement, a
-		// read of a view or a call of a function that may run SQL can, through a trigger, a cascade
-		// or a function, and a loop can run a statement written later before one written earlier.
-		// Then each table of each DDL statement the entry lifts counts as above the bound.
 		var lifted []int
-		changes := 0
 		for k, p := range piece.placed {
 			if read.listed && pgmigrate.BodyDDL(p) && pgmigrate.AnySizeRefusal(p) != "" {
 				lifted = append(lifted, k)
 			}
-			if p.InBody && !p.Function && !g.bodyReads(p.Statement) {
-				changes++
-			}
 		}
-		filled := piece.callsSQL || changes > 1
 		for k, p := range piece.placed {
 			if f, ok := p.Statement.(pgmigrate.CreateFunction); ok && !p.InBody && !p.Template {
 				function = written(f.Name)
@@ -1059,19 +1094,20 @@ func (g *runGuard) judgeMigration(read migrationRead) []error {
 						g.touches = append(g.touches, g.unknownAfter(piece.placed[other].Statement)...)
 					}
 				}
-				refusal := g.judgeBodyDDL(m, p.Statement, filled)
-				g.touches = g.touches[:before]
-				if refusal != nil {
+				if refusal := g.judgePlaced(m, p); refusal != nil {
 					refusals = append(refusals, refusal)
 				} else if planned, ok := g.measured(m, p.Statement); ok {
-					planned.piece = i
+					planned.piece, planned.at = i, p.At
+					planned.refusal.Statement += ", in a do body"
+					planned.refusal.why = measuredInBodyWhy
 					measures = append(measures, planned)
 				}
+				g.touches = g.touches[:before]
 			case why != "":
 				refusals = append(refusals, g.anySizeRefusal(m, p, why, function))
 			case p.InBody || p.Template:
 			default:
-				if refusal := g.judge(m, p.Statement); refusal != nil {
+				if refusal := g.judgePlaced(m, p); refusal != nil {
 					refusals = append(refusals, refusal)
 				} else if planned, ok := g.measured(m, p.Statement); ok {
 					planned.piece = i
@@ -1098,6 +1134,14 @@ func (g *runGuard) judgeMigration(read migrationRead) []error {
 	return refusals
 }
 
+// What a refusal at a measure says the runner read: before a top-level statement, or inside a do
+// body, where the body's own statements before it, a write, a truncate, a trigger, a cascade, a
+// call in a condition, a declaration or a domain's check, may have filled the table.
+const (
+	measuredWhy       = "the runner measured the table right before the statement, in its migration's transaction, above the bound: an earlier statement of the run filled it; the migrations of the run before this one stay applied"
+	measuredInBodyWhy = "the runner measured the table right before the statement, inside its do body, in its migration's transaction, above the bound: an earlier statement of the run or of the body filled it; the migrations of the run before this one stay applied"
+)
+
 // measured is the measure of st, a top-level statement of migration m that judge admitted, where it
 // admitted it only because st's table was at or below the bound at the step: above the bound, the
 // reader read st only in part or the allow-list refuses it. The runner measures that table right
@@ -1115,47 +1159,33 @@ func (g *runGuard) measured(m pgmigrate.Migration, st pgmigrate.Statement) (meas
 	if refusal == nil {
 		return measure{}, false
 	}
-	refusal.why = "the runner measured the table right before the statement, in its migration's transaction, above the bound: an earlier statement of the run filled it; the migrations of the run before this one stay applied"
-	return measure{table: ref.rel.name, tree: recurses(st), refusal: *refusal}, true
+	refusal.why = measuredWhy
+	return measure{at: -1, table: ref.rel.name, tree: recurses(st), refusal: *refusal}, true
 }
 
-// judgeBodyDDL is the guard's decision on st, a do body's DDL that a new text's entry lifts: as on
-// a top-level statement (judge), but where another statement of the body may write rows or change a
-// table (filled), st's table counts as above the bound whatever its size at the step, since what
-// the body does reaches it before the runner can measure it.
-func (g *runGuard) judgeBodyDDL(m pgmigrate.Migration, st pgmigrate.Statement, filled bool) *LargeTableRefusal {
-	if refusal := g.judge(m, st); refusal != nil || !filled {
-		return refusal
-	}
-	ref, known := g.tableOf(st)
-	if !known || ref == nil {
-		return nil
-	}
-	why := "another statement of the do body writes rows, truncates, runs DDL, reads a view or calls a function that may run SQL (any but the pg_catalog functions pgmigrate.RunsNoSQL admits), whose trigger, cascade or body can fill or change " + written(ref.name) + ", so the guard counts the table above the bound"
-	if inPart := pgmigrate.ReadInPart(st); inPart != "" {
-		return g.refusal(m, st, *ref, why+", and the reader read the statement only in part ("+inPart+")", fixReadWhole)
-	}
-	if refusal := g.largeTableRule(m, st, *ref); refusal != nil {
-		refusal.why = why + ": " + refusal.why
-		return refusal
-	}
-	return nil
-}
-
-// bodyReads says whether st, a statement of a do body, only reads: a read of tables and pg_catalog
-// relations, and lock table. A read of a relation the run's map holds as no table of public, such
-// as a view, does not count, since its rule or a function it calls may write.
-func (g *runGuard) bodyReads(st pgmigrate.Statement) bool {
-	switch s := st.(type) {
-	case pgmigrate.DML:
-		return len(s.Writes) == 0 && !slices.ContainsFunc(s.Reads, func(read pgmigrate.RelationName) bool {
-			rel := g.lookup(read)
-			return inPublic(read) && (rel == nil || !rel.isTable())
+// judgePlaced is judge's decision on p, a top-level statement or a do body's DDL a new entry lifts,
+// but where p calls a function outside pg_catalog whose arguments name no column
+// (pgmigrate.Placed.FoldedCalls): PostgreSQL can run such a call once, while it plans the statement,
+// before its build, and so fill the table after the runner's measure, so the guard judges p as on
+// a table above the bound. An added column's default is judged by its volatility alone
+// (addColumnRefusal), so its calls are left out.
+func (g *runGuard) judgePlaced(m pgmigrate.Migration, p pgmigrate.Placed) *LargeTableRefusal {
+	calls := p.FoldedCalls
+	if s, ok := p.Statement.(pgmigrate.AddColumn); ok {
+		calls = slices.DeleteFunc(slices.Clone(calls), func(call string) bool {
+			return slices.Contains(s.Column.DefaultCalls, call[strings.LastIndexByte(call, '.')+1:])
 		})
-	case pgmigrate.TableStatement:
-		return s.Kind == pgmigrate.TableLock
 	}
-	return false
+	ref, known := g.tableOf(p.Statement)
+	if len(calls) == 0 || !known || ref == nil {
+		return g.judge(m, p.Statement)
+	}
+	refusal := g.largeTableRule(m, p.Statement, *ref)
+	if refusal == nil {
+		return g.judge(m, p.Statement)
+	}
+	refusal.why = "it calls " + calls[0] + ", a function outside pg_catalog whose arguments name no column, which PostgreSQL can run once while it plans the statement, before the build, so the guard judges it as on a table above the bound: " + refusal.why
+	return refusal
 }
 
 // unknownAfter is st's touches, st a do body's DDL that a new text's entry lifts, and a change of
@@ -1200,9 +1230,11 @@ func (g *runGuard) anySizeRefusal(m pgmigrate.Migration, p pgmigrate.Placed, why
 // execute template names a part of by a placeholder, that part written out; for a statement that
 // names no table and that the reader refuses wherever it stands, such as a set_config of
 // search_path in a body, objects of public reached by names that need no path, which moving it to
-// top level would not give; else, in a do body, a move to top level or an entry of the list for DDL
-// that depends on the data, and in a function's body or an execute, a move to top level, where the
-// statement's own fix applies; else objects of public reached by names that need no path.
+// top level would not give; for a partition's computed bound, a bound of literals; for a domain
+// whose check or default calls a function outside pg_catalog, pg_catalog's; else, in a do
+// body, a move to top level or an entry of the list for DDL that depends on the data, and in a
+// function's body or an execute, a move to top level, where the statement's own fix applies; else
+// objects of public reached by names that need no path.
 func anySizeFix(p pgmigrate.Placed) string {
 	switch p.Statement.(type) {
 	case pgmigrate.DynamicSQL:
@@ -1225,6 +1257,14 @@ func anySizeFix(p pgmigrate.Placed) string {
 	case pgmigrate.NoTable:
 		if pgmigrate.AnySizeRefusal(pgmigrate.Placed{Statement: p.Statement}) != "" {
 			return fixPublicNames
+		}
+	case pgmigrate.CreateTable, pgmigrate.AttachPartition:
+		if pgmigrate.ComputedBound(p.Statement) {
+			return fixLiteralBound
+		}
+	case pgmigrate.AlterDomain:
+		if pgmigrate.CallingDomain(p.Statement) {
+			return fixDomainCalls
 		}
 	}
 	switch {
@@ -1662,7 +1702,10 @@ func statementForm(st pgmigrate.Statement) string {
 // other than a keyword type or a pg_catalog-qualified one is judged by the worst facts of public's
 // and pg_catalog's types of that name (their domains' constraints and defaults), and a default's
 // function by every overload of its name in public and pg_catalog. A type, a domain or a function
-// an earlier statement of the run touched has facts the guard did not read, so it refuses.
+// an earlier statement of the run touched has facts the guard did not read, so it refuses. A
+// default that calls a function outside pg_catalog, or a pg_catalog function that runs a query
+// (pgmigrate.RunsQuery), counts as volatile whatever the catalog marks it, since such a function
+// can call one that writes rows before the statement builds.
 func (g *runGuard) addColumnRefusal(m pgmigrate.Migration, s pgmigrate.AddColumn, ref tableRef) *LargeTableRefusal {
 	refuse := func(why, fix string) *LargeTableRefusal { return g.refusal(m, s, ref, why, fix) }
 	if ref.rel == nil {
@@ -1705,6 +1748,10 @@ func (g *runGuard) addColumnRefusal(m pgmigrate.Migration, s pgmigrate.AddColumn
 		switch f := g.functions[call]; {
 		case !f.Found:
 			return refuse("its default calls "+call+", which neither public nor pg_catalog holds, so the guard counts it as volatile and the column as rewriting the table", fixAddedColumn)
+		case f.Public:
+			return refuse("its default calls "+call+", of which public holds an overload, a function outside pg_catalog that the guard counts as volatile whatever the catalog marks it, so the column rewrites the table", fixAddedColumn)
+		case pgmigrate.RunsQuery(call):
+			return refuse("its default calls "+call+", a pg_catalog function that runs a query or reads a relation it is given, which the guard counts as volatile, so the column rewrites the table", fixAddedColumn)
 		case f.Volatile:
 			return refuse("its default calls "+call+", of which public or pg_catalog holds a volatile overload, so it rewrites the table", fixAddedColumn)
 		}
@@ -1716,8 +1763,8 @@ func (g *runGuard) addColumnRefusal(m pgmigrate.Migration, s pgmigrate.AddColumn
 		return nil
 	case facts.Constrained:
 		return refuse("its type "+typ+" is a domain whose chain holds a constraint, so it rewrites the table", fixAddedColumn)
-	case facts.VolatileDefault:
-		return refuse("its type "+typ+" is a domain whose default calls a volatile function, so it rewrites the table", fixAddedColumn)
+	case facts.VolatileDefault || slices.ContainsFunc(facts.DefaultCalls, pgmigrate.RunsQuery):
+		return refuse("its type "+typ+" is a domain whose default calls a volatile function, a function outside pg_catalog or one that runs a query, so it rewrites the table", fixAddedColumn)
 	}
 	return nil
 }

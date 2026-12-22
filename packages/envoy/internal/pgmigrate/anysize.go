@@ -11,12 +11,28 @@ import (
 
 // Placed is a statement as ReadPlaced reads it in its text, with its place: InBody says that a do
 // body, or the body of a function or procedure the text defines, holds it, Function that the body
-// is a function's or a procedure's, and Template that an execute's format template gave it.
+// is a function's or a procedure's, and Template that an execute's format template gave it. At is
+// the byte offset, in the text ReadPlaced read, of the first token of the statement that runs it:
+// the statement itself at top level, the PL/pgSQL statement itself, at its own nesting, in a do
+// body written in a dollar quote (a label before a block or a loop is that statement's), and the
+// statement of its execute for a template's statement; it is -1 in a function's or a procedure's
+// body and in a do body written in a '…' or E'…' literal (statementReader.bodyOffset). ValueArgs
+// says that each argument of a template's format call is a variable or a literal
+// (valueArguments), Using that the template's execute has a using clause, and Handled that a
+// PL/pgSQL block with an exception clause holds the statement, at any depth. FoldedCalls are the
+// functions outside pg_catalog that a statement building an index or rewriting a table calls with
+// arguments that name no column (stmt.foldedCalls), which PostgreSQL can run once while it plans the
+// statement, before its build.
 type Placed struct {
-	Statement Statement
-	InBody    bool
-	Function  bool
-	Template  bool
+	Statement   Statement
+	InBody      bool
+	Function    bool
+	Template    bool
+	At          int
+	ValueArgs   bool
+	Using       bool
+	Handled     bool
+	FoldedCalls []string
 }
 
 // ReadPlaced reads sql as ReadStatementsAndCalls does, each statement with its place.
@@ -27,17 +43,24 @@ func ReadPlaced(sql string) ([]Placed, []RelationName, error) {
 	}
 	placed := make([]Placed, len(r.statements))
 	for i, st := range r.statements {
-		placed[i] = Placed{Statement: st, InBody: within(r.bodies, i), Function: within(r.functions, i), Template: r.templated(i)}
+		placed[i] = Placed{Statement: st, InBody: within(r.bodies, i), Function: within(r.functions, i), Template: r.templated(i),
+			At: r.at[i], ValueArgs: within(r.valued, i), Using: within(r.usings, i), Handled: within(r.handled, i), FoldedCalls: r.folded[i]}
 	}
 	return placed, r.calls, nil
 }
 
-// BodyDDL says whether p is DDL of a do body, written out or given by a format template in the
-// plain shape whose relation and object names are literal, that AnySizeRefusal refuses for its
-// place alone: the one refusal a new entry of AdmittedTexts lifts, after which the guard and
-// CheckAdded judge p as a top-level statement. A function's or a procedure's body, which a trigger
-// or a default can run at any later time, is never lifted.
+// BodyDDL says whether p is DDL of a do body that a new entry of AdmittedTexts lifts (liftable)
+// and whose table the runner can measure right before it (unmeasured): the one refusal such an
+// entry lifts, after which the guard and CheckAdded judge p as a top-level statement.
 func BodyDDL(p Placed) bool {
+	return liftable(p) && unmeasured(p) == ""
+}
+
+// liftable says whether p is DDL of a do body, written out or given by a format template in the
+// plain shape whose relation and object names are literal, that AnySizeRefusal refuses for its
+// place alone. A function's or a procedure's body, which a trigger or a default can run at any
+// later time, is never lifted.
+func liftable(p Placed) bool {
 	if !p.InBody || p.Function || dataStatement(p.Statement) {
 		return false
 	}
@@ -45,6 +68,25 @@ func BodyDDL(p Placed) bool {
 		return false
 	}
 	return AnySizeRefusal(Placed{Statement: p.Statement}) == ""
+}
+
+// unmeasured is why the runner cannot measure the table of p, a liftable statement, right before
+// p runs and refuse the whole migration where it is above the bound, with the fix, or "". The
+// runner writes its measure into the body's text right before the statement that runs p
+// (Placed.At), so a branch or a loop runs it each time it runs p, and whatever the body ran before,
+// the measure reads the table as p finds it.
+func unmeasured(p Placed) string {
+	switch {
+	case p.At < 0:
+		return "the runner writes its measure of the table into a body right before the statement only where the body is written in a dollar quote, since a '…' or E'…' literal's doubled quotes and escapes move each place in it: write the body in a dollar quote"
+	case p.Handled:
+		return "a block with an exception clause holds the statement, whose handler could catch the runner's refusal at its measure of the table and let the migration commit: move the statement out of the exception block"
+	case p.Template && p.Using:
+		return "the execute's using clause runs its expressions, which can call a function, between the runner's measure of the table and the statement: drop the using, and pass the template only variables and literals"
+	case p.Template && !p.ValueArgs:
+		return "an argument of the template's format call other than a variable or a literal can call a function, which runs between the runner's measure of the table and the statement: pass the template only variables and literals"
+	}
+	return ""
 }
 
 // placeholderName says whether a placeholder stands for a name st touches: a relation, an index,
@@ -83,7 +125,7 @@ const (
 	fixBackslash    = "write the backslash in an E'…' literal, doubled, which reads alike whatever standard_conforming_strings says"
 	fixUnclassified = "the reader classifies the statement first, with its test"
 	fixDynamic      = "execute only a format template in the plain shape that holds a data statement, or move the statement to top level"
-	fixEntry        = "; or, for DDL that depends on data or on the server, write it out or as a plain-shape template whose names are literal, and add the migration's entry to the list of admitted texts (store.AdmittedAnySize) with its version, its text's checksum and a reason the review reads"
+	fixEntry        = "; or, for DDL that depends on data or on the server, write it out, or as an execute with no using of a plain-shape template whose names are literal and whose format call passes only variables and literals, in a do body written in a dollar quote and outside any block with an exception clause, and add the migration's entry to the list of admitted texts (store.AdmittedAnySize) with its version, its text's checksum and a reason the review reads"
 )
 
 // The reasons the reader does not read the SQL of a DynamicSQL (DynamicSQL.why); "" is any other
@@ -129,7 +171,61 @@ func functionSettingRefusal(setting string) string {
 const (
 	schemaRefusal   = "a create schema, which makes a schema outside public: " + fixPublic
 	conflictRefusal = "an execute template of a data statement whose on conflict table, conflict target or constraint is a placeholder, by which a later migration's reliance on a marked build's key is judged: write them in the template's text, or " + fixTopLevel
+	boundRefusal    = "an attach or a partition of whose bound holds anything but literals, minvalue, maxvalue or default, an expression PostgreSQL evaluates in the statement, after the guard's measure of the partition and before it builds the parent's indexes on it: " + fixBound
+	fixBound        = "write the bound as literals, minvalue, maxvalue or default"
 )
+
+// ComputedBound says whether st, an attach or a create table … partition of, has a bound that
+// holds anything but literals, minvalue, maxvalue or default (boundRefusal).
+func ComputedBound(st Statement) bool {
+	switch s := st.(type) {
+	case CreateTable:
+		return s.refusal == boundRefusal
+	case AttachPartition:
+		return s.refusal == boundRefusal
+	}
+	return false
+}
+
+// fixDomainCalls is the fix of a domain whose check or default calls a function outside pg_catalog
+// or one that runs a query (domainRefusal).
+const fixDomainCalls = "check and default the domain with pg_catalog functions that run no query, and move what another function does to a statement of the migration"
+
+// domainRefusal is the refusal of a domain whose check or default calls one of calls, the
+// functions they call, outside pg_catalog or among RunsQuery's, or "": PostgreSQL runs a domain's
+// check and default wherever it converts a value to the domain, inside a statement and before its
+// build. A public name of no pg_catalog function's is outside pg_catalog, since no migration
+// defines a function under a pg_catalog function's name (definitionRefusal).
+func domainRefusal(calls []string) string {
+	for _, call := range calls {
+		if !catalogFunctionNames[call] || queryFunctions[call] {
+			return "a domain whose check or default calls " + call + ", a function outside pg_catalog or one that runs a query or reads a relation given to it, which PostgreSQL runs wherever it converts a value to the domain, inside a statement and before its build: " + fixDomainCalls
+		}
+	}
+	return ""
+}
+
+// CallingDomain says whether st, a create, alter or drop domain of public, gives its domain a check
+// or a default that calls a function outside pg_catalog or one that runs a query (domainRefusal).
+func CallingDomain(st Statement) bool {
+	s, ok := st.(AlterDomain)
+	return ok && s.refusal != "" && textRefusal(s) == s.refusal
+}
+
+// RunsQuery says whether name is a pg_catalog function that runs a query or reads a relation given
+// to it as a value (queryFunctions), whatever the catalog marks its volatility: one of them in a
+// default can fill a table, as a function outside pg_catalog can.
+func RunsQuery(name string) bool { return queryFunctions[name] }
+
+// queryFunctions are RunsQuery's functions. TestAnySizeQueryFunctionsAreTheTestServers holds each
+// to the server.
+var queryFunctions = wordSet(`
+	query_to_xml query_to_xmlschema query_to_xml_and_xmlschema
+	table_to_xml table_to_xmlschema table_to_xml_and_xmlschema
+	cursor_to_xml cursor_to_xmlschema
+	schema_to_xml schema_to_xmlschema schema_to_xml_and_xmlschema
+	database_to_xml database_to_xmlschema database_to_xml_and_xmlschema
+	ts_stat ts_rewrite`)
 
 // temporarySchema says whether schema is a session's temporary schema: pg_temp, or pg_temp_n.
 func temporarySchema(schema string) bool { return strings.HasPrefix(schema, "pg_temp") }
@@ -199,17 +295,20 @@ func AnySizeRefusal(p Placed) string {
 	if refusal := textRefusal(p.Statement); refusal != "" {
 		return refusal
 	}
+	if (!p.InBody && !p.Template) || dataStatement(p.Statement) {
+		return ""
+	}
 	fix := fixTopLevel
 	if !p.Function {
 		fix += fixEntry
 	}
-	switch {
-	case p.Template && !dataStatement(p.Statement):
-		return "an execute of a statement other than a data statement, since dynamic SQL inside a body is a statement of that body: " + fix
-	case p.InBody && !dataStatement(p.Statement):
-		return "a statement other than a data statement in a do body or a function's or procedure's body, where a branch, a loop, an exception block or an early return decides whether it runs, and a trigger, a default or a check can call the function at any later time: " + fix
+	if why := unmeasured(p); why != "" && liftable(p) {
+		fix = why + "; or " + fix
 	}
-	return ""
+	if p.Template {
+		return "an execute of a statement other than a data statement, since dynamic SQL inside a body is a statement of that body: " + fix
+	}
+	return "a statement other than a data statement in a do body or a function's or procedure's body, where a branch, a loop, an exception block or an early return decides whether it runs, and a trigger, a default or a check can call the function at any later time: " + fix
 }
 
 // textRefusal is the rule of AnySizeRefusal st's own text meets, whatever its place, or "": a
@@ -238,7 +337,7 @@ func textRefusal(st Statement) string {
 	case DML:
 		return cmp.Or(s.refusal, relations("writes", s.Writes...))
 	case CreateTable:
-		return cmp.Or(relationRefusal("creates", s.Table, s.Temporary), relations("alters", s.PartitionOf), relations("alters", s.Inherits...))
+		return cmp.Or(s.refusal, relationRefusal("creates", s.Table, s.Temporary), relations("alters", s.PartitionOf), relations("alters", s.Inherits...))
 	case CreateFunction:
 		return cmp.Or(s.refusal, definitionRefusal("function or procedure", s.Name))
 	case AlterFunction:
@@ -246,7 +345,7 @@ func textRefusal(st Statement) string {
 	case CreateType:
 		return definitionRefusal("type", s.Type)
 	case AlterDomain:
-		return definitionRefusal("domain", s.Domain)
+		return cmp.Or(definitionRefusal("domain", s.Domain), s.refusal)
 	case RenameType:
 		return cmp.Or(definitionRefusal("type or domain", s.From), definitionRefusal("type or domain", s.To))
 	case RenameRelation:
@@ -285,7 +384,7 @@ func textRefusal(st Statement) string {
 	case UnclassifiedAlter:
 		return relations("alters", s.Table, s.Inherits)
 	case AttachPartition:
-		return relations("alters", s.Table, s.Partition)
+		return cmp.Or(s.refusal, relations("alters", s.Table, s.Partition))
 	case AlterIndexOther:
 		return relations("alters", s.Index)
 	}
@@ -371,31 +470,6 @@ func TokenChecksum(sql string) (string, error) {
 	}
 	return hex.EncodeToString(sum.Sum(nil)), nil
 }
-
-// RunsNoSQL says whether call is of a pg_catalog function that runs no SQL of its own and reads no
-// relation given to it as a value (noSQLFunctions). Any other call in a do body that a new entry
-// lists, a pg_catalog one such as query_to_xml or ts_stat included, can fill a table the body does
-// not name, so the guard counts each table of the body's DDL above the bound.
-func RunsNoSQL(call RelationName) bool {
-	return call.Placeholder == "" && (call.Schema == "" || call.Schema == "pg_catalog") && noSQLFunctions[call.Name]
-}
-
-// noSQLFunctions are pg_catalog functions, each of whose overloads is internal or C code that runs
-// no query, reads no relation named by an argument and calls no function given to it.
-// TestRunsNoSQLNamesInternalFunctionsOfTheServer holds the list to the server.
-var noSQLFunctions = wordSet(`
-	abs array_agg array_append array_cat array_length array_position array_to_string avg
-	bool_and bool_or btrim cardinality ceil char_length clock_timestamp concat concat_ws count
-	current_database current_schema current_setting date_trunc decode encode every floor format
-	format_type gen_random_uuid generate_series generate_subscripts jsonb_agg jsonb_array_elements
-	jsonb_build_object jsonb_each jsonb_extract_path_text jsonb_object_agg jsonb_set json_agg
-	json_build_object left length lower ltrim make_interval max md5 min mod now
-	pg_extension_update_paths pg_get_constraintdef pg_get_expr pg_get_indexdef pg_typeof power
-	quote_ident random regexp_match regexp_matches regexp_replace regexp_split_to_array repeat
-	replace right rtrim split_part sqrt
-	statement_timestamp string_agg string_to_array strpos substr sum to_char to_json to_jsonb
-	to_regclass to_regtype transaction_timestamp unnest upper
-`)
 
 // wordSet is the set of the space-separated words of words.
 func wordSet(words string) map[string]bool {

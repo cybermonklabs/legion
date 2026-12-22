@@ -238,6 +238,8 @@ const (
 	bodyRoute         = "no waiver admits it; move the statement out of the body or the `execute` to the top level of a migration, outside any do block, function or procedure, where the guard judges it in the run's order and its own route applies (a marked build for an index); a body, and an `execute` of a `format` template, runs data statements alone: row writes, reads, truncate, lock table, PL/pgSQL's control and messages, create role, an alter role that sets neither search_path nor standard_conforming_strings, and grant or revoke of a role"
 	publicRoute       = "no waiver admits it; a temporary relation, an object of another schema and a change of search_path or standard_conforming_strings give way to an object of `public` and names that need no path, a definition under the name of a `pg_catalog` function or type takes another name, and an execute template writes its on conflict table, conflict target and constraint out in its text"
 	rootRoute         = "no waiver admits it; make the partition a partition of the tree's root"
+	boundRoute        = "no waiver admits it; write the partition's bound as literals, `minvalue`, `maxvalue` or `default`"
+	domainRoute       = "no waiver admits it; check and default the domain with `pg_catalog` functions that run no query, and move what another function does to a statement of the migration"
 )
 
 // CheckAdded reads each migration head adds to base, one whose version base lacks (both sets as
@@ -249,7 +251,9 @@ const (
 // caller's list (store.AdmittedAnySize for Dispatch), lifts where it names the migration
 // (AdmittedTexts.Entry). A landed entry admits its text as written: the text is not judged, and
 // each table it changes by DDL counts as a table of the base from it on, since CheckAdded does not
-// follow its bodies. A new entry lifts only the refusal of its do bodies' DDL (BodyDDL): each such
+// follow its bodies. A new entry lifts only the refusal of its do bodies' DDL (BodyDDL), in a body
+// written in a dollar quote and, for a template's statement, with a format call that passes only
+// variables and literals, so the guard's runner can measure its table right before it: each such
 // statement is judged as a top-level statement, under the waiver before its do, and each table it
 // changes counts as a table of the base from it on, since a branch of the body decides whether it
 // ran; every other rule holds the whole text.
@@ -829,7 +833,12 @@ func (r *addedRule) refuseAtAnySize(at string, p Placed, reason string) {
 	default:
 		// A statement refused for its own text, a setting's change among them, is refused at top
 		// level too, so moving it out of the body is no route.
-		if textRefusal(p.Statement) == "" && (p.InBody || p.Template) && !dataStatement(p.Statement) {
+		switch {
+		case ComputedBound(p.Statement):
+			route = boundRoute
+		case CallingDomain(p.Statement):
+			route = domainRoute
+		case textRefusal(p.Statement) == "" && (p.InBody || p.Template) && !dataStatement(p.Statement):
 			route = bodyRoute
 		}
 	}

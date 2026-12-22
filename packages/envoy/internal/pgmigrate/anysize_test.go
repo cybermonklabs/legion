@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -53,6 +54,29 @@ func TestAnySizeRefusalRefusesEachForm(t *testing.T) {
 		{function("begin create index x on t (c); end"), "other than a data statement in a do body"},
 		{function("begin alter table l inherit p; end"), "other than a data statement in a do body"},
 		{inDo("begin execute format('create index x on %I (c)', 't'); end"), "execute of a statement other than a data statement"},
+		{"do 'begin alter table t add constraint u unique (c); end'", "write the body in a dollar quote"},
+		{inDo("begin execute format('alter table t add constraint k check (c <> %L)', public.f()); end"), "pass the template only variables and literals"},
+		{inDo("begin execute format('alter table t add constraint k check (c <> %L)', public.d '1'); end"), "pass the template only variables and literals"},
+		{inDo("begin execute format('alter table t add constraint u unique (c)') using public.f(); end"), "drop the using"},
+		{inDo("begin begin alter table t add constraint u unique (c); exception when others then null; end; end"), "move the statement out of the exception block"},
+		{inDo("begin begin if true then alter table t add constraint u unique (c); end if; end; exception when others then null; end"), "move the statement out of the exception block"},
+		{"alter table p attach partition c for values in (public.f())", "anything but literals"},
+		{"create table c partition of p for values from (now()) to (maxvalue)", "anything but literals"},
+		{"create table c partition of p for values in ('1'::int)", "anything but literals"},
+		{"create table c partition of p for values in (1 collate \"C\")", "anything but literals"},
+		{"alter table p attach partition c for values from (minvalue) to (-5)", ""},
+		{"create table c partition of p for values in (1, 'a', null)", ""},
+		{"create table c partition of p for values with (modulus 4, remainder 0)", ""},
+		{"alter table p attach partition c default", ""},
+		{inDo("begin execute format('alter table p attach partition c for values in (%L)', 'x'); end"), "execute of a statement other than a data statement"},
+		{inDo("begin execute format('alter table p attach partition c for values in (%I)', 'x'); end"), "anything but literals"},
+		{"create domain d as integer check (public.f() is not null)", "a domain whose check or default calls f"},
+		{"create domain d as integer default f()", "a domain whose check or default calls f"},
+		{"alter domain d add constraint c check (pg_catalog.query_to_xml('select 1', true, false, '') is not null)", "calls query_to_xml"},
+		{"alter domain d set default public.f()", "a domain whose check or default calls f"},
+		{"create domain d as numeric(10,2) check (value > 0)", ""},
+		{"create domain d as character varying(40) default lower('X')", ""},
+		{"alter domain d add constraint c check (value is not null)", ""},
 		{inDo("begin execute format('insert into %I (k) values (1) on conflict (k) do nothing', 't'); end"), "on conflict"},
 		{inDo("begin execute format('insert into t (k) values (1) on conflict (%I) do nothing', 'k'); end"), "on conflict"},
 		{inDo("begin execute format('insert into t (k) values (1) on conflict on constraint %I do nothing', 'k'); end"), "on conflict"},
@@ -207,68 +231,93 @@ func TestAnySizeCatalogNamesAreTheTestServers(t *testing.T) {
 	}
 }
 
-// Each function RunsNoSQL admits is the test server's pg_catalog function, every overload of it
-// internal or C code, and none is one of those that run a query or read a relation given to them,
-// which a listed body's call can make fill a table it does not name. A call of public's, of a
-// placeholder or of a function off the list runs SQL as far as the guard knows.
-func TestRunsNoSQLNamesInternalFunctionsOfTheServer(t *testing.T) {
+// Each function RunsQuery names is a pg_catalog function of the test server.
+func TestAnySizeQueryFunctionsAreTheTestServers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	conn := connect(t, ctx, testpg.URL(t))
-	rows, err := conn.Query(ctx, `select p.proname::text, l.lanname::text
-		from pg_proc p join pg_language l on l.oid = p.prolang
-		where p.pronamespace = 'pg_catalog'::regnamespace and p.proname = any($1)`, slices.Sorted(maps.Keys(noSQLFunctions)))
-	if err != nil {
+	var held []string
+	if err := conn.QueryRow(ctx, `select coalesce(array_agg(distinct proname::text), '{}') from pg_proc
+		where pronamespace = 'pg_catalog'::regnamespace and proname = any($1)`, slices.Sorted(maps.Keys(queryFunctions))).Scan(&held); err != nil {
 		t.Fatal(err)
 	}
-	held := map[string]bool{}
-	for rows.Next() {
-		var name, language string
-		if err := rows.Scan(&name, &language); err != nil {
-			t.Fatal(err)
+	for name := range queryFunctions {
+		if !slices.Contains(held, name) || !RunsQuery(name) {
+			t.Errorf("%s is no pg_catalog function of the server, or RunsQuery does not name it", name)
 		}
-		held[name] = true
-		if language != "internal" && language != "c" {
-			t.Errorf("%s has an overload in %s, which runs SQL", name, language)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	for name := range noSQLFunctions {
-		if !held[name] {
-			t.Errorf("%s is no pg_catalog function of the server", name)
-		}
-	}
-	for _, name := range []string{"query_to_xml", "query_to_xmlschema", "query_to_xml_and_xmlschema", "table_to_xml", "table_to_xmlschema", "table_to_xml_and_xmlschema", "cursor_to_xml", "cursor_to_xmlschema", "schema_to_xml", "database_to_xml", "ts_stat", "ts_rewrite", "set_config", "nextval", "setval", "lo_import"} {
-		if noSQLFunctions[name] {
-			t.Errorf("%s runs a query, reads a relation it is given or writes, but RunsNoSQL admits it", name)
-		}
-	}
-	for _, call := range []RelationName{{Name: "fill_t"}, {Schema: "public", Name: "count"}, {Name: "count", Placeholder: "%I"}, {Schema: "pg_catalog", Name: "query_to_xml"}} {
-		if RunsNoSQL(call) {
-			t.Errorf("RunsNoSQL(%+v) = true; want false", call)
-		}
-	}
-	if !RunsNoSQL(RelationName{Name: "count"}) || !RunsNoSQL(RelationName{Schema: "pg_catalog", Name: "format"}) {
-		t.Error("RunsNoSQL refuses count or pg_catalog.format, which run no SQL")
 	}
 }
 
 // ReadPlaced places each statement of a do body, of a defined function's body and of an execute's
-// format template, a body of a language the reader does not read among them.
+// format template, a body of a language the reader does not read among them. At is where the
+// statement that runs it starts in the text: the statement itself at top level and, at its own
+// nesting, in a do body written in a dollar quote, a label's for its loop, and the execute's
+// statement for a template's; and -1 in a function's body and in a body written in a '…' or E'…'
+// literal. ValueArgs says that each argument of a template's format call is a declared variable
+// or a string or number constant with no type, and not a call, a typed constant, a bare keyword
+// or an undeclared name; Using that the template's execute has a using clause, after an into or
+// in a for loop too; and Handled that a block with an exception clause holds the statement, in a
+// handler or a nested block too.
 func TestReadPlacedPlacesBodiesAndTemplates(t *testing.T) {
 	t.Parallel()
-	type place struct{ inBody, template bool }
+	// at is the text that starts at the statement's At, "" where At is -1.
+	type place struct {
+		inBody, template bool
+		at               string
+		valueArgs        bool
+		using, handled   bool
+	}
+	const (
+		key   = "alter table t add constraint u unique (c)"
+		check = "execute format('alter table t add constraint k check (c <> %L)', "
+	)
 	for _, row := range []struct {
 		sql  string
 		want []place
 	}{
-		{"select 1", []place{{}}},
-		{"create function f() returns void language plpython3u as $$ pass $$", []place{{}, {inBody: true}}},
-		{"create function f() returns void language c as 'lib', 'f'", []place{{}, {inBody: true}}},
-		{"create function f() returns void language plpgsql as $f$ begin perform 1; end $f$", []place{{}, {inBody: true}}},
-		{"do $$ begin perform 1; execute format('insert into %I (a) values (1)', 't'); end $$", []place{{inBody: true}, {inBody: true, template: true}}},
+		{"select 1;\n" + key, []place{{at: "select 1"}, {at: key}}},
+		{"create function f() returns void language plpython3u as $$ pass $$", []place{{at: "create function"}, {inBody: true}}},
+		{"create function f() returns void language c as 'lib', 'f'", []place{{at: "create function"}, {inBody: true}}},
+		{"create function f() returns void language plpgsql as $f$ begin perform 1; end $f$", []place{{at: "create function"}, {inBody: true}}},
+		{"do $$ begin perform 1; execute format('insert into %I (a) values (1)', 't'); end $$",
+			[]place{{inBody: true, at: "perform 1"}, {inBody: true, template: true, at: "execute format('insert", valueArgs: true}}},
+		{"do $$ begin for i in 1..2 loop if i = 2 then " + key + "; else insert into t values (i); end if; end loop; end $$",
+			[]place{{inBody: true, at: key}, {inBody: true, at: "insert into t values (i)"}}},
+		{"do $b$ declare v text := 'x'; r record; begin <<l>> for r in execute format('select %L', v) loop " +
+			check + "public.f()); " + check + "v); " + check + "'y'); " + check + "1); end loop; end $b$",
+			[]place{
+				{inBody: true, template: true, at: "<<l>> for r in execute", valueArgs: true},
+				{inBody: true, template: true, at: check + "public.f())"},
+				{inBody: true, template: true, at: check + "v)", valueArgs: true},
+				{inBody: true, template: true, at: check + "'y')", valueArgs: true},
+				{inBody: true, template: true, at: check + "1)", valueArgs: true},
+			}},
+		{"do 'begin " + key + "; end'", []place{{inBody: true}}},
+		{"do E'begin " + key + "; end'", []place{{inBody: true}}},
+		{"do $b$ declare v text := 'x'; begin " + check + "'1'::int); " + check + "public.d '1'); " + check + "current_user); " +
+			check + "B'1'); " + check + "E'x'); " + check + "w); end $b$",
+			[]place{
+				{inBody: true, template: true, at: check + "'1'::int)"},
+				{inBody: true, template: true, at: check + "public.d '1')"},
+				{inBody: true, template: true, at: check + "current_user)"},
+				{inBody: true, template: true, at: check + "B'1')"},
+				{inBody: true, template: true, at: check + "E'x')", valueArgs: true},
+				{inBody: true, template: true, at: check + "w)"},
+			}},
+		{"do $b$ declare v text := 'x'; r record; begin " + check + "v) using v; " + check + "v) into r; " +
+			"for r in execute format('select %L', v) using v loop end loop; end $b$",
+			[]place{
+				{inBody: true, template: true, at: check + "v) using", valueArgs: true, using: true},
+				{inBody: true, template: true, at: check + "v) into", valueArgs: true},
+				{inBody: true, template: true, at: "for r in execute", valueArgs: true, using: true},
+			}},
+		{"do $$ begin begin " + key + "; exception when others then " + key + "; end; begin begin " + key + "; end; exception when others then null; end; " + key + "; end $$",
+			[]place{
+				{inBody: true, at: key + "; exception", handled: true},
+				{inBody: true, at: key + "; end; begin", handled: true},
+				{inBody: true, at: key + "; end; exception", handled: true},
+				{inBody: true, at: key + "; end $$"},
+			}},
 	} {
 		t.Run(row.sql, func(t *testing.T) {
 			t.Parallel()
@@ -276,12 +325,19 @@ func TestReadPlacedPlacesBodiesAndTemplates(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var got []place
-			for _, p := range placed {
-				got = append(got, place{p.InBody, p.Template})
+			if len(placed) != len(row.want) {
+				t.Fatalf("ReadPlaced(%q) gives %d statements (%#v), want %d", row.sql, len(placed), placed, len(row.want))
 			}
-			if !slices.Equal(got, row.want) {
-				t.Fatalf("ReadPlaced(%q) places %+v (%#v), want %+v", row.sql, got, placed, row.want)
+			for i, p := range placed {
+				want := row.want[i]
+				at := "at -1"
+				if p.At >= 0 && p.At <= len(row.sql) {
+					at = "at " + strconv.Quote(row.sql[p.At:])
+				}
+				placedAt := p.At == -1 && want.at == "" || want.at != "" && p.At >= 0 && strings.HasPrefix(row.sql[p.At:], want.at)
+				if p.InBody != want.inBody || p.Template != want.template || p.ValueArgs != want.valueArgs || p.Using != want.using || p.Handled != want.handled || !placedAt {
+					t.Errorf("ReadPlaced(%q)'s statement %d is %#v %s; want %+v", row.sql, i, p, at, want)
+				}
 			}
 		})
 	}
@@ -293,6 +349,34 @@ func TestReadPlacedPlacesBodiesAndTemplates(t *testing.T) {
 		}
 		if _, ok := placed[len(placed)-1].Statement.(DynamicSQL); !ok || AnySizeRefusal(placed[len(placed)-1]) == "" {
 			t.Fatalf("the plpython3u body reads as %#v, which AnySizeRefusal admits", placed)
+		}
+	})
+	// FoldedCalls are the calls outside pg_catalog with arguments that name no column, of a
+	// statement that builds or rewrites: not a call of pg_catalog's, one of a column, a type's
+	// modifier, an index method, a key's or an include's column list, nor a data statement's call.
+	t.Run("folded calls", func(t *testing.T) {
+		t.Parallel()
+		for sql, want := range map[string][]string{
+			"create index i on t ((c + public.imm(0)))":                                         {"imm"},
+			"create index i on t (c) where imm(0) > 0":                                          {"imm"},
+			"alter table t add constraint x exclude using gist (c with =) where (s.imm(1) > 0)": {"s.imm"},
+			"alter table t alter column c type bigint using imm(0)":                             {"imm"},
+			"create index i on t (block_id_key(block_id))":                                      nil,
+			"create index i on t (lower('x'), imm(c), imm(t.c), imm(c::int))":                   nil,
+			"create index i on t using gist (c) include (d)":                                    nil,
+			"alter table t add column c numeric(10,2), add column d character varying(40)":      nil,
+			"alter table t add constraint k primary key (c) include (d)":                        nil,
+			"select imm(0)": nil,
+		} {
+			placed, _, err := ReadPlaced(sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range placed {
+				if !slices.Equal(p.FoldedCalls, want) {
+					t.Errorf("ReadPlaced(%q) folds %q in %#v; want %q", sql, p.FoldedCalls, p.Statement, want)
+				}
+			}
 		}
 	})
 }

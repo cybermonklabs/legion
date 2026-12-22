@@ -87,6 +87,23 @@ const guardHarmlessFunction = `create function ib_f() returns text language plpg
 // calls it rewrites nothing until a statement of the run makes it volatile.
 const guardImmutableFunction = `create function ib_imm() returns integer language sql immutable as $i$ select 1 $i$`
 
+// guardFillT is public.fill_t(), which inserts 1,000 rows into public.things, each with a = 0,
+// enough to take things above a bound at its size, and returns 0. It names public, since a build
+// runs the functions it calls with search_path pg_catalog, pg_temp.
+const guardFillT = `create function fill_t() returns integer language plpgsql as $f$
+begin
+	insert into public.things (id, a) select 100000 + g, 0 from generate_series(1, 1000) g;
+	return 0;
+end $f$`
+
+// guardImm is public.imm, an immutable function that calls public.fill_t() (guardFillT): PostgreSQL
+// folds a call of it with constant arguments while it plans a build, so it fills things first.
+const guardImm = `create function imm(integer) returns integer language plpgsql immutable as $f$
+begin
+	perform public.fill_t();
+	return $1;
+end $f$`
+
 // guardBig makes table, of an id and a c column, with 20,000 rows and no index: above things' size,
 // so above the bound guardBelowThings sets, with ids from 1 to 20,000.
 func guardBig(table string) string {
@@ -129,6 +146,9 @@ const (
 	// guardBelowThings is things' size less one byte, so things is large and a smaller table is
 	// not: a table at the bound is not large.
 	guardBelowThings
+	// guardAtThings is things' size, so things is not large before the run, and a run that adds
+	// rows to it takes it above the bound.
+	guardAtThings
 )
 
 // guardRow is one run on a copy of a guard test's rig: before, each a migration applied at the
@@ -206,6 +226,8 @@ func (r guardRig) run(t *testing.T, row guardRow) guardOutcome {
 		store.largeTableBytes = 1
 	case guardBelowThings:
 		store.largeTableBytes = thingsBytes(t, store) - 1
+	case guardAtThings:
+		store.largeTableBytes = thingsBytes(t, store)
 	}
 	before := thingsFiles(t, store)
 	return guardOutcome{store: store, err: store.migrate(ctx, set), before: before}
@@ -344,9 +366,13 @@ func runGuardRows(t *testing.T, rows []guardRow) {
 // rebuilds an index of a table above the bound, or rewrites it, is refused before either applies,
 // naming the table, the statement, the fix and the superseded list, and the same run applies at
 // the default bound, but for a call of a function whose body, replaced outside the runner, builds:
-// a called body runs data statements alone, so that call is refused at any size. The check's rows
-// run with the bound at things' size less one byte; a table they name other than things is above
-// it, as guardBig makes one.
+// a called body runs data statements alone, so that call is refused at any size. A default that
+// calls a function of public the catalog holds as immutable, its own or its domain's, or
+// pg_catalog's table_to_xml, which the catalog holds as stable and which reads a relation, counts
+// as volatile. A build whose expression or predicate calls public.imm(0), an immutable function of
+// public whose argument names no column, is refused on the small table too, since PostgreSQL folds
+// the call while it plans the build. The check's rows run with the bound at things' size less one
+// byte; a table they name other than things is above it, as guardBig makes one.
 func TestAPendingMigrationThatRebuildsALargeTablesIndexesIsRefusedBeforeAnyApplies(t *testing.T) {
 	t.Parallel()
 	const (
@@ -429,6 +455,18 @@ create unique index pk1_id on pk1 (id);`
 			run: []string{"drop function ib_imm()", "create function ib_imm() returns integer language sql volatile as $i$ select 1 $i$", "alter table things add column z integer default ib_imm()"}, want: []string{"add column z", "ib_imm", "volatility"}, atDefault: true},
 		{name: "add column of a domain whose default is gen_random_uuid()", before: []string{"create domain d_uuid as uuid default gen_random_uuid()"}, run: []string{"alter table things add column z d_uuid"}, want: []string{"add column z", "d_uuid"}, atDefault: true},
 		{name: "add column default of a function the run's first migration creates", run: []string{"create function ib_now() returns integer language sql as $$ select 1 $$", "alter table things add column z integer default ib_now()"}, want: []string{"add column z", "ib_now"}, atDefault: true},
+		{name: "add column default of a function of public the catalog holds as immutable", before: []string{guardImmutableFunction},
+			run: []string{"alter table things add column z integer default ib_imm()"}, want: []string{"add column z", "ib_imm", "outside pg_catalog"}, atDefault: true},
+		{name: "add column of a domain, made outside the runner, whose default calls a function of public the catalog holds as immutable", before: []string{guardImmutableFunction},
+			direct: []string{"create domain d_imm as integer default ib_imm()"}, run: []string{"alter table things add column z d_imm"}, want: []string{"add column z", "d_imm", "outside pg_catalog"}, atDefault: true},
+		{name: "add column default of pg_catalog.table_to_xml, which the catalog holds as stable",
+			run: []string{"alter table things add column z xml default pg_catalog.table_to_xml('things', true, false, '')"}, want: []string{"add column z", "table_to_xml", "runs a query"}, atDefault: true},
+		{name: "create index of an expression calling public.imm(0), an immutable function that calls public.fill_t()", before: []string{guardFillT, guardImm},
+			run: []string{"create index things_imm on things ((c + public.imm(0)))"}, want: []string{"create index", "imm", "whose arguments name no column"}, atDefault: true,
+			anySize: []string{"create index", "imm", "whose arguments name no column"}},
+		{name: "create index whose predicate calls public.imm(0)", before: []string{guardFillT, guardImm},
+			run: []string{"create index things_imm on things (c) where public.imm(0) = 0"}, want: []string{"create index", "imm", "whose arguments name no column"}, atDefault: true,
+			anySize: []string{"create index", "imm", "whose arguments name no column"}},
 		{name: "attach partition of a large partition with no index", before: []string{pNoIndex}, run: []string{"alter table p attach partition p1 for values in (1)"}, table: "p1", want: []string{"attach partition", "each of the parent's indexes"}, atDefault: true},
 		{name: "set tablespace", run: []string{"alter table things set tablespace pg_default"}, want: []string{"set tablespace", "classification"}, atDefault: true},
 		{name: "type text of a varchar(40) an index names", run: []string{"alter table things alter column kind type text"}, want: []string{"alter column kind type text", "new column"}, atDefault: true},
@@ -517,7 +555,9 @@ create index p2i1_id on p2i1 (id);`}, run: []string{"alter table p2i attach part
 // standard_conforming_strings, by set local, set_config, a function's set option or alter role, and
 // a definition under a pg_catalog name; a body's plain string that holds a backslash right before a
 // quote; an execute of a string literal; an execute template whose on conflict table is a
-// placeholder; and a partition tree deeper than one level, in whichever order the run builds it.
+// placeholder; an attach of things to a keyed parent whose bound calls public.fill_t(), which fills
+// things in the statement before the parent's key is built on it; a domain whose check calls
+// public.fill_t(); and a partition tree deeper than one level, in whichever order the run builds it.
 func TestAFormRefusedAtAnySizeIsRefusedOnTheLargeTableAndTheSmallOneAlike(t *testing.T) {
 	t.Parallel()
 	// The alter role row's setting is the role's in every database of the server, so a guard that
@@ -605,6 +645,12 @@ func TestAFormRefusedAtAnySizeIsRefusedOnTheLargeTableAndTheSmallOneAlike(t *tes
 		{name: "a partition of a table that is itself a partition",
 			direct:  []string{"create table q (id integer not null, k integer not null) partition by list (id)", "create table q0 partition of q for values in (0) partition by list (k)"},
 			pending: []string{"create table q00 partition of q0 for values in (1)"}, want: []string{"create table q00 partition of q0", "is itself a partition", guardBeforeMerge + fixNestedPartition}},
+		{name: "an attach of things to a keyed partitioned table, whose bound calls public.fill_t()",
+			before: []string{guardFillT, "alter table things alter column ident drop identity, alter column ident drop not null;\nupdate things set a = 0;\n" +
+				"alter table things alter column a set not null;\ncreate table tp (like things including all, primary key (id, a)) partition by list (a)"},
+			pending: []string{"alter table tp attach partition things for values in (public.fill_t())"}, want: []string{"attach partition", guardBeforeMerge + fixLiteralBound}},
+		{name: "a domain whose check calls public.fill_t()", before: []string{guardFillT},
+			pending: []string{"create domain dk as integer check (public.fill_t() is not null)"}, want: []string{"fill_t", guardBeforeMerge + fixDomainCalls}},
 		{name: "a large table attached to a partitioned table, then that table attached to a partitioned root",
 			direct: []string{"create table r (id integer not null, k integer not null) partition by list (id)", "create table q (id integer not null, k integer not null) partition by list (k)",
 				"create table qb (id integer not null, k integer not null)", "insert into qb select 1, 1 from generate_series(1, 20000)"},
@@ -736,14 +782,22 @@ func TestAMeasuredMigrationKeepsItsOwnSettings(t *testing.T) {
 // size. A new text's entry lifts only its do bodies' DDL, which the guard judges as top-level
 // statements: a check constraint whose bound b the body counts from rows applies with its entry and
 // is refused with an earlier text's checksum; with their entries, a top-level waived unique key, a
-// body's unique key and a body's redefinition of public.f() as volatile, before a column defaulting
-// to it, are refused on the large table and apply on the small one; a template whose %I stands for
-// the table, and a body whose other statement can fill things before its unique key on things (an
-// update of q, whose trigger inserts into things; a truncate of q, whose before truncate trigger
-// copies q into things; a loop whose first pass, written second, inserts into things; an if whose
-// condition calls public.fill_t(), which inserts into things; a perform of pg_catalog.query_to_xml
-// of a query calling it, a function off pgmigrate.RunsNoSQL's list) are refused on the small table
-// too.
+// body's unique key and, with public.dn created with no constraint by an earlier migration, a
+// body's alter domain that gives dn a check, before a column of dn, are refused on the large table
+// and apply on the small one, and a template whose %I stands for the table is refused on the small
+// table too; a body that attaches a small table through a template whose bound's %s is an integer
+// variable applies. The runner measures things inside the body, right before the unique key, so
+// with things at the bound before the run, public.fill_t(), which inserts into things, defined by
+// an earlier migration, and public.d, whose check calls it, created outside the runner, each body
+// that fills things before its key (an update of q, whose trigger inserts into things; a truncate
+// of q, whose before truncate trigger copies q into things; a loop whose first pass, written
+// second, inserts into things; an if whose condition calls public.fill_t(); a perform of
+// pg_catalog.query_to_xml of a query calling it; a declaration that calls it; a variable of
+// public.d) is refused at the key, its migration applying nothing and the one before it staying
+// applied, and applies at the default bound. A body that passes public.fill_t() to a %L, that
+// executes the key's template with using public.fill_t(), that passes public.d '1' to a %L, that
+// is written in a '…' literal, or whose key stands in a block with an exception clause is refused
+// on either table before any migration applies. The measure leaves FOUND as the body set it.
 func TestALandedTextTheListAdmitsAppliesAndIsMeasuredAfter(t *testing.T) {
 	t.Parallel()
 	const (
@@ -767,27 +821,28 @@ func TestALandedTextTheListAdmitsAppliesAndIsMeasuredAfter(t *testing.T) {
 		outcome.requireRefusedAtTheStatement(t, 3, "text_trees_x", "create index", "text_trees")
 	})
 	const (
+		key         = "alter table things add constraint u unique (c)"
 		bounded     = "do $$ declare b bigint; begin select count(*) into b from things; execute format('alter table things add constraint k check (n between 0 and %s)', b); end $$"
 		placeholder = "do $$ declare b bigint; begin select count(*) into b from things; execute format('alter table %I add constraint k check (n between 0 and %s)', 'things', b); end $$"
-		bodyUnique  = "do $$ begin alter table things add constraint u unique (c); end $$"
-		redefine    = "do $$ begin create or replace function public.f() returns integer language sql volatile as $f$ select 1 $f$; end $$"
-		fills       = "do $$ begin update q set id = id; alter table things add constraint u unique (c); end $$"
-		truncates   = "do $$ begin truncate q; alter table things add constraint u unique (c); end $$"
-		loops       = "do $$ begin for i in 1..2 loop if i = 2 then alter table things add constraint u unique (c); else insert into things (id) values (0); end if; end loop; end $$"
-		condition   = "do $$ begin if public.fill_t() is not null then alter table things add constraint u unique (c); end if; end $$"
-		queryToXML  = "do $$ begin perform pg_catalog.query_to_xml('select public.fill_t()', true, false, ''); alter table things add constraint u unique (c); end $$"
-		waived      = bounded + ";\n-- pgmigrate:large-table-reviewed things stays below the bound in production\nalter table things add constraint u unique (c)"
-		stableF     = "create function public.f() returns integer language sql stable as $f$ select 1 $f$"
-		fillsThings = "create table q (id integer);\ninsert into q values (1);\n" +
+		bodyUnique  = "do $$ begin " + key + "; end $$"
+		alterDomain = "do $$ begin alter domain public.dn add constraint c check (value is not null); end $$"
+		waived      = bounded + ";\n-- pgmigrate:large-table-reviewed things stays below the bound in production\n" + key
+		attach      = "do $$ declare h integer := 10; begin execute format('alter table public.par attach partition public.p for values from (minvalue) to (%s)', h); end $$"
+		// fillsThings is the run's first migration: q of 1,000 rows, whose update trigger inserts
+		// each row into things and whose before truncate trigger copies q into things.
+		fillsThings = "create table q (id integer);\ninsert into q select g from generate_series(1, 1000) g;\n" +
 			"create function ib_fill() returns trigger language plpgsql as $f$ begin insert into things (id) values (new.id); return new; end $f$;\n" +
 			"create trigger ib_fill after update on q for each row execute function ib_fill();\n" +
 			"create function ib_copy() returns trigger language plpgsql as $f$ begin insert into things (id) select id from q; return null; end $f$;\n" +
-			"create trigger ib_copy before truncate on q for each statement execute function ib_copy();\n" +
-			"create function fill_t() returns integer language plpgsql as $f$ begin insert into things (id) values (1); return 1; end $f$"
+			"create trigger ib_copy before truncate on q for each statement execute function ib_copy()"
+		// domainD is public.d, whose check calls public.fill_t(): the guard refuses a migration that
+		// creates it, so a row creates it outside the runner.
+		domainD = "create domain d as integer check (public.fill_t() is not null)"
 	)
-	listed := func(text string) pgmigrate.AdmittedTexts {
-		return pgmigrate.AdmittedTexts{{Version: 200, Checksum: tokenChecksum(t, text), Reason: "DDL whose bound the do body counts from things' rows"}}
+	listedAt := func(version int, text string) pgmigrate.AdmittedTexts {
+		return pgmigrate.AdmittedTexts{{Version: version, Checksum: tokenChecksum(t, text), Reason: "DDL whose bound the do body counts from things' rows"}}
 	}
+	listed := func(text string) pgmigrate.AdmittedTexts { return listedAt(200, text) }
 	revert := revertMigration(t)
 	landedRevert := []string{"begin;\n" + landed(check) + ";\n" + landed(validate) + ";\n" + landed(partitioned) + ";\ncommit;"}
 	runs := []guardRow{
@@ -801,6 +856,8 @@ func TestALandedTextTheListAdmitsAppliesAndIsMeasuredAfter(t *testing.T) {
 		{name: "20261221081300's text under another version", before: []string{textTrees}, pending: []string{landed(check)},
 			refused: []string{"which an execute's format template runs", guardBeforeMerge}},
 		{name: "a check constraint whose bound a do body counts from rows, with its entry", pending: []string{bounded}, admitted: listed(bounded)},
+		{name: "a listed body that attaches a small table through a template whose bound's %s is an integer variable",
+			before: []string{"create table par (id integer not null) partition by range (id)", "create table p (id integer not null)"}, pending: []string{attach}, admitted: listed(attach)},
 		{name: "a check constraint whose bound a do body counts from rows, with an earlier text's checksum", pending: []string{bounded},
 			admitted: listed(strings.Replace(bounded, "count(*)", "count(*) + 1", 1)), refused: []string{"which an execute's format template runs", guardBeforeMerge}},
 	}
@@ -818,19 +875,47 @@ func TestALandedTextTheListAdmitsAppliesAndIsMeasuredAfter(t *testing.T) {
 			guardRow{name: "a listed text whose do body adds a unique key" + on, pending: []string{bodyUnique}, admitted: listed(bodyUnique), bound: bound, refused: refusedOnLarge("unique", "things")},
 			guardRow{name: "a listed text whose template's %I stands for the table" + on, pending: []string{placeholder}, admitted: listed(placeholder), bound: bound,
 				refused: []string{"which an execute's format template runs", guardBeforeMerge}},
-			guardRow{name: "a listed text whose do body redefines public.f() as volatile, then a column defaulting to it" + on, before: []string{stableF},
-				pending: []string{redefine, "alter table things add column z integer default public.f()"}, admitted: listed(redefine), bound: bound, refused: refusedOnLarge("add column z", "defines, alters or drops f")},
+			guardRow{name: "a listed text whose do body gives public.dn a check, then a column of public.dn" + on, before: []string{"create domain dn as integer"},
+				pending: []string{alterDomain, "alter table things add column z public.dn default 1"}, admitted: listed(alterDomain), bound: bound, refused: refusedOnLarge("add column z", "dn")},
 		)
-		fillRefused := map[bool][]string{true: {"unique", "things"}, false: {"unique", "another statement of the do body"}}[large]
-		for name, text := range map[string]string{
-			"updates q, whose trigger fills things, then adds a unique key on things":                  fills,
-			"truncates q, whose before truncate trigger copies q into things, then adds a unique key":  truncates,
-			"loops, adding a unique key on things in its second pass and inserting in its first":       loops,
-			"calls public.fill_t(), which inserts into things, in an if condition before a unique key": condition,
-			"runs pg_catalog.query_to_xml of a query calling public.fill_t(), then adds a unique key":  queryToXML,
-		} {
-			runs = append(runs, guardRow{name: "a listed text whose do body " + name + on, before: []string{fillsThings},
-				pending: []string{text}, admitted: listed(text), bound: bound, refused: fillRefused})
+	}
+	found := "do $$ begin perform 1 where false; " + key + "; if found then raise exception 'the measure set found'; end if; end $$"
+	runs = append(runs, guardRow{name: "a listed body that reads found right after its key's measure", pending: []string{found}, admitted: listed(found), bound: guardAtThings})
+	fills := map[string]string{
+		"updates q, whose trigger inserts into things, then adds a unique key on things":          "do $$ begin update q set id = id; " + key + "; end $$",
+		"truncates q, whose before truncate trigger copies q into things, then adds a unique key": "do $$ begin truncate q; " + key + "; end $$",
+		"loops, adding a unique key on things in its second pass and inserting in its first": "do $$ begin for i in 1..2 loop if i = 2 then " + key +
+			"; else insert into things (id) select 100000 + g from generate_series(1, 1000) g; end if; end loop; end $$",
+		"calls public.fill_t() in an if condition before a unique key":                               "do $$ begin if public.fill_t() is not null then " + key + "; end if; end $$",
+		"runs pg_catalog.query_to_xml of a query calling public.fill_t(), then adds a unique key":    "do $$ begin perform pg_catalog.query_to_xml('select public.fill_t()', true, false, ''); " + key + "; end $$",
+		"declares h integer := public.fill_t(), then adds a unique key":                              "do $$ declare h integer := public.fill_t(); begin " + key + "; end $$",
+		"declares a variable of public.d, whose check calls public.fill_t(), then adds a unique key": "do $$ declare v public.d := 1; begin " + key + "; end $$",
+	}
+	unmeasured := map[string]struct{ text, want string }{
+		"passes public.fill_t() to a %L":                                  {"do $$ begin execute format('alter table things add constraint k check (n >= %L)', public.fill_t()); end $$", "pass the template only variables and literals"},
+		"executes the key's template with using public.fill_t()":          {"do $$ begin execute format('" + key + "') using public.fill_t(); end $$", "drop the using"},
+		"passes public.d '1', whose check calls public.fill_t(), to a %L": {"do $$ begin execute format('alter table things add constraint k check (n >= %L)', public.d '1'); end $$", "pass the template only variables and literals"},
+		"is written in a '…' literal":                                     {"do 'begin perform public.fill_t(); " + key + "; end'", "write the body in a dollar quote"},
+		"adds the key in a block with an exception clause":                {"do $$ begin begin perform public.fill_t(); " + key + "; exception when others then null; end; end $$", "move the statement out of the exception block"},
+	}
+	for _, bound := range []guardBound{guardAtThings, guardDefault} {
+		crosses := bound == guardAtThings
+		on := map[bool]string{true: ", where the fill takes things above the bound", false: ", where things stays below the bound"}[crosses]
+		for name, text := range fills {
+			row := guardRow{name: "a listed text whose do body " + name + on, before: []string{guardFillT}, direct: []string{domainD}, pending: []string{fillsThings, text}, admitted: listedAt(201, text), bound: bound}
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				outcome := rig.run(t, row)
+				if crosses {
+					outcome.requireRefusedAtTheStatement(t, 1, "u", "unique", "things", "inside its do body")
+					return
+				}
+				outcome.check(t, row)
+			})
+		}
+		for name, body := range unmeasured {
+			runs = append(runs, guardRow{name: "a listed text whose do body " + name + on, before: []string{guardFillT}, direct: []string{domainD}, pending: []string{fillsThings, body.text},
+				admitted: listedAt(201, body.text), bound: bound, refused: []string{body.want, guardBeforeMerge}})
 		}
 	}
 	for _, row := range runs {
@@ -1453,7 +1538,7 @@ var statementOfEachNoBuildSubcommand = map[string]struct {
 // applies, alone and then as one run in the check's order, with things and each of its indexes on
 // their files: a function whose body locks things, a do body that locks things, a do body that
 // reads pg_catalog.pg_roles and makes and grants a role, a do body's execute of a format template
-// of an alter role, an added column with a stable or constant default or none, a foreign key not
+// of an alter role, an added column with a constant default, now() or none, a foreign key not
 // valid, and a binary-coercible type change of an unindexed column with no using and the same
 // collation; a do body's escape string, a raise's format and a unique constraint using an index, a
 // build on only a partitioned table, an attach of a partition that holds each parent index's
@@ -1503,7 +1588,6 @@ func TestAFormThatBuildsNothingAppliesOnALargeTable(t *testing.T) {
 		{name: "the check's part (3) as one run", before: []string{refs}, pending: check},
 		{name: "the four that change things as one run", before: []string{refs}, pending: check[4:]},
 		{name: "add column default 0", pending: []string{"alter table things add column z integer default 0"}},
-		{name: "add column default of a function the catalog holds as immutable", before: []string{guardImmutableFunction}, pending: []string{"alter table things add column z integer default ib_imm()"}},
 		{name: "a do body's escape string and a plain string of doubled backslashes", pending: []string{`do $$ begin perform E'a\'b', substring('v12' from '(\\d+)'); end $$`}},
 		{name: "a raise's format of a %s that is no integer", pending: []string{"do $$ declare v text := 'x'; begin raise notice '%', format('select %s from %I where note = ''%L''', v, 'things', v); end $$"}},
 		{name: "add constraint unique using index", before: []string{"create unique index things_id_u on things (id)"}, pending: []string{"alter table things add constraint things_id_u unique using index things_id_u"}},
