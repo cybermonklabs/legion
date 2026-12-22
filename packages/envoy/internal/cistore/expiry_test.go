@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/logging"
@@ -17,8 +18,10 @@ import (
 // status, and waits until the server has expired the record. The server removes it with no delete
 // or purge marker, so the copy still holds its row and its fence entry: expiredHead fails the test
 // where it does not, since a drop then would be the watcher's, and the test would show nothing of
-// the store's own expiry. The store has not read the MaxAge yet (learnMaxAge).
-func expiredHead(t *testing.T, h head, status, conclusion string) *Store {
+// the store's own expiry. The store has not read the MaxAge yet (learnMaxAge). It answers the
+// store and the connection it opened, which a caller that has the store read the bucket again
+// (Rewatch) needs.
+func expiredHead(t *testing.T, h head, status, conclusion string) (*Store, *natsgo.Conn) {
 	t.Helper()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
@@ -35,7 +38,7 @@ func expiredHead(t *testing.T, h head, status, conclusion string) *Store {
 	if rows, fenced := copyHolds(s, h.key()); !rows || !fenced {
 		t.Fatalf("the copy holds a row %t and a fence entry %t of the expired record before the store read the MaxAge, want both: the expiry delivered something", rows, fenced)
 	}
-	return s
+	return s, conn
 }
 
 // copyHolds reports whether the copy holds a row of key, read under the store's lock and never
@@ -52,7 +55,7 @@ func copyHolds(s *Store, key string) (row, fenced bool) {
 // would otherwise stand until the copy's next whole read of the bucket.
 func TestAPassDropsTheRowOfARecordTheBucketsMaxAgeExpired(t *testing.T) {
 	h := head{owner: "example-org", repo: "example-repo", number: "78", sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
-	s := expiredHead(t, h, "in_progress", "")
+	s, _ := expiredHead(t, h, "in_progress", "")
 	if err := s.learnMaxAge(); err != nil {
 		t.Fatalf("read the bucket's MaxAge: %v", err)
 	}
@@ -69,7 +72,7 @@ func TestAPassDropsTheRowOfARecordTheBucketsMaxAgeExpired(t *testing.T) {
 // bucket's MaxAge.
 func TestTheExpirySweepDropsAnExpiredRowAndItsFenceEntryOnceItKnowsTheMaxAge(t *testing.T) {
 	h := head{owner: "example-org", repo: "example-repo", number: "79", sha: "cccccccccccccccccccccccccccccccccccccccc"}
-	s := expiredHead(t, h, "completed", "success")
+	s, _ := expiredHead(t, h, "completed", "success")
 	s.sweepExpired()
 	if row, fenced := copyHolds(s, h.key()); !row || !fenced {
 		t.Fatalf("the sweep dropped the row (%t kept) or the fence entry (%t kept) before the store read the bucket's MaxAge", row, fenced)
