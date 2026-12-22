@@ -78,11 +78,11 @@ def NotSentBack (T T' : Task) : Prop :=
 instance (T T' : Task) : Decidable (NotSentBack T T') := by unfold NotSentBack; infer_instance
 
 /-- doc.go lines 654-656, the settle's rejoin of `T` (`rejoinAttester`): back at its first attesting place, running,
-waiting for the join of its next attempt, its count raised; every other field kept, its id, its own pull request's
-merge, `passedHeadOnMain` and `passedHead` among them. -/
+waiting for the join of its next attempt, its count raised, its carried mark ended; every other field kept, its id, its
+own pull request's merge, `passedHeadOnMain` and `passedHead` among them. -/
 def rejoinedTask (T : Task) : Task :=
   { T with «at» := firstAttesting T, state := TaskRunning, wait := WaitJoin, pass := T.pass + 1,
-           joinAttempt := T.joinAttempt + 1 }
+           joinAttempt := T.joinAttempt + 1, endedUnmerged := false }
 
 /-- `T'`, a step's output of the input's task `T` that implements nothing, is not sent back from `T`'s rejoin (LEGION
 2026-12-18 20:16Z, and 2026-12-19 02:28:59Z for the rejoin of a task waiting for its attestation): the rejoin is the one
