@@ -515,6 +515,7 @@ go_test(
         "suppress_slot_test.go",
         "swept_preload_test.go",
         "table_row_insert_test.go",
+        "task_count_tree_test.go",
         "task_progress_backoff_test.go",
         "task_progress_bounds_test.go",
         "task_progress_test.go",

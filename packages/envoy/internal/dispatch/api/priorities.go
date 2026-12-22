@@ -146,7 +146,11 @@ func (s *server) readPriorityTrees(r *http.Request, rows []displaymodel.Priority
 // draws that title from the read it already makes, with no read of its own. Every row's
 // references are resolved together, the distinct ones once, in one call of the resolver, which
 // costs a statement per kind of target however many rows and references the listing holds. The
-// call takes at most one batch of the batched read (referenceTargetsMax), the first distinct
+// resolver is handed a display-tree reader of its own, as that read's caller is, so each member
+// carries the trees that read answers under the header: a block's whole text as its text_tree,
+// and the name of a node of nameTreeKinds as its name_tree. The reader is resolved before the
+// members are copied into the rows, since it fills each tree where the resolver registered it.
+// The call takes at most one batch of the batched read (referenceTargetsMax), the first distinct
 // references the rows cite in the order the listing holds them; a reference past it is left out
 // of its row, and the page reads it as it reads any reference the listing does not name. A
 // failure to read the references costs the listing nothing but them: the rows keep no member, the
@@ -181,7 +185,10 @@ func (s *server) readPriorityReferences(r *http.Request, rows []displaymodel.Pri
 	var answers []displaymodel.ReferenceTarget
 	actor, _, err := s.optionalActor(r)
 	if err == nil {
-		answers, err = s.referenceTargets(r.Context(), actor, actor.Recorded(), distinct, nil)
+		trees := s.readDisplayTrees(r.Context(), true)
+		if answers, err = s.referenceTargets(r.Context(), actor, actor.Recorded(), distinct, trees); err == nil {
+			trees.resolve()
+		}
 	}
 	if err != nil {
 		s.log().Warn("dispatch: the priorities read names no reference, since it could not resolve them", "error", err)
