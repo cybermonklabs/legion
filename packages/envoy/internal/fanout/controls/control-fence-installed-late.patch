@@ -52,6 +52,6 @@ It must fail TestPartitionZeroInstallsItsControlFenceBeforeItsFirstControlWrite:
 +			return err
 +		}
 +	}
- 	identity, err := a.readControlIdentity(ctx, false)
- 	if err != nil {
+ 	if err := a.readNamesAfterHold(ctx); err != nil {
  		return err
+ 	}

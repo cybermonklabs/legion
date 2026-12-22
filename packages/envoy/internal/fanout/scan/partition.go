@@ -759,6 +759,8 @@ func (p *Partition) Process(ctx context.Context, src protocol.Source) error {
 		if p.held == nil && len(p.queue) == 0 {
 			return nil
 		}
+		// The pass ends on this goroutine before the owner's next step (runPass), which the
+		// delivery-promise model's stepping, no step between a pass's copy and its record, depends on.
 		if err := p.passIfDue(ctx); err != nil {
 			return err
 		}
@@ -1047,6 +1049,8 @@ func (p *Partition) Run(ctx context.Context) error {
 		if err := p.recoverAfterHold(ctx); err != nil {
 			return err
 		}
+		// The pass ends on this goroutine before the owner's next step (runPass), which the
+		// delivery-promise model's stepping, no step between a pass's copy and its record, depends on.
 		if err := p.passIfDue(ctx); err != nil {
 			return err
 		}

@@ -1081,41 +1081,134 @@ func TestEachAuthoritySubjectsFirstRecordInATermNamesTheValidationRecordBeforeIt
 	}
 }
 
-// A takeover of partition 0 proves the last record of each key its recovered standing names and
-// the newest index lists, with one validation record on each key's subject and one on the pass
-// subject: at most K + 1. The former owner stored acme/two's record with no set after the state
-// batch the new owner recovered, which still names acme/two for P01. P01's read fails in the new
-// owner's first pass, so its standing is what the proved records name: the pass stores acme/one's
-// and acme/three's sets again, stores no set of acme/two, and its index lists no acme/two.
+// Each term of partition 0's authority writer proves, before its first index, the last record of
+// each key its standing or its sets in force name and the stream's newest index lists, with one
+// validation record on each key's subject and one on the pass subject: at most K + 1. It takes each
+// key's sets, each project's repositories and each entry of that index from those records, never
+// from the state its activation recovered or from what it held before the term.
+//
+// In the takeover rows, the former owner stores a record of acme/two after the state batch the new
+// owner recovers, and P01's read fails in the new owner's first pass, which stores every set in
+// force again:
+//   - where that record adds acme/two to P01, which the recovered state does not name, the new
+//     owner's first index lists acme/two at its own record of P01's set, which names the
+//     validation record that proves the former owner's record acme/two's last;
+//   - where that record holds no set, and the recovered state still names acme/two for P01, the
+//     validation record on acme/two's subject proves that record, and the new owner stores no set
+//     of acme/two and its index lists none.
+//
+// In the hold row, P01 drops acme/one, the writer's one key, and the writer stores acme/one's record
+// with no set; then a writer hold restores ENVOY_NOTIFICATIONS under a new identity from a snapshot
+// whose newest index lists acme/one and whose acme/one record names P01. The pass the hold comes in
+// is discarded (store.ErrComputedUnderEarlierIdentity), and the next pass begins a term: it proves
+// acme/one's restored record and stores acme/one's record with no set again.
 func TestATakeoverProvesEachListedKeysLastRecordWithAtMostOneValidationRecordEach(t *testing.T) {
-	w := startWorld(t)
-	a, _, _ := w.acquire(t, 0, config(0, holderA))
-	cipher := startCipher(t, "P01", "P02")
-	cipher.dispatch.answer("P01", "acme/one", "acme/two")
-	cipher.dispatch.answer("P02", "acme/three")
-	writerA := authorityWriter(t, a, cipher, store.AuthorityConfig{}, "P01", "P02")
-	pass(t, writerA)
-	cipher.dispatch.answer("P01", "acme/one")
-	pass(t, writerA)
-	lastOf := map[string]uint64{}
-	for _, rec := range w.authorityRecords(t, 0) {
-		if rec.key != "" {
-			lastOf[rec.key] = rec.msg.Sequence
-		}
+	for _, row := range []struct {
+		name string
+		// first and later are P01's answers in the former owner's passes before and after the state
+		// batch the new owner recovers, which names recovered for P01 and acme.three for P02.
+		first, later, recovered []string
+		// changes are the new owner's first pass's records, and listed the keys its index lists.
+		changes []change
+		listed  []string
+	}{
+		{
+			name:  "a record the former owner stored after its last state batch",
+			first: []string{"acme/one"}, later: []string{"acme/one", "acme/two"}, recovered: []string{"acme.one"},
+			changes: []change{{"acme.one", []string{"P01"}}, {"acme.three", []string{"P02"}}, {"acme.two", []string{"P01"}}},
+			listed:  []string{"acme.one", "acme.three", "acme.two"},
+		},
+		{
+			name:  "a failed project's key",
+			first: []string{"acme/one", "acme/two"}, later: []string{"acme/one"}, recovered: []string{"acme.one", "acme.two"},
+			changes: []change{{"acme.one", []string{"P01"}}, {"acme.three", []string{"P02"}}},
+			listed:  []string{"acme.one", "acme.three"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := startWorld(t)
+			a, _, _ := w.acquire(t, 0, config(0, holderA))
+			cipher := startCipher(t, "P01", "P02")
+			cipher.dispatch.answer("P01", row.first...)
+			cipher.dispatch.answer("P02", "acme/three")
+			writerA := authorityWriter(t, a, cipher, store.AuthorityConfig{}, "P01", "P02")
+			pass(t, writerA)
+			cipher.dispatch.answer("P01", row.later...)
+			pass(t, writerA)
+			last := lastOfEachKey(w.authorityRecords(t, 0))
+
+			b, _, _ := w.acquire(t, 1, config(0, holderB))
+			cipher.dispatch.fail("P01")
+			recovered := map[string]listenerwire.FanoutAuthorityState{
+				"P01": {Project: "P01", Keys: row.recovered},
+				"P02": {Project: "P02", Keys: []string{"acme.three"}},
+			}
+			writerB := authorityWriter(t, b, cipher, store.AuthorityConfig{Stored: recovered}, "P01", "P02")
+			after := w.lastSeq(t)
+			pass(t, writerB)
+			records := w.authorityRecords(t, after)
+			requirePass(t, "the new owner's first pass", records, b.CopyFence(), row.changes, []listenerwire.CatchupPassProject{failed("P01"), read("P02")})
+			requireProof(t, "the new owner's first pass", records, last, row.listed)
+		})
 	}
 
-	b, _, _ := w.acquire(t, 1, config(0, holderB))
-	cipher.dispatch.fail("P01")
-	recovered := map[string]listenerwire.FanoutAuthorityState{
-		"P01": {Project: "P01", Keys: []string{"acme.one", "acme.two"}},
-		"P02": {Project: "P02", Keys: []string{"acme.three"}},
+	t.Run("a writer hold that gives ENVOY_NOTIFICATIONS a new identity", func(t *testing.T) {
+		w := startWorld(t)
+		r := &restoreRig{world: w}
+		owner, conn, proxy := w.acquireReconnecting(t, 0, config(0, holderA))
+		cipher := startCipher(t, "P01")
+		cipher.dispatch.answer("P01", "acme/one")
+		a := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01")
+		pass(t, a)
+		last := lastOfEachKey(w.authorityRecords(t, 0))
+		snap := r.snapshot(t, bus.Stream)
+		cipher.dispatch.answer("P01")
+		pass(t, a)
+
+		held, release := cipher.dispatch.hold("P01")
+		ran := make(chan error, 1)
+		go func() { ran <- passUndeadlined(a) }()
+		requireHeldBefore(t, "the read of Cipher of the pass the hold comes in", held, ran)
+		reconnects := conn.Stats().Reconnects
+		proxy.Cut()
+		testwait.Until(t, "the storage connection to drop", func() (natsgo.Status, bool) {
+			status := conn.Status()
+			return status, status != natsgo.CONNECTED
+		})
+		r.restore(t, bus.Stream, snap, "notifications-restored", "restore-notifications-restored")
+		proxy.Restore()
+		testwait.Until(t, "the storage connection to come back after the hold", func() (uint64, bool) {
+			return conn.Stats().Reconnects, conn.Stats().Reconnects > reconnects && conn.IsConnected()
+		})
+		release()
+		if err := testwait.Receive(t, "the pass the hold came in", ran); !errors.Is(err, store.ErrComputedUnderEarlierIdentity) || owner.Err() != nil {
+			t.Fatalf("the pass the hold came in = %v, owner's stop %v; want it discarded (%v) with the owner running", err, owner.Err(), store.ErrComputedUnderEarlierIdentity)
+		}
+
+		after := w.lastSeq(t)
+		pass(t, a)
+		records := w.authorityRecords(t, after)
+		requirePass(t, "the first pass after the hold", records, owner.CopyFence(), []change{{"acme.one", []string{}}}, []listenerwire.CatchupPassProject{read("P01")})
+		requireProof(t, "the first pass after the hold", records, last, nil)
+	})
+}
+
+// lastOfEachKey is the sequence of the last message on each key's subject among records.
+func lastOfEachKey(records []authorityRecord) map[string]uint64 {
+	last := map[string]uint64{}
+	for _, rec := range records {
+		if rec.key != "" {
+			last[rec.key] = rec.msg.Sequence
+		}
 	}
-	writerB := authorityWriter(t, b, cipher, store.AuthorityConfig{Stored: recovered}, "P01", "P02")
-	after := w.lastSeq(t)
-	pass(t, writerB)
-	records := w.authorityRecords(t, after)
-	requirePass(t, "the new owner's first pass", records, b.CopyFence(),
-		[]change{{"acme.one", []string{"P01"}}, {"acme.three", []string{"P02"}}}, []listenerwire.CatchupPassProject{failed("P01"), read("P02")})
+	return last
+}
+
+// requireProof fails the test unless records, a term's first pass, hold at most one validation
+// record on the subject of each key of last and one on the pass subject, each key's naming the
+// key's last message before the term, at last, and an index that lists listed.
+func requireProof(t *testing.T, what string, records []authorityRecord, last map[string]uint64, listed []string) {
+	t.Helper()
 	proved := map[string]uint64{}
 	validations := 0
 	var index *listenerwire.CatchupAuthorityIndex
@@ -1130,18 +1223,21 @@ func TestATakeoverProvesEachListedKeysLastRecordWithAtMostOneValidationRecordEac
 			index = rec.index
 		}
 	}
-	if want := len(lastOf) + 1; validations > want {
-		t.Errorf("the takeover stored %d validation records, want at most %d: one for each of the %d keys and one for the pass subject", validations, want, len(lastOf))
+	if want := len(last) + 1; validations > want {
+		t.Errorf("%s stored %d validation records, want at most %d: one for each of the %d keys and one for the pass subject", what, validations, want, len(last))
 	}
-	if !maps.Equal(proved, lastOf) {
-		t.Errorf("the takeover's validation records name %v, want each key's last message before it, %v", proved, lastOf)
+	if !maps.Equal(proved, last) {
+		t.Errorf("%s's validation records name %v, want each key's last message before the term, %v", what, proved, last)
 	}
-	var listed []string
+	if index == nil {
+		t.Fatalf("%s stored no index", what)
+	}
+	var got []string
 	for _, key := range index.Keys {
-		listed = append(listed, key.Key)
+		got = append(got, key.Key)
 	}
-	if want := []string{"acme.one", "acme.three"}; !slices.Equal(listed, want) {
-		t.Errorf("the new owner's index lists %q, want %q: acme/two's last record holds no set", listed, want)
+	if !slices.Equal(got, listed) {
+		t.Errorf("%s's index lists %q, want %q", what, got, listed)
 	}
 }
 

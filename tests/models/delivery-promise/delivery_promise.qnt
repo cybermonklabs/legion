@@ -632,9 +632,20 @@ module promise {
   // The records a process has passed: those before cur, and cur too once its copy step ran.
   def boundary(p: Proc): int = if (p.step == "commit") p.cur + 1 else p.cur
 
-  // The newest source whose copy or source marker a mailbox stream holds. One partition writes
-  // every copy in source order, so the stream holds every copy of each older source, and a
-  // rebuild from this source misses none; 1 where it holds none.
+  // Where a rebuild after a restore starts: at or before the oldest source whose copies the mailbox
+  // stream may lack. One partition writes every copy in source order, so the stream holds every
+  // copy of each source older than the one a rule below names, and a rebuild from it misses none;
+  // each rule gives 1 where it finds none.
+  // After a restore of ENVOY_MAILBOXES (restore, and the forced restart that follows one), fan-out
+  // reads the restored stream for the partition's newest copy (newestCopy in store/recovery.go),
+  // which reads only the partition's copies, never a marker (partitionCopy), and an expired copy is
+  // gone, so the source of the newest unexpired copy is the newest one it can know.
+  def rebuildFromCopy(kept: List[Item]): int =
+    kept.foldl(1, (m, w) => if (w.kind == "copy" and not(w.expired)) max2(m, w.src) else m)
+
+  // Where ENVOY_MAILBOXES keeps its identity and every message, as after a restore of
+  // ENVOY_NOTIFICATIONS alone and the forced restart after one of envoy_fanout, no newest copy is
+  // read: the rebuild starts from the newest source any of its messages names.
   def rebuildFrom(kept: List[Item]): int = kept.foldl(1, (m, w) => max2(m, w.src))
 
   // The process after the rebuild passed the record at i: that record applied, and cur past it
@@ -1000,7 +1011,11 @@ module promise {
     val fenced = { ...mailbox, fences: mailbox.fences.append({ term: n, at: items.length() }) }
     all {
       if (fencedOut) all {
-        fanout' = { ...restarted(stoppedProc, n, fanout.cp.seq + 1), rebuildAt: rebuildFrom(items), rebuildTo: fanout.cp.seq + 1 },
+        fanout' = {
+          ...restarted(stoppedProc, n, fanout.cp.seq + 1),
+          rebuildAt: if (mailbox.restoredThrough != NO_RESTORE) rebuildFromCopy(items) else rebuildFrom(items),
+          rebuildTo: fanout.cp.seq + 1,
+        },
         mailbox' = { ...fenced, items: out._1 },
         env' = env, clients' = out._2,
       } else all {
@@ -1121,8 +1136,9 @@ module promise {
   // stores a stream_replaced marker in the mailbox of each context that its applied records
   // register before the source it had reached, before any later copy (replacedMarkers), and one in
   // the mailbox of each other context whose registration committed before the restore once it
-  // applies that registration (lateReplacedMarker). It rebuilds from the newest source the restored
-  // mailbox stream holds, never from its own newer checkpoint, up to the source it had reached.
+  // applies that registration (lateReplacedMarker). It rebuilds from the newest unexpired copy the
+  // restored mailbox stream holds (rebuildFromCopy), never from its own newer checkpoint, up to the
+  // source it had reached.
   // Its writes land only under the fences its term installed: where either snapshot puts back an
   // older fence, or none, the owner stops with no marker stored, and restartOwner restarts it from
   // its checkpoint under a new term. So it stops too where its writer holds a pass whose copy is
@@ -1148,7 +1164,7 @@ module promise {
         clients' = written._2,
         fanout' = {
           ...fanout, copyFences: copyFences, barredFrom: barredFrom,
-          rebuildAt: rebuildFrom(kept), rebuildTo: boundary(p), contextRecordsThrough: stream.length(),
+          rebuildAt: rebuildFromCopy(kept), rebuildTo: boundary(p), contextRecordsThrough: stream.length(),
         },
       } else all {
         mailbox' = { sid: mailbox.sid + 1, restoredThrough: k, fences: fences, items: kept },
@@ -1527,8 +1543,8 @@ module deliveryPromise {
     .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "store_loss" and copiesOnce)
 
   // A restore lost D3's copy, which O had not handled, and kept its record: the rebuild from the
-  // newest source the restored mailbox stream holds stores no copy of D2 again, since the stream
-  // still holds O's, copies D3 again, and O delivers it.
+  // newest unexpired copy the restored mailbox stream holds, D2's, stores no copy of D2 again, since
+  // the stream still holds O's, copies D3 again, and O delivers it.
   run rebuiltCopyTest = initProfile("restore")
     .then(publish(msg("D"))).then(copyStep(1)).then(commitStep(1)).then(restore(2, 3))
     .then(rebuildStep(1)).then(rebuildStep(1)).then(rebuildStep(1))
@@ -1691,8 +1707,11 @@ module deliveryPromise {
   // ENVOY_NOTIFICATIONS to before that activation: it keeps the restart's mailbox fence but loses
   // its copy fence, so the owner stops with no stream_replaced marker stored. The forced restart
   // activates term 3, above every fence: it marks O, which its checkpoint registers, at once, and
-  // normal copying marks N right after it applies N's registration again. A restart that kept
-  // term 1 would keep its copy fence's term across the restore and go on marking O and N.
+  // normal copying marks N right after it applies N's registration again. Its rebuild starts at D2,
+  // the newest copy the restored stream holds, since fan-out reads only the partition's copies, not
+  // N's registration marker, and drops D2's copy, which O's mailbox holds, before rebuild_complete.
+  // A restart that kept term 1 would keep its copy fence's term across the restore and go on
+  // marking O and N.
   run restoredCopyFenceTest = initProfile("restartRestore")
     .then(registerN).then(publish(msg("D"))).then(copyStep(1)).then(restartOwner)
     .expect(fanout.owner == { term: 2, phase: "active", rev: 3 } and proc(1).role == "retired" and
@@ -1704,8 +1723,9 @@ module deliveryPromise {
     .then(restartOwner)
     .expect(fanout.owner.term == 3 and proc(3).role == "active" and copyFence == { term: 3, at: 4 } and
       mboxFence == { term: 3, at: 3 } and itemAt(4).ctx == "O" and itemAt(4).kind == "stream_replaced" and
-      itemAt(4).cover == Set(4) and formerOwnerRefused and rolledBackOwnerStoresNothing)
-    .then(rebuildStep(3)).then(copyStep(3)).then(commitStep(3)).then(copyStep(3)).then(commitStep(3))
+      itemAt(4).cover == Set(4) and fanout.rebuildAt == 2 and fanout.rebuildTo == 3 and formerOwnerRefused and
+      rolledBackOwnerStoresNothing)
+    .then(rebuildStep(3)).then(rebuildStep(3)).then(copyStep(3)).then(commitStep(3)).then(copyStep(3)).then(commitStep(3))
     .expect(itemAt(6).ctx == "N" and itemAt(6).kind == "stream_replaced" and itemAt(6).cover == Set(4))
     .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
     .then(readNext("N")).then(readNext("N")).then(readNext("N"))
@@ -1904,10 +1924,14 @@ module deliveryPromise {
 
   // O's copy of D3 expired unread, and a restore keeps it and loses D3's record, so no marker
   // covers D3. The new mailbox_stream_id voids O's watermark, so O's first read under it reports
-  // the retention gap of the kept copy.
+  // the retention gap of the kept copy. The rebuild starts at D2, the newest unexpired copy the
+  // restored stream holds, so it passes D2, whose copy the stream holds, and D3, whose record the
+  // restore lost, before rebuild_complete.
   run restoredWatermarkTest = initProfile("restore")
     .then(publish(msg("D"))).then(copyStep(1)).then(commitStep(1)).then(tick).then(expire(3))
-    .then(restore(3, 2)).then(rebuildStep(1)).then(rebuildStep(1))
+    .then(restore(3, 2))
+    .expect(fanout.rebuildAt == 2 and fanout.rebuildTo == 4)
+    .then(rebuildStep(1)).then(rebuildStep(1)).then(rebuildStep(1))
     .then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O"))
     .then(readNext("O"))
     .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "retention" and copiesOnce)

@@ -9,10 +9,13 @@ and the key's-record schedule of the timed-out row, TestATimedOutPassThatLandedL
 
 --- a/packages/envoy/internal/fanout/store/authority.go
 +++ b/packages/envoy/internal/fanout/store/authority.go
-@@ -937,23 +937,30 @@
+@@ -937,26 +937,33 @@
  // holds the owner's version: it may have stored, and the replica that takes the partition over
  // proves each chain from its tips before it writes, so no pass write is read back or sent again.
  func (a *AuthorityWriter) write(ctx context.Context, subject string, body []byte) (uint64, error) {
+ 	if err := a.readNamesAfterHold(ctx); err != nil {
+ 		return 0, err
+ 	}
 -	fence, sent, seq, err := a.owner.fencedWrite(ctx, a.owner.copyFenceLocked, subject, body, true)
 -	if !sent {
 -		return 0, err
@@ -49,7 +52,7 @@ and the key's-record schedule of the timed-out row, TestATimedOutPassThatLandedL
 -		return 0, fmt.Errorf("the record on %s under the copy fence at %d: %w", subject, fence.Seq, err)
 -	case errors.As(err, &refusal):
 -		return 0, fmt.Errorf("the record on %s under the copy fence at %d was refused: %w", subject, fence.Seq, err)
--	case errors.Is(err, bus.ErrReconnecting), errors.Is(err, bus.ErrNoStreamResponder):
+-	case storedNothing(err):
 -		return 0, fmt.Errorf("the record on %s under the copy fence at %d was not stored: %w", subject, fence.Seq, err)
 -	}
 -	return 0, a.owner.stop(ErrUnanswered, fmt.Errorf("the record on %s under the copy fence at %d: %w", subject, fence.Seq, err))

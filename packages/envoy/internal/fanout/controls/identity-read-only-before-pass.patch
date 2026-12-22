@@ -7,16 +7,12 @@ It must fail the ENVOY_CONTROL restore row's fourth schedule, TestARestoreOfTheC
 
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
-@@ -141,13 +141,8 @@
+@@ -141,9 +141,8 @@
  // unknown stops it too (ErrUnanswered); any other definite refusal stores nothing and discards the
  // pass.
  func (a *AuthorityWriter) writeCopy(ctx context.Context, rec listenerwire.CatchupPassRecord) error {
--	identity, err := a.readControlIdentity(ctx, false)
--	if err != nil {
+-	if err := a.readNamesAfterHold(ctx); err != nil {
 -		return err
--	}
--	if identity != rec.ControlStreamID {
--		return fmt.Errorf("%w: the pass names %s, and ENVOY_CONTROL is %s", ErrComputedUnderEarlierIdentity, rec.ControlStreamID, identity)
 -	}
 +	// Control identity-read-only-before-pass: ENVOY_CONTROL's identity is read only before each pass,
 +	// so a restore under a writer hold during the pass is not met before its copy.

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // The arms' settings for a replay.
@@ -31,7 +32,10 @@ const (
 	// freshnessWindow stands for one epoch of the model's clock in the authority profile: each
 	// epoch's records are stored within it of each other, and a tick waits past it on the wall
 	// clock, so a record stored after the tick is outside the window of every record before it.
-	freshnessWindow = 10 * time.Second
+	// A restore that meets a pass in flight stops the owner only once the pass's write has waited
+	// out the bus's request wait, with no tick, so the window holds that wait and the epoch's
+	// other steps.
+	freshnessWindow = bus.RequestTimeout + 10*time.Second
 	// stepWait bounds one arm operation of a replay step on the wall clock.
 	stepWait = 30 * time.Second
 	// receiveWait is how long a step's pull waits for its source (scan.Config.CheckpointEvery,
@@ -80,8 +84,14 @@ type arm interface {
 	copyThrough(term int, seq uint64) error
 	// commit takes term's commit step.
 	commit(term int) error
-	// pass runs term's authority pass.
-	pass(term int) error
+	// startPass begins term's authority pass, as the model's writerCopy does: it returns once the
+	// pass's copy is stored in ENVOY_CONTROL, with its sequence there, and the write of its pass
+	// record is held in flight, or once the owner stopped, with 0.
+	startPass(term int) (uint64, error)
+	// landPass lets term's pass in flight go on, as the model's writerPass does, and returns once
+	// it has ended: its pass record stored, or the owner stopped. After a hold, the write it held
+	// was cut, and the pass ends as the arm ends a write the hold left unanswered.
+	landPass(term int) error
 	// checkAbsence has term's owner check absence at the fake clock's time.
 	checkAbsence(term int) error
 	// hold breaks every storage connection of the arm until heal, as a restore holds its writers.
@@ -133,18 +143,13 @@ func stepContext(t testing.TB) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(testnats.Context(t), stepWait)
 }
 
-// acquisitionStep runs step, a step of the acquisition whose term's own fake clock is clk, and
-// meanwhile moves clk to each retry wait the acquisition arms: the earliest pending timer, where it
-// is due exactly a retry interval from clk's present (retryEvery, or scan.DefaultRetryEvery, which
-// store's retries wait) and no timer pending at clk's last move shares its moment. A read that
-// decides nothing yet (store.ErrUndecided), as a direct get a follower answers before it applied
-// the witness, is made again after such a wait: production waits it on the wall clock and the
-// model's step takes no time for it, while a fake nothing else moves would hold the step until
-// stepWait. Until its activation returns, a term's clock carries only its acquisition's waits and
-// the intervals of the owner the activation starts, each due a checkpoint interval or more after
-// its arm, so no move fires a timer the model's steps move: a running owner's turn, or a
-// checkpoint, liveness or pass interval.
-func acquisitionStep(clk *clocktest.Fake, step func() error) error {
+// retrying runs step and meanwhile moves clk to each retry wait armed on it: the earliest pending
+// timer, where it is due exactly one of retries from clk's present and no timer pending at clk's
+// last move shares its moment. A read that decides nothing yet (store.ErrUndecided), as a direct
+// get a follower answers before it applied the witness, or a write a reconnecting client refused,
+// is made again after such a wait: production waits it on the wall clock and the model's step
+// takes no time for it, while a fake nothing else moves would hold the step until stepWait.
+func retrying(clk *clocktest.Fake, retries []time.Duration, step func() error) error {
 	done, finished := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(finished)
@@ -162,7 +167,7 @@ func acquisitionStep(clk *clocktest.Fake, step func() error) error {
 					return now, false
 				}
 				due := armed[0]
-				if !due.Equal(now.Add(retryEvery)) && !due.Equal(now.Add(scan.DefaultRetryEvery)) {
+				if !slices.ContainsFunc(retries, func(d time.Duration) bool { return due.Equal(now.Add(d)) }) {
 					return now, false
 				}
 				carried = slices.DeleteFunc(armed, func(at time.Time) bool { return !at.After(due) })
@@ -175,6 +180,50 @@ func acquisitionStep(clk *clocktest.Fake, step func() error) error {
 		<-finished
 	}()
 	return step()
+}
+
+// acquisitionStep runs step, a step of the acquisition whose term's own fake clock is clk,
+// retrying its waits of retryEvery and of scan.DefaultRetryEvery, which store's retries wait.
+// Until its activation returns, a term's clock carries only its acquisition's waits and the
+// intervals of the owner the activation starts, each due a checkpoint interval or more after its
+// arm, so no move fires a timer the model's steps move: a running owner's turn, or a checkpoint,
+// liveness or pass interval.
+func acquisitionStep(clk *clocktest.Fake, step func() error) error {
+	return retrying(clk, []time.Duration{retryEvery, scan.DefaultRetryEvery}, step)
+}
+
+// passInFlight is a term's authority pass between its copy and its pass record: held is the
+// write of its pass record that term's proxy holds back. On the scan arm, the pass runs on a
+// goroutine of its own, which cancel ends and which closes ended with its error err.
+type passInFlight struct {
+	held   *testnats.Withheld
+	cancel context.CancelFunc
+	ended  chan struct{}
+	err    error
+}
+
+// holdPassRecord holds back, on proxy, each write of a pass record to ENVOY_NOTIFICATIONS: a
+// message on the pass subject that carries control_stream_id, which a validation record there
+// does not.
+func holdPassRecord(proxy *testnats.Proxy) *testnats.Withheld {
+	return proxy.Withhold(native.AuthorityPassSubject, `"control_stream_id"`)
+}
+
+// awaitCopy waits until ENVOY_CONTROL holds a pass copy past after and held has held back the
+// write of its pass record, and answers the copy's sequence; or until ended reports that the pass
+// or its owner ended first, and answers 0.
+func (w *world) awaitCopy(what string, after uint64, held *testnats.Withheld, ended func() bool) uint64 {
+	w.t.Helper()
+	return testwait.Until(w.t, what, func() (uint64, bool) {
+		select {
+		case <-held.Held():
+			if c, ok := w.copyAfter(after); ok {
+				return c.Sequence, true
+			}
+		default:
+		}
+		return 0, ended()
+	})
 }
 
 // connection is one owner's storage connection, the proxy a hold cuts, and the replica's pinned
@@ -221,12 +270,14 @@ type scanArm struct {
 	acq    map[int]*scan.Acquisition
 	parts  map[int]*scan.Partition
 	conns  map[int]connection
+	passes map[int]*passInFlight
 }
 
 func newScanArm(w *world) *scanArm {
 	return &scanArm{
 		w: w, clocks: map[int]*clocktest.Fake{}, at: time.Now(),
 		acq: map[int]*scan.Acquisition{}, parts: map[int]*scan.Partition{}, conns: map[int]connection{},
+		passes: map[int]*passInFlight{},
 	}
 }
 
@@ -345,7 +396,16 @@ func (a *scanArm) start(term int) error {
 	return p.Start(ctx)
 }
 
+// stop ends term's owner. A pass it holds in flight is cut before its record's held write reaches
+// the server, so the retired process stores no pass, as the model's restart discards it.
 func (a *scanArm) stop(term int) {
+	if pf, ok := a.passes[term]; ok {
+		delete(a.passes, term)
+		a.conns[term].proxy.Cut()
+		pf.held.Release()
+		pf.cancel()
+		<-pf.ended
+	}
 	if acq, ok := a.acq[term]; ok {
 		acq.Close()
 	}
@@ -391,6 +451,7 @@ func (a *scanArm) commit(term int) error {
 	return p.CommitStep(ctx)
 }
 
+// pass runs term's whole authority pass, as the setup's pass that puts the set in force does.
 func (a *scanArm) pass(term int) error {
 	p, err := a.owner(term)
 	if err != nil {
@@ -399,6 +460,60 @@ func (a *scanArm) pass(term int) error {
 	ctx, cancel := stepContext(a.w.t)
 	defer cancel()
 	return p.Pass(ctx)
+}
+
+// startPass runs term's pass on a goroutine of its own, since it stays in flight across the
+// model's steps until writerPass, with its pass record's write held back. Its context carries no
+// deadline, as the one the owner's run passes on (scan.Partition.runPass), so a write of the pass
+// waits for its answer as long as the bus's own request wait, after which a write the hold left
+// unanswered stops the owner.
+func (a *scanArm) startPass(term int) (uint64, error) {
+	p, err := a.owner(term)
+	if err != nil {
+		return 0, err
+	}
+	after := a.w.streamLast(topology.ControlStream)
+	ctx, cancel := context.WithCancel(context.WithoutCancel(testnats.Context(a.w.t)))
+	a.w.t.Cleanup(cancel)
+	pf := &passInFlight{held: holdPassRecord(a.conns[term].proxy), cancel: cancel, ended: make(chan struct{})}
+	a.passes[term] = pf
+	go func() {
+		defer close(pf.ended)
+		pf.err = p.Pass(ctx)
+	}()
+	seq := a.w.awaitCopy(fmt.Sprintf("term %d's pass copy", term), after, pf.held, func() bool {
+		select {
+		case <-pf.ended:
+			return true
+		default:
+			return p.Err() != nil
+		}
+	})
+	if seq == 0 {
+		return 0, a.landPass(term)
+	}
+	return seq, nil
+}
+
+// landPass sends term's held pass record on and waits for its pass to end, retrying, on term's
+// clock, the waits of store's retries (scan.DefaultRetryEvery) its write makes.
+func (a *scanArm) landPass(term int) error {
+	pf, ok := a.passes[term]
+	if !ok {
+		return fmt.Errorf("term %d holds no pass in flight", term)
+	}
+	delete(a.passes, term)
+	pf.held.Release()
+	return retrying(a.clocks[term], []time.Duration{scan.DefaultRetryEvery}, func() error {
+		ctx, cancel := stepContext(a.w.t)
+		defer cancel()
+		select {
+		case <-pf.ended:
+			return pf.err
+		case <-ctx.Done():
+			return fmt.Errorf("term %d's pass did not end once its pass record was sent on: %w", term, ctx.Err())
+		}
+	})
 }
 
 func (a *scanArm) checkAbsence(term int) error {
@@ -494,20 +609,31 @@ type routerArm struct {
 	clocks            map[int]*clocktest.Fake
 	acq               map[int]*router.OwnerAcquisition
 	owners            map[int]*router.Owner
+	passes            map[int]*passInFlight
 	stops             map[int]func()
 	conns             map[int]connection
 	// watch is a storage connection no hold cuts, on which resumedThrough asks an owner its
 	// position.
 	watch *natsgo.Conn
-	// held is routed as the last heal left it: the router routed each source at or below it before
-	// a restore of ENVOY_MAILBOXES may have taken the copies its owners confirmed.
+	// held is the newest source the router routed before an event that may leave the owner it
+	// routes to behind it: a restore of ENVOY_MAILBOXES, as the last heal left it, which may have
+	// taken the copies its owners confirmed, or a restart, whose owner resumes from its checkpoint
+	// (restarted).
 	held uint64
+	// window is each source the router routed to partition 0's owner, in order, those past routed
+	// aside: the sources the router's re-route sends again (reroute).
+	window []uint64
+	// turnPasses are, by model term, how many passes the routed owner's run may store at turns no
+	// writerCopy brought (turnPassLinks): one at its first turn (start), and one at the first turn
+	// after each move of its clock past its pass interval other than writerCopy's (advance).
+	turnPasses map[int]int
 }
 
 func newRouterArm(w *world) *routerArm {
 	return &routerArm{
 		w: w, clocks: map[int]*clocktest.Fake{}, acq: map[int]*router.OwnerAcquisition{},
-		owners: map[int]*router.Owner{}, stops: map[int]func(){}, conns: map[int]connection{},
+		owners: map[int]*router.Owner{}, passes: map[int]*passInFlight{}, stops: map[int]func(){}, conns: map[int]connection{},
+		turnPasses: map[int]int{},
 	}
 }
 
@@ -667,10 +793,18 @@ func (a *routerArm) start(term int) error {
 	}
 	a.stops[term] = halt
 	a.w.t.Cleanup(halt)
+	a.turnPasses[term]++
 	return nil
 }
 
+// stop ends term's owner. A pass it holds in flight is cut before its record's held write reaches
+// the server, so the retired process stores no pass, as the model's restart discards it.
 func (a *routerArm) stop(term int) {
+	if pf, ok := a.passes[term]; ok {
+		delete(a.passes, term)
+		a.conns[term].proxy.Cut()
+		pf.held.Release()
+	}
 	if halt, ok := a.stops[term]; ok {
 		halt()
 		delete(a.stops, term)
@@ -683,33 +817,48 @@ func (a *routerArm) stop(term int) {
 // next timer may be armed only after the move, or later model ticks may coalesce into the first
 // absence check before that check starts the absence clocks.
 func (a *routerArm) advance(term int, d time.Duration) {
-	clk := a.clocks[term]
-	wait := func() {
-		if o, running := a.owners[term]; running && a.stops[term] != nil && o.Err() == nil {
-			at := clk.Now().Add(retryEvery)
-			clk.AwaitArmedWhere(a.w.t, fmt.Sprintf("term %d's owner's next turn", term), func(armed []time.Time) bool {
-				return o.Err() != nil || slices.ContainsFunc(armed, at.Equal)
-			})
-		}
+	a.awaitTurn(term)
+	a.clocks[term].Advance(d)
+	if d >= passEvery {
+		a.turnPasses[term]++
 	}
-	wait()
-	clk.Advance(d)
-	wait()
+	a.awaitTurn(term)
+}
+
+// awaitTurn waits until term's running owner has armed its next turn, a retry interval from its
+// clock's present, or has stopped. An owner whose pass is in flight is inside its turn, which arms
+// no next one until the pass ends, so the wait is none.
+func (a *routerArm) awaitTurn(term int) {
+	o, running := a.owners[term]
+	if _, passing := a.passes[term]; !running || passing || a.stops[term] == nil || o.Err() != nil {
+		return
+	}
+	clk := a.clocks[term]
+	clk.AwaitArmedWhere(a.w.t, fmt.Sprintf("term %d's owner's next turn", term), func(armed []time.Time) bool {
+		return o.Err() != nil || slices.ContainsFunc(armed, clk.Now().Add(retryEvery).Equal)
+	})
 }
 
 // copyThrough has the router route each source up to seq, one copy step each: the owner it
 // routes to decides each and confirms it.
 //
-// A source the router routed before a restore of ENVOY_MAILBOXES is taken again by term's owner
-// where that owner has not taken it, as after a forced restart, which resumes from the checkpoint:
-// the restore may have taken the copies the earlier owner stored, which the model's copy step
-// stores again. The router routes such a source again only when it next asks the owner, which
-// answers that it is behind (router.Router's "Owners"): at its next copy step or commit step. The
-// commit step would also commit partition 0's checkpoint through each source the router routed,
-// at or past seq, and acknowledge them, where the model's copy step moves neither, so the arm
-// takes the router's next copy step, which routes the owner's missing sources first and then the
-// next stored source. Without such a restore every earlier copy is still stored, so routing the
-// source again would store nothing, and the arm takes no step.
+// A source the router routed before a restore of ENVOY_MAILBOXES or a restart (held) is taken
+// again by term's owner where that owner has not taken it. A restart's owner, as a forced
+// restart's, resumes from the checkpoint, below sources the router routed to the owner before it,
+// and the model's copy step has the new process decide them again: a registration among them
+// registers its context in the new owner's core, and the owner's recovery in place from a later
+// restore marks only the contexts its core registers. A restore may also have taken the copies the
+// earlier owner stored, which the model's copy step stores again. The router routes such a source
+// again only once an owner it asks answers that it is behind, at its next copy or commit step of a
+// source that concerns the partition, which may not come within the model's copy step; its commit
+// step would also commit and acknowledge past it. So the arm asks the owner its position
+// (resumedThrough) and sends it the router's re-route itself (reroute). The question is a route,
+// after which the owner's run takes a turn the model does not. After a restart that turn stores no
+// pass: restartOwner's question gave the owner its first turn, at which it passed; each later move
+// of its clock past its pass interval comes with a turn of its own (advance, startPass); and the
+// question moves no clock. A takeover's owner gets no such re-route: the deposed owner may still
+// run beside it and answer partition 0's routes, so the question could reach either; the router
+// routes it what it missed at the router's next step that concerns the partition.
 func (a *routerArm) copyThrough(term int, seq uint64) error {
 	for a.routed < seq {
 		if err := a.routeNext(); err != nil {
@@ -719,19 +868,111 @@ func (a *routerArm) copyThrough(term int, seq uint64) error {
 	if seq > a.held {
 		return nil
 	}
+	// A stopped owner answers no route, so no question would come back.
+	if o, ok := a.owners[term]; ok && o.Err() != nil {
+		return nil
+	}
 	at, err := a.resumedThrough(term)
 	if err != nil || at.seq >= seq {
 		return err
 	}
-	return a.routeNext()
+	return a.reroute(term, at.seq, seq)
 }
 
-// routeNext has the router take its next copy step, which routes the next stored source.
+// restarted records a restart of the owner the router routes to, once resumedThrough has asked the
+// restarted owner its position: the owner resumed from its checkpoint, below each source the router
+// routed to the owner it replaced, which copyThrough re-routes to it.
+func (a *routerArm) restarted() {
+	a.held = max(a.held, a.routed)
+}
+
+// reroute routes term's owner, which has taken the sources through seen, each source of the
+// router's window past seen through seq again, in order, each naming the one before it, and sends
+// each again until the owner confirms its copy step, as router.Router.reroute does.
+func (a *routerArm) reroute(term int, seen, seq uint64) error {
+	o, err := a.owner(term)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := stepContext(a.w.t)
+	defer cancel()
+	after := seen
+	for _, s := range a.window {
+		if s <= seen || s > seq {
+			continue
+		}
+		route, err := json.Marshal(router.Route{Step: router.StepCopy, Term: a.router.Term(), StreamID: a.w.identity(bus.Stream), Seq: s, After: after})
+		if err != nil {
+			return err
+		}
+		for {
+			ask, done := context.WithTimeout(ctx, time.Second)
+			msg, err := a.watch.RequestWithContext(ask, router.RouteSubject(0), route)
+			done()
+			if o.Err() != nil {
+				return nil
+			}
+			if err != nil {
+				if ctx.Err() != nil {
+					return fmt.Errorf("term %d's owner did not confirm the route of %d again after %d: %w", term, s, after, err)
+				}
+				continue
+			}
+			var answer router.Confirmation
+			if err := json.Unmarshal(msg.Data, &answer); err != nil || answer.Status != router.StatusCopied {
+				return fmt.Errorf("term %d's owner answered the route of %d again after %d with %s, %v", term, s, after, msg.Data, err)
+			}
+			break
+		}
+		after = s
+	}
+	return nil
+}
+
+// settleThrough gives term's owner its turns until it has settled seq, a repository source the
+// model's copy step decides at once. The owner holds such a source for a read of the passes after
+// it, one pass at each turn of its run (scan.Partition.resolve), and confirms the router's copy
+// step once it holds it (router.Owner.answer), before its decision, so further turns must come
+// within the step. Each turn is a copy step's route of seq again: the owner, which has taken seq,
+// runs a turn and answers it with the last source it settled.
+func (a *routerArm) settleThrough(term int, seq uint64) error {
+	o, err := a.owner(term)
+	if err != nil {
+		return err
+	}
+	route, err := json.Marshal(router.Route{Step: router.StepCopy, Term: a.router.Term(), StreamID: a.w.identity(bus.Stream), Seq: seq, After: seq - 1})
+	if err != nil {
+		return err
+	}
+	ctx, cancel := stepContext(a.w.t)
+	defer cancel()
+	for {
+		msg, err := a.watch.RequestWithContext(ctx, router.RouteSubject(0), route)
+		switch {
+		case o.Err() != nil:
+			return nil
+		case err != nil:
+			return fmt.Errorf("term %d's owner did not settle the repository source at %d: %w", term, seq, err)
+		}
+		var answer router.Confirmation
+		if err := json.Unmarshal(msg.Data, &answer); err != nil || answer.Status != router.StatusCopied {
+			return fmt.Errorf("term %d's owner answered a copy step of %d it has taken with %s, %v", term, seq, msg.Data, err)
+		}
+		if answer.Seq >= seq {
+			return nil
+		}
+	}
+}
+
+// routeNext has the router take its next copy step, which routes the next stored source, and
+// keeps it in window where the router sent partition 0's owner a route: only a source that
+// concerns no partition, as fan-out's own records, takes none.
 func (a *routerArm) routeNext() error {
 	next, err := a.w.ops.Leader(bus.Stream).NextBySubject(testnats.Context(a.w.t), bus.Stream, ">", a.routed+1)
 	if err != nil {
 		return fmt.Errorf("read the router's next source after %d: %w", a.routed, err)
 	}
+	routes := a.router.Counts().Routes
 	ctx, cancel := stepContext(a.w.t)
 	err = a.router.CopyStep(ctx)
 	cancel()
@@ -739,6 +980,9 @@ func (a *routerArm) routeNext() error {
 		return err
 	}
 	a.routed = next.Sequence
+	if a.router.Counts().Routes > routes {
+		a.window = append(a.window, next.Sequence)
+	}
 	return nil
 }
 
@@ -766,22 +1010,39 @@ func (a *routerArm) storedCheckpoint() (uint64, string) {
 	return checkpoint.SourceSeq, checkpoint.SourceStreamID
 }
 
-// pass moves term's owner's clock past its authority interval, so its run's next turn passes, and
-// waits until the pass record or the owner's stop.
-func (a *routerArm) pass(term int) error {
+// startPass moves term's owner's clock past its authority interval, so its run's next turn passes
+// with its pass record's write held back: that turn stays inside the pass until landPass.
+func (a *routerArm) startPass(term int) (uint64, error) {
 	o, err := a.owner(term)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	after := a.w.streamLast(bus.Stream)
-	a.advance(term, passEvery)
-	testwait.Until(a.w.t, fmt.Sprintf("term %d's owner's pass", term), func() (bool, bool) {
-		if _, found := a.w.passAfter(after); found {
-			return true, true
-		}
-		return false, o.Err() != nil
+	after := a.w.streamLast(topology.ControlStream)
+	a.awaitTurn(term)
+	pf := &passInFlight{held: holdPassRecord(a.conns[term].proxy)}
+	a.passes[term] = pf
+	a.clocks[term].Advance(passEvery)
+	seq := a.w.awaitCopy(fmt.Sprintf("term %d's pass copy", term), after, pf.held, func() bool { return o.Err() != nil })
+	if seq == 0 {
+		return 0, a.landPass(term)
+	}
+	return seq, nil
+}
+
+// landPass sends term's held pass record on and waits until the turn that holds the pass has
+// ended, its owner having armed its next turn, or until the owner stopped, retrying, on term's
+// clock, the waits of store's retries (scan.DefaultRetryEvery) its write makes.
+func (a *routerArm) landPass(term int) error {
+	pf, ok := a.passes[term]
+	if !ok {
+		return fmt.Errorf("term %d holds no pass in flight", term)
+	}
+	delete(a.passes, term)
+	pf.held.Release()
+	return retrying(a.clocks[term], []time.Duration{scan.DefaultRetryEvery}, func() error {
+		a.awaitTurn(term)
+		return nil
 	})
-	return nil
 }
 
 // checkAbsence moves term's owner's clock to its next checkpoint interval, at which its run checks
@@ -815,6 +1076,7 @@ func (a *routerArm) heal() {
 		a.routed, a.committed = checkpoint, checkpoint
 	}
 	a.held = a.routed
+	a.window = slices.DeleteFunc(a.window, func(seq uint64) bool { return seq > a.routed })
 	for _, c := range a.connections() {
 		c.restore(a.w.t)
 	}

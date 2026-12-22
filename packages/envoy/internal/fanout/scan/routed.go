@@ -150,6 +150,8 @@ func (p *Partition) Turn(ctx context.Context) error {
 	if err := p.recoverAfterHold(ctx); err != nil {
 		return err
 	}
+	// The pass ends within this turn, before the routed owner's run serves its next route, which the
+	// delivery-promise model's stepping, no step between a pass's copy and its record, depends on.
 	if err := p.passIfDue(ctx); err != nil {
 		return err
 	}

@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  Partition 0's authority writer reads ENVOY_NOTIFICATIONS' recovery records and both stores'
+  identities again before each write of a pass, its key records, its index, its copy in
+  ENVOY_CONTROL and the pass record, first and again, where a writer hold may have come since it
+  last read them. Before, a pass under way across a restore of ENVOY_NOTIFICATIONS under a writer
+  hold wrote into the restored stream with the tips it held from before the restore, a
+  `predecessor_seq` the chained decoder refuses, and a pass waiting after its copy across a restore
+  of ENVOY_CONTROL landed naming ENVOY_CONTROL's earlier identity. Now, where the reads find
+  ENVOY_NOTIFICATIONS restored, the owner stops (`store.ErrRestored`) if a fence or the owner key
+  lost the owner's version, and otherwise the writer begins a new term of its chains; and where
+  either store has another identity than the pass names, the pass is discarded
+  (`store.ErrComputedUnderEarlierIdentity`, or `store.ErrRestoredAfterCopy` once its copy is
+  stored, whose copy stays naming the earlier identity), with the owner running, and the next pass
+  is computed under the new identity.
+time: 2026-12-22T04:00:00Z
+custom:
+  Issue: INFRA-8633

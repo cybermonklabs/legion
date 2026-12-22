@@ -34,4 +34,4 @@ It must fail the late-pass row, TestALatePassIsNotFresh, and the covered-time ro
 +	return decides(pass.rec, src.StreamID, control) && p.within(pass.src.StoredAt, src.StoredAt)
  }
  
- // setInForce is the projects whose repositories name repository, in ascending order: the
+ // setInForce is the projects whose repositories name r (eventRepo.namedBy), in ascending order: the

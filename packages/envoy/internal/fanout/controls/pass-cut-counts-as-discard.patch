@@ -27,7 +27,7 @@ bound case of each arm's drain row, TestADrainStartsNoNewPassAndLetsTheInFlightP
 +++ b/packages/envoy/internal/fanout/store/authority.go
 @@ -952,6 +952,13 @@
  		return 0, fmt.Errorf("the record on %s under the copy fence at %d was refused: %w", subject, fence.Seq, err)
- 	case errors.Is(err, bus.ErrReconnecting), errors.Is(err, bus.ErrNoStreamResponder):
+ 	case storedNothing(err):
  		return 0, fmt.Errorf("the record on %s under the copy fence at %d was not stored: %w", subject, fence.Seq, err)
 +	case ctx.Err() != nil:
 +		// Control pass-cut-counts-as-discard: a write the pass's own context cut is a discard of

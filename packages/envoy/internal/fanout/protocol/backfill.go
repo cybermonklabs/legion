@@ -29,7 +29,7 @@ type backfillItem struct {
 	cls        Classification
 	project    string
 	github     bool
-	repository string
+	repository eventRepo
 	withheld   WithheldReason
 }
 
@@ -126,7 +126,7 @@ func (p *Partition) resumeBackfill(read Read) (Result, error) {
 				first = src.Seq
 			}
 			through = src.Seq
-			keys = append(keys, authorityKey(item.repository))
+			keys = append(keys, item.repository.key())
 		default:
 			continue
 		}
@@ -228,7 +228,7 @@ func (p *Partition) authorityAt(item backfillItem, c chains, read Read) (githubD
 		fresh = func(project string) bool { return deciding.read[project] }
 	}
 	var set []string
-	key := authorityKey(item.repository)
+	key := item.repository.key()
 	if seq, listed := index[key]; listed {
 		var whole bool
 		if set, whole, err = c.setAt(key, item.repository, seq, setAt); err != nil {

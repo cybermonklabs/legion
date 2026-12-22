@@ -213,13 +213,21 @@ var (
 	// ErrActivationRefused is the stop at a contender's activation: the owner key is no longer at
 	// the revision the contender wrote, or the contender has not installed both fences.
 	ErrActivationRefused = errors.New("store: the activation was refused")
-	// ErrRestored is the stop at a restore the owner's copy writer read after a writer hold, a
-	// recovery record of ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES or envoy_fanout it had not read at its
-	// owner's activation, where either fence no longer holds the owner's own version, or the owner
-	// key no longer holds the owner's revision (CopyWriter.RecoverInPlace); and at a delete of a
-	// mailbox-fence version that finds ENVOY_MAILBOXES under another identity than its owner's or
-	// contender's (install), which sends no delete: the replica that acquires the partition next
-	// recovers from the restore at its activation.
+	// ErrRestored is the stop at a restore since the owner's activation that left it no version to
+	// write under or a stream under another identity than its writes need. Owner.checkFences and
+	// checkOwnerKey answer it where a fence no longer holds the owner's own version or the owner key
+	// no longer holds the owner's revision, as read by the copy writer's recovery in place from a
+	// restore read after a writer hold (CopyWriter.RecoverInPlace), by partition 0's authority writer
+	// where ENVOY_CONTROL took another identity (readControlIdentity) or, after a writer hold,
+	// ENVOY_NOTIFICATIONS did (readNamesAfterHold), and by an owner that reads a writer hold outside a
+	// copy writer's recovery (Owner.HoldsOwnerKey). A fence refresh answers it where the fence no
+	// longer holds the owner's version (RefreshFences); a recovery at activation, where envoy_fanout
+	// took another identity since the acquisition read it (CopyWriter.Recover); and a delete of a
+	// mailbox-fence version, where ENVOY_MAILBOXES is under another identity than its owner's or
+	// contender's (install, deleteOwed), which sends no delete. A contender's activation is refused
+	// with it beside ErrActivationRefused where its state read finds envoy_fanout under another
+	// identity (Contender.Activate). The replica that acquires the partition next recovers from the
+	// restore at its activation.
 	ErrRestored = errors.New("store: a stream was restored since the owner's activation")
 	// ErrDamaged is the stop at a record of ENVOY_NOTIFICATIONS that the stream stores and cannot
 	// load (DamagedError): the owner takes no source past it, so nothing past it is decided as if

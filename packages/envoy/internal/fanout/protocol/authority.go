@@ -94,30 +94,47 @@ func passRead(rec listenerwire.CatchupPassRecord) map[string]bool {
 	return read
 }
 
-// eventRepository is the repository a GitHub source's event itself names (AuthorityRepository),
-// read from its stored envelope's payload by the exact keys the session's plugin reads, the CI
-// kind's by GitHub's own repository object (githubevent.Repository), never from its subject: a
-// subject writes a dot in a name as an underscore, so acme/a.b and acme/a_b publish on one subject
-// and share its key. Where it reads none, it answers why the source is withheld from every context
-// that follows it, with no marker: not_in_project for an event that names no repository, or one
-// whose key is not the subject's, so that no record of the subject's key can list it;
-// ambiguous_key or prototype_key for one that names its payload or repository under keys its
-// readers disagree on.
-func eventRepository(src Source, cls Classification) (string, WithheldReason) {
+// eventRepo is the repository a GitHub source's event names (eventRepository), its owner and name
+// as the event writes them.
+type eventRepo struct{ owner, name string }
+
+// key is the authority key the repository is recorded under (authorityKey).
+func (r eventRepo) key() string {
+	return authorityKey(AuthorityRepository(r.owner, r.name))
+}
+
+// namedBy reports whether repository, as a key's record and a project's authority state name it
+// (AuthorityRepository), is r by githubevent.NamedOne: owner and name each compared ignoring case
+// and nothing else, the rule the edge relay and catch-up's stored read decide a GitHub event by.
+// An owner holds no dot, so the first dot ends it.
+func (r eventRepo) namedBy(repository string) bool {
+	owner, name, _ := strings.Cut(repository, ".")
+	return githubevent.NamedOne(owner, name, r.owner, r.name)
+}
+
+// eventRepository is the repository a GitHub source's event itself names, read from its stored
+// envelope's payload by the exact keys the session's plugin reads, the CI kind's by GitHub's own
+// repository object (githubevent.Repository), never from its subject: a subject writes a dot in a
+// name as an underscore, so acme/a.b and acme/a_b publish on one subject and share its key. Where
+// it reads none, it answers why the source is withheld from every context that follows it, with no
+// marker: not_in_project for an event that names no repository, or one whose key is not the
+// subject's, so that no record of the subject's key can list it; ambiguous_key or prototype_key
+// for one that names its payload or repository under keys its readers disagree on.
+func eventRepository(src Source, cls Classification) (eventRepo, WithheldReason) {
 	owner, name, named, err := githubevent.Repository(src.Subject, src.Data)
 	switch {
 	case errors.Is(err, githubevent.ErrPrototypeKey):
-		return "", WithheldPrototypeKey
+		return eventRepo{}, WithheldPrototypeKey
 	case err != nil:
-		return "", WithheldAmbiguousKey
+		return eventRepo{}, WithheldAmbiguousKey
 	case !named:
-		return "", WithheldNotInProject
+		return eventRepo{}, WithheldNotInProject
 	}
 	subject, err := native.RepositoryAuthoritySubject(owner, name)
 	if err != nil || strings.TrimPrefix(subject, native.AuthorityRecordPrefix) != cls.Key {
-		return "", WithheldNotInProject
+		return eventRepo{}, WithheldNotInProject
 	}
-	return AuthorityRepository(owner, name), ""
+	return eventRepo{owner: owner, name: name}, ""
 }
 
 // applyChange applies a key's authority record: the sets in force of the key's repositories are the
@@ -217,12 +234,12 @@ func (p *Partition) decidesAt(pass chainPass, src Source, control string) bool {
 	return decides(pass.rec, src.StreamID, control) && p.within(pass.rec.CoveredAt, src.StoredAt)
 }
 
-// setInForce is the projects whose repositories name repository, in ascending order: the
-// repository's set in force.
-func (p *Partition) setInForce(repository string) []string {
+// setInForce is the projects whose repositories name r (eventRepo.namedBy), in ascending order: the
+// set in force of the repository the event names.
+func (p *Partition) setInForce(r eventRepo) []string {
 	var set []string
 	for project, state := range p.state.Authority {
-		if _, found := slices.BinarySearch(state.Keys, repository); found {
+		if slices.ContainsFunc(state.Keys, r.namedBy) {
 			set = append(set, project)
 		}
 	}
@@ -271,7 +288,7 @@ func (p *Partition) github(src Source, cls Classification, result Result) (Resul
 		return result, nil
 	}
 	if last := p.state.LastPass; last == nil || !current(*last, src.StreamID, src.ControlStreamID) || !p.within(last.At, src.StoredAt) {
-		pending := Pending{Kind: PendingPass, Source: src.Position(), After: src.Seq, Keys: []string{authorityKey(repository)}}
+		pending := Pending{Kind: PendingPass, Source: src.Position(), After: src.Seq, Keys: []string{repository.key()}}
 		p.held = &held{pending: pending, source: src, cls: cls, followers: followers, repository: repository}
 		result.Pending = &pending
 		return result, nil
@@ -317,7 +334,7 @@ func (p *Partition) resumePass(read Read) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	key := authorityKey(h.repository)
+	key := h.repository.key()
 	set := p.setInForce(h.repository)
 	switch seq, listed := index[key]; {
 	case !listed:
@@ -416,12 +433,12 @@ func (c chains) indexOf(pass chainPass) (map[string]uint64, error) {
 	return index, nil
 }
 
-// setAt is repository's set at sequence at, walking key's chain back by the sequences its links
-// name from its record at from, which is at or after at, past every validation record, to the
-// newest record at or before at; nil where the chain ends first, since the key held no record
-// there. whole is false where a message the walk reaches is not in the read: its reader proved it
-// aged out of the stream. A link that is no message of key's subject is refused.
-func (c chains) setAt(key, repository string, from, at uint64) (set []string, whole bool, err error) {
+// setAt is the set r has at sequence at (chainLink.setOf), walking key's chain back by the
+// sequences its links name from its record at from, which is at or after at, past every validation
+// record, to the newest record at or before at; nil where the chain ends first, since the key held
+// no record there. whole is false where a message the walk reaches is not in the read: its reader
+// proved it aged out of the stream. A link that is no message of key's subject is refused.
+func (c chains) setAt(key string, r eventRepo, from, at uint64) (set []string, whole bool, err error) {
 	subject := native.AuthorityRecordPrefix + key
 	for seq := from; seq != 0; {
 		link, ok := c.links[seq]
@@ -431,11 +448,24 @@ func (c chains) setAt(key, repository string, from, at uint64) (set []string, wh
 		case link.subject != subject:
 			return nil, false, fmt.Errorf("protocol: %s's chain reaches the message at %d, which is on %s", key, seq, link.subject)
 		case seq <= at && !link.validation:
-			return link.sets[repository], true, nil
+			return link.setOf(r), true, nil
 		}
 		seq = link.names
 	}
 	return nil, true, nil
+}
+
+// setOf is the set l's record gives r: the projects of the repository it lists that names r
+// (eventRepo.namedBy), nil where it lists none. A record's repositories are GitHub's names, ASCII
+// and lower-cased (AuthorityRepository), and no two of those fold to one name, so at most one of
+// them names r.
+func (l chainLink) setOf(r eventRepo) []string {
+	for repository, set := range l.sets {
+		if r.namedBy(repository) {
+			return set
+		}
+	}
+	return nil
 }
 
 // decideGitHub decides src for each following context by authorityFor: a copy, or a withholding
