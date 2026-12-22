@@ -6118,7 +6118,7 @@ for (const mounted of [true, false]) {
             <MentionComposer
               box="inbox-thread-reply"
               inline
-              mutationKey={["conversation-composer", "CORE-1", "scoped"]}
+              mutationKey={threadSendKey("root")}
               onClose={() => {}}
               onSent={() => {}}
               owner={{ issueKey: "CORE-1", kind: "issue" }}
