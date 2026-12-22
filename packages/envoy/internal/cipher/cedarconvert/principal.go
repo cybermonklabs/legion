@@ -154,12 +154,6 @@ func (c *conversion) addUse(row policyrev.CredentialRow, s policy.Secret, rules,
 		if target == "" || (profileFloor != "" && !isService(s.Owner) && d.index == automaticDecisionIndex) {
 			continue
 		}
-		if d.judge {
-			if s.Owner == policy.OwnerShared && profileFloor == "" {
-				continue
-			}
-			d.condition += " && !context.withheld"
-		}
 		condition, annotations = useCondition(d, s, row, true)
 		annotations += `@githubPermissions(` + strconv.Quote(permissions) + ")\n"
 		c.addPolicy(prefix+"/select/"+profile.Name+"/"+d.index, "permit", row.Name, annotations+statement("permit", "principal", "use", "resource == "+entity("Credential", row.Name), condition, target, ""))

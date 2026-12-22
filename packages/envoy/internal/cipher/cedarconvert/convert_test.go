@@ -658,7 +658,7 @@ func TestConvertedUseAgreesWithLegacyPolicy(t *testing.T) {
 				}
 				request.Decision = "judge"
 				judge := snap.Compiled().Authorize(request)
-				wantJudge := old.Outcome == policy.Approval && !tc.admin && !tc.withhold
+				wantJudge := old.Outcome == policy.Approval && !tc.admin
 				if judge.Err != nil || len(judge.Errors) != 0 || (judge.Kind == "judge") != wantJudge {
 					t.Fatalf("%s: legacy = %+v, selection judge = %+v (want %t)", name, old, judge, wantJudge)
 				}
@@ -669,6 +669,14 @@ func TestConvertedUseAgreesWithLegacyPolicy(t *testing.T) {
 							t.Fatalf("selection judge cap: %s", text)
 						}
 					})
+					request.Lifetime.Seconds = 900
+					atCap := snap.Compiled().Authorize(request)
+					request.Lifetime.Seconds++
+					aboveCap := snap.Compiled().Authorize(request)
+					if atCap.Err != nil || len(atCap.Errors) != 0 || atCap.Kind != "judge" ||
+						aboveCap.Err != nil || len(aboveCap.Errors) != 0 || aboveCap.Kind != "" {
+						t.Fatalf("%s: selection judge at 900s = %+v, at 901s = %+v", name, atCap, aboveCap)
+					}
 				}
 			}
 		})
