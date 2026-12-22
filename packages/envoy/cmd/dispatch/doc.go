@@ -638,11 +638,12 @@
 //   - In api: a conversation's artifacts, a project's and the deployment's issue dependencies, a
 //     root's spec terms, a person's marks, the row of the message a delivery is accepted on
 //     (lockDeliveredMessage), the rows of the messages a stop withdraws (lockWithdrawnMessages),
-//     the row of the parent a reply names a block of (queueReplyParentMessageLock) and the root of
-//     the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock). Also the
-//     Inbox's rows, under its own 10 s: the Agent threads' roots (lockInboxAgentRoots), the
-//     caller's dismissals of them (lockInboxAgentThreads) and the caller's threads
-//     (lockInboxThreads).
+//     the row of the parent a reply names a block of (queueReplyParentMessageLock), the root of
+//     the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock), and the row of
+//     the attempt the delivery relay checks its claim on, a message's (lockMessageAttemptTx) or a
+//     mention's (lockCommentAttemptTx). Also the Inbox's rows, under its own 10 s: the Agent
+//     threads' roots (lockInboxAgentRoots), the caller's dismissals of them (lockInboxAgentThreads)
+//     and the caller's threads (lockInboxThreads).
 //   - In boardrank: a project's board rank (Lock) and a contended rank key a move waits for alone
 //     (WaitKey's lockKey).
 //   - In access: a group's name, the Slack channels and an owner's groups. Also a person's
@@ -761,7 +762,13 @@
 // (20261206010100_priority_members_fields.up.sql) has a lock-only body with control flow
 // (if … else). Only trigger functions call it, directly or through priority_members_trigger_lock,
 // so no statement that the server's Go code sends takes its lock past the helpers. The server's code
-// holds none of these forms; review, not this analyzer, holds a new one to the rule.
+// holds one of these forms: api/going_grant.go's goingTokenCaller takes its token row's lock clause
+// as a parameter (lock, which goingGrantCallerOn sets to for share when a storing call holds the
+// grant, and passes from its token case), so the analyzer does not see that row lock, and no
+// lockwaits.Exemptions entry can name it. It reads its answer (the token's owner, name, scopes,
+// revocation and expiry, in a materialized with) under the role's default, as the exempt row locks
+// do; goingGrantCallerOn's own lock of the grant row, folded from its local, stands in
+// lockwaits.Exemptions. Review, not this analyzer, holds that form and any new one to the rule.
 //
 // # Caller share of database time
 //

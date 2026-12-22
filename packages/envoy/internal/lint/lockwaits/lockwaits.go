@@ -72,7 +72,8 @@
 // (20261206010100_priority_members_fields.up.sql), a lock-only body with control flow (`if …
 // else`), which only trigger functions call, directly or through priority_members_trigger_lock, so
 // no statement the server's Go code sends takes its lock past the helpers. The server's code holds
-// none of these forms; review, not this rule, holds a new one to it.
+// one of these forms, a lock clause passed as a parameter (api/going_grant.go's goingTokenCaller;
+// cmd/dispatch/doc.go says more); review, not this rule, holds it and any new one to it.
 //
 // An exemption's reason is checked as far as its statement shows it (reason.problem): a row lock
 // whose answer its caller reads selects data, neither a constant, a bare advisory lock nor a call
@@ -256,23 +257,27 @@ type exemption struct {
 // Exemptions are the statements that wait under the role's default statement_timeout on purpose,
 // keyed by module-relative file and then by location, each with its reason.
 var Exemptions = map[string]map[string][]exemption{
+	"internal/dispatch/access/members.go": {
+		"SetMemberKind": {{"select member_kind from people where email = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/access/store.go": {
-		"TieSession": {{"with locked as ( select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text)) )", lockInsideALargerStatement}}},
+		"OwnerAllowed": {{"select member_kind from people where email = $1 for share", rowLockReadsItsAnswer}},
+		"TieSession":   {{"with locked as ( select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text)) )", lockInsideALargerStatement}}},
 	"internal/dispatch/api/comment_delivery.go": {
 		"answerCommentDelivery": {{"from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update", rowLockReadsItsAnswer}},
 		"claimCommentDeliveryAttempt": {
-			{"from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update", rowLockReadsItsAnswer},
 			{"where comment_id = $1 and target = $2 and state = 'pending' order by attempt limit 1 for update", rowLockReadsItsAnswer},
 			{"select delivery from comment_mentions where comment_id = $1 and target = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/going.go": {
 		"appendGoingEvent": {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}},
 		"goingNextFrame":   {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}}},
+	"internal/dispatch/api/going_grant.go": {
+		"goingGrantCallerOn": {{"from going_run_grants where run_id = $1::uuid for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/inbox_read.go": {
 		"markInboxReadAgentReplies": {{"with locked as materialized ( select user_agent_reply_read.reply_id from user_agent_reply_read,", lockInsideALargerStatement}}},
 	"internal/dispatch/api/message_delivery.go": {
+		"acceptDeliveryAs":      {{"from message_deliveries where message_id = $1 and attempt = $2 for update", rowLockReadsItsAnswer}},
 		"answerMessageDelivery": {{"from message_deliveries where message_id = $1 and attempt = $2 for update", rowLockReadsItsAnswer}},
 		"recordPendingMessageDelivery": {
-			{"where message_id = $1 and attempt = $2 and state = 'pending' for update", rowLockReadsItsAnswer},
 			{"where message_id = $1 and state = 'pending' order by attempt limit 1 for update", rowLockReadsItsAnswer},
 			{"select target from messages where id = $1 for no key update", rowLockReadsItsAnswer},
 			{"select target, body, edited_at, deleted_at is not null from messages where id = $1 for no key update", rowLockReadsItsAnswer}}},
@@ -282,6 +287,10 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/api/related_terms.go": {
 		"refreshSearchTermStats": {{"from search_term_totals where project_key = $1 for update", rowLockReadsItsAnswer}},
 		"searchTermTotalsMode":   {{"from search_term_totals where project_key = $1 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/api/relay_comment_intent.go": {
+		"inspectAndClaim": {{"from comment_deliveries d where d.comment_id = $1 and d.target = $2 and d.attempt = $3 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/api/relay_message_intent.go": {
+		"inspectAndClaim": {{"from message_deliveries d where d.message_id = $1 and d.attempt = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/search_opened_hits.go": {
 		"storeSearchOpenedHit": {{"from search_records where id = $1::uuid for key share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/state.go": {
@@ -333,7 +342,9 @@ var Exemptions = map[string]map[string][]exemption{
 			{"from artifacts where id = $1 and issue_key is null for no key update", rowLockReadsItsAnswer},
 			{"from issues where key = $1 for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/goingrun/lease.go": {
-		"lockLease": {{"with lease as materialized ( select lease_ends_at from going_runs", lockInsideALargerStatement}}},
+		"ReleaseInstance": {{"select id::text from going_runs where lease_owner = $1 and state = 'working' order by id for no key update", rowLockReadsItsAnswer}},
+		"ReserveDecision": {{"with held as materialized ( select id, lease_ends_at,", lockInsideALargerStatement}},
+		"lockLease":       {{"with lease as materialized ( select lease_ends_at from going_runs", lockInsideALargerStatement}}},
 	"internal/dispatch/goingrun/terminal.go": {
 		"Stop": {{"select r.state from going_runs r where", rowLockReadsItsAnswer}}},
 	"internal/dispatch/graphcensus/backfill_asks.go": {

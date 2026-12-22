@@ -847,18 +847,19 @@ const registryPoolSize = 1
 func RegistryPoolSize() int32 { return registryPoolSize }
 
 // ListenerConnections is how many connections the listener pool dials and hands off at once in
-// production: the events outbox's LISTEN on dispatch_events and dispatch_duty_holds
-// (outbox/lease.go) and the document rooms' two (Dedicated) - the shared listener hub that room
-// sync and cmd/dispatch's woken background loops are registered on, and the NOTIFY sender, which
-// opens at the first send and then stays open - each held for the life of the process, and the
-// delivery hub's and the event stream relay's, each held only while something subscribes to them.
-// A process nobody streams from and no Delivery page is open on holds three of the five; the
-// count is what it may hold at once, which is why it is no longer named for permanence. The
-// outbox's LISTEN is its own rather than a registration on the hub, as the delivery hub's and the
-// relay's are: cmd/dispatch builds the outbox only with NATS, and the LISTEN starts and stops
-// inside outbox.Outbox.Run, while the hub takes no registration once it runs. The test hooks'
-// fan-out (api/test_hooks_fanout.go) holds a sixth under DISPATCH_TEST_HOOKS alone, which
-// production never sets, so it is not counted here.
+// production: the events outbox's LISTEN on dispatch_events, dispatch_delivery_intents and
+// dispatch_duty_holds (outbox/lease.go) and the document rooms' two (Dedicated) - the shared
+// listener hub that room sync and cmd/dispatch's woken background loops are registered on, and the
+// NOTIFY sender, which opens at the first send and then stays open - each held for the life of the
+// process, and the delivery hub's and the event stream relay's, each held only while something
+// subscribes to them. A process nobody streams from and no Delivery page is open on holds three of
+// the five; the count is what it may hold at once, which is why it is no longer named for
+// permanence. The outbox's LISTEN is its own rather than a registration on the hub, as the delivery
+// hub's and the event stream relay's are: the LISTEN starts and stops inside outbox.Outbox.Run,
+// while the hub takes no registration once it runs. cmd/dispatch builds and runs the outbox with or
+// without NATS (with none it only relays delivery intents). The test hooks' fan-out
+// (api/test_hooks_fanout.go) holds a sixth under DISPATCH_TEST_HOOKS alone, which production never
+// sets, so it is not counted here.
 const ListenerConnections = 5
 
 // HNSWFreezeConnections counts the one direct per-pass connection on which hnswfreeze

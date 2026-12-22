@@ -20,8 +20,9 @@ import (
 // store.WriteBatch.QueueLockWait, and the owner lock's own, lockIssueOwners through
 // store.LockOwnersAndRead): the write ahead holds it through its whole transaction
 // (storetest.RequireLockWaitsPastTheRolesDefault). A shared wait waits behind an exclusive hold.
-// The row locks take the rows of one message of a conversation and the caller's Inbox rows of its
-// thread, which the test writes first.
+// The row locks take the rows of one message of a conversation, the caller's Inbox rows of its
+// thread, an attempt of that message and an attempt of a mention on a conversation's file, which
+// the test writes first.
 //
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
