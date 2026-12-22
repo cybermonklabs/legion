@@ -506,16 +506,43 @@ theorem repairCanMoveAt_of {a b : State} {t u : Task} (hid : u.id = t.id) (hl : 
     (hf : u.ciFix = t.ciFix) (hg : b.generation = a.generation)
     (ho : ∀ o ∈ a.owed, o ∈ b.owed) (hr : ∀ r ∈ a.openRuns, r ∈ b.openRuns)
     {place : Int64} (h : RepairCanMoveAt a t place) : RepairCanMoveAt b u place := by
-  unfold RepairCanMoveAt at h ⊢
-  rw [hf, Rows.stepAt_congr hl, hid, hg]
-  split at h ⊢
-  · exact h
-  · obtain ⟨hRun, hOwe | hOpen⟩ := h
+  cases hFix : t.ciFix with
+  | none => simp only [RepairCanMoveAt, hFix] at h
+  | some f =>
+    simp only [RepairCanMoveAt, hf, hFix, Rows.stepAt_congr hl, hid, hg] at h ⊢
+    obtain ⟨hRun, hOwe | hOpen⟩ := h
     refine ⟨hRun, ?_⟩
     · obtain ⟨o, hom, hm⟩ := hOwe
       exact Or.inl ⟨o, ho o hom, by simpa only [repairOwedMatch, hid] using hm⟩
     · obtain ⟨r, hrm, hm⟩ := hOpen
       exact Or.inr ⟨r, hr r hrm, hm⟩
+
+/-- Every surviving repair occupant still has a delivery to receive or its own report to send. -/
+def RepairOwedFrame (s : State) (next : List Owed) : Prop :=
+  ∀ a ∈ s.runningAgents, ∀ t ∈ s.tasks, t.id = a.task →
+    RepairCanMoveAt s t a.place → RepairCanMoveAt { s with owed := next } t a.place
+
+/-- A filter may remove a repair's owed delivery only when the matching report is already available.
+The guards match the task, repair place and entry rather than the primary's cursor. -/
+theorem repairOwedFrame_filter (s : State) (remove : Owed → Bool)
+    (h : ∀ a ∈ s.runningAgents, ∀ t ∈ s.tasks, t.id = a.task → ∀ f, t.ciFix = some f →
+      CIFix.runsAt t.ciFix a.place f.entry = true →
+      ∀ o ∈ s.owed, repairOwedMatch t f o = true → remove o = true →
+        ∃ r ∈ s.openRuns, r.task = t.id ∧ r.place = a.place ∧ r.entry = f.entry ∧
+          r.role = (stepAt t a.place).1.role ∧ r.generation = s.generation) :
+    RepairOwedFrame s (s.owed.filter fun o => !remove o) := by
+  intro a ha t ht hid hMove
+  cases hf : t.ciFix with
+  | none => simp only [RepairCanMoveAt, hf] at hMove
+  | some f =>
+    simp only [RepairCanMoveAt, hf] at hMove ⊢
+    obtain ⟨hRun, hOwe | hOpen⟩ := hMove
+    refine ⟨hRun, ?_⟩
+    · obtain ⟨o, ho, hMatch⟩ := hOwe
+      cases hr : remove o
+      · exact Or.inl ⟨o, List.mem_filter.mpr ⟨ho, by simp only [hr, Bool.not_false]⟩, hMatch⟩
+      · exact Or.inr (h a ha t ht hid f hf hRun o ho hMatch hr)
+    · exact Or.inr hOpen
 
 theorem occupants_tasks {a b : State} (ht : b.tasks.map view = a.tasks.map view)
     (hr : b.runningAgents = a.runningAgents) (h : Occupants a)
