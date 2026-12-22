@@ -60,10 +60,13 @@ func TestRegisterPlanTellsTheArchitectAboutTheWorkOfARemovedTask(t *testing.T) {
 		started bool
 		unkept  bool
 		work    []string
+		// workBranch is where the notice finds b's earlier work: a started task with no branch written
+		// is the legacy holder of the issue's own branch.
+		workBranch string
 	}{
-		{name: "step run", run: true, work: []string{"run of step 1"}},
-		{name: "started place without a run", started: true, work: []string{"started"}},
-		{name: "recorded run and unkept commits", run: true, unkept: true, work: []string{"run of step 1"}},
+		{name: "step run", run: true, work: []string{"run of step 1"}, workBranch: "legion/LEGION-208.b"},
+		{name: "started place without a run", started: true, work: []string{"started"}, workBranch: "legion/LEGION-208"},
+		{name: "recorded run and unkept commits", run: true, unkept: true, work: []string{"run of step 1"}, workBranch: "legion/LEGION-208.b"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -106,7 +109,7 @@ func TestRegisterPlanTellsTheArchitectAboutTheWorkOfARemovedTask(t *testing.T) {
 			}
 			mustTake(t, "re-add b", apply("readd-b", fact))
 			mustTake(t, "replay the version", apply("readd-b-again", fact))
-			requireReaddNotice(t, pool, root.Key, branch, work...)
+			requireReaddNotice(t, pool, root.Key, tc.workBranch, work...)
 			if _, found := tasksOf(t, pool, engine, root.Key)["b"]; !found {
 				t.Fatal("the accepted plan did not re-add task b")
 			}
