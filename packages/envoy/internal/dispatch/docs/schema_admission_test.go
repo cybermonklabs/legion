@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -461,6 +462,55 @@ func TestAdmissionRecheckClosesANewerPageOnceNoLiveProcessCreatesWhatItCreates(t
 	if !probeWritable(t, current, artifactID) {
 		t.Error("the current page's socket no longer applies its updates after the re-check")
 	}
+}
+
+func TestAQualifiedNeedsPageReconnectsReadOnlyAfterWritesTurnOff(t *testing.T) {
+	// Not parallel: pmdoc.InstallOptions.Install changes the process-wide manifest.
+	var schema pmdoc.BlockSchema
+	if err := json.Unmarshal(pmdoc.SchemaJSON(), &schema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := pmdoc.Install(schema); err != nil {
+			t.Error(err)
+		}
+	})
+	database := storetest.Open(t)
+	room := createDocument(t, database, "# First")
+	seeding := New(testServiceDeps(database))
+	seedServiceText(t, seeding, room, "# First\n")
+	if err := seeding.Shutdown(context.Background()); err != nil {
+		t.Fatalf("shutdown the seeding document service: %v", err)
+	}
+	start := func(t *testing.T, opts pmdoc.InstallOptions) string {
+		t.Helper()
+		if err := opts.Install(schema); err != nil {
+			t.Fatal(err)
+		}
+		service := newTestServiceOn(t, database)
+		server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
+		t.Cleanup(server.Close)
+		return server.URL
+	}
+	query := page(schema.Version, 1)
+	query.Set("qualified_needs", "on")
+	token := query.Get("schema_version")
+	t.Run("before restart", func(t *testing.T) {
+		if _, writable := admission(t, start(t, pmdoc.InstallOptions{}), room, query, token); !writable {
+			t.Fatal("the open page was not admitted writable when qualified writes were on")
+		}
+	})
+	t.Run("after restart", func(t *testing.T) {
+		address := start(t, pmdoc.InstallOptions{StageIssueTreeAttribute: pmdoc.Element{
+			Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "needs",
+		}})
+		if _, writable := admission(t, address, room, query, token); writable {
+			t.Error("the already open page reconnected writable after qualified writes were turned off")
+		}
+		if _, writable := admission(t, address, room, page(schema.Version, 1), token); !writable {
+			t.Error("a refreshed page that does not create qualified needs was not writable")
+		}
+	})
 }
 
 // Each pass of the re-check is counted with the sockets that pass closed: none on a pass over a

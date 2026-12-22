@@ -102,17 +102,22 @@ func (block creationBlock) retry(since int, capability, element string) string {
 
 // issueTreeCreation is independent of whether the attribute itself is creatable.
 type issueTreeCreation struct {
-	block creationBlock
-	since int
+	block   creationBlock
+	since   int
+	setting string
 }
 
 func (creation issueTreeCreation) refusal(at string) error {
 	cause := "this Dispatch build reads but cannot introduce needs into other issues"
+	capability := "qualified needs"
 	if creation.block == creationBlockedByDeployment {
 		cause = "this Dispatch deployment reads needs into other issues but does not take a new one"
+		if creation.setting != "" {
+			capability += " (" + creation.setting + "=on)"
+		}
 	}
 	return fmt.Errorf("%w: %s; %s. Remove it, or write it again %s",
-		ErrBlockPointer, at, cause, creation.block.retry(creation.since, "qualified needs (DISPATCH_CREATE_TASK_QUALIFIED_NEEDS=on)", "them"))
+		ErrBlockPointer, at, cause, creation.block.retry(creation.since, capability, "them"))
 }
 
 // compiledManifest is a manifest decoded, checked and indexed. It is built whole, off to the
@@ -183,6 +188,8 @@ type InstallOptions struct {
 	StageAttribute Element
 	// StageIssueTreeAttribute stages only the cross-issue form of an attribute.
 	StageIssueTreeAttribute Element
+	// IssueTreeSetting names the setting that enables the staged attribute.
+	IssueTreeSetting string
 }
 
 func Install(value BlockSchema) error {
@@ -561,8 +568,9 @@ func compileManifestWithStage(raw []byte, options InstallOptions) (*compiledMani
 				}
 				compiled.issueTreeAttributes[typ.Name] = append(compiled.issueTreeAttributes[typ.Name], name)
 				compiled.issueTreeCreation[element] = issueTreeCreation{
-					block: creationBlockFor(value.Version, since, element == options.StageIssueTreeAttribute),
-					since: since,
+					block:   creationBlockFor(value.Version, since, element == options.StageIssueTreeAttribute),
+					since:   since,
+					setting: options.IssueTreeSetting,
 				}
 			}
 			if err := declare(element, elementVersions(attr.Since, attr.CreatableSince)); err != nil {

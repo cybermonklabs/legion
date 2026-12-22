@@ -988,7 +988,7 @@ export function ProofDocument({
       return;
     }
 
-    const { schema, creatable } = liveEditorSchema();
+    const { schema, creatable, qualifiedNeeds } = liveEditorSchema();
     let mounted = true;
     let document: DocumentConnection | undefined;
     let editor: EditorHandle | undefined;
@@ -1255,6 +1255,7 @@ export function ProofDocument({
           if (syncWaitOver) setSyncGivenUp(true);
           const connection = connect(artifact.id, {
             deleteCount,
+            qualifiedNeeds,
             schemaCreatable: creatable,
             schemaVersion: schema.version,
             onAdmission: (readOnly) => {

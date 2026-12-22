@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/cluster"
@@ -356,7 +357,79 @@ func TestAPageUpdateThatInsertsWhatTheSchemaNeverAdmitsHasNoEffect(t *testing.T)
 	}
 }
 
+func TestHeldIndexesInspectOnlyChangedSubtrees(t *testing.T) {
+	t.Parallel()
+	const seed = ":::plan_task{#edit}\nEdit.\n:::\n\n:::plan_task{#untouched}\nLeave alone.\n:::\n"
+	s, room, _, _, _ := pageCheckRoom(t, seed)
+	live := s.srv.GetDoc(room)
+	scratch := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(live, nil), 848)
+	if err := restoreGuardedScratch(scratch, crdt.EncodeStateAsUpdateV1(crdt.New(), nil), "DOC-1"); err != nil {
+		t.Fatal(err)
+	}
+	held, ok := scratchSizes.Load(weak.Make(scratch))
+	if !ok {
+		t.Fatal("the guarded scratch note was not installed")
+	}
+	for _, row := range []struct {
+		name  string
+		doc   *crdt.Doc
+		holds *heldSizes
+	}{
+		{"live", live, s.renderingOf(live).sizeHolds},
+		{"scratch", scratch, held.(*heldSizes)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const remote = "dispatch://DOC-2/artifact/plan-md#b-new"
+			apply := func(update []byte, id string, want []string) {
+				t.Helper()
+				var full int
+				var inspected, indexed []string
+				row.doc.View(func(*crdt.ApplyView) {
+					row.holds.scanned = func(whole bool, id string) {
+						if whole {
+							full++
+						} else {
+							inspected = append(inspected, id)
+						}
+					}
+				})
+				defer row.doc.View(func(*crdt.ApplyView) { row.holds.scanned = nil })
+				if err := crdt.ApplyUpdateV1(row.doc, update, nil); err != nil {
+					t.Fatal(err)
+				}
+				row.doc.View(func(*crdt.ApplyView) {
+					row.holds.scanned = nil
+					indexed = row.holds.refs[heldBlock{id: id, typ: "plan_task"}]["needs"].values
+				})
+				if full != 0 || !reflect.DeepEqual(inspected, want) {
+					t.Errorf("trusted edit made %d full scans and inspected %q, want no full scan and %q", full, inspected, want)
+				}
+				if !reflect.DeepEqual(indexed, []string{remote}) {
+					t.Errorf("the index learned %q, want only the qualified need %q", indexed, remote)
+				}
+			}
+			writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(row.doc, nil), 849)
+			apply(pageAttribute("plan_task", "needs", []any{
+				"dispatch://DOC-1/artifact/plan-md#b-local", remote,
+			})(t, writer), "edit", []string{"edit"})
+			fragment := writer.GetXmlFragment(fragmentName)
+			insert := docspeer.Transact(writer, func(tx *crdt.Transaction) {
+				role := crdt.NewYXmlElement("plan_role")
+				fragment.InsertElement(tx, 0, role)
+				role.SetAttribute(tx, pmdoc.BlockIDAttr, "role")
+				task := crdt.NewYXmlElement("plan_task")
+				role.InsertElement(tx, 0, task)
+				task.SetAttribute(tx, pmdoc.BlockIDAttr, "nested")
+				task.SetAttributeValue(tx, "needs", []any{remote})
+				task.InsertElement(tx, 0, crdt.NewYXmlElement("paragraph"))
+			})
+			apply(insert, "nested", []string{"role", "nested"})
+		})
+	}
+}
+
 func TestAPageUpdateCannotIntroduceAQualifiedNeedWhileStaged(t *testing.T) {
+	// Not parallel: pmdoc.InstallOptions.Install changes the process-wide manifest.
 	var schema pmdoc.BlockSchema
 	if err := json.Unmarshal(pmdoc.SchemaJSON(), &schema); err != nil {
 		t.Fatal(err)
@@ -371,10 +444,12 @@ func TestAPageUpdateCannotIntroduceAQualifiedNeedWhileStaged(t *testing.T) {
 	const fresh = "dispatch://DOC-2/artifact/plan-md#b-fresh"
 	const seed = ":::plan_task{#build needs=\"" + kept + "\"}\nBody.\n:::\n"
 	for _, tc := range []struct {
-		name  string
-		stage bool
+		name    string
+		stage   bool
+		trusted bool
 	}{
 		{name: "off", stage: true},
+		{name: "first qualified need arrives in a trusted commit", stage: true, trusted: true},
 		{name: "on"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -385,7 +460,19 @@ func TestAPageUpdateCannotIntroduceAQualifiedNeedWhileStaged(t *testing.T) {
 			if err := opts.Install(schema); err != nil {
 				t.Fatal(err)
 			}
-			s, room, page, _, _ := pageCheckRoom(t, seed)
+			markdown := seed
+			if tc.trusted {
+				markdown = ":::plan_task{#build}\nBody.\n:::\n"
+			}
+			s, room, page, _, _ := pageCheckRoom(t, markdown)
+			if tc.trusted {
+				live := s.srv.GetDoc(room)
+				relay := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(live, nil), 846)
+				update := pageAttribute("plan_task", "needs", []any{kept})(t, relay)
+				if err := crdt.ApplyUpdateV1(live, update, nil); err != nil {
+					t.Fatalf("apply trusted update: %v", err)
+				}
+			}
 			writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(s.srv.GetDoc(room), nil), 847)
 			sendFrame := func(update []byte) uint64 {
 				t.Helper()

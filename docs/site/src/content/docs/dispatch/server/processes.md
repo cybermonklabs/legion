@@ -568,6 +568,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
     Run the script and require the control to end with `K of N members failed`, with `K` greater than zero.
     Set `selector_free_merge` to the merge commit of [the daemon's qualified-needs reader (#11631)](https://github.com/cybermonklabs/legion/pull/11631), run it again, and require `all N members passed`.
     To turn new writes off, turn the setting off and restart Dispatch with the same image; stored qualified needs stay readable and edits can keep them.
+    A page opened with the setting on reconnects read-only to a process with the setting off. Reload the page to edit with the new setting.
+    A page opened with the setting off can still edit when it reconnects to a process with the setting on; reload it to introduce qualified needs.
+    The page sends `qualified_needs=on` on its document socket only when its editor can introduce a qualified need. The schema version stays the socket's authentication token.
     Do not downgrade a daemon below that reader while a plan holds a qualified need: an older daemon refuses to register a plan version that needs a task on another issue.
 
   - Where a task works.

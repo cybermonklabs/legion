@@ -50,20 +50,17 @@ func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc, issue strin
 	return holds
 }
 
-// heldSizes is each count outside the bound of a `minutes` attribute this build creates
-// (pmdoc.SetOutsideBound) that a typed block of a document held when its check was installed, by
-// the block's id and type, and then by the attribute's name. The check admits such a count where an
-// update writes it on a block of that id and type: that write leaves the block's count unchanged,
-// as when a browser moves a block, which it does by writing the block again with every attribute
-// it held. The check refuses every other such count, as a write that sets or changes the
-// attribute. The index gains no entry after the install, and the document's commit note drops an
-// entry once a block of its id and type holds no count or one inside the bound (noteCommit), so no
-// write sets a count back once a write has changed it. A nil index holds no entry.
+// heldSizes indexes the sizes outside the write bound and the qualified references a block may
+// keep. Both use the typed block's ID and attribute name. It remembers a deleted block for moves
+// that cut and paste in separate commits. A commit refreshes references from changed live blocks
+// and drops a size hold once a live block no longer has an out-of-bound value.
 type heldSizes struct {
 	mu     sync.Mutex
 	counts map[heldBlock]map[string][]float64
 	issue  string
 	refs   map[heldBlock]map[string]heldReferences
+	// scanned is set only by tests, under the document lock.
+	scanned func(full bool, id string)
 }
 
 // heldBlock is a typed block's id and type, under which heldSizes keeps its counts.
@@ -74,28 +71,40 @@ type heldReferences struct {
 	values  []string
 }
 
-// rememberIssueTree records the references on a live typed block. A move can keep them on the
-// same typed id even if it writes a new element. It cannot copy the allowance to a second live
-// element.
+// rememberIssueTree keeps only references into another issue. A second live element with the
+// same typed ID cannot take the hold from its owner.
 func (h *heldSizes) rememberIssueTree(view *crdt.ApplyView, element *crdt.YXmlElement, block heldBlock) {
 	if h.issue == "" {
 		return
 	}
-	for _, attribute := range pmdoc.IssueTreeAttributes(block.typ) {
-		value, _ := view.XMLAttribute(element, attribute)
-		refs := pmdoc.IssueTreeReferences(block.typ, attribute, value)
-		if len(refs) == 0 {
+	names := pmdoc.IssueTreeAttributes(block.typ)
+	if len(names) == 0 {
+		return
+	}
+	attributes := h.refs[block]
+	for _, name := range names {
+		held := attributes[name]
+		if old := held.element.Value(); old != nil && old != element && !view.Deleted(old) {
 			continue
 		}
+		value, _ := view.XMLAttribute(element, name)
+		refs := pmdoc.CrossIssueReferences(h.issue, value)
+		if len(refs) == 0 {
+			delete(attributes, name)
+			continue
+		}
+		if attributes == nil {
+			attributes = make(map[string]heldReferences)
+		}
+		attributes[name] = heldReferences{element: weak.Make(element), values: refs}
+	}
+	if len(attributes) == 0 {
+		delete(h.refs, block)
+	} else {
 		if h.refs == nil {
 			h.refs = make(map[heldBlock]map[string]heldReferences)
 		}
-		if h.refs[block] == nil {
-			h.refs[block] = make(map[string]heldReferences)
-		}
-		if _, exists := h.refs[block][attribute]; !exists {
-			h.refs[block][attribute] = heldReferences{element: weak.Make(element), values: refs}
-		}
+		h.refs[block] = attributes
 	}
 }
 
@@ -114,7 +123,7 @@ func (h *heldSizes) checkIssueTree(view *crdt.ApplyView, node *crdt.YXmlElement,
 func heldSizesOf(doc *crdt.Doc, fragment *crdt.YXmlFragment, issue string) *heldSizes {
 	holds := &heldSizes{counts: map[heldBlock]map[string][]float64{}, issue: issue}
 	doc.View(func(view *crdt.ApplyView) {
-		eachTypedElement(view, fragment, func(element *crdt.YXmlElement, id string) {
+		holds.scan(view, fragment, func(element *crdt.YXmlElement, id string) {
 			block := heldBlock{id: id, typ: element.NodeName}
 			holds.rememberIssueTree(view, element, block)
 			for name, value := range view.XMLAttributes(element) {
@@ -144,38 +153,20 @@ func (h *heldSizes) holds(id, typ, name string, count float64) bool {
 	return slices.Contains(h.counts[heldBlock{id: id, typ: typ}][name], count)
 }
 
-// noteCommit drops each entry whose attribute a block of its id and type, in the state view reads
-// of fragment, holds no count outside the bound under: no value, or a count a write may set. A
-// block that no element of the fragment is keeps its entries, so a block that a commit deletes and
-// a later one writes again, as an undo does, keeps its count. It reads the whole fragment, each
-// element against its own block's entries alone, and only while the index holds an entry.
-func (h *heldSizes) noteCommit(view *crdt.ApplyView, fragment *crdt.YXmlFragment, changedBlock bool) {
-	if h == nil {
+// noteCommit shares one walk for both indexes over each changed live top-level subtree. An
+// empty reference index is not a reason to skip: a trusted commit can add its first reference.
+func (h *heldSizes) noteCommit(view *crdt.ApplyView, changed map[crdt.SharedType]bool) {
+	if h == nil || len(changed) == 0 {
 		return
-	}
-	if h.issue != "" && changedBlock {
-		// As with sizes, keep the values of a missing block: a move or undo may put it back
-		// in a later update. A block still present only keeps the references it holds now.
-		previous := h.refs
-		h.refs = nil
-		eachTypedElement(view, fragment, func(element *crdt.YXmlElement, id string) {
-			block := heldBlock{id: id, typ: element.NodeName}
-			delete(previous, block)
-			h.rememberIssueTree(view, element, block)
-		})
-		if h.refs == nil {
-			h.refs = previous
-		} else {
-			maps.Copy(h.refs, previous)
-		}
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if len(h.counts) == 0 {
+	if h.issue == "" && len(h.counts) == 0 {
 		return
 	}
-	eachTypedElement(view, fragment, func(element *crdt.YXmlElement, id string) {
+	refresh := func(element *crdt.YXmlElement, id string) {
 		block := heldBlock{id: id, typ: element.NodeName}
+		h.rememberIssueTree(view, element, block)
 		names := h.counts[block]
 		for name := range names {
 			value, _ := view.XMLAttribute(element, name)
@@ -186,36 +177,51 @@ func (h *heldSizes) noteCommit(view *crdt.ApplyView, fragment *crdt.YXmlFragment
 		if len(names) == 0 {
 			delete(h.counts, block)
 		}
-	})
-}
-
-func changesBlockAttributesOrPlacement(kind crdt.SharedType) bool {
-	switch kind.(type) {
-	case *crdt.YXmlElement, *crdt.YXmlFragment:
-		return true
-	default:
-		return false
+	}
+	for block, elementChanged := range changed {
+		if element, ok := block.(*crdt.YXmlElement); ok && elementChanged && !view.Deleted(element) {
+			h.scan(view, element, refresh)
+		}
 	}
 }
 
-// eachTypedElement calls fn for each typed block of fragment, at any depth, that carries a block
-// id, with that id, read through view.
-func eachTypedElement(view *crdt.ApplyView, fragment *crdt.YXmlFragment, fn func(*crdt.YXmlElement, string)) {
-	pending := []*crdt.YXmlFragment{fragment}
+// scan visits typed blocks with IDs. The root fragment is scanned at install; a commit starts
+// at a changed element, which may itself be typed or may contain nested typed blocks.
+func (h *heldSizes) scan(view *crdt.ApplyView, root crdt.SharedType, fn func(*crdt.YXmlElement, string)) {
+	visit := func(element *crdt.YXmlElement) {
+		if !pmdoc.IsTypedBlock(element.NodeName) {
+			return
+		}
+		if id := blockIDOf(view, element); id != "" {
+			if h.scanned != nil {
+				h.scanned(false, id)
+			}
+			fn(element, id)
+		}
+	}
+	var fragment *crdt.YXmlFragment
+	switch node := root.(type) {
+	case *crdt.YXmlElement:
+		visit(node)
+		fragment = &node.YXmlFragment
+	case *crdt.YXmlFragment:
+		if h.scanned != nil {
+			h.scanned(true, "")
+		}
+		fragment = node
+	default:
+		return
+	}
+	var stack [8]*crdt.YXmlFragment
+	pending := append(stack[:0], fragment)
 	for len(pending) > 0 {
 		parent := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
 		parent.EachChild(func(_ int, child crdt.XMLNode) bool {
-			element, ok := child.(*crdt.YXmlElement)
-			if !ok {
-				return true
+			if element, ok := child.(*crdt.YXmlElement); ok {
+				visit(element)
+				pending = append(pending, &element.YXmlFragment)
 			}
-			if pmdoc.IsTypedBlock(element.NodeName) {
-				if id := blockIDOf(view, element); id != "" {
-					fn(element, id)
-				}
-			}
-			pending = append(pending, &element.YXmlFragment)
 			return true
 		})
 	}
@@ -614,9 +620,11 @@ func restoreGuardedScratch(doc *crdt.Doc, guarded []byte, issue string) error {
 		holds = listed.(*heldSizes)
 	} else {
 		holds = heldSizesOf(doc, fragment, issue)
+		var scratch noteScratch
 		doc.SetCommitNote(func(_ *crdt.Transaction, view *crdt.ApplyView) any {
-			changedBlock := issue != "" && slices.ContainsFunc(view.ChangedTypes(), changesBlockAttributesOrPlacement)
-			holds.noteCommit(view, fragment, changedBlock)
+			defer scratch.clear()
+			scratch.collectChanged(view, fragment)
+			holds.noteCommit(view, scratch.changed)
 			return nil
 		})
 		listResident(&scratchSizes, doc, holds)

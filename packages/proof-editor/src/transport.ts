@@ -72,6 +72,8 @@ export interface ConnectionCallbacks {
   schemaVersion: number;
   /** R, the highest `since` among the elements that editor may create (`schemaCreatable`). */
   schemaCreatable: number;
+  /** Whether this editor can introduce a need on another issue. */
+  qualifiedNeeds?: boolean;
   /**
    * How many times the document had been deleted when the admission's read of its text answered
    * (`ArtifactText.delete_count`), sent with every socket this connection opens, so the server
@@ -243,6 +245,7 @@ export function createDocumentConnection({
     parameters: {
       schema_creatable: callbacks.schemaCreatable,
       schema_version: callbacks.schemaVersion,
+      ...(callbacks.qualifiedNeeds ? { qualified_needs: "on" } : {}),
       ...(callbacks.deleteCount === undefined ? {} : { delete_count: callbacks.deleteCount }),
     },
     url,

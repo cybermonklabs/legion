@@ -679,6 +679,9 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	query := r.URL.Query()
 	key := schemaAdmissionKey{room: room, token: query.Get("schema_version")}
 	page := schemaPageOf(query)
+	// A page keeps the mode of the editor it opened. If this process no longer allows what
+	// the editor can write, admit it read-only before it can send edits or replay pending ones.
+	qualifiedNeedsAllowed := query.Get("qualified_needs") != "on" || pmdoc.CreatesIssueTreeAttribute("plan_task", "needs")
 	state := s.lockState(room)
 	if state.failed != nil {
 		s.unlockState(room, state)
@@ -689,7 +692,8 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	admission := connection.admission
 	admission.key = key
 	admission.page = page
-	admission.writable = connection.caller.Actor.Kind == "user" && open && fleet.admits(admission.page, admission.documentSince)
+	admission.writable = connection.caller.Actor.Kind == "user" && open &&
+		qualifiedNeedsAllowed && fleet.admits(admission.page, admission.documentSince)
 	connection.room = room
 	connection.id = s.nextConnection.Add(1)
 	connection.added = true

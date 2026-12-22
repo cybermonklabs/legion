@@ -71,7 +71,7 @@ class OpenSocket extends EventTarget {
 // the provider authenticates, from the token. A server that predates `schema_creatable` ignores
 // that query parameter and compares the whole token with its own version, so the token stays the
 // version alone: any other token would make every socket of that server read-only.
-test("a connection presents its schema version and creatable version, and its version as its token", async () => {
+test("a connection presents its schema and qualified-needs capability, with only the version as token", async () => {
   const artifact = artifactId();
   const realSocket = globalThis.WebSocket;
   globalThis.WebSocket = OpenSocket as unknown as typeof WebSocket;
@@ -88,6 +88,7 @@ test("a connection presents its schema version and creatable version, and its ve
       onStatus() {},
       onSynced() {},
       onUpdateRefused() {},
+      qualifiedNeeds: true,
       schemaCreatable: 1,
       schemaVersion: 2,
       writer: { document: undefined, login: "alice" },
@@ -97,6 +98,7 @@ test("a connection presents its schema version and creatable version, and its ve
     const query = new URL(socket.url).searchParams;
     expect(query.get("schema_version")).toBe("2");
     expect(query.get("schema_creatable")).toBe("1");
+    expect(query.get("qualified_needs")).toBe("on");
     // A Hocuspocus Auth message (2) carrying a Token (0).
     const token = frame(artifact, [2, 0], varBytes(new TextEncoder().encode("2")));
     await waitFor(() => expect(socket.sent).toContainEqual(token));

@@ -276,6 +276,29 @@ func (s *noteScratch) topLevelBlock(root, changed crdt.SharedType) (block crdt.S
 	return result.block, result.under
 }
 
+// collectChanged records each touched top-level block with whether any XML element in it
+// changed. A new block with an ID is in ChangedTypes because its ID is an inserted attribute;
+// an insertion into an existing block also changes its parent. No root child list is needed.
+func (s *noteScratch) collectChanged(view *crdt.ApplyView, fragment *crdt.YXmlFragment) (fragmentChanged, inFragment bool) {
+	for _, kind := range view.ChangedTypes() {
+		block, under := s.topLevelBlock(fragment, kind)
+		if !under {
+			continue
+		}
+		inFragment = true
+		if block == nil {
+			fragmentChanged = true
+			continue
+		}
+		if s.changed == nil {
+			s.changed = make(map[crdt.SharedType]bool)
+		}
+		_, element := kind.(*crdt.YXmlElement)
+		s.changed[block] = s.changed[block] || element
+	}
+	return fragmentChanged, inFragment
+}
+
 // drainClassifier records update, which the room's log handed over at commit position seq (0 for
 // a replay, which takes none), given whether it changed the room's rendered markdown and, when it
 // did, the ask blocks it left: the caller's own copy of its note's set, which the classifier may
@@ -385,7 +408,7 @@ type takenRendering struct {
 // index, the runs a splice reads, and a spare list of blocks. Each is cleared when the note
 // returns, so it holds no reference to a block between commits.
 type noteScratch struct {
-	changed     map[crdt.SharedType]struct{}
+	changed     map[crdt.SharedType]bool
 	tops        map[crdt.SharedType]topBlockResult
 	path        []crdt.SharedType
 	index       map[crdt.SharedType]int
@@ -473,26 +496,9 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 		r.noted(note)
 		value = note
 	}()
-	root := crdt.SharedType(fragment)
-	if r.scratch.changed == nil {
-		r.scratch.changed = make(map[crdt.SharedType]struct{})
-	}
-	changed := r.scratch.changed
-	fragmentChanged, inFragment := false, false
-	changedBlock := false
-	for _, kind := range view.ChangedTypes() {
-		block, under := r.scratch.topLevelBlock(root, kind)
-		switch {
-		case !under:
-		case block == nil:
-			fragmentChanged, inFragment = true, true
-		default:
-			changed[block], inFragment = struct{}{}, true
-		}
-		changedBlock = changedBlock || under && changesBlockAttributesOrPlacement(kind)
-	}
+	fragmentChanged, inFragment := r.scratch.collectChanged(view, fragment)
 	if inFragment {
-		r.sizeHolds.noteCommit(view, fragment, changedBlock)
+		r.sizeHolds.noteCommit(view, r.scratch.changed)
 		r.moveGeneration()
 	}
 	moved = true

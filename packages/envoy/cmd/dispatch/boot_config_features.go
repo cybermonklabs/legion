@@ -107,7 +107,7 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if boot.CreateTaskPullRequest, err = strictOnOffSetting(env, "DISPATCH_CREATE_TASK_PULL_REQUEST"); err != nil {
 		return bootConfig{}, err
 	}
-	if boot.CreateTaskQualifiedNeeds, err = strictOnOffSetting(env, "DISPATCH_CREATE_TASK_QUALIFIED_NEEDS"); err != nil {
+	if boot.CreateTaskQualifiedNeeds, err = strictOnOffSetting(env, createTaskQualifiedNeedsSetting); err != nil {
 		return bootConfig{}, err
 	}
 	for _, setting := range []struct {

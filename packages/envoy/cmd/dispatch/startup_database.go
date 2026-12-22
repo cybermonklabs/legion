@@ -60,6 +60,7 @@ func (boot bootConfig) blockSchemaOptions() pmdoc.InstallOptions {
 	}
 	if !boot.CreateTaskQualifiedNeeds {
 		options.StageIssueTreeAttribute = pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "needs"}
+		options.IssueTreeSetting = createTaskQualifiedNeedsSetting
 	}
 	return options
 }

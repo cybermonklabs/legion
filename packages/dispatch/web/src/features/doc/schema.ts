@@ -17,11 +17,17 @@ export const compiledSchemaCreatable = schemaCreatable(compiledBlockSchema);
 interface EditorSchema {
   schema: BlockSchema;
   creatable: number;
+  qualifiedNeeds: boolean;
 }
+
+const qualifiedNeedsSince = compiledBlockSchema.types.find(({ name }) => name === "plan_task")
+  ?.attributes.needs?.issue_tree_creatable_since;
 
 const compiledEditorSchema: EditorSchema = {
   schema: compiledBlockSchema,
   creatable: compiledSchemaCreatable,
+  qualifiedNeeds:
+    qualifiedNeedsSince !== undefined && qualifiedNeedsSince <= compiledBlockSchema.version,
 };
 const editorSchemas = new Map<number, EditorSchema>();
 
@@ -64,5 +70,9 @@ function stageTaskAttributes(stagePullRequest: boolean, stageNeeds: boolean): Ed
   const stagedTypes = types.slice();
   stagedTypes[index] = { ...task, attributes };
   const schema = { ...compiledBlockSchema, types: stagedTypes };
-  return { schema, creatable: schemaCreatable(schema) };
+  return {
+    schema,
+    creatable: schemaCreatable(schema),
+    qualifiedNeeds: !stageNeeds && compiledEditorSchema.qualifiedNeeds,
+  };
 }

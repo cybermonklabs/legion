@@ -1609,7 +1609,7 @@ test.each([
       meta.content = mode;
       document.head.append(meta);
     }
-    const { admit, editors, sync, view } = renderProofDocument();
+    const { admit, callbacks, editors, sync, view } = renderProofDocument();
     try {
       act(() => admit(false));
       await sync();
@@ -1618,6 +1618,7 @@ test.each([
         ?.attributes.needs;
       expect(needs?.issue_tree_creatable_since).toBe(since);
       expect(needs?.creatable_since).toBeUndefined();
+      expect(callbacks[0]?.qualifiedNeeds).toBe(mode === "on");
     } finally {
       view.unmount();
       meta.remove();

@@ -14,6 +14,8 @@ body: |-
 
   To stop new writes, turn the setting off and restart Dispatch. Stored needs stay readable
   and edits can keep them. Leave the schema migration and stored plans in place.
+  An editor page opened with writes on reconnects read-only after the restart. Reload it to edit
+  with writes off.
   Do not downgrade a daemon below the reader while a plan holds a qualified need: an older daemon
   refuses to register a plan version that needs a task on another issue.
 time: 2026-12-22T11:37:28Z

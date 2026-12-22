@@ -106,8 +106,7 @@ func CheckIssueTreeCreation(block, attribute, id, issue string, value any, held 
 		if slices.Contains(held, value) {
 			continue
 		}
-		ref, ok := text.CanonicalBlockRef(value)
-		if ok && ref.IssueKey != "" && ref.IssueKey != issue {
+		if pointsIntoAnotherIssue(issue, value) {
 			return creation.refusal(fmt.Sprintf("typed block %q %s attribute %q points into another issue",
 				block, TypedBlockIDAttribute(id), attribute))
 		}
@@ -115,13 +114,41 @@ func CheckIssueTreeCreation(block, attribute, id, issue string, value any, held 
 	return nil
 }
 
-// IssueTreeReferences reads the raw attribute values a page can leave on a typed block.
-func IssueTreeReferences(block, attribute string, value any) []string {
-	if _, ok := active.Load().issueTreeCreation[Element{Kind: AttributeElement, Block: block, Name: attribute}]; !ok {
-		return nil
+func pointsIntoAnotherIssue(issue, value string) bool {
+	ref, canonical := text.CanonicalBlockRef(value)
+	return canonical && ref.IssueKey != "" && ref.IssueKey != issue
+}
+
+// CrossIssueReferences returns the original spellings of the references into another issue.
+// The page's membership check compares those spellings when a move writes the block again.
+func CrossIssueReferences(issue string, value any) []string {
+	var refs []string
+	switch values := value.(type) {
+	case []string:
+		for _, ref := range values {
+			if pointsIntoAnotherIssue(issue, ref) {
+				refs = append(refs, ref)
+			}
+		}
+	case []any:
+		for _, value := range values {
+			ref, ok := value.(string)
+			if !ok {
+				return nil
+			}
+			if pointsIntoAnotherIssue(issue, ref) {
+				refs = append(refs, ref)
+			}
+		}
 	}
-	refs, _ := stringSlice(value)
 	return refs
+}
+
+// CreatesIssueTreeAttribute reports whether the installed manifest allows new references to
+// another issue for this attribute, independently of local references.
+func CreatesIssueTreeAttribute(block, attribute string) bool {
+	creation, ok := active.Load().issueTreeCreation[Element{Kind: AttributeElement, Block: block, Name: attribute}]
+	return ok && creation.block.allows(createStaged.Load())
 }
 
 // IssueTreeAttributes lists the attributes whose reference scope can reach other issues.
