@@ -54,10 +54,18 @@ async function note(line: Record<string, unknown>) {
   await appendFile(log, `${JSON.stringify({ at: new Date().toISOString(), ...line })}\n`);
 }
 
-// gh prints the response's status line and headers before the body with --include, which is how
-// the relay reads the budget its own calls left.
-async function gh<T>(path: string): Promise<{ body: T; remaining: number }> {
-  const proc = Bun.spawn(["gh", "api", "--include", "--hostname", "github.com", path], {
+type GitHubResponse<T> = { body: T; remaining: number; etag: string | undefined };
+
+async function gh<T>(path: string): Promise<GitHubResponse<T>>;
+async function gh<T>(
+  path: string,
+  ifNoneMatch: string | undefined
+): Promise<GitHubResponse<T> | undefined>;
+async function gh<T>(path: string, ifNoneMatch?: string): Promise<GitHubResponse<T> | undefined> {
+  const args = ["gh", "api", "--include", "--hostname", "github.com"];
+  if (ifNoneMatch) args.push("-H", `If-None-Match: ${ifNoneMatch}`);
+  args.push(path);
+  const proc = Bun.spawn(args, {
     stdout: "pipe",
     stderr: "pipe",
     timeout: 60_000,
@@ -67,11 +75,14 @@ async function gh<T>(path: string): Promise<{ body: T; remaining: number }> {
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
   ]);
+  // A conditional 304 has no JSON body, and gh can exit nonzero for it.
+  if (ifNoneMatch && /^HTTP\/\S+ 304(?:\s|$)/.test(out)) return undefined;
   if (status !== 0) throw new Error(`gh api ${path} exited ${status}: ${err.trim()}`);
   const split = out.search(/\r?\n\r?\n/);
   const head = out.slice(0, split);
   const remaining = Number(/^x-ratelimit-remaining:\s*(\d+)/im.exec(head)?.[1] ?? Number.NaN);
-  return { body: JSON.parse(out.slice(split).trim()) as T, remaining };
+  const etag = /^etag:[ \t]*([^\r\n]+)/im.exec(head)?.[1]?.trim();
+  return { body: JSON.parse(out.slice(split).trim()) as T, remaining, etag };
 }
 
 async function deliver(
@@ -97,8 +108,8 @@ async function deliver(
 }
 
 const seen = new Map<number, { state: string; sha: string }>();
-// Deduplicate by check run and lifecycle event, not by head. A label or retry can add a run
-// after all previous runs on that head completed.
+const checkEtags = new Map<string, string>();
+// A running check keeps the listener from settling its head before the run ends.
 const created = new Set<number>();
 const completed = new Set<number>();
 
@@ -162,12 +173,13 @@ async function pass(repository: Record<string, unknown>) {
 }
 
 async function checks(repository: Record<string, unknown>, pull: Pull) {
-  const runs = (
-    await gh<{ check_runs: CheckRun[] }>(
-      `repos/${repo}/commits/${pull.head.sha}/check-runs?per_page=100`
-    )
-  ).body.check_runs;
-  for (const run of runs) {
+  const sha = pull.head.sha;
+  const result = await gh<{ check_runs: CheckRun[] }>(
+    `repos/${repo}/commits/${sha}/check-runs?per_page=100`,
+    checkEtags.get(sha)
+  );
+  if (!result) return;
+  for (const run of result.body.check_runs) {
     const action = run.status === "completed" ? "completed" : "created";
     if ((action === "completed" ? completed : created).has(run.id)) continue;
     await deliver(
@@ -175,7 +187,7 @@ async function checks(repository: Record<string, unknown>, pull: Pull) {
       { action, check_run: run, repository, sender: { login: "" } },
       {
         number: pull.number,
-        sha: pull.head.sha,
+        sha,
         check: run.name,
         action,
         conclusion: run.conclusion,
@@ -184,6 +196,9 @@ async function checks(repository: Record<string, unknown>, pull: Pull) {
     created.add(run.id);
     if (action === "completed") completed.add(run.id);
   }
+  // Keep the old tag if a delivery failed, so the next poll can retry it.
+  if (result.etag) checkEtags.set(sha, result.etag);
+  else checkEtags.delete(sha);
 }
 
 await note({ started: { repo, prefix, listener: v.listener, intervalMs } });
