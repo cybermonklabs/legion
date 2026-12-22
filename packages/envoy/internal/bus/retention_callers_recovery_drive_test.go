@@ -301,3 +301,92 @@ func TestARetentionSwitchsReadTheDropLostIsReadAgainOnceTheConnectionIsBack(t *t
 		t.Fatalf("the stream's retention after the switch = %s, want interest", got)
 	}
 }
+
+// The retention durable's create (ensureRetentionDurable, under createRetentionDurableFirst) whose
+// reply the drop of its connection lost answers ErrRequestLostWithConnection at the drop, and the
+// step sends it again (sentAgain):
+//   - on the client's own connection (the client's requestConfirmed), the step waits for the
+//     connection and sends the identical create again once it is back, which the server answers
+//     with the durable, and the client confirms the durable. The hold withholds the create's reply,
+//     then cuts the connection and refuses every reconnect until the step has logged the create as
+//     one it sends again.
+//   - on a connection no client owns (RequestConfirmedOnConn), the loss names no client, so the
+//     step waits for no connection and sends again after its pause: that send ends at its read of
+//     the server's version, which the closed connection reports none of, with no create sent, and
+//     the step answers ErrNoServerVersion while the client is still disconnected. The step made
+//     again on the client's own JetStream context, as the keeper's next pass makes it, confirms the
+//     durable.
+//
+// The control is the create sent once (r.createConsumer in place of sentAgain): the first subtest
+// fails in its wait for the line of the create sent again, the step having answered the loss while
+// the connection was down, and the second at its check of the step's answer, the loss in place of
+// ErrNoServerVersion.
+func TestARetentionDurablesCreateTheDropLostIsSentAgain(t *testing.T) {
+	t.Parallel()
+	create := jsAPI("CONSUMER.CREATE", Stream, RetentionDurable)
+	request := Stream + " CONSUMER.CREATE " + RetentionDurable
+	t.Run("on the client's own connection (requestConfirmed)", func(t *testing.T) {
+		t.Parallel()
+		r := newRetentionRig(t)
+		r.turnStepsOn()
+		held := heldNow(r.hold, create)
+		answers := runHeld(func() error {
+			return r.client.createRetentionDurableFirst(testwait.Context(t), r.client.JS())
+		})
+		awaitWithheld(t, "the retention durable's create", held, withFlush, answers)
+		r.hold.Cut()
+		testwait.Until(t, "the step to log its lost create as one it sends again (the last read is how many such lines it logged)", func() (int, bool) {
+			select {
+			case err := <-answers:
+				t.Fatalf("the step answered %v while the connection was down, before it logged its lost create as one it sends again", err)
+			default:
+			}
+			lines := sentAgainLines(t, r.logs, request)
+			return lines, lines > 0
+		})
+		if natsReadsConnected(r.client) {
+			t.Fatal("the client read connected again while the hold still refused every reconnect")
+		}
+		r.hold.Restore()
+		if err := testwait.Receive(t, "the step's answer once the connection was back", answers); err != nil {
+			t.Fatalf("the step whose create the drop lost = %v, want the durable created once the connection was back", err)
+		}
+		if !r.client.retention.confirmed.Load() {
+			t.Fatal("the client has not confirmed the retention durable once the step answered")
+		}
+		if _, err := r.direct.ConsumerInfo(Stream, RetentionDurable); err != nil {
+			t.Fatalf("the retention durable after the step: %v, want it created", err)
+		}
+	})
+	t.Run("on a connection no client owns (RequestConfirmedOnConn)", func(t *testing.T) {
+		t.Parallel()
+		r := newRetentionRig(t)
+		r.turnStepsOn()
+		js, err := JetStreamReadingRefusals(testnats.Connect(t, r.hold.URL()), testnats.MaxWait(t))
+		if err != nil {
+			t.Fatalf("open a JetStream context on a connection of its own through the hold: %v", err)
+		}
+		held := heldNow(r.hold, create)
+		err = answeredWhileCut(t, r.hold, r.client, "the retention durable's create on a connection no client owns", held, withFlush, runHeld(func() error {
+			return r.client.createRetentionDurableFirst(testwait.Context(t), js)
+		}))
+		if !errors.Is(err, ErrNoServerVersion) {
+			t.Fatalf("the step whose create the drop lost on a connection no client owns = %v, want ErrNoServerVersion: the create sent again after the pause ends at its read of the closed connection's version", err)
+		}
+		var lost []map[string]any
+		for _, record := range r.logs.recordsWithMsg(t, sentAgainLine) {
+			if record["request"] == request {
+				lost = append(lost, record)
+			}
+		}
+		if len(lost) != 1 || !strings.Contains(fmt.Sprint(lost[0]["error"]), ErrRequestLostWithConnection.Error()) {
+			t.Fatalf("the step logged %v, want one %q line for %q naming %q", lost, sentAgainLine, request, ErrRequestLostWithConnection)
+		}
+		if err := r.client.createRetentionDurableFirst(testwait.Context(t), r.client.JS()); err != nil {
+			t.Fatalf("the step made again on the client's own JetStream context = %v, want the durable confirmed", err)
+		}
+		if !r.client.retention.confirmed.Load() {
+			t.Fatal("the client has not confirmed the retention durable once the step made again answered")
+		}
+	})
+}

@@ -93,7 +93,9 @@ var errRetentionDurableDiffers = errors.New("exists with filters or settings thi
 // create and an update of a durable still being created, whose answer can be left unsent until the
 // request's own wait ends. Once confirmed, each step reads the durable and creates it again only
 // when it is gone: a create of an existing durable is a proposal to the cluster's metadata group,
-// which a keeper pass every 30 seconds would make for nothing.
+// which a keeper pass every 30 seconds would make for nothing. A create whose answer the
+// connection's loss dropped is sent again once the client is connected again (sentAgain): the
+// server answers the second send with the durable whether or not the first made it.
 func (c *Client) ensureRetentionDurable(ctx context.Context, js nats.JetStreamContext) error {
 	r, ok := js.(refusalReads)
 	if !ok {
@@ -105,7 +107,7 @@ func (c *Client) ensureRetentionDurable(ctx context.Context, js nats.JetStreamCo
 			return err
 		}
 	}
-	_, err := r.createConsumer(ctx, Stream, RetentionDurableConfig())
+	_, err := sentAgain(ctx, c.log(), Stream+" CONSUMER.CREATE "+RetentionDurable, func() (*nats.ConsumerInfo, error) { return r.createConsumer(ctx, Stream, RetentionDurableConfig()) })
 	var api *nats.APIError
 	if errors.As(err, &api) && api.ErrorCode == nats.ErrorCode(jetstream.JSErrCodeConsumerExists) {
 		return fmt.Errorf("the durable %s %w: %w", RetentionDurable, errRetentionDurableDiffers, err)
