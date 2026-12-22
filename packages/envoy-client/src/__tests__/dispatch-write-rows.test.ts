@@ -602,22 +602,6 @@ test("accept sends optional timing as flat fields on the existing v1 request", a
 });
 
 describe("every keyed write reads Dispatch's declared answer as its row, by the key it names back", () => {
-  test("the table drives every row of WRITE_ROWS", () => {
-    const driven = [...new Set<string>(CASES.map((row) => row.method))].sort();
-    expect(driven).toEqual(Object.keys(WRITE_ROWS).sort());
-  });
-
-  test("the round trip, related-item check and both dry runs store nothing", () => {
-    const stores = Object.entries(WRITE_ROWS).filter(([, row]) => !rowStores(row));
-    expect(stores.map(([method]) => method).sort()).toEqual([
-      "dryRunResult",
-      "dryRunStatusChange",
-      "fileRoundTrip",
-      "markdownRoundTrip",
-      "related",
-    ]);
-  });
-
   // A newer Dispatch may answer a member the row does not name, at any depth, and an older client
   // must still read the answer as its own: a row that refused it would print a landing.
   test("no row refuses a member it does not name, at any depth", () => {

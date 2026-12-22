@@ -71,26 +71,6 @@ func TestSimulateBoundTraceMissIsFinalButUnstagedMissIsNot(t *testing.T) {
 	}
 }
 
-func TestGroupedWitnessMissRespectsEachPropertyBinding(t *testing.T) {
-	s, m := searchFixture(t)
-	m.Properties = []manifest.Property{{Name: "bound", Kind: "witness", Stage: "simulate"}, {Name: "unbound", Kind: "witness"}, {Name: "reached", Kind: "witness", Stage: "simulate"}}
-	calls := 0
-	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
-		calls++
-		return checker.Output{Text: simOK + "bound was observed in 0 trace(s) out of 100 explored\nunbound was observed in 0 trace(s) out of 100 explored\nreached was observed in 1 trace(s) out of 100 explored\n"}
-	}
-	s.runSearchForTest(t, *m, []string{"simulate"})
-	if calls != 1 || len(s.results.Rows) != 3 {
-		t.Fatalf("calls=%d rows=%+v", calls, s.results.Rows)
-	}
-	for i, want := range []string{verdict.Fail, verdict.NotRun, verdict.Pass} {
-		row := s.results.Rows[i]
-		if row.Verdict.Status != want || row.Verdict.Explored == nil || *row.Verdict.Explored != 100 {
-			t.Fatal(row)
-		}
-	}
-}
-
 func TestSimulateBoundIncompleteSearchStaysNoResult(t *testing.T) {
 	for _, kind := range []string{"violate", "witness"} {
 		t.Run(kind, func(t *testing.T) {

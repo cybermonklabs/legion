@@ -1198,12 +1198,17 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     cases hp : passedHeadCurrent S t
     · exfalso
       have hjh := joinedHead_of_readStands hrs
-      have h2 : (t.pullState == "" || t.pullHead == t.joinedHead) = false := by
+      have h2 : (t.pullState == "" || carriedTo t t.joinedHead) = false := by
         unfold passedHeadCurrent at hp
         rw [hrs] at hp
         simpa [hjh] using hp
       simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne, ne_eq] at h2
-      exact hX.pullMovedAfterPass ⟨t, hOA, hOn, hst, hrs, h2.1, h2.2⟩
+      have h3 : t.pullHead ≠ t.joinedHead := by
+        intro he
+        have hc := h2.2
+        unfold carriedTo at hc
+        simp [he] at hc
+      exact hX.pullMovedAfterPass ⟨t, hOA, hOn, hst, hrs, h2.1, h3⟩
     · rfl
   -- the read of its own head stands for the inputs it needs now, where it passed or waits at the merge's gate off
   -- main: else its read is due, or no read can be asked and the last pass returns it (it implements) or rejoins it
