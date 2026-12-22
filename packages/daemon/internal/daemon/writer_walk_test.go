@@ -2,10 +2,12 @@ package daemon
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,12 +16,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"golang.org/x/tools/go/packages"
 )
 
-// lockSite is one call of the daemon's production code that takes the project barrier: the
-// scoped runner, or a take of the barrier inside a caller's transaction
-// (treelock.Take, Ensure, RequireTrees, RequireIssues), keyed by its file and enclosing function,
-// with the scope it passes as source text.
+// lockSite identifies a direct barrier call or a reference to a barrier function as a value.
+// It records the enclosing function (or package) and the call's scope as source text.
 type lockSite struct{ file, function, call, scope string }
 
 func (s lockSite) String() string {
@@ -31,6 +32,9 @@ func (s lockSite) String() string {
 var barrierCalls = map[string]int{
 	"store.TransactScoped":   3,
 	"store.ReadScoped":       3,
+	"TransactScoped":         3,
+	"ReadScoped":             3,
+	"transactScoped":         3,
 	"treelock.Take":          2,
 	"treelock.Ensure":        -1,
 	"treelock.RequireTrees":  -1,
@@ -53,26 +57,110 @@ var lifecycleTakes = map[string]bool{
 var walkedPaths = []string{"--", "*.go", ":!*_test.go", ":!**/testdata/**", ":!internal/treelock/**", ":!internal/testpg/**",
 	":!internal/store/scoped.go"}
 
+const daemonInternal = "github.com/sjawhar/legion/daemon/internal/"
+
 // testpgImport is the test-only database package, which production code must not import: its
 // TakeExclusive and Held stand a test's transaction in for the runner's (treelock.Held.MarkRunner).
 // Its Bazel target is testonly as well.
-const testpgImport = "github.com/sjawhar/legion/daemon/internal/testpg"
+const testpgImport = daemonInternal + "testpg"
 
-// calleeName names a direct call to a function as "pkg.Name" or "Name".
-func calleeName(call *ast.CallExpr) string {
+// calleeName names a direct call to a package function using the resolved object. A
+// local variable or a method with the same spelling cannot certify a barrier take.
+func calleeName(info *types.Info, call *ast.CallExpr, inStore bool) string {
 	switch fun := ast.Unparen(call.Fun).(type) {
 	case *ast.Ident:
-		return fun.Name
+		return lockFunctionName(info, fun, inStore)
 	case *ast.SelectorExpr:
-		if pkg, ok := fun.X.(*ast.Ident); ok {
-			return pkg.Name + "." + fun.Sel.Name
+		return lockFunctionName(info, fun.Sel, inStore)
+	default:
+		return ""
+	}
+}
+
+func lockFunctionName(info *types.Info, name *ast.Ident, inStore bool) string {
+	if info == nil {
+		return ""
+	}
+	fn, ok := info.Uses[name].(*types.Func)
+	if !ok || fn.Pkg() == nil || fn.Pkg().Scope().Lookup(fn.Name()) != fn {
+		return ""
+	}
+	switch fn.Pkg().Path() {
+	case daemonInternal + "store":
+		if inStore {
+			return fn.Name()
 		}
+		return "store." + fn.Name()
+	case daemonInternal + "platform/pg":
+		return "pg." + fn.Name()
+	case daemonInternal + "treelock":
+		return "treelock." + fn.Name()
+	case daemonInternal + "treelifecycle":
+		return "treelifecycle." + fn.Name()
 	}
 	return ""
 }
 
-// walkLockSites parses every production file of module and answers each site that takes the
-// barrier, and each problem: a call that takes the barrier inside a closure handed to a plain
+// isDirectCallee reports whether the last node in stack names the function called,
+// rather than a function value assigned or passed to another call.
+func isDirectCallee(stack []ast.Node) bool {
+	operand := stack[len(stack)-1]
+	for i := len(stack) - 2; i >= 0; i-- {
+		switch parent := stack[i].(type) {
+		case *ast.SelectorExpr:
+			if parent.Sel != operand {
+				return false
+			}
+		case *ast.ParenExpr:
+		case *ast.CallExpr:
+			return parent.Fun == operand
+		default:
+			return false
+		}
+		operand = stack[i]
+	}
+	return false
+}
+
+type lockSource struct {
+	file *ast.File
+	info *types.Info
+}
+
+func importsBarrier(path string) bool {
+	return path == daemonInternal+"store" || path == daemonInternal+"treelock" || path == daemonInternal+"treelifecycle"
+}
+
+// typedLockSources shares the Go package loader's positions with the tracked-file walk.
+func typedLockSources(module string, fset *token.FileSet) (map[string]lockSource, error) {
+	loaded, err := packages.Load(&packages.Config{
+		Dir:  module,
+		Fset: fset,
+		Mode: packages.LoadSyntax,
+	}, "./...")
+	if err != nil {
+		return nil, fmt.Errorf("load Go packages for the barrier census: %w", err)
+	}
+	sources := map[string]lockSource{}
+	for _, pkg := range loaded {
+		if len(pkg.Errors) != 0 {
+			return nil, fmt.Errorf("load %s for the barrier census: %v", pkg.PkgPath, pkg.Errors)
+		}
+		if pkg.TypesInfo == nil {
+			return nil, fmt.Errorf("load %s for the barrier census: no type information", pkg.PkgPath)
+		}
+		for _, file := range pkg.Syntax {
+			sources[fset.File(file.Pos()).Name()] = lockSource{file, pkg.TypesInfo}
+		}
+	}
+	if len(sources) == 0 {
+		return nil, errors.New("the barrier census has no type-checked source files")
+	}
+	return sources, nil
+}
+
+// walkLockSites reads the tracked production Go files and returns each barrier call, each
+// barrier function taken as a value, and each problem: a take inside a closure handed to a plain
 // transaction, which opens its own transaction around the take, outside the gate and the runner
 // (treelock refuses such a take at any depth, ErrNotRunner; the walk names the ones a closure makes
 // itself), a mark of a held record as the runner's anywhere but in the runner, a waiver of a held
@@ -90,55 +178,79 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 	if len(files) == 0 {
 		return nil, nil, fmt.Errorf("enumerate production Go files of %s: none found", module)
 	}
+	fset := token.NewFileSet()
+	sources, err := typedLockSources(module, fset)
+	if err != nil {
+		return nil, nil, err
+	}
 	var sites []lockSite
 	var wrapped []string
 	for _, name := range bytes.Split(bytes.TrimSuffix(files, []byte{0}), []byte{0}) {
 		path := string(name)
 		inStore := filepath.Dir(path) == "internal/store"
-		fset := token.NewFileSet()
-		file, err := parser.ParseFile(fset, filepath.Join(module, path), nil, parser.SkipObjectResolution)
-		if err != nil {
-			return nil, nil, fmt.Errorf("parse %s: %w", path, err)
+		filename := filepath.Join(module, path)
+		source := sources[filename]
+		file := source.file
+		if file == nil {
+			file, err = parser.ParseFile(fset, filename, nil, parser.SkipObjectResolution)
+			if err != nil {
+				return nil, nil, fmt.Errorf("parse %s: %w", path, err)
+			}
+			if inStore {
+				return nil, nil, fmt.Errorf("barrier census: %s is outside the typed Go build", path)
+			}
 		}
 		for _, spec := range file.Imports {
-			if imported := strings.Trim(spec.Path.Value, `"`); imported == testpgImport || strings.HasPrefix(imported, testpgImport+"/") {
+			imported := strings.Trim(spec.Path.Value, `"`)
+			if source.info == nil && importsBarrier(imported) {
+				return nil, nil, fmt.Errorf("barrier census: %s imports %s outside the typed Go build", path, imported)
+			}
+			if imported == testpgImport || strings.HasPrefix(imported, testpgImport+"/") {
 				wrapped = append(wrapped, fmt.Sprintf("%s:%d: imports internal/testpg, whose helpers forge the runner's mark",
 					path, fset.Position(spec.Pos()).Line))
 			}
 		}
 		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
-			}
-			function := fn.Name.Name
-			if fn.Recv != nil && len(fn.Recv.List) == 1 {
-				recv := fn.Recv.List[0].Type
-				if star, ok := recv.(*ast.StarExpr); ok {
-					recv = star.X
+			node, function := ast.Node(decl), "<package>"
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				if fn.Body == nil {
+					continue
 				}
-				switch generic := recv.(type) {
-				case *ast.IndexExpr:
-					recv = generic.X
-				case *ast.IndexListExpr:
-					recv = generic.X
-				}
-				if ident, ok := recv.(*ast.Ident); ok {
-					function = ident.Name + "." + function
+				node, function = fn.Body, fn.Name.Name
+				if fn.Recv != nil && len(fn.Recv.List) == 1 {
+					recv := fn.Recv.List[0].Type
+					if star, ok := recv.(*ast.StarExpr); ok {
+						recv = star.X
+					}
+					switch generic := recv.(type) {
+					case *ast.IndexExpr:
+						recv = generic.X
+					case *ast.IndexListExpr:
+						recv = generic.X
+					}
+					if ident, ok := recv.(*ast.Ident); ok {
+						function = ident.Name + "." + function
+					}
 				}
 			}
 			var stack []ast.Node
-			ast.Inspect(fn.Body, func(node ast.Node) bool {
+			ast.Inspect(node, func(node ast.Node) bool {
 				if node == nil {
 					stack = stack[:len(stack)-1]
 					return true
 				}
 				stack = append(stack, node)
+				if ident, ok := node.(*ast.Ident); ok {
+					name := lockFunctionName(source.info, ident, inStore)
+					if _, takes := barrierCalls[name]; (takes || lifecycleTakes[name]) && !isDirectCallee(stack) {
+						sites = append(sites, lockSite{file: path, function: function, call: name, scope: "function value"})
+					}
+				}
 				call, ok := node.(*ast.CallExpr)
 				if !ok {
 					return true
 				}
-				callee := calleeName(call)
+				callee := calleeName(source.info, call, inStore)
 				if selector, ok := call.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "MarkRunner" {
 					wrapped = append(wrapped, fmt.Sprintf("%s:%d %s: marks a held record as the runner's outside store.TransactScoped",
 						path, fset.Position(call.Pos()).Line, function))
@@ -152,9 +264,6 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 						path, fset.Position(call.Pos()).Line, function))
 				}
 				index, takes := barrierCalls[callee]
-				if inStore && (callee == "ReadScoped" || callee == "TransactScoped" || callee == "transactScoped") {
-					index, takes = 3, true
-				}
 				if takes {
 					scope := callee
 					if index >= 0 && index < len(call.Args) {
@@ -175,7 +284,7 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 				if !takes && !lifecycleTakes[callee] {
 					return true
 				}
-				if opener := plainOpener(stack); opener != "" {
+				if opener := plainOpener(source.info, stack, inStore); opener != "" {
 					wrapped = append(wrapped, fmt.Sprintf("%s:%d %s: %s inside a closure %s opens", path,
 						fset.Position(call.Pos()).Line, function, callee, opener))
 				}
@@ -189,7 +298,7 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 // plainOpener is the plain transaction (plainTransactions) whose closure is the innermost function
 // literal around the last node of stack, or "" where that literal is handed to no plain
 // transaction or there is none.
-func plainOpener(stack []ast.Node) string {
+func plainOpener(info *types.Info, stack []ast.Node, inStore bool) string {
 	for i := len(stack) - 2; i >= 0; i-- {
 		literal, ok := stack[i].(*ast.FuncLit)
 		if !ok {
@@ -202,7 +311,7 @@ func plainOpener(stack []ast.Node) string {
 		if !ok {
 			return ""
 		}
-		if name := calleeName(call); plainTransactions[name] && slices.Contains(call.Args, ast.Expr(literal)) {
+		if name := calleeName(info, call, inStore); plainTransactions[name] && slices.Contains(call.Args, ast.Expr(literal)) {
 			return name
 		}
 		return ""
@@ -299,6 +408,7 @@ func TestEveryTreeWriterTakesTheBarrier(t *testing.T) {
 	if len(sites) == 0 {
 		t.Fatal("the walk saw no lock sites")
 	}
+	t.Logf("barrier census: %d sites, %d expected rows", len(sites), len(wantLockSites))
 	for _, problem := range wrapped {
 		t.Errorf("a barrier take or a runner's mark outside the gate and the runner: %s", problem)
 	}
@@ -311,7 +421,7 @@ func TestEveryTreeWriterTakesTheBarrier(t *testing.T) {
 	slices.Sort(want)
 	for _, site := range got {
 		if !slices.Contains(want, site) {
-			t.Errorf("a site takes the barrier that the table does not hold, or with another scope: %s", site)
+			t.Errorf("a barrier use is not in the table, or has another scope: %s", site)
 		}
 	}
 	for _, site := range want {

@@ -512,7 +512,7 @@ func outboxRowState(t *testing.T, pool *store.Pool, issue string) (attempts int,
 
 func runDue(t *testing.T, runner *outbox, now time.Time) int {
 	t.Helper()
-	rows, err := runner.listDue(context.Background(), "", nil, now)
+	rows, err := runner.listDue(context.Background(), "", "", nil, now)
 	if err != nil {
 		t.Fatalf("list the due rows: %v", err)
 	}

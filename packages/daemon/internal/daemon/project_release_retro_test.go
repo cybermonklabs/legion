@@ -197,7 +197,7 @@ func TestTheNextBootStartsTheRetrosAgentAProjectReleaseStoppedForItsReport(t *te
 			if _, err := intake.ApplyFact(r.ctx, r.pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine); err != nil {
 				t.Fatalf("apply the boot: %v", err)
 			}
-			rows, err := r.runner.listDue(r.ctx, closed.Key, []record.OutboxKind{record.OutboxKindSupervise}, time.Now())
+			rows, err := r.runner.listDue(r.ctx, closed.Key, record.LaneOf(record.OutboxKindSupervise), []record.OutboxKind{record.OutboxKindSupervise}, time.Now())
 			if err != nil {
 				t.Fatalf("list the closed issue's rows: %v", err)
 			}
@@ -213,9 +213,9 @@ func TestTheNextBootStartsTheRetrosAgentAProjectReleaseStoppedForItsReport(t *te
 			if len(rows) != 1 {
 				t.Fatalf("the boot queued %+v for the closed issue, want the one start of the retro's agent", rows)
 			}
-			decoded, err := record.DecodeOutboxPayload(rows[0])
-			if err != nil {
-				t.Fatal(err)
+			decoded, unreadable := record.DecodeOutboxPayload(rows[0])
+			if unreadable != nil {
+				t.Fatalf("the boot's queued start is unreadable: %v", unreadable)
 			}
 			if start, ok := decoded.(record.SuperviseRequest); !ok || start.Op != "start" || start.Role != claim.RoleImplementer ||
 				start.RetroRun != run || start.Task != "" || start.Phase != "" || !start.RuleResume {

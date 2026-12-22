@@ -103,8 +103,8 @@ func TestProjectReleaseClaimReadsRequireExclusive(t *testing.T) {
 func queueReleaseRow(t *testing.T, st *Store, issue, kind, payload string) int64 {
 	t.Helper()
 	var id int64
-	if err := st.Pool().QueryRow(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ($1, $2, $3, 0, now(), '') returning id`, kind, issue, payload).Scan(&id); err != nil {
+	if err := st.Pool().QueryRow(context.Background(), `insert into outbox (kind, lane, issue, payload, attempts, next_at, last_error)
+		values ($1, $2, $3, $4, 0, now(), '') returning id`, kind, record.LaneOf(record.OutboxKind(kind)), issue, payload).Scan(&id); err != nil {
 		t.Fatalf("queue the %s row of %s: %v", kind, issue, err)
 	}
 	return id
@@ -321,6 +321,59 @@ func TestStartProjectReleaseTakesOverTheIdleReleasesAndAnswersItsStopSet(t *test
 			}
 		}
 	})
+}
+
+func TestProjectReleaseTakesOverOnlyReadableOutboxRows(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, issue, kind, payload, opaque string
+		marked                             bool
+	}{
+		{"marked release", "LEGION-209", "issue_release", `{"tree":"LEGION-208","generation":3,"treeGeneration":1}`,
+			`{"tree":"LEGION-208","generation":3,"treeGeneration":1,"crit":["future"]}`, true},
+		{"unmarked close", "LEGION-211", "issue_bundle",
+			`{"tree":"LEGION-208","generation":2,"treeGeneration":1,"role":"implementer","closeRoles":["implementer"]}`,
+			`{"tree":"LEGION-208","generation":2,"treeGeneration":1,"role":"implementer","closeRoles":["implementer"],"crit":["future"]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st := migratedStore(t)
+			readable := queueReleaseRow(t, st, tc.issue, tc.kind, tc.payload)
+			opaque := queueReleaseRow(t, st, tc.issue, tc.kind, tc.opaque)
+			alias := queueReleaseRow(t, st, tc.issue, tc.kind, strings.TrimSuffix(tc.payload, "}")+`,"TREE":"OTHER-99"}`)
+			snapshot := func(id int64) (string, error) {
+				var row string
+				err := st.Pool().QueryRow(ctx, `select to_jsonb(outbox)::text from outbox where id = $1`, id).Scan(&row)
+				return row, err
+			}
+			before := make(map[int64]string, 2)
+			for _, id := range []int64{opaque, alias} {
+				row, err := snapshot(id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				before[id] = row
+			}
+			if tc.marked {
+				markIdleRelease(t, st, "legion", tc.issue, releaseKindUnowned, readable, alias)
+			}
+			_, taken, _, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.marked && (len(taken) != 1 || taken[0].Issue != tc.issue) {
+				t.Errorf("take-over = %+v, want the mark of %s", taken, tc.issue)
+			}
+			if _, err := snapshot(readable); !errors.Is(err, pgx.ErrNoRows) {
+				t.Errorf("readable row %d after take-over: got %v, want no row", readable, err)
+			}
+			for _, id := range []int64{opaque, alias} {
+				if after, err := snapshot(id); err != nil || after != before[id] {
+					t.Errorf("take-over did not leave unreadable row %d unchanged: %q, %v", id, after, err)
+				}
+			}
+		})
+	}
 }
 
 // A release's start refuses a release with no Dispatch key, which spells no claim token

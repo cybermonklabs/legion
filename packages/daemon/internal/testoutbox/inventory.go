@@ -57,6 +57,8 @@ var statementOwners = map[string]string{
 	"internal/record/intake_failures.go:countIntakeGiveUpSQL":            "internal/record/intake_failures.go:countIntakeGiveUp",
 	"internal/record/rename.go:renameIssueRepositoryOutboxSQL":           "internal/record/rename.go:RenameIssueRepository",
 	"internal/record/run_retro.go:dropRetroQueuedSQL":                    "internal/record/run_retro.go:DropRetroQueued",
+	"internal/store/project_release.go:dropTakenReleaseRowsSQL":          "internal/store/project_release.go:dropTakenReleaseRows",
+	"internal/store/project_release.go:dropProjectCloseChecksSQL":        "internal/store/project_release.go:dropProjectCloseChecks",
 	"internal/store/release_cancel.go:dropWakesUnderReleaseSQL":          "internal/store/release_cancel.go:dropWakesUnderRelease",
 	"internal/store/role_holders.go:enqueueRoleHoldersSQL":               "internal/store/role_holders.go:EnqueueRoleHolders",
 }

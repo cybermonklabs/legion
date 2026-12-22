@@ -65,6 +65,8 @@ func unchangedCases() []unchangedCase {
 		causeCombination: "a task branch's values are checked one at a time",
 	}
 	return []unchangedCase{
+		projectReleaseDropCase("dropTakenReleaseRows", "a marked release finishes only readable checks", "OTHER-208", true),
+		projectReleaseDropCase("dropProjectCloseChecks", "a project release finishes only readable unmarked checks", "LEGION-208", false),
 		{
 			owner: "internal/record/store_outbox_queue.go:enqueueGatewayClass", name: "a trigger coalesces only into a readable row",
 			kind: record.OutboxKindGatewayClass, issue: issuePerRow("LEGION-"),
@@ -756,6 +758,45 @@ func unchangedCases() []unchangedCase {
 			}),
 			changed: keyBecomes("heads", `{"legion/LEGION-1.a": "`+taskBranchHead+`"}`),
 		},
+	}
+}
+
+func projectReleaseDropCase(owner, name, issue string, marked bool) unchangedCase {
+	return unchangedCase{
+		owner: "internal/store/project_release.go:" + owner, name: name,
+		kind: record.OutboxKindIssueBundle, issue: oneIssue(issue),
+		payload: func(_ *unchangedEnv, issue string) record.OutboxPayload {
+			return record.IssueWorkspaceCheck{Tree: issue, Generation: 1, TreeGeneration: 1, Role: claim.RoleImplementer}
+		},
+		causes: map[unreadableCause]causeEdit{
+			causeCrit:        critEdit,
+			causeType:        setKey("tree", `5`),
+			causeRequired:    {drop: []string{"tree"}},
+			causeGrammar:     setKey("claim", `"probe unknown word"`),
+			causeCombination: setKey("launcher", `true`),
+			causeUndecodable: setKey("generation", `1.5`),
+			causeAlias:       aliasKey("tree"),
+		},
+		cannot: map[unreadableCause]string{causeEnum: "a workspace check has no enumerated field"},
+		run: func(t *testing.T, env *unchangedEnv, readable unchangedRow, causes []unchangedRow) {
+			env.st.Pool().UseProject("LEGION")
+			if marked {
+				// A historical mark can name a foreign issue; the project-wide
+				// close-check delete does not select it.
+				first := causes[0].id
+				if _, err := env.st.Pool().Exec(env.ctx, `insert into issue_releases
+					(project, issue, generation, first_row, boundary_row, last_row, started_row, role, suspended, kind, marked_at)
+					values ('legion', $1, 1, $2, $2, $3, 0, 'implementer', '{}', 'idle', $4)`,
+					issue, first, readable.id, env.now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, _, _, err := env.st.StartProjectRelease(env.ctx, "LEGION", func() time.Time { return env.now }, time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+		},
+		changed: rowGone,
 	}
 }
 

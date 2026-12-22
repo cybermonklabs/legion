@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store/outboxread"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
@@ -314,7 +315,7 @@ func runningProjectReleaseTx(ctx context.Context, tx pgx.Tx, project string) (Pr
 }
 
 // takeOverIdleReleases deletes every idle release mark of project and finishes the rows of each
-// that are still queued, without acting (StartProjectRelease), and answers the releases it took
+// that are still queued and readable, without acting (StartProjectRelease), and answers the releases it took
 // over in issue order. It finishes the same way the workspace check of each queued close of a pod
 // whose issue left the workflow (the daemon's leftPodCloseRows), which is written with no mark:
 // the release, which holds that check, stops the pod's roles and deletes the pod or leaves it for
@@ -370,10 +371,8 @@ func takeOverIdleReleases(ctx context.Context, tx pgx.Tx, project string) ([]Tak
 		// inside the range — a delivery, a start — is left to run. issue_bundle stays among the
 		// kinds only for an older mark written before insertOutboxRow refused a row keyed by
 		// another project's issue, whose check only this delete finishes; the function's doc says why.
-		if _, err := tx.Exec(ctx, `delete from outbox where issue = $1 and id between $2 and $3
-			and (kind in ('issue_bundle', 'issue_release') or (kind = 'supervise' and payload->>'op' = 'release'))`,
-			taken.issue, taken.mark.first, taken.mark.last); err != nil {
-			return nil, fmt.Errorf("finish the rows of the idle release of %s: %w", taken.issue, err)
+		if err := dropTakenReleaseRows(ctx, tx, taken.issue, taken.mark.first, taken.mark.last); err != nil {
+			return nil, err
 		}
 		var suspended []claim.Role
 		for _, role := range taken.roles {
@@ -381,11 +380,41 @@ func takeOverIdleReleases(ctx context.Context, tx pgx.Tx, project string) ([]Tak
 		}
 		takenOver = append(takenOver, TakenOverIdleRelease{Issue: taken.issue, Suspended: suspended})
 	}
-	if _, err := tx.Exec(ctx, `delete from outbox where kind = 'issue_bundle'
-		and lower(split_part(issue, '-', 1)) = $1`, project); err != nil {
-		return nil, fmt.Errorf("finish the queued close checks of %s: %w", project, err)
+	if err := dropProjectCloseChecks(ctx, tx, project); err != nil {
+		return nil, err
 	}
 	return takenOver, nil
+}
+
+const takenReleaseRows = `issue = $1 and id between $2 and $3
+	and (kind in ('issue_bundle', 'issue_release') or (kind = 'supervise' and payload->>'op' = 'release'))`
+
+var dropTakenReleaseRowsSQL = `delete from outbox where ` + takenReleaseRows + ` and id = any($4) and ` + outboxReadable
+
+func dropTakenReleaseRows(ctx context.Context, tx pgx.Tx, issue string, first, last int64) error {
+	locked, err := outboxread.LockReadable(ctx, tx, takenReleaseRows, issue, first, last)
+	if err == nil && len(locked.IDs) != 0 {
+		_, err = tx.Exec(ctx, dropTakenReleaseRowsSQL, issue, first, last, locked.IDs)
+	}
+	if err != nil {
+		return fmt.Errorf("finish the rows of the idle release of %s: %w", issue, err)
+	}
+	return nil
+}
+
+const projectCloseChecks = `kind = 'issue_bundle' and lower(split_part(issue, '-', 1)) = $1`
+
+var dropProjectCloseChecksSQL = `delete from outbox where ` + projectCloseChecks + ` and id = any($2) and ` + outboxReadable
+
+func dropProjectCloseChecks(ctx context.Context, tx pgx.Tx, project string) error {
+	locked, err := outboxread.LockReadable(ctx, tx, projectCloseChecks, project)
+	if err == nil && len(locked.IDs) != 0 {
+		_, err = tx.Exec(ctx, dropProjectCloseChecksSQL, project, locked.IDs)
+	}
+	if err != nil {
+		return fmt.Errorf("finish the queued close checks of %s: %w", project, err)
+	}
+	return nil
 }
 
 func (s *Store) ProjectReleaseStopSet(ctx context.Context, project string) ([]ProjectReleaseClaim, error) {
