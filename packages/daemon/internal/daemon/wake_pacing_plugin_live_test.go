@@ -427,7 +427,7 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 					return false
 				}
 			}
-			_, prompted := idleModel.firstAfter(measured)
+			_, prompted := idleModel.firstTurnAfter(measured)
 			return !prompted && r.claim(idle).Generation == idleBefore.Generation && (controller || len(r.rt.LaunchesOf(controllerToken)) == 0)
 		})
 		if !oldWorking.running() || r.rt.current(working) != oldWorking || r.claim(working).Generation != workingBefore.Generation || !wakePluginInTurn(r.claim(working)) {
@@ -498,7 +498,7 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 		var first wakePluginRequest
 		wakePluginAwait(r, "first-replacement-model-request", paneReady, func() bool {
 			var ok bool
-			first, ok = idleModel.firstAfter(boundary)
+			first, ok = idleModel.firstTurnAfter(boundary)
 			return ok
 		})
 		wakePluginEvidence(r, "first-replacement-model-request.json", json.RawMessage(first.body))
@@ -555,7 +555,7 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 			messageOK = messageOK && !strings.Contains(recordText, "Each background job")
 		}
 		if !messageOK {
-			r.fails("record-and-task-in-first-same-new-user-message", "first actual model request's new user messages: %q; ended=%+v", newUsers, ended)
+			r.fails("record-and-task-in-first-same-new-user-message", "the relaunched session's first turn request's new user messages: %q; ended=%+v", newUsers, ended)
 		}
 		if !recordOK {
 			r.fails("durable-relaunch-record", "the first prompt did not carry the independently observed ended-work facts")
@@ -1320,14 +1320,24 @@ func (m *wakePluginModel) holdPrompt(marker string) *heldRequest {
 	return m.held
 }
 
-func (m *wakePluginModel) firstAfter(at time.Time) (wakePluginRequest, bool) {
+// firstTurnAfter is the first request after at that is a turn of the session: neither the
+// plugin's own side question (isSideQuestion) nor Oh My Pi's own upkeep. Every turn of a session
+// offers the session's tools, and an upkeep request offers none; the step-models stand-in reads
+// requests the same way (step_models_live_test.go). A process Oh My Pi has just started asks its
+// small model, which is this same stand-in, to rewrite each skill's description into a routing
+// hint (roleProfileSkillHintMarker), so a relaunched process's first request can be one of those
+// rewrites, before the session's first prompt. A body that does not decode is returned, so that the
+// caller fails on it.
+func (m *wakePluginModel) firstTurnAfter(at time.Time) (wakePluginRequest, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, request := range m.seen {
-		seen := readStandinRequest([]byte(request.body), request.at, "\x00no-subagents-in-this-proof")
-		if request.at.After(at) && !seen.side {
-			return request, true
+		var asked messagesRequest
+		if !request.at.After(at) || isSideQuestion(request.body) ||
+			(json.Unmarshal([]byte(request.body), &asked) == nil && len(asked.Tools) == 0) {
+			continue
 		}
+		return request, true
 	}
 	return wakePluginRequest{}, false
 }
