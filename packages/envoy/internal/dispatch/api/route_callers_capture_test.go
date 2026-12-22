@@ -542,8 +542,9 @@ func (run *callerRun) answers(t *testing.T, w *callerWorld, mount callerMount, b
 // status, the code, the WWW-Authenticate, Connection and Cache-Control headers, each or its
 // absence, whether it names the request's Idempotency-Key back and whether it names a personal
 // token's expiry (pass (a)), or, where a decision changes the row (callerRuleCheck.decided), to the
-// answer the decision gives in its place, whatever got is. It answers the answer it held got to,
-// and false where the table holds no row for it or in capture.
+// answer the decision gives in its place, which a decision read off the base's answers gives
+// whatever got is, and one that reads got gives only where got is it. It answers the answer it
+// held got to, and false where the table holds no row for it or in capture.
 func (run *callerRun) take(got callerAnswer, mount callerMount, kind capturedCaller) (callerReply, bool) {
 	run.mu.Lock()
 	if run.capture {
@@ -597,7 +598,7 @@ func (w *callerWorld) send(t *testing.T, mount callerMount, request *http.Reques
 	if !mount.socket {
 		response := httptest.NewRecorder()
 		w.handler.ServeHTTP(response, request)
-		return callerReplyOf(response.Code, response.Header(), response.Body, request.Header.Get(contracts.IdempotencyKeyHeader))
+		return callerReplyOf(response.Code, response.Header(), response.Body)
 	}
 	conn, response, err := dialLive(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(w.listener.URL, "http")+request.URL.RequestURI(), request.Header)
 	if conn != nil {
@@ -606,7 +607,7 @@ func (w *callerWorld) send(t *testing.T, mount callerMount, request *http.Reques
 	if response == nil {
 		t.Fatalf("the upgrade of %s got no answer: %v", mount.name(), err)
 	}
-	return callerReplyOf(response.StatusCode, response.Header, response.Body, request.Header.Get(contracts.IdempotencyKeyHeader))
+	return callerReplyOf(response.StatusCode, response.Header, response.Body)
 }
 
 // TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit holds every mount to the answer the base gives

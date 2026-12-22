@@ -129,8 +129,9 @@ func (w *callerWorld) readsBuild(mount callerMount, make func(t *testing.T) call
 }
 
 // writesBuild is the build of a request of the writes' world on mount: make makes it and its rows,
-// each in a project of its own the tour makes, which the build then makes private and alice's;
-// a caller that lists projects lists those, and the project the request's path names.
+// each in a project of its own the tour makes, which the build then makes private and alice's but
+// in a world whose projects are public (privatize); a caller that lists projects lists those, and
+// the project the request's path names.
 func (w *callerWorld) writesBuild(mount callerMount, make func(t *testing.T) callerSend) func(t *testing.T) callerBuilt {
 	person := mount.needsPerson()
 	return func(t *testing.T) callerBuilt {
