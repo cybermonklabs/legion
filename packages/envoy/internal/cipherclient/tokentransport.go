@@ -19,6 +19,8 @@ type tokenInvalidatedKey struct{}
 // whose exact presented broker token tokenTransport then had the client drop (Drop): dropped, or
 // already superseded, since Drop keeps a newer token the client holds. Either way the refused
 // token is not presented again by a request that reads the client's token after this refusal.
+// A token-file client keeps no traded token to drop, and its next request reads the file again,
+// which can still hold the refused token, so its refusal is never marked.
 // Only tokenTransport marks resp.Request's context on that refusal path; successful and ordinary
 // responses allocate no metadata, and a server response header or body cannot forge it.
 func TokenInvalidated(resp *http.Response) bool {
@@ -117,11 +119,13 @@ func (t *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		origin := url.URL{Scheme: presented.URL.Scheme, Host: presented.URL.Host}
 		t.client.logf(r.Context(), "a server answered that the broker's token presented to it is not live; the next request uses the current token and trades only when it must",
 			"url", origin.String(), "code", oauthwire.TokenNotActiveCode)
-		answered := resp.Request
-		if answered == nil {
-			answered = presented
+		if t.client.file == nil {
+			answered := resp.Request
+			if answered == nil {
+				answered = presented
+			}
+			resp.Request = answered.WithContext(context.WithValue(answered.Context(), tokenInvalidatedKey{}, true))
 		}
-		resp.Request = answered.WithContext(context.WithValue(answered.Context(), tokenInvalidatedKey{}, true))
 	}
 	return resp, err
 }

@@ -68,7 +68,8 @@ func TestAnInactiveTokenIsDroppedAndTradedAgain(t *testing.T) {
 
 // TestTokenTransportMarksOnlyCompleteInactiveTokenRefusals verifies that TokenInvalidated is true
 // only when tokenTransport dropped its exact presented token on a complete coded 401
-// BROKER_TOKEN_NOT_ACTIVE, never on 200, plain 401, 403, truncated 401, or a non-token transport.
+// BROKER_TOKEN_NOT_ACTIVE, never on 200, plain 401, 403, truncated 401, a non-token transport, or
+// a token-file client's coded 401, whose next request reads the same file again.
 func TestTokenTransportMarksOnlyCompleteInactiveTokenRefusals(t *testing.T) {
 	t.Parallel()
 	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
@@ -81,6 +82,7 @@ func TestTokenTransportMarksOnlyCompleteInactiveTokenRefusals(t *testing.T) {
 		body       string
 		cutBody    bool
 		usePlain   bool
+		tokenFile  bool
 		wantMarked bool
 	}{
 		{name: "broker coded 401", status: http.StatusUnauthorized, body: notActive, wantMarked: true},
@@ -90,6 +92,7 @@ func TestTokenTransportMarksOnlyCompleteInactiveTokenRefusals(t *testing.T) {
 		{name: "broker truncated 401", status: http.StatusUnauthorized, body: notActive, cutBody: true, wantMarked: false},
 		{name: "oversized complete JSON prefix", status: http.StatusUnauthorized, body: notActive + strings.Repeat(" ", refusalReadLimit), wantMarked: false},
 		{name: "plain transport coded 401", status: http.StatusUnauthorized, body: notActive, usePlain: true, wantMarked: false},
+		{name: "token-file coded 401", status: http.StatusUnauthorized, body: notActive, tokenFile: true, wantMarked: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -113,7 +116,12 @@ func TestTokenTransportMarksOnlyCompleteInactiveTokenRefusals(t *testing.T) {
 				_, _ = io.WriteString(w, tc.body)
 			})
 			var rt http.RoundTripper = ownTransport(t)
-			if !tc.usePlain {
+			switch {
+			case tc.tokenFile:
+				env := tokenFileEnv(t)
+				replaceTokenFile(t, env["CIPHER_TOKEN_FILE"], "file-token", env[SessionVar], time.Now().Add(time.Hour))
+				rt = NewTokenTransport(tokenFileClient(t, env, false, ""), ownTransport(t))
+			case !tc.usePlain:
 				client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), HTTP: &http.Client{Transport: ownTransport(t)}})
 				if err != nil {
 					t.Fatal(err)
