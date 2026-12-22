@@ -150,9 +150,9 @@ func viewerReads(viewer model.Viewer, project string) bool {
 // callerViewer is the projects the caller of a request a gate already admitted may read now
 // (viewerAt), for a helper that writes no refusal of its own: the request's one read where the
 // request carries it. It resolves that caller again on a context its access-log line is masked
-// from (accesslog.Detached), as a socket's heartbeat does (whileCallerResolves): the line names the
-// caller the request was admitted as, and a bearer's second resolution would otherwise replace the
-// session its write named with the token alone.
+// from (accesslog.Detached), as a socket's credential check does (whileCallerResolves): the line
+// names the caller the request was admitted as, and a bearer's second resolution would otherwise
+// replace the session its write named with the token alone.
 func (s *server) callerViewer(r *http.Request) (model.Viewer, error) {
 	caller, _, err := s.optionalActor(r.WithContext(accesslog.Detached(r.Context())))
 	if err != nil {
