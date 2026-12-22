@@ -4528,6 +4528,12 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "intakeGiveUps.consumers[].open",
     "intakeGiveUps.consumers[].newestSeq",
     "consumers[].name",
+    // The summary names each claim of an issue by its `role`, which it reads off the issue's
+    // `claims{}`. The project release's `result` has `claims` too, and the census matches a read
+    // by the field's name under its parent's, so that read is read as one of the release claim's
+    // `role` as well, which is why this set names it; no plugin code reads the release, and the
+    // release claim keeps the field optional all the same.
+    "projectRelease.result.claims[].role",
   ],
   LegionIssueRecordResponse: ISSUE_RECORD_READS,
   LegionHealthResponse: ["project"],
