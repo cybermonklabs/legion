@@ -271,19 +271,8 @@ func resolveWritingSettings(env settingValues, testHooksEnabled bool) (writingSe
 	if cfg.RewriteDefineModel, err = resolveModelGroup(env, spec.prefix, spec.whose, cfg.TestModelURL); err != nil {
 		return writingSettings{}, err
 	}
-	// The card's calls carry cache marks only on the Anthropic protocol (agentloop/doc.go), so the
-	// command bar's group is anthropic alone, and it has no row for the fields only an azure group
-	// reads (its api-version and scope), so each reads as unset, as a test model kind's does
-	// (resolveTestModelKind).
 	spec = commandBarModelSpec
-	if kind := strings.TrimSpace(env.get(spec.prefix + "KIND")); kind != "" && kind != modelKindAnthropic {
-		return writingSettings{}, fmt.Errorf("%sKIND=%q (expected anthropic)", spec.prefix, kind)
-	}
-	asGroup := maps.Clone(env)
-	for _, field := range []string{"API_VERSION", "SCOPE"} {
-		asGroup[spec.prefix+field] = settingValue{}
-	}
-	if cfg.CommandBarModel, err = resolveModelGroup(asGroup, spec.prefix, spec.whose, cfg.TestModelURL); err != nil {
+	if cfg.CommandBarModel, err = resolveModelGroup(env, spec.prefix, spec.whose, cfg.TestModelURL); err != nil {
 		return writingSettings{}, err
 	}
 	if cfg.ReviewerRules, err = listSetting(env, "DISPATCH_REVIEWER_RULES", reviewer.AllRuleSets, reviewer.DefaultRules); err != nil {
@@ -441,8 +430,18 @@ func resolveModelGroup(env settingValues, prefix, whose, testModelURL string) (m
 	if len(set) == 0 {
 		return modelGroup{}, nil
 	}
-	value := func(field string) string { return strings.TrimSpace(env.get(prefix + field)) }
+	commandBar := prefix == commandBarModelSpec.prefix
+	value := func(field string) string {
+		// The command bar uses Anthropic cache marks and has no Azure-only settings.
+		if commandBar && (field == "API_VERSION" || field == "SCOPE") {
+			return ""
+		}
+		return strings.TrimSpace(env.get(prefix + field))
+	}
 	group := modelGroup{Kind: value("KIND"), Deployment: value("DEPLOYMENT"), APIVersion: value("API_VERSION")}
+	if commandBar && group.Kind != "" && group.Kind != modelKindAnthropic {
+		return modelGroup{}, fmt.Errorf("%sKIND=%q (expected anthropic)", prefix, group.Kind)
+	}
 	kind, known := modelKinds[group.Kind]
 	if group.Kind != "" && !known {
 		return modelGroup{}, fmt.Errorf("%sKIND=%q (expected azure or anthropic)", prefix, group.Kind)

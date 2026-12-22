@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Dispatch serves command bar workers on a separate TLS listener. The worker
+  dials the configured Service IP and verifies the configured certificate name.
+  Dispatch checks the worker's projected service-account token on every call.
+  It checks the run lease and the person's current grant before returning run
+  data or authorizing provider calls, and returns only the scoped worker chat
+  key. The worker cancels its active work when the private connection closes or
+  stops answering renewals. The public HTTP server does not serve this protocol,
+  and it no longer starts a local command bar worker outside test fixtures.

@@ -319,6 +319,7 @@ type bootConfig struct {
 	// URL, and DISPATCH_OIDC_AUDIENCE. Both set or neither; none means no verifier.
 	OIDCIssuers  []oidc.NamedIssuer
 	OIDCAudience string
+	WorkerListener workerListenerSettings
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS, its whitespace-separated
 	// entries, each a subject bound to one of OIDCIssuers (serviceSubjects): the verified
 	// service-account tokens that read a project's repositories (api.Deps.ProjectRepositoryReaders).

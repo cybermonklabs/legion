@@ -923,11 +923,12 @@ func signInUnconfigured(w http.ResponseWriter) {
 
 // ───── static ───────────────────────────────────────────────────────────────
 
-// serverRoots are the path roots the server itself answers: an unmatched path under one of them
-// is a real JSON 404, decided before any dashboard lookup, never the SPA shell. "/v1" is
+// serverRoots never fall back to the dashboard: an unmatched path under one of them is a
+// real JSON 404, decided before any dashboard lookup, never the SPA shell. "/v1" is
 // reserved because it is the API path typed without its "/api" prefix — an API client's mistake
-// that must be answered as one.
-var serverRoots = []string{"/api", "/v1", "/auth", "/ws", "/healthz"}
+// that must be answered as one. "/agent/v1" is excluded from the dashboard fallback only:
+// the worker protocol is not mounted on the public router.
+var serverRoots = []string{"/api", "/v1", "/auth", "/ws", "/healthz", "/agent/v1"}
 
 // unmatchedRoute is the access-log route of a request under serverRoots that no route answers.
 const unmatchedRoute = "unmatched"
