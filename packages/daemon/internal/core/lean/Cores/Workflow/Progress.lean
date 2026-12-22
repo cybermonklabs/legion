@@ -612,14 +612,14 @@ deployment's change, reaches the core while that owe has no run (traced at 0d215
 needs no open run). The completion route takes a tester's report, and a plan role's, only with the verdict pass or
 fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). A pull request event of the task's
 own pull request, as the core derives it (`State.ownsPullRequest`, `Held.lean`; Go's `State.OwnsPullRequest`,
-`core/workflow/held.go:125-127`, the gate `pullRequestEvent` reads, `:16`), carries the state and merge base the record
+`core/workflow/held.go:129-131`, the gate `pullRequestEvent` reads, `:16`), carries the state and merge base the record
 holds: each handler that raises the event writes its pull request first, in the same transaction
-(`workflow/pullrequest.go:437` then `:477`, `:589` then `:626`, `:1011` and `:1041` then `:1050`, `:1664` then `:1677`),
+(`workflow/pullrequest.go:454` then `:494`, `:606` then `:643`, `:1040` and `:1070` then `:1079`, `:1926` then `:1939`),
 the event carries the row the record then holds for that pull request (`corerun/workflowcore/events.go:54-59`,
 `storedPullRequest`), and the loader reads `State.PullRequest` from the record in that transaction
-(`corerun/workflowcore/load.go:156-157`), from the row of the issue, repository and number
-(`record/store_pull_request_readers.go:951`); the record holds one row per pull request in any spelling of its
-repository (`record/store_pull_request_writes.go:92-96, 110`). So a pull request with `State.PullRequest`'s Repo and
+(`corerun/workflowcore/load.go:194-195`), from the row of the issue, repository and number
+(`record/store_pull_request_readers.go:990`); the record holds one row per pull request in any spelling of its
+repository (`record/store_pull_request_writes.go:93-96, 111`). So a pull request with `State.PullRequest`'s Repo and
 Number is the row the event carries. -/
 def EventOK (s : State) (e : Event) : Prop :=
   (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧
