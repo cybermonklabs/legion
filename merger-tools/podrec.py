@@ -77,7 +77,7 @@ def natslive(run):
     return sh('python3', f'{T}/rec/natslive.py', run).stdout
 
 
-c_out, k_out = natslive(CRUN), natslive(KRUN)
+c_out, k_out = (natslive(CRUN), natslive(KRUN)) if CRUN != '-' else ('', '')
 
 
 def leg(out):
