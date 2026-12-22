@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -247,7 +248,7 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *
 		prepared[issue.Key]++
 		return issue, nil
 	}
-	consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -624,7 +625,7 @@ func TestTheProgressSignalStopsBeforeTheNakThatKeepsItsDelay(t *testing.T) {
 	spec.HandlerLimit = time.Minute
 	held := &heldNak{hold: spec.AckWait/3 + 100*time.Millisecond}
 	spec.Logger = slog.New(slog.NewTextHandler(held, nil))
-	consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -693,7 +694,7 @@ func TestTheProgressSignalsHandlerIsCutAtItsLimit(t *testing.T) {
 	// as the window's own, and a small fraction of the row's patience (testwait.Eventually), so a
 	// limit that never cuts fails the row instead of holding it.
 	spec.HandlerLimit = 600 * time.Millisecond
-	consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -785,7 +786,7 @@ func TestAFactHeldPastItsAcknowledgementWindowSaysSoOnceWithHowLongItTook(t *tes
 	// Far above the hold below, so the limit cuts nothing: a cut handler is the warn line beside
 	// this one, and that is the row above's claim.
 	spec.HandlerLimit = time.Minute
-	consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
