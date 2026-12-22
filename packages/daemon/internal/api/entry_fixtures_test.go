@@ -935,9 +935,8 @@ func servedRecordsAt(contract int, served map[shapeKey]answerShape, walked map[s
 // the form `-update` writes, and the rows the fixtures compose to the registry's own tables, so an
 // entry whose rows moved after its fixture was written is red here until its fixture is written
 // again.
+//nolint:paralleltest // -update and -update-entry write fixtures that other tests read.
 func TestEntryFixtures(t *testing.T) {
-	// Not parallel: under -update or -update-entry it writes the entry fixtures under the source
-	// tree (packageEntryFixtures), which the package's record tests read.
 	entries := NumberedEntries()
 	if !rewritingFixtures() {
 		composed := buildRecords(t)
