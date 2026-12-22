@@ -358,18 +358,27 @@ func TestAWorkerReportCannotCompleteAnotherTasksAcceptance(t *testing.T) {
 		t.Run(string(recordedPhase), func(t *testing.T) {
 			s, report := workerAcceptanceReport()
 			// The prior run's phase can differ from the phase on the current line. Its role
-			// has no place on the reporting task, so the destination uses the other task.
+			// has no place on the reporting task, so the report reads its own task's row at place 0,
+			// never task a's acceptance row (#11518's place-0 rule, row_reads_own_task).
 			s.Runs[1].Phase = recordedPhase
 			s.Tasks = append(s.Tasks, Task{ID: "b", At: 1, State: TaskRunning, Line: implementing(cImplB)})
 			report.Task = "b"
 			site, found := ReportSiteOf(s, report)
-			if !found || s.Tasks[site.Task].ID != "b" || site.Place != 0 || site.Row.Task != "a" || site.Row.Place != 3 {
-				t.Fatalf("report site = %+v, found %t; want task b with no role place, resolving to task a's acceptance", site, found)
+			if !found || s.Tasks[site.Task].ID != "b" || site.Place != 0 || site.Row.Task != "b" || site.Row.Place != 0 {
+				t.Fatalf("report site = %+v, found %t; want task b with no role place, reading b's own row at place 0", site, found)
 			}
 			if phase := reportedPhase(s, report, Implementing); phase != recordedPhase {
 				t.Fatalf("report reads phase %q, want the run's recorded %q", phase, recordedPhase)
 			}
-			checkAcceptanceReportRefused(t, s, report)
+			// Reading b's own row, the report is no report of a's acceptance: it is refused as a
+			// role b does not stand at, and changes no task, row, run or owed start.
+			got, effects := Step(s, NewReport(300, report))
+			if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != "HANDOFF_NOT_CURRENT_PHASE" ||
+				!reflect.DeepEqual(got.Tasks, s.Tasks) || !reflect.DeepEqual(got.Rows, s.Rows) ||
+				!reflect.DeepEqual(got.Runs, s.Runs) || !reflect.DeepEqual(got.Owed, s.Owed) {
+				t.Fatalf("worker report on b left tasks %s and effects %s; want them unchanged and one HANDOFF_NOT_CURRENT_PHASE refusal",
+					encoded(got.Tasks), encoded(effects))
+			}
 		})
 	}
 }

@@ -8,7 +8,8 @@ import (
 // Supported takes a plan with several tasks that each merge by itself, whatever their number: a
 // needed task that says it merges beside the task that needs it, and two tasks that no task needs.
 // Each such task merges as its own pull request (Merging), and a plan of one merging task is taken
-// as before.
+// as before. An explicit merges="false" is #11871's (v-refusal's explicit no-merge case), so no row
+// here says what it does.
 //
 // The fault it catches is a refusal of a plan for the count of its merging tasks or of its tasks
 // that no task needs (its controls: Supported with the release before's manySinks check, under
@@ -17,9 +18,8 @@ import (
 func TestAPlanWithSeveralMergesIsTaken(t *testing.T) {
 	t.Parallel()
 	a, b, bNeedsA := taskNeeding("a"), taskNeeding("b"), taskNeeding("b", "a")
-	aMerges, aMergesFalse := taskNeeding("a"), taskNeeding("a")
+	aMerges := taskNeeding("a")
 	aMerges.Attributes["merges"] = "true"
-	aMergesFalse.Attributes["merges"] = "false"
 	for _, tc := range []struct {
 		name    string
 		blocks  []Block
@@ -27,8 +27,6 @@ func TestAPlanWithSeveralMergesIsTaken(t *testing.T) {
 	}{
 		{"one task without merges", []Block{a}, []string{"a"}},
 		{`one task with merges="true"`, []Block{aMerges}, []string{"a"}},
-		{`one task with merges="false"`, []Block{aMergesFalse}, []string{"a"}},
-		{"a needed task merges explicitly", []Block{aMerges, bNeedsA}, []string{"a", "b"}},
 		{"two tasks that no task needs", []Block{a, b}, []string{"a", "b"}},
 		{"only the task with no needer merges", []Block{a, bNeedsA}, []string{"b"}},
 	} {

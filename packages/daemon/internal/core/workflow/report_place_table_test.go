@@ -319,6 +319,38 @@ func TestRepeatedRoleReturnUsesReportingPlace(t *testing.T) {
 	})
 }
 
+func TestOnlyTheStandingStepsWorkerCanMoveARepeatedRole(t *testing.T) {
+	t.Parallel()
+	const role = "checker"
+	first := olRun("a", 2, role, "LEG-7/checker", 1)
+	second := olRun("a", 3, role, "LEG-7/checker-2", 2)
+	line := []LineStep{
+		{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},
+		{Phase: StepPhase, Role: role, Claim: first.Claim},
+		{Phase: StepPhase, Role: role, Claim: second.Claim},
+		{Phase: StepPhase, Role: "linter", Claim: "LEG-7/linter"},
+	}
+	for _, tc := range []struct {
+		name string
+		run  Run
+		want int64
+	}{
+		{name: "earlier worker leaves task at step 3", run: first, want: 3},
+		{name: "standing worker moves task to step 4", run: second, want: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := rpState(line, 3, false, first, second)
+			start.Rows = []Row{{Task: "a", Place: 2, Role: role, Claim: first.Claim,
+				Commit: "h2", Verdict: VerdictPass, Completed: 90}}
+			report := olReport("checker-pass", tc.run.Claim, role, "a", tc.run.Entry, VerdictPass, "checks passed", 0)
+			got, _ := Step(start, NewReport(200, report))
+			if task := taskIn(t, got, "a"); task.At != tc.want {
+				t.Fatalf("completion from step %d moved task to step %d, want step %d", tc.run.Place, task.At, tc.want)
+			}
+		})
+	}
+}
+
 func TestCurrentReportAtPlaceZeroValidatesReturnFromItsRun(t *testing.T) {
 	t.Parallel()
 

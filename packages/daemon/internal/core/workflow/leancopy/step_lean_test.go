@@ -519,7 +519,7 @@ func generateMergeTake(seed uint64) (workflow.State, []workflow.Event) {
 	s.PullRequest = workflow.PullRequest{Repo: own.Repo, Number: own.Number, Task: "a", State: ownState, Head: "h2",
 		MergedIntoIssueBase: ownStacked, MergeState: workflow.MergeStateClean}
 	causes := []string{workflow.CauseMerge, workflow.CauseMergeBatch, workflow.CauseMergeBatchRound, workflow.CauseMergeRecheck,
-		workflow.CauseMergeEntry, ""}
+		workflow.CauseMergeEntry, workflow.CauseMergeFinal, ""}
 	var events []workflow.Event
 	at := core.Time(200)
 	for range 1 + r.IntN(4) {
@@ -4778,6 +4778,94 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			// t's late merger completion of entry 0, where t's line gives the merger no place, under the merger's one
+			// claim: the run that claim names is m's, of another task, so the report is read on no run and refused,
+			// leaving m's merge row and step alone. A Go that reads the role's newest run takes m's merge row.
+			name:   "place_zero_report_shared_claim_refused",
+			start:  placeZeroOwnRun("merger", "merger", true),
+			events: []workflow.Event{workflow.NewReport(200, placeZeroLateMerger("merger"))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				placeZeroMergeUntouched(t, states[0], effects[0])
+				if len(effects[0]) != 1 || effects[0][0].Kind != workflow.EffectRefuse || effects[0][0].Refuse.Code != "HANDOFF_NOT_CURRENT_PHASE" {
+					t.Errorf("the report's effects = %+v, want one refusal HANDOFF_NOT_CURRENT_PHASE", effects[0])
+				}
+			},
+		},
+		{
+			// The same report under a claim of t's own run, m's run claimed by none: it completes t's own row at
+			// place 0 and names t's step, and leaves m's alone.
+			name:   "place_zero_report_own_claim_takes_own_row",
+			start:  placeZeroOwnRun("c", "", true),
+			events: []workflow.Event{workflow.NewReport(200, placeZeroLateMerger("c"))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				placeZeroMergeUntouched(t, states[0], effects[0])
+				taken := false
+				for _, row := range states[0].Rows {
+					taken = taken || row.Task == "t" && row.Place == 0 && row.Role == workflow.Merger && row.Completed == 200
+				}
+				if !taken {
+					t.Errorf("the rows = %+v, want t's own row at place 0 completed at 200", states[0].Rows)
+				}
+			},
+		},
+		{
+			// The merger's one claim names t's own entry (1): the report is read on t's own run, but the entry check
+			// reads the merger's newest run, m's of entry 2, and no merger runs at t's phase, so it is refused
+			// HANDOFF_NOT_CURRENT_PHASE, unspent, nothing written. A Go that checks the entry against the report's
+			// own run takes t's row.
+			name:   "place_zero_report_shared_claim_names_own_entry",
+			start:  placeZeroOwnRun("merger", "merger", true),
+			events: []workflow.Event{workflow.NewReport(200, placeZeroLateMergerAt("merger", 1))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				placeZeroMergeUntouched(t, states[0], effects[0])
+				placeZeroRefusedUnspent(t, states[0], effects[0], "HANDOFF_NOT_CURRENT_PHASE")
+			},
+		},
+		{
+			// A run can start between the route's read of a report and the core's apply: t's late tester pass names
+			// t's entry 1 after m's test step started at entry 2 under the same claim. The entry check reads the
+			// tester's newest run, m's, and no tester runs at t's phase, so the pass is refused
+			// HANDOFF_NOT_CURRENT_PHASE, unspent, nothing written. A Go that checks the entry against the report's
+			// own run completes t's row and spends the key.
+			name:   "place_zero_report_newer_run_started_before_apply",
+			start:  placeZeroRace(),
+			events: []workflow.Event{workflow.NewReport(200, placeZeroLateTester())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				placeZeroRefusedUnspent(t, states[0], effects[0], "HANDOFF_NOT_CURRENT_PHASE")
+			},
+		},
+		{
+			// The control: t's merger run is the role's newest (m's merge run has not started), under the merger's
+			// one claim at no entry. The read before the fix took it too, and it still completes t's own row and
+			// leaves m's alone.
+			name:   "place_zero_report_own_run_is_newest",
+			start:  placeZeroOwnRun("merger", "merger", false),
+			events: []workflow.Event{workflow.NewReport(200, placeZeroLateMerger("merger"))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				placeZeroMergeUntouched(t, states[0], effects[0])
+				taken := false
+				for _, row := range states[0].Rows {
+					taken = taken || row.Task == "t" && row.Place == 0 && row.Role == workflow.Merger && row.Completed == 200
+				}
+				if !taken {
+					t.Errorf("the rows = %+v, want t's own row at place 0 completed at 200", states[0].Rows)
+				}
+			},
+		},
+		{
+			// At place 0 the step's worker is the claim of the role's newest run, of any task. t's report under its
+			// own claim c is read on t's own run, but the merger's newest run is m's under the merger's claim, so it
+			// is refused HANDOFF_NOT_THE_STEPS_WORKER, unspent, nothing written. A Go whose worker check reads only the
+			// report's own run takes t's row.
+			name:   "place_zero_report_newest_run_of_another_claim_refused",
+			start:  placeZeroOwnRun("c", "merger", true),
+			events: []workflow.Event{workflow.NewReport(200, placeZeroLateMerger("c"))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				placeZeroMergeUntouched(t, states[0], effects[0])
+				placeZeroRefusedUnspent(t, states[0], effects[0], "HANDOFF_NOT_THE_STEPS_WORKER")
+			},
+		},
+		{
 			// LEGION's decision of 2026-12-18 20:16Z (#10082), the copy's Faults/OnMainStaleJoinSkips.lean controls:
 			// ClassifyB's state (TestAnAttesterWhoseOwnPullRequestMergedIsJoinedAgainWhenItsInputPassesAgain,
 			// infra-6532/classify-reach-tests 4fe0f349) at the settle after a's pass at head-a1. b tests a, passed at
@@ -6718,6 +6806,104 @@ func lateReviewReport() workflow.Report {
 		Version: 1, Session: "s-rev"}
 }
 
+// placeZeroOwnRun is Faults/PlaceZeroOwnRun.lean's state: a version took t's merge off its line while t was stopped,
+// so t runs again at its implementer step and holds its merger run of entry 1 under tClaim at place 0, recorded at
+// merging; m stands at its merge, whose merger run of entry 2 under mClaim is open with no row where withM, and
+// unstarted (so t's run is the merger's newest) where not.
+func placeZeroOwnRun(tClaim, mClaim string, withM bool) workflow.State {
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true,
+		Type: workflow.TypeImplementation}
+	implM := impl
+	implM.Claim = "i2"
+	runs := []workflow.Run{
+		{Task: "t", Place: 0, Role: workflow.Merger, Claim: tClaim, Entry: 1, Given: true, Phase: workflow.Merging},
+		{Task: "t", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 1, Given: true, Phase: workflow.Implementing},
+	}
+	if withM {
+		runs = append(runs, workflow.Run{Task: "m", Place: 2, Role: workflow.Merger, Claim: mClaim, Entry: 2, Given: true, Phase: workflow.Merging})
+	}
+	return workflow.State{
+		Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect", MovedAt: 100,
+		Tasks: []workflow.Task{
+			{ID: "t", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskRunning},
+			{ID: "m", Line: []workflow.LineStep{implM, {Phase: workflow.Merging, Role: workflow.Merger, Claim: mClaim}}, At: 2,
+				State: workflow.TaskRunning},
+		},
+		Runs: runs,
+	}
+}
+
+// placeZeroLateMerger is Faults/PlaceZeroOwnRun.lean's lateMerger: t's late merger completion under claim, of entry
+// 0, naming t.
+func placeZeroLateMerger(claim string) workflow.Report {
+	return workflow.Report{Key: "late-merger", Claim: claim, Role: workflow.Merger, Task: "t", Generation: 3, Serving: 3,
+		Commit: "t1", Summary: "merged", Record: "rec-t", Version: 1, Session: "s-t"}
+}
+
+// placeZeroLateMergerAt is placeZeroLateMerger naming entry, the report's served entry.
+func placeZeroLateMergerAt(claim string, entry int64) workflow.Report {
+	r := placeZeroLateMerger(claim)
+	r.Entry = entry
+	return r
+}
+
+// placeZeroMergeUntouched fails t where the step wrote m's merge row or named m's step.
+func placeZeroMergeUntouched(t *testing.T, s workflow.State, effects []workflow.Effect) {
+	t.Helper()
+	for _, row := range s.Rows {
+		if row.Task == "m" {
+			t.Errorf("the step wrote m's row %+v; t's report is no report of m's run", row)
+		}
+	}
+	for _, e := range effects {
+		if e.Kind == workflow.EffectReportStep && e.Step.Task == "m" {
+			t.Errorf("the step reported m's step %+v; t's report is no report of m's run", e.Step)
+		}
+	}
+}
+
+// placeZeroRefusedUnspent fails t where the step did anything but refuse code: a row written, the key spent, or an
+// effect beside the one refusal.
+func placeZeroRefusedUnspent(t *testing.T, s workflow.State, effects []workflow.Effect, code string) {
+	t.Helper()
+	if len(effects) != 1 || effects[0].Kind != workflow.EffectRefuse || effects[0].Refuse.Code != code {
+		t.Errorf("the report's effects = %+v, want one refusal %s", effects, code)
+	}
+	if len(s.Rows) != 0 || len(s.Applied) != 0 {
+		t.Errorf("the refusal left rows %+v and applied %v, want no row and the key unspent", s.Rows, s.Applied)
+	}
+}
+
+// placeZeroRace is a version that took t's test step off its line: t runs again at its implementer step and holds
+// its tester run of entry 1 under claim c at place 0, recorded at testing. m stands at its test step, whose tester run
+// of entry 2 under the same claim has started, given and not reported.
+func placeZeroRace() workflow.State {
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true,
+		Type: workflow.TypeImplementation}
+	implM := impl
+	implM.Claim = "i2"
+	return workflow.State{
+		Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect", MovedAt: 100,
+		Tasks: []workflow.Task{
+			{ID: "t", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskRunning},
+			{ID: "m", Line: []workflow.LineStep{implM, {Phase: workflow.Testing, Role: workflow.Tester, Claim: "c"}}, At: 2,
+				State: workflow.TaskRunning},
+		},
+		Runs: []workflow.Run{
+			{Task: "t", Place: 0, Role: workflow.Tester, Claim: "c", Entry: 1, Given: true, Phase: workflow.Testing},
+			{Task: "t", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 1, Given: true, Phase: workflow.Implementing},
+			{Task: "m", Place: 2, Role: workflow.Tester, Claim: "c", Entry: 2, Given: true, Phase: workflow.Testing},
+		},
+	}
+}
+
+// placeZeroLateTester is t's late tester pass under claim c, naming t's entry 1, with its report.
+func placeZeroLateTester() workflow.Report {
+	return workflow.Report{Key: "late-tester", Claim: "c", Role: workflow.Tester, Task: "t", Generation: 3, Serving: 3,
+		Entry: 1, Commit: "t1", Verdict: workflow.VerdictPass, Summary: "passed", Record: "rec-t", Version: 1, Session: "s-t",
+		Body: "tested"}
+}
+
 // onMainStaleJoin is Faults/OnMainStaleJoinSkips.lean's classState, ClassifyB's state at the settle after a's pass
 // at head-a1: a implements and passed again at head-a1, its own head read; b tests a, passed at Pass 0, its join
 // holding a at head-a and its evidence a pass of a at head-a, its own pull request merged to main.
@@ -7789,6 +7975,166 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 			t.Fatalf("Go and Lean differ on the single implementation: %v, %v", d, err)
 		}
 	})
+}
+
+func TestCustomImplementationPullGateAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	for _, implements := range []bool{true, false} {
+		s := caseAt(2, false)
+		const role = "coder"
+		s.Tasks[0].Line[1] = workflow.LineStep{
+			Phase: workflow.StepPhase, Role: role, Claim: genClaim(role), Implements: implements,
+		}
+		s.Runs[1] = caseRun("a", 2, role, 1)
+		s.Rows = append(s.Rows, workflow.Row{Task: "a", Place: 2, Role: role, Claim: genClaim(role),
+			Commit: "h2", Verdict: workflow.VerdictPass, Record: "rec-coder", Completed: 150})
+		s.PullRequest = workflow.PullRequest{Repo: "o/r", Number: 7, Head: "h1", State: workflow.PullRequestOpen}
+		pr := s.PullRequest
+		pr.Head = "h2"
+		e := workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", PullRequest: pr})
+		want := int64(2)
+		if implements {
+			want = 3
+		}
+		d, err := compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{e},
+			func(_ workflow.State, _ workflow.Event, next workflow.State, _ []workflow.Effect) {
+				if next.Tasks[0].At != want {
+					t.Errorf("implements=%t: event left task at %d, want %d", implements, next.Tasks[0].At, want)
+				}
+			})
+		if d != nil || err != nil {
+			t.Errorf("implements=%t: gate mismatch: %v, %v", implements, d, err)
+		}
+	}
+}
+
+func TestS5MergeTakeAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	key := workflow.PullRequestKey{Repo: "o/r", Number: 7}
+	merged := workflow.PullRequest{Repo: key.Repo, Number: key.Number, Task: "a", State: workflow.PullRequestMerged, Head: "h2"}
+	open := workflow.PullRequest{Repo: key.Repo, Number: 8, Task: "a", State: workflow.PullRequestOpen, Head: "open-head"}
+	event := func(cause string, pr workflow.PullRequest) workflow.Event {
+		return workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", PullRequest: pr, Cause: cause})
+	}
+	atMerge := func(place int64) workflow.State {
+		s := caseAt(place, false)
+		s.PullRequest = merged
+		a := &s.Tasks[0]
+		a.PullRepo, a.PullNumber, a.PullState, a.PullHead = open.Repo, open.Number, open.State, open.Head
+		a.DepartingPull = workflow.MergeEntryPull{Known: true, Key: key, State: merged.State}
+		return s
+	}
+	standing := atMerge(6)
+	standing.OpenRuns = []workflow.OpenRun{
+		{Task: "a", Place: 6, Role: workflow.Merger, Claim: "older-generation", Entry: 99, Generation: 2},
+		{Task: "a", Place: 6, Role: workflow.Merger, Claim: "older-entry", Entry: 4, Generation: 3},
+		{Task: "a", Place: 6, Role: workflow.Merger, Claim: "merge-run", Entry: 5, Generation: 3},
+	}
+	standing.Owed = []workflow.Owed{{Task: "a", Place: 6, Role: workflow.Merger, Claim: "merge-run", Entry: 5, Effect: 1}}
+	standing.LastEffect, standing.CloseHeld = 1, true
+	standing.Tasks = append(standing.Tasks, workflow.Task{ID: "b", At: 1, State: workflow.TaskRunning,
+		Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester}}})
+	retroStart := func() workflow.State {
+		s := atMerge(5)
+		s.PullRequest = open
+		s.Runs[4] = caseRun("a", 5, workflow.Implementer, 2)
+		return s
+	}
+	atRetro := retroStart()
+	retro := caseReport("s5-retro", workflow.Implementer, 2, "", "review finished", "")
+	retro.Rating, retro.Reason = 4, "fit"
+	held := atMerge(2)
+	held.Implementer = genClaim(workflow.Implementer)
+	held.Rows = append(held.Rows, workflow.Row{Task: "a", Place: 2, Role: workflow.Implementer,
+		Claim: held.Implementer, Commit: "h2", Record: "implementation", Version: 1, Completed: 150})
+	held.Tasks[0].MergeNoticePhase = workflow.Implementing
+	heldFinal := atMerge(6)
+	heldFinal.CloseHeld = true
+	back := workflow.NewBackward(400, workflow.Backward{Task: "a", Role: workflow.Merger,
+		To: workflow.Implementing, ReturnTo: 2, By: genClaim(workflow.Merger), Reason: "redo"})
+	atTesting := atMerge(3)
+	atTesting.Tasks[0].MergeNoticePhase = workflow.Testing
+	failure := caseReport("after-early-merge", workflow.Tester, 1, workflow.VerdictFail, "tests fail", caseFailBody)
+	done := atMerge(6)
+	done.Tasks[0].State, done.Tasks[0].MergeNoticePhase, done.OutOfWorkflow = workflow.TaskDone, workflow.Done, true
+	previous := retroStart()
+	previous.Tasks[0].TakenMerge = key
+	previous.Tasks[0].DepartingPull = workflow.MergeEntryPull{
+		Known: true, Key: workflow.PullRequestKey{Repo: open.Repo, Number: open.Number}, State: open.State,
+	}
+	stacked := atMerge(6)
+	stacked.Tasks[0].DepartingPull.MergedIntoIssueBase = true
+	handed := atMerge(6)
+	handed.Tasks[0].DepartingPull = workflow.MergeEntryPull{}
+	final := atMerge(6)
+	final.Tasks[0].State, final.Tasks[0].TakenMerge = workflow.TaskDone, key
+	witnessOnly := workflow.Task{ID: "b", At: 1, State: workflow.TaskDone, TakenMerge: key,
+		Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester}}}
+	final.Tasks = append(final.Tasks, witnessOnly)
+	noTake := final
+	noTake.Tasks = []workflow.Task{witnessOnly}
+	finalHeld := final
+	finalHeld.CloseHeld = true
+	unnamed := atMerge(6)
+	unnamed.Tasks[0].ID = ""
+	unnamedRecheck := workflow.NewPullRequest(300, workflow.PullRequestEvent{Cause: workflow.CauseMergeRecheck})
+	unnamedDone := unnamed
+	unnamedDone.Tasks = slices.Clone(unnamed.Tasks)
+	unnamedDone.Tasks[0].State, unnamedDone.Tasks[0].TakenMerge = workflow.TaskDone, key
+	finalWithUnfinishedUnnamed := final
+	finalWithUnfinishedUnnamed.Tasks = append(slices.Clone(final.Tasks), unnamed.Tasks[0])
+	finalEvent := workflow.NewPullRequest(300, workflow.PullRequestEvent{Cause: workflow.CauseMergeFinal})
+	for _, c := range []struct {
+		name   string
+		start  workflow.State
+		events []workflow.Event
+		want   workflow.EffectKind
+	}{
+		{"only_the_standing_task_takes", standing, []workflow.Event{event(workflow.CauseMerge, merged),
+			event(workflow.CauseMergeRecheck, merged)}, workflow.EffectTakeMerge},
+		{"the_take_keeps_nonranked_evidence", atRetro, []workflow.Event{workflow.NewReport(300, retro)}, workflow.EffectTakeMerge},
+		{"a_prior_take_does_not_authorize_a_second", previous, []workflow.Event{workflow.NewReport(300, retro),
+			event(workflow.CauseMergeRecheck, open)}, workflow.EffectOweTask},
+		{"a_batch_tells_before_applying_the_gate", held, []workflow.Event{event(workflow.CauseMergeBatch, merged),
+			event(workflow.CauseMergeBatchRound, merged)}, workflow.EffectNotice},
+		{"a_held_final_merge_keeps_its_witness", heldFinal, []workflow.Event{event(workflow.CauseMerge, merged),
+			back}, workflow.EffectTellCloseHolds},
+		{"early_merge_prevents_testing_return", atTesting, []workflow.Event{event(workflow.CauseMerge, merged),
+			workflow.NewReport(400, failure)}, workflow.EffectNotice},
+		{"a_first_merge_at_done_tells_without_moving", done, []workflow.Event{event(workflow.CauseMerge, merged)}, workflow.EffectNotice},
+		{"a_merge_into_the_issue_base_is_not_taken", stacked, []workflow.Event{event(workflow.CauseMergeRecheck, merged)}, ""},
+		{"a_handed_entry_reads_its_row", handed, []workflow.Event{event(workflow.CauseMergeEntry, merged)}, workflow.EffectTakeMerge},
+		{"a_handed_absence_stays_absent", handed, []workflow.Event{event(workflow.CauseMergeEntry, workflow.PullRequest{})}, ""},
+		{"issue_final_uses_a_completed_take", final, []workflow.Event{finalEvent}, workflow.EffectEnterVerifying},
+		{"issue_final_does_not_use_a_witness_alone", noTake, []workflow.Event{finalEvent}, ""},
+		{"issue_final_waits_for_the_close_hold", finalHeld, []workflow.Event{finalEvent}, workflow.EffectMergeWaiting},
+		{"recheck_can_take_the_unnamed_task", unnamed, []workflow.Event{unnamedRecheck}, workflow.EffectTakeMerge},
+		{"issue_final_can_stand_over_the_unnamed_task", unnamedDone, []workflow.Event{finalEvent}, workflow.EffectEnterVerifying},
+		{"unfinished_unnamed_task_holds_issue_final", finalWithUnfinishedUnnamed, []workflow.Event{finalEvent}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			seen := false
+			first := true
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, c.start, c.events,
+				func(_ workflow.State, _ workflow.Event, _ workflow.State, effects []workflow.Effect) {
+					if !first {
+						return
+					}
+					first = false
+					if c.want == "" {
+						seen = len(effects) == 0
+					} else {
+						seen = slices.ContainsFunc(effects, func(f workflow.Effect) bool { return f.Kind == c.want })
+					}
+				})
+			if err != nil || d != nil || !seen {
+				t.Fatalf("control did not agree and exercise the intended effect %q: difference=%v error=%v exercised=%t", c.want, d, err, seen)
+			}
+		})
+	}
 }
 
 // faultRun is the planted faults' events: a refusal that moves nothing, the implementer's pass that
