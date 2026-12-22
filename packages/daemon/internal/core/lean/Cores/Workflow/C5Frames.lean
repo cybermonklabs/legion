@@ -223,12 +223,23 @@ def TestingDecidesAt (s : State) (e : Event) (t : Task) : Prop :=
     (testingMoveOf s t (standingTester s t).1 (standingTester s t).1.testedHead).waitsFor = "" ∧
     TestingWaitIs e.testing s t
 
-/-- The places the testing decision moves `t` to: the place after its own, and, where a check fails at the tested
-head, back to the place the test record names (`returnPlace` of `namedReturn`), which `returnWork` takes. -/
-def TestingMoveTarget (s : State) (t : Task) (place : Int64) : Prop :=
+/-- The places the testing decision of `t`, read in `s`, moves it to: the place after its own, and, where a check fails
+at the tested head, back to the place the test record names, where the walk of `issue` takes it from its own
+(`returnPlace` of `namedReturn`), which `returnWork` takes. The issue is apart from `s`: a decision after the first of
+one event reads the stepping earlier decisions wrote, of the input's issue. -/
+def TestingMoveTarget (issue : String) (s : State) (t : Task) (place : Int64) : Prop :=
   place = t.«at» + 1 ∨
     (testingMoveOf s t (standingTester s t).1 (standingTester s t).1.testedHead).failing ≠ [] ∧
-      place = returnPlace t (namedReturn s.issue t (standingTester s t).1)
+      place = returnPlace t (namedReturn issue t (standingTester s t).1)
+
+/-- A move's target reads its state through the tester's row and the check states at the tested head alone. -/
+theorem TestingMoveTarget.of_reads {issue : String} {a b : State} {t : Task} {place : Int64}
+    (hrow : (standingTester b t).1 = (standingTester a t).1)
+    (hmove : ∀ row head, testingMoveOf b t row head = testingMoveOf a t row head)
+    (h : TestingMoveTarget issue a t place) : TestingMoveTarget issue b t place := by
+  unfold TestingMoveTarget at h ⊢
+  rw [hrow, hmove]
+  exact h
 
 /-- The testing decision of the `testing` event `e` moves a task the decision moves (`TestingDecidesAt`), from the
 place it stands at, to its move's target (`TestingMoveTarget`). Within one event, a decision can also find a task
@@ -236,7 +247,7 @@ that an earlier decision's failed attestation returned, as an input, to its last
 step of testing there, and the plan attests; the decision then moves it from there. -/
 def TestingEntry (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
   ∃ t ∈ s.tasks, t.id = task ∧
-    (TestingDecidesAt s e t ∧ TestingMoveTarget s t place ∨
+    (TestingDecidesAt s e t ∧ TestingMoveTarget s.issue s t place ∨
       s.attests = true ∧ (stepAt t (lastImplementation t)).2 = true ∧
         (stepAt t (lastImplementation t)).1.phase = Testing ∧ TestingTarget s t (lastImplementation t) place)
 

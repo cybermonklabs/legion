@@ -726,6 +726,9 @@ MODULES = {
         "Cores.Workflow.C5Settle",
     ],
     "Cores.Workflow.C5Testing": [
+        "Cores.Workflow.C5TestingSteps",
+    ],
+    "Cores.Workflow.C5TestingSteps": [
         "Cores.Workflow.AgentWaitRules",
         "Cores.Workflow.C5Frames",
         "Cores.Workflow.C5Reach",

@@ -3694,28 +3694,19 @@ def TestingAfter (s : State) (e : Event) (A : List Applied) (i : Nat) (q : Stepp
   TestingOk s e A q ∧ (q.s.tested = s.tested ∧ q.s.leavesCI = s.leavesCI) ∧
     (C5Frames.DistinctTasks s → ∀ j, i < j → Unmoved s q j)
 
-/-- The place the testing decision of the task at `i` of `st` moves it to: the place after its own, or, where a check
-fails at the tested head, the return its test record names (`namedReturn`). -/
-def DecisionTarget (issue : String) (st : Stepping) (i : Nat) (p : Int64) : Prop :=
-  p = (st.s.tasks.getD i default).«at» + 1 ∨
-    (testingMoveOf st.s (st.s.tasks.getD i default) (standingTester st.s (st.s.tasks.getD i default)).1
-      (standingTester st.s (st.s.tasks.getD i default)).1.testedHead).failing ≠ [] ∧
-      p = returnPlace (st.s.tasks.getD i default)
-        (namedReturn issue (st.s.tasks.getD i default) (standingTester st.s (st.s.tasks.getD i default)).1)
-
 /-- The task a decision moves, which the decision reads as `MovesAt` says and whose report the event's wait names,
 is the input's task with its rows, which the decision moves as it reads the input (`C5Frames.TestingDecidesAt`), to
 its move's target (`C5Frames.TestingMoveTarget`); or one an earlier decision returned to its last implementation, where
 the plan attests. Either way the `testing` event's decisions enter it there (`C5Frames.TestingEntry`). -/
 theorem unmoved_entry {st : Stepping} {i : Nat} (hU : Unmoved s st i) (hl : C5Frames.LinesFrom s st.s.tasks)
     (hcfg : st.s.tested = s.tested ∧ st.s.leavesCI = s.leavesCI) (hM : C5Testing.MovesAt st i)
-    (hW : C5Testing.WaitMatches st i e.testing) {p : Int64} (hp : DecisionTarget s.issue st i p) :
+    (hW : C5Testing.WaitMatches st i e.testing) {p : Int64}
+    (hp : C5Frames.TestingMoveTarget s.issue st.s (st.s.tasks.getD i default) p) :
     C5Frames.TestingEntry s e (st.s.tasks.getD i default).id p := by
   obtain ⟨hids, -, hU⟩ := hU
   obtain ⟨⟨hS, hw⟩, hhead, hwf, -⟩ := hM
   obtain ⟨hok, hrun, hph⟩ := TestingFrame.standingTester_ok hS
   have hmo := C5Testing.testingMoveOf_cfg hcfg.1 hcfg.2
-  unfold DecisionTarget at hp
   rcases hU with ⟨hT, hR⟩ | hn | ⟨ha, hat⟩
   · have hi : i < s.tasks.length := by
       have := TestingFrame.standing_lt hS
@@ -3738,12 +3729,8 @@ theorem unmoved_entry {st : Stepping} {i : Nat} (hU : Unmoved s st i) (hl : C5Fr
       exact this
     rw [hT]
     refine ⟨_, hmem, rfl, Or.inl ⟨⟨⟨hS', hw'⟩, hhead', hwf', hW'⟩, ?_⟩⟩
-    rcases hp with hp | ⟨hf, hp⟩
-    · rw [hT] at hp
-      exact Or.inl hp
-    · rw [hT, hsr.2, hmo] at hf
-      rw [hT, hsr.2] at hp
-      exact Or.inr ⟨hf, hp⟩
+    rw [hT] at hp
+    exact hp.of_reads hsr.2.symm fun row head => (hmo _ row head).symm
   · rcases hn with hn | hn
     · exact absurd hrun hn
     · exact absurd hw hn
@@ -3758,6 +3745,7 @@ theorem unmoved_entry {st : Stepping} {i : Nat} (hU : Unmoved s st i) (hl : C5Fr
       rw [hli]
       exact Rows.stepAt_congr hl0 _
     have hq : TestingPlace s.issue (st.s.tasks.getD i default) p := by
+      unfold C5Frames.TestingMoveTarget at hp
       rcases hp with hp | ⟨-, hp⟩
       · exact Or.inl hp
       · rw [hp]
@@ -3779,10 +3767,12 @@ theorem testingAt_keeps {st : Stepping} {i : Nat} (he : e.kind = EventTesting) (
     (h : TestingAt s e A i st) :
     C5Testing.MKeeps (TestingAfter s e A i) st i (C5Testing.WaitMatches st i e.testing) := by
   have hentry : C5Testing.MovesAt st i → C5Testing.WaitMatches st i e.testing → C5Frames.DistinctTasks s →
-      ∀ p, DecisionTarget s.issue st i p → C5Frames.TestingEntry s e (st.s.tasks.getD i default).id p :=
+      ∀ p, C5Frames.TestingMoveTarget s.issue st.s (st.s.tasks.getD i default) p →
+        C5Frames.TestingEntry s e (st.s.tasks.getD i default).id p :=
     fun hM hW hd _ hp => unmoved_entry (h.2.2 hd i (Nat.le_refl i)) h.1.1.lines h.2.1 hM hW hp
   have hent : C5Testing.MovesAt st i → C5Testing.WaitMatches st i e.testing → C5Frames.DistinctTasks s →
-      ∀ p, DecisionTarget s.issue st i p → C5Frames.EnteredByEvent s e (st.s.tasks.getD i default).id p :=
+      ∀ p, C5Frames.TestingMoveTarget s.issue st.s (st.s.tasks.getD i default) p →
+        C5Frames.EnteredByEvent s e (st.s.tasks.getD i default).id p :=
     fun hM hW hd p hp => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨he, hm, Or.inl (hentry hM hW hd p hp)⟩))))
   have hti : C5Testing.MovesAt st i → C5Frames.DistinctTasks s →
       taskIndex st.s.tasks (st.s.tasks.getD i default).id = (i, true) := fun hM hd =>
