@@ -70,7 +70,7 @@ import (
 // (packages/pi-shared/src/daemon-client.ts) parses each completion with, refuses null, so no
 // plugin sends one. ReturnTo is the step of the issue's running task that a failed
 // step names as the one its task returns to, by its place in the task, 1 for its first: only
-// the completion of a tester or of a role of the deployment or of the issue's plan with the
+// the completion of a tester or of a role of the issue's plan with the
 // verdict fail names one (returnToRefusal), and it is a pointer for
 // the reason PlanRating is, so a completion naming 0 is refused rather than read as naming none.
 // Which step it may name is the workflow's to judge against the task's steps (RETURN_REFUSED).
@@ -390,12 +390,12 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// which the refusal above has read.
 	finished := stands == phase.Done
 	// The stored run's role chooses the report rules, since a keyed claim can run another role's
-	// step. A role of the deployment or the issue's plan reports a commit and pass or fail and
+	// step. A role of the issue's plan reports a commit and pass or fail and
 	// writes no handoff record; its type gives a built-in role's rules to no claim.
 	role := position.stepRole(grant.Role)
-	deploymentRole := claim.IsDeploymentRole(role)
-	customStep := deploymentRole && of != phase.Retro
-	if (role == claim.RoleImplementer || role == claim.RoleMerger || deploymentRole) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
+	planRole := claim.IsPlanRoleName(role)
+	customStep := planRole && of != phase.Retro
+	if (role == claim.RoleImplementer || role == claim.RoleMerger || planRole) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
 		return
 	}
 	passOrFail := req.Verdict == "pass" || req.Verdict == "fail"
@@ -408,11 +408,11 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	if role != claim.RoleTester && !customStep && req.Verdict != "" {
-		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN", "only a tester, a role of the deployment or a role of the issue's plan reports a verdict")
+		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN", "only a tester or a role of the issue's plan reports a verdict")
 		return
 	}
 	// The step a failed step's task returns to is named by a fail alone, the tester's or a role of
-	// the deployment's or of the issue's plan's (returnToRefusal), refused here on every other
+	// the issue's plan's (returnToRefusal), refused here on every other
 	// completion before anything is read or recorded.
 	if refusal := returnToRefusal(req, req.Verdict == "fail", fmt.Sprintf("this completion of phase %s of %s", stands, grant.Issue)); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
@@ -761,7 +761,7 @@ func completionWho(grant credential.Grant) string {
 
 // returnToRefusal holds a completion's returnTo to its rule, and is nil when the completion
 // names none or names one it may. failsAStep is whether the completion fails a step (the verdict
-// fail of a tester or of a role of the deployment or of the issue's plan, the roles
+// fail of a tester or of a role of the issue's plan, the roles
 // VERDICT_ROLE_FORBIDDEN leaves a verdict to), and what names the completion in a refusal. Every
 // refusal is a 400 its caller
 // writes before anything is recorded, so the same completion sent again, corrected, is taken:

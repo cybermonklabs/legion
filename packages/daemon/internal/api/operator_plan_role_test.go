@@ -17,10 +17,11 @@ import (
 )
 
 // failedChecker is the operator's server applying facts to handler, the root LEGION-208, and
-// LEGION-209 standing at step 2 of `implementer checker`, its checker's step, with the checker's
-// claim failed: the runtime refused every launch of it. The server's deployment defines the
-// checker (checkerDeployment), since the spawn route refuses a role no deployment defines, and it
-// is given no role of a phase: it reads the role that works the issue's phase from the issue.
+// LEGION-209 standing at step 2 of `implementer checker`, the checker's step of its plan, with the
+// checker's claim failed: the runtime refused every launch of it. The operator spawns Legion's six
+// roles alone, so the checker's claim is created and launched on the supervisor directly. The
+// server is given no role of a phase: it reads the role that works the issue's phase from the
+// issue.
 func failedChecker(t *testing.T, handler intake.Handler) (*harness, claim.Token) {
 	t.Helper()
 	h := newHarness(t)
@@ -28,30 +29,36 @@ func failedChecker(t *testing.T, handler intake.Handler) (*harness, claim.Token)
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
 		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store, Handlers: []intake.Handler{handler},
-		Deployment: checkerDeployment(),
 	}).Handler
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	refused := fake.SpawnResult{Err: errors.New("the runtime refused the launch")}
 	h.runtime.ScriptSpawn(refused, refused, refused)
-	worker := spawnBody()
-	worker.Issue, worker.Role = "LEGION-209", "checker"
-	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", worker); recorder.Code != http.StatusInternalServerError {
-		t.Fatalf("spawn of a checker whose every launch the runtime refused = %d, want 500; body %s", recorder.Code, recorder.Body)
-	}
-	seedCheckerStep(t, h, "LEGION-209")
-	workingIssue(t, h, phase.Step)
-	token, err := claim.NewToken(testProject, worker.Issue, worker.Role)
+	token, err := claim.NewToken(testProject, "LEGION-209", "checker")
 	if err != nil {
 		t.Fatal(err)
 	}
+	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+		Token: token, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209", Role: "checker", State: supervise.StateQueued,
+	}, "role prompt")
+	if err != nil {
+		t.Fatalf("create %s: %v", token, err)
+	}
+	if err := m.Handle(h.ctx, supervise.RequestSpawn{Claim: token, Exempt: true}); err == nil {
+		t.Fatalf("the launch of a checker whose every launch the runtime refused succeeded")
+	}
+	if failed := h.stored(token); failed.State != supervise.StateFailed {
+		t.Fatalf("the checker whose every launch the runtime refused is %s, want failed", failed.State)
+	}
+	seedCheckerStep(t, h, "LEGION-209")
+	workingIssue(t, h, phase.Step)
 	return h, token
 }
 
-// The operator's retry of a failed claim of a role the deployment defines, whose issue stands at
+// The operator's retry of a failed claim of a role the issue's plan defines, whose issue stands at
 // that role's step, starts the step again through the workflow (intake.RestartPhase), as it does a
 // phase of Legion's, and answers 202 with the claim as it is until that start runs, asking the
 // runtime nothing itself.
-func TestTheOperatorRetriesADeploymentRolesClaim(t *testing.T) {
+func TestTheOperatorRetriesAPlanRolesClaim(t *testing.T) {
 	facts := &phaseRestarter{}
 	h, token := failedChecker(t, facts)
 	calls := len(h.runtime.Calls())
@@ -70,11 +77,11 @@ func TestTheOperatorRetriesADeploymentRolesClaim(t *testing.T) {
 	}
 }
 
-// A fresh session of a claim of a role the deployment defines that owes no task, whose issue stands
-// at that role's step, starts the step again (intake.RestartPhase), so the claim does not come
-// back in a new session with nothing to do; the controller's fresh_session answers it with no
+// A fresh session of a claim of a role the issue's plan defines that owes no task, whose issue
+// stands at that role's step, starts the step again (intake.RestartPhase), so the claim does not
+// come back in a new session with nothing to do; the controller's fresh_session answers it with no
 // phase it could not restart.
-func TestAFreshSessionOfADeploymentRolesClaimRestartsItsStep(t *testing.T) {
+func TestAFreshSessionOfAPlanRolesClaimRestartsItsStep(t *testing.T) {
 	facts := &phaseRestarter{}
 	h := newHarness(t)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
@@ -109,27 +116,5 @@ func TestAFreshSessionOfADeploymentRolesClaimRestartsItsStep(t *testing.T) {
 	}
 	if fact, ok := applied[0].(intake.RestartPhase); !ok || fact.Issue != "LEGION-209" || fact.Role != "checker" {
 		t.Fatalf("the fresh session applied %#v, want RestartPhase{LEGION-209, checker}", applied[0])
-	}
-}
-
-// The roles a claim can be on are Legion's six and each role the deployment defines: the
-// controller's fresh_session and compact say so when they refuse the role controller.
-func TestTheRoleListNamesARoleOfTheDeployment(t *testing.T) {
-	const roles = "role must be one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment; the project's controller is none of them, "
-	for _, tc := range []struct {
-		route, ending string
-		harness       func(t *testing.T) *harness
-	}{
-		{"/legion/v1/claims/fresh-session", "and its own agent takes no fresh session", func(t *testing.T) *harness { return freshSessionHarness(t, &phaseRestarter{}) }},
-		{"/legion/v1/claims/compact", "and the controller does not compact its own session", func(t *testing.T) *harness { return compactHarness(t, nil) }},
-	} {
-		t.Run(tc.route, func(t *testing.T) {
-			h := tc.harness(t)
-			grant := controllerGrant(t, h)
-
-			recorder := h.request(http.MethodPost, tc.route, ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: "controller"}, nil)
-
-			refusedSaying(t, recorder, http.StatusBadRequest, "INVALID_ROLE", roles+tc.ending)
-		})
 	}
 }
