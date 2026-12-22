@@ -299,7 +299,9 @@ func scopeClause(scope Scope) string {
 
 // viewerClause keeps the rows of the viewer's projects alone, the set access.VisibleProjectsSQL
 // computes, so a limited member's read finds no row of a project hidden from them. It is the one
-// place a statement filters by the viewer, and a variable so that a test's control can drop it.
+// place a statement filters by the viewer, and a variable so that a test's control can drop it;
+// package api's control of the board cuts its text out of each statement on the wire
+// (withoutViewerFilter), and fails where a statement holds none.
 var viewerClause = func(visible []string) string {
 	quoted := make([]string, len(visible))
 	for i, project := range visible {

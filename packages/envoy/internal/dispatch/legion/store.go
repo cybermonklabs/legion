@@ -439,9 +439,10 @@ func observationColumns(observations []Observation) (issueKeys, fields, values [
 // Newest is one field's newest value, never `null`, when Dispatch recorded it, and when the field
 // took that value. ObservedAt is the newest row's moment, which the intake stamps its next rows
 // after and the metrics order their observations by. ChangedAt is legion_current.changed_at where
-// Dispatch stored a change of the field, the moment of its newest row whose value moved, and
-// ObservedAt where it stored none, the field's first value as far as Dispatch knows: the moment a
-// card's phase began (IssueState.Observe takes it).
+// Dispatch stored a change of the field: the moment of its newest change, the state message's
+// `at` for a change an event carried (recordEvents) and the read's moment for one a whole read
+// found; and ObservedAt where it stored none, the field's first value as far as Dispatch knows. It
+// is the moment a card's phase began (IssueState.Observe takes it).
 type Newest struct {
 	Observation
 	ObservedAt time.Time

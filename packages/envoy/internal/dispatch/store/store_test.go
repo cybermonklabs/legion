@@ -2499,4 +2499,24 @@ func TestMigrateLegionCurrentChangedAtIsTheNewestChangeOfEachField(t *testing.T)
 	if got := current(); !slices.Equal(got, kept) {
 		t.Fatalf("legion_current after five more statements = %v, want %v", got, kept)
 	}
+
+	// A state event's row, as the intake writes it (legion's recordEvents): the message's `at` in
+	// changed_at, and observed_at 1 µs after the held row, since the daemon's `at`, hour 4, is
+	// before the moment of the row legion_current holds, hour 5. The field changed at the message's
+	// `at`, which is the moment the trigger keeps; the row's order is its observed_at.
+	if _, err := store.Pool.Exec(ctx, `
+		insert into legion_observations (project, issue_key, field, value, observed_at, changed_at)
+		values ('INFRA', 'INFRA-2', 'phase', '"accepting"'::jsonb, $1, $2)
+	`, hour(5).Add(time.Microsecond), hour(4)); err != nil {
+		t.Fatalf("record INFRA-2's state event at hour 4: %v", err)
+	}
+	var observedAt, changedAt time.Time
+	if err := store.Pool.QueryRow(ctx, `
+		select observed_at, changed_at from legion_current where project = 'INFRA' and issue_key = 'INFRA-2' and field = 'phase'
+	`).Scan(&observedAt, &changedAt); err != nil {
+		t.Fatalf("read INFRA-2's phase row: %v", err)
+	}
+	if !observedAt.Equal(hour(5).Add(time.Microsecond)) || !changedAt.Equal(hour(4)) {
+		t.Fatalf("INFRA-2's phase after a state event at hour 4 observed at %s and changed at %s, want observed 1 µs after hour 5 and changed at the event's hour 4", observedAt, changedAt)
+	}
 }

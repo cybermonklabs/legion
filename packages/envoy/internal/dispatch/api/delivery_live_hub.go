@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/url"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
@@ -38,12 +40,14 @@ type deliveryLiveConn interface {
 // deliverySubscription is a subscribe frame for a delivery view as the socket hands it to the hub,
 // its resume decoded as a delivery view's. Visible is the projects the socket's caller sees now,
 // as access.Resolve reads them (subscribeLive), which a legion view is refused without its project
-// among and has its board's numbers read for; every other kind reads none.
+// among and has its board's numbers read for; every other kind reads none. Caller is that caller,
+// whose projects each recompute of a legion view reads again (recheckLegionSubs).
 type deliverySubscription struct {
 	Sub     string
 	View    DeliveryLiveView
 	Resume  *DeliveryLiveResume
 	Visible []string
+	Caller  model.Actor
 }
 
 // Subscribe answers one subscribe frame on conn, and reports whether conn's sub now follows the
@@ -120,7 +124,7 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 		view = &deliveryView{spec: spec, subs: map[*deliverySub]struct{}{}}
 		g.views[spec.key] = view
 	}
-	sub := &deliverySub{id: frame.Sub, conn: conn, view: view, needsSnapshot: held == nil, needsVerdict: true}
+	sub := &deliverySub{id: frame.Sub, conn: conn, view: view, caller: frame.Caller, needsSnapshot: held == nil, needsVerdict: true}
 	if held != nil {
 		sub.revs = *held
 	}
@@ -382,6 +386,9 @@ type deliverySub struct {
 	id   string
 	conn deliveryLiveConn
 	view *deliveryView
+	// caller is the page's caller, as the socket resolved it (deliverySubscription.Caller), whose
+	// projects a legion view reads again before each recompute answers the sub (recheckLegionSubs).
+	caller model.Actor
 	// revs is what the page holds; needsSnapshot is set until its first answer; needsVerdict is set
 	// until its first answer too, which the verdict the hub knows follows; told is set once it was
 	// told delivery is not configured, so it is told once.
@@ -425,6 +432,100 @@ func (spec *deliveryLiveSpec) seenBy(visible []string) *LiveError {
 	spec.visible = visible
 	spec.key += strings.Join(visible, ",")
 	return nil
+}
+
+// legionSubCheck is one sub of a legion view with the projects its caller sees as a recompute read
+// them again (recheckLegionSubs).
+type legionSubCheck struct {
+	sub  *deliverySub
+	sees []string
+}
+
+// legionSubsLocked is every sub of a legion view, whose callers' projects the recompute reads again
+// before it answers any of them; none for every other kind of view.
+func (view *deliveryView) legionSubsLocked() []legionSubCheck {
+	if view.spec.kind != legionBoardView {
+		return nil
+	}
+	checks := make([]legionSubCheck, 0, len(view.subs))
+	for sub := range view.subs {
+		checks = append(checks, legionSubCheck{sub: sub})
+	}
+	return checks
+}
+
+// recheckLegionSubs reads the projects each sub's caller sees now (viewerOf, access.Resolve),
+// outside the hub's lock: a member's grant removed, a project made private, a group's members
+// changed or a person's member kind narrowed all change what the caller sees with no frame of the
+// page's, and the view reads its board's numbers for the projects its subs saw when they
+// subscribed (deliveryLiveSpec.visible). It answers the first read that failed.
+func (h *deliveryHub) recheckLegionSubs(ctx context.Context, checks []legionSubCheck) error {
+	for index := range checks {
+		viewer, err := h.server.viewerOf(ctx, checks[index].sub.caller)
+		if err != nil {
+			return fmt.Errorf("read the projects a legion view's subscriber sees: %w", err)
+		}
+		checks[index].sees = viewer.Sees
+	}
+	return nil
+}
+
+// holdLegionSubsLocked holds each checked sub of view, a legion view, to the projects its caller
+// sees now, before the recompute answers any sub: a sub whose caller no longer sees the view's
+// project is refused PROJECT_NOT_FOUND, as a fresh subscribe is refused (seenBy), and dropped, so
+// the page is sent nothing more of the board; a sub whose caller no longer sees another project
+// the view reads numbers of is moved to the view of the projects it sees now (moveLegionSubLocked);
+// a sub whose caller sees every project the view reads, and maybe more, stays. A sub that left
+// while the recompute read is passed over.
+func (h *deliveryHub) holdLegionSubsLocked(g *hubGeneration, view *deliveryView, checks []legionSubCheck, now time.Time) {
+	for _, check := range checks {
+		sub := check.sub
+		if _, held := view.subs[sub]; !held || g.conns[sub.conn][sub.id] != sub {
+			continue
+		}
+		switch {
+		case !slices.Contains(check.sees, view.spec.project):
+			sub.conn.Send(liveRefusal(sub.id, apicode.ProjectNotFound.V1Name(), "project not found"))
+			h.dropLocked(sub.conn, sub.id)
+		case !seesAll(check.sees, view.spec.visible):
+			h.moveLegionSubLocked(g, sub, check.sees, now)
+		}
+	}
+}
+
+// seesAll is whether sees holds every project of visible.
+func seesAll(sees, visible []string) bool {
+	for _, project := range visible {
+		if !slices.Contains(sees, project) {
+			return false
+		}
+	}
+	return true
+}
+
+// moveLegionSubLocked moves sub, a sub of a legion view whose caller still sees its project, to the
+// view of the same board read for the projects that caller sees now, sees: the view held under
+// that key, or a new one, which answers the sub a snapshot as a fresh subscribe is answered.
+func (h *deliveryHub) moveLegionSubLocked(g *hubGeneration, sub *deliverySub, sees []string, now time.Time) {
+	spec := sub.view.spec
+	spec.key, spec.visible = legionBoardView+"|"+spec.project+"|", nil
+	_ = spec.seenBy(sees)
+	g.leaveLocked(sub)
+	view := g.views[spec.key]
+	if view == nil {
+		view = &deliveryView{spec: spec, subs: map[*deliverySub]struct{}{}}
+		g.views[spec.key] = view
+	}
+	moved := &deliverySub{id: sub.id, conn: sub.conn, view: view, caller: sub.caller, needsSnapshot: true, needsVerdict: true}
+	view.subs[moved] = struct{}{}
+	g.conns[sub.conn][sub.id] = moved
+	switch {
+	case view.body != nil && !view.dirty && !view.computing:
+		h.answerLocked(g, moved)
+	case view.computing || view.dirty:
+	default:
+		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
+	}
 }
 
 // deliveryFreshnessHeard is the freshness row as the hub last heard it, and the population's

@@ -816,12 +816,13 @@ func livePipelineView(at *time.Time) DeliveryLiveView {
 }
 
 // subscribeFrame is a subscribe frame for a delivery view as the socket hands it to the hub. A
-// legion view's subscriber sees the view's project alone, the projects the socket would read of a
-// member of that project only (subscribeLive), so the view reads its board's numbers for it.
+// legion view's subscriber is alice, who sees every project of these tests, as a subscriber that
+// sees the view's project alone reads it (subscribeLive), so the view reads its board's numbers for
+// that project and each recompute's read of alice's projects keeps her sub where it is.
 func subscribeFrame(sub string, view DeliveryLiveView) deliverySubscription {
 	frame := deliverySubscription{Sub: sub, View: view}
 	if view.Kind == legionBoardView && view.Project != nil {
-		frame.Visible = []string{*view.Project}
+		frame.Visible, frame.Caller = []string{*view.Project}, model.BrowserActor("alice")
 	}
 	return frame
 }
@@ -930,7 +931,11 @@ func windowTarget(t *testing.T, kind string, body json.RawMessage, query string)
 	return target
 }
 
-// withoutComputedAt is a body decoded, without the computed_at it moves on every compute.
+// withoutComputedAt is a body decoded, without the clock's fields, which move on every compute:
+// its computed_at, its measures' computed_at, and a Legion board's telemetry window, the seven
+// days up to the read, which the live view's revision leaves out as well (live_frames.go's
+// legionBoardView). The hub reads on its own clock and the route on the server's, so the two
+// windows end at two moments however the two reads agree.
 func withoutComputedAt(t *testing.T, body json.RawMessage) map[string]any {
 	t.Helper()
 	var decoded map[string]any
@@ -940,6 +945,9 @@ func withoutComputedAt(t *testing.T, body json.RawMessage) map[string]any {
 	delete(decoded, "computed_at")
 	if measures, ok := decoded["measures"].(map[string]any); ok {
 		delete(measures, "computed_at")
+	}
+	if numbers, ok := decoded["telemetry"].(map[string]any); ok {
+		delete(numbers, "window")
 	}
 	return decoded
 }

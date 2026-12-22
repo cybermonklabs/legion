@@ -1768,6 +1768,44 @@ func TestAWholeReadAfterEventsAheadOfDispatchsClockIsTheNewestState(t *testing.T
 	}
 }
 
+// TestAStateEventBehindDispatchsClockChangesItsFieldAtTheMessagesAt: the daemon's clock is an hour
+// behind Dispatch's, so a state message's `at` is before the starting read's moment. The event's
+// row is ordered 1 µs after that read's row, the field's newest, which keeps legion_current moving
+// forward, and the field took its value at the message's `at`: that is legion_current's changed_at
+// and the moment ReadCurrent answers the phase began, not the moment the row's order took.
+func TestAStateEventBehindDispatchsClockChangesItsFieldAtTheMessagesAt(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
+	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+	rig.start()
+	rig.awaitStartingRead("INFRA")
+
+	behind := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
+	rig.publishOf("INFRA", rig.run, behind, change(11, "INFRA-1", moved("phase", "implementing")))
+	rig.settled()
+	var observedAt, changedAt time.Time
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select observed_at, changed_at from legion_current where project = 'INFRA' and issue_key = 'INFRA-1' and field = $1
+	`, FieldPhase).Scan(&observedAt, &changedAt); err != nil {
+		t.Fatalf("read INFRA-1's phase row: %v", err)
+	}
+	if !changedAt.Equal(behind) || !observedAt.After(behind) {
+		t.Fatalf("INFRA-1's phase observed at %s, changed at %s, want changed at the message's at %s and observed after it, after the starting read",
+			observedAt.Format(time.RFC3339Nano), changedAt.Format(time.RFC3339Nano), behind.Format(time.RFC3339Nano))
+	}
+	current, err := ReadCurrent(t.Context(), rig.database.Pool, "INFRA")
+	if err != nil {
+		t.Fatalf("read the current state: %v", err)
+	}
+	for _, one := range current.Newest {
+		if one.IssueKey == "INFRA-1" && one.Field == FieldPhase && (string(one.Value) != `"implementing"` || !one.ChangedAt.Equal(behind)) {
+			t.Errorf("ReadCurrent's phase is %s changed at %s, want implementing changed at the message's at %s",
+				one.Value, one.ChangedAt.Format(time.RFC3339Nano), behind.Format(time.RFC3339Nano))
+		}
+	}
+}
+
 // TestABootThatDoesNotFollowMakesOneWholeRead: a boot event whose sequence does not follow the
 // cursor, one at or below it under a run the cursor has not followed (a daemon of the same store
 // whose counter went back), and one whose schema version is not the starting point's each read the

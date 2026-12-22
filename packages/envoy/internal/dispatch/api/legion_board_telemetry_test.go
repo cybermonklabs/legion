@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -118,19 +119,78 @@ func TestALimitedMemberIsRefusedAHiddenProjectsBoardAtBothDoors(t *testing.T) {
 		}
 	}
 
-	viewer, err := rig.hub.server.viewerOf(t.Context(), model.BrowserActor(bob))
+	caller := model.BrowserActor(bob)
+	viewer, err := rig.hub.server.viewerOf(t.Context(), caller)
 	if err != nil {
 		t.Fatalf("read the projects bob sees: %v", err)
 	}
 	conn := newFakeLiveConn()
-	if rig.hub.Subscribe(conn, deliverySubscription{Sub: "vault", View: legionView("VAULT"), Visible: viewer.Sees}) {
+	if rig.hub.Subscribe(conn, deliverySubscription{Sub: "vault", View: legionView("VAULT"), Visible: viewer.Sees, Caller: caller}) {
 		t.Fatal("bob's live view of VAULT's board was subscribed")
 	}
 	conn.refusal(t, "vault", "PROJECT_NOT_FOUND")
-	if !rig.hub.Subscribe(conn, deliverySubscription{Sub: "infra", View: legionView("INFRA"), Visible: viewer.Sees}) {
+	if !rig.hub.Subscribe(conn, deliverySubscription{Sub: "infra", View: legionView("INFRA"), Visible: viewer.Sees, Caller: caller}) {
 		t.Fatal("bob's live view of INFRA's board was refused")
 	}
 	if snapshot := conn.snapshot(t, "infra"); snapshot.Sub != "infra" {
 		t.Fatalf("bob's live view of INFRA's board answered %+v, want its snapshot", snapshot)
 	}
+}
+
+// TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt: a restricted member named on
+// INFRA and on VAULT, a private project, holds a live view of VAULT's board. Their name is taken
+// off VAULT's access list, which sends the page no frame of its own; the next record of VAULT's
+// daemon moves the board, and its recompute reads the member's projects again before it answers
+// them (recheckLegionSubs), so they are refused PROJECT_NOT_FOUND, as a fresh subscribe is, and
+// sent no frame of the board's new state. Control: drop holdLegionSubsLocked's call from recompute
+// and the member is sent the board's delta in place of the refusal.
+func TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt(t *testing.T) {
+	t.Parallel()
+	rig := newStillHubRig(t, nil)
+	seedLegionProjects(t, rig.handler, "INFRA", "VAULT")
+	for _, project := range []string{"INFRA", "VAULT"} {
+		nameLegionDaemon(t, rig.handler, project, "http://legion-"+strings.ToLower(project)+".internal:13370")
+		seedLegionBoard(t, rig.database, project, rig.clock.Now())
+	}
+	const bob = "bob@example.com"
+	seedMember(t, rig.database, rig.deps, bob, "restricted", "INFRA")
+	seedMember(t, rig.database, rig.deps, bob, "restricted", "VAULT")
+	by := model.Actor{Kind: "user", ID: "alice"}
+	accessWrite(t, rig.database, "make VAULT private", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, "VAULT", by.ID, by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "VAULT", model.ProjectPrivate, by)
+		return err
+	})
+	caller := model.BrowserActor(bob)
+	viewer, err := rig.hub.server.viewerOf(t.Context(), caller)
+	if err != nil {
+		t.Fatalf("read the projects bob sees: %v", err)
+	}
+	if !slices.Contains(viewer.Sees, "VAULT") {
+		t.Fatalf("bob sees %v, want VAULT among them before the removal", viewer.Sees)
+	}
+	conn := newFakeLiveConn()
+	if !rig.hub.Subscribe(conn, deliverySubscription{Sub: "vault", View: legionView("VAULT"), Visible: viewer.Sees, Caller: caller}) {
+		t.Fatal("bob's live view of VAULT's board was refused while bob sees VAULT")
+	}
+	conn.snapshot(t, "vault")
+	// The listener's first connection and the relay's feed each mark the board; both recomputes
+	// run before the removal, so the board is marked below by the daemon's record alone.
+	rig.waitFor(t, 0, "the listener's first connection", noteIs("connected"))
+	rig.settlePastQuiet(t)
+
+	accessWrite(t, rig.database, "take bob off VAULT's access list", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, "VAULT", access.PrincipalPerson, bob, by)
+		return err
+	})
+	now := rig.clock.Now()
+	seedLegionObservation(t, rig.database, "VAULT", "VAULT-4", legion.FieldPhase, `"reviewing"`, now)
+	seedLegionRead(t, rig.database, "VAULT", now, "")
+	notifyChannel(t, rig.database, legion.StateChannel, "VAULT")
+	rig.clock.AwaitArmedAt(t, "the hub's timer for the board's recompute, due a quiet after the notification's mark", now.Add(viewQuiet))
+	rig.clock.Advance(viewQuiet)
+	conn.refusal(t, "vault", "PROJECT_NOT_FOUND")
+	conn.empty(t, "the refusal of a subscriber who lost VAULT")
 }

@@ -152,7 +152,10 @@ type deliveryViewRead struct {
 // it and marks the view again; then, for a view that shows the unowned P0 list, the open P0
 // issues, which it installs as the generation's set with what the events heard since the
 // position decided applied over them (installP0Locked); then the GET route's population read, the
-// ancestors of the issues it names, and the pure compute. It sends each sub the delta against
+// ancestors of the issues it names, and the pure compute. A legion view then reads again, after
+// its board, the projects each sub's caller sees (recheckLegionSubs), and holds each sub to them
+// before it answers any (holdLegionSubsLocked), so a sub whose caller lost the board's project
+// before that read is sent no frame of what the read found. It sends each sub the delta against
 // what it holds (a snapshot to a sub with none), or the refusal its read answered
 // (viewReads.refusal) to a sub not yet told.
 func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause string) {
@@ -160,10 +163,16 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	h.mu.Lock()
 	view.computing = true
 	spec, epoch, heard := view.spec, g.epoch, g.heard
+	checks := view.legionSubsLocked()
 	h.mu.Unlock()
 	h.note(deliveryHubNote{what: "recompute begin", view: spec.key, cause: cause})
 
 	read, err := h.read(g, view, spec, epoch)
+	if err == nil {
+		// A read of a caller's projects that failed is a failed read: no sub is answered before
+		// its caller's projects are read, and the view is tried again.
+		err = h.recheckLegionSubs(g.readContext(), checks)
+	}
 	h.note(deliveryHubNote{what: "recompute read", view: spec.key, cause: cause, through: read.seq})
 
 	now := h.clock.Now()
@@ -171,6 +180,9 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	code, message, refused := classes.reads.refusal(err)
 	h.mu.Lock()
 	view.computing, view.readingSeq = false, 0
+	if err == nil {
+		h.holdLegionSubsLocked(g, view, checks, now)
+	}
 	if read.p0 != nil {
 		// The open P0 issues the read found stand whatever its later reads answered, with what
 		// the events heard since its position decided over them; their record ends here either way.

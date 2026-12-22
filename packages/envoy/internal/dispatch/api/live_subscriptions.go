@@ -238,7 +238,7 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 				socket.Send(liveRefusal(sub, apicode.InternalError.V1Name(), "the subscription could not read the projects its caller sees"))
 				return
 			}
-			subscription.Visible = viewer.Sees
+			subscription.Visible, subscription.Caller = viewer.Sees, socket.caller
 		}
 		if s.deliveryHub.Subscribe(socket, subscription) {
 			socket.subs[sub] = &liveSub{}

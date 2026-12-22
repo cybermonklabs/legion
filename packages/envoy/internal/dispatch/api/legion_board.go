@@ -426,10 +426,10 @@ func (s *server) readLegionBoard(ctx context.Context, project string, visible []
 // readTelemetry reads the board's numbers through reader for a caller who sees visible
 // (legionBoardTelemetry): the project's stage figures and issue-type summaries over the seven days
 // up to now, then the segments and the stage visits of the cards' issues, one project at a time,
-// the board's own first, and only of a project visible names. A nil reader reads nothing and is
-// not_configured. A read that fails ends the reads, keeps none of their rows, and is failed with
-// its error; the board is served all the same, so the store being down costs the board its numbers
-// and nothing else.
+// the board's own first, each statement keeping the rows of the projects visible names alone. A
+// nil reader reads nothing and is not_configured. A read that fails ends the reads, keeps none of
+// their rows, and is failed with its error; the board is served all the same, so the store being
+// down costs the board its numbers and nothing else.
 func (p *legionBoardPopulation) readTelemetry(ctx context.Context, reader *telemetry.Reader, visible []string, now time.Time) {
 	since := now.AddDate(0, 0, -legionBoardTelemetryDays)
 	numbers := legionBoardTelemetry{Window: delivery.DeliveryWindowView{From: since, To: now}}
@@ -452,8 +452,10 @@ func (p *legionBoardPopulation) readTelemetry(ctx context.Context, reader *telem
 
 // read fills the numbers' lists through reader: the board project's window rows, then each card
 // project's issue rows, cards naming that project's issues in the order the board draws them.
-// Every statement takes a Scope of one project and the caller's projects, and a project visible
-// does not name is not read at all.
+// Every statement takes a Scope of one project and the caller's projects, and its own filter
+// (telemetry.Scope) is what keeps out a project visible does not name: a card of a hidden
+// project's issue is read, and answers no row. A card whose key names no project is not read, as
+// the store holds no row of it.
 func (numbers *legionBoardTelemetry) read(ctx context.Context, reader *telemetry.Reader, project string, visible []string, cards map[string][]string, since, until time.Time) error {
 	board := telemetry.Scope{Project: project, Visible: visible}
 	var err error
@@ -468,7 +470,7 @@ func (numbers *legionBoardTelemetry) read(ctx context.Context, reader *telemetry
 		projects = append(append([]string{project}, projects[:index]...), projects[index+1:]...)
 	}
 	for _, of := range projects {
-		if !slices.Contains(visible, of) {
+		if !projectKeyPattern.MatchString(of) {
 			continue
 		}
 		scope := telemetry.Scope{Project: of, Visible: visible}
