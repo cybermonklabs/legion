@@ -3112,6 +3112,7 @@ func rerunAtMerge(change func(*workflow.State)) workflow.State {
 		Commit: "h2", Summary: "reviewed", Record: "rec-review", Version: 1, Report: caseReviewBody, Session: "s-reviewer",
 		Completed: 160, Verdict: workflow.VerdictPass,
 		Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2", Entry: 1}})
+	s.PullRequest.Task = "a"
 	s.PullRequest.ResetWhy = "the head changed without a forward merge of main"
 	s.PullRequest.MergerTold = "hold@h2"
 	s.Tasks[0].Reruns = []int64{3}
@@ -3177,7 +3178,7 @@ func stepCases() []stepCase {
 	failA.Read = workflow.AttestationRead{Task: "c", Position: 1, Entry: 1, Attempt: 1, Head: "c1",
 		Inputs: []workflow.Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b1"}}}
 
-	reviewPull := workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 7, MergeState: workflow.MergeStateClean}
+	reviewPull := workflow.PullRequest{Task: "a", State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 7, MergeState: workflow.MergeStateClean}
 	linkedRejects := caseReviewing(workflow.ReviewDecision{}, reviewPull, false)
 	linkedRejects.Linked = []workflow.PullRequest{{State: workflow.PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9,
 		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "l1", Body: "fix the linked one"}}}
@@ -3186,7 +3187,7 @@ func stepCases() []stepCase {
 	draftRejects.Linked = []workflow.PullRequest{{State: workflow.PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9, Draft: true,
 		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "l1", Body: "fix the linked one"}}}
 
-	conflicting := caseReviewing(workflow.ReviewDecision{}, workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: genRepo,
+	conflicting := caseReviewing(workflow.ReviewDecision{}, workflow.PullRequest{Task: "a", State: workflow.PullRequestOpen, Head: "h2", Repo: genRepo,
 		Number: 42, ConflictingHead: "h2"}, false)
 	conflicting.Owed = []workflow.Owed{{Effect: 1, Claim: genClaim(workflow.Reviewer), Task: "a", Place: 4, Role: workflow.Reviewer, Entry: 1}}
 	conflicting.LastEffect = 1
@@ -4872,7 +4873,7 @@ func rejoinApprovalReportAt(head string) workflow.Report {
 // lateReviewReport is Faults/LateReportTaken.lean's lateReport: c's reviewer's report of that review, at c1.
 func lateReviewReport() workflow.Report {
 	return workflow.Report{Key: "rev-late", Claim: "v", Role: workflow.Reviewer, Task: "c", Generation: 3, Serving: 3,
-		Entry: 1, Commit: "c1", Verdict: workflow.VerdictPass, Summary: "review", Body: `{"review":1}`, Record: "rec-rev",
+		Entry: 1, Commit: "c1", Verdict: workflow.VerdictFail, Summary: "review", Body: `{"review":1}`, Record: "rec-rev",
 		Version: 1, Session: "s-rev"}
 }
 
@@ -5442,7 +5443,7 @@ func TestOnMainReviewFailureNoticeAgreesWithLean(t *testing.T) {
 func TestDeferredReviewExpiryOnlyNoticesAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)
-	pr := workflow.PullRequest{State: workflow.PullRequestOpen, Repo: genRepo, Number: 42, Head: "h2",
+	pr := workflow.PullRequest{Task: "a", State: workflow.PullRequestOpen, Repo: genRepo, Number: 42, Head: "h2",
 		MergeState: "behind", Checks: "build", Approval: workflow.Approval{Yes: true, Head: "h2"}}
 	start := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2", Entry: 1}, pr, false)
 	row := &start.Rows[3]
@@ -5552,7 +5553,7 @@ func TestSiblingRecoveryAgreesWithLean(t *testing.T) {
 func TestLinkedReviewReadsAndRerunAttestationAgreeWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)
-	own := workflow.PullRequest{State: workflow.PullRequestOpen, Repo: genRepo, Number: 42, Head: "h2", MergeState: workflow.MergeStateClean}
+	own := workflow.PullRequest{Task: "a", State: workflow.PullRequestOpen, Repo: genRepo, Number: 42, Head: "h2", MergeState: workflow.MergeStateClean}
 	link := workflow.PullRequest{State: workflow.PullRequestOpen, Repo: "acme/lib", Number: 9, Head: "l1", MergeState: workflow.MergeStateClean}
 	for _, c := range []struct {
 		name          string
@@ -5633,7 +5634,7 @@ func TestFailedReviewRerunDefaultReturnAgreesWithLean(t *testing.T) {
 			}
 			link := workflow.PullRequest{State: workflow.PullRequestOpen, Repo: "acme/lib", Number: 9, Head: "l1", MergeState: workflow.MergeStateClean}
 			start := workflow.State{Issue: genIssue, Tree: genTree, Owner: genOwner, Generation: 3,
-				PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Repo: "acme/app", Number: 7,
+				PullRequest: workflow.PullRequest{Task: "a", State: workflow.PullRequestOpen, Repo: "acme/app", Number: 7,
 					Head: "h2", MergeState: workflow.MergeStateClean, Approval: workflow.Approval{Yes: true, Head: "h2"}},
 				Linked: []workflow.PullRequest{link},
 				Tasks:  []workflow.Task{{ID: "a", At: review + 1, Line: line, State: workflow.TaskRunning, Reruns: []int64{review}}},
@@ -5691,7 +5692,7 @@ func TestSavedReviewApprovalNeedsACompletionAgreesWithLean(t *testing.T) {
 			}
 			start := caseAt(place, false)
 			approval := workflow.Approval{Yes: true, Head: "h2"}
-			start.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Repo: "o/r", Number: 7, Head: "h2", Approval: approval}
+			start.PullRequest = workflow.PullRequest{Task: "a", State: workflow.PullRequestOpen, Repo: "o/r", Number: 7, Head: "h2", Approval: approval}
 			if c.name != "same head with GitHub vote" && !c.completed {
 				start.PullRequest.ResetWhy = "the head changed without a forward merge of main"
 			}
@@ -5753,7 +5754,7 @@ func TestLegacyMergeApprovalRecoveryAgreesWithLean(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			start := caseAt(6, true)
-			start.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Repo: "o/r", Number: 7, Head: "h2"}
+			start.PullRequest = workflow.PullRequest{Task: "a", State: workflow.PullRequestOpen, Repo: "o/r", Number: 7, Head: "h2"}
 			row := workflow.Row{Task: "a", Place: 4, Role: workflow.Reviewer, Commit: c.reviewed, Completed: 180,
 				Verdict: workflow.VerdictPass, Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: c.reviewed, Entry: 1}}
 			if c.voteOnly {
@@ -5888,7 +5889,7 @@ func TestForwardMergeWithoutReviewNeverRerunsAFinalPlaceAgreesWithLean(t *testin
 				{Phase: c.lastPhase, Role: workflow.Reviewer},
 			}
 			start.Rows, start.Runs = nil, nil
-			start.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Repo: "o/r", Number: 7, Head: "h2"}
+			start.PullRequest = workflow.PullRequest{Task: "a", State: workflow.PullRequestOpen, Repo: "o/r", Number: 7, Head: "h2"}
 			pr := start.PullRequest
 			pr.Head = "h3"
 			events := []workflow.Event{workflow.NewPullRequest(300, workflow.PullRequestEvent{
@@ -6012,7 +6013,7 @@ func TestOnMainReviewSettlementBindingAgreesWithLean(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			const id, roleClaim = "x", "v"
 			start := workflow.State{Issue: genIssue, Tree: genTree, Owner: genOwner, Generation: 3, Attests: true,
-				PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Repo: "o/r", Head: "x2", Number: 12},
+				PullRequest: workflow.PullRequest{Task: id, State: workflow.PullRequestOpen, Repo: "o/r", Head: "x2", Number: 12},
 				Tasks: []workflow.Task{{
 					ID: id, At: 2, State: workflow.TaskRunning, Wait: workflow.WaitAttestation,
 					PassedHead: "x1", JoinedHead: "x1", PassedHeadOnMain: true, PullState: workflow.PullRequestOpen, PullHead: "x2",
