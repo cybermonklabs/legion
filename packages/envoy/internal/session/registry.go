@@ -248,7 +248,7 @@ const DeliveryConsumer = "consumer"
 // not the durable's copy of a stored one (a core frame), whose stored copy the consumer holds
 // whatever its sequence.
 func (e SessionEntry) ConsumerHoldsStored(storedSeq uint64) bool {
-	return e.Delivery == DeliveryConsumer && (storedSeq == 0 || storedSeq >= e.ConsumerStart)
+	return e.Delivery == DeliveryConsumer && (storedSeq == 0 || storedSeq > e.ConsumerStart)
 }
 
 // HostOrMachine is the session's real machine for display: Host when the registering plugin
