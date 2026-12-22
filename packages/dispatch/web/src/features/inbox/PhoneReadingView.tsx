@@ -103,7 +103,7 @@ const STRIP_HEIGHT = 44;
 /** A scroll smaller than this moves the strip neither way: a finger's tremor is no intent. */
 const SCROLL_SLACK = 4;
 
-const readingControl = `bar-control ds-control inline-flex w-9 shrink-0 items-center justify-center rounded-md text-base outline-none focus-visible:ring-2 disabled:opacity-40 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
+const readingControl = `bar-control ds-control inline-flex w-9 shrink-0 items-center justify-center rounded-md text-base outline-none focus-visible:ring-2 disabled:opacity-40 pointer-coarse:size-11 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
 
 /** The phone reading view shows the selected item below its issue and navigation strip. */
 export function PhoneReadingView({
