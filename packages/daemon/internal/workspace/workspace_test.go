@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const testTimeout = 30 * time.Second
@@ -118,7 +119,7 @@ func runUnderAHomeOfThePackagesOwn(m *testing.M) int {
 			return 1
 		}
 	}
-	return m.Run()
+	return testwait.Run(m)
 }
 
 // setupEnvironment is the environment of a fixture command: fixtureenv.Isolated under the home

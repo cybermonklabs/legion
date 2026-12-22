@@ -19,7 +19,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv(buildChildEnv) == "main" {
 		os.Exit(Main(m))
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // waitGiveUpChildEnv tells a copy of this test binary that it runs a row's child (runFailingChild):

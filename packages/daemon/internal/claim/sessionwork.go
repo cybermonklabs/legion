@@ -37,8 +37,6 @@ const (
 //     supervise.Claim.LastTurnStart, which every turn moves, a turn started by an Envoy message or
 //     by a job's result included: such a turn moves no delivery, and it can start background
 //     work. It holds the round on WorkUnreported as on WorkRunning, until the round's own bound.
-//   - Working-copy adoption checks report freshness near the end of a turn. See
-//     internal/daemon's claimBackgroundWork for the adoption-specific rules.
 func ReadSessionWork(reportedAt, lastTurn time.Time, background bool) SessionWork {
 	switch {
 	case reportedAt.IsZero() || reportedAt.Before(lastTurn):

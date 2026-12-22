@@ -259,6 +259,7 @@ import { everyRowSkills } from "@legion/pi-shared/role-skills";
 import { dispatchCommandHead } from "@legion/pi-shared/shell-command";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import {
+  hostAgentRoster,
   type LiveAgentSession,
   liveAgentSession,
   liveSessionCompacting,
@@ -1165,6 +1166,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // The key this instance last published its session under, so a switch that changes the id or
   // the transcript path leaves no entry behind for a subagent to resolve (`src/envoy-session.ts`).
   let recordedSessionKey: string | undefined;
+  // This instance as the owner of what it publishes: its switch deletes only an entry it wrote, not
+  // one another top-level session wrote since under the same transcript.
+  const recordOwner = {};
   let heartbeatRegistered = false;
   // The session the host last announced it was leaving (`session_before_switch`,
   // `session_before_branch`) and why: read until the next pass sees where the host went, to learn
@@ -1378,11 +1382,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // Only a top-level instance reaches here — a subagent's session_start and switch events
     // return early — so this publishes the session this process registered, whatever moved the
     // id: a start, a switch, or the heartbeat's drift heal. The subagent instances in this
-    // process resolve it from their own transcript path as their reply address.
+    // process, on any thread, resolve it as their reply address (`resolveEnvoySession`).
     recordedSessionKey = recordEnvoySession({
       previousKey: recordedSessionKey,
       sessionFile: context.sessionManager.getSessionFile(),
       sessionID,
+      hostRoster: hostAgentRoster,
+      owner: recordOwner,
     });
     activeSessionContext = context;
     if (resetTurn) publishAgentStreamTurn(sessionID);
@@ -7228,11 +7234,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
    * the slash command passes because a session created lazily after `session_start` has moved
    * past the module copy. A `task` subagent took none: it registers nothing, so its own host
    * session id is an address no message can be delivered to, and the reachable session is the
-   * top-level one that spawned it, resolved from its transcript path
-   * (`resolveEnvoySession`). That resolves to `""` when this process cannot say which
-   * top-level session that is, and an empty address is what the caller reports and sends —
-   * naming an unrelated live session would send peers to a session that never spawned it. A hook
-   * that already asked the subagent check passes its answer as `subagent`, so it asks once.
+   * top-level one that spawned it, resolved from the host's roster or else its transcript path
+   * (`resolveEnvoySession`, which a subagent on a worker thread asks the main thread for). That
+   * resolves to `""` when this process cannot say which top-level session that is, and an empty
+   * address is what the caller reports and sends — naming an unrelated live session would send
+   * peers to a session that never spawned it. A hook that already asked the subagent check
+   * passes its answer as `subagent`, so it asks once.
    */
   const replyAddress = async (
     context: SessionIdentityContext,
@@ -7241,7 +7248,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   ): Promise<string> => {
     if (sessionID !== "") return liveSessionID || sessionID;
     if (!(subagent ?? (await isSubagent(context)))) return liveSessionID;
-    return resolveEnvoySession(context.sessionManager.getSessionFile());
+    return resolveEnvoySession(
+      context.sessionManager.getSessionFile(),
+      context.sessionManager.getSessionId()
+    );
   };
 
   pi.on("session_start", async (_event, context) => {
@@ -7497,11 +7507,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     // This session is about to deregister with the listener, so it stops being an address a
     // reply can reach: a subagent still running in this process must report none rather than
-    // name it, and a dead entry must not be what makes some other session ambiguous.
+    // name it.
     recordedSessionKey = recordEnvoySession({
       previousKey: recordedSessionKey,
       sessionFile: undefined,
       sessionID: "",
+      hostRoster: hostAgentRoster,
+      owner: recordOwner,
     });
     // The relay's unsettled frames go back to the listener before the connection drains.
     closeRelay();
@@ -8494,7 +8506,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 session_id: context.sessionManager.getSessionId(),
                 note:
                   address === ""
-                    ? "This session is a task subagent and registers no Envoy session of its own, and this process records no top-level session its transcript traces back to, so it has no reply address at all: say who you are in the message body, and reach the agent that spawned you with a write to its agent:// address."
+                    ? "This session is a task subagent and registers no Envoy session of its own, and no top-level session that spawned it and takes replies was found for it, so it has no reply address at all: say who you are in the message body, and reach the agent that spawned you with a write to its agent:// address."
                     : "This session is a task subagent and registers no Envoy session of its own; a reply to session_id reaches the agent that spawned it, which relays it with a write to your agent:// address. Your own envoy_publish never reaches that agent — use a write to its agent:// address for that hop.",
               }
             : undefined;

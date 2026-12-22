@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testwait"
 )
 
 // Env gives a Git child an owned home, a fixed identity and the fences, and no inherited
@@ -100,7 +102,7 @@ func Main(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		os.Exit(1)
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // Git runs git in repo and returns its standard output with the trailing newline removed. A
