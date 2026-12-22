@@ -184,7 +184,7 @@ func (s *Service) refusePageUpdate(info websocket.PeerUpdateInfo, err error) err
 	var actor any
 	if info.Context != nil {
 		if state, ok := info.Context.Value(connectionContextKey{}).(*connectionState); ok && state != nil {
-			connection, actor = state.id, state.actor
+			connection, actor = state.id, state.caller.Actor
 		}
 	}
 	block, typ, inserted, rule := refusalLogFields(err, pairs[0][0])
