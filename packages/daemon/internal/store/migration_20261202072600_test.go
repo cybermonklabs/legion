@@ -27,7 +27,7 @@ func refusedBy(err error, code, constraint string) bool {
 // laneKindsThroughOutboxKinds is the lane scan used at the historical task-copy boundary,
 // excluding kinds introduced after that schema. It is not the current daemon's kind catalog.
 func laneKindsThroughOutboxKinds() []record.OutboxKind {
-	later := []record.OutboxKind{record.OutboxKindAgentMessage, record.OutboxKindCapPrompt,
+	later := []record.OutboxKind{record.OutboxKindCapPrompt,
 		record.OutboxKindTaskPullRequestsClose, record.OutboxKindTaskCopyRemove, record.OutboxKindWaitDue,
 		record.OutboxKindPullRequestLinkRead, record.OutboxKindPullRequestBranchRead,
 		record.OutboxKindForwardMergeRead, record.OutboxKindCoreOutage, record.OutboxKindCorePoint, record.OutboxKindGatewayClass}
