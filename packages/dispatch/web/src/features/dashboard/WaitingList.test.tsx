@@ -51,10 +51,12 @@ const NAMES: DashboardNames = { excerptOf: () => "", published: NOTHING_PUBLISHE
 /** `items` on `page`, as Dashboard draws them with `names`: five at first, and five more at each
  *  press of the list's control (`onMore`). */
 function PagedList({
+  issue,
   items,
   names,
   page,
 }: {
+  issue: IssueDetails;
   items: readonly WaitingItem[];
   names: DashboardNames;
   page: DashboardPage;
@@ -63,7 +65,7 @@ function PagedList({
   return (
     <WaitingList
       drawn={drawn}
-      issue={ISSUE}
+      issue={issue}
       items={items}
       names={names}
       onMore={() => setDrawn((count) => count + WAITING_STEP)}
@@ -80,14 +82,15 @@ function PagedList({
 function drawList(
   items: readonly WaitingItem[],
   page: DashboardPage,
-  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  issue = ISSUE
 ) {
   const list = (shown: readonly WaitingItem[], names: DashboardNames) => (
     <MemoryRouter>
       <AppProviders client={client}>
         <FocusedNodeProvider>
           <NoTooltips>
-            <PagedList items={shown} names={names} page={page} />
+            <PagedList issue={issue} items={shown} names={names} page={page} />
           </NoTooltips>
           <FocusedProbe />
           <button type="button">a control elsewhere</button>
@@ -275,6 +278,54 @@ test("an approval on either Dashboard uses the issue's document without seeding 
       view.unmount();
       client.clear();
     }
+  }
+});
+
+test("a retired document with an open approval keeps its Dashboard card and actions without a stale chip", async () => {
+  const ask = asksOpenBody.find((row) => row.kind === "approval") as unknown as IssueAskRow;
+  const approval = ask.approval;
+  if (approval === undefined) throw new Error("the fixture has no approval request");
+  const documents = ISSUE.artifacts ?? [];
+  const cached = documents.find((document) => document.id === approval.artifact_id);
+  if (cached === undefined) throw new Error("the fixture has no matching live document");
+  // The issue read stops listing a retired document without closing its request.
+  const issue = {
+    ...ISSUE,
+    artifacts: documents.filter((document) => document.id !== approval.artifact_id),
+  };
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const view = drawList(
+    [
+      {
+        ask,
+        at: ask.created_at,
+        documents: approval.documents ?? [],
+        id: ask.id,
+        kind: "approval",
+      },
+    ],
+    "new",
+    client,
+    issue
+  );
+  try {
+    const card = within(screen.getByTestId(`dashboard-item-approval-${ask.id}`));
+    expect(await card.findByText(ask.question, { exact: true })).toBeInTheDocument();
+    expect(card.getByRole("link", { name: /spec\.md/ })).toBeVisible();
+    expect(card.getByRole("button", { name: "Show diff" })).toBeVisible();
+    expect(card.getByRole("radio", { name: /^Approve/ })).toBeVisible();
+    expect(card.getByRole("radio", { name: /^Request changes/ })).toBeVisible();
+    const row = screen.getByTestId(`dashboard-item-approval-${ask.id}`);
+    expect(row.querySelector("[data-request-state]")).toBeEmptyDOMElement();
+    expect(client.getQueryData(["artifact", approval.artifact_id])).toBeUndefined();
+    // Even a detail read cached before retirement must not put the stale chip back.
+    await act(async () => client.setQueryData(["artifact", cached.id], cached));
+    expect(row.querySelector("[data-request-state]")).toBeEmptyDOMElement();
+  } finally {
+    view.unmount();
+    client.clear();
   }
 });
 
