@@ -4,11 +4,7 @@ go_library(
     name = "linttest",
     srcs = ["linttest.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/internal/linttest",
-    # go_tree_srcs (packages/envoy/BUILD.bazel) names every go_library of the module.
-    visibility = [
-        "//packages/envoy:__pkg__",
-        "//packages/envoy/internal/lint:__subpackages__",
-    ],
+    visibility = ["//packages/envoy/internal/lint:__subpackages__"],
     deps = [
         "//packages/envoy/internal/lint/internal/report",
         "@org_golang_x_tools//go/analysis",

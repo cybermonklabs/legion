@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The five rules a `check` block carrying `ci_check` keeps, in the order CICheckRuleIn reads them.
@@ -426,21 +427,24 @@ func (r *settlementReconciliation) reconcileCICheckBlocks(
 // ciOKBaseline is the check blocks of the newest version of artifactID written before
 // contracts.CIOKEvidenceEnd, by block id as the rules read them, read through tx, and whether its
 // text reads back: none, read back, where the document has no version from before then, so each
-// ci_check naming ci-ok in it is one a write introduced.
+// ci_check naming ci-ok in it is one a write introduced. The text is read through the accessor
+// (versions.TextOf), and admitted by the schema version the version declares before its parse
+// (versions.Stored.Tree); a version this build does not admit reads back no more than one that
+// does not parse.
 func ciOKBaseline(ctx context.Context, tx pgx.Tx, artifactID string) (map[string]CheckAttributes, bool, error) {
-	var markdown string
+	var stored versions.Stored
 	err := tx.QueryRow(ctx, `
-		select coalesce(markdown, '') from artifact_versions
+		select coalesce(`+versions.TextOf("")+`, ''), coalesce(`+versions.SchemaVersionOf("")+`, 0) from artifact_versions
 		where artifact_id = $1::uuid and created_at < $2
 		order by number desc limit 1
-	`, artifactID, contracts.CIOKEvidenceEnd).Scan(&markdown)
+	`, artifactID, contracts.CIOKEvidenceEnd).Scan(&stored.Text, &stored.SchemaVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return map[string]CheckAttributes{}, true, nil
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("read document %s's newest version from before %s: %w", artifactID, contracts.CIOKEvidenceEnd.Format(time.RFC3339), err)
 	}
-	tree, err := pmdoc.ParseRendering(markdown)
+	tree, err := stored.Tree()
 	if err != nil {
 		return nil, false, nil
 	}

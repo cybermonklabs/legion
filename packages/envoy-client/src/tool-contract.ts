@@ -5,6 +5,7 @@ import {
   type ExpectsReply,
   type SchemaApi,
   type SchemaNode,
+  SHORT_TOPIC_NAMESPACES,
   SLACK_POST_TEXT_MAX,
   type ToolArgumentsShape,
   zodSchemaApi,
@@ -90,7 +91,8 @@ export const NOT_SENT_GUIDE =
   "be sent again later.";
 
 const TOPIC_GUIDE =
-  "Topic guide (all are under notifications.): agent.<session_id> (subscribe: own inbox); role.<role> " +
+  `Topic guide: envoy_subscribe and envoy_unsubscribe add notifications. before a literal namespace (${SHORT_TOPIC_NAMESPACES.join(", ")}) when it is omitted; the listener registers the full name. A wildcard first token is not accepted. ` +
+  "agent.<session_id> (subscribe: own inbox); notifications.role.<role> " +
   "(publish-to; holders claim via envoy_role_set). > matches one or more trailing tokens and does not " +
   "match the base subject. Envoy registers the concrete base when you subscribe to <subject>.>, so " +
   "the recommended default remains github.<owner>.<repo>.pr.<n>.>. <owner> and <repo> are one token " +
@@ -113,7 +115,9 @@ const TOPIC_GUIDE =
   "one copy on your own inbox for each conflicting head, payload kind merge_state with repo, number, url, head_sha, base_ref, mergeable " +
   "and confirmed_at). Other GitHub: issue.<n>, issue.<n>.comment, " +
   "issue.<n>.mention, mention, push.branch.<name>, push.tag.<name>, workflow.<file>.<action> (only " +
-  "runs without an associated PR); slack.<team>.<channel>.message|mention and " +
+  "runs without an associated PR), ci.<event>.<action> (a CI delivery's body whole, where the listener " +
+  "publishes CI copies; only a topic that names ci receives one: github.<owner>.<repo>.> does not, " +
+  "github.<owner>.<repo>.ci.> does); slack.<team>.<channel>.message|mention and " +
   "slack.<team>.<channel>.thread.<ts>.message|mention; ghostwispr.<session>.<kind>; " +
   "whatsapp.<phone>.<jid>.<kind>; envoy.exceptions.<original-topic>.";
 
@@ -260,7 +264,7 @@ export const envoyToolSpecs = [
   {
     name: "envoy_unsubscribe",
     description:
-      "Unsubscribe this session from Envoy topics, or remove all current subscriptions if topics are omitted. A subscription another plugin holds for this session's role stays, and the result lists it as kept.",
+      "Unsubscribe this session from Envoy topics, or remove all current subscriptions if topics are omitted. The same short and notifications.-prefixed forms accepted by envoy_subscribe are accepted here. A subscription another plugin holds for this session's role stays, and the result lists it as kept.",
     arguments: (schema) => ({ topics: schema.array(schema.string()).optional() }),
     operation: EnvoyToolOperation.unsubscribe,
   },
