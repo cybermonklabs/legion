@@ -679,15 +679,15 @@ func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err != nil {
 		return nil, nil, err
 	}
-	return e.mergesOfRunWithOwn(ctx, tx, issue, owns, reader)
+	return e.mergesOfRunWithOwn(ctx, tx, issue, owns, reader, false)
 }
 
 // mergesOfRunWithOwn is mergesOfRun over owns, the own pull requests of the tasks that merge as the
-// caller read them (record.Store.MergePullRequestRows), nil where the caller knows none counts. A
-// merged pull request of the set that is no own row counts only where a run of the plan named it,
-// when it is linked under an owner plan, or when it is a row of a task whose own row owns holds, so
-// a row a task's run did not select opens no check (ReviewSMQuality's Q1).
-func (e *Engine) mergesOfRunWithOwn(ctx context.Context, tx pgx.Tx, issue record.Issue, owns []record.PullRequest, reader string) ([]*record.PullRequest, *record.PullRequest, error) {
+// caller read them, nil where the caller knows none counts. An owner's plan counts only links
+// named by a run. A sole merge task with no implementation or own pull request can instead take
+// a linked merge without a run naming it (allowUnnamedLinks). Other rows of a task count only
+// where its own row counts and a run named the row.
+func (e *Engine) mergesOfRunWithOwn(ctx context.Context, tx pgx.Tx, issue record.Issue, owns []record.PullRequest, reader string, allowUnnamedLinks bool) ([]*record.PullRequest, *record.PullRequest, error) {
 	set, err := e.pullRequestSet(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, nil, err
@@ -735,7 +735,7 @@ func (e *Engine) mergesOfRunWithOwn(ctx context.Context, tx pgx.Tx, issue record
 			continue
 		}
 		switch {
-		case pr.Linked:
+		case pr.Linked && !allowUnnamedLinks:
 			ok, err := namedByRun(pr)
 			if err != nil {
 				return nil, nil, err
@@ -1281,9 +1281,10 @@ func (e *Engine) linkedMergeOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	return e.LinkedOnlyMerge(ctx, tx, s.issue)
 }
 
-// LinkedOnlyMerge reads the latest eligible linked merge of issue, if there is one.
+// LinkedOnlyMerge reads the latest eligible linked merge for the sole merge task after the caller
+// excludes any implementation step or own pull request. That task can take a link no run named.
 func (e *Engine) LinkedOnlyMerge(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.PullRequest, error) {
-	eligible, snapshot, err := e.mergesOfRunWithOwn(ctx, tx, issue, nil, "the merge snapshot")
+	eligible, snapshot, err := e.mergesOfRunWithOwn(ctx, tx, issue, nil, "the merge snapshot", true)
 	if err != nil {
 		return nil, err
 	}

@@ -709,7 +709,7 @@ func TestAProductionCheckStandsThroughUnreadReadsAndClosesOnAFail(t *testing.T) 
 		{name: "a later basis without ancestry", answer: dispatch.PassStandsYes, unread: true},
 		{name: "a later basis with the wrong bound pair", answer: dispatch.PassStandsYes, unread: true,
 			proof: []record.MergeAncestry{{Repo: waitRepo, Base: "main", RecordedMerge: waitLaterMerge, BasisMerge: waitRootMerge}}},
-		{name: "a proved later fail", answer: dispatch.PassStandsNo, reason: dispatch.PassStandsReasonFail,
+		{name: "a proved later fail", answer: dispatch.PassStandsNo, reason: dispatch.PassStandsReasonFail, unread: true,
 			proof: []record.MergeAncestry{{Repo: waitRepo, Base: "main", RecordedMerge: waitRootMerge, BasisMerge: waitLaterMerge}}},
 		{name: "a proved later Dispatch unknown", answer: dispatch.PassStandsUnknown, reason: dispatch.PassStandsReasonNotPlaced,
 			proof: []record.MergeAncestry{{Repo: waitRepo, Base: "main", RecordedMerge: waitRootMerge, BasisMerge: waitLaterMerge}}},
@@ -727,6 +727,14 @@ func TestAProductionCheckStandsThroughUnreadReadsAndClosesOnAFail(t *testing.T) 
 				t.Fatalf("unread after %s = %+v, want unread %t", tc.name, wait.Unread, tc.unread)
 			}
 			if tc.reason == dispatch.PassStandsReasonFail {
+				// The accepted fail closes the original check and starts a change that needs its own read.
+				if wait.EnteredGeneration != changeGeneration || wait.NextChange == nil || wait.NextChange.Generation != changeGeneration {
+					t.Fatalf("the wait after the proved fail = %+v, want the entry of unread change %d", wait, changeGeneration)
+				}
+				if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].kind != record.DefectKindCheck ||
+					rows[0].check != "c-after" || rows[0].carriedBy != changeGeneration {
+					t.Fatalf("the reasons after the proved fail = %+v, want c-after's fail carried by change %d", rows, changeGeneration)
+				}
 				if got.Open() || got.LookOpen || got.Outcome != record.CheckNotRun {
 					t.Fatalf("a proved later fail left the taken check %+v, want it closed not_run", got)
 				}
