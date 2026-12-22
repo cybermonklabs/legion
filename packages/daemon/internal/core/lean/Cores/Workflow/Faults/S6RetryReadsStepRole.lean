@@ -53,7 +53,7 @@ def judge (s : State) («at» : Core.Time) (r : Retry) : Restart :=
     else .rehold ti { (heldStart s t (stepWorker s t r.role) r.reason «at»).2.1 with
         claim := claimOf s t t.«at», role := step.role, task := t.id, place := t.«at», phase := step.phase, fresh := true }
       (heldStart s t (stepWorker s t r.role) r.reason «at»).1
-  else if !runsFreeAt s.tasks t.id t.«at» then
+  else if !freeTaskAt s.tasks t.id t.«at» then
     .refused 409 "PHASE_NOT_RESTARTED" (phaseNotRestartedWords r.role s.issue (stoodAt t))
   else if childrenHold { s, effects := [], «at» } t step.phase then .awaitChildren ti r.reason
   else if !(entryRun s.runs t.id t.«at» r.role).2 || (entryRun s.runs t.id t.«at» r.role).1.entry == 0 then

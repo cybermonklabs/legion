@@ -579,7 +579,7 @@ owe it, the end reaches no bound (`lostAtBound`; `LostWorkerStopped` states the 
 def LostWorkerOwed (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (t : Core.Time) (w : WorkerLost) (run : Run), lostRun s w = some run → s.lingers = false →
     s.outOfWorkflow = false → w.claim ≠ "" → run.entry ≠ 0 →
-    (entryRun s.runs run.task run.place w.role).1.entry = run.entry → runsFreeAt s.tasks run.task run.place = true →
+    (entryRun s.runs run.task run.place w.role).1.entry = run.entry → freeTaskAt s.tasks run.task run.place = true →
     (stepAt (s.tasks.getD (taskIndex s.tasks run.task).1 default) run.place).2 = true →
     (stepAt (s.tasks.getD (taskIndex s.tasks run.task).1 default) run.place).1.role = w.role →
     (owes s.owed w.claim run = true ∨ lostAtBound s t w run = false) →
@@ -594,7 +594,7 @@ point. -/
 def LostWorkerStopped (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (t : Core.Time) (w : WorkerLost) (run : Run), lostRun s w = some run → s.lingers = false →
     s.outOfWorkflow = false → w.claim ≠ "" → run.entry ≠ 0 →
-    (entryRun s.runs run.task run.place w.role).1.entry = run.entry → runsFreeAt s.tasks run.task run.place = true →
+    (entryRun s.runs run.task run.place w.role).1.entry = run.entry → freeTaskAt s.tasks run.task run.place = true →
     (stepAt (s.tasks.getD (taskIndex s.tasks run.task).1 default) run.place).2 = true →
     (stepAt (s.tasks.getD (taskIndex s.tasks run.task).1 default) run.place).1.role = w.role →
     owes s.owed w.claim run = false → lostAtBound s t w run = true →
@@ -614,7 +614,7 @@ theorem lost_worker_owed : LostWorkerOwed step := by
       · rw [hown] at h; exact absurd h (by decide)
       · exact h
     have hcond : (run.entry == 0 || (entryRun s.runs run.task run.place w.role).1.entry != run.entry ||
-        !runsFreeAt s.tasks run.task run.place || owes s.owed w.claim run ||
+        !freeTaskAt s.tasks run.task run.place || owes s.owed w.claim run ||
         !(stepAt (s.tasks.getD (taskIndex s.tasks run.task).1 default) run.place).2 ||
         (stepAt (s.tasks.getD (taskIndex s.tasks run.task).1 default) run.place).1.role != w.role) = false := by
       simp only [List.getD_eq_getElem?_getD] at hok hrole
@@ -655,7 +655,7 @@ theorem lost_worker_stopped : LostWorkerStopped step := by
   show (workerLost s t w).1.owed = s.owed ∧ (∃ f, (workerLost s t w).2 = [f] ∧ _) ∧
     ∃ n, (workerLost s t w).1.lostWorkers = _
   have hcond : (run.entry == 0 || (entryRun s.runs run.task run.place w.role).1.entry != run.entry ||
-      !runsFreeAt s.tasks run.task run.place || owes s.owed w.claim run ||
+      !freeTaskAt s.tasks run.task run.place || owes s.owed w.claim run ||
       !(stepAt (s.tasks.getD (taskIndex s.tasks run.task).1 default) run.place).2 ||
       (stepAt (s.tasks.getD (taskIndex s.tasks run.task).1 default) run.place).1.role != w.role) = false := by
     simp only [List.getD_eq_getElem?_getD] at hok hrole
