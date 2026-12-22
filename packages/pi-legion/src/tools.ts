@@ -1811,8 +1811,13 @@ export function createLegionTool(deps: {
             const issue = requiredString(parameters, operation, "issue");
             const task = namedTask(parameters, operation);
             const place = parameters.place;
-            if (place !== undefined && (typeof place !== "number" || !Number.isSafeInteger(place) || place < 1)) {
-              throw new Error("sign_off's place is the place of the acceptance step, a whole number from 1");
+            if (
+              place !== undefined &&
+              (typeof place !== "number" || !Number.isSafeInteger(place) || place < 1)
+            ) {
+              throw new Error(
+                "sign_off's place is the place of the acceptance step, a whole number from 1"
+              );
             }
             await retryWhileDaemonRestarts(
               "sign_off",
