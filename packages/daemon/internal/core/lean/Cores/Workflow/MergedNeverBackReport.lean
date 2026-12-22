@@ -265,7 +265,7 @@ theorem notMerged_of_fail {s : State} {r : Report} (hR : ¬ RefusedLater s r) (h
   · rfl
   · exfalso
     apply hR
-    refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_)))))
+    refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_))))
     have hO : Case.current s r = true ∧ AttestRules.OwnOnMain (Case.task s r) (Case.row s r) r := by
       simp only [Bool.or_eq_true, beq_iff_eq] at hs hv
       exact ⟨hC, hm, Or.inl ⟨hs, hv⟩⟩
@@ -322,8 +322,8 @@ theorem report_mfinishes_left {s : State} {t : Core.Time} {r : Report} (h : Take
   simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, g1, g2, g3, fc, l1,
-    l3, l4, l5, l6, l8, fwk, hlf]
+    Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, g1, g2, g3, fc,
+    l1, l3, l4, l5, l6, l8, fwk, hlf]
   repeat' (first | (intro _) | with_reducible apply mfinishes_ite)
   all_goals first | with_reducible apply mfinishes_settle | with_reducible apply mfinishes_settle'
   all_goals repeat' mreach_step
@@ -446,8 +446,7 @@ theorem mout_settle (s : State) (at_ : Core.Time) (hc : Rows.Contract s) : MOut 
   obtain ⟨r, hr, hk⟩ :=
     KeepsMerged.settleAttestations
     (KeepsMerged.releaseVerifying (KeepsMerged.refl { s, effects := [], «at» := at_ } hc.1)) hc.2.2
-  exact mout_keepsR hr (KeepsMerged.returnLacking (KeepsMerged.joinCarried (KeepsMerged.releaseHeldRetro
-    (KeepsMerged.endOverRuns hk))))
+  exact mout_keepsR hr (KeepsMerged.returnLacking (KeepsMerged.joinCarried (KeepsMerged.endOverRuns hk)))
 
 /-- The owner's sign-off (INFRA-6532 S4): a refusal writes no task, and otherwise the acceptance's row is written and the
 attestation settle runs, each of its rounds beginning with the sign-off pass. -/
@@ -521,7 +520,7 @@ theorem report_refuses_main {s : State} {t : Core.Time} {r : Report} (hJ : Workf
     (hall : ∀ id ∈ failureNames s r, onMain (taskOf s.tasks id).1 = true) :
     Refusal s r (report s t r) := by
   have hRL : RefusedLater s r := by
-    refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_)))))
+    refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_))))
     have fc : Case.current s r = true := hC
     have hg : s.attests = true ∧ isStepPlace (Case.task s r) (Case.task s r).«at» = true := by
       revert hn

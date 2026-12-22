@@ -6,10 +6,9 @@ import Cores.Workflow.ProgressEntryAttest
 INFRA-6532. The `Step.lean` functions that move a task (`enter`, `moveOn`, `returnInput`, `returnInputs`,
 `returnAttested`, `returnWork`), each with what it keeps of `InvAt` (`ProgressEntry.Keeps`) and `Grows`.
 
-- `enter`: under `NoHolds` no hold is taken (`holdsStart_free`); the task, re-read with the view it was written with,
-  accepts at an acceptance (an idle task at an acceptance carries it), waits for its busy agent (`waitAgent`), or enters
-  ready (`enterReady`). Its exemption leaves the list. Its holds (`holdRetro`, `awaitChildren`,
-  `rememberHeldRetroAgent`) only add effects and write tasks, so `enter` grows on every branch.
+- `enter`: under `NoHolds` no hold is taken (`holdsStart_free`); the task accepts at an acceptance,
+  waits for a busy agent, or enters ready. Its exemption leaves the list. A child hold adds effects
+  and writes the task, so `enter` grows on every branch.
 - `moveOn`: where the merge's gate holds the task, it waits for its attestation and carries it
   (`passAttested_held_keeps`, through `waitAttestation_keepsQ`); else at its line's end it is passed or done, waiting
   for nothing (carried), or it is put at its next place, a step since that place is not past its line's end
@@ -35,14 +34,6 @@ set_option linter.unusedSimpArgs false
 
 /-! ## `enter` -/
 
-theorem grows_holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (n : Notice) :
-    Grows st (holdRetro st ti t hold n) := by
-  unfold holdRetro
-  simp only [Id.run_bind, Id.run_pure]
-  split
-  · exact ((grows_putTask _ _ _).trans (grows_tellEnded _ _)).trans (grows_emit _ _)
-  · exact (grows_putTask _ _ _).trans (grows_tellEnded _ _)
-
 theorem grows_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
     {reason : String} {kids : List OpenChild} : Grows st (awaitChildren st ti t mb c n reason kids) := by
   unfold awaitChildren
@@ -50,29 +41,15 @@ theorem grows_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c
   repeat' split
   all_goals exact ((grows_of_eq rfl rfl).trans (grows_emit _ _)).trans (grows_emit _ _)
 
-theorem grows_rememberHeldRetroAgent (st : Stepping) (task : String) :
-    Grows st (rememberHeldRetroAgent st task) := by
-  unfold rememberHeldRetroAgent
-  simp only [Id.run_bind, Id.run_pure]
-  repeat' split
-  all_goals first
-    | exact Grows.refl _
-    | exact grows_rememberRunningAgent _ _ _ _
-
 theorem grows_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) {reason : String} :
     Grows st (holdsStart st t mb c n reason).2 := by
-  cases hr : (retroHoldOf st.s t).2
-  · cases hc : childrenHold st t n.phase
-    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure]
-      split
-      · exact grows_putTask _ _ _
-      · exact Grows.refl _
-    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure]
-      exact grows_awaitChildren _ _ _ _ _ _
-  · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure]
-    split
-    · exact grows_holdRetro _ _ _ _ _
-    · exact (grows_tellEnded _ _).trans (grows_awaitChildren _ _ _ _ _ _)
+  unfold holdsStart
+  dsimp only
+  split
+  · exact (grows_tellEnded _ _).trans (grows_awaitChildren _ _ _ _ _ _)
+  · split
+    · exact grows_awaitChildren _ _ _ _ _ _
+    · exact Grows.refl _
 
 theorem grows_enterRest (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
     (fresh : Bool := false) : Grows st (enterRest st t mb c reason n fresh) := by
@@ -95,7 +72,7 @@ theorem grows_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
     (grows_clearSignOff _ t)).trans
     (grows_holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c n (reason := reason))
   split
-  · exact h1.trans (grows_rememberHeldRetroAgent _ _)
+  · exact h1
   · exact h1.trans (grows_enterRest _ _ _ _ _ _ _)
 
 /-- The busy read is false at a merge (`agentBusyUnder`, `Step.lean:186-187`): the core waits for no merge's agent. -/
@@ -152,38 +129,19 @@ theorem enter_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P 
   have hc := (invAt_iff.mp hI).1
   have hN := hc.contract.nodup
   have hti : taskIndex st.s.tasks t.id = (i, true) := by rw [← ht]; exact C5Frames.taskIndex_nodup hN hi
-  obtain ⟨-, hbn, hrs, hoc, -⟩ := hc.noHolds
+  obtain ⟨hbn, hoc, -⟩ := hc.noHolds
   have hF : Keeps P (clearSignOff (forgetRunningAgent st t.id) t) :=
     (forgetRunningAgent_keeps (Or.inr hI) t.id).fr (fr_clearSignOff _ t)
   have hFt : (clearSignOff (forgetRunningAgent st t.id) t).s.tasks = st.s.tasks := by
     rw [clearSignOff_tasks]; exact SettleFrame.forgetRunningAgent_tasks _ _
   obtain ⟨ra, rows, hra⟩ := clearSignOff_forget_eq st t
   have hgone := forgetRunningAgent_gone st t.id hc.contract.parts.2.1 hc.occupants.1
-  have hH := fr_holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c n (reason := reason) (by rw [hra]; exact hbn)
-    (by rw [hra]; exact hrs) (by rw [hra]; exact hoc) (by rw [hFt, hti]; dsimp only; rw [ht])
-  rw [enter_eq st t mb c reason n fresh]
-  dsimp only
-  rw [hH.1]
+  have hH := holdsStart_free (clearSignOff (forgetRunningAgent st t.id) t) t mb c n (reason := reason)
+    (by rw [hra]; exact hbn) (by rw [hra]; exact hoc)
+  rw [enter_eq st t mb c reason n fresh, hH]
   simp only [Bool.false_eq_true, ↓reduceIte]
-  have hKH : Keeps P (holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c n reason).2 := hF.fr hH.2
-  have hSH := hH.2.1
-  generalize (holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c n reason).2 = H at hKH hSH ⊢
-  have hvH : H.s.tasks.map view = st.s.tasks.map view := by rw [hSH.tasks, hFt]
-  have htiH : taskIndex H.s.tasks t.id = (i, true) := by
-    rw [C5Frames.taskIndex_ids (ids_of_view hvH) t.id]; exact hti
-  rw [htiH]
-  dsimp only
-  have hv : view (H.s.tasks.getD i default) = view t := by rw [view_getD hvH i, ht]
-  obtain ⟨hid, hl, -, hat, hst, hwt, -⟩ := view_eq hv
-  have hiH : i < H.s.tasks.length := by rw [length_of_view hvH]; exact hi
-  have hrH : H.s.runningAgents = (forgetRunningAgent st t.id).s.runningAgents :=
-    hSH.running.trans (clearSignOff_runningAgents _ _)
-  refine enterRest_keeps hKH hiH rfl (by rw [hst]; exact hrun) (by rw [hwt]; exact hw)
-    (by rw [Rows.stepAt_congr hl, hat]; exact hstep) (by rw [hid, hat]; exact hP) ?_ (by rw [hid]; exact hPQ)
-    mb c reason n fresh
-  intro _ o ho
-  rw [hid]
-  exact hgone o (hrH ▸ ho)
+  exact enterRest_keeps hF (by rw [hFt]; exact hi) (by rw [hFt]; exact ht) hrun hw hstep hP
+    (fun _ o ho => hgone o (clearSignOff_runningAgents _ _ ▸ ho)) hPQ mb c reason n fresh
 
 /-! ## Int64 facts of a place -/
 
@@ -307,7 +265,7 @@ theorem waitAttestation_keepsQ {P Q : List (String × Int64)} {st : Stepping} (h
     refine putTask_keeps h2 (by rw [hmt]; exact hi) _ (by rw [hmt, hT]) (by rw [hmt, hT]) (by rw [hmt, hT]) ?_ ?_ ?_
       ?_ ?_
     · intro _
-      refine ⟨?_, ?_, ?_⟩ <;> (dsimp only; rw [hrun]; decide)
+      constructor <;> dsimp only <;> rw [hrun] <;> decide
     · intro hs
       dsimp only at hs
       rw [hrun] at hs
@@ -515,7 +473,7 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
       refine putTask_keeps (forgetRunningAgent_keeps (Or.inr hIB) T'.id) (by rw [hFt]; exact hiL) _
         (by rw [hgetF]) (by rw [hgetF]) (by rw [hgetF]) ?_ ?_ ?_ ?_ ?_
       · intro _
-        refine ⟨?_, ?_, ?_⟩ <;> dsimp only <;>
+        constructor <;> dsimp only <;>
           rcases doneState_cases B.s T' with ⟨hd, -⟩ | hd <;> rw [hd] <;> decide
       · exact fun _ => ⟨hend, hlen0⟩
       · intro _ o ho hid
@@ -552,7 +510,7 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
         refine putTask_keeps hL hiL _ (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) ?_ ?_ ?_ ?_
           (Or.inl ⟨List.mem_cons_self, by dsimp only; rw [hw']; decide⟩)
         · intro _
-          refine ⟨?_, ?_, ?_⟩ <;>
+          constructor <;>
             (dsimp only; rw [hst', hrunT.1]; decide)
         · exact always_of_ne (by dsimp only; rw [hst', hrunT.1]; decide)
         · intro _ _ _ _
@@ -774,7 +732,7 @@ theorem inputTail_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
       (fun _ _ _ _ => Or.inl ⟨⟨hrun, hw⟩, hstep⟩) (fun x hx _ => List.mem_cons_of_mem _ hx)
       (Or.inl ⟨List.mem_cons_self, by rw [hw]; decide⟩)
     intro _
-    exact ⟨by rw [hrun]; decide, by rw [hrun]; decide, by rw [hrun]; decide⟩
+    constructor <;> rw [hrun] <;> decide
   refine enter_keeps hK1 (by simpa [putTask] using hk) (getD_putTask_self hk input) hrun hw hstep
     List.mem_cons_self ?_ true carried "" default
   intro x hx hne
@@ -1039,7 +997,7 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
       refine putTask_keeps hLv hiL _ (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) ?_ ?_ ?_
         (fun x hx _ => List.mem_cons_of_mem _ hx) (Or.inl ⟨List.mem_cons_self, by dsimp only; decide⟩)
       · intro _
-        refine ⟨?_, ?_, ?_⟩ <;> (dsimp only; rw [hT.1]; decide)
+        constructor <;> dsimp only <;> rw [hT.1] <;> decide
       · exact always_of_ne (by dsimp only; rw [hT.1]; decide)
       · intro _ _ _ _
         exact Or.inl ⟨⟨hT.1, rfl⟩, htarget⟩
@@ -1060,14 +1018,8 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
 
 /-! ## The axioms check -/
 
-/-- info: 'Workflow.ProgressEntry.grows_holdRetro' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grows_holdRetro
 /-- info: 'Workflow.ProgressEntry.grows_awaitChildren' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms grows_awaitChildren
-/--
-info: 'Workflow.ProgressEntry.grows_rememberHeldRetroAgent' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms grows_rememberHeldRetroAgent
 /-- info: 'Workflow.ProgressEntry.grows_holdsStart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms grows_holdsStart
 /-- info: 'Workflow.ProgressEntry.grows_enterRest' depends on axioms: [propext, Classical.choice, Quot.sound] -/

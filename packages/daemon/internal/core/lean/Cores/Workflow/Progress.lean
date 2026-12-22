@@ -259,16 +259,8 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   | notice {t : Task} (n : Notice) : NoticeOwed s t n → reaches n → NextMove reaches s t
   /-- M8 -/
   | mergeQueued {t : Task} : MergeQueued s t → NextMove reaches s t
-  /-- M9 (R7): a task that has not started, whose every need is done, in a tree that does not linger: the engine starts
-  it (`startReady`, `workflow/tasks.go:96`), after each move of a task past its last step (`runReady`,
-  `corerun/workflowcore/carry.go:703-724`), at the gate's opening and at a new plan version. While the tree lingers the
-  engine starts nothing (the line skips a lingering member, `record/project.go:2101`; a new plan version returns at
-  `workflow/plan_given.go:274-277`; the core's work points do nothing, `C5Points.lean`): its move is the linger's end,
-  which the p-core-holds split takes (a linger is `NoHolds`' first hold). `gateOpened`'s own early return on a lingering
-  tree (`workflow/engine_phase_start.go:438-440`) never fires: its one caller, admission's first-phase promotion, admits
-  only an admitted, live, unlingering member with its gate open (`firstPhaseStartsNow`, `record/project.go:1981-1983,
-  2096-2106`; the same on main 6ad3bb3e, `engine_phase_start.go:425-427`, `project.go:2074, 2078`). -/
-  | startReady {t : Task} : s.lingers = false → Unstarted t → (∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
+  /-- M9 (R7): a task that has not started and whose every need is done can start (`workflow/tasks.go`, `startReady`). -/
+  | startReady {t : Task} : Unstarted t → (∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
       NextMove reaches s t
   /-- The verifying holds it (LEGION's rule and ruling (a)): it passed, or runs and waited for its
   attestation, and now waits for the verifying that holds its rejoin or its return (`WaitVerifying`, Go's
@@ -392,15 +384,15 @@ def Contract (s : State) : Prop :=
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
 
-/-! ## No hold: the holds R29, R41 and R42 forbid (#10082) -/
+/-! ## Holds forbidden by R29 and R42 -/
 
-/-- The tree does not linger, no issue beneath, resting root or open child can hold a move, and no
-task is held or awaits children. A start parked while a task awaits children is excluded by the task
-state, not by a second hold on its waiter. `ProgressFinal.lean` splits on this predicate at the first
-state and after each write; the top-level progress statement does not assume it. -/
+/-- No issue beneath or open child can hold a move, and no task is held or awaits children.
+A start parked while a task awaits children is excluded by the task state, not by a second
+hold on its waiter. `ProgressFinal.lean` splits on this predicate at the first state and
+after each write; the top-level progress statement does not assume it. -/
 def NoHolds (s : State) : Prop :=
-  s.lingers = false ∧ s.beneath = [] ∧ s.resting = [] ∧ s.openChildren = [] ∧
-    ∀ t ∈ s.tasks, t.state ≠ TaskHeld ∧ t.state ≠ TaskHeldForChildren ∧ t.state ≠ TaskAwaitingChildren
+  s.beneath = [] ∧ s.openChildren = [] ∧
+    ∀ t ∈ s.tasks, t.state ≠ TaskHeld ∧ t.state ≠ TaskAwaitingChildren
 
 /-! ## What a task carries from one fact to the next -/
 
@@ -740,7 +732,7 @@ theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬
   | notice _ hn _ => cases hn <;> exact hI ‹Idle t›
   | mergeQueued hm => exact hI hm.1
   | needsWait hu _ _ _ _ => exact hI hu.idle
-  | startReady _ hu _ => exact hI hu.idle
+  | startReady hu _ => exact hI hu.idle
   | heldByVerifying hw hv => exact hV ⟨hw, hv⟩
 
 end Progress

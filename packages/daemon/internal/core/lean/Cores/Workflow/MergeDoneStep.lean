@@ -373,8 +373,8 @@ theorem report_rfinishes_left {s : State} {t : Core.Time} {r : Report} (h : Take
   simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, g1, g2, g3, fc, l1,
-    l3, l4, l5, l6, l8, fwk, hlf]
+    Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, g1, g2, g3, fc,
+    l1, l3, l4, l5, l6, l8, fwk, hlf]
   repeat' (first | (intro _) | with_reducible apply rfinishes_ite)
   all_goals first | with_reducible apply rfinishes_settle | with_reducible apply rfinishes_settle'
   all_goals repeat' rreach_step
@@ -655,9 +655,9 @@ theorem step_mainOut (s : State) (e : Event) (hc : Rows.Contract s) (hm : MergeC
   by_cases h8 : (e.kind == EventSettle) = true
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
-    exact mainOut_of (KeepsMain.returnLacking (KeepsMain.joinCarried (KeepsMain.releaseHeldRetro
+    exact mainOut_of (KeepsMain.returnLacking (KeepsMain.joinCarried
       (KeepsMain.endOverRuns (KeepsMain.settleAttestations
-        (KeepsMain.releaseVerifying (hk e.«at»)))))))
+        (KeepsMain.releaseVerifying (hk e.«at»))))))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

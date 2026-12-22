@@ -4262,13 +4262,45 @@ func stepCases() []stepCase {
 			check:  firstStartGuardRejoined,
 		},
 		{
+			name: "ended_current_entry_refused_without_spending",
+			start: func() workflow.State {
+				s := caseAt(3, false)
+				s.Runs[2].Ended = true
+				return s
+			}(),
+			events: []workflow.Event{workflow.NewReport(200, testerPass)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if e := effects[0]; len(e) != 1 || e[0].Kind != workflow.EffectRefuse ||
+					e[0].Refuse.Status != 409 || e[0].Refuse.Code != "HANDOFF_NOT_CURRENT_STEP" {
+					t.Fatalf("want one 409 HANDOFF_NOT_CURRENT_STEP refusal, got %+v", e)
+				}
+				if s := states[0]; s.Tasks[0].At != 3 || !reflect.DeepEqual(s.Applied, caseAt(3, false).Applied) {
+					t.Fatalf("refused report moved the task or spent its key: place=%d, applied=%+v", s.Tasks[0].At, s.Applied)
+				}
+			},
+		},
+		{
+			name:   "unended_current_entry_advances",
+			start:  caseAt(3, false),
+			events: []workflow.Event{workflow.NewReport(200, testerPass)},
+			check: func(t *testing.T, states []workflow.State, _ [][]workflow.Effect) {
+				if at := states[0].Tasks[0].At; at != 4 {
+					t.Fatalf("live tester report left the task at %d, want 4", at)
+				}
+			},
+		},
+		{
 			// LEGION 2026-12-18 17:14Z, the copy's Faults/LateReportTaken.lean controls: the review returned a, then
 			// a's own pull request merged, then c's reviewer reports at c1 with its row uncompleted (late). Main takes
 			// such a report (workflow/attestation.go:43-45 at 689380f4), and so does the narrowed row 7
 			// (attest.go's !late): the step records it, refusing nothing, and the copy answers the rest of its
 			// effects. A Go whose row 7 reads no late (3e5132c7) refuses it FAILED_INPUTS_ON_MAIN.
-			name:   "late_report_of_merged_input_taken",
-			start:  lateReportOfMergedInput(false),
+			name: "ended_current_late_review_of_merged_input_taken",
+			start: func() workflow.State {
+				s := lateReportOfMergedInput(false)
+				s.Runs[1].Ended = true
+				return s
+			}(),
 			events: []workflow.Event{workflow.NewReport(200, lateReviewReport())},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				stepped := false
@@ -4970,12 +5002,13 @@ func stepCases() []stepCase {
 			// at its owner's acceptance, unsigned, and its reviewer's late report of reviewing, its claim and entry matching,
 			// is taken. The reviewer's row completes; the acceptance stays unsigned and the task stays there. A guard on
 			// the task's or issue's standing alone would refuse this report.
-			name: "late_review_report_at_acceptance",
+			name: "ended_historical_review_report_at_acceptance",
 			start: func() workflow.State {
 				s := caseSignedOff()
 				s.Rows = s.Rows[:len(s.Rows)-1]
 				s.Rows[len(s.Rows)-1] = workflow.Row{Task: "a", Place: 4, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer),
 					Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}}
+				s.Runs[3].Ended = true
 				return s
 			}(),
 			events: []workflow.Event{workflow.NewReport(300, caseReviewer())},
@@ -5272,6 +5305,29 @@ func stepCases() []stepCase {
 				}
 				if a := states[0].Tasks[0]; a.State != workflow.TaskAwaitingChildren || a.At != 3 {
 					t.Errorf("the retry left task a %s at %d, want awaiting its children at 3", a.State, a.At)
+				}
+			},
+		},
+		retryFromAcceptedWithChild(workflow.Retro, false),
+		retryFromAcceptedWithChild(workflow.Merging, false),
+		retryFromAcceptedWithChild(workflow.Retro, true),
+		{
+			name: "ended_late_review_carries_record_before_rejoin",
+			start: func() workflow.State {
+				s := lateReportOfMergedInput(false)
+				s.Tasks[0].PullState = workflow.PullRequestOpen
+				s.Runs[1].Ended = true
+				return s
+			}(),
+			events: []workflow.Event{workflow.NewReport(200, lateReviewReport())},
+			check: func(t *testing.T, _ []workflow.State, effects [][]workflow.Effect) {
+				late, joined := false, false
+				for _, e := range effects[0] {
+					late = late || e.Kind == workflow.EffectLateReview && e.Late.Report.Record == "rec-rev"
+					joined = joined || e.Kind == workflow.EffectJoin && e.Join.Task == "c" && e.Join.Attempt == 2
+				}
+				if !late || !joined {
+					t.Fatalf("want the late review's record and a rejoin, got %+v", effects[0])
 				}
 			},
 		},
@@ -5600,6 +5656,30 @@ func childOpenAt3() workflow.State {
 	s := s6Witness(3)
 	s.OpenChildren = []workflow.OpenChild{{Key: "L-11", Status: "backlog"}}
 	return s
+}
+
+func retryFromAcceptedWithChild(from workflow.Phase, ended bool) stepCase {
+	s := childOpenAt3()
+	s.Runs[2].From, s.Runs[2].Ended = from, ended
+	return stepCase{
+		name:   fmt.Sprintf("retry_from_%s_with_child_ended_%t", from, ended),
+		start:  s,
+		events: []workflow.Event{workflow.NewRetry(200, workflow.Retry{Role: workflow.Tester, Claim: "t", Reason: "again"})},
+		check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+			task := states[0].Tasks[0]
+			if ended {
+				wantKinds(t, "the ended entry has no exemption", effects[0], workflow.EffectAwaitChildren, workflow.EffectNotice)
+				if task.At != 3 || task.State != workflow.TaskAwaitingChildren {
+					t.Fatalf("the ended entry must await children at place 3, got %+v", task)
+				}
+				return
+			}
+			wantKinds(t, "the open entry retains its exemption", effects[0], workflow.EffectOweEntry, workflow.EffectOpen)
+			if owe := effects[0][0].Owe; owe.Entry != 1 || owe.Place != 3 || task.State != workflow.TaskRunning {
+				t.Fatalf("the retry must reowe the open entry 1 at place 3, got %+v and %+v", owe, task)
+			}
+		},
+	}
 }
 
 // childHeldBack is the tester's move back of task a to implementing, with its reason.
@@ -6909,7 +6989,7 @@ func TestS4SeedsAgreeWithLean(t *testing.T) {
 // any seed-<n> file a finding of the run targets added (cores.bzl): the first seed from stepSeedBase of
 // each of genShapes, in its order, so the fuzzer starts from every shape and spends its time on new
 // inputs, the fixed seeds being TestStepAgreesWithLean's.
-var fuzzSeeds = []uint64{6534, 6532, 6533, 6539, 6563, 6555, 6540, 6544}
+var fuzzSeeds = []uint64{6532, 6533, 6544, 6543, 6561, 6551, 6540, 6550}
 
 func FuzzStepAgreesWithLean(f *testing.F) {
 	requireLean(f)

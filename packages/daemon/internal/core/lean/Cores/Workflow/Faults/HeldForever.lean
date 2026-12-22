@@ -47,14 +47,13 @@ theorem forever_at (e : Event) : foreverAt e (heldAt e) e = foreverOut e := by
   simp only [foreverAt, and_self, ↓reduceIte]
 
 /-- The facts the refutations read, at the event `e`: it is own at `heldAt e` and names task `a`, at index 0, which is
-held at `h2` (judged: implementing, its steps not passed, its implementer's row holding the completion); the tree does
-not linger; the pull request is merged or closed, and settled against `h2`; the task's work is not on main (LEGION
+held at `h2` (judged: implementing, its steps not passed, its implementer's row holding the completion).
+The pull request is merged or closed and settled against `h2`; the task's work is not on main (LEGION
 20:12Z: neither is `a` on main nor did the pull request merge to main); the plant's answer is not the refusal, and
 leaves `a` no next move. -/
 def Facts (e : Event) : Prop :=
   PullRequestRules.Own (heldAt e) e.pullRequest ∧ PullRequestRules.namedTask (heldAt e) e.pullRequest = some 0 ∧
     PullRequestRules.Judged ((heldAt e).tasks.getD 0 default) (stepRow (heldAt e) ((heldAt e).tasks.getD 0 default)) ∧
-    (heldAt e).lingers = false ∧
     (e.pullRequest.pullRequest.state = PullRequestMerged ∨ e.pullRequest.pullRequest.state = PullRequestClosed) ∧
     PullRequestRules.SettledAt e.pullRequest.pullRequest (stepRow (heldAt e) ((heldAt e).tasks.getD 0 default)).commit ∧
     ¬ PullRequestRules.WorkOnMain ((heldAt e).tasks.getD 0 default) e.pullRequest ∧
@@ -71,8 +70,8 @@ theorem facts : Facts mergeEvent ∧ Facts closeEvent := by
 theorem refutes_ends_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) (hf : Facts e) :
     ¬ HoldEndsRule (foreverAt e) := by
   intro h
-  obtain ⟨ho, hn, hJ, hl, hm, hS, hW, hne, -⟩ := hf
-  have h1 := h (heldAt e) 300 e.pullRequest 0 ho hn hJ hl hm
+  obtain ⟨ho, hn, hJ, hm, hS, hW, hne, -⟩ := hf
+  have h1 := h (heldAt e) 300 e.pullRequest 0 ho hn hJ hm
   rw [← he, forever_at, RoundRules.ite_t hS, RoundRules.ite_f hW] at h1
   exact hne h1
 
@@ -80,11 +79,11 @@ theorem refutes_ends_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) 
 theorem refutes_rule_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) (hk : e.kind = EventPullRequest)
     (hf : Facts e) : ¬ PullRequestEventRule (foreverAt e) := by
   intro h
-  obtain ⟨ho, hn, hJ, hl, hm, hS, hW, hne, -⟩ := hf
+  obtain ⟨ho, hn, hJ, hm, hS, hW, hne, -⟩ := hf
   have hs : step (heldAt e) (NewPullRequest 300 e.pullRequest) =
       PullRequestRules.refused (heldAt e) 300 e.pullRequest 0 ((heldAt e).tasks.getD 0 default)
         (stepRow (heldAt e) ((heldAt e).tasks.getD 0 default)) := by
-    rw [hold_ends_rule (heldAt e) 300 e.pullRequest 0 ho hn hJ hl hm, RoundRules.ite_t hS, RoundRules.ite_f hW]
+    rw [hold_ends_rule (heldAt e) 300 e.pullRequest 0 ho hn hJ hm, RoundRules.ite_t hS, RoundRules.ite_f hW]
   have h1 := h (heldAt e) e hk
   rw [← pull_request_event_rule (heldAt e) e hk, forever_at, he] at h1
   exact hne (h1.trans hs)
@@ -93,8 +92,8 @@ theorem refutes_rule_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) 
 theorem refutes_next_move_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) (hf : Facts e) :
     ¬ NextMoveAfterEnd (foreverAt e) := by
   intro h
-  obtain ⟨ho, hn, hJ, hl, -, hS, hW, -, hno⟩ := hf
-  have h1 := h (heldAt e) 300 e.pullRequest 0 ho hn hJ hl hS hW
+  obtain ⟨ho, hn, hJ, -, hS, hW, -, hno⟩ := hf
+  have h1 := h (heldAt e) 300 e.pullRequest 0 ho hn hJ hS hW
   rw [← he, forever_at] at h1
   exact hno h1
 

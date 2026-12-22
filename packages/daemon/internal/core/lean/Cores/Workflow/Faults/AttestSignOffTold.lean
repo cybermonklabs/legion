@@ -21,7 +21,7 @@ open SignOffRules SettlePasses Acceptance.Settle
 
 /-- `settlePass` with the move's notice read by `endingOf`. -/
 def settleAttestationsTold (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests then
     return st
   let mut st := finishAttested st
   let settled := st.s
@@ -53,7 +53,8 @@ def settleAttestationsTold (st : Stepping) : Stepping := Id.run do
     let (ended, worked) := endingOf st.s t step.phase row entry
     st := acceptedMove step.phase t st.effects.length
       (moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                      verdict := row.verdict, summary := row.summary, body := row.report } ended worked)
+                      verdict := row.verdict, summary := row.summary, body := row.report,
+                      record := row.record } ended worked)
   return st
 
 /-- Task `a` of an attesting plan waits for attestation at its owner's acceptance (place 3), signed off, on a line

@@ -242,21 +242,21 @@ structure Same (a b : State) : Prop where
   architect : b.ownArchitect = a.ownArchitect
   running : b.runningAgents = a.runningAgents
   known : b.runningAgentsKnown = a.runningAgentsKnown
-  lingers : b.lingers = a.lingers
   beneath : b.beneath = a.beneath
-  resting : b.resting = a.resting
   children : b.openChildren = a.openChildren
   runs : b.runs = a.runs
   entries : b.entries = a.entries
 
 theorem Same.refl (a : State) : Same a a :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  by constructor <;> rfl
 
 theorem Same.trans {a b c : State} (h1 : Same a b) (h2 : Same b c) : Same a c :=
-  ⟨h2.1.trans h1.1, h2.2.trans h1.2, h2.3.trans h1.3, h2.4.trans h1.4, h2.5.trans h1.5, h2.6.trans h1.6,
-    h2.7.trans h1.7, h2.8.trans h1.8, h2.9.trans h1.9, h2.10.trans h1.10, h2.11.trans h1.11, h2.12.trans h1.12,
-    h2.13.trans h1.13, h2.14.trans h1.14, h2.15.trans h1.15, h2.16.trans h1.16, h2.17.trans h1.17,
-    h2.18.trans h1.18⟩
+  ⟨h2.tasks.trans h1.tasks, h2.owed.trans h1.owed, h2.openRuns.trans h1.openRuns,
+    h2.generation.trans h1.generation, h2.prState.trans h1.prState, h2.prBase.trans h1.prBase,
+    h2.closeHeld.trans h1.closeHeld, h2.attests.trans h1.attests, h2.waiters.trans h1.waiters,
+    h2.architect.trans h1.architect, h2.running.trans h1.running, h2.known.trans h1.known,
+    h2.beneath.trans h1.beneath, h2.children.trans h1.children, h2.runs.trans h1.runs,
+    h2.entries.trans h1.entries⟩
 
 /-- A held start's validity reads, of the state, its generation, the owner's architect and the view of the task of the
 wait's id. -/
@@ -484,14 +484,14 @@ theorem tasksContract_key {a b : State} (ht : b.tasks.map key3 = a.tasks.map key
     exact ⟨w, hw, hwid.trans hvid⟩
 
 theorem noHolds_tasks {a b : State} (ht : b.tasks.map view = a.tasks.map view)
-    (hl : b.lingers = a.lingers) (hb : b.beneath = a.beneath) (hr : b.resting = a.resting)
+    (hb : b.beneath = a.beneath)
     (hc : b.openChildren = a.openChildren) (h : NoHolds a) : NoHolds b := by
-  obtain ⟨h1, h2, h3, h4, h5⟩ := h
-  refine ⟨hl ▸ h1, hb ▸ h2, hr ▸ h3, hc ▸ h4, fun u hu => ?_⟩
+  obtain ⟨h2, h3, h4⟩ := h
+  refine ⟨hb ▸ h2, hc ▸ h3, fun u hu => ?_⟩
   obtain ⟨t, htm, hv⟩ := mem_of_view ht hu
   obtain ⟨-, -, -, -, hst, -⟩ := view_eq hv
   rw [← hst]
-  exact h5 t htm
+  exact h4 t htm
 
 theorem occupants_tasks {a b : State} (ht : b.tasks.map view = a.tasks.map view)
     (hr : b.runningAgents = a.runningAgents) (h : Occupants a) : Occupants b := by
@@ -560,7 +560,7 @@ theorem contract0_of {a b : State} (h : Contract0 a) (ht : b.tasks.map view = a.
 theorem core_same {P : List (String × Int64)} {a b : State} (hS : Same a b) (h : Core P a) : Core P b where
   contract := contract0_of h.contract hS.tasks hS.known hS.waiters hS.owed hS.openRuns hS.generation hS.runs
     hS.entries
-  noHolds := noHolds_tasks hS.tasks hS.lingers hS.beneath hS.resting hS.children h.noHolds
+  noHolds := noHolds_tasks hS.tasks hS.beneath hS.children h.noHolds
   ledger := ledger_same hS.l h.ledger
   occupants := occupants_tasks hS.tasks hS.running h.occupants
 
@@ -583,7 +583,7 @@ theorem Keeps.fr {P : List (String × Int64)} {a b : Stepping} (h : Keeps P a) (
 
 /-- Every field of `Same` holds by `rfl`. -/
 macro "same_rfl" : tactic =>
-  `(tactic| exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩)
+  `(tactic| constructor <;> rfl)
 
 theorem fr_emit (a : Stepping) (e : Effect) : Fr a (emit a e).2 := ⟨by same_rfl, grows_emit a e⟩
 
@@ -647,7 +647,7 @@ theorem map_view_set {l : List Task} {i : Nat} {x : Task} (h : view x = view (l.
 
 theorem fr_task (a : Stepping) (i : Nat) (x : Task) (h : view x = view (a.s.tasks.getD i default)) :
     Fr a { a with s.tasks := putTask a.s.tasks i x } :=
-  ⟨⟨map_view_set h, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
+  ⟨by constructor <;> first | rfl | exact map_view_set h,
     grows_of_eq rfl rfl⟩
 
 /-! ## The owed starts -/
@@ -690,7 +690,7 @@ theorem core_owed {P : List (String × Int64)} {a b : State} (h : Core P a) (hS 
     unfold RunsApart at this ⊢
     rw [e1, e2, e3]
     exact this
-  · exact noHolds_tasks ht hS.lingers hS.beneath hS.resting hS.children h.noHolds
+  · exact noHolds_tasks ht hS.beneath hS.children h.noHolds
   · refine ledger_mk (always_tasks ht (Ledger.always h.ledger))
       (fun u hu _ => waits_tasks hS.waiters hS.generation hS.architect ht (Ledger.waits h.ledger) u hu)
       fun u hu hp => ?_
@@ -840,7 +840,7 @@ theorem core_running {P : List (String × Int64)} {a b : State} (h : Core P a)
     (hS : Same a { b with runningAgents := a.runningAgents }) (ho : Occupants b) : Core P b where
   contract := contract0_of h.contract hS.tasks hS.known hS.waiters hS.owed hS.openRuns hS.generation hS.runs
     hS.entries
-  noHolds := noHolds_tasks hS.tasks hS.lingers hS.beneath hS.resting hS.children h.noHolds
+  noHolds := noHolds_tasks hS.tasks hS.beneath hS.children h.noHolds
   ledger := ledger_same (b := b) ⟨hS.tasks, hS.owed, hS.openRuns, hS.generation, hS.prState, hS.prBase,
     hS.closeHeld, hS.attests, hS.waiters, hS.architect⟩ h.ledger
   occupants := ho
@@ -979,7 +979,7 @@ theorem core_waiters {P : List (String × Int64)} {a b : State} (h : Core P a)
       show b.runs = a.runs from hS.runs, show b.entries = a.entries from hS.entries]; exact this
   · have := h9; unfold RunsApart at this ⊢
     rw [show b.openRuns = a.openRuns from hS.openRuns, show b.runs = a.runs from hS.runs, eg]; exact this
-  · exact noHolds_tasks ht hS.lingers hS.beneath hS.resting hS.children h.noHolds
+  · exact noHolds_tasks ht hS.beneath hS.children h.noHolds
   · have hwaits : ∀ u ∈ b.tasks, Waits b u := by
       intro u hu hr hwa
       obtain ⟨t, htm, hv⟩ := mem_of_view ht hu
@@ -1177,7 +1177,7 @@ theorem core_runs {P : List (String × Int64)} {a b : State} (h : Core P a) (hS 
   have ee : b.entries = a.entries := hS.entries
   refine ⟨contract0_tasks h.contract ht hS.known (hS.waiters ▸ h6) ?_ ?_ ha
       (noMergeWaits_sub h11 fun w hm => hS.waiters ▸ hm),
-    noHolds_tasks ht hS.lingers hS.beneath hS.resting hS.children h.noHolds,
+    noHolds_tasks ht hS.beneath hS.children h.noHolds,
     ledger_same (b := b) ⟨hS.tasks, hS.owed, hS.openRuns, hS.generation, hS.prState, hS.prBase, hS.closeHeld,
       hS.attests, hS.waiters, hS.architect⟩ h.ledger,
     occupants_tasks ht hS.running h.occupants⟩
@@ -1253,7 +1253,7 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
     (hi : i < a.tasks.length) (ht : b.tasks = a.tasks.set i u) (hS : Same a { b with tasks := a.tasks })
     (hid : u.id = (a.tasks.getD i default).id) (hl : u.line = (a.tasks.getD i default).line)
     (hn : u.needs = (a.tasks.getD i default).needs)
-    (hh : u.state ≠ TaskHeld ∧ u.state ≠ TaskHeldForChildren ∧ u.state ≠ TaskAwaitingChildren) (hal : Always u)
+    (hh : u.state ≠ TaskHeld ∧ u.state ≠ TaskAwaitingChildren) (hal : Always u)
     (ho : ∀ o ∈ a.runningAgents, o.task = u.id →
       Idle u ∧ (stepAt u u.«at»).2 = true ∨ u.state = TaskRunning ∧ u.wait = WaitJoin)
     (hPQ : ∀ x ∈ P, x.1 ≠ u.id → x ∈ Q) (hc : (u.id, u.«at») ∈ Q ∧ Waits b u ∨ Carried b u) : Core Q b := by
@@ -1300,11 +1300,11 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
       show b.runs = a.runs from hS.runs, show b.entries = a.entries from hS.entries]; exact this
   · have := h9; unfold RunsApart at this ⊢
     rw [show b.openRuns = a.openRuns from hS.openRuns, show b.runs = a.runs from hS.runs, eg]; exact this
-  · obtain ⟨n1, n2, n3, n4, n5⟩ := h.noHolds
-    refine ⟨hS.lingers ▸ n1, hS.beneath ▸ n2, hS.resting ▸ n3, hS.children ▸ n4, fun v hv => ?_⟩
+  · obtain ⟨n2, n3, n4⟩ := h.noHolds
+    refine ⟨hS.beneath ▸ n2, hS.children ▸ n3, fun v hv => ?_⟩
     rcases hcases v hv with rfl | ⟨hv, -⟩
     · exact hh
-    · exact n5 v hv
+    · exact n4 v hv
   · have hwv : ∀ v ∈ a.tasks, v.id ≠ u.id → (∃ i, HeldStart a v i) → ∃ i, HeldStart b v i := by
       intro v hva hne hhs
       rw [heldStart_iff] at hhs ⊢
@@ -1344,7 +1344,7 @@ waiting for nothing or a join. The hypotheses that read the invariant take it. -
 theorem putTask_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {i : Nat}
     (hi : i < st.s.tasks.length) (u : Task) (hid : u.id = (st.s.tasks.getD i default).id)
     (hl : u.line = (st.s.tasks.getD i default).line) (hn : u.needs = (st.s.tasks.getD i default).needs)
-    (hh : InvAt P st.s → u.state ≠ TaskHeld ∧ u.state ≠ TaskHeldForChildren ∧ u.state ≠ TaskAwaitingChildren)
+    (hh : InvAt P st.s → u.state ≠ TaskHeld ∧ u.state ≠ TaskAwaitingChildren)
     (hal : Always u)
     (ho : InvAt P st.s → ∀ o ∈ st.s.runningAgents, o.task = u.id →
       Idle u ∧ (stepAt u u.«at»).2 = true ∨ u.state = TaskRunning ∧ u.wait = WaitJoin)
@@ -1406,9 +1406,9 @@ theorem waitWrite_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps 
   · exact Or.inl (hb.grows (grows_putTask _ _ _))
   have hcore := (invAt_iff.mp hI).1
   have hTm : st.s.tasks.getD i default ∈ st.s.tasks := getD_mem hi
+  have hU := hcore.noHolds.2.2 _ hTm
   refine putTask_keeps (Or.inr hI) hi _ rfl rfl rfl
-    (fun _ => ⟨(hcore.noHolds.2.2.2.2.1 _ hTm).1, (hcore.noHolds.2.2.2.2.1 _ hTm).2.1,
-      (hcore.noHolds.2.2.2.2.1 _ hTm).2.2.1, (hcore.noHolds.2.2.2.2.1 _ hTm).2.2.2⟩)
+    (fun _ => hU)
     (fun hp => Ledger.always hcore.ledger (st.s.tasks.getD i default) hTm hp) (fun _ o hm he => ?_)
     (fun x hx _ => hx) ?_
   · exfalso
@@ -1528,7 +1528,8 @@ theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : K
   · rw [hmt, hT]
   · rw [hmt, hT]
   · rw [hmt, hT]
-  · exact fun _ => ⟨by dsimp only; decide, by dsimp only; decide, by dsimp only; decide⟩
+  · intro _
+    constructor <;> dsimp only <;> decide
   · intro h; exact absurd h (by dsimp only; decide)
   · intro _ _ _ _
     exact Or.inr ⟨rfl, rfl⟩
@@ -1602,28 +1603,17 @@ theorem Keeps.discharge {P Q : List (String × Int64)} {st : Stepping} (h : Keep
 
 /-! ## No hold under `NoHolds` -/
 
-/-- Under `NoHolds`, `holdsStart` holds nothing: it at most clears the task's told retro holds. -/
+/-- With no child inputs to wait for, the start guard makes no write. -/
 theorem holdsStart_free (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) {reason : String}
-    (hb : st.s.beneath = []) (hr : st.s.resting = []) (hc : st.s.openChildren = []) :
-    holdsStart st t mb c n reason =
-      (false, if ((heldBefore t).2 && t.retroHeldTold != []) = true then
-        { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with retroHeldTold := [] } }
-        else st) := by
-  unfold holdsStart retroHoldOf acceptanceHoldOf childrenHold
-  simp only [hb, hr, hc, List.isEmpty_nil, Bool.not_true, List.length_nil, Nat.lt_irrefl, decide_false,
-    Bool.false_and, Bool.and_false, Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure]
-  cases h1 : (heldBefore t).2 <;> by_cases h2 : t.retroHeldTold = [] <;> simp [h1, h2]
+    (hb : st.s.beneath = []) (hc : st.s.openChildren = []) :
+    holdsStart st t mb c n reason = (false, st) := by
+  simp [holdsStart, terminalHold, acceptanceHoldOf, childrenHold, hb, hc]
 
 theorem fr_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) {reason : String}
-    (hb : st.s.beneath = []) (hr : st.s.resting = []) (hc : st.s.openChildren = [])
-    (hv : view t = view (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)) :
+    (hb : st.s.beneath = []) (hc : st.s.openChildren = []) :
     (holdsStart st t mb c n reason).1 = false ∧ Fr st (holdsStart st t mb c n reason).2 := by
-  rw [holdsStart_free st t mb c n (reason := reason) hb hr hc]
-  refine ⟨rfl, ?_⟩
-  dsimp only
-  split
-  · exact fr_task st _ _ hv
-  · exact Fr.refl _
+  rw [holdsStart_free st t mb c n (reason := reason) hb hc]
+  exact ⟨rfl, Fr.refl _⟩
 
 /-! ## What a task carries, by the state it stands in -/
 
@@ -1859,9 +1849,8 @@ theorem keeps_takeStep {P Q : List (String × Int64)} {E : Stepping} (h : Keeps 
     rw [← ht]; exact C5Frames.taskIndex_nodup hc.contract.nodup hi
   rw [hti]
   have h1 : Keeps P { E with s.mergerOwed := b } := Keeps.fr (Or.inr hI) (fr_mergerOwed _ _)
-  have htm : t ∈ E.s.tasks := ht ▸ getD_mem hi
   refine putTask_keeps h1 hi { t with state := TaskVerifying } (by rw [ht]) (by rw [ht]) (by rw [ht])
-    (fun _ => ⟨by dsimp only; decide, by dsimp only; decide, by dsimp only; decide⟩)
+    (fun _ => by constructor <;> dsimp only <;> decide)
     (always_of_ne (by dsimp only; decide)) (fun _ o hm he => absurd he (hocc hI o hm)) hPQ
     (Or.inr fun _ => carried_finished (Or.inl rfl) hw)
 
@@ -2113,7 +2102,7 @@ theorem waitAgent_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
       agentWaiters := put (st.s.agentWaiters.filter (·.task != t.id)) (newWait st t step start since) waitCmp,
       tasks := putTask st.s.tasks i { t with wait := WaitAgent } }) h2 hi rfl (by same_rfl)
     (u := { t with wait := WaitAgent }) (by rw [ht]) (by rw [ht]) (by rw [ht])
-    ⟨by rw [hrun]; decide, by rw [hrun]; decide, by rw [hrun]; decide⟩
+    (by constructor <;> rw [hrun] <;> decide)
     (fun hp => absurd (hrun ▸ hp) (by decide)) (fun o hm he => absurd he (hocc hI o hm))
     (fun x hx hne => hPQ x hx hne) (Or.inr ?_)
   · exact core_same (by same_rfl) h3

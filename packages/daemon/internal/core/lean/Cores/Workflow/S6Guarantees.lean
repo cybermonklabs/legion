@@ -131,14 +131,28 @@ theorem applyBackward_tasks (s : State) (t : Core.Time) (ti : Nat) (target : Int
 theorem applyBackward_ends (s : State) (t : Core.Time) (ti : Nat) (target : Int64) (b : Backward) (hne : target ≠ 0) :
     ∃ f ∈ (applyBackward { s, effects := [], «at» := t } ti target b).effects, f.kind = EffectEndStep ∧
       f.step.result = ResultFailed ∧ f.step.returnedTo ≠ 0 ∧ f.step.task = (s.tasks.getD ti default).id := by
-  unfold applyBackward
-  dsimp only
-  repeat' split
-  all_goals
-    try simp only [emit_eq]
-    first
-    | exact ends_in_append _ _ _ _ _ _ _ _ (endingOf_task _ _ _ _ _) hne
-    | exact ends_in _ _ _ _ _ _ _ (endingOf_task _ _ _ _ _) hne
+  let task := s.tasks.getD ti default
+  let stands := actStanding task
+  let here := (stepAt task task.«at»).1
+  let ending := endingOf s task stands (rowAt s.rows task.id task.«at» here.role) (backwardEntry s task b.role).1
+  let toPhase := (stepAt task target).1.phase
+  let ended := { ending.1 with summary := "", verdict := "", why := backwardNoticeWords toPhase here.role b.reason }
+  let initial : Stepping := { s := { s with movedAt := t }, effects := [], «at» := t }
+  let carry : StepRecord := { (default : StepRecord) with task := task.id, place := task.«at», role := here.role }
+  let prepared := if stands == Retro || stands == Merging then
+    (emit initial { (default : Effect) with kind := EffectCarryDefects, step := carry }).2 else initial
+  let moved := moveBack prepared ti target b.reason ended ending.2
+  let post : Message := { to := "", role := b.role, body := backwardMoveReason stands toPhase b.role b.reason }
+  let effect : Effect := { (default : Effect) with kind := EffectPost, message := post }
+  have hid : ending.2.task = task.id := endingOf_task _ _ _ _ _
+  change ∃ f ∈ (if (moved.s.tasks.getD ti default).state == TaskAwaitingChildren then moved
+      else (emit moved effect).2).effects,
+    f.kind = EffectEndStep ∧ f.step.result = ResultFailed ∧ f.step.returnedTo ≠ 0 ∧ f.step.task = task.id
+  split
+  · exact ends_in prepared ti target b.reason ended ending.2 task.id hid hne
+  · rw [emit_eq]
+    exact ends_in_append prepared ti target b.reason ended ending.2
+      [{ effect with id := moved.s.lastEffect + 1 }] task.id hid hne
 
 /-! ## G1: no S6 event changes a task whose work is on main -/
 
@@ -233,12 +247,12 @@ theorem on_main_unchanged : OnMainUnchanged step := by
 
 /-- What an entry writes of the task it enters (`Entry`), `T'` the task it puts at the index and `X` the task there
 after: its place, its count of returns and its id kept, and its state and wait as one of the entry's own outcomes
-leaves them: entered as it was, waiting for its busy agent, verifying where it takes a merge already made, held at its
-retro, or awaiting its children. -/
+leaves them: entered as it was, waiting for its busy agent, verifying where it takes a merge already made, or awaiting
+its children. -/
 def EntryOutcome (T' X : Task) : Prop :=
   X.«at» = T'.«at» ∧ X.pass = T'.pass ∧ X.id = T'.id ∧
     (X.state = T'.state ∧ X.wait = T'.wait ∨ X.state = T'.state ∧ X.wait = WaitAgent ∨
-      X.state = TaskVerifying ∧ X.wait = T'.wait ∨ X.state = TaskHeldForChildren ∧ X.wait = T'.wait ∨
+      X.state = TaskVerifying ∧ X.wait = T'.wait ∨
       X.state = TaskAwaitingChildren ∧ X.wait = T'.wait)
 
 theorem entry_outcome {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
@@ -247,21 +261,18 @@ theorem entry_outcome {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
     EntryOutcome T' (s'.tasks.getD i default) := by
   have hw : ∀ X : Task, EntryOutcome T' X → EntryOutcome T' ((B.s.tasks.set i X).getD i default) := fun X hX => by
     rw [Workflow.getD_set_self hi]; exact hX
-  have hwait : EntryOutcome T' (if HoldPoint T' then { T' with retroHeldTold := [] } else T') := by
-    unfold EntryOutcome; split <;> exact ⟨rfl, rfl, rfl, Or.inl ⟨rfl, rfl⟩⟩
-  have hbusy :
-      EntryOutcome T' { (if HoldPoint T' then { T' with retroHeldTold := [] } else T') with wait := WaitAgent } := by
-    unfold EntryOutcome; split <;> exact ⟨rfl, rfl, rfl, Or.inr (Or.inl ⟨rfl, rfl⟩)⟩
-  have hverify : EntryOutcome T'
-      { (if HoldPoint T' then { T' with retroHeldTold := [] } else T') with state := TaskVerifying } := by
-    unfold EntryOutcome; split <;> exact ⟨rfl, rfl, rfl, Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))⟩
+  have hwait : EntryOutcome T' T' := ⟨rfl, rfl, rfl, Or.inl ⟨rfl, rfl⟩⟩
+  have hbusy : EntryOutcome T' { T' with wait := WaitAgent } :=
+    ⟨rfl, rfl, rfl, Or.inr (Or.inl ⟨rfl, rfl⟩)⟩
+  have hverify : EntryOutcome T' { T' with state := TaskVerifying } :=
+    ⟨rfl, rfl, rfl, Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))⟩
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
     fun ho => by rw [ho.1]
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  cases hh : (retroHoldOf B.s T').2
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' ended.phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
       · rw [hout (h3 hh hc ha)]; exact hw _ ⟨rfl, rfl, rfl, Or.inl ⟨rfl, rfl⟩⟩
@@ -274,8 +285,8 @@ theorem entry_outcome {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
         obtain ⟨j6, j7⟩ := hr
         exact SettleAttest.by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait)
           (fun ho => by rw [hout ho]; exact hw _ hwait)
-    · rw [hout (h2 hh hc)]; exact hw _ ⟨rfl, rfl, rfl, Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩)))⟩
-  · rw [hout (h1 hh)]; exact hw _ ⟨rfl, rfl, rfl, Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩)))⟩
+    · rw [hout (h2 hh hc)]; exact hw _ ⟨rfl, rfl, rfl, Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩))⟩
+  · rw [hout (h1 hh)]; exact hw _ ⟨rfl, rfl, rfl, Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩))⟩
 
 /-- A stepping whose task at `i` is put there again is the stepping. -/
 theorem set_self_stepping (B : Stepping) {i : Nat} (hi : i < B.s.tasks.length) :
@@ -337,12 +348,10 @@ theorem heldStartIn_fresh (gen : Int64) (task : String) (place : Int64) :
       · exact Or.inl h
     · exact Or.inr ⟨x, List.mem_cons_of_mem _ hx, hxs⟩
 
-/-- A retry's entry of a step that owes no start (`Entry`), or its hold of the start for the children: the task held,
-at its retro or for its children (`holdsStart`, `awaitChildren`), or the step is the owner's acceptance or a merge,
+/-- A retry's entry owes no start where the task awaits its children or the step is the owner's acceptance or a merge
 which the entry takes or finds in the issue's base. -/
 abbrev EntryOwesNoStart (s : State) (r : Retry) (out : State) : Prop :=
-  (out.tasks.getD (retryScope s r) default).state = TaskHeldForChildren ∨
-    (out.tasks.getD (retryScope s r) default).state = TaskAwaitingChildren ∨
+  (out.tasks.getD (retryScope s r) default).state = TaskAwaitingChildren ∨
     (stepAt (s.tasks.getD (retryScope s r) default) (s.tasks.getD (retryScope s r) default).«at»).1.phase =
       Accepting ∨
     (stepAt (s.tasks.getD (retryScope s r) default) (s.tasks.getD (retryScope s r) default).«at»).1.phase = Merging
@@ -370,8 +379,6 @@ theorem retryJudge_nothing {s : State} {at_ : Core.Time} {r : Retry} (h : retryJ
       w.task = (s.tasks.getD (retryScope s r) default).id := by
   unfold retryJudge at h
   dsimp only at h
-  split at h
-  · exact absurd h (by simp)
   split at h
   · exact absurd h (by simp)
   split at h
@@ -409,13 +416,12 @@ theorem by_bool_of {b : Bool} {Q R G : Prop} (h1 : b = true → Q) (h2 : b = fal
   · exact hq hb (h1 hb)
 
 /-- What a fresh entry (`Entry`, its start fresh) emits or writes: the start of its task owed or held for its busy agent,
-fresh; or the task held at its retro or for its children; or the step is the owner's acceptance or a merge. -/
+fresh; or the task awaits its children; or the step is the owner's acceptance or a merge. -/
 theorem entry_reaches {B : Stepping} {i : Nat} {T' : Task} {reason : String} {s' : State} {effs : List Effect}
     (h : Entry B i T' false default reason default [] s' effs true) (hi : i < B.s.tasks.length) :
     (∃ f ∈ effs, (f.kind = EffectOweEntry ∨ f.kind = EffectAwaitAgent ∨ f.kind = EffectOweTask) ∧
         f.owe.fresh = true ∧ f.owe.task = T'.id) ∨
-      ((s'.tasks.getD i default).state = TaskHeldForChildren ∨
-        (s'.tasks.getD i default).state = TaskAwaitingChildren ∨
+      ((s'.tasks.getD i default).state = TaskAwaitingChildren ∨
         (stepAt T' T'.«at»).1.phase = Accepting ∨ (stepAt T' T'.«at»).1.phase = Merging) := by
   have hw : ∀ X : Task, (B.s.tasks.set i X).getD i default = X := fun X => Workflow.getD_set_self hi
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
@@ -424,10 +430,10 @@ theorem entry_reaches {B : Stepping} {i : Nat} {T' : Task} {reason : String} {s'
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  cases hh : (retroHoldOf B.s T').2
+  cases hh : terminalHold B.s T'
   · cases hc : childrenHold B T' (default : Notice).phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · exact Or.inr (Or.inr (Or.inr (Or.inl ha)))
+      · exact Or.inr (Or.inr (Or.inl ha))
       · refine by_prop_of (h4 hh hc ha)
           (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
           (fun _ ho => ?_) (fun _ hr => ?_)
@@ -437,19 +443,19 @@ theorem entry_reaches {B : Stepping} {i : Nat} {T' : Task} {reason : String} {s'
             Or.inr (Or.inl rfl), rfl, rfl⟩
         · obtain ⟨i5, i6, i7⟩ := hr
           refine by_bool_of i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ht _ => ?_) (fun _ hr => ?_)
-          · right; right; right; right
+          · right; right; right
             simp only [Bool.and_eq_true, beq_iff_eq] at ht
             exact ht.1
           · obtain ⟨j6, j7⟩ := hr
             refine by_bool_of j6 j7 (fun hm _ => ?_) (fun _ ho => ?_)
-            · right; right; right; right
+            · right; right; right
               simp only [Bool.and_eq_true, beq_iff_eq] at hm
               exact hm.1.1
             · left
               rw [(hout ho).2]
               exact ⟨_, List.mem_append_left _ (List.mem_append_left _ (List.mem_append_left _
                 (List.mem_append_right _ List.mem_cons_self))), Or.inr (Or.inr rfl), rfl, rfl⟩
-    · right; right; left
+    · right; left
       rw [(hout (h2 hh hc)).1]
       exact (congrArg Task.state (hw _)).trans rfl
   · right; left
@@ -513,7 +519,7 @@ theorem fresh_retry_reaches_start : FreshRetryReachesStart step := by
   | stopped o lost limit => exact absurd hj (retryJudge_ne_stopped s t r o lost limit)
   | awaitChildren ti reason =>
     have hA := S6Judge.retryJudge_awaitChildren hj
-    refine Or.inr (Or.inr ⟨rfl, fun _ => Or.inr (Or.inl ?_)⟩)
+    refine Or.inr (Or.inr ⟨rfl, fun _ => Or.inl ?_⟩)
     rw [← hA.scope, S6Judge.restartOut_awaitChildren_eq]
     obtain ⟨hT, -⟩ := StartAgentRelease.awaitChildren_fields { s, effects := [], «at» := t } ti
       (s.tasks.getD ti default) false default (S6Judge.childrenNotice s ti reason) reason
@@ -563,7 +569,7 @@ ended with none running, and the task runs free at that step, the step leaves th
 the core did not owe it, opens its step obligation, owned by the issue's owner (the architect); where the core did not
 owe it, the end reaches no bound (`lostAtBound`; `LostWorkerStopped` states the end at the bound). -/
 def LostWorkerOwed (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (t : Core.Time) (w : WorkerLost) (run : Run), lostRun s w = some run → s.lingers = false →
+  ∀ (s : State) (t : Core.Time) (w : WorkerLost) (run : Run), lostRun s w = some run →
     s.outOfWorkflow = false → w.claim ≠ "" → run.entry ≠ 0 →
     (entryRun s.runs run.task run.place w.role).1.entry = run.entry → runsFreeAt s.tasks run.task run.place = true →
     (stepAt (s.tasks.getD (taskIndex s.tasks run.task).1 default) run.place).2 = true →
@@ -578,7 +584,7 @@ run, this one counted, reach its limit (`lostAtBound`), the step owes nothing ne
 owner (the architect) in its one effect that the restarts stopped, naming the entry and the bound, and keeps the end's
 point. -/
 def LostWorkerStopped (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (t : Core.Time) (w : WorkerLost) (run : Run), lostRun s w = some run → s.lingers = false →
+  ∀ (s : State) (t : Core.Time) (w : WorkerLost) (run : Run), lostRun s w = some run →
     s.outOfWorkflow = false → w.claim ≠ "" → run.entry ≠ 0 →
     (entryRun s.runs run.task run.place w.role).1.entry = run.entry → runsFreeAt s.tasks run.task run.place = true →
     (stepAt (s.tasks.getD (taskIndex s.tasks run.task).1 default) run.place).2 = true →
@@ -591,7 +597,7 @@ def LostWorkerStopped (stepFn : State → Event → State × List Effect) : Prop
 
 /-- G4: the copy meets `LostWorkerOwed`. -/
 theorem lost_worker_owed : LostWorkerOwed step := by
-  intro s t w run hrun hl ho hc he hcur hfree hok hrole hbound
+  intro s t w run hrun ho hc he hcur hfree hok hrole hbound
   rw [step_workerLost_eq s (e := NewWorkerLost t w) rfl]
   show owes (workerLost s t w).1.owed w.claim run = true ∧ (_ → ∃ f ∈ (workerLost s t w).2, _)
   cases hown : owes s.owed w.claim run
@@ -605,7 +611,7 @@ theorem lost_worker_owed : LostWorkerOwed step := by
         (stepAt (s.tasks.getD (taskIndex s.tasks run.task).1 default) run.place).1.role != w.role) = false := by
       simp only [List.getD_eq_getElem?_getD] at hok hrole
       simp [he, hcur, hfree, hown, hok, hrole]
-    have h0 : (s.lingers || s.outOfWorkflow || w.claim == "") = false := by simp [hl, ho, hc]
+    have h0 : (s.outOfWorkflow || w.claim == "") = false := by simp [ho, hc]
     have hj : workerLostJudge s t w = .reowe (lostOwe s w run) (some (lostPoint t w run)) := by
       unfold workerLostJudge
       rw [if_neg (by rw [h0]; decide), hrun]
@@ -636,7 +642,7 @@ theorem lost_worker_owed : LostWorkerOwed step := by
 
 /-- G4 at the bound: the copy meets `LostWorkerStopped`. -/
 theorem lost_worker_stopped : LostWorkerStopped step := by
-  intro s t w run hrun hl ho hc he hcur hfree hok hrole hown hb
+  intro s t w run hrun ho hc he hcur hfree hok hrole hown hb
   rw [step_workerLost_eq s (e := NewWorkerLost t w) rfl]
   show (workerLost s t w).1.owed = s.owed ∧ (∃ f, (workerLost s t w).2 = [f] ∧ _) ∧
     ∃ n, (workerLost s t w).1.lostWorkers = _
@@ -646,7 +652,7 @@ theorem lost_worker_stopped : LostWorkerStopped step := by
       (stepAt (s.tasks.getD (taskIndex s.tasks run.task).1 default) run.place).1.role != w.role) = false := by
     simp only [List.getD_eq_getElem?_getD] at hok hrole
     simp [he, hcur, hfree, hown, hok, hrole]
-  have h0 : (s.lingers || s.outOfWorkflow || w.claim == "") = false := by simp [hl, ho, hc]
+  have h0 : (s.outOfWorkflow || w.claim == "") = false := by simp [ho, hc]
   have hj : workerLostJudge s t w = .stopped (lostOwe s w run) (lostPoint t w run) w.limit := by
     unfold workerLostJudge
     rw [if_neg (by rw [h0]; decide), hrun]

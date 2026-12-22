@@ -73,22 +73,22 @@ theorem runs_ite {x y : Stepping} {c : Prop} [Decidable c] (hx : RunsAt a x) (hy
   · exact hx
   · exact hy
 
-theorem runs_update_same {x : Stepping} {issue tree : String} {generation : Int64} {owner : String} {lingers : Bool}
+theorem runs_update_same {x : Stepping} {issue tree : String} {generation : Int64} {owner : String}
     {mergerOwed : Bool} {receipts : List MergerReceipt}
     {attests : Bool} {evidence : List Attestation} {told : List Told} {pullRequest : PullRequest}
     {implementer : String} {movedAt : Core.Time} {tasks : List Task} {rows : List Row}
     {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {explicitPlan : Bool}
-    {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
+    {openChildren : List OpenChild} {beneath : List String}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
-    {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
-    {mergeCannotLand : Bool} {openStep : StepEntry} {lostWorkers : List LostWorker} {awaitingPerson : Bool}
+    {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
+    {openStep : StepEntry} {lostWorkers : List LostWorker} {awaitingPerson : Bool}
     {ownState : String} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
-    RunsAt a ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
+    RunsAt a ⟨⟨issue, tree, generation, owner, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, x.s.runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
-      ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, openStep, lostWorkers,
+      ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, linked, closeHeld, entries,
+      agentWaiters, runningAgentsKnown, runningAgents, openRuns, openStep, lostWorkers,
       awaitingPerson, ownState⟩,
       effects, at_⟩ :=
   h
@@ -133,21 +133,21 @@ theorem runsAt_putRun {runs : List Run} {run r : Run} (hr : r ∈ runs) :
       exact List.getElem_mem _
 
 theorem runs_update_put {x : Stepping} {run : Run} {issue tree : String} {generation : Int64} {owner : String}
-    {lingers : Bool} {mergerOwed : Bool} {receipts : List MergerReceipt}
+    {mergerOwed : Bool} {receipts : List MergerReceipt}
     {attests : Bool} {evidence : List Attestation} {told : List Told} {pullRequest : PullRequest}
     {implementer : String} {movedAt : Core.Time} {tasks : List Task} {rows : List Row}
     {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {explicitPlan : Bool}
-    {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
+    {openChildren : List OpenChild} {beneath : List String}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
-    {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
-    {mergeCannotLand : Bool} {openStep : StepEntry} {lostWorkers : List LostWorker} {awaitingPerson : Bool}
+    {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
+    {openStep : StepEntry} {lostWorkers : List LostWorker} {awaitingPerson : Bool}
     {ownState : String} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
-    RunsAt a ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
+    RunsAt a ⟨⟨issue, tree, generation, owner, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, putRun x.s.runs run, rows, applied, owed, lastEffect, planRoles,
-      outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, resting, linked,
-      closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, openStep,
+      outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, linked,
+      closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, openStep,
       lostWorkers, awaitingPerson, ownState⟩,
       effects, at_⟩ := by
   intro r hr
@@ -156,22 +156,22 @@ theorem runs_update_put {x : Stepping} {run : Run} {issue tree : String} {genera
   exact ⟨r2, h2, ht2.trans ht, hp2.trans hp⟩
 
 theorem runs_update_map {x : Stepping} {issue tree : String} {generation : Int64} {owner : String}
-    {lingers : Bool} {mergerOwed : Bool} {receipts : List MergerReceipt}
+    {mergerOwed : Bool} {receipts : List MergerReceipt}
     {attests : Bool} {evidence : List Attestation} {told : List Told} {pullRequest : PullRequest}
     {implementer : String} {movedAt : Core.Time} {tasks : List Task} {rows : List Row}
     {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {explicitPlan : Bool}
-    {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
+    {openChildren : List OpenChild} {beneath : List String}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
-    {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
-    {mergeCannotLand : Bool} {openStep : StepEntry} {lostWorkers : List LostWorker} {awaitingPerson : Bool}
+    {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
+    {openStep : StepEntry} {lostWorkers : List LostWorker} {awaitingPerson : Bool}
     {ownState : String} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
-    RunsAt a ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
+    RunsAt a ⟨⟨issue, tree, generation, owner, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, x.s.runs.map (fun run => { run with beforeWait := true }), rows, applied,
       owed, lastEffect, planRoles, outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath,
-      resting, linked, closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
-      mergeCannotLand, openStep, lostWorkers, awaitingPerson, ownState⟩, effects, at_⟩ := by
+      linked, closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns,
+      openStep, lostWorkers, awaitingPerson, ownState⟩, effects, at_⟩ := by
   intro r hr
   obtain ⟨r1, h1, ht, hp⟩ := h r hr
   exact ⟨{ r1 with beforeWait := true }, List.mem_map_of_mem h1, ht, hp⟩
@@ -419,11 +419,6 @@ theorem RunsAt.rememberRunningAgent {st : Stepping} {t : Task} {step : LineStep}
   obtain ⟨ra, hr⟩ := rememberRunningAgent_eq st t step claim
   rw [hr]; exact h
 
-theorem RunsAt.rememberHeldRetroAgent {st : Stepping} {task : String} (h : RunsAt a st) :
-    RunsAt a (rememberHeldRetroAgent st task) := by
-  obtain ⟨ra, hr⟩ := rememberHeldRetroAgent_eq st task
-  rw [hr]; exact h
-
 theorem RunsAt.mootAgentTask {st : Stepping} {task : String} {by_ : Core.Withdrawal} (h : RunsAt a st) :
     RunsAt a (mootAgentTask st task by_) := by
   obtain ⟨ws, L, m, hr⟩ := mootAgentTask_eq st task by_
@@ -432,11 +427,6 @@ theorem RunsAt.mootAgentTask {st : Stepping} {task : String} {by_ : Core.Withdra
 theorem RunsAt.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
     (h : RunsAt a st) : RunsAt a (waitAgent st t step start since) := by
   runs_unfold [Workflow.waitAgent]
-  repeat' runs_step
-
-theorem RunsAt.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice} (h : RunsAt a st) :
-    RunsAt a (holdRetro st ti t hold n) := by
-  runs_unfold [Workflow.holdRetro]
   repeat' runs_step
 
 theorem RunsAt.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
@@ -835,11 +825,10 @@ theorem unreadable_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb
   exact ⟨ht'.trans hm.1, hp'.trans hm.2⟩
 
 /-- What the last pass's cases read of the other tasks and of the state: `sb` is `sa` with some tasks lowered or held,
-the same plan, tree, evidence, and every run of `sa` standing at its task and place. -/
+the same attestation setting and evidence, and every run of `sa` standing at its task and place. -/
 structure Low (sa sb : State) : Prop where
   tasks : LowerLe sa.tasks sb.tasks
   attests : sb.attests = sa.attests
-  lingers : sb.lingers = sa.lingers
   evidence : sb.evidence = sa.evidence
   runs : ∀ r ∈ sa.runs, ∃ r' ∈ sb.runs, r'.task = r.task ∧ r'.place = r.place
 
@@ -847,7 +836,7 @@ structure Low (sa sb : State) : Prop where
 theorem returnsLacking_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : returnsLacking sb t = true) :
     returnsLacking sa t = true := by
   unfold returnsLacking at hl ⊢
-  rw [h.attests, h.lingers] at hl
+  rw [h.attests] at hl
   simp only [Bool.and_eq_true, Bool.or_eq_true] at hl ⊢
   obtain ⟨hA, hE⟩ := hl
   refine ⟨hA, ?_⟩
@@ -860,7 +849,7 @@ theorem returnsLacking_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : retu
 theorem rejoinsUnread_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : rejoinsUnread sb t = true) :
     rejoinsUnread sa t = true := by
   unfold rejoinsUnread at hl ⊢
-  rw [h.attests, h.lingers] at hl
+  rw [h.attests] at hl
   simp only [Bool.and_eq_true, Bool.or_eq_true] at hl ⊢
   obtain ⟨hA, hu⟩ := hl
   refine ⟨hA, ?_⟩
@@ -968,8 +957,7 @@ theorem lacking_task (st : Stepping) (hc : Contract st.s) (j : Nat) :
 run of the input standing at its task and place. -/
 theorem lacking_low (st : Stepping) (hc : Contract st.s) : Low st.s (returnLacking st).s := by
   have hKD := KeepsDone.returnLacking (KeepsDone.refl st hc.1)
-  have hK := SettleKeeps.Kept.returnLacking (SettleKeeps.Kept.refl st)
-  refine ⟨⟨hKD.2.2.2.1.symm, fun j => ?_⟩, hKD.2.1, hK.2.2.2.1, hKD.2.2.1, RunsAt.returnLacking (RunsAt.refl st)⟩
+  refine ⟨⟨hKD.2.2.2.1.symm, fun j => ?_⟩, hKD.2.1, hKD.2.2.1, RunsAt.returnLacking (RunsAt.refl st)⟩
   rcases lacking_task st hc j with h | ⟨h, -, -⟩ | ⟨h, -, -⟩
   · exact Or.inl h
   · exact Or.inr (Or.inl h)
@@ -1018,7 +1006,7 @@ theorem returnLacking_forward_asked (st : Stepping) (hc : Contract st.s) (t : Ta
     (returnLacking st).effects.any (fun e => e.kind == EffectReadForward &&
       e.forward == { task := t.id, «from» := (forwardWaits (returnLacking st).s t).1, to := t.pullHead }) = true := by
   have hlow := lacking_low st hc
-  exact returnLacking_forward_asked_of_flags st hc hlow.attests hlow.lingers t ht hr hq hf
+  exact returnLacking_forward_asked_of_flags st hc hlow.attests t ht hr hq hf
 
 /-- While a task verifies, one still does after the last pass: the pass leaves or holds each task, and a hold keeps its
 state. -/

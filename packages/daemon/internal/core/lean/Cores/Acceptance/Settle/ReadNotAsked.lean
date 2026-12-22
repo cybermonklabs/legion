@@ -45,12 +45,12 @@ theorem identity_is_not_a_settle :
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, hm, -, hr⟩
     have hm' : m = [] := by simpa using hm
-    exact not_unasked m hm' ((hr rfl rfl).1 0 (by decide))
+    exact not_unasked m hm' ((hr rfl).1 0 (by decide))
   · have hb := h readCase (by decide)
     rw [patched_bad] at hb
     obtain ⟨-, -, -, -, m, hm, -, hr⟩ := hb
     have hm' : m = [] := by simpa using hm
-    exact not_unasked m hm' ((hr rfl rfl).1 0 (by decide))
+    exact not_unasked m hm' ((hr rfl).1 0 (by decide))
 
 /--
 info: 'Workflow.Acceptance.Settle.ReadNotAsked.identity_is_not_a_settle' depends on axioms: [propext,
