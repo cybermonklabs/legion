@@ -448,9 +448,12 @@ func (g *waitGraph) refusalTask(task int) string {
 	return id
 }
 
+// taskWords names a task of a composition by its issue too, the subject's among them, so a cycle
+// across plans names each endpoint by its qualified identity (R29); a single plan's task, which
+// holds no issue, keeps its bare id.
 func (g *waitGraph) taskWords(task int) string {
 	issue, id := g.taskIdentity(task)
-	if issue != g.subject {
+	if issue != "" {
 		return "task " + id + " of " + issue
 	}
 	return "task " + id

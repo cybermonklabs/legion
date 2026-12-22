@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // planDoc is the plan document of the tree root LEGION-208 these tests give Legion, and childDoc
@@ -211,18 +212,18 @@ func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
 		h, facts, architect, _ := planVersionsHarness(t)
 		for range 2 {
 			taken := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4)
-			if taken.Code != http.StatusOK || strings.TrimSpace(taken.Body.String()) != `{"plan":{"version":4,"added":[],"tasks":[{"id":"a","steps":["implementer","reviewer"],"needs":[]}]}}` {
+			if taken.Code != http.StatusOK || strings.TrimSpace(taken.Body.String()) != `{"plan":{"version":4,"added":[],"tasks":[{"id":"a","steps":["implementer","reviewer"],"needs":[],"qualifiedNeeds":[]}]}}` {
 				t.Fatalf("register version 4 = %d %s, want 200 with its one task and two steps", taken.Code, taken.Body)
 			}
 		}
 		// A task that names no steps runs the project's default steps when its work starts, and the
 		// answer says it names none rather than guessing what the project will run then.
 		if bare := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 5); bare.Code != http.StatusOK ||
-			strings.TrimSpace(bare.Body.String()) != `{"plan":{"version":5,"added":[],"tasks":[{"id":"a","steps":[],"needs":[]}]}}` {
+			strings.TrimSpace(bare.Body.String()) != `{"plan":{"version":5,"added":[],"tasks":[{"id":"a","steps":[],"needs":[],"qualifiedNeeds":[]}]}}` {
 			t.Fatalf("register version 5 = %d %s, want 200 with task a naming no step", bare.Code, bare.Body)
 		}
-		const several = `{"plan":{"version":7,"added":[],"tasks":[{"id":"a","steps":["implementer","reviewer"],"needs":[]},` +
-			`{"id":"b","steps":["implementer","reviewer"],"needs":["a"]}]}}`
+		const several = `{"plan":{"version":7,"added":[],"tasks":[{"id":"a","steps":["implementer","reviewer"],"needs":[],"qualifiedNeeds":[]},` +
+			`{"id":"b","steps":["implementer","reviewer"],"needs":["a"],"qualifiedNeeds":[]}]}}`
 		if taken := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 7); taken.Code != http.StatusOK || strings.TrimSpace(taken.Body.String()) != several {
 			t.Fatalf("register version 7 = %d %s, want 200 with %s: b needs a, and b alone is a task that no task needs", taken.Code, taken.Body, several)
 		}
@@ -383,7 +384,7 @@ func TestARegistrationWhoseReadOfTheRecordFailsIsAnsweredRecordUnavailable(t *te
 	}
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4), http.StatusInternalServerError, "RECORD_UNAVAILABLE", unread)
 	records.after = false
-	const taken = `{"plan":{"version":4,"added":[],"tasks":[{"id":"a","steps":["implementer","reviewer"],"needs":[]}]}}`
+	const taken = `{"plan":{"version":4,"added":[],"tasks":[{"id":"a","steps":["implementer","reviewer"],"needs":[],"qualifiedNeeds":[]}]}}`
 	if again := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4); again.Code != http.StatusOK || strings.TrimSpace(again.Body.String()) != taken {
 		t.Fatalf("the retry once the read works = %d %s, want 200 with its one task", again.Code, again.Body)
 	}
@@ -401,14 +402,22 @@ func TestARegistrationWhoseReadOfTheRecordFailsIsAnsweredRecordUnavailable(t *te
 // included, and the plan carries `added`, a list for none too; a caller below it is served
 // neither. TestRegisterPlanTakesAPlanAndRefusesWithReasons holds the same through the route.
 func TestRegisterPlanWritesEveryTasksStepsAsAList(t *testing.T) {
+	stored := &record.StoredPlan{Tasks: []record.PlanTask{
+		{Task: "a"},
+		{Task: "b", Qualified: []record.TaskRef{
+			{Issue: "LEGION-210", Block: "other-1", Task: "a"},
+			{Issue: "LEGION-209", Block: "other-2", Task: "a"},
+		}},
+	}}
 	answer := PlanRegisterResponse{Plan: registeredPlan(plan.Plan{ArtifactID: planDoc, Version: 7,
-		Tasks: []plan.Task{{ID: "a"}, {ID: "b", Steps: []plan.Step{{Role: "implementer"}}}}}, nil, nil)}
+		Tasks: []plan.Task{{ID: "a"}, {ID: "b", Steps: []plan.Step{{Role: "implementer"}}, Needs: []string{"a"}}}}, nil, nil, stored)}
 	for _, tc := range []struct {
 		contract int
 		want     string
 	}{
 		{OwnerPlanContract, `{"plan":{"version":7,"tasks":[{"id":"a","steps":[]},{"id":"b","steps":["implementer"]}]}}`},
-		{entryNumber(severalTasksContract), `{"plan":{"version":7,"added":[],"tasks":[{"id":"a","steps":[],"needs":[]},{"id":"b","steps":["implementer"],"needs":[]}]}}`},
+		{entryNumber(qualifiedNeedsContract) - 1, `{"plan":{"version":7,"added":[],"tasks":[{"id":"a","steps":[],"needs":[]},{"id":"b","steps":["implementer"],"needs":["a"]}]}}`},
+		{entryNumber(qualifiedNeedsContract), `{"plan":{"version":7,"added":[],"tasks":[{"id":"a","steps":[],"needs":[],"qualifiedNeeds":[]},{"id":"b","steps":["implementer"],"needs":["a"],"qualifiedNeeds":["dispatch://LEGION-210/artifact/plan-md#b-a","dispatch://LEGION-209/artifact/plan-md#b-a"]}]}}`},
 	} {
 		shaped, _ := shapeAnswer(AnswerPlanRegister, answer, tc.contract, tc.contract)
 		encoded, err := json.Marshal(shaped)
@@ -429,7 +438,7 @@ func TestRegisterPlanWritesEveryTasksStepsAsAList(t *testing.T) {
 func TestRegisterPlanNamesTheActEachRunningTaskStandsAt(t *testing.T) {
 	running := []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: claim.RoleReviewer}}
 	answer := PlanRegisterResponse{Plan: registeredPlan(plan.Plan{ArtifactID: planDoc, Version: 3, Tasks: []plan.Task{
-		{ID: "a", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}}, {ID: "b"}}}, running, nil)}
+		{ID: "a", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}}, {ID: "b"}}}, running, nil, nil)}
 	shaped, _ := shapeAnswer(AnswerPlanRegister, answer, entryNumber(runningStepContract), entryNumber(runningStepContract))
 	encoded, err := json.Marshal(shaped)
 	if err != nil {
@@ -618,7 +627,7 @@ func TestAVersionWithElementsAnswersItsOneTask(t *testing.T) {
 	statuses.plans[planVersion(acmeDoc, 1)] = document
 
 	taken := registerPlan(h, architect.grant(t), "ACME-1", acmeDoc, 1)
-	if want := `{"plan":{"version":1,"added":[],"tasks":[{"id":"default","steps":[],"needs":[]}]}}`; taken.Code != http.StatusOK || strings.TrimSpace(taken.Body.String()) != want {
+	if want := `{"plan":{"version":1,"added":[],"tasks":[{"id":"default","steps":[],"needs":[],"qualifiedNeeds":[]}]}}`; taken.Code != http.StatusOK || strings.TrimSpace(taken.Body.String()) != want {
 		t.Fatalf("register version 1 = %d %s, want 200 %s: t1, t2 and t3 are elements of default", taken.Code, taken.Body, want)
 	}
 	got := facts.recorded()
@@ -656,8 +665,8 @@ func TestRegisterPlanReadsEachNeedAsTheTaskItNames(t *testing.T) {
 		needing(taskBlock("b", "implementer reviewer"), "dispatch://LEGION-208/artifact/plan-md#b-a"))
 	statuses.givePlan(planDoc, 2, taskBlock("a", "implementer reviewer"), needing(taskBlock("b", "implementer reviewer"), "x"))
 
-	const answered = `{"plan":{"version":1,"added":[],"tasks":[{"id":"a","steps":["implementer","reviewer"],"needs":[]},` +
-		`{"id":"b","steps":["implementer","reviewer"],"needs":["a"]}]}}`
+	const answered = `{"plan":{"version":1,"added":[],"tasks":[{"id":"a","steps":["implementer","reviewer"],"needs":[],"qualifiedNeeds":[]},` +
+		`{"id":"b","steps":["implementer","reviewer"],"needs":["a"],"qualifiedNeeds":[]}]}}`
 	if taken := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1); taken.Code != http.StatusOK || strings.TrimSpace(taken.Body.String()) != answered {
 		t.Fatalf("register version 1 = %d %s, want 200 with %s: b needs a, and b alone ends the plan", taken.Code, taken.Body, answered)
 	}
@@ -704,7 +713,7 @@ func TestARegisteredPlanStoresItsNeedsAsTaskIds(t *testing.T) {
 
 	taken := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
 	task := func(id, needs string) string {
-		return `{"id":"` + id + `","steps":["implementer","reviewer"],"needs":[` + needs + `]}`
+		return `{"id":"` + id + `","steps":["implementer","reviewer"],"needs":[` + needs + `],"qualifiedNeeds":[]}`
 	}
 	want := `{"plan":{"version":1,"added":["a","b","c","d","e"],"tasks":[` + strings.Join([]string{task("a", ""), task("b", ""), task("c", `"b"`),
 		task("d", `"a","c"`), task("e", `"d"`)}, ",") + `]}}`
@@ -805,6 +814,103 @@ func TestRegisterPlanRefusesACycleOfNeedsNamingIt(t *testing.T) {
 	}
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("a refused registration recorded %#v, want nothing", got)
+	}
+}
+
+func TestQualifiedNeedResolvesAgainstSelectedPlan(t *testing.T) {
+	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()})
+	const parent, child, outside = "ACME-1", "ACME-2", "ACME-3"
+	seedIssueAt(t, h, parent, phase.Admitted)
+	seedMember(t, h, child, parent)
+	seedIssueAt(t, h, outside, phase.Admitted)
+	parentGrant := newLiveClaim(t, h, parent, claim.RoleArchitect).grant(t)
+	outsideGrant := newLiveClaim(t, h, outside, claim.RoleArchitect).grant(t)
+
+	const outsideDoc = "244df32a-d468-4d18-9249-e6ec2fd83eae"
+	statuses := h.handoffs
+	statuses.documents = map[string]string{planDoc: parent, childDoc: child, outsideDoc: outside}
+	statuses.approvals = map[string]dispatch.Approval{
+		planDoc:    {State: "none", LatestVersion: 4, Slug: "plan-md"},
+		childDoc:   {State: "none", LatestVersion: 2, Slug: "plan-md"},
+		outsideDoc: {State: "none", LatestVersion: 1, Slug: "plan-md"},
+	}
+	statuses.plans = map[string]dispatch.DocumentVersion{}
+	const steps = "implementer reviewer"
+	build := func(issue string) dispatch.DocumentBlock {
+		block := taskBlock("build", steps)
+		block.BlockID = issue + "/plan-md#build@1"
+		return block
+	}
+	statuses.givePlan(childDoc, 1, build(child))
+	statuses.givePlan(childDoc, 2, build(child), needing(taskBlock("publish", steps), "build"))
+	statuses.givePlan(outsideDoc, 1, build(outside))
+	for _, seed := range []struct{ grant, issue, artifact string }{
+		{parentGrant, child, childDoc},
+		{outsideGrant, outside, outsideDoc},
+	} {
+		taken := registerPlan(h, seed.grant, seed.issue, seed.artifact, 1)
+		if taken.Code != http.StatusOK {
+			t.Fatalf("register %s's plan = %d %s, want 200", seed.issue, taken.Code, taken.Body)
+		}
+	}
+
+	attempt := func(version int, need string) *httptest.ResponseRecorder {
+		statuses.givePlan(planDoc, version, build(parent), needing(taskBlock("deliver", steps), "build "+need))
+		return registerPlan(h, parentGrant, parent, planDoc, version)
+	}
+	for i, tc := range []struct{ name, need, reason string }{
+		{"unselected task", "dispatch://ACME-2/artifact/plan-md#b-publish", "version 1 of the selected plan"},
+		{"other project", "dispatch://OTHER-1/artifact/plan-md#b-build", "project OTHER."},
+		{"other tree", "dispatch://ACME-3/artifact/plan-md#b-build", "outside this issue's composition"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := attempt(i+1, tc.need)
+			var refusal PlanRefusal
+			if answer.Code != http.StatusConflict || json.Unmarshal(answer.Body.Bytes(), &refusal) != nil || refusal.Code != "PLAN_REFUSED" ||
+				!slices.ContainsFunc(refusal.Reasons, func(reason PlanReason) bool {
+					return reason.Task == "deliver" && strings.Contains(reason.Reason, tc.need) && strings.Contains(reason.Reason, tc.reason)
+				}) {
+				t.Errorf("register deliver needing %s = %d %s, want 409 PLAN_REFUSED naming the need and %q",
+					tc.need, answer.Code, answer.Body, tc.reason)
+			}
+			var plans, tasks, steps, starts int
+			if err := h.store.Pool().QueryRow(t.Context(), `select
+				(select count(*) from issue_plans where issue = $1),
+				(select count(*) from plan_tasks where issue = $1),
+				(select count(*) from plan_steps where issue = $1),
+				(select count(*) from step_starts where issue = $1)`, parent).Scan(&plans, &tasks, &steps, &starts); err != nil {
+				t.Fatal(err)
+			}
+			if plans != 0 || tasks != 0 || steps != 0 || starts != 0 {
+				t.Errorf("refused registration left %d plans, %d tasks, %d steps and %d starts, want none", plans, tasks, steps, starts)
+			}
+		})
+	}
+
+	const need = "dispatch://ACME-2/artifact/plan-md#b-build"
+	taken := attempt(4, need)
+	if taken.Code != http.StatusOK {
+		t.Fatalf("register deliver needing both builds = %d %s, want 200", taken.Code, taken.Body)
+	}
+	var answer PlanRegisterResponse
+	decodeInto(t, taken, &answer)
+	if len(answer.Plan.Tasks) != 2 || answer.Plan.Tasks[0].ID != "build" || answer.Plan.Tasks[0].QualifiedNeeds == nil || len(answer.Plan.Tasks[0].QualifiedNeeds) != 0 {
+		t.Fatalf("the registered tasks = %+v, want local build with no qualified needs followed by deliver", answer.Plan.Tasks)
+	}
+	if deliver := answer.Plan.Tasks[1]; deliver.ID != "deliver" || deliver.Needs == nil ||
+		!slices.Equal(*deliver.Needs, []string{"build"}) || !slices.Equal(deliver.QualifiedNeeds, []string{need}) {
+		t.Fatalf("the registered deliver task = %+v, want local build and %s in separate lists", deliver, need)
+	}
+	var local []string
+	var qualified []record.TaskRef
+	if err := h.store.Pool().QueryRow(t.Context(), `select needs, qualified_needs from plan_tasks
+		where issue = $1 and generation = 1 and task = 'deliver'`, parent).Scan(&local, &qualified); err != nil {
+		t.Fatal(err)
+	}
+	want := []record.TaskRef{{Issue: child, Block: "ACME-2/plan-md#build@1", Task: "build"}}
+	if !slices.Equal(local, []string{"build"}) || !slices.Equal(qualified, want) {
+		t.Fatalf("deliver's local and qualified needs = %v and %+v, want [build] and %+v", local, qualified, want)
 	}
 }
 
