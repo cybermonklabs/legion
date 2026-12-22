@@ -222,8 +222,9 @@ func (startup *startupState) startGitHubLoops() {
 	startup.waitCancel = func() { <-cancelStopped }
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
+	appCtx.Architecture().ScheduledLog = slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	// Set with NATS or without: the hold's row in the database, whichever process holds it, decides
-	// whether a pass may skip a synced source (architecture.Importer.ListDue).
+	// whether a scheduled pass may skip a synced source.
 	appCtx.Architecture().PushIntakeHold = delivery.PushIntakeHold()
 	// Timer that stays.
 	go architecture.Run(ctx, appCtx.Architecture(), architectureImportLeases, boot.ArchitectureImportAtStart)
