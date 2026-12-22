@@ -222,9 +222,8 @@ def enterMovedBack (st : Stepping) (t : Task) (movedBack : Bool) (carried : Hand
     Stepping := Id.run do
   let st := forgetRunningAgent st t.id
   let (holds, st) := holdsStart st t movedBack carried ended reason
-  if holds then return rememberHeldRetroAgent st t.id
+  if holds then return st
   let mut st := st
-  let t := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
   let step := (stepAt t t.«at»).1
   let claim := claimOf st.s t t.«at»
   if step.phase == Accepting then
@@ -600,10 +599,7 @@ def agentAvailableMovedBack (s : State) (at_ : Core.Time) (generation : Int64)
     st := { st with s.tasks := putTask st.s.tasks ti t }
     let (holds, st') := holdsStart st t w.start.movedBack w.start.report default w.start.reason
     st := st'
-    if holds then
-      st := rememberHeldRetroAgent st t.id
-      continue
-    let t := st.s.tasks.getD ti default
+    if holds then continue
     st := enterReadyMovedBack st t step w.claim w.start.movedBack w.start.report w.start.reason default true w.start.failed
   return (st.s, st.effects)
 
