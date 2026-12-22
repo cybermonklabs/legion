@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
@@ -326,11 +327,11 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 	return answer
 }
 
-var inboxRecipientPersonQuery = `select ` + askedOfPersonExpression + ` from asks a` + askedOfPersonJoins + `
-	where a.id = $1 and ` + inboxOpenAsk
+var inboxRecipientPersonQuery = `select ` + inboxsql.AskedOfPersonExpression + ` from asks a` + inboxsql.AskedOfPersonJoins + `
+	where a.id = $1 and ` + inboxsql.InboxOpenAsk
 
-var inboxRecipientVisibleQuery = `select exists (select 1 from asks a` + askedOfPersonJoins + `
-	where a.id = $2 and ` + inboxListedAsks("$3") + ` and ` + askedOfPersonExpression + ` = $4)`
+var inboxRecipientVisibleQuery = `select exists (select 1 from asks a` + inboxsql.AskedOfPersonJoins + `
+	where a.id = $2 and ` + inboxsql.InboxListedAsks("$1", "$3") + ` and ` + inboxsql.AskedOfPersonExpression + ` = $4)`
 
 func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Event, add func(model.WriteRecipient)) error {
 	payload, _ := event.Payload.(map[string]any)
@@ -663,7 +664,7 @@ func (s *server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 		}
 	}
 	if event.IssueKey == nil && event.Actor.Kind == "session" && message {
-		rootFilter := strings.NewReplacer("$1", "lower(root.author->>'id')", "$3", "null").Replace(myAgentRootFilter("root"))
+		rootFilter := strings.NewReplacer("$1", "lower(root.author->>'id')", "$3", "null").Replace(inboxsql.MyAgentRootFilter("root"))
 		rows, err := s.deps.Store.Pool.Query(ctx, messageThreadCTE+`
 			select lower(root.author->>'id') from messages root join thread on thread.id = root.id
 			where `+rootFilter+`
