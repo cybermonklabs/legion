@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
 
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
@@ -403,18 +404,37 @@ go_test(
     ],
 )
 
-# The tests of bus_test's //go:build natslive files, in its build with that tag.
+_HUB_IMAGE_TEST = anchored(["TestAnUncappedStreamIsCappedOnTheHubsServerAndLeftAloneOnTheOlderOneWhereALowerCapIsRefused"]) + "/^hub$$"
+
+# The real-server version checks use the two pinned nats-server executables. The control that
+# checks reconciliation against the deployed image itself runs in bus_natsimage_test.
 # keep
 go_tagged_test(
     name = "bus_natslive_test",
+    size = "medium",
     of = "bus_test",
-    deadline = 600,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
-    tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    args = [
+        "-test.skip",
+        _HUB_IMAGE_TEST,
     ],
+    deadline = 600,
+    tag = "natslive",
+    tags = [],
+    tools = ["nats_servers"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+# keep
+go_tagged_test(
+    name = "bus_natsimage_test",
+    size = "medium",
+    of = "bus_test",
+    args = ["-test.run", _HUB_IMAGE_TEST],
+    deadline = 600,
+    env = {"TESTNATS_HUB_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"]},
+    images = ["//bazel/images:ci_nats_2_15_4_alpine"],
+    tag = "natslive",
+    tags = ["requires-docker"],
 )
 
 # CENSUS, on bus_test's race binary (shared), with the module's go.mod and every Go file of it

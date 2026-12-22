@@ -1,32 +1,15 @@
 //go:build natslive
 
-// The cases of the consumer cap that no server in this process can show, each against a real
-// nats-server image. packages/envoy/go.mod links nats-server v2.15.4, the server every in-process
-// test of this package runs, and a 2.15 release as the hubs run: the raise of an uncapped stream,
-// the keeper's restore of a cap an operator lowered or unset and the version read each pass makes
-// are therefore proved in process
-// (TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOrUnset). What is
-// left needs a server this binary cannot link. One is the copy of nats:2.10
-// (testnats.LegacyImage): it is older than streamMaxConsumersFloor, so it refuses every update
-// that changes MaxConsumers on a stream that already exists (maxConsumersRefusal), and older
-// than 2.15, so it caps no stream that sets no cap and this binary leaves such a stream alone
-// there (serverDefaultsAnUnsetCap), and both of those cases are proved here. The other is the
-// image the clustered hub itself runs, nats:2.15.4-alpine, which the hub half below reconciles
-// the stream on: only a real image is the image the hub runs, and the issue's c-hub-reconcile
-// check names it.
-//
-// A real image needs a container runtime, which Envoy's agents do not have, so the file sits
-// behind the natslive tag, and the Bazel target bus_natslive_test (BUILD.bazel) runs the tests
-// that tag adds to this package, their names read off the source by the tagged-tests wrapper's
-// tag filter.
-// The runtime is reached only through testnats.StartImageConfig, as every package outside the
-// three container rigs must (TestNoPackageOutsideTheRigsImportsOrDrivesAContainerRuntime,
-// textcheck/container_runtime_test.go).
+// The pinned legacy release refuses an update that changes a stream's MaxConsumers and
+// does not cap a stream that sets none. The hub row still runs the deployed Alpine image to
+// check reconciliation against what the hub actually loads.
 
 package bus
 
 import (
+	"cmp"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -36,10 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// liveServerArgs are the JetStream arguments the VM hub (gcp:NatsHub) runs nats-server with,
-// without its monitor port: the store the server keeps for the run lives at /data, as the hub's
-// does.
-var liveServerArgs = []string{"-js", "--store_dir", "/data"}
+var liveServerArgs = []string{"-js"}
 
 // olderServerDeployedCap is the cap the stream carries where a subtest wants a start to raise one
 // rather than leave it: 1000, the number the hub's own uncapped stream behaved as, and below the
@@ -63,20 +43,22 @@ func liveServerEnvironment(key string) (string, bool) {
 	return "", false
 }
 
-// liveServerJetStream starts image, connects to it and answers its JetStream context. The
-// connection is closed when the test ends.
-func liveServerJetStream(t *testing.T, image string) (string, nats.JetStreamContext) {
+// liveServerJetStream connects to a started server and returns its JetStream context.
+func liveServerJetStream(t *testing.T, uri string) nats.JetStreamContext {
 	t.Helper()
-	_, public := testnats.User(t)
-	config := fmt.Sprintf("authorization {\n  users: [ { nkey: %q } ]\n}\nno_auth_user: %q\n", public, public)
-	_, uri := testnats.StartImageConfig(t, image, config, liveServerArgs, true)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream()
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	return uri, js
+	return js
+}
+
+func legacyServerJetStream(t *testing.T) (string, nats.JetStreamContext) {
+	t.Helper()
+	_, uri := testnats.StartPinnedConfig(t, testnats.PinnedLegacy, "", liveServerArgs, true)
+	return uri, liveServerJetStream(t, uri)
 }
 
 // What a stream carrying no consumer cap means is the server's, and this test puts both answers
@@ -115,7 +97,11 @@ func liveServerJetStream(t *testing.T, image string) (string, nats.JetStreamCont
 func TestAnUncappedStreamIsCappedOnTheHubsServerAndLeftAloneOnTheOlderOneWhereALowerCapIsRefused(t *testing.T) {
 	t.Parallel()
 	t.Run("hub", func(t *testing.T) {
-		uri, js := liveServerJetStream(t, testnats.HubImage)
+		_, public := testnats.User(t)
+		config := fmt.Sprintf("authorization {\n  users: [ { nkey: %q } ]\n}\nno_auth_user: %q\n", public, public)
+		image := cmp.Or(os.Getenv("TESTNATS_HUB_IMAGE"), testnats.HubImage)
+		_, uri := testnats.StartImageConfig(t, image, config, []string{"-js", "--store_dir", "/data"}, true)
+		js := liveServerJetStream(t, uri)
 		if deployed := deployStreamWithCap(t, js, 0); deployed != -1 && deployed != 0 {
 			t.Fatalf("the deployed stream's consumer cap = %d, want the -1 or 0 a server answers for a stream deployed without one", deployed)
 		}
@@ -168,7 +154,7 @@ func TestAnUncappedStreamIsCappedOnTheHubsServerAndLeftAloneOnTheOlderOneWhereAL
 		t.Run("a stream with no cap is left exactly as it is", func(t *testing.T) {
 			// The client's logger, so every keeper pass of this subtest logs into it.
 			logs := captureLogs()
-			uri, js := liveServerJetStream(t, testnats.LegacyImage)
+			uri, js := legacyServerJetStream(t)
 			deployed := deployStreamWithCap(t, js, 0)
 			if deployed != -1 && deployed != 0 {
 				t.Fatalf("the deployed stream's consumer cap = %d, want the -1 or 0 a server answers for a stream deployed without one", deployed)
@@ -192,7 +178,7 @@ func TestAnUncappedStreamIsCappedOnTheHubsServerAndLeftAloneOnTheOlderOneWhereAL
 		})
 
 		t.Run("a deployed cap below the compiled one is raised, and the server refuses it", func(t *testing.T) {
-			uri, js := liveServerJetStream(t, testnats.LegacyImage)
+			uri, js := legacyServerJetStream(t)
 			if deployed := deployStreamWithCap(t, js, olderServerDeployedCap); deployed != olderServerDeployedCap {
 				t.Fatalf("the deployed stream's consumer cap = %d, want the %d it was deployed with", deployed, olderServerDeployedCap)
 			}
