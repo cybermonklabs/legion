@@ -11,15 +11,21 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 3
           persist-credentials: false
       - name: Apply only the fixture fix to the failing train tree
         run: |
-          test "$(git rev-parse HEAD^)" = ad9a2c69d6745bb0eb601cbaf0816a61eb1a893f
+          candidate=ad9a2c69d6745bb0eb601cbaf0816a61eb1a893f
+          parent=b7aad2579452516f9f1e5ce17f7f65c557be372e
+          git fetch --no-tags --depth=2 origin "$candidate"
+          actual_parent=$(git rev-parse "$candidate^")
+          printf 'Fixture candidate: %s; parent: %s\n' "$candidate" "$actual_parent"
+          test "$actual_parent" = "$parent"
           train=5448428c445b5f6a05606c062d05259862553df8
           patch=$(mktemp)
-          git diff HEAD^^ HEAD^ > "$patch"
-          test "$(git diff --name-only HEAD^^ HEAD^)" = $'packages/envoy-client/src/__tests__/broker-credential-signins.test.ts\npackages/envoy-client/src/__tests__/dispatch-review-proxy.test.ts'
+          git diff "$parent" "$candidate" > "$patch"
+          paths=$(git diff --name-only "$parent" "$candidate")
+          printf 'Fixture diff paths:\n%s\n' "$paths"
+          test "$paths" = $'packages/envoy-client/src/__tests__/broker-credential-signins.test.ts\npackages/envoy-client/src/__tests__/dispatch-review-proxy.test.ts'
           git fetch --no-tags --depth=1 origin "$train"
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$train"
