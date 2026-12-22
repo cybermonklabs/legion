@@ -459,13 +459,14 @@ func TestAChangeInsideAFunctionBodyIsRefused(t *testing.T) {
 
 // The words of CheckAdded's refusals that a test holds: the route of each rule, and the waiver.
 const (
-	buildRoute   = "an added migration builds no index of a table of its base without `concurrently`: write a marked build in a migration of its own, whose first line is `-- pgmigrate:non-transactional`"
-	uniqueRoute  = "an added migration builds no index of a table of its base without `concurrently`: drop the constraint if it exists, then write a marked unique build"
-	reindexRoute = "write a marked build of the same definition under a new name"
-	dynamicRoute = "an added migration runs through a dynamic `execute` only SQL that the reader can read: write each statement out with its names in a string literal; a `format` template holds no quote of either kind, no backslash, no comment and no dollar quote, and each of its placeholders is a plain `%I` or `%L`, only for a part no check judges (such as an `alter role`'s role) and never for a table's or an index's name, which the later-migrations rule refuses in a placeholder, or a plain `%s` of a variable declared with the keyword type `smallint`, `integer`, `int` or `bigint` by the nearest enclosing block or for loop that declares it, standing between a space, `(`, `,` or `.` and a space, `)`, `,`, `.` or the template's end, where the base and the change define no function named `format` outside `pg_catalog`, which PostgreSQL would call in its place; and no do body, function body or execute string holds a backslash right before a `'` in a plain string, which ends the string elsewhere once `standard_conforming_strings` is off: write the string as an `E'…'` literal with the backslash doubled, which reads alike whatever that setting says"
-	waiverRoute  = "merge it only with a -- pgmigrate:large-table-reviewed <reason> line before the statement"
-	noWaiver     = "no waiver admits it"
-	waiver       = "-- pgmigrate:large-table-reviewed t stays below 64 MiB in production\n"
+	buildRoute        = "an added migration builds no index of a table of its base without `concurrently`: write a marked build in a migration of its own, whose first line is `-- pgmigrate:non-transactional`"
+	uniqueRoute       = "an added migration builds no unique index of a table of its base without `concurrently` and no waiver: write a marked unique build whose index holds the key"
+	uniqueWaiverRoute = "or merge it only with a -- pgmigrate:large-table-reviewed <reason> line before the statement"
+	reindexRoute      = "write a marked build of the same definition under a new name"
+	dynamicRoute      = "an added migration runs through a dynamic `execute` only SQL that the reader can read: write each statement out with its names in a string literal; a `format` template holds no quote of either kind, no backslash, no comment and no dollar quote, and each of its placeholders is a plain `%I` or `%L`, only for a part no check judges (such as an `alter role`'s role) and never for a table's or an index's name, which the later-migrations rule refuses in a placeholder, or a plain `%s` of a variable declared with the keyword type `smallint`, `integer`, `int` or `bigint` by the nearest enclosing block or for loop that declares it, standing between a space, `(`, `,` or `.` and a space, `)`, `,`, `.` or the template's end, where the base and the change define no function named `format` outside `pg_catalog`, which PostgreSQL would call in its place; and no do body, function body or execute string holds a backslash right before a `'` in a plain string, which ends the string elsewhere once `standard_conforming_strings` is off: write the string as an `E'…'` literal with the backslash doubled, which reads alike whatever that setting says"
+	waiverRoute       = "merge it only with a -- pgmigrate:large-table-reviewed <reason> line before the statement"
+	noWaiver          = "no waiver admits it"
+	waiver            = "-- pgmigrate:large-table-reviewed t stays below 64 MiB in production\n"
 )
 
 // requireAdded holds Dispatch's store's check of the head that adds added to base, as the command
@@ -509,18 +510,19 @@ func requireAdded(t *testing.T, base, added map[string]string, count int, refuse
 
 // CheckAdded reads each migration a head adds to Dispatch's store, one whose version the base
 // lacks, against the tables of the base: t, r renamed to r2, and the partitioned p. Each row is a
-// head of its own that adds the row's files. A plain build, a unique constraint or an inline
-// unique, or a plain reindex of a table of the base (one the change does not create, a renamed,
-// moved or placeholder table among them) is refused with a marked build as its route, whatever
-// -- squawk-ignore or waiver line stands before it; so is dynamic SQL the reader cannot read, a
-// statement it does not know, a template's placeholder for a whole constraint, on any table, a
-// composite type's attribute change and a rename of a function or a schema, each naming its own
-// route. A rewrite form, cluster, a primary key, attach partition and an index alter other than
-// set or reset of a base table's index are refused unless a -- pgmigrate:large-table-reviewed line
-// with a reason stands right before the statement or before the do block that holds it. A table
-// the change creates takes every form; a trigger's execute function and the alter role template
-// run nothing the reader cannot read; and a role, its grants, default privileges, a policy and a
-// function's options pass, at top level and in a do body.
+// head of its own that adds the row's files. A plain non-unique build or a plain reindex of a table
+// of the base (one the change does not create, a renamed, moved or placeholder table among them)
+// is refused with a marked build as its route, whatever -- squawk-ignore or waiver line stands
+// before it; so is dynamic SQL the reader cannot read, a statement it does not know, a template's
+// placeholder for a whole constraint, on any table, a composite type's attribute change and a
+// rename of a function or a schema, each naming its own route. A plain unique build, a unique
+// constraint or an inline unique, a rewrite form, cluster, a primary key, attach partition and an
+// index alter other than set or reset of a base table's index are refused unless a
+// -- pgmigrate:large-table-reviewed line with a reason stands right before the statement or before
+// the do block that holds it, the unique forms with a marked unique build as their other route. A
+// table the change creates takes every form; a trigger's execute function and the alter role
+// template run nothing the reader cannot read; and a role, its grants, default privileges, a
+// policy and a function's options pass, at top level and in a do body.
 func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{"0001_t.up.sql": "create table t (c int, k int);\ncreate table r (c int);\nalter table r rename to r2;\ncreate table p (id int) partition by list (id);\n"}
@@ -552,17 +554,29 @@ func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *test
 		{name: "on only an ordinary table", added: one("create index t_c on only t (c);\n"), refused: []string{refusedAt + "runs create index t_c on only t,", buildRoute}},
 		{name: "a rename in one added file and a build in a later one", added: map[string]string{"0002_t3.up.sql": "alter table t rename to t3;\n", "0003_t3_c.up.sql": "create index t3_c on t3 (c);\n"}, refused: []string{"REFUSED 0003_t3_c.up.sql runs create index t3_c on t3,", buildRoute}},
 		{name: "a set schema and a build in the new schema", added: one("create schema s2;\nalter table t set schema s2;\ncreate index s2_t_c on s2.t (c);\n"), refused: []string{refusedAt + "runs create index s2_t_c on s2.t,", buildRoute}},
-		{name: "a unique constraint", added: one("alter table t add constraint t_k unique (k);\n"), refused: []string{refusedAt + "adds a unique constraint t_k to t,", uniqueRoute}},
-		{name: "an inline unique", added: one("alter table t add column u int unique;\n"), refused: []string{refusedAt + "adds the column u with an inline unique to t,", uniqueRoute}},
+		{name: "a unique constraint", added: one("alter table t add constraint t_k unique (k);\n"), refused: []string{refusedAt + "adds a unique constraint t_k to t,", uniqueRoute, uniqueWaiverRoute}},
+		{name: "an inline unique", added: one("alter table t add column u int unique;\n"), refused: []string{refusedAt + "adds the column u with an inline unique to t,", uniqueRoute, uniqueWaiverRoute}},
+		{name: "a plain unique build", added: one("create unique index t_k on t (k);\n"), refused: []string{refusedAt + "runs create unique index t_k on t,", uniqueRoute, uniqueWaiverRoute}},
+		{name: "a plain unique build under squawk-ignore", added: one("-- squawk-ignore require-concurrent-index-creation\ncreate unique index t_k on t (k);\n"), refused: []string{refusedAt + "runs create unique index t_k on t,", uniqueRoute}},
+		{name: "a waived plain unique build", added: one(waiver + "create unique index t_k on t (k);\n")},
+		{name: "a waived unique constraint", added: one(waiver + "alter table t add constraint t_k unique (k);\n")},
+		{name: "a waived inline unique", added: one(waiver + "alter table t add column u int unique;\n")},
+		{name: "a waived plain unique build in a do body", added: one(waiver + "do $$ begin create unique index t_k on t (k); end $$;\n")},
+		{name: "a waived inline unique with a volatile default", added: one(waiver + "alter table t add column u uuid unique default gen_random_uuid();\n")},
+		{name: "a waived unique build, then an unwaived one", added: one(waiver + "create unique index t_k on t (k);\ncreate unique index t_c on t (c);\n"),
+			refused: []string{refusedAt + "runs create unique index t_c on t,", uniqueRoute}},
 		{name: "a reindex of a table", added: one("reindex table t;\n"), refused: []string{refusedAt + "runs reindex table t,", reindexRoute}},
 		{name: "a reindex with concurrently false", added: one("reindex (concurrently false) table t;\n"), refused: []string{refusedAt + "runs reindex table t,", reindexRoute}},
-		{name: "a unique constraint with its index's tablespace", added: one("alter table t add constraint t_u unique (c) using index tablespace pg_default;\n"), refused: []string{refusedAt + "adds a unique constraint t_u to t,", uniqueRoute}},
+		{name: "a unique constraint with its index's tablespace", added: one("alter table t add constraint t_u unique (c) using index tablespace pg_default;\n"), refused: []string{refusedAt + "adds a unique constraint t_u to t,", uniqueRoute, uniqueWaiverRoute}},
 		{name: "a reindex of an index of the base", added: one("reindex index t_pkey;\n"), refused: []string{refusedAt + "runs reindex index t_pkey,", reindexRoute}},
 		{name: "a reindex of a marked build's index of a base table", added: map[string]string{"0002_t_new.up.sql": marker + "create index concurrently if not exists t_new on t (c);\n", "0003_reindex.up.sql": "reindex index t_new;\n"}, refused: []string{"REFUSED 0003_reindex.up.sql runs reindex index t_new,", reindexRoute}},
 		{name: "a build of a template's table", added: one("do $$ begin execute format('create index t_c on %I (c)', 't'); end $$;\n"), refused: []string{refusedAt + "runs create index t_c on the table an execute template names with %I,", buildRoute}},
 		{name: "a function's rename", added: one("alter function ib_f() rename to ib_safe;\n"), refused: []string{refusedAt + "renames or moves the function ib_f", noWaiver, "define the function under the new name with a new create function, and drop the old one in a later migration"}},
 		{name: "a schema's rename", added: one("alter schema ib rename to ib2;\n"), refused: []string{refusedAt + "renames the schema ib to ib2", noWaiver, "no migration route renames a schema", "a person plans"}},
 		{name: "a template's whole constraint", added: one("do $$ begin execute format('alter table t add constraint t_k %s', 'unique (k)'); end $$;\n"),
+			refused: []string{refusedAt + "runs alter table t add constraint t_k %s, a template whose %s stands for the whole constraint,", noWaiver, "write the constraint out in the template's text"}},
+		{name: "a template's %s of a text variable for a whole constraint before not valid",
+			added:   one("do $$ declare v text := 'check (c = 0), add constraint j unique (k), add constraint m check (true)'; begin execute format('alter table t add constraint t_k %s not valid', v); end $$;\n"),
 			refused: []string{refusedAt + "runs alter table t add constraint t_k %s, a template whose %s stands for the whole constraint,", noWaiver, "write the constraint out in the template's text"}},
 		{name: "a waived template's whole constraint on a table the change creates", added: one("create table u (c int);\n" + waiver + "do $$ begin execute format('alter table u add constraint u_k %I', 'x'); end $$;\n"),
 			refused: []string{refusedAt + "runs alter table u add constraint u_k %I, a template whose %I stands for the whole constraint,", noWaiver}},

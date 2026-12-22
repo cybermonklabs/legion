@@ -227,7 +227,7 @@ const largeTableReviewed = directivePrefix + "large-table-reviewed"
 // The routes CheckAdded's refusals give.
 const (
 	markedBuildRoute  = "an added migration builds no index of a table of its base without `concurrently`: write a marked build in a migration of its own, whose first line is `-- pgmigrate:non-transactional`"
-	uniqueBuildRoute  = "an added migration builds no index of a table of its base without `concurrently`: drop the constraint if it exists, then write a marked unique build whose index holds the key, with no constraint, in a migration of its own, whose first line is `-- pgmigrate:non-transactional`"
+	uniqueBuildRoute  = "an added migration builds no unique index of a table of its base without `concurrently` and no waiver: write a marked unique build whose index holds the key, with no constraint (drop the constraint first if it exists), in a migration of its own whose first line is `-- pgmigrate:non-transactional`; or merge it only with a " + largeTableReviewed + " <reason> line before the statement, or before the do block, create function or call that holds it, whose reason says that the table stays below the bound in production or that the release accepts the guard's refusal, which the guard gives at the step on a table above its bound"
 	reindexBuildRoute = "an added migration rebuilds no index of a table of its base without `concurrently`: write a marked build of the same definition under a new name, in a migration of its own whose first line is `-- pgmigrate:non-transactional`, and retire the old index (store.RetiredIndexes)"
 	readableSQLRoute  = "an added migration runs through a dynamic `execute` only SQL that the reader can read: write each statement out with its names in a string literal; a `format` template holds no quote of either kind, no backslash, no comment and no dollar quote, and each of its placeholders is a plain `%I` or `%L`, only for a part no check judges (such as an `alter role`'s role) and never for a table's or an index's name, which the later-migrations rule refuses in a placeholder, or a plain `%s` of a variable declared with the keyword type `smallint`, `integer`, `int` or `bigint` by the nearest enclosing block or for loop that declares it, standing between a space, `(`, `,` or `.` and a space, `)`, `,`, `.` or the template's end, where the base and the change define no function named `format` outside `pg_catalog`, which PostgreSQL would call in its place; and no do body, function body or execute string holds a backslash right before a `'` in a plain string, which ends the string elsewhere once `standard_conforming_strings` is off: write the string as an `E'…'` literal with the backslash doubled, which reads alike whatever that setting says"
 	renameRoute       = "no waiver admits it; define the function under the new name with a new create function, and drop the old one in a later migration"
@@ -264,21 +264,25 @@ const (
 // RefusedAtAnySize names, a text the reader refuses, a call it cannot follow, and a definition of a
 // function or procedure whose body runs a statement other than a data statement
 // (DefinitionRefusals), on any table and whether or not anything calls it; and, on a table of the
-// base, an index build without CONCURRENTLY but ON ONLY a partitioned table of the base, a unique
-// constraint or an inline unique, a reindex table, and a reindex index of any index but one an
-// earlier statement of the change built by that known name on a table the change creates
-// (RelationName.Same) and that no index of the base bears the last name of, each with a marked
-// build as its route; a later rename, drop or build under that name takes the index's mark away,
-// so a swap of two indexes' names reads as an index of the base. No comment changes these: a
-// -- squawk-ignore line is a comment. On a table of the base it also refuses a TableRewrite, an
+// base, a non-unique index build without CONCURRENTLY but ON ONLY a partitioned table, a reindex
+// table, and a reindex index of any index but one an earlier statement of the change built by
+// that known name on a table the change creates (RelationName.Same) and that no index of the base
+// bears the last name of, each with a marked build as its route; a later rename, drop or build
+// under that name takes the index's mark away, so a swap of two indexes' names reads as an index
+// of the base. No comment changes these: a -- squawk-ignore line is a comment. On a table of the
+// base it also refuses a unique index build without CONCURRENTLY, a unique constraint and an
+// inline unique, with a marked unique build as their other route, a TableRewrite, an
 // AlterColumnType, a ClusterTable, a primary key or exclusion constraint, an added column that is
 // a primary key, stored generated, identity, of a serial type or with a default calling a function
-// other than now, statement_timestamp and transaction_timestamp, an AttachPartition of a partition
-// of the base, and an AlterIndexOther of an index the change did not build on a table it creates,
-// unless a largeTableReviewed comment with a reason stands between the end of the statement before
-// it and the statement's first token: these forms have no cheap route, and the guard still judges
-// each at the step. The waiver before a statement covers the bodies it holds and the bodies it
-// calls.
+// other than now, statement_timestamp and transaction_timestamp, or whose type or default names
+// what the base or the change holds outside pg_catalog (addedRule.shadowedColumn), an
+// AttachPartition of a partition of the base, and an AlterIndexOther of an index the change did not
+// build on a table it creates, unless a largeTableReviewed comment with a reason stands between
+// the end of the statement before it and the statement's first token: these forms have no cheap
+// route, and the guard still judges each at the step. The waiver before a statement covers the
+// bodies it holds and the bodies it calls. A key a waived unique constraint or inline unique adds
+// is one a later migration may name, and so is a waived plain unique build's key that no marked
+// build declares (store's later-migrations rule, MarkedBuildRefusals).
 func CheckAdded(base, head []Migration) []error {
 	rule := addedRule{tables: map[string]addedTable{}, indexes: map[string]bool{}, follow: true}
 	landed := make(map[int]bool, len(base))
@@ -587,6 +591,10 @@ func (r *addedRule) judge(at string, st Statement, waived bool) {
 			if s.Index.Known() && r.follow {
 				r.built = append(r.built, s.Index)
 			}
+		case !s.Concurrent && s.Unique && !(s.Only && r.table(s.Table).partitioned):
+			if !waived {
+				r.refuse("%s runs %s, a table of its base: %s", at, buildForm(s), uniqueBuildRoute)
+			}
 		case !s.Concurrent && !(s.Only && r.table(s.Table).partitioned):
 			r.refuse("%s runs %s, a table of its base: %s", at, buildForm(s), markedBuildRoute)
 		}
@@ -594,7 +602,9 @@ func (r *addedRule) judge(at string, st Statement, waived bool) {
 		switch {
 		case r.created(s.Table):
 		case s.Kind == ConstraintUnique:
-			r.refuse("%s adds a unique constraint%s to %s, a table of its base: %s", at, prefixed(" ", s.Name), tableName(s.Table), uniqueBuildRoute)
+			if !waived {
+				r.refuse("%s adds a unique constraint%s to %s, a table of its base: %s", at, prefixed(" ", s.Name), tableName(s.Table), uniqueBuildRoute)
+			}
 		case !waived:
 			r.refuse("%s runs add %s constraint%s on %s, a table of its base: %s", at, s.Kind, prefixed(" ", s.Name), tableName(s.Table), reviewedRoute)
 		}
@@ -603,7 +613,7 @@ func (r *addedRule) judge(at string, st Statement, waived bool) {
 		if r.created(s.Table) {
 			break
 		}
-		if column.Unique {
+		if column.Unique && !waived {
 			r.refuse("%s adds the column %s with an inline unique to %s, a table of its base: %s", at, column.Name, tableName(s.Table), uniqueBuildRoute)
 			break
 		}

@@ -48,15 +48,15 @@ const releaseFirst = "the previous release does not list the index as no longer 
 // cannot read, a call it cannot follow, and an execute template's placeholder where an index or a
 // table is named or where the column of a drop or rename of a column of the build's table is; and,
 // for a unique build, an insert … on conflict on its table that names no target, and one whose
-// target is its key or a foreign key that references its key where no primary key, unique
-// constraint or unique index of a migration that is not marked has that key at that statement
-// (uniqueKeys), since PostgreSQL takes no index that is not valid as an arbiter or a foreign key's
-// target. It refuses, unless noLongerOwed holds the index, each rename or schema move of the
-// build's table whatever the statement calls the relation, each rename or drop of a column the
-// build names, and a table made under the table's name, created or renamed to it, after a
-// statement that dropped it. It also refuses each entry of retired that a marked build declares,
-// unless noLongerOwed holds it. Each refusal names the migration and its line, or the retired
-// list, and the index.
+// target is its key or a foreign key that references its key where no primary key or unique
+// constraint has that key at that statement, nor a unique index of a migration that is not marked
+// whose key no marked build declares (uniqueKeys.holds), since PostgreSQL takes no index that is
+// not valid as an arbiter or a foreign key's target. It refuses, unless noLongerOwed holds the
+// index, each rename or schema move of the build's table whatever the statement calls the
+// relation, each rename or drop of a column the build names, and a table made under the table's
+// name, created or renamed to it, after a statement that dropped it. It also refuses each entry of
+// retired that a marked build declares, unless noLongerOwed holds it. Each refusal names the
+// migration and its line, or the retired list, and the index.
 func MarkedBuildRefusals(set []pgmigrate.Migration, retired, noLongerOwed []string) []string {
 	builds, findings, refusals := readLaterMigrations(set)
 	for _, f := range findings {
@@ -346,12 +346,12 @@ func (j *judge) form(f form, b *markedBuild) (text string, listed, ok bool) {
 		switch {
 		case on && b.unique && f.anyTarget:
 			return "its insert … on conflict relies on the unique index " + b.described() + reliesOnValid, false, true
-		case on && b.unique && covers(f.columns, b.key) && !j.keys.holds(f.relation, f.columns):
+		case on && b.unique && covers(f.columns, b.key) && !j.keys.holds(f.relation, f.columns, j.builds):
 			return fmt.Sprintf("its insert … on conflict (%s) on %s has a target only the unique index %s covers: PostgreSQL infers no arbiter from an index that is not valid, so the statement fails (SQLSTATE 42P10) while the index is owed, and a store task runs it once the index is valid, never a migration",
 				strings.Join(f.columns, ", "), relationText(f.relation), b.described()), false, true
 		}
 	case referenceForm:
-		if on && b.unique && covers(f.columns, b.key) && !j.keys.holds(f.relation, f.columns) {
+		if on && b.unique && covers(f.columns, b.key) && !j.keys.holds(f.relation, f.columns, j.builds) {
 			return fmt.Sprintf("its foreign key references the key (%s) of %s, which only the unique index %s covers: PostgreSQL takes no index that is not valid as a foreign key's target, and the index is not valid while it is owed, so a store task adds such a foreign key once the index is valid, never a migration",
 				strings.Join(f.columns, ", "), relationText(f.relation), b.described()), false, true
 		}
@@ -542,10 +542,20 @@ func (k *uniqueKeys) apply(c keyChange, marked bool) {
 	})
 }
 
-// holds says whether a key of table is columns, in any order.
-func (k uniqueKeys) holds(table pgmigrate.RelationName, columns []string) bool {
+// holds says whether a key of table is columns, in any order, that no build of builds declares: a
+// marked unique build's key stays that build's whatever plain unique build of the set holds it,
+// before or after the build, since the guard can refuse the plain build and a superseded entry
+// then leaves only the marked one. A primary key or a unique constraint of the key still counts.
+func (k uniqueKeys) holds(table pgmigrate.RelationName, columns []string, builds []*markedBuild) bool {
 	sorted := slices.Sorted(slices.Values(columns))
-	return slices.ContainsFunc(k, func(key uniqueKey) bool { return key.table == table && slices.Equal(key.columns, sorted) })
+	declared := func(key uniqueKey) bool {
+		return key.index != "" && slices.ContainsFunc(builds, func(b *markedBuild) bool {
+			return b.unique && sameTable(b.table, key.table) && slices.Equal(slices.Sorted(slices.Values(b.key)), key.columns)
+		})
+	}
+	return slices.ContainsFunc(k, func(key uniqueKey) bool {
+		return key.table == table && slices.Equal(key.columns, sorted) && !declared(key)
+	})
 }
 
 // keyChangeOf reads what stmt, which the statement reader reads as statements, does to the unique

@@ -185,23 +185,29 @@
 // the base for each later statement, and from a loop's first statement for a statement of the
 // loop, until a plain create table of the name with its schema written holds in the same statement
 // list, never in its block's exception handler ([NameEffect], [KnownNames]). On a table of the base
-// it refuses an index build without concurrently but on only a partitioned table, a unique
-// constraint or an inline unique, a reindex table, and a reindex index of any index but one the
-// change alone built by that name on a table it creates.
+// it refuses a non-unique index build without concurrently but on only a partitioned table, a
+// reindex table, and a reindex index of any index but one the change alone built by that name on a
+// table it creates.
 // Each of these has a marked build as its route, and no comment changes them, a -- squawk-ignore
-// line among them. On a table of the base, a rewrite (set expression, set logged or unlogged, set
-// access method), a column type change, an added column that is a primary key, stored generated,
-// identity, of a serial type or with a default calling a function other than now,
-// statement_timestamp and transaction_timestamp, or whose type or default's function names
-// something the base or the change defines outside pg_catalog ([Shadows]: a type, a domain or a
-// table of a pg_catalog type's name, other than a keyword type or a pg_catalog-qualified one, or a
-// function of the default's function's name), cluster, a primary-key or exclusion constraint, an
-// attach partition of a table of the base, and an alter index other than set, reset or rename of an
-// index the change did not build on a table it creates have no cheap route. Each of them passes
+// line among them. On a table of the base, a unique index build without concurrently, a unique
+// constraint and an inline unique, whose other route is a marked unique build, a rewrite (set
+// expression, set logged or unlogged, set access method), a column type change, an added column
+// that is a primary key, stored generated, identity, of a serial type or with a default calling a
+// function other than now, statement_timestamp and transaction_timestamp, or whose type or
+// default's function names something the base or the change defines outside pg_catalog
+// ([Shadows]: a type, a domain or a table of a pg_catalog type's name, other than a keyword type or
+// a pg_catalog-qualified one, or a function of the default's function's name), cluster, a
+// primary-key or exclusion constraint, an attach partition of a table of the base, and an alter
+// index other than set, reset or rename of an index the change did not build on a table it
+// creates have no cheap route. Each of them passes
 // only where a -- pgmigrate:large-table-reviewed <reason> comment stands between the end of the
 // statement before it and its first token, or before the do block, create function or call that
 // holds it; its reason says that the table stays below the guard's bound in production or that the
 // release accepts the guard's refusal, and the guard judges the statement at the step either way.
+// A key a waived unique constraint or inline unique adds is one a later migration may name, and
+// so is a waived plain unique build's key that no marked build declares: the store's
+// later-migrations rule counts a marked build's key as that build's whatever plain unique build
+// also holds it.
 // An added column of a domain type is left to the guard where no pg_catalog type bears its name:
 // text cannot tell a domain from a base type. An alter table subcommand the reader does not
 // classify (UnclassifiedAlter) is the store's

@@ -108,8 +108,11 @@ func renamingCall(qualified bool) []string {
 // foreign key whose referenced key only a marked unique build's index covers, and an insert … on
 // conflict whose target only that index covers, fail while the index is owed, since PostgreSQL
 // takes no index that is not valid as a foreign key's target or a conflict's arbiter; where a
-// primary key, a unique constraint or a unique index of a migration that is not marked has that key
-// too, they pass. An on conflict on constraint or a using index that names the index is refused.
+// primary key or a unique constraint has that key too, they pass. A key a marked build declares
+// stays that build's whatever plain unique build of the set holds it, before or after the build,
+// since the guard can refuse the plain build and a superseded entry then leaves only the marked
+// one; a plain unique build's key that no marked build declares counts. An on conflict on
+// constraint or a using index that names the index is refused.
 func TestALaterMigrationKeepsOffAMarkedBuildsIndex(t *testing.T) {
 	t.Parallel()
 	set, err := embeddedMigrations()
@@ -243,12 +246,22 @@ func TestALaterMigrationKeepsOffAMarkedBuildsIndex(t *testing.T) {
 				want:  []wantRefusal{atLine(3, 2, ibIndex)}}, target},
 			{row{name: "takes a primary key of the key", files: []string{"create table ib_t (a int, b int, primary key (a, b));\ncreate table ib_u (x int, y int)", build, fk}}, target},
 			{row{name: "takes a unique constraint an earlier statement adds", files: []string{tables, build, "alter table ib_t add constraint ib_t_ab_key unique (b, a);\n" + fk}}, target},
-			{row{name: "takes a unique index of a migration that is not marked", files: []string{tables + ";\ncreate unique index ib_t_ab_plain on ib_t (b, a)", build, fk}}, target},
+			{row{name: "a unique index of a migration that is not marked, before the build", files: []string{tables + ";\ncreate unique index ib_t_ab_plain on ib_t (b, a)", build, fk}, want: []wantRefusal{atLine(3, 1, ibIndex)}}, target},
+			{row{name: "a plain unique build that a superseded entry names, under the build's own name, then the build",
+				files: []string{tables, "create unique index ib_t_ab on ib_t (a, b)", build, fk}, want: []wantRefusal{atLine(4, 1, ibIndex)}}, target},
+			{row{name: "a plain unique build of the key under another name, then the build",
+				files: []string{tables, "create unique index ib_t_ab_plain on ib_t (a, b)", build, fk}, want: []wantRefusal{atLine(4, 1, ibIndex)}}, target},
+			{row{name: "a waived plain unique build of the key after the build",
+				files: []string{tables, build, "-- pgmigrate:large-table-reviewed ib_t stays below the bound\ncreate unique index ib_t_ab_plain on ib_t (a, b)", fk}, want: []wantRefusal{atLine(4, 1, ibIndex)}}, target},
+			{row{name: "takes a foreign key on a waived unique constraint's key in a later migration",
+				files: []string{tables, build, "-- pgmigrate:large-table-reviewed ib_t stays below the bound\nalter table ib_t add constraint ib_t_ab_key unique (a, b)", fk}}, target},
 			{row{name: "an on conflict on the build's key", files: []string{tables, build, upsert}, want: []wantRefusal{atLine(3, 1, ibIndex)}}, arbiter},
 			{row{name: "takes an on conflict whose key a unique constraint has", files: []string{"create table ib_t (a int, b int, unique (a, b));\ncreate table ib_u (x int, y int)", build, upsert}}, arbiter},
-			{row{name: "takes an on conflict whose key a unique index of a migration that is not marked has", files: []string{tables + ";\ncreate unique index ib_t_ab_plain on ib_t (a, b)", build, upsert}}, arbiter},
+			{row{name: "an on conflict whose key a unique index of a migration that is not marked has", files: []string{tables + ";\ncreate unique index ib_t_ab_plain on ib_t (a, b)", build, upsert}, want: []wantRefusal{atLine(3, 1, ibIndex)}}, arbiter},
 			{row{name: "an on conflict on constraint that names the build's index", files: []string{tables, build, "insert into ib_t (a, b) values (1, 2) on conflict on constraint ib_t_ab do nothing"}, want: []wantRefusal{atLine(3, 1, ibIndex)}}, names},
 			{row{name: "a constraint added using the build's index", files: []string{tables, build, "alter table ib_t add constraint ib_t_ab_key unique using index ib_t_ab"}, want: []wantRefusal{atLine(3, 1, ibIndex)}}, names},
+			{row{name: "takes a foreign key and an on conflict on a plain unique build's key that no marked build has",
+				files: []string{tables, "create unique index ib_t_ab_plain on ib_t (a, b)", fk + ";\n" + upsert}}, target},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
