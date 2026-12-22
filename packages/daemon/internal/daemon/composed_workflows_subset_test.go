@@ -463,7 +463,7 @@ func (r *composedSubsetRig) subsetEvidence(source string, gen uint64) string {
 	var evidence string
 	if err := r.pool.QueryRow(r.t.Context(), `select jsonb_build_array(
 		(select jsonb_build_array(state, position, step_wait, passed_head) from plan_tasks where issue = $1 and generation = $2 and task = 'b'),
-		(select jsonb_agg(jsonb_build_array(place, starts, agent, run, end_commit) order by place, starts)
+		(select jsonb_agg(jsonb_build_array(place, starts, claim, run, end_commit) order by place, starts)
 		 from step_starts where issue = $1 and generation = $2 and task = 'b' and kind = 'step'),
 		(select jsonb_agg(to_jsonb(a) order by task, attester, position) from task_attestations a
 		 where issue = $1 and generation = $2 and (task = 'b' or attester = 'b')))::text`, source, gen).Scan(&evidence); err != nil {
