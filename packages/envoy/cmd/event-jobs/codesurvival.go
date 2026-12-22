@@ -762,60 +762,116 @@ func (j *codeSurvivalJob) pullFacts(ctx context.Context, repo codeRepository, ch
 	return facts, asked, err
 }
 
+// answerBatch is how many of GitHub's per-commit answers askGitHub stores in one insert, and
+// rowBatch how many rows in all, those the list gave included: a run its deadline cuts off keeps
+// every batch but the last, and the next run asks GitHub only about the rest.
+const answerBatch, rowBatch = 500, 50_000
+
 // askGitHub adds to facts the merged pull request of each of commits that merged one, and stores
-// GitHub's answer for each, "merged none" among them, so no later run asks about it again. It
-// reads GitHub's list of pull requests once for the commits at or before the time from which the
-// store holds every GitHub message of the repository, then asks GitHub about each commit the list
-// did not name: a pull request reopened during the read moves the list's later pull requests up by
-// one, so one page can skip one. It stores the answers it has before it returns an error GitHub
-// gave, so a run that fails keeps them. It answers how many commits it asked GitHub about.
+// GitHub's answer for each, "merged none" among them, so no later run asks about it again. For
+// the commits at or before the time from which the store holds every GitHub message of the
+// repository, it reads GitHub's list of pull requests twice, one whole read after the other, and
+// takes what either names; a commit neither names merged none. A pull request reopened during a
+// read moves the list's later pull requests up by one, so one page of a read can skip one, but
+// not the same one in both reads. It asks GitHub about each later commit alone. It stores the
+// answers in batches as it goes, and those it has before it returns an error GitHub gave, so a
+// run that fails or is cut off keeps them; an insert the store did not confirm stops it at once.
+// It answers how many commits it asked GitHub about.
 func (j *codeSurvivalJob) askGitHub(ctx context.Context, repo codeRepository, commits []codesurvival.Commit, facts map[string]*pull, readAt string) (int, error) {
 	coverage, err := j.store.githubCoverage(ctx, repo.names)
 	if err != nil {
 		return 0, fmt.Errorf("read how far back the store holds GitHub's messages: %w", err)
 	}
 	trusted, trust := coverage.trustedSince()
-	var oldest time.Time
-	list := false
+	var listed, alone []codesurvival.Commit
 	for _, commit := range commits {
-		if (!trust || !commit.CommittedAt.After(trusted)) && (!list || commit.CommittedAt.Before(oldest)) {
-			oldest, list = commit.CommittedAt, true
+		if !trust || !commit.CommittedAt.After(trusted) {
+			listed = append(listed, commit)
+		} else {
+			alone = append(alone, commit)
 		}
 	}
 	named := map[string]*pull{}
-	if list {
-		if named, err = j.github.mergedPulls(ctx, repo.name, oldest.Add(-listSlack)); err != nil {
-			return 0, err
+	if len(listed) > 0 {
+		oldest := listed[0].CommittedAt
+		for _, commit := range listed[1:] {
+			if commit.CommittedAt.Before(oldest) {
+				oldest = commit.CommittedAt
+			}
+		}
+		for range 2 {
+			read, err := j.github.mergedPulls(ctx, repo.name, oldest.Add(-listSlack))
+			if err != nil {
+				return 0, err
+			}
+			for sha, p := range read {
+				if named[sha] == nil {
+					named[sha] = p
+				}
+			}
 		}
 	}
+
 	var body bytes.Buffer
 	out := json.NewEncoder(&body)
-	asked := 0
-	var failed error
-	for _, commit := range commits {
-		p := named[commit.SHA]
-		if p == nil {
-			if p, failed = j.github.commitPull(ctx, repo.name, commit.SHA); failed != nil {
-				break
-			}
-			asked++
+	rows, batchAsked := 0, 0
+	flush := func() error {
+		if rows == 0 {
+			return nil
 		}
+		err := j.insert(ctx, "code_commit_pulls", body.Bytes())
+		body.Reset()
+		rows, batchAsked = 0, 0
+		return err
+	}
+	answer := func(commit codesurvival.Commit, p *pull) error {
 		row := commitPullRow{Repository: repo.name, Commit: commit.SHA, IssueKeys: []string{}, TrailerKeys: []string{}, ReadAt: readAt}
 		if p != nil {
-			if failed = j.resolveKeys(ctx, repo.name, p); failed != nil {
-				break
+			if err := j.resolveKeys(ctx, repo.name, p); err != nil {
+				return err
 			}
 			facts[commit.SHA] = p
 			row.PullRequest, row.HeadBranch, row.Login, row.IssueKeys, row.TrailerKeys = p.number, p.headBranch, p.login, p.keys, p.trailers
 		}
 		if err := out.Encode(row); err != nil {
-			return 0, err
+			return err
+		}
+		rows++
+		return nil
+	}
+	asked := 0
+	var failed error
+	for _, commit := range listed {
+		if failed = answer(commit, named[commit.SHA]); failed != nil {
+			break
+		}
+		if rows == rowBatch {
+			if err := flush(); err != nil {
+				return asked, err
+			}
 		}
 	}
-	if body.Len() > 0 {
-		if err := j.insert(ctx, "code_commit_pulls", body.Bytes()); err != nil {
-			return 0, errors.Join(failed, err)
+	for _, commit := range alone {
+		if failed != nil {
+			break
 		}
+		var p *pull
+		if p, failed = j.github.commitPull(ctx, repo.name, commit.SHA); failed != nil {
+			break
+		}
+		asked++
+		batchAsked++
+		if failed = answer(commit, p); failed != nil {
+			break
+		}
+		if batchAsked == answerBatch || rows == rowBatch {
+			if err := flush(); err != nil {
+				return asked, err
+			}
+		}
+	}
+	if err := flush(); err != nil {
+		return asked, errors.Join(failed, err)
 	}
 	return asked, failed
 }
