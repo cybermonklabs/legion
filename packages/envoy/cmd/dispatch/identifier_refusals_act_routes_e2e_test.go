@@ -680,7 +680,9 @@ func actRowRewriteMark(seq int64) string { return fmt.Sprintf("%s%d", actRowRewr
 // inside the request's window (identifierAfterExchange): it fails the case by name where the run
 // had already ended, which only a stand-in answer given before the request's own makes; then it
 // lets the stand-in answer and waits for the run's end, so the rows the run writes are in the window
-// and compare.
+// and compare. Once the run ended it fails the case by name where the run sent a side question
+// (actRowRewriteSideQuestion), and records the run on the stack, whose later quiesces fail an edit
+// of the ask after the first one that ended past it (identifierRoleStack.lateRewriteEdits).
 func actRowHoldRewrite(t *testing.T, env *identifierCaseEnv, askID string) identifierExchangeHook {
 	t.Helper()
 	mark := actRowRewriteMark(env.Seq)
@@ -695,16 +697,19 @@ func actRowHoldRewrite(t *testing.T, env *identifierCaseEnv, askID string) ident
 	release := func() { once.Do(func() { close(hold) }) }
 	t.Cleanup(release)
 	model.Script(modeltest.Rule{Contains: mark, Once: true, Reply: modeltest.Reply{Text: actRowRewriteReply, Hold: hold}})
-	state := func(ctx context.Context, s *identifierRoleStack) (string, error) {
-		var state string
-		err := s.Pool.QueryRow(ctx, `select state from ask_rewrites where ask_id::text = $1`, askID).Scan(&state)
-		return state, err
+	state := func(ctx context.Context, s *identifierRoleStack) (string, *string, error) {
+		var (
+			state    string
+			question *string
+		)
+		err := s.Pool.QueryRow(ctx, `select state, question_message::text from ask_rewrites where ask_id::text = $1`, askID).Scan(&state, &question)
+		return state, question, err
 	}
 	return identifierExchangeHook{Key: mark, Read: func(ctx context.Context, at identifierExchangePoint) (any, error) {
 		if at.Moment != identifierAfterExchange {
 			return nil, nil
 		}
-		before, err := state(ctx, at.Stack)
+		before, _, err := state(ctx, at.Stack)
 		if err != nil {
 			// A request that started no run, refused or on a build without rewrites, has no call to hold.
 			release()
@@ -715,8 +720,13 @@ func actRowHoldRewrite(t *testing.T, env *identifierCaseEnv, askID string) ident
 		}
 		release()
 		for {
-			after, err := state(ctx, at.Stack)
+			after, question, err := state(ctx, at.Stack)
 			if err == nil && after != "rewriting" {
+				if err := actRowRewriteSideQuestion(askID, question); err != nil {
+					t.Errorf("%s %s: %v", at.Stack.Role, mark, err)
+				}
+				at.Stack.recordRewriteRun(askID, t.Name())
+				t.Logf("rewrite-run: role=%s ask=%s state=%s side_question=%t", at.Stack.Role, askID, after, question != nil)
 				return nil, nil
 			}
 			select {
@@ -727,6 +737,23 @@ func actRowHoldRewrite(t *testing.T, env *identifierCaseEnv, askID string) ident
 			}
 		}
 	}}
+}
+
+// actRowRewriteSideQuestion is why a rewrite run of ask askID that ended holding question, its row's
+// question_message (nil for none), breaks the case's inputs, nil where it holds none. The case's
+// ask is idRefSharedAgentSess's (actRowSeedAsk), and registerListenerSession registers that session
+// with no capabilities, so no build sends it a side question (sideQuestionSession,
+// api/rewrite_define.go:48-58 at da72fb0f, and askRewriteSideQuestion, api/ask_rewrite.go:537-547)
+// and no quiesce waits for a refine. The error names the wait a case whose writer takes btw adds
+// first.
+func actRowRewriteSideQuestion(askID string, question *string) error {
+	if question == nil {
+		return nil
+	}
+	return fmt.Errorf("the rewrite run of ask %s sent the side question %s, which the case's inputs do not make: its writer %s is registered without btw. "+
+		"A case whose writer takes btw first makes the quiesce wait for the refine's own fact, ask_rewrites.refined_at (applyAskRewriteRefine, api/ask_rewrite.go:680-686 at da72fb0f), "+
+		"bounded by the question's created_at plus sideQuestionWait (60 s, api/rewrite_define.go:24) plus the refine's model call (reviewer.Model.Timeout, 120 s by default, reviewer/model.go:19-20)",
+		askID, *question, idRefSharedAgentSess)
 }
 
 // actRowHoldBroadcast holds the listener's send of the copy the case's broadcast, whose body is body,
@@ -1095,4 +1122,25 @@ func TestIdentifierActRowRewriteRunHoldsWB52ToItsScript(t *testing.T) {
 		judge(scripted, row("rewritten"), row("rewritten", at, nil)))
 	failsNaming("a failed row holding a time", "WB-52", judge(scripted, row("failed"), row("failed", at, nil)))
 	failsNaming("the row with no scripted run", "first_text_at unexpected member on right", judge(nil, row("failed"), row("failed", nil, nil)))
+}
+
+// TestActRowRewriteSideQuestionFailsByName holds the rewrite case's input-side check to its row: a
+// run that ended with no side question passes, and one whose writer a stand-in listener registered
+// with btw, so that its row holds the question's message, fails naming the ask, the message, the
+// writer and the refine wait a case that sends one adds first.
+func TestActRowRewriteSideQuestionFailsByName(t *testing.T) {
+	t.Parallel()
+	if err := actRowRewriteSideQuestion("a-1", nil); err != nil {
+		t.Fatalf("a run that sent no side question must pass, got %v", err)
+	}
+	sent := "5f0c2a14-8a3e-4d4b-9f7e-0c1d2e3f4a5b"
+	err := actRowRewriteSideQuestion("a-1", &sent)
+	if err == nil {
+		t.Fatal("a run that sent a side question must fail")
+	}
+	for _, want := range []string{"ask a-1", "side question " + sent, "writer " + idRefSharedAgentSess, "ask_rewrites.refined_at", "sideQuestionWait"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the failure must name %q, got %v", want, err)
+		}
+	}
 }
