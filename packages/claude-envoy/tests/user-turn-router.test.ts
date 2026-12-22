@@ -73,7 +73,7 @@ import {
   createChannelDelivery,
 } from "../src/envoy-channel-server"
 import { inboxAttemptUUID } from "../src/inbox-uuid"
-import type { InboxRows } from "../src/legion-inbox"
+import { type InboxRows, InboxUnansweredError } from "../src/legion-inbox"
 import { ModRequestUnansweredError, startModLink } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
@@ -1839,6 +1839,226 @@ test("in a terminal session, a Send a Stop left unknown and a Send of the same w
     expect(cannotTellOn(live, SAME_WORDS_SECOND)).toBe(0)
   } finally {
     await live.session.close()
+  }
+})
+
+// Two Sends of the same words in a terminal session: the mod takes the first as a prompt, and its
+// answer to the second's write is late, after a row of the words came while that write ran. The
+// mod may have written the second Send, so any row of those words may be its: it stays in their
+// group, counted though it awaits no row, and the held row goes to no Send, the first included, so
+// no take and no write receipt rest on a row the first Send may not have written. A second row
+// makes as many rows as Sends, and the rows go oldest first: the first Send takes the older, with
+// one write receipt and one take, and the late Send takes none, its own frame deciding it.
+// Control: a late answer that drops the Send from its group (`late-mod-leaves-group`).
+test("in a terminal session, a Send whose write the mod answered late stays in its words group, so a row of those words goes to another Send only once as many rows came as there are Sends", async () => {
+  const directory = turnDirectory()
+  const { takes, taken } = markedTakes(directory)
+  const write = lateAnswer()
+  const live = await sameWordsSession([() => ({ as: "prompt" }), write.answer], {
+    directory,
+    taken,
+  })
+  try {
+    expect(await live.send(MESSAGE)).toBe(true)
+    const sending = live.send(SAME_WORDS_SECOND)
+    await waitFor(async () => live.mod.madeOf("session.message").length === 2, "the second write")
+    await rowOfTheWords(live, "row-first")
+    write.late()
+    await expect(sending).rejects.toThrow(ModRequestUnansweredError)
+    await live.session.recover()
+    await live.session.router.idle()
+    expect(live.session.state.messageOf("row-first")).toBeUndefined()
+    expect(live.receipts).toEqual([])
+    expect(takes).toEqual([])
+    await rowOfTheWords(live, "row-second")
+    await waitFor(async () => live.receipts.length === 1, "the first Send's receipt")
+    await live.session.recover()
+    await live.session.router.idle()
+    expect([
+      live.session.state.messageOf("row-first"),
+      live.session.state.messageOf("row-second"),
+    ]).toEqual([MESSAGE, undefined])
+    expect(live.receipts).toEqual([MESSAGE])
+    expect(takes).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
+    expect(live.session.replies).toEqual([])
+  } finally {
+    await live.session.close()
+  }
+})
+
+// As above, and no second row comes. The late Send's row may still come until its bound,
+// `UNKNOWN_SEND_BOUND_MS` from its person's wait start, so the group ends no earlier than that,
+// though the first Send's own wait ends `ROW_SYNC_WAIT_MS` after its answer: a pass between the two
+// posts nothing, and the first pass at the late Send's bound gives the first Send its cannot-tell
+// reply, cause `same-words`, with no receipt, and leaves the held row no Send's. The group's end
+// answers only the Send that awaited a row: the late Send's own frame decides it. Controls: a late
+// Send with no bound, so its group never ends (`late-wait-unbounded`); a group's end that leaves out
+// the late Send's bound (`late-wait-ignored`); a group's end that answers the late Send too
+// (`late-member-ended`).
+test("in a terminal session, a group of Sends of the same words with a late Send in it ends at that Send's bound, and its end answers only the Send that awaited a row", async () => {
+  const clock = { at: 1_000_000 }
+  const write = lateAnswer()
+  const live = await sameWordsSession([() => ({ as: "prompt" }), write.answer], {
+    now: () => clock.at,
+  })
+  try {
+    expect(await live.send(MESSAGE)).toBe(true)
+    const sending = live.send(SAME_WORDS_SECOND)
+    await waitFor(async () => live.mod.madeOf("session.message").length === 2, "the second write")
+    await rowOfTheWords(live, "row-first")
+    write.late()
+    await expect(sending).rejects.toThrow(ModRequestUnansweredError)
+    clock.at += ROW_SYNC_WAIT_MS
+    await live.session.recover()
+    expect(live.session.replies).toEqual([])
+    clock.at = 1_000_000 + UNKNOWN_SEND_BOUND_MS
+    await live.session.recover()
+    expect(cannotTellOn(live, MESSAGE)).toBe(1)
+    expect(live.session.state.record(`${MESSAGE}#1`)).toMatchObject({
+      state: "cannot-tell",
+      cause: "same-words",
+      posted: true,
+    })
+    expect(live.session.state.record(`${SAME_WORDS_SECOND}#1`)).not.toMatchObject({
+      cause: "same-words",
+    })
+    expect(live.session.state.messageOf("row-first")).toBeUndefined()
+    expect(live.receipts).toEqual([])
+  } finally {
+    await live.session.close()
+  }
+})
+
+// A late Send counts in its words group for as long as it is late, past its own bound too: the mod
+// answers the first Send's write late, and takes the second, of the same words, as a prompt, 25 s
+// after the first's wait began; a row of the words came while both wrote. The late Send's bound
+// passes before the second Send's own wait ends, and the row, which may be the late Send's, still
+// goes to no Send then; the group ends at the second Send's wait, which gives it its cannot-tell
+// reply and no receipt. Control: a late Send that leaves its group at its bound
+// (`late-leaves-at-bound`).
+test("in a terminal session, a row held for a group with a late Send goes to no Send once that Send's bound passed while another Send of the words still waits", async () => {
+  const clock = { at: 1_000_000 }
+  const late = lateAnswer()
+  const second = pendingAnswer()
+  const live = await sameWordsSession([late.answer, second.answer], { now: () => clock.at })
+  try {
+    const sendingFirst = live.send(MESSAGE)
+    await waitFor(async () => live.mod.madeOf("session.message").length === 1, "the first write")
+    clock.at += 25_000
+    const sendingSecond = live.send(SAME_WORDS_SECOND)
+    await waitFor(async () => live.mod.madeOf("session.message").length === 2, "the second write")
+    await rowOfTheWords(live, "row-first")
+    late.late()
+    await expect(sendingFirst).rejects.toThrow(ModRequestUnansweredError)
+    second.settle({ as: "prompt" })
+    expect(await sendingSecond).toBe(true)
+    clock.at = 1_000_000 + UNKNOWN_SEND_BOUND_MS + 1
+    await live.session.recover()
+    await live.session.router.idle()
+    expect(live.session.state.messageOf("row-first")).toBeUndefined()
+    expect(live.receipts).toEqual([])
+    expect(cannotTellOn(live, SAME_WORDS_SECOND)).toBe(0)
+    clock.at = 1_000_000 + 25_000 + ROW_SYNC_WAIT_MS
+    await live.session.recover()
+    await live.session.router.idle()
+    expect(cannotTellOn(live, SAME_WORDS_SECOND)).toBe(1)
+    expect(live.session.state.messageOf("row-first")).toBeUndefined()
+    expect(live.receipts).toEqual([])
+  } finally {
+    await live.session.close()
+  }
+})
+
+// The same in a Legion pane beside a released bridge, whose rows only their words tie to a Send:
+// the bridge answers the first Send's line taken, and the connection ends before it answers the
+// second's, after a row of the words came while that line waited. The bridge may still write the
+// second Send, so any row of those words may be its: it stays in their group, and the row goes to
+// no Send until a second row makes as many rows as Sends; the first Send then takes the older.
+// Control: an unanswered line that drops its Send from its group (`late-pane-leaves-group`).
+test("in a Legion pane beside a released bridge, a Send whose line the bridge left unanswered stays in its words group, so a row of those words goes to another Send only once as many rows came as there are Sends", async () => {
+  const lines: (string | undefined)[] = []
+  const unanswered = Promise.withResolvers<never>()
+  void unanswered.promise.catch(() => undefined)
+  const live = await harness({
+    link: fakeMod({}).link,
+    dispatch: pendingReceiptDispatch(),
+    inbox: async (line) => {
+      lines.push(line.messageId)
+      return line.messageId === MESSAGE ? ("taken" as const) : unanswered.promise
+    },
+    inboxRows: "message",
+  })
+  const send = (messageId: string) =>
+    live.router.route(frame(personSends("ship it", { messageId, eventId: `evt-${messageId}` })))
+  const rowOfShipIt = async (uuid: string): Promise<void> => {
+    live.observe({
+      kind: "append",
+      uuid,
+      door: "prompt",
+      origin: { kind: "sdk" },
+      message: { type: "user", content: [{ type: "text", text: "ship it" }] },
+    })
+    await live.router.idle()
+    await settled()
+  }
+  try {
+    expect(await send(MESSAGE)).toBe(true)
+    const sending = send(SAME_WORDS_SECOND)
+    await waitFor(async () => lines.length === 2, "the second line")
+    await rowOfShipIt("row-first")
+    unanswered.reject(
+      new InboxUnansweredError(SAME_WORDS_SECOND, new Error("the bridge's connection ended")),
+    )
+    await expect(sending).rejects.toThrow(InboxUnansweredError)
+    await live.router.idle()
+    await settled()
+    expect(live.state.messageOf("row-first")).toBeUndefined()
+    await rowOfShipIt("row-second")
+    expect([live.state.messageOf("row-first"), live.state.messageOf("row-second")]).toEqual([
+      MESSAGE,
+      undefined,
+    ])
+    expect(live.state.deliveredRowLink(SAME_WORDS_SECOND)).toBeUndefined()
+  } finally {
+    await live.close()
+  }
+})
+
+// A terminal Send handed over before a restart, whose write's answer never came: the mod may have
+// written it, and its record keeps the digest of its words with its person's wait start, so the
+// restarted process counts it among the Sends of those words in flight while it stays handed,
+// though it awaits no row. A later Send of the same words, which the mod takes as a prompt, then
+// takes no row of them until as many rows came as there are Sends: the first row goes to no Send.
+// The handed Send's frame comes back and hands it over again, the mod takes it as a prompt, and it
+// waits for a row of its words from then; the second row makes as many rows as Sends, and each
+// Send gets one, with its write receipt and its take. Controls: a restore that counts no handed
+// Send (`restore-forgets-handed`); a handed record saved with no digest (`handed-drops-digest`); a
+// held row linked to the late Send, whose frame then hands nothing over (`late-member-linked`).
+test("in a terminal session, after a restart a Send handed over before it counts among the Sends of its words, so a later Send of them takes a row only once as many came as there are Sends, and the handed Send takes its own once its frame hands it over again", async () => {
+  const directory = turnDirectory()
+  const { takes, taken } = markedTakes(directory)
+  const first = await writingSession(directory)
+  await first.session.close()
+  resetUserTurnAcceptsForTests()
+  const restarted = await sameWordsSession([], { directory, taken })
+  try {
+    expect(await restarted.send(SAME_WORDS_SECOND)).toBe(true)
+    await rowOfTheWords(restarted, "row-first")
+    expect(restarted.session.state.messageOf("row-first")).toBeUndefined()
+    expect(restarted.receipts).toEqual([])
+    expect(takes).toEqual([])
+    expect(await restarted.send(MESSAGE)).toBe(true)
+    expect(handedOver(restarted)).toEqual([SAME_WORDS_SECOND, MESSAGE])
+    await rowOfTheWords(restarted, "row-second")
+    await waitFor(async () => restarted.receipts.length === 2, "both receipts")
+    expect(restarted.session.state.messageOf("row-first")).toBe(SAME_WORDS_SECOND)
+    expect(restarted.session.state.messageOf("row-second")).toBe(MESSAGE)
+    expect([...restarted.receipts].sort()).toEqual([MESSAGE, SAME_WORDS_SECOND].sort())
+    expect(takes.map(({ messageId }) => messageId).sort()).toEqual(
+      [MESSAGE, SAME_WORDS_SECOND].sort(),
+    )
+  } finally {
+    await restarted.session.close()
   }
 })
 

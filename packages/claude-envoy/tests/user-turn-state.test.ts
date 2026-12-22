@@ -2383,6 +2383,35 @@ test.each(DOWNGRADE_SAVES)(
   },
 )
 
+// A handed record keeps the digest of its Send's words where its hand-over gives one, so a restart
+// can count that Send among the Sends of those words in flight (`../src/user-turn-router`): the
+// save carries it beside the wait start, the restore reads it back, and a downgrade to main, whose
+// schema keeps no records, still reads the Send handled. The record's next state, as a prompt the
+// mod took, drops it. Control: a handed record saved with no digest (`handed-drops-digest`).
+test("a handed record keeps the digest of its Send's words across a restart, a downgrade to main reads its Send handled, and the record's next state drops the digest", async () => {
+  const file = userTurnStateFile(commandState(), "handed-words")
+  const key = "handed-words#1"
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle(key)
+  await state.handOver(key, 5_000, "digest-of-the-words")
+  expect(await savedRecordOf(file, key)).toMatchObject({
+    state: "handed",
+    since: 5_000,
+    words_digest: "digest-of-the-words",
+  })
+  const main = MainUserTurnStateSchema.parse(JSON.parse(await readFile(file, "utf8")))
+  expect(main.handled).toContain(key)
+  const restarted = userTurnState(file, await readUserTurnState(file))
+  expect(restarted.record(key)).toMatchObject({
+    state: "handed",
+    since: 5_000,
+    wordsDigest: "digest-of-the-words",
+  })
+  await restarted.promptTaken(key)
+  expect(restarted.record(key)?.wordsDigest).toBeUndefined()
+  expect((await savedRecordOf(file, key))?.words_digest).toBeUndefined()
+})
+
 // A turn file an unreleased commit of this release wrote can hold what this one no longer makes: a
 // record resting on a row named by the message alone, a cannot-tell answer of a cause since
 // removed, and a key no reader has. Its start does not break: the row reads as words, as main's
