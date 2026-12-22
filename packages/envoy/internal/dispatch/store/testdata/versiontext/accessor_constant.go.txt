@@ -1,0 +1,21 @@
+package accessorconstant
+
+import "versiontext.example/versions"
+
+// latestTextStatement composes the accessor's constant, whose text the scan does not open: the
+// constant's value names v.markdown, and the statement still names no column itself.
+const latestTextStatement = `select ` + versions.TextColumn + ` from artifact_versions v
+	where v.artifact_id = $1 order by v.number desc limit 1`
+
+// owedCopiesQuery's lateral selects the accessor's fragment as markdown, so the outer
+// latest.markdown reads the accessor's text, not the stored column.
+func owedCopiesQuery() string {
+	return `
+		select d.id::text
+		from artifacts d
+		join lateral (
+			select ` + versions.TextOf("v") + ` as markdown from artifact_versions v
+			where v.artifact_id = d.id order by v.number desc limit 1
+		) latest on true
+		where latest.markdown like $1`
+}
