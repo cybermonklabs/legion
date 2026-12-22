@@ -9,8 +9,9 @@
 -- first. It writes on the eight supertags every field that file left there, ask's
 -- waits_on_person and plan_role's creatable_since 19 among them, and changes only the version of
 -- each, from 19 to 22. Versions 20 and 21 are left to two other schema raises; one that lands
--- after this file takes a version above 22 instead and keeps workspace's numbers. The workspace
--- attribute node follows plan_task/issue at position 10.
+-- after this file takes a version above 22 and, as every unrelated raise does with a staged
+-- element, moves workspace's creatable_since to its own version plus one, keeping since 22. The
+-- workspace attribute node follows plan_task/issue at position 10.
 --
 -- Bounded writes only: one new attribute node, literal tuples and primary-key updates to the
 -- whole attributes of the eight type nodes. No existing application row is read or rewritten.
