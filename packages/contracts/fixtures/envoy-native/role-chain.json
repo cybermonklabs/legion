@@ -453,7 +453,7 @@
       }
     },
     {
-      "name": "a last page with no rows answers a first-page request: the session has no predecessor",
+      "name": "a last page with no rows answers a first-page request: the empty chain of a session that replaced no session",
       "request": {
         "kind": "chain",
         "session": "ses_d",
