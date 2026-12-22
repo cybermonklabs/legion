@@ -32,8 +32,9 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 
 ## Invariants
 
-- Neither plugin's shipped code imports the other's (`test/cross-imports.ts`):
+- Neither plugin's shipped code imports the other's:
   each bundles alone, so the import would inline a second instance of the sibling's state.
+  pi-legion's `src/no-cross-import.test.ts` checks its imports with `test/cross-imports.ts`.
   Code both need goes here.
 
 - Every tool schema field, the phase ops' included, is built with the host's Zod, `pi.zod` in Oh My Pi:
