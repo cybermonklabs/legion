@@ -24,7 +24,8 @@ if ! [[ $STAGING_RUN_DISPATCH_URL =~ ^https://dispatch\.staging\.[A-Za-z0-9.-]+/
   exit 2
 fi
 root=$(git rev-parse --show-toplevel)
-runner=$root/scripts/e2e/staging-run.ts
+e2e=$root/scripts/e2e
+runner=$e2e/staging-run.ts
 [ -r "$runner" ] || { echo 'the shared staging runner is not in this checkout' >&2; exit 2; }
 run_dir=$(realpath -m -- "$2")
 [ ! -e "$run_dir" ] && [ ! -L "$run_dir" ] || { echo 'run directory must not exist' >&2; exit 2; }
@@ -110,44 +111,26 @@ fi
 bound=${STAGING_FORWARD_TIMEOUT:-2400}
 [[ $bound =~ ^[1-9][0-9]{0,4}$ ]]
 deadline=$((SECONDS + bound))
-after=$(jq -er '[.[].seq] | max // 0' "$run_dir/snapshots/before/events.json")
+after=$(jq -er -L "$e2e" --arg issue "$issue" 'include "forward-role-staging-assertions"; before_sequence($issue)' \
+  "$run_dir/snapshots/before/events.json")
 matched=0
 while [ "$SECONDS" -lt "$deadline" ]; do
   run watch --until-event message.created --after-seq "$after" --timeout "$((deadline - SECONDS))" >"$run_dir/outcome.json"
-  after=$(jq -er '.seq' "$run_dir/outcome.json")
-  if jq -e --arg issue "$issue" --arg kind "$case_name" --arg check "$check" '
-    .issue_key == $issue and (.payload.body // "" | ascii_downcase |
-      if $kind == "required-check" then contains("back to") and contains($check|ascii_downcase) and contains("forward-stage-health")
-      elif $kind == "review-wait" then contains("review") and contains("wait")
-      else contains("next change") and contains("forward-stage-health") end)
+  if jq -e -L "$e2e" --arg issue "$issue" --arg case "$case_name" --arg check "$check" --argjson after "$after" '
+    include "forward-role-staging-assertions";
+    outcome_matches($issue; $case; $check; $after)
   ' "$run_dir/outcome.json" >/dev/null; then
     matched=1
     break
   fi
+  after=$(jq -er -L "$e2e" --argjson after "$after" '
+    include "forward-role-staging-assertions";
+    .seq | select(is_sequence and . > $after)
+  ' "$run_dir/outcome.json")
 done
 [ "$matched" = 1 ] || { echo "no matching persisted observation for $case_name" >&2; exit 1; }
 run capture --label after
-case $case_name in
-  retro | merger)
-    kind=$([ "$case_name" = retro ] && echo retro || echo merge)
-    jq -e --arg issue "$issue" --arg kind "$kind" '
-      .issue == $issue and
-      ([.tasks[]?.steps[]? | select(.kind == $kind and .result == "passed")] | length) == 1 and
-      ([.tasks[]?.steps[]? | select((.kind == "retro" or .kind == "merge") and .returned_to != null)] | length) == 0
-    ' "$run_dir/snapshots/after/steps.json" >/dev/null
-    ;;
-  review-wait)
-    jq -e --arg issue "$issue" '
-      .issue == $issue and
-      ([.tasks[]?.steps[]? | select(.kind == "merge" and (.result == "passed" or .returned_to != null))] | length) == 0
-    ' "$run_dir/snapshots/after/steps.json" >/dev/null
-    ;;
-  required-check)
-    jq -e --arg issue "$issue" '
-      .issue == $issue and
-      ([.tasks[]?.steps[]? | select(.kind == "merge" and .result == "failed" and .returned_to != null)] | length) == 1
-    ' "$run_dir/snapshots/after/steps.json" >/dev/null
-    ;;
-esac
+bash "$e2e/forward-role-staging-check.sh" --run-dir "$run_dir" --case "$case_name" \
+  --issue "$issue" --check-context "$check" >/dev/null
 recorded=1
 printf 'Forward staged records: %s\n' "$run_dir"
