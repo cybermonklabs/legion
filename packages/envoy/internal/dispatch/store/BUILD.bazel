@@ -97,6 +97,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store/internal/sqlclass",
         "//packages/envoy/internal/dispatch/store/internal/txrecord",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/oplimit",
         "//packages/envoy/pgdsn",

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -129,15 +128,11 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	// Resolve visibility and read the binding from the same fresh snapshot.
-	tx, err := pool.Snapshot(ctx)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(ctx)
+
 	key := r.PathValue("key")
-	viewer, err := access.Resolve(ctx, tx, actor)
+	// The project is held to the request's one read of what its caller sees (viewerAt), the read
+	// the sight gate held this path's project to; the binding is read in a snapshot of its own.
+	viewer, err := s.viewerAt(ctx, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -146,6 +141,12 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, errProjectNotFound())
 		return
 	}
+	tx, err := pool.Snapshot(ctx)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
 	state, err := readProjectController(ctx, tx, key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

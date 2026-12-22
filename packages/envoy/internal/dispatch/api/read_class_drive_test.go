@@ -768,11 +768,13 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 //
 // In each world, before its first row, a calibration window, GET /api/v1/limits under the
 // deployment's shared token, joins known workers and observes two more seconds for an unknown
-// background writer. It must hold no write. Then the pre-check must see, in its own windows, an insert
-// into text_trees (the first read of a version no other test or world has shown), one upsert of
-// route_roster on the server's own context (a read of a stale roster), and the term statistics
-// refresh a related read starts on the server's own context, so a tracer that sees nothing, or
-// sees the request's own context alone, fails before any row.
+// background writer. It must hold no write. Then the pre-check must see, in its own windows, the
+// insert into session_owners that ties a session to its person (a read-only token's first read of
+// a session no request has tied), an insert into text_trees (the first read of a version no other
+// test or world has shown), one upsert of route_roster on the server's own context (a read of a
+// stale roster), and the term statistics refresh a related read starts on the server's own
+// context, so a tracer that sees nothing, or sees the request's own context alone, fails before
+// any row, and each window holds its writes to the closed list (readMayWrite).
 //
 // DISPATCH_READ_DRIVE_ROWS narrows the run to the rows it names, separated by commas (each
 // "GET <pattern>"); unset, every read row runs. The calibration and the pre-check run either way.
@@ -846,16 +848,16 @@ func (w *driveWorld) calibrate(t *testing.T) {
 	t.Logf("the calibration window held %d statements and no write", len(statements))
 }
 
-// precheck shows the tracer sees the three writes a read makes beyond its proof, each in its own
+// precheck shows the tracer sees the four writes a read makes beyond its proof, each in its own
 // window, two of them on the server's own context, and leaves the roster stale again for the rows.
 func (w *driveWorld) precheck(t *testing.T) {
 	t.Helper()
 	readOnly := w.brokerSend("the machine login's narrowed token", w.readOnly)
-	send := func(what, target string) []drivenStatement {
+	send := func(sender driveSend, what, target string) []drivenStatement {
 		t.Helper()
 		w.tracer.settle(t, "before "+what)
 		var response *httptest.ResponseRecorder
-		statements := w.tracer.window(t, what, 0, func() { response = w.rig.serve(readOnly.request(t, w.fill(t, target))) })
+		statements := w.tracer.window(t, what, 0, func() { response = w.rig.serve(sender.request(t, w.fill(t, target))) })
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: GET %s answered %d %s", what, target, response.Code, response.Body.String())
 		}
@@ -874,27 +876,35 @@ func (w *driveWorld) precheck(t *testing.T) {
 		return all, unmarked
 	}
 
-	trees := send("the pre-check's read of a version no other test has shown", "/api/v1/artifacts/$prose/versions/1")
+	// The drive's own tokens tied their session when mintTokens verified them, so a session's
+	// first request, which ties it to its person (recordSessionToken), is the untied token's.
+	untied := w.brokerSend("a read-only token of a session no request has tied", w.untiedReadOnly)
+	tie := send(untied, "the pre-check's first read of a session", "/api/v1/whoami")
+	if tied, _ := count(tie, statementOf(`\binsert\s+into\s+session_owners\b`)); tied != 1 {
+		t.Fatalf("the pre-check's first read of a session made %d inserts into session_owners, want its tie: %v", tied, writesIn(tie))
+	}
+
+	trees := send(readOnly, "the pre-check's read of a version no other test has shown", "/api/v1/artifacts/$prose/versions/1")
 	if stored, _ := count(trees, statementOf(`^\s*insert\s+into\s+text_trees\b`)); stored != 1 {
 		t.Fatalf("the pre-check's read of a version no other test has shown made %d inserts into text_trees, want one: %v", stored, writesIn(trees))
 	}
 
 	w.staleRoster(t)
-	roster := send("the pre-check's read of a stale roster", "/api/v1/agents")
+	roster := send(readOnly, "the pre-check's read of a stale roster", "/api/v1/agents")
 	upserts, unmarked := count(roster, statementOf(`^\s*insert\s+into\s+route_roster\b.*\bon\s+conflict\b`))
 	if upserts != 1 || unmarked != 1 {
 		t.Fatalf("the pre-check's read of a stale roster made %d upserts of route_roster, %d of them on the server's own context, want one there: %v",
 			upserts, unmarked, writesIn(roster))
 	}
 
-	related := send("the pre-check's related read of a project with no term statistics",
+	related := send(readOnly, "the pre-check's related read of a project with no term statistics",
 		"/api/v1/projects/$precheckProject/related?title=Drive+every+row&text=The+issue+page+lists+every+open+ask")
 	totals, unmarked := count(related, statementOf(`\b(insert\s+into|update)\s+search_term_totals\b`))
 	if totals == 0 || unmarked != totals {
 		t.Fatalf("the pre-check's related read made %d writes of search_term_totals, %d of them on the server's own context, want the refresh's, all there: %v",
 			totals, unmarked, writesIn(related))
 	}
-	t.Logf("the pre-check saw one insert into text_trees, one upsert of route_roster on the server's own context, and %d writes of search_term_totals there", totals)
+	t.Logf("the pre-check saw a session's tie on its first read, one insert into text_trees, one upsert of route_roster on the server's own context, and %d writes of search_term_totals there", totals)
 	w.staleRoster(t)
 }
 

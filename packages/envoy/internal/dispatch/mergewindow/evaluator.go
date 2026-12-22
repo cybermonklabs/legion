@@ -581,6 +581,11 @@ func (e *Evaluator) mintCheckToken(lease *pgxpool.Conn, m *member, tries int) {
 // token, its log and its place in Repos.
 type publication struct {
 	*member
+	journal          publicationJournal
+	appID            int64
+	updated          int
+	superseded       int
+	err              error
 	lease            *pgxpool.Conn
 	heads            []string
 	creates, patches []change
@@ -777,7 +782,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
-	p := &publication{member: m, lease: lease, all: asked && carryRead, lending: w.stackLending()}
+	p := &publication{member: m, lease: lease, all: asked && carryRead, lending: w.stackLending(), journal: windowJournal}
 	if !e.plan(p, verdicts, queueStays(s), reads) {
 		return nil, settle(time.Time{})
 	}
@@ -1010,6 +1015,7 @@ type verdictRow struct {
 	id                         int64
 	conclusion, title, summary string
 	confirmed                  bool
+	revision, appID            int64
 	postedAt                   time.Time
 }
 
@@ -1020,12 +1026,17 @@ type verdictRow struct {
 // the cap (WaitsForCap). A create, a queue stay's patch, whatever the title of the run it keeps,
 // and a patch of a wait for a layer below it, which has no such numbers, are not.
 type change struct {
-	verdict HeadVerdict
-	summary string
-	create  bool
-	reason  string
-	capWait bool
-	row     verdictRow
+	verdict  HeadVerdict
+	summary  string
+	create   bool
+	reason   string
+	capWait  bool
+	row      verdictRow
+	update   bool
+	group    bool
+	revision int64
+	current  func(context.Context, store.Queryer) (bool, error)
+
 	// revokes is whether a create of a failure is at a head GitHub may show passing until the
 	// create lands: one with a posted run (createReason), which passes or is not confirmed, or one
 	// with a write not yet settled (unread), such as a success create whose answer was lost.
@@ -1221,7 +1232,7 @@ func (p *publication) logPlan(verdicts []HeadVerdict, rows map[string]verdictRow
 // (planPosts): the creates for publish, and the patches it keeps for after every repository's
 // creates (patch). It answers false where it could not read the posted verdicts.
 func (e *Evaluator) plan(p *publication, verdicts []HeadVerdict, stays map[string][]int, reads *publicationReadBudget) bool {
-	rows, err := e.readVerdicts(p.ctx, p.lease, p.repo)
+	rows, err := p.journal.readVerdicts(p.ctx, p.lease, p.repo, 0, nil)
 	if err != nil {
 		p.log.Error("dispatch: merge window: read the posted verdicts", "error", err)
 		p.logPlan(verdicts, nil)
@@ -1231,7 +1242,7 @@ func (e *Evaluator) plan(p *publication, verdicts []HeadVerdict, stays map[strin
 	for k, v := range verdicts {
 		p.heads[k] = v.Head
 	}
-	unread, observed := e.observePublications(p.ctx, p.lease, p.repo, p.owner, p.name, p.token, p.heads, rows, p.now, reads)
+	unread, observed := p.journal.observePublications(e, p.ctx, p.lease, p.repo, p.owner, p.name, p.token, p.heads, rows, p.now, reads)
 	p.all = p.all && observed
 	p.creates, p.patches, p.cost.kept, p.cost.withheld = planPosts(verdicts, rows, unread, stays)
 	p.left = len(p.creates) + len(p.patches)
@@ -1404,64 +1415,88 @@ func (e *Evaluator) renew(p *publication) {
 	p.stop(p.state.mintRetryAt)
 }
 
-// post makes one post of repository p within PostsPerMinute and PostsPerHour, or for the numbers
-// of a wait for the queue cap within CapWaitPostsPerMinute and CapWaitPostsPerHour. A refused
-// reservation, a lost journal, GitHub's rate limit and a token GitHub no longer takes end p's
-// posting (stop); any other failure leaves p incomplete and goes on. An acknowledged GitHub create
-// is logged with the run's id and why the head got a new run (change.reason), so a churn of runs
-// at a head shows in the log even if recording the verdict fails. The request is sent only until
-// postSendBy after the reservation, so a read postSettled after it can settle the attempt.
+// post makes at most one write of c for repository p: a create, a conclusion update or an output
+// patch. It reserves within PostsPerMinute and PostsPerHour, or within CapWaitPostsPerMinute and
+// CapWaitPostsPerHour for a patch of a verdict that waits for the queue cap (change.capWait) and
+// for each new run of a named check outside a live merge group. A refused or failed reservation, a
+// failed journal of the intent, GitHub's rate limit, a token GitHub no longer takes, and, before a
+// named success is sent, a failed check of its decision or a failed restore of its journal end p's
+// posting (stop); a named success that is no longer current is skipped (superseded); any other
+// failure leaves p incomplete and goes on. An acknowledged GitHub create is logged with the run's
+// id and, for the window, why the head got a new run (change.reason), so a churn of runs at a head
+// shows in the log even if recording the verdict fails. The request is sent only until postSendBy
+// after the reservation, so a read postSettled after it can settle the attempt.
 func (e *Evaluator) post(p *publication, c change) {
 	ctx, lease, log, repo := p.ctx, p.lease, p.log, p.repo
-	group := c.verdict.mergeGroup()
+	j := p.journal
+	group := c.group || c.verdict.mergeGroup()
 	log = log.With("head", c.verdict.Head, "create", c.create, "conclusion", c.verdict.Conclusion,
 		"title", c.verdict.Title, "group", group)
-	if group {
+	if group && !j.named() {
 		log = log.With("queue_position", p.groupPosition(c.verdict.Head))
 	}
 	perMinute, perHour := PostsPerMinute, PostsPerHour
-	if c.capWait {
+	if c.capWait || (j.named() && c.create && !group) {
 		perMinute, perHour = CapWaitPostsPerMinute, CapWaitPostsPerHour
 	}
 	reservedAt := e.clock().Now()
-	reservation, due, err := e.reservePost(ctx, e.GitHub.TokenScope(p.token), reservedAt, perMinute, perHour)
+	reservation, due, err := j.reserveCheckWrite(ctx, e.Pool, e.GitHub.TokenScope(p.token), &reservedAt, perMinute, perHour)
 	if err != nil {
-		log.Error("dispatch: merge window: reserve a check-write attempt", "error", err)
+		log.Error(j.logPrefix+" reserve a check-write attempt", "error", err)
 		p.stop(time.Time{})
 		return
 	}
 	if reservation == 0 {
-		log.Info("dispatch: merge window: check-write budget refused", "retry_at", due)
+		log.Info(j.logPrefix+" check-write budget refused", "retry_at", due)
 		p.cost.deferred += p.left
 		p.stop(due)
 		return
 	}
 	p.left--
-	// A create of a success holds its head from before it is sent until createHeld after the
-	// reservation, the longest it can still become a run, so a pass cut off during the create
-	// leaves the hold behind; a lost answer moves the hold to createLands after the answer, below.
-	// A failure holds nothing: a new failure posts at once, and a success after it races no run of
-	// its own verdict.
-	holdsHead := c.create && c.verdict.Conclusion == "success"
+	// Hold from before the send in case the pass ends before it receives an answer. A lost
+	// answer moves the hold to createLands after the answer. Window failures need no hold:
+	// the window writes a new run even if the previous one can still land. A named check
+	// keeps one run at a head, so an earlier write holds back another create or a success.
+	// A failure update still goes at once, but the hold keeps observation owed.
+	holdsHead := j.named() || (c.create && c.verdict.Conclusion == "success")
 	var hold time.Time
 	if holdsHead {
 		hold = reservedAt.Add(createHeld)
 	}
-	if err := beginPublication(ctx, lease, reservation, repo, c.verdict.Head, c.create, hold); err != nil {
+	invalidate := c.update || (c.create && !j.named())
+	if err := j.beginPublication(ctx, lease, reservation, repo, c.verdict.Head, c.create, invalidate, hold); err != nil {
 		// No HTTP call was made. The dead lease cannot write the journal, but this
 		// exact unsent reservation may still be returned through the shared pool.
-		_, _ = e.Pool.Exec(ctx, `delete from merge_window_post_attempts where id=$1`, reservation)
-		log.Error("dispatch: merge window: journal the check-write intent", "error", err)
+		_, _ = j.exec(ctx, e.Pool, `delete from merge_window_post_attempts where id=$1/*check*/`, reservation)
+		log.Error(j.logPrefix+" journal the check-write intent", "error", err)
 		p.stop(time.Time{})
 		return
+	}
+	if j.named() && c.verdict.Conclusion == "success" {
+		current, err := c.current(ctx, lease)
+		if err != nil || !current {
+			restoreErr := j.refusePublication(ctx, lease, reservation, repo, c.verdict.Head, invalidate, c.row.confirmed)
+			if restoreErr == nil {
+				_, restoreErr = j.exec(ctx, e.Pool, `delete from merge_window_post_attempts where id=$1/*check*/`, reservation)
+			}
+			if err != nil || restoreErr != nil {
+				p.err = errors.Join(err, restoreErr)
+				p.stop(time.Time{})
+			} else {
+				p.superseded++
+			}
+			return
+		}
 	}
 	send, cancel := e.clock().WithDeadline(ctx, reservedAt.Add(postSendBy))
 	id := c.row.id
 	if c.create {
 		id, err = e.GitHub.CreateCheckRun(send, p.token, p.owner, p.name, githubapp.CheckRunPost{
-			Name: CheckRunName, HeadSHA: c.verdict.Head, Conclusion: c.verdict.Conclusion,
+			Name: j.checkName, HeadSHA: c.verdict.Head, Conclusion: c.verdict.Conclusion,
 			Title: c.verdict.Title, Summary: c.verdict.Summary, ExternalID: createExternalID(c.verdict.Head, reservation),
 		})
+	} else if c.update {
+		err = e.GitHub.CompleteCheckRun(send, p.token, p.owner, p.name, id, c.verdict.Conclusion, c.verdict.Title, c.verdict.Summary)
 	} else {
 		err = e.GitHub.UpdateCheckRunOutput(send, p.token, p.owner, p.name, id, c.verdict.Title, c.verdict.Summary)
 	}
@@ -1469,8 +1504,8 @@ func (e *Evaluator) post(p *publication, c change) {
 	at := e.clock().Now()
 	limited, isLimited := githubapp.AsRateLimit(err)
 	if isLimited && limited.Held {
-		if _, releaseErr := e.Pool.Exec(ctx, `delete from merge_window_post_attempts where id = $1`, reservation); releaseErr != nil {
-			log.Error("dispatch: merge window: release an unsent attempt", "error", releaseErr)
+		if _, releaseErr := j.exec(ctx, e.Pool, `delete from merge_window_post_attempts where id = $1/*check*/`, reservation); releaseErr != nil {
+			log.Error(j.logPrefix+" release an unsent attempt", "error", releaseErr)
 		}
 	}
 	var status *githubapp.StatusError
@@ -1480,21 +1515,20 @@ func (e *Evaluator) post(p *publication, c change) {
 	// head (observePublications); any other status is GitHub's refusal.
 	refused := isLimited || (hasStatus && status.Status < 500 && status.Status != http.StatusRequestTimeout)
 	if err != nil && refused {
-		if restoreErr := refusePublication(ctx, lease, reservation, repo, c.verdict.Head, c.create, c.row.confirmed); restoreErr != nil {
-			log.Error("dispatch: merge window: record a refused check write", "error", restoreErr)
+		if restoreErr := j.refusePublication(ctx, lease, reservation, repo, c.verdict.Head, invalidate, c.row.confirmed); restoreErr != nil {
+			log.Error(j.logPrefix+" record a refused check write", "error", restoreErr)
 		}
 	} else if err != nil && holdsHead {
-		// The head gets no new success until createLands from now, and its next read waits for
-		// then too, since a read before it cannot show the run absent.
-		if holdErr := execLeaseWrite(ctx, lease, `update merge_window_post_attempts set success_held_until=$2, observe_after=$2
-			where id=$1 and unresolved and received_run_id=0`, reservation, at.Add(createLands)); holdErr != nil {
-			log.Error("dispatch: merge window: hold the head of a lost create", "error", holdErr)
+		// A read before the hold ends cannot rule out a late create or update.
+		if holdErr := j.execLeaseWrite(ctx, lease, `update merge_window_post_attempts set success_held_until=$2, observe_after=$2
+			where id=$1 and unresolved and received_run_id=0/*check*/`, reservation, at.Add(createLands)); holdErr != nil {
+			log.Error(j.logPrefix+" hold the head of a lost create", "error", holdErr)
 		}
 	}
 	if err != nil {
 		p.cost.refused++
 		p.all = false
-		log.Error("dispatch: merge window: post the check run", "error", err)
+		log.Error(j.logPrefix+" post the check run", "error", err)
 		switch {
 		case isLimited:
 			p.stop(at.Add(limited.Wait))
@@ -1518,40 +1552,44 @@ func (e *Evaluator) post(p *publication, c change) {
 			if readErr == nil && appErr == nil && appID > 0 && run.AppID > 0 && run.AppID != appID {
 				var forgot int64
 				deleteErr := inLeaseTx(ctx, lease, func(ctx context.Context, tx pgx.Tx) error {
-					tag, err := tx.Exec(ctx, `delete from merge_window_verdicts where repo = $1 and head_sha = $2 and check_run_id = $3`, repo, c.verdict.Head, id)
+					tag, err := j.exec(ctx, tx, `delete from merge_window_verdicts where repo = $1 and head_sha = $2 and check_run_id = $3/*check*/`, repo, c.verdict.Head, id)
 					forgot = tag.RowsAffected()
 					return err
 				})
 				if deleteErr != nil {
-					log.Error("dispatch: merge window: forget a run owned by another App", "check_run", id, "run_app_id", run.AppID, "app_id", appID, "error", deleteErr)
+					log.Error(j.logPrefix+" forget a run owned by another App", "check_run", id, "run_app_id", run.AppID, "app_id", appID, "error", deleteErr)
 				} else if forgot > 0 {
-					log.Info("dispatch: merge window: forget a run owned by another App", "check_run", id, "run_app_id", run.AppID, "app_id", appID)
+					log.Info(j.logPrefix+" forget a run owned by another App", "check_run", id, "run_app_id", run.AppID, "app_id", appID)
 				}
 			} else {
-				log.Info("dispatch: merge window: retain a refused run", "check_run", id, "run_app_id", run.AppID, "app_id", appID, "error", errors.Join(readErr, appErr))
+				log.Info(j.logPrefix+" retain a refused run", "check_run", id, "run_app_id", run.AppID, "app_id", appID, "error", errors.Join(readErr, appErr))
 			}
 		case hasStatus && !c.create && (status.Status == 404 || status.Status == 410):
 			// GitHub's answer establishes that the target is gone.
-			if err := execLeaseWrite(ctx, lease, `delete from merge_window_verdicts where repo = $1 and head_sha = $2`, repo, c.verdict.Head); err != nil {
-				log.Error("dispatch: merge window: forget a run GitHub refused to patch", "error", err)
+			if err := j.execLeaseWrite(ctx, lease, `delete from merge_window_verdicts where repo = $1 and head_sha = $2/*check*/`, repo, c.verdict.Head); err != nil {
+				log.Error(j.logPrefix+" forget a run GitHub refused to patch", "error", err)
 			}
 		}
 		return
 	}
 	if c.create {
-		log.Info("dispatch: merge window: create a check run", "reason", c.reason, "check_run", id)
+		log.Info(j.logPrefix+" create a check run", "reason", c.reason, "check_run", id)
 	}
-	if err := confirmPublication(ctx, lease, reservation, repo, c.verdict, id, c.summary, at, c.create || c.row.confirmed); err != nil {
+	row := verdictRow{id: id, conclusion: c.verdict.Conclusion, title: c.verdict.Title, summary: c.summary,
+		postedAt: at, confirmed: c.create || c.update || c.row.confirmed, revision: c.revision, appID: p.appID}
+	if err := j.confirmPublication(ctx, lease, reservation, repo, c.verdict.Head, row); err != nil {
 		// This may be a response from a session whose gate a successor now owns.
 		// Record only this attempt's receipt, never its old verdict or completion.
-		e.publicationReceipt(reservation, id)
+		j.publicationReceipt(e, reservation, id)
 		p.all = false
-		log.Error("dispatch: merge window: record the posted check run", "error", err)
+		log.Error(j.logPrefix+" record the posted check run", "error", err)
 		return
 	}
-	log.Info("dispatch: merge window: posted the check run", "check_run_id", id)
+	log.Info(j.logPrefix+" posted the check run", "check_run_id", id)
 	if c.create {
 		p.cost.created++
+	} else if c.update {
+		p.updated++
 	} else {
 		p.cost.patched++
 	}
@@ -1566,7 +1604,10 @@ func summarySHA(summary string) string {
 // readVerdicts is every posted verdict of repo, by head.
 // A known later CREATE receipt exposes new uncertainty without letting its stale writer
 // mutate this row. IDs only flag that uncertainty; they do not choose the hosted gate's run.
-func (e *Evaluator) readVerdicts(ctx context.Context, lease *pgxpool.Conn, repo string) (map[string]verdictRow, error) {
+func (j publicationJournal) readVerdicts(ctx context.Context, lease *pgxpool.Conn, repo string, appID int64, heads []string) (map[string]verdictRow, error) {
+	if j.named() {
+		return j.readNamedVerdicts(ctx, lease, repo, appID, heads)
+	}
 	rows, err := lease.Query(ctx, `select v.head_sha, v.check_run_id, v.conclusion, v.title, v.summary_sha256,
 		v.confirmed and not exists (select 1 from merge_window_post_attempts a
 			where a.repo=v.repo and a.head_sha=v.head_sha and a.unresolved and a.creates_run

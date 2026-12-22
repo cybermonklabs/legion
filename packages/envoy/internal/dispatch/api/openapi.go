@@ -992,6 +992,9 @@ var callerCodes = []apicode.Code{
 //     every code that resolution answers (callerCodes);
 //   - a route that needs a scope, or a value of whose request needs one: OAUTH_SCOPE_REQUIRED;
 //   - a route that resolves an id written short: the prefix layer's ID_AMBIGUOUS and its 404s;
+//   - the sight gate's answer for the route's class (holdToSight): a sightPath route's 404 for a
+//     row its path names that the caller does not see or nobody holds (sightNotFound), and
+//     RESTRICTED_MEMBER on a sightUntilPrivate or sightOpenOnly route;
 //   - a write: the attempt runner's WRITE_CONFLICT and REQUEST_BODY_UNREADABLE, the login check's
 //     LOGIN_CHANGED, the sign-in check's SIGN_IN_REQUIRED, and the project check's
 //     PROJECT_SCOPE for a project's write (a row that names its project in its
@@ -1089,6 +1092,13 @@ func openAPIV2OperationCodes(route apiRoute) []apicode.Code {
 				codes = append(codes, notFound)
 			}
 		}
+	}
+	switch route.Sight {
+	case sightPath:
+		notFound, _ := sightNotFound(route)
+		codes = append(codes, notFound)
+	case sightUntilPrivate, sightOpenOnly:
+		codes = append(codes, apicode.RestrictedMember)
 	}
 	tooLarge := route.bodyLimit().TooLarge
 	if route.Method != http.MethodGet {

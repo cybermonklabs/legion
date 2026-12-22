@@ -132,6 +132,14 @@ func execBulkLeaseWrite(ctx context.Context, lease *pgxpool.Conn, sql string, ar
 	})
 }
 
+// execLeaseWrite is execLeaseWrite for a statement j binds to its tables and check (bind).
+func (j publicationJournal) execLeaseWrite(ctx context.Context, lease *pgxpool.Conn, query string, args ...any) error {
+	return inLeaseTx(ctx, lease, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := j.exec(ctx, tx, query, args...)
+		return err
+	})
+}
+
 // recordMintRetry changes only the fresh mint's cooldown, never the publication retry.
 // A cached token's publication does not call it.
 func (e *Evaluator) recordMintRetry(lease *pgxpool.Conn, m *member, retry *time.Time) {
@@ -293,16 +301,6 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 		Actor: model.Actor{Kind: "system", ID: "merge-window"}, Payload: StackLendingChangedPayload{Repo: repo, Pass: pass, PassAt: passAt, Lending: edges}})
 }
 
-// reservePost serializes a rolling budget on the installation, not on a token, repository or
-// process: it reserves an attempt while the installation's attempts of the last minute are fewer
-// than perMinute and those of the last hour fewer than perHour, PostsPerMinute and PostsPerHour for
-// every post but a patch of a cap wait's numbers, which gets half of each (CapWaitPostsPerMinute,
-// CapWaitPostsPerHour). Its transaction ends before HTTP. Ambiguous transport failures keep the
-// reservation.
-func (e *Evaluator) reservePost(ctx context.Context, installation string, now time.Time, perMinute, perHour int) (int64, time.Time, error) {
-	return reserveCheckWrite(ctx, e.Pool, installation, &now, perMinute, perHour)
-}
-
 type repositoryToken struct {
 	value   string
 	expires time.Time
@@ -381,18 +379,18 @@ func (l *publicationLease) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 // beginPublication journals attempt's write at head before it is sent. A hold that is not zero
 // becomes the attempt's success_held_until and its next read, so they hold even if the pass that
 // sends the write ends before its answer.
-func beginPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, create bool, hold time.Time) error {
+func (j publicationJournal) beginPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, create, invalidate bool, hold time.Time) error {
 	var held *time.Time
 	if !hold.IsZero() {
 		held = &hold
 	}
 	return inLeaseTx(ctx, lease, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `update merge_window_post_attempts set repo=$2, head_sha=$3, unresolved=true, creates_run=$4,
-		success_held_until=$5, observe_after=$5 where id=$1`, attempt, repo, head, create, held); err != nil {
+		if _, err := j.exec(ctx, tx, `update merge_window_post_attempts set repo=$2, head_sha=$3, unresolved=true, creates_run=$4,
+		success_held_until=$5, observe_after=$5 where id=$1/*check*/`, attempt, repo, head, create, held); err != nil {
 			return err
 		}
-		if create {
-			if _, err := tx.Exec(ctx, `update merge_window_verdicts set confirmed=false where repo=$1 and head_sha=$2`, repo, head); err != nil {
+		if invalidate {
+			if _, err := j.exec(ctx, tx, `update merge_window_verdicts set confirmed=false where repo=$1 and head_sha=$2/*check*/`, repo, head); err != nil {
 				return err
 			}
 		}
@@ -400,13 +398,13 @@ func beginPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, r
 	})
 }
 
-func refusePublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, create, confirmed bool) error {
+func (j publicationJournal) refusePublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, invalidate, confirmed bool) error {
 	return inLeaseTx(ctx, lease, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `update merge_window_post_attempts set unresolved=false where id=$1`, attempt); err != nil {
+		if _, err := j.exec(ctx, tx, `update merge_window_post_attempts set unresolved=false where id=$1/*check*/`, attempt); err != nil {
 			return err
 		}
-		if create {
-			if _, err := tx.Exec(ctx, `update merge_window_verdicts set confirmed=$3 where repo=$1 and head_sha=$2`, repo, head, confirmed); err != nil {
+		if invalidate {
+			if _, err := j.exec(ctx, tx, `update merge_window_verdicts set confirmed=$3 where repo=$1 and head_sha=$2/*check*/`, repo, head, confirmed); err != nil {
 				return err
 			}
 		}
@@ -414,17 +412,16 @@ func refusePublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, 
 	})
 }
 
-func confirmPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo string, v HeadVerdict, id int64, summary string, at time.Time, confirmed bool) error {
+func (j publicationJournal) confirmPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, row verdictRow) error {
 	return inLeaseTx(ctx, lease, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `
+		if err := j.storeVerdict(ctx, tx, repo, head, row, `
 		insert into merge_window_verdicts (repo,head_sha,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed)
 		values ($1,$2,$3,$4,$5,$6,$7,$8)
 		on conflict (repo,head_sha) do update set check_run_id=excluded.check_run_id, conclusion=excluded.conclusion,
-			title=excluded.title, summary_sha256=excluded.summary_sha256, posted_at=excluded.posted_at, confirmed=excluded.confirmed`,
-			repo, v.Head, id, v.Conclusion, v.Title, summary, at, confirmed); err != nil {
+			title=excluded.title, summary_sha256=excluded.summary_sha256, posted_at=excluded.posted_at, confirmed=excluded.confirmed`); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `update merge_window_post_attempts set unresolved=false where id=$1`, attempt); err != nil {
+		if _, err := j.exec(ctx, tx, `update merge_window_post_attempts set unresolved=false where id=$1/*check*/`, attempt); err != nil {
 			return err
 		}
 		return nil
@@ -434,15 +431,15 @@ func confirmPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64,
 // A result from a lost session can record its own receipt and request observation, but cannot
 // overwrite a successor's verdict or completed input. A crash or a lost receipt leaves the
 // intent unresolved and observed instead, until a read of its head settles it.
-func (e *Evaluator) publicationReceipt(attempt, id int64) {
+func (j publicationJournal) publicationReceipt(e *Evaluator, attempt, id int64) {
 	ctx, cancel := duty.LeaseCall()
 	defer cancel()
-	_, err := e.Pool.Exec(ctx, `with receipt as (
+	_, err := j.exec(ctx, e.Pool, `with receipt as (
 		update merge_window_post_attempts set received_run_id=$2, observe_after=null
-		where id=$1 and unresolved returning repo,head_sha)
-		select pg_notify($3, repo || '/' || head_sha) from receipt`, attempt, id, MergeWindowChannel)
+		where id=$1 and unresolved/*check*/ returning repo,head_sha)
+		select pg_notify($3, repo || '/' || head_sha) from receipt`, attempt, id, j.channel())
 	if err != nil {
-		e.log().Error("dispatch: merge window: record an unconfirmed write's receipt", "attempt", attempt, "error", err)
+		e.log().Error(j.logPrefix+" record an unconfirmed write's receipt", "attempt", attempt, "error", err)
 	}
 }
 
@@ -468,20 +465,19 @@ func (b *publicationReadBudget) take() error {
 // budget and the repository's remaining worker/read deadline bound paging and decoding work.
 // Non-subject intents sleep at infinity; exact subject reentry makes them due before reading.
 // No receipt is forgotten merely because a draft, dismissed approval or closure hid its head.
-// A head is held, and stays unread for the pass, while an unresolved create with no receipt has a
-// success_held_until ahead: post sets it before it sends a create of a success and moves it after
-// a lost answer, and the head's absence keeps it, so a head that comes back has its next read when
-// the hold ends.
-func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn, repo, owner, name, token string, heads []string, posted map[string]verdictRow, now time.Time, reads *publicationReadBudget) (map[string]bool, bool) {
-	if err := execLeaseWrite(ctx, lease, `update merge_window_post_attempts set
+// A head stays unread while an unresolved write with no receipt has a hold ahead. Post sets
+// it before a success create or any named write, and moves it after a lost answer. The head's
+// absence keeps the hold, so a head that comes back has its next read when the hold ends.
+func (j publicationJournal) observePublications(e *Evaluator, ctx context.Context, lease *pgxpool.Conn, repo, owner, name, token string, heads []string, posted map[string]verdictRow, now time.Time, reads *publicationReadBudget) (map[string]bool, bool) {
+	if err := j.execLeaseWrite(ctx, lease, `update merge_window_post_attempts set
 		observe_after=case when not(head_sha=any($2::text[])) then 'infinity'::timestamptz
 			when received_run_id=0 and success_held_until>$3 then success_held_until
 			else null::timestamptz end
-		where repo=$1 and unresolved and (
+		where repo=$1 and unresolved/*check*/ and (
 			(head_sha=any($2::text[]) and observe_after='infinity'::timestamptz)
 			or (not(head_sha=any($2::text[])) and observe_after is distinct from 'infinity'::timestamptz))`,
 		repo, heads, now); err != nil {
-		e.log().Error("dispatch: merge window: defer inactive publication intents", "error", err)
+		e.log().Error(j.logPrefix+" defer inactive publication intents", "error", err)
 		return allUnread(heads), false
 	}
 	// settled holds each attempt reserved postSettled ago or more, but for a create with a receipt,
@@ -496,20 +492,20 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 		settled       []int64
 		held          bool
 	}
-	rows, err := lease.Query(ctx, `select a.head_sha,
+	rows, err := j.query(ctx, lease, `select a.head_sha,
 		coalesce(array_agg(a.id) filter (where a.received_run_id>0 and a.creates_run),'{}'::bigint[]),
 		coalesce(array_agg(a.received_run_id) filter (where a.received_run_id>0 and a.creates_run),'{}'::bigint[]),
 		coalesce(array_agg(a.id) filter (where a.received_run_id>0),'{}'::bigint[]),
 		coalesce(array_agg(a.id) filter (where a.received_run_id=0 and a.creates_run),'{}'::bigint[]),
 		coalesce(array_agg(a.id) filter (where a.attempted_at<=$5 and not(a.creates_run and a.received_run_id>0)),'{}'::bigint[]),
-		exists (select 1 from merge_window_post_attempts h where h.repo=$1 and h.head_sha=a.head_sha and h.unresolved
+		exists (select 1 from merge_window_post_attempts h where h.repo=$1 and h.head_sha=a.head_sha and h.unresolved/*h.check*/
 			and h.received_run_id=0 and h.success_held_until>$3)
 		from merge_window_post_attempts a
-		where a.repo=$1 and a.head_sha=any($2::text[]) and a.unresolved and (a.observe_after is null or a.observe_after<=$3)
+		where a.repo=$1 and a.head_sha=any($2::text[]) and a.unresolved/*a.check*/ and (a.observe_after is null or a.observe_after<=$3)
 		group by a.head_sha order by min(coalesce(a.observe_after,'-infinity'::timestamptz)),a.head_sha limit $4`,
 		repo, heads, now, publicationReadsPerPass, now.Add(-postSettled))
 	if err != nil {
-		e.log().Error("dispatch: merge window: read unresolved publications", "error", err)
+		e.log().Error(j.logPrefix+" read unresolved publications", "error", err)
 		return allUnread(heads), false
 	}
 	pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (observation, error) {
@@ -518,15 +514,15 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 		return o, err
 	})
 	if err != nil {
-		e.log().Error("dispatch: merge window: collect unresolved publications", "error", err)
+		e.log().Error(j.logPrefix+" collect unresolved publications", "error", err)
 		return allUnread(heads), false
 	}
 	// Backoff is not a successful observation. Keep every unresolved subject unread
 	// until this pass actually observes it; otherwise another input wake could mint
 	// success merely because a failed observation's retry time is still in the future.
 	unread := map[string]bool{}
-	more, err := lease.Query(ctx, `select distinct head_sha from merge_window_post_attempts
-		where repo=$1 and head_sha=any($2::text[]) and unresolved`, repo, heads)
+	more, err := j.query(ctx, lease, `select distinct head_sha from merge_window_post_attempts
+		where repo=$1 and head_sha=any($2::text[]) and unresolved/*check*/`, repo, heads)
 	if err == nil {
 		var head string
 		_, err = pgx.ForEachRow(more, []any{&head}, func() error {
@@ -535,7 +531,7 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 		})
 	}
 	if err != nil {
-		e.log().Error("dispatch: merge window: identify unread publication intents", "error", err)
+		e.log().Error(j.logPrefix+" identify unread publication intents", "error", err)
 		return allUnread(heads), false
 	}
 	if len(pending) == 0 {
@@ -562,28 +558,28 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 		readErr := appErr
 		before := reads.remaining
 		if readErr == nil {
-			observation, readErr = e.latestPublication(readCtx, owner, name, token, head, appID, reads)
+			observation, readErr = j.latestPublication(e, readCtx, owner, name, token, head, appID, reads)
 		}
 		if readErr != nil {
 			unread[head], all = true, false
-			e.log().Error("dispatch: merge window: observe an unresolved publication", "head", head, "error", readErr)
+			e.log().Error(j.logPrefix+" observe an unresolved publication", "head", head, "error", readErr)
 			if reads.remaining < before || (appErr != nil && appAttempted) {
 				// Failed reads have their own durable delay, independent of input
 				// fingerprints. Do not delay unattempted heads on budget exhaustion,
 				// or overwrite the wake from a receipt that arrived during this read.
-				if err := execLeaseWrite(ctx, lease, `update merge_window_post_attempts set observe_after=$3
-					where repo=$1 and head_sha=$2 and unresolved
+				if err := j.execLeaseWrite(ctx, lease, `update merge_window_post_attempts set observe_after=$3
+					where repo=$1 and head_sha=$2 and unresolved/*check*/
 						and (received_run_id=0 or id=any($4::bigint[]))
 						and (observe_after is null or observe_after<=$5)`,
 					repo, head, e.clock().Now().Add(PassInterval), o.knownReceipts, now); err != nil {
-					e.log().Error("dispatch: merge window: defer a failed publication observation", "head", head, "error", err)
+					e.log().Error(j.logPrefix+" defer a failed publication observation", "head", head, "error", err)
 				}
 			}
 			continue
 		}
-		found, err := e.recoverLostCreates(ctx, lease, repo, head, o.unanswered, o.received, o.held, observation, posted, now)
+		found, err := j.recoverLostCreates(e, ctx, lease, repo, head, o.unanswered, o.received, o.held, observation, posted, now)
 		if err != nil {
-			e.log().Error("dispatch: merge window: record the runs of lost creates", "head", head, "error", err)
+			e.log().Error(j.logPrefix+" record the runs of lost creates", "head", head, "error", err)
 			unread[head], all = true, false
 			continue
 		}
@@ -598,9 +594,9 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 				// title and summary or not, and the next pass patches both again.
 				row.summary = ""
 			}
-			if err := execLeaseWrite(ctx, lease, `update merge_window_verdicts set confirmed=$3,summary_sha256=$4 where repo=$1 and head_sha=$2`,
+			if err := j.execLeaseWrite(ctx, lease, `update merge_window_verdicts set confirmed=$3,summary_sha256=$4 where repo=$1 and head_sha=$2/*check*/`,
 				repo, head, row.confirmed, row.summary); err != nil {
-				e.log().Error("dispatch: merge window: invalidate an observed publication", "head", head, "error", err)
+				e.log().Error(j.logPrefix+" invalidate an observed publication", "head", head, "error", err)
 				unread[head], all = true, false
 				continue
 			}
@@ -613,12 +609,12 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 		// completion/admission ordering. Until it settles, a PATCH, which has no new id to order its
 		// output, and a create GitHub may still take stay observable. A create that holds the head is
 		// read again when its hold ends, so the head's success waits for its hold alone.
-		if err := execLeaseWrite(ctx, lease, `update merge_window_post_attempts set
+		if err := j.execLeaseWrite(ctx, lease, `update merge_window_post_attempts set
 			unresolved=not((id=any($4::bigint[]) and received_run_id=any($5::bigint[])) or id=any($6::bigint[])),
 			observe_after=case when creates_run and received_run_id>0 and not(id=any($4::bigint[])) then null
 				when received_run_id=0 and success_held_until>$7 then success_held_until else $3::timestamptz end
-			where repo=$1 and head_sha=$2 and unresolved`, repo, head, now.Add(PassInterval), o.receipts, observation.ids, o.settled, now); err != nil {
-			e.log().Error("dispatch: merge window: schedule publication observation", "head", head, "error", err)
+			where repo=$1 and head_sha=$2 and unresolved/*check*/`, repo, head, now.Add(PassInterval), o.receipts, observation.ids, o.settled, now); err != nil {
+			e.log().Error(j.logPrefix+" schedule publication observation", "head", head, "error", err)
 			unread[head], all = true, false
 		} else {
 			if !o.held {
@@ -628,7 +624,7 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 				if slices.Contains(o.settled, attempt) && !slices.Contains(found, attempt) {
 					// A create an older build sent carries the head alone as its external_id, so no
 					// read can find it by its attempt; the line says so rather than claim no run.
-					e.log().Info("dispatch: merge window: a lost create made no run, unless an older build sent it",
+					e.log().Info(j.logPrefix+" a lost create made no run, unless an older build sent it",
 						"repository", repo, "head", head, "attempt", attempt)
 				}
 			}
@@ -656,7 +652,7 @@ func createExternalID(head string, attempt int64) string {
 // (held), an adopted run is written unconfirmed, since that create can still land above it. It logs
 // each run it found, since no answer logged it (post), and answers the attempts it recorded a
 // receipt for.
-func (e *Evaluator) recoverLostCreates(ctx context.Context, lease *pgxpool.Conn, repo, head string, unanswered, received []int64, held bool,
+func (j publicationJournal) recoverLostCreates(e *Evaluator, ctx context.Context, lease *pgxpool.Conn, repo, head string, unanswered, received []int64, held bool,
 	observed publicationObservation, posted map[string]verdictRow, now time.Time) ([]int64, error) {
 	var found []int64
 	adopt := slices.Contains(received, observed.latest.id) && observed.highestID <= observed.latest.id &&
@@ -670,6 +666,7 @@ func (e *Evaluator) recoverLostCreates(ctx context.Context, lease *pgxpool.Conn,
 	if len(found) == 0 && !adopt {
 		return nil, nil
 	}
+
 	latest := observed.latest
 	// A run with a higher id than GitHub's latest makes the head's run uncertain, as the check of the
 	// posted row after this says too, and so does a create of a success that holds the head and can
@@ -679,18 +676,17 @@ func (e *Evaluator) recoverLostCreates(ctx context.Context, lease *pgxpool.Conn,
 	latest.postedAt = now
 	err := inLeaseTx(ctx, lease, func(ctx context.Context, tx pgx.Tx) error {
 		for _, attempt := range found {
-			if _, err := tx.Exec(ctx, `update merge_window_post_attempts set received_run_id=$2 where id=$1 and unresolved and received_run_id=0`,
+			if _, err := j.exec(ctx, tx, `update merge_window_post_attempts set received_run_id=$2 where id=$1 and unresolved and received_run_id=0/*check*/`,
 				attempt, observed.byExternalID[createExternalID(head, attempt)]); err != nil {
 				return err
 			}
 		}
 		if adopt {
-			if _, err := tx.Exec(ctx, `
+			if err := j.storeVerdict(ctx, tx, repo, head, latest, `
 			insert into merge_window_verdicts (repo,head_sha,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed)
 			values ($1,$2,$3,$4,$5,$6,$7,$8)
 			on conflict (repo,head_sha) do update set check_run_id=excluded.check_run_id, conclusion=excluded.conclusion,
-				title=excluded.title, summary_sha256=excluded.summary_sha256, posted_at=excluded.posted_at, confirmed=excluded.confirmed`,
-				repo, head, latest.id, latest.conclusion, latest.title, latest.summary, latest.postedAt, latest.confirmed); err != nil {
+				title=excluded.title, summary_sha256=excluded.summary_sha256, posted_at=excluded.posted_at, confirmed=excluded.confirmed`); err != nil {
 				return err
 			}
 		}
@@ -704,7 +700,7 @@ func (e *Evaluator) recoverLostCreates(ctx context.Context, lease *pgxpool.Conn,
 	}
 	for _, attempt := range found {
 		run := observed.byExternalID[createExternalID(head, attempt)]
-		e.log().Info("dispatch: merge window: found the run of a lost create", "repository", repo, "head", head, "attempt", attempt,
+		e.log().Info(j.logPrefix+" found the run of a lost create", "repository", repo, "head", head, "attempt", attempt,
 			"check_run", run, "adopted", run == latest.id)
 	}
 	return found, nil
@@ -736,8 +732,8 @@ type publicationRun struct {
 	App        struct{ ID int64 }
 }
 
-func (r publicationRun) matches(head string, appID int64) bool {
-	return r.ID > 0 && r.Name == CheckRunName && r.Head == head && r.App.ID == appID
+func (j publicationJournal) matches(r publicationRun, head string, appID int64) bool {
+	return r.ID > 0 && r.Name == j.checkName && r.Head == head && r.App.ID == appID
 }
 
 // errPublicationHistoryIncomplete is a check history whose pages GitHub answered do not hold the
@@ -749,13 +745,13 @@ var errPublicationHistoryIncomplete = errors.New("GitHub's check history is inco
 // A greater id flags uncertainty only, never hosted required-check precedence. Each head's
 // history is limited to ten pages and 1,000 runs, within the shared 60-request budget.
 // An incomplete history is unread; it cannot authorize new success.
-func (e *Evaluator) latestPublication(ctx context.Context, owner, repo, token, head string, appID int64, reads *publicationReadBudget) (publicationObservation, error) {
+func (j publicationJournal) latestPublication(e *Evaluator, ctx context.Context, owner, repo, token, head string, appID int64, reads *publicationReadBudget) (publicationObservation, error) {
 	var observed publicationObservation
 	if appID <= 0 {
 		return observed, errors.New("GitHub did not identify the check writer")
 	}
 	path := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/commits/" + url.PathEscape(head) +
-		"/check-runs?check_name=" + url.QueryEscape(CheckRunName) + "&app_id=" + strconv.FormatInt(appID, 10)
+		"/check-runs?check_name=" + url.QueryEscape(j.checkName) + "&app_id=" + strconv.FormatInt(appID, 10)
 	body, err := e.readPublicationPage(ctx, token, path+"&filter=latest&per_page=100", reads)
 	if err != nil {
 		return observed, err
@@ -776,10 +772,10 @@ func (e *Evaluator) latestPublication(ctx context.Context, owner, repo, token, h
 	}
 	if len(latest.Runs) == 1 {
 		run := latest.Runs[0]
-		if !run.matches(head, appID) {
+		if !j.matches(run.publicationRun, head, appID) {
 			return observed, errors.New("GitHub's check observation did not identify the requested App, head and check")
 		}
-		observed.latest = verdictRow{id: run.ID, conclusion: run.Conclusion, title: run.Output.Title, summary: summarySHA(run.Output.Summary), confirmed: true}
+		observed.latest = verdictRow{id: run.ID, conclusion: run.Conclusion, title: run.Output.Title, summary: summarySHA(run.Output.Summary), confirmed: true, appID: appID}
 	}
 	seen := map[int64]bool{}
 	expected := -1
@@ -787,7 +783,7 @@ func (e *Evaluator) latestPublication(ctx context.Context, owner, repo, token, h
 	observed.byExternalID = map[string]int64{}
 	err = e.GitHub.ReadListPages(ctx, token, path+"&filter=all", 100, 10,
 		githubapp.PollResponseLimit, reads.take, func(body []byte) (bool, error) {
-			total, runs, err := decodePublicationPage(body, head, appID)
+			total, runs, err := j.decodePublicationPage(body, head, appID)
 			if err != nil {
 				return false, err
 			}
@@ -826,7 +822,7 @@ func (e *Evaluator) latestPublication(ctx context.Context, owner, repo, token, h
 	return observed, nil
 }
 
-func decodePublicationPage(body []byte, head string, appID int64) (int, []publicationRun, error) {
+func (j publicationJournal) decodePublicationPage(body []byte, head string, appID int64) (int, []publicationRun, error) {
 	var answer struct {
 		Total *int             `json:"total_count"`
 		Runs  []publicationRun `json:"check_runs"`
@@ -838,7 +834,7 @@ func decodePublicationPage(body []byte, head string, appID int64) (int, []public
 		return 0, nil, errors.New("GitHub's check-run page is incomplete")
 	}
 	for _, run := range answer.Runs {
-		if !run.matches(head, appID) {
+		if !j.matches(run, head, appID) {
 			return 0, nil, errors.New("GitHub's check observation did not identify the requested App, head and check")
 		}
 	}
