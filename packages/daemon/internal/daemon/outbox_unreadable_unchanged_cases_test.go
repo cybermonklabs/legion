@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // unchangedCases is a case of each statement that changes stored outbox rows.
@@ -525,9 +527,13 @@ func unchangedCases() []unchangedCase {
 				causeUndecodable: setKey("id", `1.5`),
 			},
 			cannot: map[unreadableCause]string{causeGrammar: "a core point holds no word of a grammar"},
-			run: once(func(_ *testing.T, env *unchangedEnv, tx pgx.Tx) error {
-				return env.records.DropEndedCorePoints(env.ctx, tx, "LEGION", "workflow", endedObligation)
-			}),
+			run: func(t *testing.T, env *unchangedEnv, readable unchangedRow, _ []unchangedRow) {
+				if err := store.TransactScoped(env.ctx, env.st.Pool(), "drop ended points", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+					return env.records.DropEndedCorePoints(ctx, tx, "LEGION", readable.issue, "workflow", endedObligation)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			},
 			changed: rowGone,
 		},
 		{

@@ -561,20 +561,24 @@ func (s *Postgres) DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, statu
 	return nil
 }
 
-// DropEndedCorePoints deletes the core_point rows of project that core asked for obligation, that
-// no lane has leased and that this build can read (outboxread.LockReadable).
-func (s *Postgres) DropEndedCorePoints(ctx context.Context, tx pgx.Tx, project, core string, obligation ObligationRef) error {
-	if err := treelock.ProjectRead(ctx); err != nil {
+// DropEndedCorePoints deletes the readable, unleased points of an ended obligation
+// on its owner issue. The caller must already hold that issue's tree.
+func (s *Postgres) DropEndedCorePoints(ctx context.Context, tx pgx.Tx, project, issue, core string, obligation ObligationRef) error {
+	if held := treelock.HeldOf(ctx); held == nil || !held.Mark() {
+		return treelock.ErrNeedsExclusive
+	}
+	if err := treelock.RequireIssues(ctx, tx, issue); err != nil {
 		return err
 	}
 	const points = `kind = $1 and project = $2 and lease_until is null
-		and payload @> jsonb_build_object('core', $3::text, 'obligation', jsonb_build_object('kind', $4::text, 'subject', $5::text, 'episode', $6::bigint))`
-	args := []any{string(OutboxKindCorePoint), project, core, obligation.Kind, obligation.Subject, obligation.Episode}
+		and payload @> jsonb_build_object('core', $3::text, 'obligation', jsonb_build_object('kind', $4::text, 'subject', $5::text, 'episode', $6::bigint))
+		and issue = $7`
+	args := []any{string(OutboxKindCorePoint), project, core, obligation.Kind, obligation.Subject, obligation.Episode, issue}
 	locked, err := outboxread.LockReadable(ctx, tx, points, args...)
 	if err != nil {
 		return fmt.Errorf("drop the points of ended obligation %s/%s episode %d: %w", obligation.Kind, obligation.Subject, obligation.Episode, err)
 	}
-	if _, err := tx.Exec(ctx, "delete from outbox where "+points+" and outbox.id = any($7) and "+string(outboxReadable),
+	if _, err := tx.Exec(ctx, "delete from outbox where "+points+" and outbox.id = any($8) and "+string(outboxReadable),
 		append(args, locked.IDs)...); err != nil {
 		return fmt.Errorf("drop the points of ended obligation %s/%s episode %d: %w", obligation.Kind, obligation.Subject, obligation.Episode, err)
 	}
