@@ -48,11 +48,11 @@ theorem doneOut_is_not_a_settle :
     hne (chain_left hc (fun k hk => hL k (by rw [hlen] at hk; exact hk))).1
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-    exact key (hr rfl rfl).2
+    exact key (hr rfl rfl rfl).2
   · have hb := h incompleteCase (by decide)
     rw [patched_bad] at hb
     obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
-    exact key (hr rfl rfl).2
+    exact key (hr rfl rfl rfl).2
 
 /-- The planted `settle` ends with `x` done; the copy's does not make it done: `x` passed and no run of it stands, so
 the settle's last pass returns it to its implementation step, running, its count of returns raised (LEGION's decision
@@ -86,11 +86,11 @@ theorem runOut_is_not_a_settle :
     hne (chain_left hc (fun k hk => hL k (by rw [hlen] at hk; exact hk))).1
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-    exact key (hr rfl rfl).2
+    exact key (hr rfl rfl rfl).2
   · have hb := h runCase (by decide)
     rw [patched_bad] at hb
     obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
-    exact key (hr rfl rfl).2
+    exact key (hr rfl rfl rfl).2
 
 /--
 info: 'Workflow.Acceptance.Settle.DoneUnattested.doneOut_is_not_a_settle' depends on axioms: [propext,

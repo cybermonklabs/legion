@@ -171,10 +171,11 @@ instance (s : State) (T : Task) (m : List Effect) : Decidable (EndsStep s T m) :
 
 instance (s : State) (t : Task) : Decidable (WorkRejected s t) := by unfold WorkRejected; infer_instance
 
-/-- `AttestationsSettled st A` on an attesting plan whose tree does not linger, from its parts, the frame, the rule
+/-- `AttestationsSettled st A` on an active attesting plan whose tree does not linger, from its frame, the rule
 checked for each task of `st`, and the chain of its steps. -/
 theorem settled_of (st A : Stepping) (m : List Effect) (hK : SettleKeeps.Kept st A) (ha : st.s.attests = true)
-    (hl : st.s.lingers = false) (happ : A.s.applied = st.s.applied) (hmv : A.s.movedAt = st.s.movedAt)
+    (hl : st.s.lingers = false) (hactive : st.s.outOfWorkflow = false)
+    (happ : A.s.applied = st.s.applied) (hmv : A.s.movedAt = st.s.movedAt)
     (hid : A.s.tasks.map (·.id) = st.s.tasks.map (·.id)) (he : A.effects = st.effects ++ m)
     (hF : ∀ j, j < st.s.tasks.length →
       (A.s.tasks.getD j default = st.s.tasks.getD j default ∨
@@ -191,10 +192,11 @@ theorem settled_of (st A : Stepping) (m : List Effect) (hK : SettleKeeps.Kept st
     AttestationsSettled st A := by
   have hlen : A.s.tasks.length = st.s.tasks.length := by
     simpa using congrArg List.length hid
-  refine ⟨hK, fun h => ?_, happ, hmv, hid, m, he, fun j => ?_, fun _ _ => ⟨hR, hC⟩⟩
-  · rcases h with h | h
+  refine ⟨hK, fun h => ?_, happ, hmv, hid, m, he, fun j => ?_, fun _ _ _ => ⟨hR, hC⟩⟩
+  · rcases h with h | h | h
     · rw [ha] at h; exact absurd h (by decide)
     · rw [hl] at h; exact absurd h (by decide)
+    · rw [hactive] at h; exact absurd h (by decide)
   · by_cases hj : j < st.s.tasks.length
     · exact hF j hj
     · left

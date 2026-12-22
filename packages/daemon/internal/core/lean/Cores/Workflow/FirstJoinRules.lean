@@ -37,14 +37,14 @@ open Workflow Workflow.SettleAttest
 
 /-! ## The rule over a pass -/
 
-/-- LEGION's ruling of 2026-12-19 11:30:16Z over a pass `p`: where the tasks' ids are distinct, on a plan that attests
-and a tree that does not linger, each task waiting for attestation before its first join whose join is ready
-(`RejoinsUnjoined`), its first attesting place on its line, is rejoined by `p` (back at that place, running, waiting for
-its join at the next attempt, its Pass raised) and its join is asked, where no task of the stepping its step begins with
-(`settleAt st j`) verifies; where one does, nothing re-attests (LEGION's rule, `aTaskVerifies`), and `p` holds it for
-that verifying instead (`verifyingHeld`), as `AttestRule` holds the other rejoins. -/
+/-- For an issue in the workflow whose plan attests and tree does not linger, with distinct task ids, `p` rejoins
+each task waiting for attestation before its first join once that join is ready (`RejoinsUnjoined`) and its first
+attesting place is on its line. The task runs there, waiting for its next join with its Pass raised, and `p` asks
+the join. If any task verifies at that turn (`settleAt st j`), `p` holds the task for that verifying instead
+(`verifyingHeld`), as `AttestRule` holds the other rejoins. -/
 def UnjoinedIn (p : Stepping → Stepping) : Prop :=
   ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
+    st.s.outOfWorkflow = false →
     ∀ j, j < st.s.tasks.length → RejoinsUnjoined st.s (st.s.tasks.getD j default) →
       (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
       (aTaskVerifies (settleAt st j).s.tasks = false →
@@ -55,8 +55,8 @@ def UnjoinedIn (p : Stepping → Stepping) : Prop :=
 
 /-- The copy's pass keeps the rule. -/
 theorem unjoined_in : UnjoinedIn settlePass := by
-  intro st hN ha hl j hj hR hok
-  obtain ⟨m, hm, hrule⟩ := settle_rule st hN ha hl
+  intro st hN ha hl hactive j hj hR hok
+  obtain ⟨m, hm, hrule⟩ := settle_rule st hN ha hl hactive
   obtain ⟨h1, h2⟩ := (hrule j hj).2.1 (Rejoins.unjoined hR) hok
   exact ⟨fun hv => ⟨(h1 hv).1, m, hm, (h1 hv).2⟩, h2⟩
 
@@ -64,6 +64,7 @@ theorem unjoined_in : UnjoinedIn settlePass := by
 verifies. `unguarded_refuted` shows the copy's pass does not keep it. -/
 def UnjoinedInUnguarded (p : Stepping → Stepping) : Prop :=
   ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
+    st.s.outOfWorkflow = false →
     ∀ j, j < st.s.tasks.length → RejoinsUnjoined st.s (st.s.tasks.getD j default) →
       (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
       (p st).s.tasks.getD j default = Rejoined (st.s.tasks.getD j default) ∧
@@ -156,7 +157,7 @@ theorem fj_rejoins :
     ((settlePass fjCase).s.tasks.getD 1 default).joinAttempt = 2 ∧
     ((settlePass fjCase).s.tasks.getD 1 default).pass = 1 := by
   have hR : RejoinsUnjoined fjCase.s (fjCase.s.tasks.getD 1 default) := by decide +kernel
-  obtain ⟨h1, h2⟩ := (unjoined_in fjCase fj_ids rfl rfl 1 (by decide) hR (by decide +kernel)).1 (by decide +kernel)
+  obtain ⟨h1, h2⟩ := (unjoined_in fjCase fj_ids rfl rfl rfl 1 (by decide) hR (by decide +kernel)).1 (by decide +kernel)
   refine ⟨hR, h1, h2, ?_⟩
   rw [h1]
   decide +kernel
@@ -225,7 +226,7 @@ theorem unguarded_refuted : ¬ UnjoinedInUnguarded settlePass := by
   have hheld : ((settlePass verifyingCase).s.tasks.getD 1 default).wait = WaitVerifying ∧
       (settlePass verifyingCase).effects.all (fun f => f.kind != EffectJoin) = true := by
     decide +kernel
-  have e := (h verifyingCase (by decide +kernel) rfl rfl 1 (by decide) hR (by decide +kernel)).1
+  have e := (h verifyingCase (by decide +kernel) rfl rfl rfl 1 (by decide) hR (by decide +kernel)).1
   have hw := congrArg Task.wait e
   rw [hheld.1] at hw
   exact absurd hw (by decide +kernel)

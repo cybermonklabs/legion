@@ -3,11 +3,10 @@ import Cores.Workflow.Rows.Frame
 /-!
 # The return of a failed step, read from the copy
 
-`returnWork` (`step.go`), past its return of attested inputs, puts the task at the place
-`returnPlace` answers, its count of returns raised, enters that place and ends the failed run.
-`returnWork_eq` writes that part as `tailOf`, and `tailOf_spec` says what it leaves: the task at its
-index keeps its place, count of returns and line as written, and the last effect is the run's
-`end_step`.
+`returnWork` (`step.go`), past its return of attested inputs, either goes on without counting a
+return, or puts the task at the place `returnPlace` answers and raises its count of returns.
+`returnWork_goesOn_eq` gives the forward entry and its failed end; `returnWork_eq` and
+`tailOf_spec` describe the counted return.
 
 `returnTarget_spec` reads `returnTarget` (`Stepping.lean`) as the rule's words: the first step place
 before the task's of the type implementation, by `ImplBefore`, else 0.
@@ -206,6 +205,56 @@ theorem returnTarget_spec (t : Task) (hN : t.line.length < 2 ^ 62) :
     obtain ⟨j, -, hq, hjb, hfirst⟩ := h1 q hf
     exact ⟨fun _ => ⟨j, by simp [hq], hjb, fun i hij => hfirst i (Nat.zero_le i) hij⟩, fun h => absurd ⟨j, hjb⟩ h⟩
 
+/-- A failure that goes on has an implementation step strictly after it. An earlier implementation
+would be a return target, and the current attesting step is not implementation. -/
+theorem goesOn_next_ok {s : State} {t : Task} {rt : Int64}
+    (hsteps : ∀ step ∈ t.line, step.implements = true →
+      step.phase ≠ Accepting ∧ step.phase ≠ Retro ∧ step.phase ≠ Merging ∧ step.attests = false)
+    (hN : t.line.length < 2 ^ 62) (hgo : goesOn s t rt = true) :
+    (stepAt t (t.«at» + 1)).2 = true := by
+  simp only [goesOn, Bool.and_eq_true, beq_iff_eq] at hgo
+  obtain ⟨⟨⟨⟨⟨-, -⟩, hi⟩, hp⟩, ha⟩, hz⟩ := hgo
+  have hok : (stepAt t t.«at»).2 = true := by
+    cases he : stepAt t t.«at» with
+    | mk step ok =>
+      simp only [isStepPlace, he, Bool.and_eq_true] at hp
+      exact hp.1.1
+  have hpos : 1 ≤ t.«at».toInt := by
+    unfold stepAt at hok
+    split at hok
+    · contradiction
+    · rename_i hc
+      simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Int64.not_lt] at hc
+      simpa only [Int64.le_iff_toInt_le, Int64.toInt_one] using hc.1
+  have hi' : t.line.any (·.implements) = true := hi
+  obtain ⟨step, hmem, himp⟩ := List.any_eq_true.mp hi'
+  obtain ⟨j, hj, hs⟩ := List.getElem_of_mem hmem
+  obtain ⟨-, hretro, hmerge, hatt⟩ := hsteps step hmem himp
+  have hget : t.line.getD j default = step := by
+    simpa [List.getD_eq_getElem?_getD, hj] using hs
+  have hn : ¬ (j : Int) + 1 < t.«at».toInt := by
+    intro hb
+    have hbefore : ImplBefore t j := ⟨hj, hb, by rw [hget]; exact himp,
+      by rw [hget]; exact hretro, by rw [hget]; exact hmerge⟩
+    obtain ⟨q, hq, hbq, -⟩ := (returnTarget_spec t hN).1 ⟨j, hbefore⟩
+    exact ofNat_ne_zero (by have := hbq.1; omega) (hq.symm.trans hz)
+  have hne : t.«at».toInt ≠ (j : Int) + 1 := by
+    intro he
+    have hpj : t.«at» = Int64.ofNat (j + 1) := by
+      apply Int64.toInt_inj.mp
+      rw [ofNat_toInt (by omega)]
+      omega
+    rw [hpj, stepAt_place t hj hN, hget, hatt] at ha
+    contradiction
+  let k := (t.«at».toInt - 1).toNat
+  have hk : (k : Int) + 1 = t.«at».toInt := by dsimp [k]; omega
+  have hnext : k + 1 < t.line.length := by omega
+  have hcur : t.«at» = Int64.ofNat (k + 1) := by
+    apply Int64.toInt_inj.mp
+    rw [ofNat_toInt (by omega)]
+    omega
+  rw [hcur, ofNat_succ, stepAt_place t hnext hN]
+
 /-! ## The tail of a return -/
 
 /-- `returnWork` from where it has its place: it writes `t` at `ti`, enters it moved back, and ends the failed
@@ -221,11 +270,30 @@ theorem leftFrom_tasks (st : Stepping) (T : Task) (P : Int64) : (leftFrom st T P
   · exact mootOwed_tasks _ _ _
   · rfl
 
-/-- `returnWork` past a return of inputs that does not apply, with a place to return to. -/
+/-- A failure that goes on leaves its old place, enters the next one without counting a return,
+and ends the failed run without writing a return place. -/
+def goOnTail (st : Stepping) (ti : Nat) (c : Handoff) (reason : String) (ended : Notice)
+    (worked : StepRecord) : Stepping :=
+  let T := st.s.tasks.getD ti default
+  let L := mootOwed st (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted
+  let U := { T with wait := "", «at» := T.«at» + 1 }
+  (emit (enter { L with s.tasks := putTask L.s.tasks ti U } U false c reason ended)
+    { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultFailed } }).2
+
+theorem returnWork_goesOn_eq (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String)
+    (ended : Notice) (worked : StepRecord)
+    (hret : returnAttested st ti c = (false, st))
+    (hgo : goesOn st.s (st.s.tasks.getD ti default) rt = true) :
+    returnWork st ti rt c reason ended worked = goOnTail st ti c reason ended worked := by
+  unfold returnWork goOnTail
+  simp only [Id.run_bind, hret, hgo, id_pure, id_run, id_bind, Bool.false_eq_true, ↓reduceIte]
+
+/-- The counted return: no input return or forward move applies, and there is a place to return to. -/
 theorem returnWork_eq (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord)
     (hret : returnAttested st ti c = (false, st))
-    (hne : returnPlace (st.s.tasks.getD ti default) rt ≠ 0) :
+    (hne : returnPlace (st.s.tasks.getD ti default) rt ≠ 0)
+    (hgo : goesOn st.s (st.s.tasks.getD ti default) rt = false) :
     returnWork st ti rt c reason ended worked =
       let T := st.s.tasks.getD ti default
       let P := returnPlace T rt
@@ -233,7 +301,7 @@ theorem returnWork_eq (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (rea
         { worked with result := ResultFailed, returnedTo := P } := by
   have hne' : (returnPlace (st.s.tasks.getD ti default) rt == 0) = false := by simpa using hne
   unfold returnWork tailOf
-  simp only [Id.run_bind, hret, hne', id_pure, id_run, id_bind, Bool.false_eq_true, ↓reduceIte]
+  simp only [Id.run_bind, hret, hne', hgo, id_pure, id_run, id_bind, Bool.false_eq_true, ↓reduceIte]
 
 theorem ids_put {a : List Task} {k : Nat} {u : Task} (h : (a.getD k default).id = u.id) :
     (putTask a k u).map (·.id) = a.map (·.id) := by

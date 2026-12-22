@@ -962,31 +962,79 @@ theorem returnTarget_step {t : Task} (h : returnTarget t ≠ 0) : (stepAt t (ret
 theorem returnWork_zero {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String} {n : Notice}
     {w : StepRecord} (h : returnAttested st ti c = (false, st)) (h0 : targetOf (st.s.tasks.getD ti default) rt = 0) :
     returnWork st ti rt c reason n w = st := by
+  have hg : goesOn st.s (st.s.tasks.getD ti default) rt = false := by
+    cases hgo : goesOn st.s (st.s.tasks.getD ti default) rt
+    · rfl
+    · exfalso
+      unfold goesOn at hgo
+      simp only [Bool.and_eq_true] at hgo
+      exact targetOf_ne rt (at_ne_zero_of_stepAt (isStepPlace_step hgo.1.1.2)) h0
   unfold returnWork
   rw [h]
   have h0' : (targetOf (st.s.tasks.getD ti default) rt == 0) = true := by rw [h0]; decide
-  simp only [Bool.false_eq_true, ↓reduceIte, returnPlace_eq, h0']
-  rfl
+  simp only [Bool.false_eq_true, ↓reduceIte, hg, returnPlace_eq, h0'] <;> rfl
 
 /-- `returnWork` only adds effects. -/
 theorem grows_returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) : Grows st (returnWork st ti returnTo carried reason ended worked) := by
   cases hr : (returnAttested st ti carried).1
   · have he : returnAttested st ti carried = (false, st) := Prod.ext hr (returnAttested_false hr)
-    by_cases h0 : targetOf (st.s.tasks.getD ti default) returnTo = 0
-    · rw [returnWork_zero he h0]; exact Grows.refl _
-    · rw [returnWork_back he h0]
-      exact (((grows_leavesFor _ _ _).trans (grows_tasks _ _)).trans (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _)
+    cases hg : goesOn st.s (st.s.tasks.getD ti default) returnTo
+    · by_cases h0 : targetOf (st.s.tasks.getD ti default) returnTo = 0
+      · rw [returnWork_zero he h0]; exact Grows.refl _
+      · rw [returnWork_back he hg h0]
+        exact (((grows_leavesFor _ _ _).trans (grows_tasks _ _)).trans (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _)
+    · rw [returnWork_goesOn he hg]
+      exact (((grows_leaves _ _ _).trans (grows_tasks _ _)).trans (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _)
   · have he : returnAttested st ti carried = (true, (returnAttested st ti carried).2) := Prod.ext hr rfl
     rw [returnWork_returned he]
     split
     · exact grows_returnAttested st ti carried
     · exact (grows_returnAttested st ti carried).trans (grows_emit _ _)
 
-/-- `returnWork` keeps the invariant: where `returnAttested` returns failed inputs the task waits for its attestation
-(carried); else the task leaves its place where it returns to another (`LeavesFor`: each start owed to it there is
-mooted, LEGION 2026-12-19 04:37:14Z), is put running at its return place, a step of its line, waiting for nothing, and
-entered moved back (`enter_keeps`). Its exemptions leave the list. -/
+/-- A failure that goes on keeps the entry invariant when its next place is on the line. -/
+private theorem returnWork_goesOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
+    (hi : ti < st.s.tasks.length) (hrun : (st.s.tasks.getD ti default).state = TaskRunning)
+    (hnext : (stepAt (st.s.tasks.getD ti default) ((st.s.tasks.getD ti default).«at» + 1)).2 = true)
+    (hPQ : ∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q)
+    {rt : Int64} {c : Handoff} {reason : String} {n : Notice} {w : StepRecord}
+    (he : returnAttested st ti c = (false, st)) (hg : goesOn st.s (st.s.tasks.getD ti default) rt = true) :
+    Keeps Q (returnWork st ti rt c reason n w) := by
+  rw [returnWork_goesOn he hg]
+  dsimp only
+  refine emit_keeps ?_ _
+  have hmem : st.s.tasks.getD ti default ∈ st.s.tasks := getD_mem hi
+  generalize hT : st.s.tasks.getD ti default = T at hrun hnext hPQ hmem ⊢
+  have hL := leaves_keeps h T.id T.«at»
+  generalize hLdef : Leaves st T.id T.«at» = L at hL ⊢
+  have hLt : L.s.tasks = st.s.tasks := by rw [← hLdef]; exact Leaves_tasks _ _ _
+  have hiL : ti < L.s.tasks.length := by rw [hLt]; exact hi
+  have hTL : L.s.tasks.getD ti default = T := by rw [hLt]; exact hT
+  have hmemL : T ∈ L.s.tasks := by rw [hLt]; exact hmem
+  rw [← hLt]
+  let T' : Task := { T with wait := "", «at» := T.«at» + 1 }
+  have hK : Keeps ((T.id, T.«at» + 1) :: (T.id, T.«at») :: P)
+      { L with s.tasks := putTask L.s.tasks ti T' } := by
+    refine putTask_keeps hL hiL T' (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) ?_ ?_ ?_
+      (fun x hx _ => List.mem_cons_of_mem _ hx) (Or.inl ⟨List.mem_cons_self, by dsimp only [T']; decide⟩)
+    · intro hI
+      refine ⟨?_, ?_, ?_, ((invAt_iff.mp hI).1.noHolds.2.2.2.2.1 T hmemL).2.2.2⟩ <;>
+        (dsimp only [T']; rw [hrun]; decide)
+    · exact always_of_ne (by dsimp only [T']; rw [hrun]; decide)
+    · intro _ _ _ _
+      exact Or.inl ⟨⟨hrun, rfl⟩, hnext⟩
+  change Keeps Q (enter { L with s.tasks := putTask L.s.tasks ti T' } T' false c reason n)
+  refine enter_keeps hK (by simpa [putTask] using hiL) (getD_putTask_self hiL _)
+    hrun rfl hnext List.mem_cons_self ?_ false c reason n
+  intro x hx hne
+  rcases List.mem_cons.mp hx with rfl | hx
+  · exact absurd rfl hne
+  rcases List.mem_cons.mp hx with rfl | hx
+  · exact absurd rfl hne
+  · exact hPQ x hx hne
+
+/-- `returnWork` keeps the invariant: a fail either waits for attestation of the returned inputs, goes on to its
+next step, or enters its return place moved back. Its exemptions leave the list. -/
 theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
     (hi : ti < st.s.tasks.length)
     (hT : (st.s.tasks.getD ti default).state = TaskRunning ∧
@@ -1000,8 +1048,13 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
   have hc := (invAt_iff.mp hI).1
   cases hr : (returnAttested st ti carried).1
   · have he : returnAttested st ti carried = (false, st) := Prod.ext hr (returnAttested_false hr)
+    by_cases hg : goesOn st.s (st.s.tasks.getD ti default) returnTo = true
+    · have hTm : st.s.tasks.getD ti default ∈ st.s.tasks := getD_mem hi
+      have hnext := Rows.goesOn_next_ok (hc.contract.parts.1.1.2.1 _ hTm)
+        (hc.contract.parts.1.1.2.2 _ hTm) hg
+      exact returnWork_goesOn_keeps h hi hT.1 hnext hPQ he hg
     have h0 : targetOf (st.s.tasks.getD ti default) returnTo ≠ 0 := targetOf_ne _ (at_ne_zero_of_stepAt hT.2)
-    rw [returnWork_back he h0]
+    rw [returnWork_back he (Bool.eq_false_iff.mpr hg) h0]
     dsimp only
     refine emit_keeps ?_ _
     have hTm : st.s.tasks.getD ti default ∈ st.s.tasks := getD_mem hi

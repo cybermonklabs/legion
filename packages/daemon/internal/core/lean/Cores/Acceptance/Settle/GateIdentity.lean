@@ -44,7 +44,7 @@ theorem gate_facts :
 copy's settle. -/
 theorem chain_moves_through_gate (A : Stepping) (h : SettleChain openGateCase A) :
     (A.s.tasks.getD 0 default).«at» = 2 := by
-  rw [chain_is_the_copy (by decide) rfl rfl h]
+  rw [chain_is_the_copy (by decide) rfl rfl rfl h]
   exact gate_facts.2.2.1
 
 /-- The identity leaves `m` at place 1, so it is no settle. -/
@@ -53,11 +53,11 @@ theorem identity_is_not_a_settle :
   have hat : (openGateCase.s.tasks.getD 0 default).«at» ≠ 2 := by decide
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-    exact hat (chain_moves_through_gate _ (hr rfl rfl).2)
+    exact hat (chain_moves_through_gate _ (hr rfl rfl rfl).2)
   · have hb := h openGateCase (by decide)
     rw [patched_bad] at hb
     obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
-    exact hat (chain_moves_through_gate _ (hr rfl rfl).2)
+    exact hat (chain_moves_through_gate _ (hr rfl rfl rfl).2)
 
 /--
 info: 'Workflow.Acceptance.Settle.GateIdentity.identity_is_not_a_settle' depends on axioms: [propext,

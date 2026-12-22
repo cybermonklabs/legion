@@ -46,20 +46,24 @@ def poisonedReturn : ReturnFn := fun st ti rt c reason ended worked =>
 
 theorem poisoned_return_rule : ReturnRule poisonedReturn := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  obtain ⟨hd, hp, hs, hc0, he, hn⟩ :=
-    return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  refine ⟨hd, hp, ?_, hc0, poison_ends he, ?_⟩
-  · change starts _ st < ((returnWork st ti rt c reason ended worked).effects.map poisonOpen).countP (isStart _)
-    rw [poison_count]
-    exact hs
-  · intro hkind
-    obtain ⟨e, he, hk, hn⟩ := hn hkind
-    exact ⟨poisonOpen e, List.mem_map.mpr ⟨e, he, rfl⟩, hk, hn⟩
+  have hcopy := return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  cases hg : goesOn st.s (st.s.tasks.getD ti default) rt <;>
+    simp only [hg, Bool.false_eq_true, ↓reduceIte] at hcopy ⊢
+  all_goals
+    obtain ⟨hd, hp, hs, hc0, he, hn⟩ := hcopy
+    refine ⟨hd, hp, ?_, hc0, poison_ends he, ?_⟩
+    · try intro hWorking
+      change starts _ st < ((returnWork st ti rt c reason ended worked).effects.map poisonOpen).countP (isStart _)
+      rw [poison_count]
+      first | exact hs | exact hs (by assumption)
+    · intro hkind
+      obtain ⟨e, he, hk, hn⟩ := hn hkind
+      exact ⟨poisonOpen e, List.mem_map.mpr ⟨e, he, rfl⟩, hk, hn⟩
 
 theorem poisoned_return_exact : ReturnExactR2 poisonedReturn := by
-  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt hg
   obtain ⟨hs, hw, ho⟩ :=
-    returnExact_r2 return_exact st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+    returnExact_r2 return_exact st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt hg
   refine ⟨fun id => ?_, ?_, fun h => poison_opens (ho h)⟩
   · change ((returnWork st ti rt c reason ended worked).effects.map poisonOpen).countP (isStart id) = _
     rw [poison_count]

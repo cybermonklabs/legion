@@ -2865,7 +2865,7 @@ theorem returnInputs_lifted (st : Stepping) (ids : List String) (base : FailedIn
         simpa using hc
       have hX0mem : X0 ∈ st.s.tasks := hX0eq ▸ getD_mem hj0
       obtain ⟨hok, himp⟩ := (lastImplementation_spec X0 (hN X0 hX0mem)).1 hc'.2
-      obtain ⟨ha, hr, hm⟩ := hsteps X0 hX0mem _ (mem_of_stepAt himp) himp
+      obtain ⟨ha, hr, hm, -⟩ := hsteps X0 hX0mem _ (mem_of_stepAt himp) himp
       obtain ⟨r1, r2, r3, M, -, rB, rN⟩ := returnInput_exact x a (lastImplementation X0)
         { base with input := a, head := X0.passedHead } carried j0 hidx
         (by rw [hxlen]; exact hj0) (by rw [hxX0, hX0]) (by rw [hxX0]; exact ha) (by rw [hxX0]; exact hr)

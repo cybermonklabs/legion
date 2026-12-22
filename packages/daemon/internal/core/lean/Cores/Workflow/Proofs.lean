@@ -167,8 +167,9 @@ event's time `t` and report `r` (`ValidReportAdvancesOn`; `ValidReportAdvances.a
     what clause 19 states, so no review-stuck notice and, after the closes, read_merge_state of the
     pull request; then the attestations settle.
 22. On an attesting plan, a failed test, step or rejected review that returns no inputs (the task
-    implements, or its step attests no input): from the stepping that took the report, return the
-    task to its target, then settle the attestations.
+    implements, or its step attests no input): from the stepping that took the report, enter the
+    next place without counting a pass if the failed step goes on; otherwise return the task to
+    its target. Then settle the attestations.
 23. On an attesting plan, a failed test, step or rejected review of a non-implementing task that
     attests inputs, where some inputs failed: before settling, the task waits at its place, the tasks
     that need a failed input are told its failed head, and each failed input that is revocable returns to
@@ -2504,6 +2505,10 @@ theorem returnAttested_off {st : Stepping} {ti : Nat} {c : Handoff} (h : st.s.at
   unfold returnAttested
   simp only [h, Bool.not_false, Bool.true_or, ↓reduceIte, Id.run_pure]
 
+theorem goesOn_off {s : State} (h : s.attests = false) (t : Task) (rt : Int64) :
+    goesOn s t rt = false := by
+  simp [goesOn, h]
+
 theorem returnTarget_wait (t : Task) (w : String) : returnTarget { t with wait := w } = returnTarget t := rfl
 
 theorem stepAt_wait (t : Task) (w : String) (p : Int64) : stepAt { t with wait := w } p = stepAt t p := rfl
@@ -2522,10 +2527,34 @@ theorem returnPlace_eq (t : Task) (rt : Int64) : returnPlace t rt = targetOf t r
 theorem LeavesFor_tasks (B : Stepping) (T : Task) (d : Int64) : (LeavesFor B T d).s.tasks = B.s.tasks := by
   unfold LeavesFor; split <;> rfl
 
-/-- A fail whose inputs return nothing returns the task, its wait cleared, to its place (doc.go "To return"), from the
-stepping it leaves its place in (`LeavesFor`). -/
+/-- A self-attesting failure that goes on leaves the old place and enters the next without raising the pass
+count or changing the failed step's recorded return place. -/
+theorem returnWork_goesOn {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
+    {n : Notice} {w : StepRecord} (h : returnAttested st ti c = (false, st))
+    (hg : goesOn st.s (st.s.tasks.getD ti default) rt = true) :
+    let T := st.s.tasks.getD ti default
+    let T' := { T with wait := "", «at» := T.«at» + 1 }
+    returnWork st ti rt c reason n w =
+      (emit (enter { Leaves st T.id T.«at» with s.tasks := st.s.tasks.set ti T' } T' false c reason n)
+        (endStepOf { w with result := ResultFailed })).2 := by
+  dsimp only
+  unfold returnWork
+  rw [h]
+  simp only [Bool.false_eq_true, ↓reduceIte, hg, putTask, mootOwed_leaves, Leaves_tasks] <;> rfl
+
+/-- The go-on entry uses the same clock as the failed work. -/
+theorem returnWork_goesOn_at {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
+    {n : Notice} {w : StepRecord} (h : returnAttested st ti c = (false, st))
+    (hg : goesOn st.s (st.s.tasks.getD ti default) rt = true) :
+    (returnWork st ti rt c reason n w).«at» = st.«at» := by
+  rw [returnWork_goesOn h hg]
+  simp only [emit_eq, enter_at] <;> rfl
+
+/-- If no inputs return and the failure does not go on, return the task to its target with its wait cleared,
+from the stepping it leaves its place in (`LeavesFor`). -/
 theorem returnWork_back {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} (h : returnAttested st ti c = (false, st))
+    (hg : goesOn st.s (st.s.tasks.getD ti default) rt = false)
     (h0 : targetOf (st.s.tasks.getD ti default) rt ≠ 0) :
     let T := st.s.tasks.getD ti default
     let n' := targetOf T rt
@@ -2537,7 +2566,7 @@ theorem returnWork_back {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {r
   unfold returnWork
   rw [h]
   have h0' : (targetOf (st.s.tasks.getD ti default) rt == 0) = false := by simpa using h0
-  simp only [Bool.false_eq_true, ↓reduceIte, putTask, returnPlace_eq, h0', leftFrom_leavesFor, LeavesFor_tasks] <;>
+  simp only [Bool.false_eq_true, ↓reduceIte, hg, putTask, returnPlace_eq, h0', leftFrom_leavesFor, LeavesFor_tasks] <;>
     rfl
 
 theorem attestedInputs_off {s : State} (h : s.attests = false) (t : Task) (p : Int64) : attestedInputs s t p = [] := by
@@ -3480,7 +3509,7 @@ theorem returnWork_taken0 (ha : s.attests = false) (h0 : target s r ≠ 0) {c : 
             s.tasks := (taken0 s t r).s.tasks.set (Case.index s r) (returned s r) } (returned s r) true c reason n)
         (endStepOf { w with result := ResultFailed, returnedTo := target s r })).2 := by
   rw [returnWork_back (st := taken0 s t r) (ti := Case.index s r) (rt := failRt s r)
-    (returnAttested_off (by exact ha)) h0]
+    (returnAttested_off (by exact ha)) (goesOn_off (by exact ha) _ _) h0]
   rfl
 
 theorem report_tail {st : Stepping} (h : afterTaken s t r = readStep s t r (rateStep s t r st)) (hv : Valid s r)
@@ -7634,14 +7663,21 @@ end
 
 /-! ## Attesting plans: the return of a fail -/
 
-/-- The return of a valid fail from the stepping `B` (doc.go "To return"): `T` returns to its place (`targetOf`), its
-pass count raised, and the place entered moved back, from `B` once `T` left its place for another (`LeavesFor`). -/
+/-- A valid fail from `B` that does not return its inputs (clauses 22 and 24). Following `4ac704e3`, a
+self-attesting step that goes on leaves its old place and enters the next one without counting a pass or
+changing the failed end's return place. Otherwise the task returns to `targetOf`, its pass count rises, and
+its entry is moved back. Both clear the wait. -/
 def ReturnsFrom (B : Stepping) (i : Nat) (rt : Int64) (reason : String) (s : State) (t : Core.Time)
     (r : Report) (s' : State) (effs : List Effect) : Prop :=
   let T := B.s.tasks.getD i default
   let n := targetOf T rt
-  let tail := endStepOf { worked s t r with result := ResultFailed, returnedTo := n } :: rated s t r ++ readMerge s t r
-  EntersFrom (LeavesFor B T n) s t r s' effs { T with wait := "", «at» := n, pass := T.pass + 1 } true reason tail
+  let goOn := goesOn B.s T rt
+  let base := if goOn then Leaves B T.id T.«at» else LeavesFor B T n
+  let next := if goOn then { T with wait := "", «at» := T.«at» + 1 }
+    else { T with wait := "", «at» := n, pass := T.pass + 1 }
+  let ended := { worked s t r with result := ResultFailed }
+  let tail := endStepOf (if goOn then ended else { ended with returnedTo := n }) :: rated s t r ++ readMerge s t r
+  EntersFrom base s t r s' effs next (!goOn) reason tail
 
 /-- On an attesting plan, a valid fail: a test or step fail, or a review round the reviewer rejects whose rejection of
 its inputs holds (`rejectedAttestation`). -/
@@ -8160,21 +8196,31 @@ theorem returns_from {B : Stepping} {i : Nat} {rt : Int64} {reason : String}
   subst i
   unfold ReturnsFrom
   dsimp only
-  rw [returnWork_back hret (targetOf_ne rt hat)]
   let T := B.s.tasks.getD (Case.index s r) default
-  rcases leavesFor_cases B T (targetOf T rt) with hB | hB
-  · rw [hB]
-    obtain ⟨-, -, -, he⟩ := enters_from (s := s) (t := t) (r := r) (B := B)
-      (T' := { T with wait := "", «at» := targetOf T rt, pass := T.pass + 1 }) rfl hidx hlt true reason
-      (endStepOf { worked s t r with result := ResultFailed, returnedTo := targetOf T rt })
-    unfold preSettle at he
-    exact he
-  · rw [hB]
+  by_cases hg : goesOn B.s (B.s.tasks.getD (Case.index s r) default) rt = true
+  · rw [returnWork_goesOn hret hg]
+    simp only [hg, ↓reduceIte, Bool.not_true]
     obtain ⟨-, -, -, he⟩ := enters_from (s := s) (t := t) (r := r) (B := Leaves B T.id T.«at»)
-      (T' := { T with wait := "", «at» := targetOf T rt, pass := T.pass + 1 }) rfl hidx hlt true reason
-      (endStepOf { worked s t r with result := ResultFailed, returnedTo := targetOf T rt })
+      (T' := { T with wait := "", «at» := T.«at» + 1 }) rfl hidx hlt false reason
+      (endStepOf { worked s t r with result := ResultFailed })
     unfold preSettle at he
     exact he
+  · have hg' := Bool.of_not_eq_true hg
+    rw [returnWork_back hret hg' (targetOf_ne rt hat)]
+    simp only [hg', Bool.false_eq_true, ↓reduceIte, Bool.not_false]
+    rcases leavesFor_cases B T (targetOf T rt) with hB | hB
+    · rw [hB]
+      obtain ⟨-, -, -, he⟩ := enters_from (s := s) (t := t) (r := r) (B := B)
+        (T' := { T with wait := "", «at» := targetOf T rt, pass := T.pass + 1 }) rfl hidx hlt true reason
+        (endStepOf { worked s t r with result := ResultFailed, returnedTo := targetOf T rt })
+      unfold preSettle at he
+      exact he
+    · rw [hB]
+      obtain ⟨-, -, -, he⟩ := enters_from (s := s) (t := t) (r := r) (B := Leaves B T.id T.«at»)
+        (T' := { T with wait := "", «at» := targetOf T rt, pass := T.pass + 1 }) rfl hidx hlt true reason
+        (endStepOf { worked s t r with result := ResultFailed, returnedTo := targetOf T rt })
+      unfold preSettle at he
+      exact he
 
 /-- No inputs are returned: the failed task implements, or its step attests no inputs, so `ReturnsFrom` states the
 outcome. A failure of inputs never returns its task by `returnPlace` (LEGION's decision of 2026-12-16 16:46Z), which is
@@ -9147,6 +9193,20 @@ theorem no_inputs_runs_its_step_again :
     ((step noInputs (NewReport 200 noInputsTester)).2.getD 0 default).owe.movedBack = true ∧
     ((step noInputs (NewReport 200 noInputsTester)).2.getD 3 default).step.result = ResultFailed ∧
     ((step noInputs (NewReport 200 noInputsTester)).2.getD 3 default).step.returnedTo = 1 := by
+  decide +kernel
+
+/-- With implementation after the self-attesting test, the same failure enters the next place instead. -/
+theorem self_attesting_fail_goes_on :
+    let d := noInputs.tasks.getD 0 default
+    let s := { noInputs with tasks := [{ d with
+      line := [{ stepOf Testing Tester "t" with attests := true }, stepOf Implementing Implementer "i" true] }] }
+    let r := noInputsTester
+    let out := step s (NewReport 200 r)
+    Valid s r ∧ FailedAttest s 200 r ∧ NormalReturnAttest s 200 r ∧
+    out.1.tasks.map (fun t => (t.id, t.«at», t.state, t.pass, t.wait)) = [("d", 2, TaskRunning, 0, "")] ∧
+    (out.2.filter (fun e => e.kind == EffectOweTask)).map (fun e => (e.owe.place, e.owe.movedBack)) = [(2, false)] ∧
+    (out.2.filter (fun e => e.kind == EffectEndStep)).map (fun e => (e.step.result, e.step.returnedTo)) =
+      [(ResultFailed, 0)] := by
   decide +kernel
 
 end Coverage

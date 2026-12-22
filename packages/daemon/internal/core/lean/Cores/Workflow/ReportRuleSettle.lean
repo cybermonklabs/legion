@@ -31,7 +31,7 @@ open SettleAttest
 
 /-- `settle_moves`' conclusion, one pass of the settle, with the stepping `A` in place of the copy's `settlePass st`. -/
 def SettleMovesTo (st A : Stepping) : Prop :=
-  ((st.s.attests = false ∨ st.s.lingers = true) → A = st) ∧
+  ((st.s.attests = false ∨ st.s.lingers = true ∨ st.s.outOfWorkflow = true) → A = st) ∧
   A.s.applied = st.s.applied ∧ A.s.movedAt = st.s.movedAt ∧ A.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
   ∃ m, A.effects = st.effects ++ m ∧
     (∀ j, A.s.tasks.getD j default = st.s.tasks.getD j default ∨
@@ -42,7 +42,7 @@ def SettleMovesTo (st A : Stepping) : Prop :=
                     (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
          (holdable (st.s.tasks.getD j default) = true ∧
           A.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying })) ∧
-    (st.s.attests = true → st.s.lingers = false →
+    (st.s.attests = true → st.s.lingers = false → st.s.outOfWorkflow = false →
       (∀ j, j < st.s.tasks.length → AttestRule st j (A.s.tasks.getD j default) m) ∧
       SettleChain st A)
 
@@ -81,7 +81,7 @@ the pass (`SettleAttest.chain_determines`). -/
 theorem settleMovesTo_iff {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) :
     SettleMovesTo st A ↔ A = settlePass st := by
   refine ⟨fun h => ?_, fun h => by subst h; exact settle_moves st hN⟩
-  by_cases hi : st.s.attests = false ∨ st.s.lingers = true
+  by_cases hi : st.s.attests = false ∨ st.s.lingers = true ∨ st.s.outOfWorkflow = true
   · exact (h.1 hi).trans ((settle_moves st hN).1 hi).symm
   · have ha : st.s.attests = true := by
       cases hx : st.s.attests
@@ -90,9 +90,13 @@ theorem settleMovesTo_iff {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup
     have hl : st.s.lingers = false := by
       cases hx : st.s.lingers
       · rfl
-      · exact absurd (Or.inr hx) hi
+      · exact absurd (Or.inr (Or.inl hx)) hi
+    have hactive : st.s.outOfWorkflow = false := by
+      cases hx : st.s.outOfWorkflow
+      · rfl
+      · exact absurd (Or.inr (Or.inr hx)) hi
     obtain ⟨-, -, -, -, _m, -, -, hr⟩ := h
-    exact chain_is_the_copy hN ha hl (hr ha hl).2
+    exact chain_is_the_copy hN ha hl hactive (hr ha hl hactive).2
 
 /-- Where the tasks' ids are distinct, `SettleRepeatsTo` holds of the copy's settle and of nothing else: each pass is
 the copy's (`settleMovesTo_iff`), and the first pass that changes nothing is one. -/

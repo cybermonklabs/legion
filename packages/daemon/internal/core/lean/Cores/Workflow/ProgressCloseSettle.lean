@@ -770,7 +770,8 @@ settle has no rerun for it. One on main has not passed, so it waits at a step; i
 `WorkNotStanding`), so the settle's next pass would move it on (`fix_rule`), unless its merge's gate is read and shut:
 on main that gate waits only for another task not done, the SHARED stall `MainGateWaits`. -/
 theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hP : PassReadHead S) (hX : Excluded S)
-    (hF : FixRel Z S) {v : Task} (hv : OpenAttesting S v) (hcov : attesterCovered S v = false)
+    (hF : FixRel Z S) (hactive : S.outOfWorkflow = false) {v : Task}
+    (hv : OpenAttesting S v) (hcov : attesterCovered S v = false)
     (hready : (joinInputs S.tasks v).2 = true) :
     ∃ w ∈ S.tasks, w.id ∈ attesterInputs S v ∧ w.id ≠ v.id ∧ stepsPassed w = false := by
   have hN := nodup_of_inv hI
@@ -814,7 +815,7 @@ theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hP : PassReadHe
         unfold SettleAttest.JoinReady
         rw [hF.joinInputs_eq hI hv.1 hready]
         exact hready
-      have hrule := fix_rule Z hZN hZa hZl hF.fix (hF.oneMerge hI) j hjZ
+      have hrule := fix_rule Z hZN hZa hZl (hF.outOfWorkflow ▸ hactive) hF.fix (hF.oneMerge hI) j hjZ
       rw [hZj] at hrule
       have hns : ¬ WorkUnstood S v := fun h => hX.workNotStanding ⟨v, hv.1, hv.2.1, hrun, hwt, hready, h⟩
       have hws : SettleAttest.WaitsSettled Z.s v :=
@@ -876,7 +877,8 @@ and against the settle's stepping (`FixRel`), where one more pass of the settle 
 but at a shut gate or a hold already recorded (`fix_rule`), outside the stalls #10082's copy leaves (`Excluded`), and
 where each wait for a verifying has a task that verifies (`VerifyingStands`, what the close leaves). -/
 theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : PassReadHead S) (hX : Excluded S)
-    (hR : CloseRel A S) (hF : FixRel Z S) (hVS : VerifyingStands S) : AttestSettled S := by
+    (hR : CloseRel A S) (hF : FixRel Z S) (hactive : S.outOfWorkflow = false) (hVS : VerifyingStands S) :
+    AttestSettled S := by
   have hN := nodup_of_inv hI
   have hl : S.lingers = false := hI.2.1.1
   have hNK : ∀ t ∈ S.tasks, ∀ n ∈ t.needs, ∃ u ∈ S.tasks, u.id = n := hI.1.2.2.2.2.2.2.2.2.2
@@ -892,7 +894,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     intro t ht ha hw
     obtain ⟨j, hj, -, hZj⟩ := hF.attesting ht ha hw
     have hZa : Z.s.attests = true := hF.attests ▸ attests_of_attesting hI ht ha
-    obtain ⟨r1, r2, r3⟩ := fix_rule Z hZN hZa hZl hF.fix (hF.oneMerge hI) j hj
+    obtain ⟨r1, r2, r3⟩ := fix_rule Z hZN hZa hZl (hF.outOfWorkflow ▸ hactive) hF.fix (hF.oneMerge hI) j hj
     rw [hZj] at r1 r2 r3
     have hfa := firstAttesting_ok t (line_pos_of_attesting hI ht ha) (hI.1.1.2.2 t ht)
     have hne := verifyingHeld_ne (holdable_of_attesting ha) hw
@@ -1052,6 +1054,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
   rw [hAk] at hRL hRJ
   have hattA : A.attests = true := hR.attests ▸ hattS
   have hlA : A.lingers = false := hR.lingers ▸ hl
+  have hactiveA : A.outOfWorkflow = false := hR.outOfWorkflow ▸ hactive
   have hNoRun : (latestRunAt S.runs t.id t.«at»).2 = false → (latestRunAt A.runs t.id t.«at»).2 = false := by
     intro h
     cases h' : (latestRunAt A.runs t.id t.«at»).2
@@ -1066,7 +1069,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
   -- its own attestation covers
   have noCoverS : attesterCovered S t = false → False := by
     intro hc
-    obtain ⟨w, hw, hwi, hne, hsp⟩ := uncovered_input hI hP hX hF hOA hc hReady
+    obtain ⟨w, hw, hwi, hne, hsp⟩ := uncovered_input hI hP hX hF hactive hOA hc hReady
     unfold attesterInputs at hwi
     split at hwi
     · exact hne (List.mem_singleton.mp hwi)
@@ -1091,7 +1094,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
       · have hw : WaitsFor S t u := WaitsFor.attester hu hut hatu hx hxi hcu hFu
         by_cases hau : Attesting u
         · by_cases hRu : (joinInputs S.tasks u).2 = true
-          · obtain ⟨w, hw', hwi, hne, hsp⟩ := uncovered_input hI hP hX hF ⟨hu, hFu, hau⟩ hcu hRu
+          · obtain ⟨w, hw', hwi, hne, hsp⟩ := uncovered_input hI hP hX hF hactive ⟨hu, hFu, hau⟩ hcu hRu
             unfold attesterInputs at hwi
             split at hwi
             · exact hne (List.mem_singleton.mp hwi)
@@ -1225,14 +1228,14 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
         cases himp : implements t
         · have hrj : rejoinsUnread A t = true := by
             unfold rejoinsUnread
-            simp only [hattA, hlA, hOn, himp, hunr, hg]
+            simp only [hattA, hlA, hactiveA, hOn, himp, hunr, hg]
             rfl
           have := hRJ hrj
           rw [hfa] at this
           exact absurd this (by decide)
         · have hrl : returnsLacking A t = true := by
             unfold returnsLacking
-            simp [hattA, hlA, hOn, himp, hunr, hg]
+            simp [hattA, hlA, hactiveA, hOn, himp, hunr, hg]
           rw [hRL] at hrl; exact absurd hrl (by decide)
       · exact noRead ⟨hDone, hc, hrn⟩
     · rfl
@@ -1247,7 +1250,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
         cases himp : implements t
         · exact rI ⟨himp, hReadyZ, hJCZ.trans hj, Or.inl hp, at_ne_zero_of_passed hI ht hp⟩
         · have hrl : returnsLacking A t = true := by
-            unfold returnsLacking; simp [hattA, hlA, hOn, hp, hLack himp hrs (Or.inl hj)]
+            unfold returnsLacking; simp [hattA, hlA, hactiveA, hOn, hp, hLack himp hrs (Or.inl hj)]
           rw [hRL] at hrl; exact absurd hrl (by decide)
       · rfl
     have hCAHt : containsAttestationHeads S t = true := by
@@ -1258,7 +1261,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
           · exact hX.testerMissingAttestationHead ⟨t, ht, hOA, hp, himp, hm, hc⟩
           · exact hX.mergeMissingAttestationHead ⟨t, ht, hOA, himp, hm, hc⟩
         · have hrl : returnsLacking A t = true := by
-            unfold returnsLacking; simp [hattA, hlA, hOn, hp, hLack himp hrs (Or.inr hc)]
+            unfold returnsLacking; simp [hattA, hlA, hactiveA, hOn, hp, hLack himp hrs (Or.inr hc)]
           rw [hRL] at hrl; exact absurd hrl (by decide)
       · rfl
     exact r1 hp ⟨hDoneZ, hJCZ.trans hJCt, hTAZ, hACZ, hCAHZ.trans hCAHt, hPCZ.trans (hPHC hOn (Or.inl hp) hrs)⟩
@@ -1282,7 +1285,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
           cases himp : implements t
           · exact rW ⟨himp, hws, Or.inr (Or.inr (hJCZ.trans hj))⟩
           · have hrl : returnsLacking A t = true := by
-              unfold returnsLacking; simp [hattA, hlA, hOn, hrun, hwt, hm, hLack himp hrs (Or.inl hj)]
+              unfold returnsLacking; simp [hattA, hlA, hactiveA, hOn, hrun, hwt, hm, hLack himp hrs (Or.inl hj)]
             rw [hRL] at hrl; exact absurd hrl (by decide)
         · rfl
       have hCAHt : containsAttestationHeads S t = true := by
@@ -1291,7 +1294,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
           cases himp : implements t
           · exact hX.mergeMissingAttestationHead ⟨t, ht, hOA, himp, hm, hc⟩
           · have hrl : returnsLacking A t = true := by
-              unfold returnsLacking; simp [hattA, hlA, hOn, hrun, hwt, hm, hLack himp hrs (Or.inr hc)]
+              unfold returnsLacking; simp [hattA, hlA, hactiveA, hOn, hrun, hwt, hm, hLack himp hrs (Or.inr hc)]
             rw [hRL] at hrl; exact absurd hrl (by decide)
         · rfl
       exact hshut ⟨hAllZ, Or.inr ⟨hDoneZ, hJCZ.trans hJCt, hTAZ, hACZ, hCAHZ.trans hCAHt,

@@ -41,7 +41,7 @@ def lackingCase (s : State) (t : Task) : Bool :=
 /-- The settle's last pass before LEGION's decision of 2026-12-17 06:33Z (`UnreadRules.lean:178-187`): the returns of
 `lackingCase`, and no rejoin. -/
 def lackingPass (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests || st.s.lingers || st.s.outOfWorkflow then
     return st
   let s0 := st.s
   let mut st := st

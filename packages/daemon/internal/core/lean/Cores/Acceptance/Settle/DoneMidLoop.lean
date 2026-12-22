@@ -69,11 +69,11 @@ theorem midOut_is_not_a_settle :
     ¬ AttestationsSettled midCase midOut ∧ ¬ SettleMovesFor (patched midCase midOut) := by
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-    exact rule_refuses m ((hr rfl rfl).1 0 (by decide))
+    exact rule_refuses m ((hr rfl rfl rfl).1 0 (by decide))
   · have hb := h midCase (by decide)
     rw [patched_bad] at hb
     obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
-    exact rule_refuses m ((hr rfl rfl).1 0 (by decide))
+    exact rule_refuses m ((hr rfl rfl rfl).1 0 (by decide))
 
 /--
 info: 'Workflow.Acceptance.Settle.DoneMidLoop.midOut_is_not_a_settle' depends on axioms: [propext,

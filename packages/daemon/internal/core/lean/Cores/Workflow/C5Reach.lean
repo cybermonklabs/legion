@@ -728,7 +728,7 @@ theorem waits_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {
       | (intro _ _ q hq; exact hq)
       | with_reducible refine waits_enter ?_ (by waitok)
       | with_reducible refine Waits.set' ?_ (fun _ => by waitok)
-      | simp only [emit_tasks, putTask, leftFrom_tasks])
+      | simp only [emit_tasks, putTask, mootOwed_tasks, leftFrom_tasks])
   · simp only [↓reduceIte]
     split <;> (try simp only [emit_tasks]) <;> exact hr
 
@@ -907,7 +907,7 @@ theorem ids_returnWork (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (re
       | (with_reducible refine ids_put ?_ ?_; id_same)
       | (with_reducible refine found_put ?_ hti; id_same)
       | (with_reducible refine nodup_put ?_ hN; id_same)
-      | simp only [emit_tasks, leftFrom_tasks])
+      | simp only [emit_tasks, mootOwed_tasks, leftFrom_tasks])
   · simp only [↓reduceIte]
     split <;> (try simp only [emit_tasks]) <;> exact hr
 

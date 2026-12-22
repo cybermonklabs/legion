@@ -275,7 +275,7 @@ theorem returnStep_keeps (base : FailedInput) (carried : Handoff) (b : Stepping)
     obtain ⟨hrev, h0⟩ := hg
     have hXmem : X ∈ b.s.tasks := hX ▸ getD_mem hk
     have hstep := (lastImplementation_spec X (hc.2.2 _ hXmem)).1 h0
-    obtain ⟨ha', hrr, hm⟩ := hc.2.1 _ hXmem _ (mem_of_stepAt hstep.2) hstep.2
+    obtain ⟨ha', hrr, hm, -⟩ := hc.2.1 _ hXmem _ (mem_of_stepAt hstep.2) hstep.2
     obtain ⟨hlen, hothers, hkey, -, -, -⟩ := returnInput_spec b a (lastImplementation X)
       { base with input := a, head := X.passedHead } carried (taskIndex b.s.tasks a).1 rfl hk (hX ▸ hid)
       (hX ▸ ha') (hX ▸ hrr) (hX ▸ hm)

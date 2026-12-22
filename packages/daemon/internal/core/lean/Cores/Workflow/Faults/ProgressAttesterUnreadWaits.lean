@@ -38,7 +38,7 @@ open Workflow Workflow.Progress
 /-- The settle's last pass before LEGION's decision of 2026-12-17 08:05Z (`Faults/AttesterUnreadWaits.lean:25-34`): its
 returns, and no rejoin. -/
 def returnsOnlyPass (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests || st.s.lingers || st.s.outOfWorkflow then
     return st
   let s0 := st.s
   let mut st := st

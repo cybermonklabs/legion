@@ -82,11 +82,11 @@ theorem notReadyOut_is_not_a_settle :
     exact hne (chain_left (hc rfl rfl) (fun k hk => hL2 k (by rw [hlen] at hk; exact hk))).1
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-    exact key _ rfl (fun h1 h2 => (hr h1 h2).2)
+    exact key _ rfl (fun h1 h2 => (hr h1 h2 rfl).2)
   · have hb := h notReadyCase (by decide)
     rw [patched_bad] at hb
     obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
-    exact key _ rfl (fun h1 h2 => (hr h1 h2).2)
+    exact key _ rfl (fun h1 h2 => (hr h1 h2 rfl).2)
 
 /-- `reviewOut` moves `r`, which the rule leaves waiting at reviewing, so the chain refuses it. -/
 theorem reviewOut_is_not_a_settle :
@@ -103,11 +103,11 @@ theorem reviewOut_is_not_a_settle :
     exact hne (chain_left (hc rfl rfl) (fun k hk => hL1 k (by rw [hlen] at hk; exact hk))).1
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-    exact key _ rfl (fun h1 h2 => (hr h1 h2).2)
+    exact key _ rfl (fun h1 h2 => (hr h1 h2 rfl).2)
   · have hb := h reviewCase (by decide)
     rw [patched_bad] at hb
     obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
-    exact key _ rfl (fun h1 h2 => (hr h1 h2).2)
+    exact key _ rfl (fun h1 h2 => (hr h1 h2 rfl).2)
 
 /--
 info: 'Workflow.Acceptance.Settle.StayMoved.notReadyOut_is_not_a_settle' depends on axioms: [propext,

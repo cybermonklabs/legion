@@ -2641,10 +2641,9 @@ theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventS
   split
   · exact h
   · rename_i hc
-    have hst : st.s.attests = true := by
-      revert hc; cases st.s.attests <;> simp
-    have hstl : st.s.lingers = false := by
-      revert hc; cases st.s.lingers <;> simp
+    have hfalse := Bool.of_not_eq_true hc
+    simp only [Bool.or_eq_false_iff, Bool.not_eq_false'] at hfalse
+    obtain ⟨⟨hst, hstl⟩, -⟩ := hfalse
     have hat : s.attests = true := h.settings.1.symm.trans hst
     have hal : s.lingers = false := h.settings.2.symm.trans hstl
     refine forIn_inv (Ok s e A) h fun t _ p hp => ?_
@@ -2726,6 +2725,9 @@ theorem Ok.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
     try simp only [hra, hq', Bool.false_eq_true, ↓reduceIte]
     repeat' ok_step2
     all_goals first
+      | exact hent
+      | (refine ⟨_, int64_add_one_ne _, ?_⟩
+         exact hent (by assumption))
       | exact h.lines
       | exact C5Frames.linked_of_fields (C5Frames.linked_getD h.lines _) rfl rfl
       | (unfold MergeEntered
@@ -2738,7 +2740,7 @@ theorem Ok.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
          intro hd
          obtain ⟨-, hti, -, -⟩ := hrt hd
          try dsimp only
-         try simp only [C5Reach.leftFrom_tasks]
+         try simp only [C5Reach.mootOwed_tasks, C5Reach.leftFrom_tasks]
          exact ⟨ti, stands_put' hti rfl⟩)
       | (exfalso; simp_all)
   · ok_unfold [Workflow.returnWork]
@@ -2798,7 +2800,9 @@ theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
   · exact h
   rename_i hg
   have hg' : st.s.attests = true ∧ st.s.lingers = false := by
-    cases ha : st.s.attests <;> cases hl : st.s.lingers <;> simp_all
+    have hfalse := Bool.of_not_eq_true hg
+    simp only [Bool.or_eq_false_iff, Bool.not_eq_false'] at hfalse
+    exact hfalse.1
   have hsa : s.attests = true := h.settings.1.symm.trans hg'.1
   have hsl : s.lingers = false := h.settings.2.symm.trans hg'.2
   have hW := SettleFrame.whole_finishAttested st
@@ -2867,11 +2871,14 @@ input held so (`SettleWaits.waits_pass`), so a later pass moves on only a task t
 theorem SettleOK.pass {st : Stepping} (h : SettleOK s e st) : SettleOK s e (settlePass st) := by
   intro hd
   obtain ⟨hN, hw⟩ := h hd
-  by_cases hg : st.s.attests = false ∨ st.s.lingers = true
-  · rw [SettleFrame.pass_idle st hg]
+  by_cases hg : (!st.s.attests || st.s.lingers || st.s.outOfWorkflow) = true
+  · have heq : settlePass st = st := by simp [Workflow.settlePass, hg]
+    rw [heq]
     exact ⟨hN, hw⟩
   have hg' : st.s.attests = true ∧ st.s.lingers = false := by
-    cases ha : st.s.attests <;> cases hl : st.s.lingers <;> simp_all
+    have hfalse := Bool.of_not_eq_true hg
+    simp only [Bool.or_eq_false_iff, Bool.not_eq_false'] at hfalse
+    exact hfalse.1
   have hids := (SettleFrame.settled_pass st hN).2.2.1
   refine ⟨by rw [hids]; exact hN, fun _ _ T hT hs hwa => ?_⟩
   obtain ⟨j, hj, hjT⟩ := List.getElem_of_mem hT

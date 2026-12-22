@@ -99,11 +99,22 @@ def wrongPlace : Stepping :=
 
 theorem wrongPlace_rejected : ¬ AttestationsSettled completeCase wrongPlace := by
   rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-  have h := congrArg Task.«at» (((hr rfl rfl).1 0 (by decide)).1 rfl (by decide +kernel))
+  have h := congrArg Task.«at» (((hr rfl rfl rfl).1 0 (by decide)).1 rfl (by decide +kernel))
   exact absurd h (by decide +kernel)
 
 theorem complete_copy_accepted : AttestationsSettled completeCase (settleAttestations completeCase) :=
   copy_settled completeCase (by decide)
+
+/-- Backlogging the same complete task makes the pass idle. Applying the active pass's output to it is rejected. -/
+theorem backlog_completion_rejected :
+    let st := { completeCase with s.outOfWorkflow := true }
+    MovesBody st (settlePass st) ∧ ¬ MovesBody st (settlePass completeCase) := by
+  dsimp only
+  refine ⟨settle_moves _ (by decide), fun h => ?_⟩
+  have hstate := congrArg (fun x : Stepping => (x.s.tasks.getD 0 default).state) (h.1 (Or.inr (Or.inr rfl)))
+  have hdone := settle_moves_rule_coverage.2.1
+  rw [hdone] at hstate
+  exact absurd hstate (by decide)
 
 /-! ## (c) Only the first of two tasks moved, nothing emitted for the second -/
 
@@ -118,7 +129,7 @@ theorem noSecond_rejected : ¬ AttestationsSettled twoCase noSecondOut := by
   rintro ⟨-, -, -, -, -, m, hm, -, hr⟩
   have hm' : noSecondOut.effects = m := hm
   subst hm'
-  have h3 := (((hr rfl rfl).1 1 (by decide)).2.2.1 (by decide +kernel) (Or.inl (by decide +kernel))).1
+  have h3 := (((hr rfl rfl rfl).1 1 (by decide)).2.2.1 (by decide +kernel) (Or.inl (by decide +kernel))).1
   exact absurd h3 (by decide +kernel)
 
 theorem two_copy_accepted : AttestationsSettled twoCase (settleAttestations twoCase) :=
@@ -132,7 +143,7 @@ theorem noEffect_rejected : ¬ AttestationsSettled enterCase noEffectOut := by
   rintro ⟨-, -, -, -, -, m, hm, -, hr⟩
   have hm' : noEffectOut.effects = m := hm
   subst hm'
-  exact absurd (((hr rfl rfl).1 0 (by decide)).2.2.1 (by decide +kernel) (Or.inl (by decide +kernel))).1
+  exact absurd (((hr rfl rfl rfl).1 0 (by decide)).2.2.1 (by decide +kernel) (Or.inl (by decide +kernel))).1
     (by decide +kernel)
 
 theorem enter_copy_accepted : AttestationsSettled enterCase (settleAttestations enterCase) :=
@@ -144,7 +155,7 @@ theorem noJoin_rejected : ¬ AttestationsSettled rejoinCase noJoinOut := by
   rintro ⟨-, -, -, -, -, m, hm, -, hr⟩
   have hm' : noJoinOut.effects = m := hm
   subst hm'
-  have h2 := ((hr rfl rfl).1 1 (by decide)).2.1 (Or.inl (by decide +kernel)) (by decide +kernel)
+  have h2 := ((hr rfl rfl rfl).1 1 (by decide)).2.1 (Or.inl (by decide +kernel)) (by decide +kernel)
   -- no task of `rejoinCase` verifies, so the clause asks the rejoin and its join
   exact absurd (h2.1 (by decide +kernel)).2 (by decide +kernel)
 
@@ -174,7 +185,7 @@ theorem solo_wait_rejected : ¬ AttestationsSettled soloCase soloCase := by
   rintro ⟨-, -, -, -, -, m, hm, -, hr⟩
   have hm' : soloCase.effects = m := hm
   subst hm'
-  exact absurd (((hr rfl rfl).1 0 (by decide)).2.2.1 (by decide +kernel) (Or.inl (by decide +kernel))).1
+  exact absurd (((hr rfl rfl rfl).1 0 (by decide)).2.2.1 (by decide +kernel) (Or.inl (by decide +kernel))).1
     (by decide +kernel)
 
 /-! ## The planted fault `SettleLeavesComplete` -/
@@ -182,10 +193,13 @@ theorem solo_wait_rejected : ¬ AttestationsSettled soloCase soloCase := by
 /-- The fault's witness gives the negation of the registered statement for the faulted pass. -/
 theorem fault_negates_registered : ¬ SettleMovesFor Faults.SettleLeavesComplete.settleAttestations := by
   intro h
-  apply Faults.SettleLeavesComplete.refutes
-  intro st hN ha hl
-  obtain ⟨-, -, -, -, m, hm, -, hr⟩ := h st hN
-  exact ⟨m, hm, (hr ha hl).1⟩
+  obtain ⟨-, -, -, -, m, -, -, hr⟩ := h completeCase (by decide)
+  have hdone := ((hr rfl rfl rfl).1 0 (by decide)).1 rfl (by decide +kernel)
+  have hpassed :
+      ((Faults.SettleLeavesComplete.settleAttestations completeCase).s.tasks.getD 0 default).state =
+        TaskPassed := by decide +kernel
+  rw [hdone] at hpassed
+  exact absurd hpassed (by decide)
 
 /-- On `completeCase` the faulted pass is the identity, which the old frame accepts. -/
 theorem fault_identity_at_complete :

@@ -41,7 +41,7 @@ def passedUnreadReturns (s : State) (t : Task) : Bool :=
 /-- The settle's last pass at 06:33Z (`Faults/GateUnreadWaits.lean:32-41`): the returns of `passedUnreadReturns`, and
 no rejoin. -/
 def passedUnreadPass (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests || st.s.lingers || st.s.outOfWorkflow then
     return st
   let s0 := st.s
   let mut st := st

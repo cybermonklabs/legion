@@ -296,6 +296,9 @@ fixpoint. Every other write of a pass comes with an effect it emits, and a hold,
 and waits for its attestation, raises that count. -/
 theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (hq : PassQuiet x) :
     settlePass x = x := by
+  by_cases hbacklog : x.s.outOfWorkflow = true
+  · simp [settlePass_eq, hbacklog]
+  have hactive := Bool.eq_false_iff.mpr hbacklog
   by_cases hg : x.s.attests = false ∨ x.s.lingers = true
   · exact pass_idle x hg
   have ha : x.s.attests = true := by
@@ -306,7 +309,7 @@ theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
     cases h : x.s.lingers
     · rfl
     · exact absurd (Or.inr h) hg
-  have hL := settle_loop x hN ha hl
+  have hL := settle_loop x hN ha hl hactive
   generalize hn : (finishAttested x).s.tasks.length = n at hL
   have hX : settlePass x = settleAt x n := hL.2.2.2.2.1
   have hsteps : ∀ k, k < n → SettleStep x k (settleAt x k) (settleAt x (k + 1)) := hL.2.2.2.2.2.1
@@ -581,7 +584,7 @@ theorem int64_succ_ne (a : Int64) : a + 1 ≠ a := by
 it (`SettleWaits.waits_pass`); the moved task stands past its place, or at the next one, waiting for nothing or for
 its agent. -/
 theorem moves_lower_waits (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha : x.s.attests = true)
-    (hl : x.s.lingers = false) :
+    (hl : x.s.lingers = false) (hactive : x.s.outOfWorkflow = false) :
     waitCount (settlePass x).s.tasks ≤ waitCount x.s.tasks ∧
       ((∃ k, k < x.s.tasks.length ∧ SettleAttest.MovesOn x.s (x.s.tasks.getD k default) ∧
           (¬ GateRead (x.s.tasks.getD k default) ∨ GateOpensAt (settleAt x k) k)) →
@@ -597,7 +600,7 @@ theorem moves_lower_waits (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
   refine ⟨h1, fun ⟨k, hk, hmv, hg⟩ => h2 ⟨k, ?_, ?_⟩⟩
   · simp only [waiting, Bool.and_eq_true, beq_iff_eq]
     exact ⟨hmv.1.1, hmv.1.2.1⟩
-  · have hL := settle_loop x hN ha hl
+  · have hL := settle_loop x hN ha hl hactive
     have hlf : k < (finishAttested x).s.tasks.length := by
       rw [length_of_ids (whole_finishAttested x).1.2.2.1]; exact hk
     have hgood := hL.2.2.2.1 k hlf
@@ -666,6 +669,13 @@ theorem passes_attests : ∀ (k : Nat) (st : Stepping),
     obtain ⟨h3, h4⟩ := pass_attests st
     exact ⟨h1.trans h3, h2.trans h4⟩
 
+private theorem passes_outOfWorkflow : ∀ (k : Nat) (st : Stepping),
+    (passes k st).s.outOfWorkflow = st.s.outOfWorkflow
+  | 0, _ => rfl
+  | k + 1, st =>
+    (passes_outOfWorkflow k (settlePass st)).trans
+      (SettleKeeps.Kept.settlePass (SettleKeeps.Kept.refl st)).2.2.2.2.2.1
+
 /-- From a fixpoint, every later pass stays there. -/
 theorem passes_fixed {st : Stepping} {k : Nat} (h : settlePass (passes k st) = passes k st) :
     ∀ j, k ≤ j → passes j st = passes k st := by
@@ -682,6 +692,13 @@ tasks move a task on (each lowers the count of tasks waiting for their attestati
 after the last of them leaves a state the next pass keeps. -/
 theorem settle_bound (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     settlePass (passes (st.s.tasks.length + 1) st) = passes (st.s.tasks.length + 1) st := by
+  by_cases hbacklog : st.s.outOfWorkflow = true
+  · have h0 : settlePass (passes 0 st) = passes 0 st := by
+      show settlePass st = st
+      simp [settlePass_eq, hbacklog]
+    rw [passes_fixed h0 _ (Nat.zero_le _)]
+    exact h0
+  have hactive := Bool.eq_false_iff.mpr hbacklog
   by_cases hg : st.s.attests = false ∨ st.s.lingers = true
   · have h0 : settlePass (passes 0 st) = passes 0 st := pass_idle st hg
     rw [passes_fixed h0 _ (Nat.zero_le _)]
@@ -697,6 +714,7 @@ theorem settle_bound (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
   have hNi : ∀ i, ((passes i st).s.tasks.map (·.id)).Nodup := fun i => (passes_ids i st hN).1
   have hai : ∀ i, (passes i st).s.attests = true := fun i => (passes_attests i st).1.trans ha
   have hli : ∀ i, (passes i st).s.lingers = false := fun i => (passes_attests i st).2.trans hl
+  have hactivei : ∀ i, (passes i st).s.outOfWorkflow = false := fun i => (passes_outOfWorkflow i st).trans hactive
   by_cases hex : ∃ i, i ≤ st.s.tasks.length ∧ NoMove (passes i st)
   · obtain ⟨i, hi, hnm⟩ := hex
     have hfix : settlePass (passes (i + 1) st) = passes (i + 1) st := by
@@ -716,7 +734,7 @@ theorem settle_bound (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
         refine ⟨Classical.byContradiction fun hr => hno ⟨k, hk, hm, Or.inl hr⟩,
           fun ho => hno ⟨k, hk, hm, Or.inr ho⟩⟩
       rw [passes_succ']
-      exact (moves_lower_waits _ (hNi i) (hai i) (hli i)).2 hmv
+      exact (moves_lower_waits _ (hNi i) (hai i) (hli i) (hactivei i)).2 hmv
     have hsum : ∀ i, i ≤ st.s.tasks.length + 1 → waitCount (passes i st).s.tasks + i ≤ waitCount st.s.tasks := by
       intro i hi
       induction i with
