@@ -315,7 +315,7 @@ func tokenScopes(w http.ResponseWriter, r *http.Request, actor model.Actor, requ
 			model.ScopeRead, model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeIssueCreate))
 		return nil, false
 	}
-	return scopes, true
+	return defaultTokenScopes(scopes), true
 }
 
 // defaultTokenScopes is the mintable scopes less p0 and issue-create, which a person gives a
