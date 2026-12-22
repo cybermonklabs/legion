@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -109,8 +110,8 @@ func TestGitFactsBackfillReadsEachPullRequestsMergesAndConflicts(t *testing.T) {
 	if !reflect.DeepEqual(s.baseRows, wantBase) {
 		t.Errorf("git_base_commits = %+v, want %+v", s.baseRows, wantBase)
 	}
-	if !slices.Equal(s.sent, []string{"git_base_commits", "git_merges", "git_pr_runs", "git_conflicts", "git_runs"}) {
-		t.Errorf("inserts = %v, want base commits, merges, then pull request runs, conflicts, and the run last", s.sent)
+	if !slices.Equal(s.sent, []string{"git_base_commits", "git_merges", "git_conflicts", "git_pr_runs", "git_runs"}) {
+		t.Errorf("inserts = %v, want base commits, merges, conflicts, then pull request runs, and the run last", s.sent)
 	}
 }
 
@@ -476,11 +477,12 @@ func TestGitFactsWritesNoPullRequestRunWhenItsMergesAreRefused(t *testing.T) {
 	if !slices.Equal(h.store.sent, []string{"git_base_commits", "git_merges"}) || len(h.store.runRows) != 0 || len(h.store.runs) != 0 {
 		t.Fatalf("inserts = %v, pull request runs %+v, runs %+v; want none after the refused merges", h.store.sent, h.store.runRows, h.store.runs)
 	}
-	// The control: the store takes the same run's merges, and its git_pr_runs rows follow them.
+	// The control: the store takes the same run's merges, and its git_pr_runs rows follow them and
+	// every other fact of the run.
 	h.store.refuse = ""
 	h.run(3)
-	if i := slices.Index(h.store.sent, "git_pr_runs"); i < 0 || h.store.sent[i-1] != "git_merges" {
-		t.Fatalf("control: inserts = %v, want git_pr_runs right after git_merges", h.store.sent)
+	if got := h.store.sent[2:]; !slices.Equal(got, []string{"git_base_commits", "git_merges", "git_conflicts", "git_pr_runs", "git_runs"}) {
+		t.Fatalf("control: inserts = %v, want git_pr_runs after git_merges and the other facts", got)
 	}
 }
 
@@ -727,5 +729,222 @@ func TestGitFactsTestSchemaHoldsWhatTheJobReadsAndWrites(t *testing.T) {
 	}
 	if got := slices.Sorted(maps.Keys(gitWrittenRows)); !slices.Equal(got, slices.Sorted(slices.Values(writes))) {
 		t.Errorf("the job writes %v; the test schema lets events_git insert into %v", got, writes)
+	}
+}
+
+// fixRow answers the events.git_return_fixes row of review id that the run at stamp wrote.
+func (f *fakeGitStore) fixRow(stamp string, id uint64) (gitReturnFixRow, bool) {
+	for _, row := range f.fixes {
+		if row.RunAt == stamp && row.ReviewID == id {
+			return row, true
+		}
+	}
+	return gitReturnFixRow{}, false
+}
+
+// TestGitFactsKeepsABackfilledFixEndpointOnLaterRuns has a reviewer request changes and then
+// approve, both before the store's first item, so the backfill reads both from GitHub. A later run
+// with nothing new keeps the fix after the request ending at the approval's commit, as the
+// backfill had it. The control: the head, where a run that forgot the approval would end the fix,
+// changes production lines.
+func TestGitFactsKeepsABackfilledFixEndpointOnLaterRuns(t *testing.T) {
+	x := newFactsFixture(t)
+	r := x.remote
+	c0 := r.commit(factsAt(-20), "base", map[string]string{"base.txt": "base\n"})
+	r.push(c0)
+	h0 := r.commitOn(c0, factsAt(0.2), "code", map[string]string{"code.go": "package x\n\n// note one\nfunc a() {}\n"})
+	h1 := r.commit(factsAt(0.3), "a comment", map[string]string{"code.go": "package x\n\n// note two\nfunc a() {}\n"})
+	h2 := r.commit(factsAt(0.5), "code", map[string]string{"code.go": "package x\n\n// note two\nfunc a() { return }\n"})
+	r.pull(5, h2)
+	x.github.addPull(5, factsAt(0.2), "open")
+	x.github.addReview(5, 51, reviewerLogin, "CHANGES_REQUESTED", h0, factsAt(0.25))
+	x.github.addReview(5, 52, reviewerLogin, "APPROVED", h1, factsAt(0.35))
+	x.store.items = []storedItem{reviewOf(5, 59, "submitted", "commented", h2, "someone-else", factsAt(1))}
+	first, second := x.run(3), x.run(4)
+	for _, stamp := range []string{first, second} {
+		got, ok := x.store.fixRow(stamp, 51)
+		if !ok || got.NextSHA != h1 || got.Comments != 2 || got.Production != 0 {
+			t.Fatalf("the fix after review 51 at %s = %+v, %v; want it to end at the approval's commit %s, 2 comment lines and no production line", stamp, got, ok, h1)
+		}
+	}
+	read := &repoRead{repo: codeRepository{name: survivalRepo}, dir: filepath.Join(x.workDir, "git-facts", survivalRepo+".git")}
+	if counts, ok, err := x.job(factsAt(4)).fixLines(context.Background(), read, h0, h2); err != nil || !ok || counts.production == 0 {
+		t.Fatalf("control: h0..h2 = %+v, %v, %v; want production lines, which an endpoint at the head would read", counts, ok, err)
+	}
+}
+
+// TestGitFactsReadsAClosedPullRequestAgainWhenItsLastFactsWereRefused closes a pull request after
+// a fix pushed on a requested change, and has the store refuse the return fixes of the run that
+// reads the close. That run writes no git_pr_runs row for it, so the next run reads it again and
+// writes the fix. The control: the fix row from before the close ends at the old head.
+func TestGitFactsReadsAClosedPullRequestAgainWhenItsLastFactsWereRefused(t *testing.T) {
+	h := buildFactsHistory(t)
+	h.store.items = []storedItem{reviewOf(2, 21, "submitted", "changes_requested", h.p2, reviewerLogin, factsAt(0.65))}
+	before := h.run(3)
+	if got, ok := h.store.fixRow(before, 21); !ok || got.NextSHA != h.p2 {
+		t.Fatalf("control: the fix after review 21 before the close = %+v, %v; want it to end at the old head", got, ok)
+	}
+	fixed := h.remote.commitOn(h.p2, factsAt(3.1), "second, fixed", map[string]string{"shared.txt": sharedText("pr-2b")})
+	h.remote.pull(2, fixed)
+	h.store.items = append(h.store.items, prItem(2, "closed", factsAt(3.2)))
+	h.store.refuse = "git_return_fixes"
+	var unconfirmed *unconfirmedInsert
+	if err := h.job(factsAt(3.5)).run(context.Background()); !errors.As(err, &unconfirmed) {
+		t.Fatalf("the run whose return fixes were refused = %v, want it stopped at an unconfirmed insert", err)
+	}
+	if got := h.store.runsAt(factsStamp(3.5)); len(got) != 0 {
+		t.Fatalf("the run that lost its return fixes wrote git_pr_runs rows %+v", got)
+	}
+	h.store.refuse = ""
+	stamp := h.run(4)
+	if got := h.store.runsAt(stamp)[2]; got.State != "closed" || got.HeadSHA != fixed {
+		t.Fatalf("#2's git_pr_runs row at the next run = %+v, want it read closed at %s", got, fixed)
+	}
+	if got, ok := h.store.fixRow(stamp, 21); !ok || got.NextSHA != fixed {
+		t.Fatalf("the fix after review 21 at the next run = %+v, %v; want it to end at the fixed head %s", got, ok, fixed)
+	}
+}
+
+// TestGitHubClientRetriesARateLimitedReadWithTheTokenItHoldsThen rewrites the token file while
+// the client waits out a rate limit: the read it sends again carries the new token.
+func TestGitHubClientRetriesARateLimitedReadWithTheTokenItHoldsThen(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte(`{"token":"first-token"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var seen []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Header.Get("Authorization"))
+		if len(seen) == 1 {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Unix(), 10))
+			http.Error(w, "API rate limit exceeded", http.StatusForbidden)
+			return
+		}
+		fmt.Fprint(w, `[]`)
+	}))
+	t.Cleanup(server.Close)
+	client := newTokenGitHubClient(server.URL, githubToken{file: file}, server.Client().Transport)
+	client.wait = func(context.Context, time.Duration) error {
+		return os.WriteFile(file, []byte(`{"token":"second-token"}`), 0o600)
+	}
+	if _, err := client.openPulls(context.Background(), survivalRepo); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"Bearer first-token", "Bearer second-token"}; !slices.Equal(seen, want) {
+		t.Fatalf("Authorization of each read = %v, want %v", seen, want)
+	}
+}
+
+// gitWrapper writes an executable that runs script's lines, then the real git with its arguments.
+func gitWrapper(t *testing.T, script string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "git")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script+"\nexec git \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestGitFactsFetchesWithTheTokenTheFileHoldsAtEachFetch rewrites the token file between two runs
+// of one job: each fetch carries the token the file holds when it starts.
+func TestGitFactsFetchesWithTheTokenTheFileHoldsAtEachFetch(t *testing.T) {
+	h := buildFactsHistory(t)
+	file := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte("first-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(t.TempDir(), "fetches")
+	job := h.job(factsAt(3))
+	job.git = gitWrapper(t, `[ "$1" = fetch ] && printf '%s\n' "$GIT_CONFIG_VALUE_0" >> '`+log+`'`)
+	job.github = newTokenGitHubClient(h.github.server.URL, githubToken{file: file}, h.github.server.Client().Transport)
+	job.home = t.TempDir()
+	if err := job.run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("second-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	job.now = func() time.Time { return factsAt(4) }
+	if err := job.run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	text, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := func(token string) string {
+		return "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token))
+	}
+	if want := header("first-token") + "\n" + header("second-token") + "\n"; string(text) != want {
+		t.Fatalf("the fetches' headers = %q, want the first token's, then the second's", text)
+	}
+}
+
+// TestGitFactsFindsTheOnsetWhenAConflictComesBack has the base bring #1's conflict, revert it, and
+// bring it again: the onset is the first commit that conflicts. The control: a bisection of the
+// same commits lands on the last one, since the middle ones do not conflict.
+func TestGitFactsFindsTheOnsetWhenAConflictComesBack(t *testing.T) {
+	h := buildFactsHistory(t)
+	h.run(3)
+	r := h.remote
+	b3 := r.commitOn(h.b2, factsAt(3.1), "b3", map[string]string{"f1.txt": "the base's own f1\n"})
+	b4 := r.commit(factsAt(3.2), "b4", map[string]string{"f1.txt": ""})
+	b5 := r.commit(factsAt(3.3), "b5", map[string]string{"b5.txt": "b5\n"})
+	b6 := r.commit(factsAt(3.4), "b6", map[string]string{"f1.txt": "the base's own f1 again\n"})
+	r.push(b6)
+	for sha, want := range map[string]bool{b3: true, b4: false, b5: false, b6: true} {
+		if r.handMergeTree(sha, h.m1) != want {
+			t.Fatalf("control: a hand merge-tree of %s and #1's head conflicts = %v, want %v", sha, !want, want)
+		}
+	}
+	stamp := h.run(4)
+	if got := h.store.conflictsAt(stamp)[1]; got.Conflicted != 1 || got.OnsetSHA != b3 {
+		t.Fatalf("#1's conflict row = %+v, want conflicted from onset %s, the first conflicting commit, not %s", got, b3, b6)
+	}
+}
+
+// TestGitFactsFailsTheRepositoryWhenAReviewedCommitCannotBeFetched has the fetch of a reviewed
+// commit that only the remote holds fail as a network failure does: the repository fails, so the
+// next run reads it again. The control: a reviewed commit the remote does not have is skipped and
+// the run is ok.
+func TestGitFactsFailsTheRepositoryWhenAReviewedCommitCannotBeFetched(t *testing.T) {
+	h := buildFactsHistory(t)
+	hidden := h.remote.commitOn(h.c0, factsAt(0.65), "a head the pull request no longer has", map[string]string{"x.txt": "x\n"})
+	h.remote.git(h.remote.work, nil, "push", "-q", "--force", h.remote.bare, hidden+":refs/heads/other")
+	h.store.items = []storedItem{reviewOf(2, 21, "submitted", "changes_requested", hidden, reviewerLogin, factsAt(0.66))}
+	job := h.job(factsAt(3))
+	job.git = gitWrapper(t, `for arg in "$@"; do [ "$arg" = `+hidden+` ] && { echo "fatal: unable to access 'https://example.invalid/': Could not resolve host: example.invalid" >&2; exit 128; }; done`)
+	err := job.run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "git facts failed for "+survivalRepo) {
+		t.Fatalf("run = %v, want the repository failed", err)
+	}
+	if len(h.store.runs) != 1 || h.store.runs[0].OK != 0 || !strings.Contains(h.store.runs[0].Error, "Could not resolve host") || len(h.store.runRows) != 0 {
+		t.Fatalf("git_runs = %+v, pull request runs %+v; want one failed run naming the fetch's failure and no pull request read", h.store.runs, h.store.runRows)
+	}
+
+	lacking := buildFactsHistory(t)
+	lacking.store.items = []storedItem{reviewOf(2, 21, "submitted", "changes_requested", "1234567890123456789012345678901234567890", reviewerLogin, factsAt(0.66))}
+	stamp := lacking.run(3)
+	if _, ok := lacking.store.fixRow(stamp, 21); ok || len(lacking.store.runs) != 1 || lacking.store.runs[0].OK != 1 {
+		t.Fatalf("control: a reviewed commit the remote lacks: fixes %+v, runs %+v; want no fix row and an ok run", lacking.store.fixes, lacking.store.runs)
+	}
+}
+
+// TestGitFactsCountsAFixWithALineLongerThanAnyBuffer has a fix add one line of 65 MiB, longer than
+// the 64 MiB a line scanner held: the run reads it as one production line.
+func TestGitFactsCountsAFixWithALineLongerThanAnyBuffer(t *testing.T) {
+	x := newFactsFixture(t)
+	r := x.remote
+	c0 := r.commit(factsAt(-20), "base", map[string]string{"base.txt": "base\n"})
+	r.push(c0)
+	h0 := r.commitOn(c0, factsAt(0.8), "code", map[string]string{"code.go": "package x\n"})
+	h1 := r.commit(factsAt(1), "generated", map[string]string{"generated.go": strings.Repeat("x", 65<<20) + "\n"})
+	r.pull(5, h1)
+	x.github.addPull(5, factsAt(0.8), "open")
+	x.store.items = []storedItem{reviewOf(5, 51, "submitted", "changes_requested", h0, reviewerLogin, factsAt(0.9))}
+	stamp := x.run(3)
+	if got, ok := x.store.fixRow(stamp, 51); !ok || got.Production != 1 || got.NextSHA != h1 {
+		t.Fatalf("the fix after review 51 = %+v, %v; want one production line, ending at %s", got, ok, h1)
 	}
 }

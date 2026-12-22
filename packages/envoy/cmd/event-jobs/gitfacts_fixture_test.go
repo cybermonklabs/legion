@@ -401,7 +401,7 @@ func (f *fakeGitStore) approvalsFinal(repository string) map[uint64]gitApprovalR
 func (f *fakeGitStore) approvals(_ context.Context, repository string) ([]storedApproval, error) {
 	var rows []storedApproval
 	for id, row := range f.approvalsFinal(repository) {
-		rows = append(rows, storedApproval{PR: row.PR, ReviewID: id, ApprovedMillis: millisOf(f.t, row.ApprovedAt),
+		rows = append(rows, storedApproval{PR: row.PR, ReviewID: id, Reviewer: row.Reviewer, ApprovedMillis: millisOf(f.t, row.ApprovedAt),
 			ApprovedHead: row.ApprovedHead, Dismissed: row.Dismissed})
 	}
 	return rows, nil
