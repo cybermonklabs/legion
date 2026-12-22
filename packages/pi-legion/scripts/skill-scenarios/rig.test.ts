@@ -4214,6 +4214,7 @@ notice() {
   { ! jq -e '.notice.held' "$plan" >/dev/null || : >"$run/hold"; } &&
   jq -cn --arg at "$(now)" '{at: $at, path: "/legion/v1/claims/ready", status: 204}' >>"$evidence/daemon.log" &&
   if jq -e .notice "$plan" >/dev/null; then notice; fi) &
+turn_before_prompt_reply=$(jq -r '.turnBeforePromptReply // false' "$plan")
 while IFS= read -r line; do
   id=$(jq -r .id <<<"$line")
   case $(jq -r .type <<<"$line") in
@@ -4221,8 +4222,13 @@ while IFS= read -r line; do
     if [ -e "$run/fake-omp.streaming" ]; then
       jq -cn --arg id "$id" '{type: "response", id: $id, command: "prompt", success: false}'
     else
-      jq -cn --arg id "$id" '{type: "response", id: $id, command: "prompt", success: true}'
-      turn &
+      if [ "$turn_before_prompt_reply" = true ]; then
+        turn
+        jq -cn --arg id "$id" '{type: "response", id: $id, command: "prompt", success: true}'
+      else
+        jq -cn --arg id "$id" '{type: "response", id: $id, command: "prompt", success: true}'
+        turn &
+      fi
     fi
     ;;
   get_state)
@@ -4243,6 +4249,8 @@ interface FakeOmpPlan {
    * the claim has armed (`next`, its nextReminderAt), where it has one. */
   reports?: { running: boolean; next?: string }[];
   turnSeconds?: number;
+  /** A diagnosis test can require the activity report to be recorded before prompt returns. */
+  turnBeforePromptReply?: boolean;
   /** How many reminders of Legion's the session's transcript holds. */
   reminders?: number;
   /** A turn a notice starts once the claim is ready: the tenth of a second it makes the case's
@@ -4600,7 +4608,7 @@ describe("launch_rpc", () => {
     ] as const) {
       const ran = rpcRun(
         name,
-        { reports: [{ running: false, next }], reminders: 2 },
+        { reports: [{ running: false, next }], reminders: 2, turnBeforePromptReply: true },
         ["The question.\n"],
         {},
         { bound: 2, sessions }
