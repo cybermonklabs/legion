@@ -490,6 +490,46 @@ func TestAnEndedProductionCheckWithAnAgreedCheckStillWaitingSendsNoDailyNotice(t
 	}
 }
 
+// An open production check whose looks wait for the agreed check's result is the same wait as one
+// that closed not_run: only that result, or the check's bound, ends it. So nothing is told to the
+// owner on the days the check stays open between looks.
+func TestAnOpenProductionCheckWithAnAgreedCheckStillWaitingSendsNoDailyNotice(t *testing.T) {
+	t.Parallel()
+	rig := newBoundWaitRig(t, 5*24*time.Hour)
+	mergedRoot(t, rig)
+	missing := answerOf(waitRoot, nil, noResult("c-after", waitRootMerge))
+	rig.read(waitRoot, missing)
+	wake := rig.now.Add(84 * time.Hour)
+	rig.report(waitRoot, 1, "pending", "c-after has no result yet", &wake)
+	notices := func() []string {
+		rows, err := rig.pool.Query(t.Context(), `select payload->>'kind' from outbox where kind = 'notice' and issue = $1 order by id`, waitRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kinds, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return kinds
+	}
+	before := len(notices())
+	for day := 0; day <= 3; day++ {
+		if day > 0 {
+			rig.now = rig.now.Add(24 * time.Hour)
+			rig.read(waitRoot, missing)
+		}
+		rig.fact(intake.ControllerTick{})
+		if check := rig.check(waitRoot); !check.Open() || check.LookOpen {
+			t.Fatalf("day %d: the production check = %+v, want it open between looks", day, check)
+		}
+		rig.stands(waitRoot, phase.Verifying, "testing")
+	}
+	if after := notices(); len(after) != before {
+		t.Fatalf("over four daily turns with the production check open, the owner's issue got %d new notices %v (close-wait-standing: %+v), want none",
+			len(after)-before, after[before:], noticesOfKind(t, rig.pool, waitRoot, record.CloseWaitStandingNotice))
+	}
+}
+
 // lingerTree stands the rig's root in a tree that does not run: its linger runs a month out, so
 // the daemon starts nothing of it and a reason of it waits while the root lingers (D10).
 func lingerTree(t *testing.T, rig *waitRig) {

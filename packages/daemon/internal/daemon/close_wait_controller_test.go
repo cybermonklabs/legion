@@ -57,18 +57,23 @@ func TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner(t *testing.T) {
 		name       string
 		production claim.Role
 		unowned    bool
+		open       bool
 	}{
 		{name: "only_the_owner_exits"},
 		{name: "no_live_claims", unowned: true},
 		{name: "production_check_ended", production: claim.RoleTester},
+		{name: "production_check_open", production: claim.RoleTester, open: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			mergedIssueWaitsForCheck(t, tt.production, tt.unowned)
+			mergedIssueWaitsForCheck(t, tt.production, tt.unowned, tt.open)
 		})
 	}
 }
 
-func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned bool) {
+// mergedIssueWaitsForCheck runs v-check-wait. With production set, open keeps M's production check
+// open over the three days, its tester's next look named past them; otherwise the check ends
+// not_run at a short bound before the first day.
+func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open bool) {
 	t.Helper()
 	clock := &closeWaitClock{}
 	ticks := make(chan time.Time)
@@ -84,6 +89,9 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned bool)
 			r.clock = clock
 			r.cfg.Runtime = kubernetesConfig(t, r.cfg.EnvoyURL).Runtime
 			r.cfg.ProductionCheckBound = 90 * time.Minute
+			if open {
+				r.cfg.ProductionCheckBound = 5 * 24 * time.Hour
+			}
 			r.cfg.Runtime.Kubernetes.IdleRelease = config.IdleReleaseConfig{IdleMinutes: 10, BackstopMinutes: 60}
 			recordOutboxWrites(t, r.st.Pool())
 		},
@@ -118,7 +126,7 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned bool)
 	}
 	reportListener()
 	m, n := r.issues[0].key, r.issues[1].key
-	dispatchMessages := r.daemonMessages(m)
+	var dispatchMessages int
 	var launchMark int
 	merge := func(issue string, pull int, head, commit string) time.Time {
 		r.on(issue)
@@ -148,7 +156,24 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned bool)
 	}
 	mAt := merge(m, doneByChecksPull, stepRecordsHead, doneByChecksMergeCommit)
 	nAt := merge(n, doneByChecksGadgetsPull, doneByChecksGadgetsHead, doneByChecksGadgetsMerge)
-	noticeMark := 0
+	// endOwner ends the session of issue's owner by its own exit, as a real architect's ends.
+	endOwner := func(issue string) {
+		owner := r.claims[r.tokenOf(issue, claim.RoleArchitect)]
+		held := r.d.claim(owner.token)
+		if held.Session != owner.session || held.Locator == nil {
+			t.Fatalf("the owner of %s must have its registered session and process before it ends: %+v", issue, held)
+		}
+		exit := claim.ExitRequest{ClaimToken: owner.token, SessionID: owner.session, Secret: owner.secret,
+			Generation: held.Generation, Reason: "The owner ended its session"}
+		if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/exit", exit, false); status != http.StatusNoContent {
+			t.Fatalf("the exit of %s's owner = %d %s, want 204", issue, status, body)
+		}
+		owner.disconnect()
+		testwait.Eventually(t, "the owner of "+issue+" to stop by its own exit", func() bool {
+			stopped := r.d.claim(owner.token)
+			return stopped.State == string(supervise.StateSuspended) && stopped.SuspendedBy == string(supervise.SuspendedByExit) && stopped.Locator == nil
+		})
+	}
 	if production != "" {
 		r.on(n)
 		checker := r.worker(production)
@@ -160,37 +185,43 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned bool)
 		checker = r.worker(production)
 		opened, lookID, _ = r.lookOf(checker, 1, stepRecordsWait)
 		check := readProductionCheck(t, pool, r.records, m)
-		r.reportLook(checker, opened, 1, lookID, "pending", &check.BoundAt)
-		checker.endTurn()
-		clock.pass(check.BoundAt.Sub(clock.Now()))
-		reportListener()
-		bringDue(m, string(record.OutboxKindCheckBound))
-		// The bound opens the last look at the stepped time, so its start row is due on the
-		// test clock and not yet on the outbox's wall clock.
-		testwait.Eventually(t, "the start row of "+m+"'s last look to run", func() bool {
-			bringDue(m, string(record.OutboxKindSupervise))
-			var starts int
-			if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'
-				and (payload->>'checkLook')::int = 2`, m).Scan(&starts); err != nil {
-				t.Fatal(err)
+		if open {
+			// The tester names its next look after the third day and inside the bound, so the
+			// check stays open between looks over the days the test reads.
+			wake := clock.Now().Add(84 * time.Hour)
+			r.reportLook(checker, opened, 1, lookID, "pending", &wake)
+			checker.endTurn()
+			if still := readProductionCheck(t, pool, r.records, m); !still.Open() || still.LookOpen {
+				t.Fatalf("%s's production check after its first look = %+v, want open between looks", m, still)
 			}
-			return starts == 0 && readProductionCheck(t, pool, r.records, m).Looks == 2
-		})
-		_, lastID, _ := r.lookOf(checker, 2, stepRecordsWait)
-		endedAt := r.reportLook(checker, opened, 2, lastID, "pending", nil)
-		checker.endTurn()
-		if last := readProductionCheck(t, pool, r.records, m); last.Open() || last.Outcome != record.CheckNotRun {
-			t.Fatalf("%s's production check after its last look = %+v, want closed not_run", m, last)
+		} else {
+			r.reportLook(checker, opened, 1, lookID, "pending", &check.BoundAt)
+			checker.endTurn()
+			clock.pass(check.BoundAt.Sub(clock.Now()))
+			reportListener()
+			bringDue(m, string(record.OutboxKindCheckBound))
+			// The bound opens the last look at the stepped time, so its start row is due on the
+			// test clock and not yet on the outbox's wall clock.
+			testwait.Eventually(t, "the start row of "+m+"'s last look to run", func() bool {
+				bringDue(m, string(record.OutboxKindSupervise))
+				var starts int
+				if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'
+				and (payload->>'checkLook')::int = 2`, m).Scan(&starts); err != nil {
+					t.Fatal(err)
+				}
+				return starts == 0 && readProductionCheck(t, pool, r.records, m).Looks == 2
+			})
+			_, lastID, _ := r.lookOf(checker, 2, stepRecordsWait)
+			endedAt := r.reportLook(checker, opened, 2, lastID, "pending", nil)
+			checker.endTurn()
+			if last := readProductionCheck(t, pool, r.records, m); last.Open() || last.Outcome != record.CheckNotRun {
+				t.Fatalf("%s's production check after its last look = %+v, want closed not_run", m, last)
+			}
+			bringDue(m, string(record.OutboxKindCloseRead))
+			r.awaitCloseRead(m, "production check end", endedAt, noResultAtMerge(doneByChecksCheck, doneByChecksMergeCommit))
+			bringDue(m, string(record.OutboxKindNotice))
 		}
-		bringDue(m, string(record.OutboxKindCloseRead))
-		r.awaitCloseRead(m, "production check end", endedAt, noResultAtMerge(doneByChecksCheck, doneByChecksMergeCommit))
-		bringDue(m, string(record.OutboxKindNotice))
 		launchMark = len(r.rt.Calls())
-	}
-	owner := r.claims[r.tokenOf(m, claim.RoleArchitect)]
-	held := r.d.claim(owner.token)
-	if held.Session != owner.session || held.Locator == nil {
-		t.Fatalf("the owner of %s must have its registered session and process before it ends: %+v", m, held)
 	}
 	testwait.Eventually(t, "the daemon to finish notices from before the owner's exit", func() bool {
 		var notices int
@@ -199,22 +230,20 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned bool)
 		}
 		return notices == 0
 	})
-	if production != "" {
-		noticeMark = len(writtenNotices(t, pool, m, ""))
-		if got := writtenNotices(t, pool, m, record.CloseWaitNoResultNotice); len(got) != 1 {
-			t.Fatalf("%s's production-check-end notices = %+v, want one", m, got)
-		}
-		dispatchMessages = r.daemonMessages(m)
+	ended := 0
+	if production != "" && !open {
+		ended = 1
 	}
+	if got := writtenNotices(t, pool, m, record.CloseWaitNoResultNotice); len(got) != ended {
+		t.Fatalf("%s's production-check-end notices = %+v, want %d", m, got, ended)
+	}
+	// Every notice for M after this point fails the test, whatever its kind.
+	noticeMark := len(writtenNotices(t, pool, m, ""))
+	dispatchMessages = r.daemonMessages(m)
 	r.notices.mu.Lock()
 	messageMark := len(r.notices.accepted)
 	r.notices.mu.Unlock()
-	exit := claim.ExitRequest{ClaimToken: owner.token, SessionID: owner.session, Secret: owner.secret,
-		Generation: held.Generation, Reason: "The owner ended its session"}
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/exit", exit, false); status != http.StatusNoContent {
-		t.Fatalf("the owner's exit = %d %s, want 204", status, body)
-	}
-	owner.disconnect()
+	endOwner(m)
 	if unowned {
 		for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
 			token := r.tokenOf(m, role)
@@ -227,10 +256,7 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned bool)
 			}
 		}
 	}
-	testwait.Eventually(t, "the owner of "+m+" to stop by its own exit", func() bool {
-		stopped := r.d.claim(owner.token)
-		return stopped.State == string(supervise.StateSuspended) && stopped.SuspendedBy == string(supervise.SuspendedByExit) && stopped.Locator == nil
-	})
+	endOwner(n)
 	testwait.Eventually(t, "the pod of "+m+" to have the expected claims after the owner's exit", func() bool {
 		var live int
 		if err := pool.QueryRow(ctx, `select count(*) from claims where issue = $1 and
@@ -308,9 +334,7 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned bool)
 			t.Errorf("day %d: daemon scheduled obligation points while %s waited: %d new rows", day, m, got-points)
 		}
 		for _, notice := range writtenNotices(t, pool, m, "")[noticeMark:] {
-			if notice.Kind == "close-waits" || notice.Kind == "close-wait-no-result" || notice.Kind == "close-wait-standing" || strings.Contains(notice.Reason, doneByChecksCheck) {
-				t.Errorf("day %d: daemon queued a message about the passive wait for %s: %s: %s", day, m, notice.Kind, notice.Reason)
-			}
+			t.Errorf("day %d: daemon queued a notice for %s after its owner's exit: %s: %s", day, m, notice.Kind, notice.Reason)
 		}
 		r.notices.mu.Lock()
 		messages := slices.Clone(r.notices.accepted[messageMark:])
