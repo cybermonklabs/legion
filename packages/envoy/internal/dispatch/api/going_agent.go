@@ -20,7 +20,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -307,7 +306,7 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 				return nil, a.finishRefusedClaim(ctx, run, refusal)
 			}
 			var roster []byte
-			if tool == going.ReadRoster {
+			if tool == agentwire.ReadRoster {
 				const rosterNote = "Read the roster"
 				// A worker note can copy result text even when the projected body is absent.
 				if len(step.Body) == 0 {

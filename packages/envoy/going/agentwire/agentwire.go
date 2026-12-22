@@ -28,6 +28,13 @@ const (
 	CallEnd    = "end"
 )
 
+// Read tools on the leased worker protocol.
+const (
+	ReadRoster       = "read_roster"
+	ReadProgress     = "read_progress"
+	ReadArchitecture = "read_architecture"
+)
+
 const (
 	// KindRoute is one read or write of Dispatch: a tool by its name and its arguments, run
 	// through the server's route table as the run's person. A write runs only as a row of the

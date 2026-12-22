@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -176,7 +175,7 @@ func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallReq
 		return agentwire.CallAnswer{}, refusal
 	}
 	answer := a.serveRead(ctx, caller, path)
-	if request.Tool == going.ReadRoster {
+	if request.Tool == agentwire.ReadRoster {
 		answer, err := a.s.goingRosterTold(ctx, caller.actor, answer)
 		return answer, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
@@ -192,9 +191,9 @@ func (a *AgentListener) readPath(ctx context.Context, request agentwire.CallRequ
 		path = "/api/v1/limits"
 	case "dispatch_priorities":
 		path = "/api/v2/priorities"
-	case going.ReadRoster:
+	case agentwire.ReadRoster:
 		path = "/api/v1/agents"
-	case going.ReadProgress, going.ReadArchitecture:
+	case agentwire.ReadProgress, agentwire.ReadArchitecture:
 		var args goingrun.Context
 		if len(request.Arguments) != 0 && json.Unmarshal(request.Arguments, &args) != nil {
 			return "", goingAgentRefusal(agentwire.CodeBadRequest, "a read's arguments must be a JSON object")
@@ -203,11 +202,11 @@ func (a *AgentListener) readPath(ctx context.Context, request agentwire.CallRequ
 			return "", goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 		switch {
-		case request.Tool == going.ReadProgress && text.IsIssueKey(args.Issue):
+		case request.Tool == agentwire.ReadProgress && text.IsIssueKey(args.Issue):
 			path = "/api/v2/issues/" + url.PathEscape(args.Issue)
 		case args.Issue == "" && projectKeyPattern.MatchString(args.Project):
 			suffix := "/issues"
-			if request.Tool == going.ReadArchitecture {
+			if request.Tool == agentwire.ReadArchitecture {
 				suffix = "/architecture"
 			}
 			path = "/api/v2/projects/" + url.PathEscape(args.Project) + suffix
@@ -232,7 +231,7 @@ func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCalle
 		}
 		return goingAgentRefusal(agentwire.CodeCallRefused, "saved evidence has no currently supported read source")
 	}
-	if tool != going.ReadRoster && checked[path] {
+	if tool != agentwire.ReadRoster && checked[path] {
 		return nil
 	}
 	answer := a.serveRead(ctx, caller, path)
@@ -245,7 +244,7 @@ func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCalle
 	if answer.Status != http.StatusOK {
 		return goingAgentRefusal(agentwire.CodeCallRefused, "a saved evidence source is no longer readable")
 	}
-	if tool == going.ReadRoster {
+	if tool == agentwire.ReadRoster {
 		answer, err := a.s.goingRosterTold(ctx, caller.actor, answer)
 		if err != nil {
 			return goingAgentFailed(agentwire.CallCall, err)

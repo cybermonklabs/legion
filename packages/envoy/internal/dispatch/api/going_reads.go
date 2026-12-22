@@ -26,7 +26,7 @@ import (
 func (s *server) goingPageArguments(ctx context.Context, run, tool string, args *goingrun.Context) error {
 	args.Issue = strings.TrimSpace(args.Issue)
 	args.Project = strings.TrimSpace(args.Project)
-	if args.Project != "" || tool == "read_progress" && args.Issue != "" {
+	if args.Project != "" || tool == agentwire.ReadProgress && args.Issue != "" {
 		return nil
 	}
 	var raw []byte
@@ -40,7 +40,7 @@ func (s *server) goingPageArguments(ctx context.Context, run, tool string, args 
 	if err := json.Unmarshal(raw, &page); err != nil {
 		return err
 	}
-	if tool == "read_progress" && page.Issue != "" {
+	if tool == agentwire.ReadProgress && page.Issue != "" {
 		args.Issue = page.Issue
 	} else {
 		args.Project = page.Project
