@@ -1383,10 +1383,12 @@ const legionIssue = z.object({
   /** The task's own pull request (the issue's merge), open or merged, with the decision of its own
    * round, and where the issue has none, the newest open pull request of its set, the one GitHub
    * changed last, then the higher number (entry 20261204221307 (pull-requests)). For an issue with
-   * plan rows, `mergeWait` is the wait of its merging task, the one task no task needs, chosen by
-   * that task's identity and read on that task's own pull request (`tasks[].mergeWait`); it is absent
-   * where that task's view holds no wait (entry 20261204155717 (tasks)). For an issue with no plan
-   * rows, it describes the round of the newest open pull request of the set, else of the merge. */
+   * plan rows, `mergeWait` is the wait of its plan's one task that merges by itself, chosen by that
+   * task's identity and read on that task's own pull request (`tasks[].mergeWait`); it is absent
+   * where that task's view holds no wait, and where the plan holds several tasks that merge by
+   * themselves, each of which serves its own wait on its task (entry 20261222070037
+   * (several-merges)). For an issue with no plan rows, it describes the round of the newest open
+   * pull request of the set, else of the merge. */
   pullRequest: legionPullRequestView.optional(),
   /** Each pull request of the issue's set, each pull request on its task's branch and each pull
    * request the issue links, in any repository, in the order of their repositories and numbers
@@ -1558,9 +1560,8 @@ const legionIssue = z.object({
    * daemon's `withoutClaimLeft`), which is why a reader takes it as optional. */
   claimLeft: legionClaimLeft.optional(),
   /** `api.Issue.StartWaitsForPod`: each start that waits for the issue's pod, built before the
-   * issue's plan named the role of its step or without the slot of its claim, or, for a start on a
-   * task's own branch, by a daemon whose shim cannot adopt that branch, which runs no process of
-   * the start's claim yet, by the role of its step and the token of the claim it acts on, one for
+   * issue's plan named the role of its step or without the slot of its claim, which runs no process
+   * of the start's claim yet, by the role of its step and the token of the claim it acts on, one for
    * each role and claim (the start-wait token's contract entry). The role alone does not name a start,
    * since a second agent of the role, such as `implementer-2`, names its own claim, as a claim view's
    * `token` names them apart. Absent for an issue no start waits on. A daemon before entry

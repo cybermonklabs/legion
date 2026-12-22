@@ -998,9 +998,10 @@ type Issue struct {
 	ProductionChecks []CheckView `json:"productionChecks,omitempty"`
 	// MergeWait is what the issue's review round waits on from GitHub, present only while it waits
 	// on GitHub's merge state for the head of a pull request and absent for every other round
-	// (MergeWaitView): for an issue with plan rows, the wait of its merging task on that task's own
-	// pull request (TaskView.MergeWait); for an issue with none, that of the newest open pull
-	// request of its set, else of its merge.
+	// (MergeWaitView): for an issue with plan rows, the wait of its plan's one task that merges by
+	// itself on that task's own pull request (TaskView.MergeWait), absent where several tasks merge,
+	// each of which serves its own on its task (entry 20261222070037, several-merges); for an issue
+	// with none, that of the newest open pull request of its set, else of its merge.
 	MergeWait *MergeWaitView `json:"mergeWait,omitempty"`
 	// MemoryGroup is the memory group of the issue's tree, read off the assignment of the
 	// experiment named `memory`, whichever spelling declared it (config.Project.ExperimentsDeclared),
@@ -1174,9 +1175,8 @@ type Issue struct {
 	// entry (withoutSubmittedReviews).
 	SubmittedReviews []SubmittedReviewView `json:"submittedReviews,omitempty"`
 	// StartWaitsForPod are the starts that wait for the issue's live pod: the pod was built without
-	// the slot of the start's claim or before the deployment defined the role of its step, or, for a
-	// start on a task's own branch, by a daemon whose shim cannot adopt that branch; the start gives
-	// its claim another role in a slot whose launcher was built before the credential wait; or the
+	// the slot of the start's claim or before the deployment defined the role of its step; the start
+	// gives its claim another role in a slot whose launcher was built before the credential wait; or the
 	// pod refused the launch of the start's claim. Each is named by its role and the token of the
 	// claim it acts on (StartWaitView, record.SuperviseRequest.ClaimOf), one for each role and claim in the order
 	// their starts were queued (record.Store.StartsWaitingForPodSince). A role whose claim exists

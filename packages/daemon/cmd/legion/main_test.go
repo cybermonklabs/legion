@@ -2886,6 +2886,16 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 		`"tasks":[{"id":"a","state":"running","needs":[],"kind":"step","position":2,"phase":"reviewing","role":"reviewer","counts":{"pass":1,"rounds":0},` +
 		`"pullRequest":{"repo":"acme/widgets","number":1312,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved"},` +
 		`"mergeWait":` + sameHeadWait + `}],"mergeWait":` + sameHeadWait + `}`
+	// Two tasks that each merge by themselves, each with its own wait; the issue carries none.
+	olderTaskWait := `{"waitsOn":"` + linkedHead + `","mergeState":"blocked","stateReadAt":"2026-10-19T09:20:00Z",` +
+		`"headUpdatedAt":"2026-10-18T10:00:00Z","checkRuns":1}`
+	twoMergingTasks := `"LEGION-217":{"key":"LEGION-217","generation":1,"phase":"reviewing","status":"needs_review",` +
+		`"pullRequests":[{"repo":"acme/widgets","number":1320,"head":"` + ownHead + `","state":"open","task":"a","linked":false},` +
+		`{"repo":"acme/widgets","number":1321,"head":"` + linkedHead + `","state":"open","task":"b","linked":false}],` +
+		`"tasks":[{"id":"a","state":"running","needs":[],"kind":"step","position":2,"phase":"reviewing","role":"reviewer","counts":{"pass":1,"rounds":0},` +
+		`"pullRequest":{"repo":"acme/widgets","number":1320,"head":"` + ownHead + `","state":"open"},"mergeWait":` + sameHeadWait + `},` +
+		`{"id":"b","state":"running","needs":[],"kind":"step","position":2,"phase":"reviewing","role":"reviewer","counts":{"pass":1,"rounds":0},` +
+		`"pullRequest":{"repo":"acme/widgets","number":1321,"head":"` + linkedHead + `","state":"open"},"mergeWait":` + olderTaskWait + `}]}`
 	for _, tc := range []struct {
 		name, issues, want string
 	}{
@@ -2938,6 +2948,11 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 			name:   "the merging task names its own pull request when two share a head",
 			issues: `{` + waitsOnMergingTask + `}`,
 			want:   "merge waits: 1; the oldest head, LEGION-216 #1312, head aaaaaaa, GitHub said behind, read 2026-10-19T09:15:00Z\n",
+		},
+		{
+			name:   "two tasks that each merge wait once each, and the older head names its own task's pull request",
+			issues: `{` + twoMergingTasks + `}`,
+			want:   "merge waits: 2; the oldest head, LEGION-217 #1321, head bbbbbbb, GitHub said blocked, read 2026-10-19T09:20:00Z\n",
 		},
 		{name: "none waiting", issues: `{` + working + `}`, want: "merge waits: none\n"},
 		{name: "no issues", issues: `{}`, want: "merge waits: none\n"},
