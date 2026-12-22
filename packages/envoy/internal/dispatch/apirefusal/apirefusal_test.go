@@ -1072,35 +1072,50 @@ func TestTheRouteContextHelpers(t *testing.T) {
 func TestRelayWritesTheBytesItIsGiven(t *testing.T) {
 	t.Parallel()
 	body := `{"code":"TEST_HOOK_FAILED","error":"m"}`
-	got := serve(func(w http.ResponseWriter, r *http.Request) {
-		apirefusal.Relay(w, r, http.StatusBadGateway, []byte(body))
+	got := serve(func(w http.ResponseWriter, _ *http.Request) {
+		apirefusal.Relay(w, http.StatusBadGateway, []byte(body))
 	})
 	requireAnswer(t, got, http.StatusBadGateway, body)
 }
 
-// writeError is a forwarder the writer skips when it names the site of a refusal.
+// writeError is a forwarder of this package's, which it registers (Forwards), so the writer skips
+// it when it names the site of a refusal.
 func writeError(w http.ResponseWriter, r *http.Request, code apicode.Code) {
 	apirefusal.Write(w, r, apirefusal.V1, code, "m")
 }
 
-// WriteError is a forwarder of the identity package's name, which the writer skips too.
-func WriteError(w http.ResponseWriter, r *http.Request, code apicode.Code) {
+// NotFound shares its short name with net/http's NotFound, which this package registers as a
+// forwarder too, and is no forwarder itself, so the site of its refusal is its own line, which it
+// answers.
+func NotFound(w http.ResponseWriter, r *http.Request, code apicode.Code) (line int) {
+	_, _, line, _ = runtime.Caller(0)
 	apirefusal.Write(w, r, apirefusal.V1, code, "m")
+	return line + 1
 }
 
+func init() { apirefusal.Forwards(writeError, http.NotFound) }
+
+// A refusal's site is the caller of a forwarder its package registered, and the line of a function
+// that only shares a registered forwarder's short name, in another package.
 func TestARefusalsSiteIsTheCallerOutsideTheWriters(t *testing.T) {
 	// Not parallel: it swaps the default logger (recordLogs, logtest.SetDefault).
 	records := recordLogs(t)
 	_, file, line, _ := runtime.Caller(0)
 	writeError(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), apicode.NoRoute)
-	WriteError(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), apicode.NoRoute)
+	lookalike := NotFound(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), apicode.NoRoute)
 	logged := records.Records()
 	if len(logged) != 2 {
 		t.Fatalf("the writer logged %d records, want two", len(logged))
 	}
-	for i, want := range []int{line + 1, line + 2} {
-		if site, wantSite := attrsOf(logged[i])["site"].String(), fmt.Sprintf("%s:%d", file, want); site != wantSite {
-			t.Errorf("site of record %d = %q, want the call of the forwarder, %q", i, site, wantSite)
+	for i, want := range []struct {
+		line    int
+		meaning string
+	}{
+		{line + 1, "the call of the registered forwarder"},
+		{lookalike, "the write inside the function that only shares a forwarder's short name"},
+	} {
+		if site, wantSite := attrsOf(logged[i])["site"].String(), fmt.Sprintf("%s:%d", file, want.line); site != wantSite {
+			t.Errorf("site of record %d = %q, want %s, %q", i, site, want.meaning, wantSite)
 		}
 	}
 	if site := apirefusal.CallerSite(); !strings.Contains(site, thisFile+":") {
@@ -1119,6 +1134,19 @@ type sliceError struct{ parts []string }
 
 func (e sliceError) Error() string { return strings.Join(e.parts, ",") }
 func (e sliceError) Unwrap() error { return io.ErrUnexpectedEOF }
+
+// ownFields is an error type of the test's own that gives fields of its own
+// (apirefusal.RefusalLogFielder) beside text it was given, as a type of a package that calls
+// another system does.
+type ownFields struct {
+	text  string
+	pairs []any
+	next  error
+}
+
+func (e *ownFields) Error() string           { return e.text }
+func (e *ownFields) Unwrap() error           { return e.next }
+func (e *ownFields) RefusalLogFields() []any { return e.pairs }
 
 // fieldsOf is the pairs LogFields gives, by key.
 func fieldsOf(t *testing.T, fields []any) map[string]any {
@@ -1192,18 +1220,25 @@ func TestARefusalsLogFieldsHoldNoErrorText(t *testing.T) {
 			if want := []string{"*fmt.wrapError", "*githubapp.StatusError"}; !slices.Equal(fields["error_types"].([]string), want) {
 				t.Errorf("error_types = %v, want %v", fields["error_types"], want)
 			}
-			if fields["upstream_status"] != int64(502) {
+			if fields["upstream_status"] != http.StatusBadGateway {
 				t.Errorf("fields = %v, want upstream_status 502", fields)
 			}
 		}},
 		{"a GitHub rate limit", rateLimit, func(t *testing.T, fields map[string]any) {
-			if fields["upstream_status"] != int64(429) || fields["rate_limit_wait_ms"] != int64(90000) || fields["rate_limit_scope"] != "search" || fields["rate_limit_held"] != true {
+			if fields["upstream_status"] != http.StatusTooManyRequests || fields["rate_limit_wait_ms"] != int64(90000) || fields["rate_limit_scope"] != "search" || fields["rate_limit_held"] != true {
 				t.Errorf("fields = %v, want the status, the wait in milliseconds, the scope and held", fields)
 			}
 		}},
 		{"a broker error", fmt.Errorf("relay: %w", brokerError), func(t *testing.T, fields map[string]any) {
-			if fields["upstream_status"] != int64(403) || fields["upstream_code"] != "PROOF_INVALID" {
+			if fields["upstream_status"] != http.StatusForbidden || fields["upstream_code"] != "PROOF_INVALID" {
 				t.Errorf("fields = %v, want the status and the code", fields)
+			}
+		}},
+		{"an error of its own type that gives its fields, outside one that gives the same key", &ownFields{
+			text: canary, pairs: []any{"upstream_status", http.StatusTeapot, "own_reason", "quota"}, next: fmt.Errorf("mint: %w", statusError),
+		}, func(t *testing.T, fields map[string]any) {
+			if fields["upstream_status"] != http.StatusTeapot || fields["own_reason"] != "quota" {
+				t.Errorf("fields = %v, want the outer error's own fields, its status over the GitHub error's", fields)
 			}
 		}},
 		{"a join of errors", errors.Join(fmt.Errorf("a: %w", brokerError), fmt.Errorf("b: %w", context.DeadlineExceeded)), func(t *testing.T, fields map[string]any) {

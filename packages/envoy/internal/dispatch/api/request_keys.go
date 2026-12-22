@@ -1556,7 +1556,7 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			headers.Set("Content-Type", requestRefusalForm(r).ContentType())
 			body = replayed
 		}
-		noteStoredRefusal(r, *held.status, body)
+		noteStoredRefusal(w, *held.status, body)
 		recipients := held.recipients
 		if recipients != nil && wantsWriteRecipients(r) {
 			recipients = s.replayedWriteRecipients(r.Context(), recipients)
@@ -1579,15 +1579,15 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	s.refuseAnswerNotKept(w, r, route, held, message)
 }
 
-// noteStoredRefusal names on the repeat's access-log line the code a kept refusal carries, since a
-// replay of stored bytes writes no refusal through apirefusal: the top-level code string of the
-// stored body (apirefusal.NoteBodyCode). A kept 2xx answer is no refusal and names nothing, and
-// neither does a body that holds no code string.
-func noteStoredRefusal(r *http.Request, status int, body []byte) {
+// noteStoredRefusal names the code a kept refusal carries on the line of the repeat w answers,
+// since a replay of stored bytes writes no refusal through apirefusal: the top-level code string
+// of the stored body (apirefusal.NoteBodyCode). A kept 2xx answer is no refusal and names nothing,
+// and neither does a body that holds no code string.
+func noteStoredRefusal(w http.ResponseWriter, status int, body []byte) {
 	if status/100 == 2 {
 		return
 	}
-	apirefusal.NoteBodyCode(r, body)
+	apirefusal.NoteBodyCode(w, body)
 }
 
 // replayedBody is the body a repeat is answered with for a kept answer of status, stored its
@@ -2158,7 +2158,8 @@ func replayKeptOrRecovered[T recoveryPoint](
 //
 // It has no Flush, Hijack or Unwrap on purpose: a handler that streamed or took the connection
 // would hand its client an answer the key had not kept, so http.ResponseController refuses it
-// (ErrNotSupported) and every byte waits for the key.
+// (ErrNotSupported) and every byte waits for the key. So the name of a refusal written to it
+// reaches the request's access-log line as the answer goes out (HoldRefusal).
 type keyedAnswer struct {
 	w          http.ResponseWriter
 	request    *http.Request
@@ -2167,6 +2168,21 @@ type keyedAnswer struct {
 	body       bytes.Buffer
 	passed     bool
 	recipients *model.WriteRecipients
+	// refusal is the wire name of the refusal the handler wrote (HoldRefusal), "" for any other
+	// answer.
+	refusal string
+}
+
+// HoldRefusal keeps the name of the refusal the handler wrote, so that it implements
+// accesslog.RefusalHolder: noteRefusal names it on the request's line once the answer goes out.
+func (a *keyedAnswer) HoldRefusal(name string) { a.refusal = name }
+
+// noteRefusal names the refusal the handler wrote, where it wrote one, on the line of the request
+// a.w answers, as the held answer goes out to a.w.
+func (a *keyedAnswer) noteRefusal() {
+	if a.refusal != "" {
+		accesslog.NoteRefusal(a.w, a.refusal)
+	}
 }
 
 func (a *keyedAnswer) Header() http.Header {
@@ -2193,6 +2209,7 @@ func (a *keyedAnswer) Write(p []byte) (int, error) {
 		return a.body.Write(p)
 	}
 	a.passed = true
+	a.noteRefusal()
 	if a.recipients != nil {
 		body := append(a.body.Bytes(), p...)
 		err := deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), body, a.recipients)
@@ -2232,6 +2249,7 @@ func (a *keyedAnswer) deliver() {
 	if a.passed {
 		return
 	}
+	a.noteRefusal()
 	_ = deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), a.body.Bytes(), a.recipients)
 }
 

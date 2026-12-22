@@ -4,6 +4,7 @@ go_library(
     name = "apirefusal",
     srcs = [
         "apirefusal.go",
+        "callersite.go",
         "logfields.go",
         "policy.go",
     ],
@@ -13,6 +14,7 @@ go_library(
         "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/apicode",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
 

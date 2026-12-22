@@ -217,3 +217,8 @@ func WriteError(w http.ResponseWriter, r *http.Request, form apirefusal.Form, er
 	code, message := Refusal(err)
 	apirefusal.Write(w, r, form, code, message)
 }
+
+func init() {
+	// WriteError writes the refusal of its caller's error, so a refusal's log names that caller.
+	apirefusal.Forwards(WriteError)
+}

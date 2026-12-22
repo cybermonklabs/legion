@@ -14,8 +14,10 @@ import (
 // A refusal's line names the code it noted as one optional field, after the four timings and with
 // the other optional fields: it is never between status, elapsed_ms and bytes and the timings,
 // which accesslogtest's pattern reads as one run, and a line of a request that noted no refusal has
-// none. The last note wins, a context with no recorder and one Detached masks note nothing, and
-// the name is cut to 256 bytes. The line stays one line and the answer is the handler's own.
+// none. The last note wins and the name is cut to 256 bytes. A note reaches the line through each
+// layer that unwraps to the request's writer, and a note on a writer whose answer is not the
+// request's - a part of it, a buffer - names nothing; a holder of the answer is handed the name.
+// The line stays one line and the answer is the handler's own.
 func TestARefusalLineNamesItsCode(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through capture).
 	t.Run("the field follows the timings and the optional fields before it", func(t *testing.T) {
@@ -29,7 +31,7 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 			NoteSearch(r.Context(), "0123456789abcdef", "keyword")
 			NoteSearchFallback(r.Context(), "keyword")
 			NoteCut(r.Context(), CutFromAsOf)
-			NoteRefusal(r.Context(), "NOT_FOUND")
+			NoteRefusal(w, "NOT_FOUND")
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte("missing"))
 		})).ServeHTTP(response, request)
@@ -61,9 +63,9 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 
 	t.Run("the last note wins", func(t *testing.T) {
 		logged := capture(t)
-		Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			NoteRefusal(r.Context(), "INVALID_JSON")
-			NoteRefusal(r.Context(), "REQUEST_TOO_LARGE")
+		Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			NoteRefusal(w, "INVALID_JSON")
+			NoteRefusal(w, "REQUEST_TOO_LARGE")
 			w.WriteHeader(http.StatusRequestEntityTooLarge)
 		})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/r", nil))
 		got := line(t, logged)
@@ -73,23 +75,50 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 		}
 	})
 
-	t.Run("a context with no recorder, and one Detached masks, note nothing", func(t *testing.T) {
+	t.Run("a layer that unwraps to the request's writer notes on its line", func(t *testing.T) {
 		logged := capture(t)
-		NoteRefusal(context.Background(), "NOT_FOUND")
-		Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			NoteRefusal(Detached(r.Context()), "HIDDEN")
-			NoteRefusal(context.Background(), "NOT_FOUND")
-			w.WriteHeader(http.StatusBadRequest)
+		Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			NoteRefusal(unwrapping{w}, "NOT_FOUND")
+			w.WriteHeader(http.StatusNotFound)
 		})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
-		if got := line(t, logged); strings.Contains(got, " code=") || strings.Contains(got, "HIDDEN") {
-			t.Fatalf("access-log line %q carries a code a masked context noted", got)
+		carries(t, line(t, logged), ` status=404 `, ` code=NOT_FOUND`)
+	})
+
+	t.Run("a part of the answer, a layer that hides it and a buffer note nothing", func(t *testing.T) {
+		logged := capture(t)
+		NoteRefusal(httptest.NewRecorder(), "NOT_FOUND")
+		Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			NoteRefusal(&answerPart{ResponseWriter: httptest.NewRecorder(), request: w}, "MEMBER_REFUSED")
+			NoteRefusal(hiding{w}, "HIDDEN")
+			NoteRefusal(httptest.NewRecorder(), "BUFFERED")
+			w.WriteHeader(http.StatusOK)
+		})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+		if got := line(t, logged); strings.Contains(got, " code=") {
+			t.Fatalf("access-log line %q carries a code a part, a hiding layer or a buffer noted", got)
+		}
+	})
+
+	t.Run("a holder of the answer is handed the name and the line names none", func(t *testing.T) {
+		logged := capture(t)
+		var held string
+		Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			holder := &answerHolder{ResponseWriter: w}
+			NoteRefusal(holder, "KEPT_REFUSAL")
+			held = holder.held
+			w.WriteHeader(http.StatusOK)
+		})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+		if held != "KEPT_REFUSAL" {
+			t.Errorf("the holder was handed %q, want KEPT_REFUSAL", held)
+		}
+		if got := line(t, logged); strings.Contains(got, " code=") {
+			t.Fatalf("access-log line %q carries a code its holder did not note", got)
 		}
 	})
 
 	t.Run("the name is cut to 256 bytes", func(t *testing.T) {
 		logged := capture(t)
-		Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			NoteRefusal(r.Context(), strings.Repeat("N", 4*fieldBytes))
+		Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			NoteRefusal(w, strings.Repeat("N", 4*fieldBytes))
 			w.WriteHeader(http.StatusBadGateway)
 		})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 		got := line(t, logged)
@@ -104,11 +133,11 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 		closed, closeClient := context.WithCancel(context.Background())
 		closeClient()
 		response := httptest.NewRecorder()
-		Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			if !MarkClosedByClient(w) {
 				t.Error("MarkClosedByClient = false for a request its client closed")
 			}
-			NoteRefusal(r.Context(), "INTERNAL")
+			NoteRefusal(w, "INTERNAL")
 			w.WriteHeader(http.StatusInternalServerError)
 		})).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(closed))
 		carries(t, line(t, logged), ` status=499 `, ` code=INTERNAL`)
@@ -125,8 +154,8 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 					t.Fatalf("the panic reaching net/http = %v, want http.ErrAbortHandler", recovered)
 				}
 			}()
-			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				NoteRefusal(r.Context(), "STORE_FAILED")
+			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				NoteRefusal(w, "STORE_FAILED")
 				panic(http.ErrAbortHandler)
 			})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 		}()
@@ -134,3 +163,23 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 		carries(t, got, ` status=500 `, ` code=STORE_FAILED aborted=true`)
 	})
 }
+
+// answerPart is a member of the answer of the request whose writer is request (Part), which unwraps
+// to that writer too, so only its being a part keeps its notes off the request's line.
+type answerPart struct {
+	http.ResponseWriter
+	request http.ResponseWriter
+}
+
+func (p *answerPart) PartOf() http.ResponseWriter { return p.request }
+func (p *answerPart) Unwrap() http.ResponseWriter { return p.request }
+
+// answerHolder holds the answer of the request whose writer it wraps (RefusalHolder), which it
+// unwraps to too, so only its holding keeps a note it is handed off the request's line.
+type answerHolder struct {
+	http.ResponseWriter
+	held string
+}
+
+func (h *answerHolder) HoldRefusal(name string)     { h.held = name }
+func (h *answerHolder) Unwrap() http.ResponseWriter { return h.ResponseWriter }

@@ -121,6 +121,16 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("agent-secrets: broker returned %d", e.Status)
 }
 
+// RefusalLogFields is what a refusal's log line may name of the broker's answer
+// (apirefusal.LogFields): its status, and its code where it names one. Body is the broker's words
+// and stays out.
+func (e *Error) RefusalLogFields() []any {
+	if e.Code == "" {
+		return []any{"upstream_status", e.Status}
+	}
+	return []any{"upstream_status", e.Status, "upstream_code", e.Code}
+}
+
 // AccountTokenError is a call that never reached the broker because Dispatch could not read its
 // own ServiceAccount token: the file is missing or unreadable, or holds nothing. It is the reader's
 // own error type, shared with every other call Dispatch makes to the broker, because what is

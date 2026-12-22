@@ -40,10 +40,11 @@
 // query's as_of, or cut=token for the cut of the caller's read-only token. A request served at
 // no cut carries no cut field. The line never carries the time of the cut.
 //
-// A request answered with a refusal records the refusal's wire name (NoteRefusal): the code field
-// holds the name the response body carries, the one /api/v1 or /api/v2 gives it, and a request
-// answered with anything else carries no code field. It adds no line and changes no byte of any
-// answer.
+// A request answered with a refusal records the refusal's wire name on the writer the refusal is
+// written to (NoteRefusal): the code field holds the name the response body carries, the one
+// /api/v1 or /api/v2 gives it, and a request answered with anything else carries no code field,
+// whatever refusal was written into an answer it did not send: a member of a read of several
+// records (Part) or a buffer. It adds no line and changes no byte of any answer.
 //
 // A signed-in person's successful Inbox request names what it did there: how many threads it
 // dismissed (NoteInboxDismissed), the state and the page of a replies read (NoteInboxState,
@@ -814,19 +815,34 @@ func NoteCut(ctx context.Context, source CutSource) {
 	rec.mu.Unlock()
 }
 
-// NoteRefusal records the wire name of the refusal its request is answered with, as the response
-// body names it, so the line carries it as code. The last call wins: a body drain's 413 that
-// replaces a refusal the handler wrote, and an answer a key kept that is replaced by
-// ANSWER_NOT_KEPT, are the codes the line names. A context with no recorder, or one Detached
-// masks, does nothing. The line cuts name to fieldBytes (Clip).
-func NoteRefusal(ctx context.Context, name string) {
-	rec, _ := ctx.Value(callerKey{}).(*recorder)
-	if rec == nil {
-		return
+// NoteRefusal records name, the wire name of a refusal written to w, on the line of the request w
+// answers, so the line carries it as code. It follows each layer's Unwrap to the request's
+// recorder, as MarkClosedByClient does. A Part records nothing, since a part's answer is a member
+// of its request's answer and not that answer, and nor does a writer this package did not wrap
+// and that hides what it wraps (a buffer, httptest.ResponseRecorder), whose answer is not sent as
+// the request's. A RefusalHolder is handed the name and the walk goes no further. The last call
+// wins: a body drain's 413 that replaces a refusal the handler wrote, and an answer a key kept that
+// is replaced by ANSWER_NOT_KEPT, are the codes the line names. The line cuts name to fieldBytes
+// (Clip).
+func NoteRefusal(w http.ResponseWriter, name string) {
+	for {
+		switch layer := w.(type) {
+		case *recorder:
+			layer.mu.Lock()
+			layer.refusal = name
+			layer.mu.Unlock()
+			return
+		case Part:
+			return
+		case RefusalHolder:
+			layer.HoldRefusal(name)
+			return
+		case interface{ Unwrap() http.ResponseWriter }:
+			w = layer.Unwrap()
+		default:
+			return
+		}
 	}
-	rec.mu.Lock()
-	rec.refusal = name
-	rec.mu.Unlock()
 }
 
 // NoteInboxDismissed records how many Inbox threads its request dismissed, as inbox_dismissed; 0
@@ -952,6 +968,16 @@ func NoteInboxQuoted(ctx context.Context, n int) {
 // parts and the request's handler marks the request itself once every part is done.
 type Part interface {
 	PartOf() http.ResponseWriter
+}
+
+// RefusalHolder is a writer that keeps the answer written to it rather than sending it as it
+// comes, and sends it later or answers its request in another form. NoteRefusal hands it the name
+// of a refusal written to it (HoldRefusal) and goes no further, so a request's line names only a
+// refusal it is sent: the holder notes the name on the writer it sends the held answer to when it
+// sends it (api.keyedAnswer, whose answer a key keeps first), or notes none where its caller sends
+// an answer of its own, whose write notes what it sends (api.errorAnswer).
+type RefusalHolder interface {
+	HoldRefusal(name string)
 }
 
 // closedRecorder is the recorder of the request w answers where that request's client closed it,
@@ -1300,11 +1326,12 @@ const (
 
 	// fieldCode is the wire name of the refusal the request was answered with (NoteRefusal), the
 	// name the response body's code member carries: the /api/v1 name on a /api/v1 request, the
-	// /api/v2 name on a /api/v2 request. A request answered with a success has none. The last
-	// refusal written names it: the 413 REQUEST_TOO_LARGE the body drain answers in place of a
-	// refusal the handler wrote, and the ANSWER_NOT_KEPT that answers a repeat whose first answer
-	// a key did not keep, name themselves, and a repeat a key answers with a kept refusal names the
-	// kept body's code. A 499 line and an aborted line keep it. It adds no line.
+	// /api/v2 name on a /api/v2 request. A request answered with a success has none, whatever
+	// refusal a member of its answer carries. The last refusal written to its answer names it: the
+	// 413 REQUEST_TOO_LARGE the body drain answers in place of a refusal the handler wrote, and the
+	// ANSWER_NOT_KEPT that answers a repeat whose first answer a key did not keep, name themselves,
+	// and a repeat a key answers with a kept refusal names the kept body's code. A 499 line and an
+	// aborted line keep it. It adds no line.
 	fieldCode = "code"
 
 	// fieldAborted is true only when the handler panics, as an artifact download does if

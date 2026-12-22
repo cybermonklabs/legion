@@ -205,6 +205,17 @@ func (e *RateLimitError) Message() string {
 	return responseMessage([]byte(e.Body))
 }
 
+// RefusalLogFields is what a refusal's log line may name of the limit (apirefusal.LogFields): the
+// status GitHub answered, the wait in milliseconds, the scope where one is named and whether a
+// recorded limit held the request. Body is GitHub's words and stays out.
+func (e *RateLimitError) RefusalLogFields() []any {
+	fields := []any{"upstream_status", e.Status, "rate_limit_wait_ms", e.Wait.Milliseconds()}
+	if e.Scope != "" {
+		fields = append(fields, "rate_limit_scope", e.Scope)
+	}
+	return append(fields, "rate_limit_held", e.Held)
+}
+
 // AsRateLimit is errors.As(err, &limited) collapsed to one line: delivery's reconcile.go,
 // github_prs.go and intake.go each repeated the same three-line var/errors.As idiom at every
 // point a *RateLimitError must be told apart from every other per-item failure.
@@ -402,6 +413,12 @@ func (e *StatusError) Error() string {
 // body that is not JSON or names none (responseMessage).
 func (e *StatusError) Message() string {
 	return responseMessage([]byte(e.Body))
+}
+
+// RefusalLogFields is what a refusal's log line may name of the answer (apirefusal.LogFields): the
+// status GitHub answered. Body is GitHub's words and stays out.
+func (e *StatusError) RefusalLogFields() []any {
+	return []any{"upstream_status", e.Status}
 }
 
 // shownBodyRunes is how many runes of GitHub's text a line or an error shows (ShownBody): the

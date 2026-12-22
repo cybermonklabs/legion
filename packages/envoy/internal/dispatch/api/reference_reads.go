@@ -254,9 +254,10 @@ func referenceReadRefusal(read string) error {
 // that writes a body without a status answers 200, as net/http does. It is an accesslog.Part of the
 // request whose writer is request: a member's read that meets the client's close reads that close
 // from the request, writes its debug line to the request's logger and marks nothing, since members
-// run on goroutines of their own. It has no Unwrap to request, so a route layer inside the member
-// that flushes its own writer (http.ResponseController) never flushes the request's answer
-// mid-read.
+// run on goroutines of their own, and a member's refusal names no code on the request's line
+// (accesslog.NoteRefusal), which reads the 200 the request is answered. It has no Unwrap to
+// request, so a route layer inside the member that flushes its own writer
+// (http.ResponseController) never flushes the request's answer mid-read.
 type readAnswer struct {
 	header  http.Header
 	status  int

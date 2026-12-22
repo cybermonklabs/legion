@@ -6,10 +6,11 @@
 // body with a code and an error member is written through Write, WriteAt or WriteBody, and
 // ErrorBody has one literal, in this package.
 //
-// It is a leaf: it imports the standard library, apicode, accesslog and dispatchwire alone, so
-// packages that cannot call into package api (identity, docs, githubapi, routes) write their
-// refusals through it too. Each writer that answers a request notes the name it wrote on the
-// request's access-log line (accesslog.NoteRefusal), before it writes a byte. The form a refusal
+// It is a leaf: it imports the standard library, apicode, accesslog, dispatchwire and pgx's pgconn
+// alone, so packages that cannot call into package api (identity, docs, githubapi, routes) write
+// their refusals through it too. Each writer notes the name it wrote on the writer it writes to
+// (accesslog.NoteRefusal), before it writes a byte, so a request's access-log line names the
+// refusal the request is sent and none written into an answer it is not sent. The form a refusal
 // is written in is the caller's to name (Form), since this package reads no mount.
 package apirefusal
 
@@ -163,9 +164,7 @@ func respond(w http.ResponseWriter, r *http.Request, form Form, code apicode.Cod
 		}
 	}
 	checkDeclared(r, rendered)
-	if r != nil {
-		accesslog.NoteRefusal(r.Context(), name)
-	}
+	accesslog.NoteRefusal(w, name)
 	if recorder, ok := w.(CodeRecorder); ok {
 		recorder.RecordRefusalCode(rendered, renderedCallStatus)
 	}
@@ -334,15 +333,13 @@ func Render(form Form, code apicode.Code, message string) (int, []byte) {
 	return status, body
 }
 
-// Relay answers r with a body another process rendered (Render) and the status it rendered it
-// with, as it is: the bytes are written unchanged under a JSON Content-Type. It takes no code, so
-// no declared set can check what it writes; the errorbody analyzer allows it in the one function
-// that forwards a peer's acknowledgement of a test hook. The request's access-log line names the
-// body's top-level code string, read once and ignored when the body holds none.
-func Relay(w http.ResponseWriter, r *http.Request, status int, body []byte) {
-	if r != nil {
-		NoteBodyCode(r, body)
-	}
+// Relay answers with a body another process rendered (Render) and the status it rendered it with,
+// as it is: the bytes are written unchanged under a JSON Content-Type. It takes no code, so no
+// declared set can check what it writes; the errorbody analyzer allows it in the one function that
+// forwards a peer's acknowledgement of a test hook. The access-log line of the request w answers
+// names the body's top-level code string, read once and ignored when the body holds none.
+func Relay(w http.ResponseWriter, status int, body []byte) {
+	NoteBodyCode(w, body)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if _, err := w.Write(body); err != nil {
@@ -350,16 +347,17 @@ func Relay(w http.ResponseWriter, r *http.Request, status int, body []byte) {
 	}
 }
 
-// NoteBodyCode names on r's access-log line the code body carries, for an answer sent from bytes
-// another writer made: a body relayed from a peer process (Relay) or a kept refusal replayed from
-// its idempotency key. The code is the top-level code string of body; a body with no code string,
-// or none that decodes, is noted as no refusal.
-func NoteBodyCode(r *http.Request, body []byte) {
+// NoteBodyCode names the code body carries on the access-log line of the request w answers, as a
+// writer of this package notes the code it writes (accesslog.NoteRefusal), for an answer sent to w
+// from bytes another writer made: a body relayed from a peer process (Relay) or a kept refusal
+// replayed from its idempotency key. The code is the top-level code string of body; a body with no
+// code string, or none that decodes, is noted as no refusal.
+func NoteBodyCode(w http.ResponseWriter, body []byte) {
 	var stored struct {
 		Code string `json:"code"`
 	}
 	if json.Unmarshal(body, &stored) == nil && stored.Code != "" {
-		accesslog.NoteRefusal(r.Context(), stored.Code)
+		accesslog.NoteRefusal(w, stored.Code)
 	}
 }
 

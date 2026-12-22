@@ -24,11 +24,12 @@ import (
 var lineCode = regexp.MustCompile(` code=(\S+)(?: |$)`)
 
 // A refusal's access-log line names the wire name its body carries, after the four timings: the
-// v1 name on a /api/v1 request and the v2 name on a /api/v2 request, the name a kept replay of a
-// refusal stores, ANSWER_NOT_KEPT on the 2xx it keeps the status of, the name of the last answer
-// where a drain's 413 replaces a refusal, a status change's refusal, INTERNAL for an as-of read
-// the writer refuses at its cut, and the name a peer's failed test hook answers. A success names
-// none.
+// v1 name on a /api/v1 request and the v2 name on a /api/v2 request, the name a keyed write's
+// handler refused with and the name a kept replay of that refusal stores, in both versions,
+// ANSWER_NOT_KEPT on the 2xx it keeps the status of, the name of the last answer where a drain's
+// 413 replaces a refusal, a status change's refusal, INTERNAL for an as-of read the writer refuses
+// at its cut, and the name a peer's failed test hook answers. A success names none, and nor does a
+// read of several records answered 200 some of whose members their single reads refused.
 func TestAnAPIRefusalsLineNamesTheWireCode(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	rule := newRuleRig(t, true)
@@ -100,17 +101,42 @@ func TestAnAPIRefusalsLineNamesTheWireCode(t *testing.T) {
 		}
 	})
 
-	t.Run("a kept refusal replayed names the code it stored", func(t *testing.T) {
-		send := func() *httptest.ResponseRecorder {
-			return keyedRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": ruleProject}, "alice", "line-kept-refusal")
+	t.Run("a keyed write's refusal and its replay name the code the key kept", func(t *testing.T) {
+		for _, version := range []string{"v1", "v2"} {
+			send := func() *httptest.ResponseRecorder {
+				return keyedRequest(t, handler, http.MethodPost, "/api/"+version+"/issues", map[string]any{"project": ruleProject}, "alice", "line-kept-refusal-"+version)
+			}
+			first, firstLine := answered(t, send)
+			namesCode(t, first, firstLine, http.StatusBadRequest, "INVALID_ISSUE")
+			again, againLine := answered(t, send)
+			if !replayed(again) || again.Body.String() != first.Body.String() {
+				t.Fatalf("%s: the repeat was not the first refusal's replay: %d %s", version, again.Code, again.Body.String())
+			}
+			namesCode(t, again, againLine, http.StatusBadRequest, "INVALID_ISSUE")
 		}
-		first, firstLine := answered(t, send)
-		namesCode(t, first, firstLine, http.StatusBadRequest, "INVALID_ISSUE")
-		again, againLine := answered(t, send)
-		if !replayed(again) || again.Body.String() != first.Body.String() {
-			t.Fatalf("the repeat was not the first refusal's replay: %d %s", again.Code, again.Body.String())
+	})
+
+	t.Run("a read of several records answered 200 names no code its members were refused with", func(t *testing.T) {
+		reads := []string{
+			"/api/v1/issues/NOPE-1/summary",
+			"/api/v1/issues/" + parent,
+			"/api/v1/issues/" + parent + "/summary",
 		}
-		namesCode(t, again, againLine, http.StatusBadRequest, "INVALID_ISSUE")
+		for _, version := range []string{"v1", "v2"} {
+			response, line := answered(t, func() *httptest.ResponseRecorder {
+				return dispatchRequest(t, handler, http.MethodGet, referenceReadsOf(version, reads...), nil, "alice")
+			})
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s: the read of several records answered %d %s", version, response.Code, response.Body.String())
+			}
+			members := decodeBody[page[referenceRead]](t, response).Items
+			if len(members) != len(reads) || members[0].Status != http.StatusNotFound || members[1].Status != http.StatusBadRequest || members[2].Status != http.StatusOK {
+				t.Fatalf("%s: the members are %+v, want a 404, a 400 INVALID_QUERY and a 200", version, members)
+			}
+			if !strings.Contains(line, " status=200 ") || strings.Contains(line, " code=") {
+				t.Errorf("%s: access-log line %q names a member's code on the request's 200", version, line)
+			}
+		}
 	})
 
 	t.Run("ANSWER_NOT_KEPT names itself on the 2xx status it keeps", func(t *testing.T) {

@@ -477,7 +477,7 @@ func (s *server) runTestHookEverywhere(w http.ResponseWriter, r *http.Request, c
 		WriteJSON(w, http.StatusOK, testHookOK{OK: true})
 		return
 	}
-	apirefusal.Relay(w, r, status, body)
+	apirefusal.Relay(w, status, body)
 }
 
 // runTestHook is a hook's local action on this process, answering 200 or the status and body a

@@ -474,7 +474,7 @@ func (s *server) logHandlerError(r *http.Request, level slog.Level, message stri
 var handlerErrorWriters = map[string]bool{}
 
 func init() {
-	for _, writer := range []any{
+	forwarding := []any{
 		(*server).writeHandlerError,
 		(*server).writeAuthenticationError,
 		(*server).writeClaimError,
@@ -491,9 +491,13 @@ func init() {
 		(*server).refuseStatusChangeKey,
 		(*server).refuseKeyed,
 		(*server).refusePriorityWrite,
-	} {
+	}
+	for _, writer := range forwarding {
 		handlerErrorWriters[runtime.FuncForPC(reflect.ValueOf(writer).Pointer()).Name()] = true
 	}
+	// A refusal's own log line names the caller of each of these too (apirefusal.CallerSite), and
+	// the caller of the three writers that pass a refusal straight on to apirefusal.
+	apirefusal.Forwards(append(forwarding, writeError, writeErrorAt, writeVersionedError)...)
 }
 
 // handlerSite returns the function and line that handed an error to the forwarding helpers.
@@ -558,6 +562,11 @@ func (a *errorAnswer) WriteHeader(status int)      { a.status = status }
 func (a *errorAnswer) RecordRefusalCode(code apicode.Code, callStatus int) {
 	a.code, a.callStatus = code, callStatus
 }
+
+// HoldRefusal notes nothing on the request's line, so that it implements accesslog.RefusalHolder:
+// the answer is not sent as written, and the caller's own write of the answer it sends notes that
+// answer's code.
+func (a *errorAnswer) HoldRefusal(string) {}
 
 // Unwrap is the request's writer (outer), nil where errorAnswer answers for no request.
 func (a *errorAnswer) Unwrap() http.ResponseWriter { return a.outer }
