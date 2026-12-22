@@ -867,3 +867,186 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 		}
 	}
 }
+
+// A role send whose forward went out unacknowledged may have stored the message for that holder,
+// so the send is answered 503 maybe_stored however a later pass ends: here the next pass resolves a
+// holder whose longer agent subject leaves the relay frame less room than the message takes, which
+// for a send with no earlier forward is the 413 (bus.Client.RelayFrameTooLarge), and the send
+// answers maybe_stored, not 413, and makes no forward to that holder. The controls: the same
+// message reaches the first holder (200), and a send of it to the second holder with no earlier
+// forward is the 413.
+func TestARoleSendWhoseEarlierForwardMayBeStoredIsMaybeStoredAheadOfALaterSizeRefusal(t *testing.T) {
+	t.Parallel()
+	rig := newKnownSessionRig(t)
+	withPublishRoute(t, rig.deps)
+	maxPayload := int(rig.harness.client.Conn.MaxPayload())
+	const role = "rf"
+	const first = "ses_rf_first"
+	const longer = "ses_rf_second_holder_whose_agent_subject_is_longer"
+	for _, sessionID := range []string{first, longer} {
+		startSessionStandIn(t, rig.url, sessionID, answerDone)
+		rig.register(t, sessionID, nil)
+	}
+	grantRoleClaim(t, rig.mux, first, role, "", false)
+	// Armed, every forward goes out unacknowledged (bus.ErrUnacknowledged), and the first moves
+	// the role to the longer holder, which the send's next pass resolves.
+	forward := rig.deps.delivery.forwardRole
+	var mu sync.Mutex
+	armed, moved := false, false
+	var forwarded []string
+	rig.deps.delivery.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !armed {
+			return forward(ctx, subject, item, msgID, timeout, keep)
+		}
+		forwarded = append(forwarded, subject)
+		if !moved {
+			moved = true
+			if _, err := rig.deps.registry.SetRole(longer, "test-machine", role, false); err != nil {
+				t.Errorf("give role %s to %s: %v", role, longer, err)
+			}
+		}
+		return nil, fmt.Errorf("%w: nats: connection closed", bus.ErrUnacknowledged)
+	}
+	call := func(t *testing.T, text string) *httptest.ResponseRecorder {
+		t.Helper()
+		return inventoryMessageCall(t, rig.mux, "publish", map[string]any{"topic": contracts.RoleTopicPrefix + role, "message": text}, false, "")
+	}
+	calibration := strings.Repeat("m", 512)
+	if answer := call(t, calibration); answer.Code != http.StatusOK {
+		t.Fatalf("calibration: status %d, want 200; body %.400s", answer.Code, answer.Body.String())
+	}
+	stored := inventoryLastStored(t, rig.harness.client, contracts.LegacyAgentSubject(first))
+	overhead := len(stored.Data) - len(calibration)
+	headerBytes := inventoryMessageBytes(&natsgo.Msg{Header: stored.Header})
+	room := func(sessionID string) int {
+		return maxPayload - bus.RelayFrameHeaderBytes(contracts.LegacyAgentSubject(sessionID))
+	}
+	data := room(longer) + 1
+	if data > room(first) || data+headerBytes > maxPayload {
+		t.Fatalf("UNKNOWN: a forward of %d bytes must fit %s's relay room %d and the max payload %d under its %d header bytes, and not %s's relay room %d",
+			data, first, room(first), maxPayload, headerBytes, longer, room(longer))
+	}
+	text := strings.Repeat("m", data-overhead)
+	if answer := call(t, text); answer.Code != http.StatusOK {
+		t.Fatalf("control: a forward of %d bytes to %s answered %d, want 200: it fits that holder's frame; body %.400s", data, first, answer.Code, answer.Body.String())
+	}
+	mu.Lock()
+	armed = true
+	mu.Unlock()
+	answer := call(t, text)
+	mu.Lock()
+	armed = false
+	sent := slices.Clone(forwarded)
+	mu.Unlock()
+	var body listenerwire.APIError
+	_ = json.Unmarshal(answer.Body.Bytes(), &body)
+	if answer.Code != http.StatusServiceUnavailable || body.Code != listenerwire.CodeMaybeStored {
+		t.Fatalf("a send whose first forward went out unacknowledged answered %d with code %q (%.400s), want 503 %s: that forward may still reach %s",
+			answer.Code, body.Code, answer.Body.String(), listenerwire.CodeMaybeStored, first)
+	}
+	if !strings.Contains(answer.Body.String(), longer) {
+		t.Fatalf("the answer %.400s names no %s: the send did not reach the holder whose frame has no room, so it proves nothing", answer.Body.String(), longer)
+	}
+	if want := []string{contracts.LegacyAgentSubject(first)}; !slices.Equal(sent, want) {
+		t.Fatalf("the send forwarded to %v, want once to %s and never to %s, whose frame does not fit", sent, want[0], longer)
+	}
+	if answer := call(t, text); answer.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("control: the same message to %s with no earlier forward answered %d, want 413; body %.400s", longer, answer.Code, answer.Body.String())
+	}
+}
+
+// A role send's uncertainty is kept for the rest of the send: holder A's forward ends while an
+// earlier forward under its message id is still in process (errEarlierAttemptInProcess), which the
+// stream may yet store; holder B's forward is definitely unsent (no responders), which settles
+// nothing of A's; and holder C, whose longer agent subject leaves the relay frame less room than
+// the message takes, is refused that frame. The send answers 503 maybe_stored, not 413, and makes
+// no forward to C. The controls: the same message reaches A alone (200), and a send of it to C with
+// no earlier forward is the 413.
+func TestARoleSendKeepsAnInProcessForwardsUncertaintyPastALaterUnsentOne(t *testing.T) {
+	t.Parallel()
+	rig := newKnownSessionRig(t)
+	withPublishRoute(t, rig.deps)
+	maxPayload := int(rig.harness.client.Conn.MaxPayload())
+	const role = "rf3"
+	const a, b = "ses_rf3_a", "ses_rf3_b"
+	const c = "ses_rf3_c_holder_with_the_longest_subject"
+	for _, sessionID := range []string{a, b, c} {
+		startSessionStandIn(t, rig.url, sessionID, answerDone)
+		rig.register(t, sessionID, nil)
+	}
+	grantRoleClaim(t, rig.mux, a, role, "", false)
+	// Armed, the forward to A ends in process and moves the role to B; the forward to B is
+	// unsent and moves the role to C; any other forward is unsent too, and recorded.
+	forward := rig.deps.delivery.forwardRole
+	var mu sync.Mutex
+	armed := false
+	var forwarded []string
+	rig.deps.delivery.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !armed {
+			return forward(ctx, subject, item, msgID, timeout, keep)
+		}
+		forwarded = append(forwarded, subject)
+		move := func(to string) {
+			if _, err := rig.deps.registry.SetRole(to, "test-machine", role, false); err != nil {
+				t.Errorf("give role %s to %s: %v", role, to, err)
+			}
+		}
+		switch subject {
+		case contracts.LegacyAgentSubject(a):
+			move(b)
+			return nil, fmt.Errorf("forward to %s: %w", subject, errEarlierAttemptInProcess)
+		case contracts.LegacyAgentSubject(b):
+			move(c)
+		}
+		return nil, fmt.Errorf("forward to %s: %w", subject, natsgo.ErrNoResponders)
+	}
+	call := func(t *testing.T, text string) *httptest.ResponseRecorder {
+		t.Helper()
+		return inventoryMessageCall(t, rig.mux, "publish", map[string]any{"topic": contracts.RoleTopicPrefix + role, "message": text}, false, "")
+	}
+	calibration := strings.Repeat("m", 512)
+	if answer := call(t, calibration); answer.Code != http.StatusOK {
+		t.Fatalf("calibration: status %d, want 200; body %.400s", answer.Code, answer.Body.String())
+	}
+	stored := inventoryLastStored(t, rig.harness.client, contracts.LegacyAgentSubject(a))
+	overhead := len(stored.Data) - len(calibration)
+	headerBytes := inventoryMessageBytes(&natsgo.Msg{Header: stored.Header})
+	room := func(sessionID string) int {
+		return maxPayload - bus.RelayFrameHeaderBytes(contracts.LegacyAgentSubject(sessionID))
+	}
+	data := room(c) + 1
+	if data > room(a) || data > room(b) || data+headerBytes > maxPayload {
+		t.Fatalf("UNKNOWN: a forward of %d bytes must fit the relay rooms of %s (%d) and %s (%d) and the max payload %d under its %d header bytes, and not %s's relay room %d",
+			data, a, room(a), b, room(b), maxPayload, headerBytes, c, room(c))
+	}
+	text := strings.Repeat("m", data-overhead)
+	if answer := call(t, text); answer.Code != http.StatusOK {
+		t.Fatalf("control: a forward of %d bytes to %s answered %d, want 200: it fits that holder's frame; body %.400s", data, a, answer.Code, answer.Body.String())
+	}
+	mu.Lock()
+	armed = true
+	mu.Unlock()
+	answer := call(t, text)
+	mu.Lock()
+	armed = false
+	sent := slices.Clone(forwarded)
+	mu.Unlock()
+	var body listenerwire.APIError
+	_ = json.Unmarshal(answer.Body.Bytes(), &body)
+	if answer.Code != http.StatusServiceUnavailable || body.Code != listenerwire.CodeMaybeStored {
+		t.Fatalf("a send whose forward to %s ended in process and whose forward to %s was unsent answered %d with code %q (%.400s), want 503 %s: the forward in process before %s's may still be stored",
+			a, b, answer.Code, body.Code, answer.Body.String(), listenerwire.CodeMaybeStored, a)
+	}
+	// A send that never resolved C would have forwarded to B again: the two forwards alone say
+	// the third pass resolved C and was refused its frame.
+	if want := []string{contracts.LegacyAgentSubject(a), contracts.LegacyAgentSubject(b)}; !slices.Equal(sent, want) {
+		t.Fatalf("the send forwarded to %v, want once to %s, once to %s and never to %s, whose frame does not fit", sent, want[0], want[1], c)
+	}
+	if answer := call(t, text); answer.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("control: the same message to %s with no earlier forward answered %d, want 413; body %.400s", c, answer.Code, answer.Body.String())
+	}
+}
