@@ -111,11 +111,11 @@ func routed(t *testing.T, event model.Event, destination, dedupeKey string) []by
 // message Dispatch's client builds), with role as its role mark when the send is for a role.
 func sent(t *testing.T, event model.Event, delivery map[string]any, key, role string) []byte {
 	t.Helper()
-	return sentTo(t, payloadSession, event, delivery, key, role)
+	return edgeDispatchPayloadTo(t, payloadSession, event, delivery, key, role)
 }
 
-// sentTo is sent to session.
-func sentTo(t *testing.T, session string, event model.Event, delivery map[string]any, key, role string) []byte {
+// edgeDispatchPayloadTo is sent to session.
+func edgeDispatchPayloadTo(t *testing.T, session string, event model.Event, delivery map[string]any, key, role string) []byte {
 	t.Helper()
 	frame := payloadJSON(t, struct {
 		Event    model.Event `json:"event"`
