@@ -1,7 +1,6 @@
 package leakguard
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -10,11 +9,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The tests of how the guard reads a child's two streams: gh's REST read of a visibility
@@ -320,39 +317,12 @@ func TestAGhReadStoppedByItsBoundNamesWhatGhSaid(t *testing.T) {
 	const line = "invented: the TLS handshake with api.github.com has not finished"
 	written := filepath.Join(t.TempDir(), "written")
 	rig := newTransportRig(t, printsToStderr(line)+": >"+shQuote(written)+"\nexec sleep 86400\n", noGraphQL, curlAnswers("private"), answersTheRefs)
-	passes := make(chan func(cause error), 1)
-	rig.guard.ghReadDeadline = func(parent context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
-		ctx, pass, cancel := testwait.StandInDeadline(parent)
-		passes <- pass
-		return ctx, cancel
-	}
-	var err error
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_, err = rig.guard.ghVisibility(bound(t), theRepo)
-	}()
-	pass := testwait.Until(t, "the guard's bound on gh's REST read", func() (func(cause error), bool) {
-		select {
-		case <-done:
-			t.Fatalf("the read answered %v before it made its bound", err)
-		case got := <-passes:
-			return got, true
-		default:
-		}
-		return nil, false
-	})
-	testwait.Until(t, "the stand-in gh's line on standard error", func() (error, bool) {
-		select {
-		case <-done:
-			t.Fatalf("the read answered %v before the stand-in gh wrote its line", err)
-		default:
-		}
-		_, statErr := os.Stat(written)
-		return statErr, statErr == nil
-	})
-	pass(nil)
-	testwait.Receive(t, "the REST read whose gh never answers", done)
+	made := holdGhReadBound(rig)
+	read := startRead(func() (Visibility, error) { return rig.guard.ghVisibility(bound(t), theRepo) })
+	held := read.heldBound(t, made)
+	read.written(t, "the stand-in gh's line on standard error", written)
+	held.pass(nil)
+	_, err := read.answer(t, "the REST read whose gh never answers")
 	var unreached *transportError
 	if !errors.As(err, &unreached) {
 		t.Fatalf("the read = %v, want gh's stop by the guard's own bound as a transport failure", err)
