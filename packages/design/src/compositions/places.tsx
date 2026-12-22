@@ -39,7 +39,7 @@ export interface NoticeValue {
 
 const STATUS_TONES: Readonly<Record<StatusTone, string>> = {
   muted: "text-text-muted",
-  attention: "text-attention",
+  attention: "text-attention-text",
   progress: "text-progress",
   success: "text-success",
   danger: "text-danger",
