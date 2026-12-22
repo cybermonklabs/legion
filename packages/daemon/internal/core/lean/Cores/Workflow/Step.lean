@@ -281,12 +281,69 @@ def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (rea
     return tellEnded st ended
   return enterReady st t step claim movedBack carried reason ended false default
 
+/-- An early step whose last recorded completion failed. -/
+def failedEarly (s : State) (t : Task) (place : Int64) : Bool :=
+  let row := rowAt s.rows t.id place (stepAt t place).1.role
+  row.completed != 0 && row.verdict == VerdictFail
+
+/-- A completed last step and a non-return entry distinguish a run again from the first run. -/
+def rerunning (s : State) (t : Task) : Bool :=
+  if !earlyAttesting s t t.«at» then false
+  else
+    let last := stepCount t
+    if (rowAt s.rows t.id last (stepAt t last).1.role).completed == 0 then false
+    else
+      let (run, ok) := latestRunAt s.runs t.id t.«at»
+      ok && !run.movedBack
+
+/-- The first early step that failed or left evidence other than a pass at the current head. -/
+def rerunOwed (s : State) (t : Task) : Int64 := Id.run do
+  for i in [1:(lastImplementation t).toNatClampNeg] do
+    let place := Int64.ofNat i
+    if !earlyAttesting s t place then
+      continue
+    if failedEarly s t place then
+      return place
+    let (a, ok) := evidenceOf s.evidence t.id t.id place
+    if ok && (a.sourceHead != t.passedHead || a.verdict != VerdictPass) then
+      return place
+  return 0
+
+/-- Run the next owed early step at the passed head, or put a finished rerun back at the last step. -/
+def rerunEarly (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice)
+    (worked : StepRecord) : Bool × Stepping := Id.run do
+  let mut st := st
+  let mut t := st.s.tasks.getD ti default
+  let last := stepCount t
+  let again := rerunning st.s t
+  if !again && (t.«at» != last || !implements t || !st.s.attests) then
+    return (false, st)
+  if !again then
+    st := (recordPassHead st ti).2
+    t := st.s.tasks.getD ti default
+  let owed := rerunOwed st.s t
+  if owed == 0 then
+    if again then
+      st := mootOwed st (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted
+      t := { t with «at» := last, wait := "" }
+      st := { st with s.tasks := putTask st.s.tasks ti t }
+    return (false, st)
+  st := mootOwed st (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted
+  t := { t with «at» := owed, wait := "" }
+  st := { st with s.tasks := putTask st.s.tasks ti t }
+  st := enter st t false carried (rerunWords t.passedHead) ended
+  return (true, (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2)
+
 /-- Go's `moveOn`: the run of the step it left ends as `worked` says, passed unless the caller named
 another result. A task that moves on, or finishes past its last place, leaves its place: each start still owed to it
 there is mooted, no longer wanted, before the move writes it (LEGION's decision of 2026-12-19 04:37:14Z, #10082
-design row 3: no obligation outlives its task's standing). -/
+design row 3: no obligation outlives its task's standing). The last step or an early step's run again
+first passes through `rerunEarly`. -/
 def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
+  let (reran, st) := rerunEarly st ti carried ended worked
+  if reran then
+    return st
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
   let (held, st) := passAttested st ti
   if held then
@@ -412,12 +469,6 @@ def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Step
     task := t.id, place := t.«at», reviewHead := row.decision.head, reviewBody := row.decision.body } carried
   return (true, st)
 
-/-- Go's `goesOn`: a failed self-attesting step with no earlier implementation goes on
-when the report names no return place. -/
-def goesOn (s : State) (t : Task) (returnTo : Int64) : Bool :=
-  s.attests && returnTo == 0 && implements t && isStepPlace t t.«at» &&
-    (stepAt t t.«at»).1.attests && returnTarget t == 0
-
 /-- Go's `returnPlace`: the place a fail of `t`'s step returns the work to: `returnTo` where the report
 names a step; else the first step before it of the type implementation (`returnTarget`); else the step
 itself, which runs again if it does not go on. -/
@@ -427,10 +478,14 @@ def returnPlace (t : Task) (returnTo : Int64) : Int64 :=
     let target := returnTarget t
     if target != 0 then target else t.«at»
 
-/-- Go's `returnWork`. A return to another place than the task's leaves its place: each start still owed to it there
-is mooted, no longer wanted, before the return writes it (`leftFrom`). A step that goes on moots its old place
-and enters the next one without counting a return. A step run again at its own place leaves nothing; its entry
-withdraws the start owed there as any entry does. -/
+/-- A failure without an explicit target may go on if its early attesting place is its own fallback. -/
+def goesOn (s : State) (t : Task) (returnTo target : Int64) : Bool :=
+  s.attests && returnTo == 0 && target == t.«at» && implements t && isStepPlace t t.«at» &&
+    (stepAt t t.«at»).1.attests
+
+/-- Go's `returnWork`: stamp a failed early row so the last step's pass runs it again. A first
+failure can go on without counting a return; a rerun failure goes back to the last implementation.
+A move to a different place moots the old place, and any move clears the task's wait. -/
 def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
@@ -441,21 +496,28 @@ def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff)
     return st
   let mut st := st
   let mut t := st.s.tasks.getD ti default
-  if goesOn st.s t returnTo then
-    st := mootOwed st (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted
-    t := { t with wait := "", «at» := t.«at» + 1 }
-    st := { st with s.tasks := putTask st.s.tasks ti t }
-    st := enter st t false carried reason ended
-    return (emit st { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultFailed } }).2
-  let target := returnPlace t returnTo
+  let mut target := returnPlace t returnTo
   if target == 0 then
     return st
+  if earlyAttesting st.s t t.«at» then
+    let row := rowAt st.s.rows t.id t.«at» (stepAt t t.«at»).1.role
+    if row.verdict != VerdictFail then
+      st := { st with s.rows := putRow st.s.rows { row with verdict := VerdictFail } }
+  let again := returnTo == 0 && rerunning st.s t
+  let back := again || !goesOn st.s t returnTo target
+  if again then
+    target := lastImplementation t
+  else if !back then
+    target := t.«at» + 1
   st := leftFrom st t target
   t := { t with wait := "" }
-  let worked := { worked with result := ResultFailed, returnedTo := target }
-  t := { t with «at» := target, pass := t.pass + 1 }
+  let mut worked := { worked with result := ResultFailed }
+  if back then
+    worked := { worked with returnedTo := target }
+    t := { t with pass := t.pass + 1 }
+  t := { t with «at» := target }
   st := { st with s.tasks := putTask st.s.tasks ti t }
-  st := enter st t true carried reason ended
+  st := enter st t back carried reason ended
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 
@@ -1125,7 +1187,7 @@ def releaseHeldRetro (st : Stepping) : Stepping := Id.run do
 
 /-- Go's `joinCarried` (`settle.go`). -/
 def joinCarried (st : Stepping) : Stepping := Id.run do
-  if st.s.lingers then
+  if st.s.lingers || st.s.outOfWorkflow then
     return st
   let mut st := st
   for ti in [0:st.s.tasks.length] do
