@@ -67,8 +67,9 @@ func (p CarrierPath) Carrier() PullRequest {
 
 // CarrierPaths is each path of recorded merges that could carry merge, an issue's own merge into
 // another issue's branch, on (CarrierPath): the merged pull requests of merge's repository, under
-// either name of a rename pair (PullRequestRowsOnBranchUnder), from merge's base, walked through each
-// one that merged into another issue's branch to the merges of its base in turn, each branch once.
+// either name of a rename pair (PullRequestRowsOnBranchUnder), walked through the bases they
+// merged into. Different merges into one base can carry different work, so a path may not rule
+// out another path to the same branch before GitHub compares their commits.
 // The order is the carrier's merge time, then its number, so the earliest carrier a proof names is
 // the one the close reads; GitHub's comparisons, not this order, decide which path carries the
 // merge (ProvenCarrier).
@@ -76,36 +77,54 @@ func CarrierPaths(ctx context.Context, records Store, renames ghrepo.Renames, tx
 	if merge.Repo == "" || merge.Base == "" {
 		return nil, nil
 	}
-	type step struct {
+	type arrival struct {
 		branch string
-		path   CarrierPath
+		merge  string
 	}
-	seen := map[string]bool{merge.Base: true}
+	active := make(map[arrival]bool)
+	rowsByBranch := make(map[string][]PullRequest)
+	var path CarrierPath
 	var paths []CarrierPath
-	for frontier := []step{{branch: merge.Base}}; len(frontier) > 0; {
-		at := frontier[0]
-		frontier = frontier[1:]
-		if joined := claim.JoinedBranch(at.branch); joined != at.branch && !seen[joined] {
-			seen[joined] = true
-			frontier = append(frontier, step{branch: joined, path: at.path})
+	var walk func(arrival) error
+	walk = func(at arrival) error {
+		if active[at] {
+			return nil
 		}
-		rows, err := PullRequestRowsOnBranchUnder(ctx, records, renames, tx, merge.Repo, at.branch)
-		if err != nil {
-			return nil, err
+		active[at] = true
+		defer delete(active, at)
+
+		if joined := claim.JoinedBranch(at.branch); joined != at.branch {
+			if err := walk(arrival{branch: joined, merge: at.merge}); err != nil {
+				return err
+			}
+		}
+		rows, cached := rowsByBranch[at.branch]
+		if !cached {
+			var err error
+			rows, err = PullRequestRowsOnBranchUnder(ctx, records, renames, tx, merge.Repo, at.branch)
+			if err != nil {
+				return err
+			}
+			rowsByBranch[at.branch] = rows
 		}
 		for _, row := range rows {
 			if row.State != PullRequestMerged || row.MergeSHA == "" || row.Base == "" {
 				continue
 			}
-			path := append(slices.Clone(at.path), row)
-			switch {
-			case !row.MergedIntoIssueBase:
-				paths = append(paths, path)
-			case !seen[row.Base]:
-				seen[row.Base] = true
-				frontier = append(frontier, step{branch: row.Base, path: path})
+			path = append(path, row)
+			if row.MergedIntoIssueBase {
+				if err := walk(arrival{branch: row.Base, merge: row.MergeSHA}); err != nil {
+					return err
+				}
+			} else {
+				paths = append(paths, slices.Clone(path))
 			}
+			path = path[:len(path)-1]
 		}
+		return nil
+	}
+	if err := walk(arrival{branch: merge.Base, merge: merge.SHA}); err != nil {
+		return nil, err
 	}
 	slices.SortStableFunc(paths, func(a, b CarrierPath) int {
 		return cmp.Or(a.Carrier().MergedAt.Compare(b.Carrier().MergedAt), cmp.Compare(a.Carrier().Number, b.Carrier().Number))
