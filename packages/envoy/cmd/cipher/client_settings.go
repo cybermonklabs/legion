@@ -80,7 +80,7 @@ func (s *Settings) UnmarshalJSON(data []byte) error {
 	fields := map[string]string{}
 	for name, raw := range members {
 		var value string
-		if settingsFixedNames[name] || json.Unmarshal(raw, &value) != nil {
+		if name == "aws_region" || settingsFixedNames[name] || json.Unmarshal(raw, &value) != nil {
 			continue
 		}
 		fields[name] = value
