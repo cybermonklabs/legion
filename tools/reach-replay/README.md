@@ -32,9 +32,9 @@ to `$HOME/.bazelrc`.
    (`left_out`), and never only the tests whose graph reaches the edited file.
 2. List the population's external tests: `let p = (<population>) in attr(tags, "\bexternal\b", $p)`.
    They are never cached, so they run on every change and are listed apart from the cacheable count.
-3. `base`: `bazel test --config=ci --run_under=/bin/true --keep_going` over the population. Each test
-   builds as for a real run and its test action exits 0 without running the test, so every test's
-   key enters Bazel's action cache.
+3. `base`: `bazel test --config=ci --run_under="$SCRATCH/reach-replay-noop" --keep_going` over the population.
+   Each test builds as for a real run, but the wrapper does not run the test body.
+   When Bazel sets `TEST_SHARD_STATUS_FILE`, the wrapper touches that file so Bazel accepts the shard result.
 4. `base-again`: the same command on the unchanged tree.
 5. For edit `NN` of `EDITS`: make the edit, run (`eNN`), revert it with `git checkout`, run again
    (`rNN`).
@@ -136,8 +136,8 @@ RESULT CHECK <label> <sha> checkout=ok bazel=<version> population-rule=ok|failed
 ## What the count does not see
 
 The replay's command carries none of the inputs that only CI's legs give a test, so a change whose
-reruns come through them is not measured here: `bazel/sh/test-path.sh` (which `--run_under=/bin/true`
-replaces), the option lines a leg writes into its frozen runtime bazelrc (the `LEGION_SERVICE_*`
+reruns come through them is not measured here: `bazel/sh/test-path.sh` (replaced by the replay
+wrapper), the option lines a leg writes into its frozen runtime bazelrc (the `LEGION_SERVICE_*`
 identities and the stamp lines), `LEGION_RUNNER_TOOLS`, the sandbox options setup-bazel adds, and a
 file a CI run executes.
 

@@ -3,10 +3,10 @@
 # makes Bazel run again rather than serve from its cache. README.md gives the inputs, the outputs,
 # the controls and the rule for UNKNOWN; count.py judges each run.
 #
-# The tests run with --run_under=/bin/true: each builds as for a real run and its test action exits
-# 0 without running the test, so a count is of re-keyed test actions, which is what decides a rerun
-# under any cache keyed by them (CI's remote cache is). Bazel's local action cache keeps one key per
-# test, the last one run, so a revert runs again exactly the tests its edit re-keyed.
+# A --run_under wrapper acknowledges sharding without running the test body. The replay then
+# counts re-keyed test actions, which is what decides a rerun under a cache keyed by them.
+# Bazel's local action cache keeps one key per test, the last one run, so a revert runs
+# again exactly the tests its edit re-keyed.
 set -uo pipefail
 SCRATCH=${SCRATCH:-/scratch}
 SRC=$SCRATCH/src
@@ -40,6 +40,16 @@ for pair in $COMMITS; do
 done
 
 mkdir -p "$OUT" "$REPO_CACHE" "$HOME" "$SCRATCH/tmp"
+RUN_UNDER=$SCRATCH/reach-replay-noop
+if [ "${CHECK:-}" != 1 ]; then
+  cat > "$RUN_UNDER" <<'SH' || die "cannot write $RUN_UNDER"
+#!/bin/sh
+if [ -n "${TEST_SHARD_STATUS_FILE:-}" ]; then
+  touch -- "$TEST_SHARD_STATUS_FILE"
+fi
+SH
+  chmod +x "$RUN_UNDER" || die "cannot make $RUN_UNDER executable"
+fi
 # The repository's .bazelrc caps the server's heap at 1 GiB, which the population's graph outgrows.
 # The home rc is read after the workspace rc, so its -Xmx is the one the JVM keeps.
 {
@@ -133,7 +143,7 @@ run_phase() {
   stamp "$label $phase"
   git diff --stat | tail -3
   git diff | head -20
-  bazel test --config=ci --run_under=/bin/true --keep_going --test_output=summary --noshow_progress \
+  bazel test --config=ci --run_under="$RUN_UNDER" --keep_going --test_output=summary --noshow_progress \
     --build_event_json_file="$file.bep.json" --target_pattern_file="$OUT/$label-population.txt" \
     > "$file.log" 2>&1
   echo "$label $phase bazel exit $?"
