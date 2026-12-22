@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // ownersStop is the stop_task of task of issue by the architect of LEGION-208, the tree's root, as
@@ -76,12 +76,13 @@ func TestStoppedOwnerWithUnreadableEndGetsAnIndependentAttester(t *testing.T) {
 		// No exact comparison can recover the stopped run's end.
 		return false, nil
 	}
-	stop, err := intake.ApplyFact(ctx, countedFixturePool(pool), "api", "stop-unreadable-owner", ownersStop(t, root, "a"), engine, admissionStub{})
+	facts := testpg.ForProject(pool)
+	stop, err := intake.ApplyFact(ctx, facts, "api", "stop-unreadable-owner", ownersStop(t, root, "a"), engine, admissionStub{})
 	if err != nil || stop.Refusal != nil || reads != 1 {
 		t.Fatalf("the owner stop returned %+v, %v after %d branch reads; want successful stop after the failed read", stop, err, reads)
 	}
 	var reviewer claim.Agent
-	err = intake.TransactSettling(ctx, store.NewPool(pool), "prepare the stopped owner's test", nil, func(ctx context.Context, tx pgx.Tx, _ func(context.Context, pgx.Tx) error) error {
+	err = intake.TransactSettling(ctx, facts, "prepare the stopped owner's test", nil, func(ctx context.Context, tx pgx.Tx, _ func(context.Context, pgx.Tx) error) error {
 		scope, err := engine.scopeOf(ctx, tx, root, "a")
 		if err != nil {
 			return err

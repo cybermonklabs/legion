@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The plan node written at the gate's opening of a run that takes task attestations carries the
@@ -127,7 +127,7 @@ func TestAttesterChecksJoinedWorkWhileAnotherInputIsBackInImplementation(t *test
 		return slices.Contains(h.Inputs, headEarlier), nil
 	}
 	var assigned claim.Agent
-	err := intake.TransactSettling(ctx, store.NewPool(pool), "prepare the returned-input test", nil, func(ctx context.Context, tx pgx.Tx, _ func(context.Context, pgx.Tx) error) error {
+	err := intake.TransactSettling(ctx, testpg.ForProject(pool), "prepare the returned-input test", nil, func(ctx context.Context, tx pgx.Tx, _ func(context.Context, pgx.Tx) error) error {
 		s, err := engine.scopeOf(ctx, tx, issue, "a")
 		if err != nil {
 			return err

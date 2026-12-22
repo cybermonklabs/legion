@@ -155,7 +155,7 @@ func TestApplyFactReadsBeforeItsTransaction(t *testing.T) {
 func TestAnAttesterHistoryRequestReplaysOutsideTheFactLock(t *testing.T) {
 	t.Parallel()
 	raw := migratedPool(t)
-	pool := store.NewPool(raw)
+	pool := testpg.ForProject(raw)
 	var attempts, reads int
 	handler := handlerFunc(func(ctx context.Context, _ pgx.Tx, _ Fact) (Result, error) {
 		attempts++
