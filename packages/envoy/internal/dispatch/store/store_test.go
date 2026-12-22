@@ -2404,22 +2404,22 @@ func TestMigrateLegionCurrentHoldsTheNewestRowOfEachFieldAlreadyStoredAndKeepsIt
 	}
 }
 
-// legionCurrentChangedAtVersion is 20261222125900_legion_current_changed_at, which gives
+// legionCurrentChangedAtVersion is 20261222150000_legion_current_changed_at, which gives
 // legion_current and legion_observations changed_at and replaces the trigger's function so every
-// insert after it keeps it. 20261222125910_legion_current_changed_at_fill, after it, fills the rows
+// insert after it keeps it. 20261222150010_legion_current_changed_at_fill, after it, fills the rows
 // legion_current held before it.
-const legionCurrentChangedAtVersion = 20261222125900
+const legionCurrentChangedAtVersion = 20261222150000
 
 // The two migrations' files, which a test reads from migrations/ so it runs what ships.
 const (
-	legionCurrentChangedAtFile     = "20261222125900_legion_current_changed_at.up.sql"
-	legionCurrentChangedAtFillFile = "20261222125910_legion_current_changed_at_fill.up.sql"
+	legionCurrentChangedAtFile     = "20261222150000_legion_current_changed_at.up.sql"
+	legionCurrentChangedAtFillFile = "20261222150010_legion_current_changed_at_fill.up.sql"
 )
 
 // TestMigrateLegionCurrentChangedAtIsTheNewestChangeOfEachField: a database that held
-// observations before 20261222125900, a history the intake could write (no row repeats the value
+// observations before 20261222150000, a history the intake could write (no row repeats the value
 // before it: legion's recordObservations and recordEvents write a row only where the value moved),
-// reads after the fill (20261222125910) each field's newest row's moment, its newest change or its
+// reads after the fill (20261222150010) each field's newest row's moment, its newest change or its
 // first sight; and every insert after it moves changed_at only where the value moves or the field
 // is first seen: a first row takes its moment, a moved value takes its row's moment, a repeated
 // value keeps the moment it began at, a row older than the one held moves nothing, a statement that
@@ -2456,7 +2456,7 @@ func TestMigrateLegionCurrentChangedAtIsTheNewestChangeOfEachField(t *testing.T)
 	observe("INFRA-2", "phase", `"reviewing"`, hour(5))
 
 	// Through the fill and no further: a later migration drops the trigger this test writes through.
-	if err := store.MigrateThrough(ctx, 20261222125910); err != nil {
+	if err := store.MigrateThrough(ctx, 20261222150010); err != nil {
 		t.Fatalf("migrate through legion_current's changed_at and its fill: %v", err)
 	}
 	current := func() []string {
@@ -2530,8 +2530,8 @@ func TestMigrateLegionCurrentChangedAtIsTheNewestChangeOfEachField(t *testing.T)
 	}
 }
 
-// TestTheChangedAtFillHoldsOffNoReadOfLegionCurrent: while the fill (20261222125910) runs in its
-// transaction, after its schema migration (20261222125900) committed in a transaction of its own,
+// TestTheChangedAtFillHoldsOffNoReadOfLegionCurrent: while the fill (20261222150010) runs in its
+// transaction, after its schema migration (20261222150000) committed in a transaction of its own,
 // a read of legion_current under a 100 ms statement_timeout answers, the rows as they stood before
 // the fill; and once the fill commits, each row holds its observed_at as its changed_at, the field
 // that moved and the field seen once alike. Control: the two files' statements in one transaction,

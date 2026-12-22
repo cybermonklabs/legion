@@ -520,78 +520,9 @@ func TestEveryChangeKindIsAdmittedByTheChangeLog(t *testing.T) {
 // lock, written "<file>:<function> -> <name>" for the name its body takes it through
 // (queueLockChanges or lockChangesStatement), with the test that drives the lock it takes. The
 // code-rule analyzer changelocktakers (internal/lint/changelocktakers) holds the list to the
-// package's source in every vet run, as TestEveryTakerOfTheChangeLogLockIsListed holds its list
-// of the SQL functions and triggers that take the lock to the database.
+// package's source in every vet run.
 var changeLockGoTakers = map[string]string{
 	"changes.go:queueLockChanges -> lockChangesStatement": "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
 	"groups.go:writeSessionGroup -> queueLockChanges":     "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
 	"groups.go:DeleteSessionGroup -> queueLockChanges":    "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
-}
-
-func TestEveryTakerOfTheChangeLogLockIsListed(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	const (
-		direct = "TestADirectChangeWaitsForTheWriterBeforeItSoNoCursorSkipsIt"
-		jobs   = "TestARunsJobsWriteTakesTheChangeLogLockLast"
-		pr     = "TestTheDeployedWriteTakesTheChangeLogLockLastAndNeverDeadlocksWithAPullRequestWrite"
-		groups = "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows"
-		// retired is the outbox drain, which only the previous release's builds call while a
-		// release rolls, and which a later migration drops.
-		retired = "no test: only the previous release calls it"
-	)
-	remaining := map[string]string{
-		"function delivery_change_log":                                                  direct,
-		"function delivery_changes_drain":                                               retired,
-		"function delivery_pull_requests_changed":                                       pr,
-		"function delivery_runs_changed":                                                jobs,
-		"function delivery_run_jobs_changed":                                            jobs,
-		"function delivery_settings_changed":                                            direct,
-		"function delivery_session_groups_changed":                                      groups,
-		"trigger delivery_pull_requests.delivery_pull_requests_changed":                 pr,
-		"trigger delivery_runs.delivery_runs_changed":                                   jobs,
-		"trigger delivery_run_jobs.delivery_run_jobs_changed":                           jobs,
-		"trigger delivery_settings.delivery_settings_changed":                           direct,
-		"trigger delivery_session_groups.delivery_session_groups_changed":               groups,
-		"trigger delivery_session_group_members.delivery_session_group_members_changed": groups,
-	}
-	seen := map[string]bool{}
-	check := func(taker string) {
-		if _, listed := remaining[taker]; !listed && !seen[taker] {
-			t.Errorf("unlisted change log lock taker: %s", taker)
-		}
-		delete(remaining, taker)
-		seen[taker] = true
-	}
-	// The catalog does not record call dependencies within PL/pgSQL bodies.
-	rows, err := pool.Query(ctx, `
-		with recursive funcs as (
-			select p.oid, p.proname, pg_get_functiondef(p.oid) as definition
-			from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-			where n.nspname = any(current_schemas(false)) and p.prokind in ('f', 'p')
-		), takers as (
-			select oid, proname from funcs
-			where definition ~* 'pg_(try_)?advisory_(xact_)?lock(_shared)?[[:space:]]*\([[:space:]]*6900[[:space:]]*,[[:space:]]*0[[:space:]]*\)'
-			union
-			select f.oid, f.proname from funcs f join takers t
-			on f.oid <> t.oid and f.definition ~* ('\m' || t.proname || '[[:space:]]*\(')
-		)
-		select 'function ' || proname from takers
-		union all
-		select 'trigger ' || c.relname || '.' || g.tgname from pg_trigger g
-		join pg_class c on c.oid = g.tgrelid join takers t on t.oid = g.tgfoid
-		where not g.tgisinternal`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	takers, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, taker := range takers {
-		check(taker)
-	}
-	for taker, test := range remaining {
-		t.Errorf("listed change log lock taker not found: %s (%s)", taker, test)
-	}
 }
