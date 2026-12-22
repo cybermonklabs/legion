@@ -45,7 +45,7 @@ import (
 //   - the issue's children (IssueChildren), which the close reads beside its record;
 //   - the Verification document's newest approved version and its latest version, each version's
 //     blocks as Dispatch reads them from its own text (Approval, ApprovedVersionBefore and
-//     PlanDocument), so the close can tell a check removed or reworded since the approval;
+//     VersionBlocks), so the close can tell a check removed or reworded since the approval;
 //   - GitHub's directed comparison of each check's recorded repository merge with its selected
 //     different after_merge basis, binding positive ancestry to this read.
 //
@@ -497,17 +497,17 @@ func (r *outbox) readCheckApproval(ctx context.Context, issue, artifactID string
 	if err != nil {
 		return record.CheckApproval{}, err
 	}
-	current, err := r.dispatch.PlanDocument(ctx, artifactID, approval.LatestVersion)
+	current, err := r.dispatch.VersionBlocks(ctx, artifactID, approval.LatestVersion)
 	if err != nil {
 		return record.CheckApproval{}, fmt.Errorf("read version %d: %w", approval.LatestVersion, err)
 	}
-	read := record.CheckApproval{Version: approved, Current: current.Blocks}
+	read := record.CheckApproval{Version: approved, Current: current}
 	if approved > 0 {
-		earlier, err := r.dispatch.PlanDocument(ctx, artifactID, approved)
+		earlier, err := r.dispatch.VersionBlocks(ctx, artifactID, approved)
 		if err != nil {
 			return record.CheckApproval{}, fmt.Errorf("read the approved version %d: %w", approved, err)
 		}
-		read.Approved = earlier.Blocks
+		read.Approved = earlier
 	}
 	return read, nil
 }
