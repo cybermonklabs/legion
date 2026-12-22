@@ -14,16 +14,12 @@
 -- once a raise passed it.
 --
 -- First, before it touches text_trees, it reads M1's CHECK from text_trees_legacy, attached,
--- pending or left standalone, as its bound N in CHECK ((version < N)), and raises an exception,
--- changing nothing, where that CHECK reads another way. The bound goes through an integer variable
--- because the migration runner's large-table guard reads format's %s only where it stands for an
--- integer variable (store/README.md, "Migration guardrails"), and refuses any other at any size.
--- Then it drops every standalone text_trees_legacy or text_trees_v<N> - in no pg_inherits row -
--- that a retention pass left between its detach and its drop. A leftover another session holds -
--- an anti-wraparound autovacuum, which Postgres never cancels - makes the file wait on that table
--- alone, holding no lock on text_trees, so reads and stores of text_trees go on meanwhile; the
--- lock_timeout below ends the wait. A detached text_trees_legacy also keeps the index name
--- text_trees_version the new table's index takes.
+-- pending or left standalone, and drops every standalone text_trees_legacy or text_trees_v<N> - in
+-- no pg_inherits row - that a retention pass left between its detach and its drop. A leftover
+-- another session holds - an anti-wraparound autovacuum, which Postgres never cancels - makes the
+-- file wait on that table alone, holding no lock on text_trees, so reads and stores of text_trees go
+-- on meanwhile; the lock_timeout below ends the wait. A detached text_trees_legacy also keeps the
+-- index name text_trees_version the new table's index takes.
 --
 -- Then it works in each state text_trees can be in:
 --   - partitioned, text_trees_legacy attached: it detaches the legacy table, drops the partitioned
@@ -33,10 +29,10 @@
 --     passes the legacy partition's (a fresh database's first pass, production's after the next
 --     display-tree version raise), dropped above as a leftover, or pending: it drops the
 --     partitioned parent with its partitions, makes text_trees again as 20261105121325 made it,
---     empty, and adds M1's CHECK with the bound it read from the legacy table, NOT VALID where that
---     CHECK was, or, where retention dropped that table, validated with the bound M1 would add now:
---     one above the highest version of the parent's rows and of text_tree_builds. The new table
---     holds no row, so the validation reads none.
+--     empty, and adds M1's CHECK, validated, with the expression it read from the legacy table, or,
+--     where retention dropped that table, the bound M1 would add now: one above the highest version
+--     of the parent's rows and of text_tree_builds. The new table holds no row, so the validation
+--     reads none.
 --   - plain (the file run a second time, or M1 committed and M2 or M3 failed): it touches nothing,
 --     so the cache the build before keeps there stays. Run by hand it takes no lock on text_trees;
 --     run as a revert's forward migration pgmigrate's first lock takes SHARE UPDATE EXCLUSIVE on it,
@@ -78,19 +74,10 @@
 -- lock takes SHARE UPDATE EXCLUSIVE, which no read or store waits on.
 do $$
 declare leftover text;
-  checked text;
-  parts text[];
-  h integer;
-  validated boolean := true;
+declare bound text;
 begin
-  select pg_get_constraintdef(c.oid) into checked from pg_constraint c
+  select pg_get_constraintdef(c.oid) into bound from pg_constraint c
    where c.conrelid = to_regclass('public.text_trees_legacy') and c.conname = 'text_trees_legacy_versions';
-  if checked is not null then
-    parts := regexp_match(checked, '^CHECK \(\(version < (\d+)\)\)( NOT VALID)?$');
-    if parts is null then raise exception 'text_trees_legacy_versions reads %, not CHECK ((version < N))', checked; end if;
-    h := parts[1];
-    validated := parts[2] is null;
-  end if;
   for leftover in
     select c.relname from pg_class c
      where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
@@ -109,11 +96,11 @@ begin
       alter table public.text_trees_legacy rename to text_trees;
       alter index public.text_trees_legacy_pkey rename to text_trees_pkey;
     else
-      if h is null then
-        select coalesce(greatest(
+      if bound is null then
+        select format('CHECK (version < %s)', coalesce(greatest(
                  (select max(version) from public.text_trees),
-                 (select max(version) from public.text_tree_builds)), 0) + 1
-          into h;
+                 (select max(version) from public.text_tree_builds)), 0) + 1)
+          into bound;
       end if;
       drop table public.text_trees;
       create table public.text_trees (
@@ -125,11 +112,7 @@ begin
           primary key (sum, mode, version)
       );
       create index text_trees_version on public.text_trees (version);
-      if validated then
-        execute format('alter table public.text_trees add constraint text_trees_legacy_versions check (version < %s)', h);
-      else
-        execute format('alter table public.text_trees add constraint text_trees_legacy_versions check (version < %s) not valid', h);
-      end if;
+      execute format('alter table public.text_trees add constraint text_trees_legacy_versions %s', bound);
     end if;
   end if;
 end $$;
