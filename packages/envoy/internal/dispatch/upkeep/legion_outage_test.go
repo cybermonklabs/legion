@@ -172,6 +172,7 @@ func outageWriter(t *testing.T, f *fixture) func(*testing.T, map[string]any) []b
 	f.registerAPI(t, func(input *api.DepsInput) {
 		input.BrokerTokens = verifier
 		input.IssueCreateScope = true
+		input.OutageIssueProjects = []string{"UP"}
 	})
 	var sequence int
 	return func(t *testing.T, body map[string]any) []byte {
