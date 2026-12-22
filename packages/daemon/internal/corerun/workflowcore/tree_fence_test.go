@@ -80,48 +80,29 @@ func TestCoreEffectOfAnotherTreeIsRefusedBeforeRetry(t *testing.T) {
 
 func TestComposedFirstUseDoesNotWaitForAnotherTree(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct {
-		name      string
-		seedSpent bool
-	}{
-		{name: "new project"},
-		{name: "spent points from another subject", seedSpent: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			r, report := planned(t)
-			seedOtherTree(t, r)
-			if test.seedSpent {
-				r.write(func(ctx context.Context, tx pgx.Tx) error {
-					_, err := tx.Exec(ctx, `insert into core_events (core, subject, key, at, source_at, effects)
-						values ($1, $2, 'point:LEGION:9', 0, 0, '[]'), ($1, $2, 'point:LEGION:40', 0, 0, '[]')`,
-						workflowcore.Name, otherTreeIssue)
-					return err
-				})
+	r, report := planned(t)
+	seedOtherTree(t, r)
+	holder := testpg.ForProject(testpg.OpenPool(t, r.pool.Config().ConnString()))
+	ctx, cancel := context.WithTimeout(t.Context(), testpg.BarrierWaitBound)
+	defer cancel()
+	if err := store.TransactScoped(ctx, holder, "hold another tree during first use", treelock.ForIssues(otherTreeIssue),
+		func(context.Context, pgx.Tx) error {
+			// Use the outer context, not the holder's transaction context: these are independent facts.
+			result, err := r.runner().Apply(ctx, issueKey, report.Key, workflowcore.Event(issueKey, workflow.NewReport(0, report)))
+			if err != nil || !result.Spent || result.Repeat {
+				return fmt.Errorf("first apply with %s still held: spent=%t repeat=%t, %v", otherTreeIssue, result.Spent, result.Repeat, err)
 			}
-			holder := testpg.ForProject(testpg.OpenPool(t, r.pool.Config().ConnString()))
-			ctx, cancel := context.WithTimeout(t.Context(), testpg.BarrierWaitBound)
-			defer cancel()
-			if err := store.TransactScoped(ctx, holder, "hold another tree during first use", treelock.ForIssues(otherTreeIssue),
-				func(context.Context, pgx.Tx) error {
-					// Use the outer context, not the holder's transaction context: these are independent facts.
-					result, err := r.runner().Apply(ctx, issueKey, report.Key, workflowcore.Event(issueKey, workflow.NewReport(0, report)))
-					if err != nil || !result.Spent || result.Repeat {
-						return fmt.Errorf("first apply with %s still held: spent=%t repeat=%t, %v", otherTreeIssue, result.Spent, result.Repeat, err)
-					}
-					return nil
-				}); err != nil {
-				t.Fatal(err)
-			}
-			var ids []int64
-			if err := r.pool.QueryRow(t.Context(), `select coalesce(array_agg((payload->>'id')::bigint order by (payload->>'id')::bigint), '{}')
-				from outbox where issue = $1 and kind = 'core_point'`, issueKey).Scan(&ids); err != nil {
-				t.Fatal(err)
-			}
-			if want := []int64{1, 2, 3}; !slices.Equal(ids, want) {
-				t.Fatalf("first apply queued points %v, want %v from the issue's own counter", ids, want)
-			}
-		})
+			return nil
+		}); err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	if err := r.pool.QueryRow(t.Context(), `select coalesce(array_agg((payload->>'id')::bigint order by (payload->>'id')::bigint), '{}')
+		from outbox where issue = $1 and kind = 'core_point'`, issueKey).Scan(&ids); err != nil {
+		t.Fatal(err)
+	}
+	if want := []int64{1, 2, 3}; !slices.Equal(ids, want) {
+		t.Fatalf("first apply queued points %v, want %v from the issue's own counter", ids, want)
 	}
 }
 

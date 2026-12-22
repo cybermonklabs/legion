@@ -11,8 +11,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime/pprof"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -55,12 +57,13 @@ func TestComposedAppliesOfTwoTreesOfOneProjectOverlapLive(t *testing.T) {
 					fmt.Printf("FAIL %s: %s\n", name, verdict)
 				}
 			}()
-			r, root, other, child := newComposedTreesRig(t, natsURL, filepath.Join(evidence, name))
+			trace := &composedTreesTrace{backends: make(map[string]*composedTreesBackend, 2)}
+			r, root, other, child := newComposedTreesRig(t, natsURL, filepath.Join(evidence, name), trace)
 			sameTree := name == "same-tree"
 			if sameTree {
 				other = child
 			}
-			if err := runComposedTrees(t, r, root, other, sameTree); err != nil {
+			if err := runComposedTrees(t, r, root, other, sameTree, trace); err != nil {
 				verdict = err.Error()
 				t.Error(err)
 				return
@@ -70,7 +73,7 @@ func TestComposedAppliesOfTwoTreesOfOneProjectOverlapLive(t *testing.T) {
 	}
 }
 
-func newComposedTreesRig(t *testing.T, natsURL, evidence string) (*stepRecordsRig, *stepClaimant, *stepClaimant, *stepClaimant) {
+func newComposedTreesRig(t *testing.T, natsURL, evidence string, trace *composedTreesTrace) (*stepRecordsRig, *stepClaimant, *stepClaimant, *stepClaimant) {
 	t.Helper()
 	if err := os.MkdirAll(evidence, 0o700); err != nil {
 		t.Fatal(err)
@@ -78,7 +81,10 @@ func newComposedTreesRig(t *testing.T, natsURL, evidence string) (*stepRecordsRi
 	t.Setenv(liveDaemonLogEnv, filepath.Join(evidence, "daemon.log"))
 	testnats.Empty(t, natsURL)
 	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, log: evidenceFile(t, filepath.Join(evidence, "dispatch.log"))})
-	r := newStepRecordsRigWith(t, newLiveProofWith(t, natsURL, false, true), dispatch, 2, seedComposedTreesParentPlan)
+	r := newStepRecordsRigWith(t, newLiveProofWith(t, natsURL, false, true), dispatch, 2, seedComposedTreesParentPlan,
+		func(r *stepRecordsRig) {
+			r.tune = func(o *overrides) { o.storeTracer = trace }
+		})
 	a, b := r.issues[0].key, r.issues[1].key
 	var child createdIssue
 	r.person(http.MethodPost, "/api/v1/issues", map[string]string{
@@ -132,7 +138,7 @@ func seedComposedTreesParentPlan(r *stepRecordsRig) {
 	}
 }
 
-func runComposedTrees(t *testing.T, r *stepRecordsRig, a, other *stepClaimant, sameTree bool) error {
+func runComposedTrees(t *testing.T, r *stepRecordsRig, a, other *stepClaimant, sameTree bool, trace *composedTreesTrace) error {
 	t.Helper()
 	observer := r.st.Pool()
 	reqA, reqOther := composedTreesReport(a), composedTreesReport(other)
@@ -154,8 +160,10 @@ func runComposedTrees(t *testing.T, r *stepRecordsRig, a, other *stepClaimant, s
 	r.note("send the planner's completion of %s with its phase row held by backend %d", a.issue, hold.pid)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*composedTreesWait)
 	defer cancel()
+	trace.watchHandoff(a.issue)
 	doneA := postComposedTreesReport(t, ctx, r.d, reqA)
-	var held lockWaiter
+	var held *composedTreesBackend
+	var phaseWait composedTreesLockWait
 	var early string
 	if !testwait.Holds(composedTreesWait, testwait.Poll, func() bool {
 		select {
@@ -163,62 +171,45 @@ func runComposedTrees(t *testing.T, r *stepRecordsRig, a, other *stepClaimant, s
 			return true
 		default:
 		}
-		var found bool
-		var err error
-		held, found, err = waiterOn(ctx, observer, "insert into phases %", hold)
-		if err != nil {
-			t.Fatalf("read the phase upsert waiting on %s: %v", hold.what, err)
-		}
-		return found
-	}) || held.pid == 0 {
+		held = trace.backend(a.issue)
+		phaseWait = held.waitsOn(t, ctx, observer, hold.pid, a.issue)
+		return strings.HasPrefix(phaseWait.query, "insert into phases ")
+	}) || early != "" {
 		r.note("no phase upsert of %s waited on backend %d within %s; completion answer: %s", a.issue, hold.pid, composedTreesWait, early)
 		return fmt.Errorf("judged nothing")
 	}
-	r.note("%s's apply waits on the driver's row lock: backend %d in %q", a.issue, held.pid, held.query)
-	var holdsTree bool
-	if err := observer.QueryRow(ctx, `select exists(select 1 from pg_locks where pid = $1 and granted and `+composedTreesKeyLock+`)`, held.pid, a.issue).Scan(&holdsTree); err != nil {
-		t.Fatalf("read the tree key held by backend %d: %v", held.pid, err)
-	}
+	r.note("%s's apply waits on the driver's row lock: %s", a.issue, phaseWait.description)
 	r.note("send the planner's completion of %s in tree %s while %s is held", other.issue, other.tree, a.issue)
+	trace.watchHandoff(other.issue)
 	doneOther := postComposedTreesReport(t, ctx, r.d, reqOther)
 
-	r.built.mu.Lock()
-	facts := r.built.store.Pool()
-	r.built.mu.Unlock()
 	var rows composedTreesRows
-	var waits string
-	var waitedOnTree, waitedInGate bool
+	var wait composedTreesLockWait
+	var second *composedTreesBackend
 	answered := ""
 	seen := testwait.Holds(composedTreesWait, testwait.Poll, func() bool {
-		rows = composedTreesRead(t, ctx, observer, other.issue)
-		if rows == composedTreesOnce {
-			return true
-		}
 		select {
 		case answered = <-doneOther:
 			doneOther = nil
-			rows = composedTreesRead(t, ctx, observer, other.issue)
-			return true
 		default:
 		}
-		waits, waitedOnTree = composedTreesWaitsOn(t, ctx, observer, held.pid, a.issue)
-		if waits != "" && composedTreesHandoffWaiters("pgconn.") == 2 {
+		rows = composedTreesRead(t, ctx, observer, other.issue)
+		second = trace.backend(other.issue)
+		if rows == composedTreesOnce || doneOther == nil {
 			return true
 		}
-		waits, waitedOnTree = "", false
-		if !(sameTree && holdsTree) && facts.FactGateWaiting() > 0 && composedTreesHandoffWaiters("store.(*Pool).FactGate(") == 1 {
-			waits, waitedInGate = "the pool's fact gate", true
-			return true
-		}
-		return false
+		wait = second.waitsOn(t, ctx, observer, held.pid, a.issue)
+		return wait.description != ""
 	})
 	peak := treelock.Minute(time.Now()).ComposedPeak
-	stillHeld, err := held.stillWaits(ctx, observer)
-	if err != nil {
-		t.Fatalf("read whether %s's phase upsert is still held: %v", a.issue, err)
-	}
+	stillHeld := held.waitsOn(t, ctx, observer, hold.pid, a.issue).query == phaseWait.query
 	beforeRelease := composedTreesRead(t, ctx, observer, a.issue)
-	r.note("while %s was held: ComposedPeak=%d; %s: %s; %s: %s; wait: %q", a.issue, peak, a.issue, beforeRelease, other.issue, rows, waits)
+	var otherPID int
+	if second != nil {
+		otherPID = second.pid
+	}
+	r.note("while %s (backend %d) was held: ComposedPeak=%d; %s: %s; %s (backend %d): %s; wait: %q",
+		a.issue, held.pid, peak, a.issue, beforeRelease, other.issue, otherPID, rows, wait.description)
 	hold.commit(t)
 	if answered == "" {
 		answered = awaitComposedTreesReport(ctx, doneOther)
@@ -227,7 +218,7 @@ func runComposedTrees(t *testing.T, r *stepRecordsRig, a, other *stepClaimant, s
 	finalA := composedTreesRead(t, t.Context(), observer, a.issue)
 	finalOther := composedTreesRead(t, t.Context(), observer, other.issue)
 	r.note("after release: %s: %s (%s); %s: %s (%s)", a.issue, finalA, answerA, other.issue, finalOther, answered)
-	if !seen || (rows == (composedTreesRows{}) && waits == "") || peak == 0 || !stillHeld {
+	if !seen || otherPID == 0 || (rows == (composedTreesRows{}) && wait.description == "") || peak == 0 || !stillHeld {
 		return fmt.Errorf("judged nothing")
 	}
 	if answerA != "200 OK" || answered != "200 OK" || finalA != composedTreesOnce || finalOther != composedTreesOnce {
@@ -239,11 +230,11 @@ func runComposedTrees(t *testing.T, r *stepRecordsRig, a, other *stepClaimant, s
 		return fmt.Errorf("the held apply was visible before release: %s", beforeRelease)
 	}
 	if sameTree {
-		if rows != (composedTreesRows{}) || peak != 1 || !(waitedOnTree || waitedInGate && !holdsTree) {
-			return fmt.Errorf("want %s waiting on %s's tree key with nothing committed and ComposedPeak=1; got %s, wait %q, ComposedPeak=%d", other.issue, a.issue, rows, waits, peak)
+		if rows != (composedTreesRows{}) || peak != 1 || !wait.treeKey {
+			return fmt.Errorf("want %s waiting on %s's tree key with nothing committed and ComposedPeak=1; got %s, wait %q, ComposedPeak=%d", other.issue, a.issue, rows, wait.description, peak)
 		}
 	} else if rows != composedTreesOnce || peak != 2 {
-		return fmt.Errorf("want %s committed while %s is held and ComposedPeak=2; got %s, wait %q, ComposedPeak=%d", other.issue, a.issue, rows, waits, peak)
+		return fmt.Errorf("want %s committed while %s is held and ComposedPeak=2; got %s, wait %q, ComposedPeak=%d", other.issue, a.issue, rows, wait.description, peak)
 	}
 	return nil
 }
@@ -315,33 +306,66 @@ func composedTreesRead(t *testing.T, ctx context.Context, pool *store.Pool, issu
 	return rows
 }
 
-const composedTreesKeyLock = `locktype = 'advisory' and classid = 1208003 and objsubid = 2
-	and objid::bigint = (hashtext('tree/' || $2)::bigint & 4294967295)`
-
-func composedTreesWaitsOn(t *testing.T, ctx context.Context, pool *store.Pool, pid int, tree string) (string, bool) {
-	t.Helper()
-	var waits string
-	var treeKey bool
-	if err := pool.QueryRow(ctx, `select coalesce(string_agg(format('backend %s waits on %s %s in %L', l.pid, l.locktype,
-		coalesce(c.relname, l.transactionid::text, l.classid::text || '/' || l.objid::text, ''), a.query), '; '), ''),
-		coalesce(bool_or(`+composedTreesKeyLock+`), false)
-		from pg_locks l join pg_stat_activity a on a.pid = l.pid left join pg_class c on c.oid = l.relation
-		where a.datname = current_database() and not l.granted and $1 = any(pg_blocking_pids(l.pid))`, pid, tree).Scan(&waits, &treeKey); err != nil {
-		t.Fatalf("read what waits on the held apply's backend %d: %v", pid, err)
-	}
-	return waits, treeKey
+type composedTreesTrace struct {
+	mu       sync.Mutex
+	backends map[string]*composedTreesBackend
 }
 
-// A wait of the second handoff distinguishes it from the background work that also waits
-// behind the first apply, which is already in PostgreSQL.
-func composedTreesHandoffWaiters(frame string) int {
-	var stacks bytes.Buffer
-	_ = pprof.Lookup("goroutine").WriteTo(&stacks, 2)
-	waiters := 0
-	for stack := range strings.SplitSeq(stacks.String(), "\n\n") {
-		if strings.Contains(stack, frame) && strings.Contains(stack, "api.(*server).answerCompletion(") {
-			waiters++
+type composedTreesBackend struct {
+	pid   int
+	ended atomic.Bool
+}
+
+func (c *composedTreesTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	switch {
+	case strings.HasPrefix(data.SQL, "select roots, projects from legion_take_trees(") &&
+		pg.ClassOf(ctx) == pg.ClassFacts && ctx.Value(http.ServerContextKey) != nil && len(data.Args) >= 2:
+		// ScopeOf names the completion's subject in the required issues. The other trees
+		// the fact has to read are resolved into separate arguments. The fixture sends
+		// only one HTTP fact on each of these issues during the proof.
+		if issues, ok := data.Args[1].([]string); ok && len(issues) == 1 {
+			c.mu.Lock()
+			if _, watching := c.backends[issues[0]]; watching {
+				c.backends[issues[0]] = &composedTreesBackend{pid: int(conn.PgConn().PID())}
+			}
+			c.mu.Unlock()
 		}
+	case data.SQL == "commit" || data.SQL == "rollback":
+		// A later borrower of this connection can wait, but it cannot prove this handoff waited.
+		pid := int(conn.PgConn().PID())
+		c.mu.Lock()
+		for _, backend := range c.backends {
+			if backend != nil && backend.pid == pid {
+				backend.ended.Store(true)
+			}
+		}
+		c.mu.Unlock()
 	}
-	return waiters
+	return ctx
+}
+
+func (*composedTreesTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (c *composedTreesTrace) watchHandoff(issue string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.backends[issue] = nil
+}
+
+func (c *composedTreesTrace) backend(issue string) *composedTreesBackend {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.backends[issue]
+}
+
+func (b *composedTreesBackend) waitsOn(t *testing.T, ctx context.Context, pool *store.Pool, holder int, tree string) composedTreesLockWait {
+	t.Helper()
+	if b == nil || b.ended.Load() {
+		return composedTreesLockWait{}
+	}
+	wait := composedTreesWaitsOn(t, ctx, pool, holder, b.pid, tree)
+	if b.ended.Load() {
+		return composedTreesLockWait{}
+	}
+	return wait
 }

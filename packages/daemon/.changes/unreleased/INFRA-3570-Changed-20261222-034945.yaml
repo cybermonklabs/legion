@@ -9,10 +9,16 @@ body: |-
     the outage writes keep ids of their own, so Dispatch still keeps each by (project, item, effect).
     A point applies once under the key `point:<project>:<kind>:<episode>:<point>:<subject>`, which
     names its obligation and the point, in place of `point:<project>:<id>`. Store migration
-    20261222113925_core_issue_tables splits each project table, every counter starting above the
-    ids it minted, and drops `core_obligation_tables.now`; its way back joins the issue tables into
+    20261222113925_core_issue_tables splits each project table, so the next effect ids are above
+    the ids it minted, and drops `core_obligation_tables.now`. Its way back joins the issue tables into
     the project table again, its counter above every id minted since, and must run before the way
     back of 20261218200127_legacy_agent_waits. Queued `core_point` rows stay both ways.
+    Upgrade by database: stop every daemon on it, start one on the new release to
+    migrate it, then start the others on that release. Project daemons that share a database move
+    together. If each daemon has its own database, move only the daemon that uses the database
+    being upgraded. Earlier daemons cannot apply workflow events on the migrated database.
+    See the [upgrade and rollback instructions](https://github.com/cybermonklabs/legion/blob/main/docs/rollbacks/20261222113925_core_issue_tables.md).
+    The upgrade removes the index and lookup function for the old point receipt keys.
     The issue tables carry both write fences: a row write must be in scope, and a fenced
     transaction cannot truncate the table.
     The daemon's minute log reports `composedPeak`, the most composed transactions that held

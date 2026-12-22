@@ -55,11 +55,9 @@ func TestAnOwedSlotGrantReachedUnderATreeScopeRunsAgainExclusive(t *testing.T) {
 	takeSlot(t, pool, holder)
 	admission := ruledAdmission(t, 1, record.MainRule, silent())
 	seedFixtureRank(t, pool, admission)
-	// The fallback below must come from restoring the slot, not a first-use scan of the
-	// composed core's spent points.
 	if _, err := pool.Exec(t.Context(), `insert into core_obligation_tables (core, project, state)
-		values ('workflow', $1, '{"Table":{}}') on conflict do nothing`, acmeProject); err != nil {
-		t.Fatalf("seed the initialized workflow core: %v", err)
+		values ('workflow', $1, '{}') on conflict do nothing`, acmeProject); err != nil {
+		t.Fatalf("seed the workflow outage row: %v", err)
 	}
 
 	review := pwReview("APPROVED", "the change is right")

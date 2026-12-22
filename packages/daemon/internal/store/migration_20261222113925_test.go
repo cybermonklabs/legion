@@ -37,94 +37,134 @@ func jsonText(t *testing.T, store *Store, body string) string {
 	return rowsAsText(t, store, `select $1::jsonb::text`, body)[0]
 }
 
-// The migration 20261222113925_core_issue_tables splits each project table into the tables of its
-// issues, and its way back joins them again. The project LEGION's table holds the entries of two
-// issues, LEGION-1 and LEGION-2, interleaved, two of them in the open outage item 3, one of each
-// issue, and the Highest rows of three issues, LEGION-3's an obligation that ended; the project
-// ACME's holds no obligation. The migration gives each issue named by an entry or a Highest row a
-// table holding its entries and Highest rows in their order, the project table's counter and now,
-// and gives each project the outage row of its open item, its last item, the identities of the
-// item's obligations in entry order and its counter; and it drops the project table's now. The way
-// back gives back each project table the release before reads, the entries and the Highest rows of
-// its issues grouped issue by issue, each in its order, and its now the latest of its issues', 0 for
-// ACME, which has none, and removes the issue tables and the version row; nothing else of the
-// database changes. The migration again gives back what it gave the first time.
+// LEGION's entries and Highest rows are interleaved across issues. The split keeps their
+// order within each issue and the project's entry order in Members. The way back groups
+// the arrays by issue and takes the highest issue clock, so the second split orders Members
+// by issue and gives each issue that clock. ACME and EMPTY have no issues and roll back to 0.
 func TestTheIssueTablesMigrationSplitsEachProjectTableAndItsWayBackJoinsThem(t *testing.T) {
 	t.Parallel()
-	st := emptyStore(t)
-	migrateThrough(t, st, issueTablesVersion-1)
-	const a1, b1, a2, c1 = "LEGION-1/t/1/implementer/1", "LEGION-2/t/1/implementer/1", "LEGION-1/u/1/tester/1", "LEGION-3/t/1/implementer/1"
-	legion := `{"Table": {"Entries": [` + obligationEntry(a1, 11, 3) + `, ` + obligationEntry(b1, 12, 3) + `, ` + obligationEntry(a2, 13, 0) + `],
-		"Highest": [` + highestRow(a1, 11) + `, ` + highestRow(c1, 5) + `, ` + highestRow(b1, 12) + `, ` + highestRow(a2, 13) + `],
+	const a1, b1, a2, c1, d1 = "LEGION-1/t/1/implementer/1", "LEGION-2", "LEGION-1/u/1/tester/1",
+		"LEGION-3/t/1/implementer/1", "LEGION-4/t/1/reviewer/1"
+	entryA1, entryB1, entryA2, entryD1 := obligationEntry(a1, 11, 3), obligationEntry(b1, 12, 3), obligationEntry(a2, 13, 0), obligationEntry(d1, 17, 0)
+	highestA1, highestB1, highestA2, highestC1 := highestRow(a1, 11), highestRow(b1, 12), highestRow(a2, 13), highestRow(c1, 5)
+	// LEGION-3 has only Highest, and LEGION-4 has only Entries. Neither absent array is [].
+	legion := `{"Table": {"Entries": [` + entryA2 + `, ` + entryB1 + `, ` + entryD1 + `, ` + entryA1 + `],
+		"Highest": [` + highestA2 + `, ` + highestC1 + `, ` + highestB1 + `, ` + highestA1 + `],
 		"Outage": 3, "LastOutage": 3, "LastEffect": 40}, "Issues": null}`
 	acme := `{"Table": {"Entries": null, "Highest": null, "Outage": 0, "LastOutage": 2, "LastEffect": 9}, "Issues": null}`
-	for _, seed := range []string{
-		fmt.Sprintf(`insert into core_obligation_tables (core, project, now, state) values ('workflow', 'LEGION', 5000, '%s'), ('workflow', 'ACME', 7000, '%s')`,
-			legion, acme),
-		fmt.Sprintf(`insert into core_live_obligations (core, project, issue, generation, kind, subject, episode) values
-			('workflow', 'LEGION', 'LEGION-1', 1, 'step', '%s', 11), ('workflow', 'LEGION', 'LEGION-2', 1, 'step', '%s', 12),
-			('workflow', 'LEGION', 'LEGION-1', 1, 'step', '%s', 13)`, a1, b1, a2),
-		`insert into core_outage_origins (core, project, item, issue) values ('workflow', 'LEGION', 3, 'LEGION-1')`,
-	} {
-		if _, err := st.Pool().Exec(t.Context(), seed); err != nil {
-			t.Fatalf("seed the project tables as the release before left them: %v", err)
+
+	block := wayBackOf(t, issueTablesVersion, "the split of the obligation table per issue")
+	const highestAggregation = `'Highest', (select jsonb_agg(x.h order by i.issue, x.n) from core_issue_tables i,
+      jsonb_array_elements(coalesce(nullif(i.state->'Highest', 'null'), '[]')) with ordinality x (h, n)
+      where i.core = t.core and i.project = t.project),`
+	broken := strings.Replace(block, highestAggregation, "'Highest', null,", 1)
+	if broken == block {
+		t.Fatal("the way back has no Highest aggregation to remove for the control")
+	}
+	// The data checks below compare the transformed rows. Compare everything else against
+	// snapshots, including the schema, versions and rows the split must not change.
+	otherState := func(t *testing.T, st *Store) []string {
+		t.Helper()
+		return slices.DeleteFunc(databaseState(t, st), func(line string) bool {
+			return strings.HasPrefix(line, "row core_obligation_tables ") || strings.HasPrefix(line, "row core_issue_tables ")
+		})
+	}
+	compareOtherState := func(t *testing.T, stage string, got, want []string) {
+		t.Helper()
+		if extra, missing := shapeDiff(got, want); len(extra)+len(missing) != 0 {
+			t.Fatalf("%s, the database also holds %q and lacks %q", stage, extra, missing)
 		}
 	}
-	before := databaseState(t, st)
+	for _, tc := range []struct {
+		name, wayBack string
+		dropsHighest  bool
+	}{
+		{name: "control: way back drops Highest", wayBack: broken, dropsHighest: true},
+		{name: "real way back", wayBack: block},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := emptyStore(t)
+			migrateThrough(t, st, issueTablesVersion-1)
+			execAll(t, st, fmt.Sprintf(`insert into core_obligation_tables (core, project, now, state) values
+				('workflow', 'LEGION', 5000, '%s'), ('workflow', 'ACME', 7000, '%s'), ('workflow', 'EMPTY', 8000, '{}')`, legion, acme),
+				fmt.Sprintf(`insert into core_live_obligations (core, project, issue, generation, kind, subject, episode) values
+					('workflow', 'LEGION', 'LEGION-1', 1, 'step', '%s', 11), ('workflow', 'LEGION', 'LEGION-2', 1, 'step', '%s', 12),
+					('workflow', 'LEGION', 'LEGION-1', 1, 'step', '%s', 13), ('workflow', 'LEGION', 'LEGION-4', 1, 'step', '%s', 17)`, a1, b1, a2, d1),
+				`insert into core_outage_origins (core, project, item, issue) values ('workflow', 'LEGION', 3, 'LEGION-1')`)
+			before := otherState(t, st)
 
-	if applied := migrateThrough(t, st, issueTablesVersion); applied != 1 {
-		t.Fatalf("the migration up applied %d migrations, want %d alone", applied, issueTablesVersion)
-	}
-	issueTables := `select project || ' ' || issue || ' ' || now || ' ' || state::text from core_issue_tables where core = 'workflow' order by project, issue`
-	want := []string{
-		"LEGION LEGION-1 5000 " + jsonText(t, st, `{"Entries": [`+obligationEntry(a1, 11, 3)+`, `+obligationEntry(a2, 13, 0)+`],
-			"Highest": [`+highestRow(a1, 11)+`, `+highestRow(a2, 13)+`], "LastEffect": 40}`),
-		"LEGION LEGION-2 5000 " + jsonText(t, st, `{"Entries": [`+obligationEntry(b1, 12, 3)+`], "Highest": [`+highestRow(b1, 12)+`], "LastEffect": 40}`),
-		"LEGION LEGION-3 5000 " + jsonText(t, st, `{"Entries": null, "Highest": [`+highestRow(c1, 5)+`], "LastEffect": 40}`),
-	}
-	if got := rowsAsText(t, st, issueTables); !slices.Equal(got, want) {
-		t.Fatalf("the issue tables after the migration are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
-	outageRows := `select project || ' ' || state::text from core_obligation_tables where core = 'workflow' order by project`
-	want = []string{
-		"ACME " + jsonText(t, st, `{"Item": 0, "LastItem": 2, "Members": null, "LastEffect": 9}`),
-		"LEGION " + jsonText(t, st, `{"Item": 3, "LastItem": 3, "Members": [`+obligationID(a1, 11)+`, `+obligationID(b1, 12)+`], "LastEffect": 40}`),
-	}
-	if got := rowsAsText(t, st, outageRows); !slices.Equal(got, want) {
-		t.Fatalf("the outage rows after the migration are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
-	if got := rowsAsText(t, st, `select column_name::text from information_schema.columns
-		where table_schema = current_schema() and table_name = 'core_obligation_tables' and column_name = 'now'`); len(got) != 0 {
-		t.Fatalf("core_obligation_tables keeps the column %v after the migration, want no now", got)
-	}
-	after := databaseState(t, st)
+			if applied := migrateThrough(t, st, issueTablesVersion); applied != 1 {
+				t.Fatalf("the split applied %d migrations, want %d alone", applied, issueTablesVersion)
+			}
+			checkSplitRows := func(clock int, members string) {
+				t.Helper()
+				const issueTables = `select project || ' ' || issue || ' ' || now || ' ' || state::text
+					from core_issue_tables where core = 'workflow' order by project, issue`
+				wantIssues := []string{
+					fmt.Sprintf("LEGION LEGION-1 %d ", clock) + jsonText(t, st, `{"Entries": [`+entryA2+`, `+entryA1+`],
+						"Highest": [`+highestA2+`, `+highestA1+`], "LastEffect": 40}`),
+					fmt.Sprintf("LEGION LEGION-2 %d ", clock) + jsonText(t, st, `{"Entries": [`+entryB1+`], "Highest": [`+highestB1+`], "LastEffect": 40}`),
+					fmt.Sprintf("LEGION LEGION-3 %d ", clock) + jsonText(t, st, `{"Entries": null, "Highest": [`+highestC1+`], "LastEffect": 40}`),
+					fmt.Sprintf("LEGION LEGION-4 %d ", clock) + jsonText(t, st, `{"Entries": [`+entryD1+`], "Highest": null, "LastEffect": 40}`),
+				}
+				gotIssues := rowsAsText(t, st, issueTables)
+				if !slices.Equal(gotIssues, wantIssues) {
+					t.Fatalf("split issue tables:\n%s\nwant:\n%s", strings.Join(gotIssues, "\n"), strings.Join(wantIssues, "\n"))
+				}
+				const outageRows = `select project || ' ' || state::text from core_obligation_tables where core = 'workflow' order by project`
+				wantOutages := []string{
+					"ACME " + jsonText(t, st, `{"Item": 0, "LastItem": 2, "Members": null, "LastEffect": 9}`),
+					"EMPTY " + jsonText(t, st, `{"Item": 0, "LastItem": 0, "Members": null, "LastEffect": 0}`),
+					"LEGION " + jsonText(t, st, `{"Item": 3, "LastItem": 3, "Members": `+members+`, "LastEffect": 40}`),
+				}
+				gotOutages := rowsAsText(t, st, outageRows)
+				if !slices.Equal(gotOutages, wantOutages) {
+					t.Fatalf("split outage rows:\n%s\nwant:\n%s", strings.Join(gotOutages, "\n"), strings.Join(wantOutages, "\n"))
+				}
+				t.Logf("converted issue tables (clock %d):\n%s\nconverted outage rows:\n%s",
+					clock, strings.Join(gotIssues, "\n"), strings.Join(gotOutages, "\n"))
+			}
+			checkSplitRows(5000, `[`+obligationID(b1, 12)+`, `+obligationID(a1, 11)+`]`)
+			if got := rowsAsText(t, st, `select column_name::text from information_schema.columns
+				where table_schema = current_schema() and table_name = 'core_obligation_tables' and column_name = 'now'`); len(got) != 0 {
+				t.Fatalf("the split left core_obligation_tables.now: %v", got)
+			}
+			after := otherState(t, st)
+			execAll(t, st, `update core_issue_tables set now = case issue when 'LEGION-1' then 6000 when 'LEGION-2' then 9000 else 7000 end
+				where core = 'workflow' and project = 'LEGION'`)
 
-	if err := runWayBack(t, st, wayBackOf(t, issueTablesVersion, "the split of the obligation table per issue")); err != nil {
-		t.Fatalf("run the way back of %d: %v", issueTablesVersion, err)
-	}
-	extra, missing := shapeDiff(databaseState(t, st), before)
-	if other := slices.DeleteFunc(append(slices.Clone(extra), missing...), func(line string) bool {
-		return strings.HasPrefix(line, "row core_obligation_tables ")
-	}); len(other) != 0 {
-		t.Fatalf("after the way back the database differs from the one before the migration but in its project tables:\n%s", strings.Join(other, "\n"))
-	}
-	projectTables := `select project || ' ' || now || ' ' || state::text from core_obligation_tables where core = 'workflow' order by project`
-	want = []string{
-		"ACME 0 " + jsonText(t, st, acme),
-		"LEGION 5000 " + jsonText(t, st, `{"Table": {"Entries": [`+obligationEntry(a1, 11, 3)+`, `+obligationEntry(a2, 13, 0)+`, `+obligationEntry(b1, 12, 3)+`],
-			"Highest": [`+highestRow(a1, 11)+`, `+highestRow(a2, 13)+`, `+highestRow(b1, 12)+`, `+highestRow(c1, 5)+`],
-			"Outage": 3, "LastOutage": 3, "LastEffect": 40}, "Issues": null}`),
-	}
-	if got := rowsAsText(t, st, projectTables); !slices.Equal(got, want) {
-		t.Fatalf("the project tables after the way back are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
+			if err := runWayBack(t, st, tc.wayBack); err != nil {
+				t.Fatalf("run the way back of %d: %v", issueTablesVersion, err)
+			}
+			compareOtherState(t, "after the way back", otherState(t, st), before)
+			projectRows := func(highest string) []string {
+				return []string{
+					"ACME 0 " + jsonText(t, st, acme),
+					"EMPTY 0 " + jsonText(t, st, `{"Table": {"Entries": null, "Highest": null, "Outage": 0, "LastOutage": 0, "LastEffect": 0}, "Issues": null}`),
+					"LEGION 9000 " + jsonText(t, st, `{"Table": {"Entries": [`+entryA2+`, `+entryA1+`, `+entryB1+`, `+entryD1+`],
+						"Highest": `+highest+`, "Outage": 3, "LastOutage": 3, "LastEffect": 40}, "Issues": null}`),
+				}
+			}
+			want := projectRows(`[` + highestA2 + `, ` + highestA1 + `, ` + highestB1 + `, ` + highestC1 + `]`)
+			got := rowsAsText(t, st, `select project || ' ' || now || ' ' || state::text
+				from core_obligation_tables where core = 'workflow' order by project`)
+			if tc.dropsHighest {
+				if slices.Equal(got, want) || !slices.Equal(got, projectRows("null")) {
+					t.Fatalf("the broken way back must differ only by losing LEGION's Highest rows; got:\n%s", strings.Join(got, "\n"))
+				}
+				t.Log("the project row comparison caught the missing Highest rows")
+				return
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("project tables after the way back:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
 
-	if applied := migrateThrough(t, st, issueTablesVersion); applied != 1 {
-		t.Fatalf("the migration up again applied %d migrations, want %d alone", applied, issueTablesVersion)
-	}
-	if extra, missing := shapeDiff(databaseState(t, st), after); len(extra)+len(missing) != 0 {
-		t.Fatalf("after the migration up again the database holds\n%s\nit did not after the first, and lacks\n%s",
-			strings.Join(extra, "\n"), strings.Join(missing, "\n"))
+			if applied := migrateThrough(t, st, issueTablesVersion); applied != 1 {
+				t.Fatalf("the second split applied %d migrations, want %d alone", applied, issueTablesVersion)
+			}
+			checkSplitRows(9000, `[`+obligationID(a1, 11)+`, `+obligationID(b1, 12)+`]`)
+			compareOtherState(t, "after the second split", otherState(t, st), after)
+		})
 	}
 }
 
@@ -186,8 +226,8 @@ func TestTheIssueTablesMigrationSplitsTheBackfilledProjectRow(t *testing.T) {
 		backfillLast bool
 		want         string
 	}{
-		{name: "control: backfill after the split leaves the old shape", backfillLast: true, want: "missing/40"},
-		{name: "embedded order preserves the counter in the outage row", want: "40/missing"},
+		{name: "control: backfill after the split leaves the old shape", backfillLast: true, want: `{"Table": {"LastEffect": 40}}`},
+		{name: "embedded order preserves the counter in the outage row", want: `{"Item": 0, "LastItem": 0, "Members": null, "LastEffect": 40}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := emptyStore(t)
@@ -201,12 +241,13 @@ func TestTheIssueTablesMigrationSplitsTheBackfilledProjectRow(t *testing.T) {
 			} else {
 				migrateThrough(t, st, max(backfillVersion, issueTablesVersion))
 			}
-			got := rowsAsText(t, st, `select coalesce(state->>'LastEffect', 'missing') || '/' ||
-				coalesce(state #>> '{Table,LastEffect}', 'missing')
-				from core_obligation_tables where core = 'workflow' and project = 'LEGION'`)
-			if !slices.Equal(got, []string{tc.want}) {
-				t.Fatalf("outage/old project counter = %v, want %s", got, tc.want)
+			got := rowsAsText(t, st, `select project || ' ' || state::text from core_obligation_tables
+				where core = 'workflow' order by project`)
+			want := []string{"LEGION " + jsonText(t, st, tc.want)}
+			if !slices.Equal(got, want) {
+				t.Fatalf("backfilled project and state = %q, want %q", got, want)
 			}
+			t.Logf("backfilled project and state: %s", got[0])
 		})
 	}
 }

@@ -194,3 +194,77 @@ func TestTheStateRouteEndsItsTransactionAtItsDeadline(t *testing.T) {
 		}
 	}
 }
+
+func TestComposedTreesWaitIgnoresAnUnrelatedBackend(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	const tree = "TEST-1"
+	const takeKey = `select pg_advisory_xact_lock(1208003, hashtext('tree/' || $1))`
+	holder := holdLock(t, pool.Config(), "the tree key of "+tree, takeKey, tree)
+	reader := holdLock(t, pool.Config(), "an ordinary read of issues", `select count(*) from issues`)
+	unrelated := holdLock(t, pool.Config(), "the unrelated writer's connection", `select 1`)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	done := make(chan error, 1)
+	go func() {
+		defer close(done)
+		_, err := unrelated.tx.Exec(ctx, takeKey, tree)
+		done <- err
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	// First establish that a real waiter would satisfy a probe that checks only the holder.
+	var waiting composedTreesLockWait
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the unrelated backend to queue behind the tree key holder", func() bool {
+		select {
+		case err := <-done:
+			t.Fatalf("the unrelated backend answered while the tree key was held: %v", err)
+		default:
+		}
+		waiting = composedTreesWaitsOn(t, ctx, pool, holder.pid, unrelated.pid, tree)
+		return waiting.treeKey
+	})
+	if got := composedTreesWaitsOn(t, ctx, pool, holder.pid, reader.pid, tree); got != (composedTreesLockWait{}) {
+		t.Fatalf("attributed the unrelated backend %d's wait to reader backend %d: %s", unrelated.pid, reader.pid, got.description)
+	}
+	t.Logf("backend %d waited behind %d on the tree key; reader backend %d did not", unrelated.pid, holder.pid, reader.pid)
+
+	holder.commit(t)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("the unrelated backend did not take the tree key after release: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("the unrelated backend did not answer after release: %v", ctx.Err())
+	}
+}
+
+const composedTreesKeyLock = `locktype = 'advisory' and classid = 1208003 and objsubid = 2
+	and objid::bigint = (hashtext('tree/' || $2)::bigint & 4294967295)`
+
+type composedTreesLockWait struct {
+	description string
+	query       string
+	treeKey     bool
+}
+
+func composedTreesWaitsOn(t *testing.T, ctx context.Context, pool *store.Pool, holder, waiter int, tree string) composedTreesLockWait {
+	t.Helper()
+	var wait composedTreesLockWait
+	err := pool.QueryRow(ctx, `select format('backend %s waits on %s %s in %L', l.pid, l.locktype,
+		coalesce(c.relname, l.transactionid::text, l.classid::text || '/' || l.objid::text, ''), a.query),
+		a.query, coalesce(`+composedTreesKeyLock+`, false)
+		from pg_locks l join pg_stat_activity a on a.pid = l.pid left join pg_class c on c.oid = l.relation
+		where a.datname = current_database() and not l.granted and l.pid = $3 and $1 = any(pg_blocking_pids(l.pid))`, holder, tree, waiter).
+		Scan(&wait.description, &wait.query, &wait.treeKey)
+	if err == pgx.ErrNoRows {
+		return composedTreesLockWait{}
+	}
+	if err != nil {
+		t.Fatalf("read whether backend %d waits behind backend %d: %v", waiter, holder, err)
+	}
+	return wait
+}

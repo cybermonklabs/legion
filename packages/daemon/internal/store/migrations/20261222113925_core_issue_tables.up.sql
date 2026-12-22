@@ -34,9 +34,15 @@
 --     this release minted. So the release before, rolled back to, asks no point under an id it
 --     spent before this migration or that this release queued.
 --
--- Way back, with every daemon sharing this database stopped, before the way back of
--- 20261218200127_legacy_agent_waits, whose way back reads the project table in the shape this way
--- back gives back. It joins each project's issue tables into the project table the release before
+-- Upgrade by database: stop all daemons on it, start one on the new release to
+-- migrate it, then start the others on that release. Earlier daemons still lock and read
+-- core_obligation_tables.now; once it is dropped, their composed applies fail. Intake can give
+-- up on events that keep failing past its retry window.
+--
+-- Way back, with every daemon sharing this database stopped. Run the way back of
+-- 20261222114141_core_issue_tables_fence first. Run this way back before the one for
+-- 20261218200127_legacy_agent_waits, which reads the project table in the shape this gives back.
+-- This joins each project's issue tables into the project table the release before
 -- reads: the entries and the Highest rows of each issue table, issue after issue in the order of
 -- their keys, each issue's in the order its table holds them; the open item and the last item of
 -- the outage row; the greatest of the outage row's counter and every issue table's as LastEffect,
@@ -45,6 +51,11 @@
 -- table holds no obligation, so no point of it waits on that time).
 --
 -- begin;
+-- do $$ begin
+--   if exists (select 1 from schema_version where version = 20261222114141) then
+--     raise exception 'run the way back of 20261222114141 first';
+--   end if;
+-- end $$;
 -- alter table core_obligation_tables add column now bigint not null default 0 check (now >= 0);
 -- update core_obligation_tables t set
 --   now = coalesce((select max(i.now) from core_issue_tables i where i.core = t.core and i.project = t.project), 0),
@@ -73,30 +84,46 @@ create table core_issue_tables (
   foreign key (core, project) references core_obligation_tables (core, project)
 );
 
-insert into core_issue_tables (core, project, issue, now, state)
-select t.core, t.project, i.issue, t.now, jsonb_build_object(
-    'Entries', (select jsonb_agg(x.e order by x.n)
-      from jsonb_array_elements(coalesce(nullif(t.state->'Table'->'Entries', 'null'), '[]')) with ordinality x (e, n)
-      where split_part(x.e->'ID'->>'Subject', '/', 1) = i.issue),
-    'Highest', (select jsonb_agg(x.h order by x.n)
-      from jsonb_array_elements(coalesce(nullif(t.state->'Table'->'Highest', 'null'), '[]')) with ordinality x (h, n)
-      where split_part(x.h->>'Subject', '/', 1) = i.issue),
+-- Expand the entries once: both the issue tables and the project's ordered outage members use them.
+with entries as materialized (
+  select t.core, t.project, x.body, x.ordinal
+  from core_obligation_tables t
+  cross join lateral jsonb_array_elements(coalesce(nullif(t.state->'Table'->'Entries', 'null'), '[]'))
+    with ordinality x (body, ordinal)
+), issue_rows as (
+  select core, project, issue,
+    jsonb_agg(body order by ordinal) filter (where is_entry) as entries,
+    jsonb_agg(body order by ordinal) filter (where not is_entry) as highest
+  from (
+    select e.core, e.project, split_part(e.body->'ID'->>'Subject', '/', 1) as issue,
+      e.body, e.ordinal, true as is_entry
+    from entries e
+    union all
+    select t.core, t.project, split_part(x.body->>'Subject', '/', 1),
+      x.body, x.ordinal, false
+    from core_obligation_tables t
+    cross join lateral jsonb_array_elements(coalesce(nullif(t.state->'Table'->'Highest', 'null'), '[]'))
+      with ordinality x (body, ordinal)
+  ) rows
+  group by core, project, issue
+), split as (
+  insert into core_issue_tables (core, project, issue, now, state)
+  select t.core, t.project, i.issue, t.now, jsonb_build_object(
+    'Entries', i.entries, 'Highest', i.highest,
     'LastEffect', coalesce((t.state->'Table'->>'LastEffect')::bigint, 0))
-from core_obligation_tables t
-cross join lateral (
-  select split_part(e->'ID'->>'Subject', '/', 1)
-    from jsonb_array_elements(coalesce(nullif(t.state->'Table'->'Entries', 'null'), '[]')) e
-  union
-  select split_part(h->>'Subject', '/', 1)
-    from jsonb_array_elements(coalesce(nullif(t.state->'Table'->'Highest', 'null'), '[]')) h
-) i (issue);
-
+  from core_obligation_tables t join issue_rows i using (core, project)
+), outage_members as (
+  select core, project, jsonb_agg(body->'ID' order by ordinal) as members
+  from entries
+  where coalesce((body->>'Outage')::bigint, 0) <> 0
+  group by core, project
+)
 update core_obligation_tables t set state = jsonb_build_object(
-  'Item', coalesce((t.state->'Table'->>'Outage')::bigint, 0),
-  'LastItem', coalesce((t.state->'Table'->>'LastOutage')::bigint, 0),
-  'Members', (select jsonb_agg(x.e->'ID' order by x.n)
-    from jsonb_array_elements(coalesce(nullif(t.state->'Table'->'Entries', 'null'), '[]')) with ordinality x (e, n)
-    where coalesce((x.e->>'Outage')::bigint, 0) <> 0),
-  'LastEffect', coalesce((t.state->'Table'->>'LastEffect')::bigint, 0));
+  'Item', coalesce((old.state->'Table'->>'Outage')::bigint, 0),
+  'LastItem', coalesce((old.state->'Table'->>'LastOutage')::bigint, 0),
+  'Members', m.members,
+  'LastEffect', coalesce((old.state->'Table'->>'LastEffect')::bigint, 0))
+from core_obligation_tables old left join outage_members m using (core, project)
+where t.core = old.core and t.project = old.project;
 
 alter table core_obligation_tables drop column now;

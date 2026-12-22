@@ -69,7 +69,7 @@ type IssueTable struct {
 // or the exclusive barrier. A new issue table starts at the outage row's effect counter, so it
 // mints above the ids of the old project table that the migration preserved.
 //
-// When a step needs the outage row, ComposedStep takes that lock last, FOR NO KEY UPDATE.
+// When a step needs the outage row, Load takes that lock last, FOR NO KEY UPDATE.
 // Inserts into the issue tables and live obligations can still take their foreign-key lock.
 func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject string) (core.Time, error) {
 	project, err := c.project(ctx, tx, subject)
@@ -149,10 +149,9 @@ func (composedCore) At(event composed.WorkflowEvent, at core.Time) (composed.Wor
 	return event, source
 }
 
-// Load reads subject's obligation table, which LockComposition locked, beside the project's outage
-// row, which it reads without a lock: a step that may read or write that row reads it again under
-// its lock first (ComposedStep), a step that may not leaves it as it is (composed.NeedsOutage), and
-// SaveAt writes the row only where the step changed it.
+// Load reads the issue table and the workflow state before reading the project's outage row.
+// Where the step needs the outage row, Load locks it. The step and SaveAt then use that same
+// version as their before image. Otherwise Load still checks the row's shape without locking it.
 func (c composedCore) Load(ctx context.Context, tx pgx.Tx, subject string, event composed.WorkflowEvent,
 	kept corerun.Kept[composed.WorkflowEffect],
 ) (composed.WorkflowState, error) {
@@ -167,12 +166,7 @@ func (c composedCore) Load(ctx context.Context, tx pgx.Tx, subject string, event
 	if !found {
 		return composed.WorkflowState{}, fmt.Errorf("%s has no obligation table: the apply did not lock its composition", subject)
 	}
-	outage, err := readOutage(ctx, tx, project, false)
-	if err != nil {
-		return composed.WorkflowState{}, err
-	}
-	state := composed.WorkflowState{Table: composed.Table{Entries: table.Entries, Highest: table.Highest, LastEffect: table.LastEffect,
-		Outage: outage}}
+	state := composed.WorkflowState{Table: composed.Table{Entries: table.Entries, Highest: table.Highest, LastEffect: table.LastEffect}}
 	if event.Part == composed.PartWorkflow && event.Issue != subject {
 		return composed.WorkflowState{}, fmt.Errorf("event of %s cannot apply to %s", event.Issue, subject)
 	}
@@ -191,6 +185,10 @@ func (c composedCore) Load(ctx context.Context, tx pgx.Tx, subject string, event
 		return composed.WorkflowState{}, err
 	}
 	state.Issues = []workflow.State{issueState}
+	state.Table.Outage, err = readOutage(ctx, tx, project, composed.NeedsOutage(state, event))
+	if err != nil {
+		return composed.WorkflowState{}, err
+	}
 	return state, nil
 }
 
@@ -214,15 +212,6 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 			}
 		}
 		keepReport(ctx, event.Issue, event.Workflow.At, event.Workflow.Report, site, sited)
-	}
-	if composed.NeedsOutage(state, event) {
-		project, err := c.project(ctx, tx, subject)
-		if err != nil {
-			return composed.WorkflowState{}, nil, err
-		}
-		if state.Table.Outage, err = readOutage(ctx, tx, project, true); err != nil {
-			return composed.WorkflowState{}, nil, err
-		}
 	}
 	next, effects := c.step(state, event)
 	if err := c.bindOwedIdentities(ctx, tx, subject, state, next, effects); err != nil {

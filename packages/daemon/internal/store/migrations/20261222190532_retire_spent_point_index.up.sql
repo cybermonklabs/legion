@@ -1,0 +1,23 @@
+-- A new issue table takes its initial counter from the project's outage row. No running daemon
+-- reads the old spent-point index, but its predicate still runs on inserts into core_events.
+-- The historical backfill uses the index and its function before this migration runs.
+--
+-- Way back, with every daemon sharing this database stopped. Restore the lookup an earlier daemon
+-- uses to get the high-water mark of spent points when it creates a project table.
+--
+-- begin;
+-- create function legion_spent_point_id(event_key text) returns bigint
+-- language sql immutable strict parallel safe
+-- return case
+--   when event_key collate "C" ~ '^point:[^:]+:(0|[1-9][0-9]{0,18})$'
+--     and (length(split_part(event_key, ':', 3)) < 19
+--       or split_part(event_key, ':', 3) collate "C" <= '9223372036854775807')
+--     then split_part(event_key, ':', 3)::bigint
+-- end;
+-- create index core_events_spent_point on core_events
+--   (core, (split_part(key, ':', 2)), (legion_spent_point_id(key)))
+--   where legion_spent_point_id(key) is not null;
+-- delete from schema_version where version = 20261222190532;
+-- commit;
+drop index core_events_spent_point;
+drop function legion_spent_point_id(text);

@@ -215,13 +215,11 @@ func testCore(_ record.Store, e *Engine) CoreEvents {
 	return workflowcore.NewEvents(workflowcore.Runner(nil, core).WithClock(e), core)
 }
 
-// seedInitializedWorkflowCore isolates the fact's own scope from the one-time exclusive
-// bootstrap that reads the project's spent points. The core package checks that bootstrap.
 func seedInitializedWorkflowCore(t *testing.T, pool *pgxpool.Pool, project string) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `insert into core_obligation_tables (core, project, state)
-		values ($1, $2, '{"Table":{}}') on conflict do nothing`, workflowcore.Name, project); err != nil {
-		t.Fatalf("seed the initialized workflow core for %s: %v", project, err)
+		values ($1, $2, '{}') on conflict do nothing`, workflowcore.Name, project); err != nil {
+		t.Fatalf("seed the workflow outage row for %s: %v", project, err)
 	}
 }
 

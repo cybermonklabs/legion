@@ -787,7 +787,6 @@ func readInJoinedTransaction(ctx context.Context, st *store.Store, mode pgx.TxAc
 // the test's transaction until the bound ends; every other call takes milliseconds.
 const readBound = 3 * time.Second
 
-// The issue-table split no longer needs the legacy spent-point read waiver.
 var projectReadAllowed = map[string]string{}
 
 // A waiver skips both the read fence and its trace. The observed references must match the

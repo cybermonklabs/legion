@@ -84,9 +84,8 @@
 //
 // The composed step's Table is one issue's obligation table beside its project's outage row
 // (internal/core/daemon). Each issue's table is a row of core_issue_tables, which every apply to
-// the issue locks first (LockComposition) and writes with its runner time; the project's outage row
-// is the state of its core_obligation_tables row, which an apply reads again under its lock, last,
-// only where its step may read or write it (composed.NeedsOutage: an outage point, or the end of an
-// obligation in an outage item), and writes only where the step changed it. A point is queued on
-// the issue of its obligation, and its event applies under that issue's lock (PointEvent).
+// the issue locks first (LockComposition) and writes with its runner time. Load reads the project's
+// outage row once for both the step and the save. It locks that row last, only when the step may
+// read or write it (composed.NeedsOutage), and SaveAt writes it only if the step changed it.
+// A point is queued on the issue of its obligation and applies under that issue's lock (PointEvent).
 package workflowcore
