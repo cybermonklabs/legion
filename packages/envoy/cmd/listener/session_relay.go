@@ -499,10 +499,10 @@ type sessionRelays struct {
 	// restarts holds a token for each relay restarting its consumer, relayRestartLimit at most.
 	restarts chan struct{}
 
-	// framesMu guards frames, each relay's outstanding and unanswered frames, refusedLoggedAt
-	// and refusedHeld: when onReply last wrote its line for a reply naming another session than
-	// its frame's, and how many such replies it has held back since (relayRefusedReplyLogEvery),
-	// and refusals with each run's returned (relayRun.returned).
+	// framesMu guards frames, noticeFrames, each relay's outstanding and unanswered frames,
+	// refusedLoggedAt and refusedHeld: when onReply last wrote its line for a reply naming another
+	// session than its frame's, and how many such replies it has held back since
+	// (relayRefusedReplyLogEvery), and refusals with each run's returned (relayRun.returned).
 	framesMu sync.Mutex
 	// frames maps the token of every frame awaiting done or nak to it: the random last token of
 	// its reply subject, 128 random bits (publishFrame, bus.SessionReplySubject), so a session that
@@ -512,7 +512,14 @@ type sessionRelays struct {
 	// session user or of a host user reads every session's relay subject, frames' reply subjects
 	// with them, and may publish to each, so neither the token nor onReply's check of the session
 	// the subject names stops it.
-	frames          map[string]*relayFrame
+	frames map[string]*relayFrame
+	// noticeFrames maps the token of each frame's notice reply subject (relayFrame.noticeReply) to
+	// the token the frame is awaited under in frames: an answer under a notice token is the
+	// session's answer to that frame's notice, which settles the frame as an answer to the frame
+	// does and owes no receipt (settleOwedReceipt). A frame is reached only through frames, so a
+	// notice token of a frame frames no longer holds settles nothing; every step that drops a
+	// frame's token from frames drops its notice token here too.
+	noticeFrames    map[string]string
 	refusedLoggedAt time.Time
 	refusedHeld     int
 	// refusals holds, by session, each stored message of the session's consumer that the session
@@ -1267,6 +1274,12 @@ type relayFrame struct {
 	probeReply   string
 	probeReceipt bool
 	nakUntil     time.Time
+	// noticeReply is the reply subject the frame's notices go under, a token of its own that maps
+	// to the frame's token (sessionRelays.noticeFrames), "" until the bus first refuses the frame
+	// for its size (sendFrame). A session's answer under it is to a notice, under reply to the
+	// whole frame, so the relay can tell which form a done settles, though a probe may send either
+	// form under the frame's one token.
+	noticeReply string
 	// A frame that owes no receipt needs no envelope decode at publish.
 	receipt bus.KeptReceipt
 	item    contracts.Envelope
@@ -1317,6 +1330,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		relays:        map[string]*relayRun{},
 		restarts:      make(chan struct{}, relayRestartLimit),
 		frames:        map[string]*relayFrame{},
+		noticeFrames:  map[string]string{},
 	}
 	m.reMark = m.reMarkWithheldGap
 	if err := delivery.consumers.SubscribeReplies(inbox+".>", m.onReply); err != nil {
@@ -2207,6 +2221,7 @@ func (m *sessionRelays) rememberProbe(run *relayRun, sent uint64) bool {
 	for token, held := range run.outstanding {
 		if held != frame {
 			delete(m.frames, token)
+			delete(m.noticeFrames, held.noticeToken())
 			delete(run.outstanding, token)
 		}
 	}
@@ -2231,8 +2246,9 @@ func (m *sessionRelays) retireProbe(run *relayRun) (*relayFrame, string, time.Ti
 	if frame == nil {
 		return nil, "", time.Time{}
 	}
-	for token := range run.outstanding {
+	for token, held := range run.outstanding {
 		delete(m.frames, token)
+		delete(m.noticeFrames, held.noticeToken())
 	}
 	run.outstanding = nil
 	run.unanswered = nil
@@ -2364,8 +2380,9 @@ func (m *sessionRelays) reserveProbeTakeover(run *relayRun, frame *relayFrame) b
 	if run.probe != frame || frame.answered {
 		return false
 	}
-	for token := range run.outstanding {
+	for token, held := range run.outstanding {
 		delete(m.frames, token)
+		delete(m.noticeFrames, held.noticeToken())
 		delete(run.outstanding, token)
 	}
 	return true
@@ -3043,9 +3060,10 @@ func (m *sessionRelays) pullEnded(run *relayRun, err error) relayOutcome {
 // A frame the bus refuses for its size - the stored message and the relay's headers past the
 // server's max payload, which SessionConsumers.Publish answers as a *bus.MessageTooLargeError,
 // from its own check or from nats.go's refusal (Client.refused) - goes out as a notice in its
-// place (publishTooLargeNotice), under the same headers and the same reply subject, so the
-// session's answer to the notice settles the message as its answer to the frame would have: done
-// acknowledges it, and nak has the server deliver it again, and so the notice again. Such a
+// place (publishTooLargeNotice), under the same headers and a reply subject that maps to the
+// frame (noticeReply), so the session's answer to the notice settles the message as its answer to
+// the frame would have, with no receipt the frame owes (settleOwedReceipt): done acknowledges it,
+// and nak has the server deliver it again, and so the notice again. Such a
 // message never reaches the session whole, however often it is sent, and a failed publish of it
 // would restart the relay at the ack floor, where it would come first again, so no later message
 // of the session would ever be sent. A message the listener's own checks accept is held to the
@@ -3054,12 +3072,12 @@ func (m *sessionRelays) pullEnded(run *relayRun, err error) relayOutcome {
 // an older build, or a max payload the server has since lowered.
 //
 // The acknowledgement waits for the notice rather than preceding it. The frame stays awaited under
-// its token while the notice goes out, and the notice carries the frame's reply subject, so the
-// session's answer to the notice is the answer onReply settles the message by. An acknowledgement
-// before the notice would leave, if the notice's publish failed, a message acknowledged and no
-// notice: the session never told of a message it never receives, which is the fault the notice
-// exists to end. And a frame whose token were dropped at the refusal would leave the session's
-// answer to the notice nothing to settle.
+// its token while the notice goes out, and the notice carries a reply subject whose token maps to
+// the frame (noticeReply), so the session's answer to the notice is the answer onReply settles the
+// message by. An acknowledgement before the notice would leave, if the notice's publish failed, a
+// message acknowledged and no notice: the session never told of a message it never receives,
+// which is the fault the notice exists to end. And a frame whose token were dropped at the
+// refusal would leave the session's answer to the notice nothing to settle.
 func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason bus.RelayGapReason, owed string) error {
 	reply := bus.SessionReplySubject(m.inbox, run.sessionID)
 	token := reply[strings.LastIndexByte(reply, '.')+1:]
@@ -3083,10 +3101,11 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 
 // sendFrame is the shared wire path for a pulled frame and its revalidated pause probes. A frame
 // the bus refuses for its size goes out as msg's notice in its place, under the frame's headers
-// and reply subject (publishTooLargeNotice), so a probe of such a message sends its notice again,
-// as its first send did (publishFrame). The notice stands for a message the session never
-// receives, so the session's done to it settles the message and sends no receipt the frame owes
-// its sender (settleOwedReceipt); the frame's receipt is dropped before the notice goes out.
+// and the frame's notice reply subject (noticeReply, publishTooLargeNotice), so a probe of such a
+// message sends its notice again, as its first send did (publishFrame), and a probe that fits sends
+// the whole frame under reply. The frame keeps the receipt it owes its sender either way: onReply
+// sends it only for a done under reply, the whole frame's, since a notice stands for a message the
+// session never receives (settleOwedReceipt).
 func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason bus.RelayGapReason, reply string) error {
 	out := &nats.Msg{
 		Subject: bus.DeliverSubject(run.sessionID),
@@ -3099,12 +3118,42 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 	if !errors.As(err, &tooLarge) {
 		return err
 	}
-	m.framesMu.Lock()
-	if frame := m.frames[reply[strings.LastIndexByte(reply, '.')+1:]]; frame != nil {
-		frame.receipt = bus.KeptReceipt{}
-	}
-	m.framesMu.Unlock()
+	out.Reply = m.noticeReply(run, reply)
 	return m.publishTooLargeNotice(ctx, run.sessionID, out, msg, streamID, tooLarge)
+}
+
+// noticeReply is the reply subject the notice of the frame awaited under reply goes under: one
+// subject per frame, made at its first notice (relayFrame.noticeReply), whose token maps to the
+// token the frame is awaited under (noticeFrames). A frame no longer awaited keeps reply, whose
+// answer settles nothing. The notice's size is unchanged by it: a reply subject is no part of the
+// bytes the max payload holds (bus.MessageBytes).
+func (m *sessionRelays) noticeReply(run *relayRun, reply string) string {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	token := replyToken(reply)
+	frame := m.frames[token]
+	if frame == nil {
+		return reply
+	}
+	if frame.noticeReply == "" {
+		frame.noticeReply = bus.SessionReplySubject(m.inbox, run.sessionID)
+		m.noticeFrames[frame.noticeToken()] = token
+	}
+	return frame.noticeReply
+}
+
+// replyToken is the last token of a reply subject, the one a frame or its notice is looked up by
+// (frames, noticeFrames).
+func replyToken(reply string) string {
+	return reply[strings.LastIndexByte(reply, '.')+1:]
+}
+
+// noticeToken is the token of the frame's notice reply subject, "" while it has none.
+func (f *relayFrame) noticeToken() string {
+	if f.noticeReply == "" {
+		return ""
+	}
+	return replyToken(f.noticeReply)
 }
 
 // receiptDeadline is when the oldest frame of run the session has not answered reaches the
@@ -3140,8 +3189,9 @@ func (m *sessionRelays) forget(run *relayRun) map[string]*relayFrame {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	dropped := run.outstanding
-	for token := range dropped {
+	for token, held := range dropped {
 		delete(m.frames, token)
+		delete(m.noticeFrames, held.noticeToken())
 	}
 	run.outstanding = nil
 	run.unanswered = nil
@@ -3262,7 +3312,13 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		}
 	}
 	m.framesMu.Lock()
-	frame := m.frames[token]
+	// awaited is the token the frame is awaited under in frames: the reply's own, or for an answer
+	// to the frame's notice the one its notice token maps to (relayFrame.noticeReply).
+	awaited, notice := token, false
+	if frameToken, ok := m.noticeFrames[token]; ok {
+		awaited, notice = frameToken, true
+	}
+	frame := m.frames[awaited]
 	if frame == nil {
 		m.framesMu.Unlock()
 		return
@@ -3332,16 +3388,20 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 			takenLine = false
 		}
 		// A done for a frame an edge's relay socket withheld from its session acknowledges the
-		// frame with no receipt: the session never received it (relayHeaderWithheld).
-		owesReceipt = frame.receipt.ID != "" && msg.Header.Get(relayHeaderWithheld) != "true"
+		// frame with no receipt: the session never received it (relayHeaderWithheld). Nor does a
+		// done for the frame's notice, which stands for a message the session never receives;
+		// a done for the whole frame owes it, whatever notice was sent under the frame before
+		// or after (noticeReply).
+		owesReceipt = !notice && frame.receipt.ID != "" && msg.Header.Get(relayHeaderWithheld) != "true"
 		if owesReceipt && !frame.probed {
 			// Counted here for the same reason: a stop waits for the receipt's send.
 			m.lines.Add()
 		}
 	}
 	if reply == relayReplyDone || reply == relayReplyNak {
-		delete(m.frames, token)
-		delete(frame.run.outstanding, token)
+		delete(m.frames, awaited)
+		delete(frame.run.outstanding, awaited)
+		delete(m.noticeFrames, frame.noticeToken())
 	}
 	frame.run.answered.Store(true)
 	// A retained probe's acker is answered only by settleProbeBeforeRewind (relayFrame.probed):
