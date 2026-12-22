@@ -92,7 +92,7 @@ var keptCountStorage = func() string {
 // replaced by one that misses a write, then counted under, would leave the counts it stores exact
 // under its own identity and stale after that write. TestTheKeptCountsManifestIsTheMigrations
 // holds it to a database the build migrated.
-const keptCountManifest = "52a3baa37bb08f473df005fe792ae9f3"
+const keptCountManifest = "b75680b6aee3ca1c4f266effe1ebbb6c"
 
 // keptCountManifestSQL hashes what keptCountManifest names, in the database.
 var keptCountManifestSQL = func() string {
