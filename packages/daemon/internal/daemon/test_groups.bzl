@@ -404,7 +404,7 @@ GROUPS = [
         "TestOnlyADeliveredCatchUpForgetsTheDecisionsItNamed",
         "TestOnlyANextChangesTodoGoesOnTheMarkedRoute",
         "TestOnlyAReasonThatOpensOnTheMarkMakesARoundBreakItsPod",
-        "TestOnlyThePhaseOwnersTaskAdoptsTheWorkingCopy",
+        "TestEachBuildersTaskReachesItsOwnRoleOnce",
         "TestOpenSupervisionAdvertisesAdvertiseHostNotTheWildcardBind",
         "TestOutboxControllerNoticeGoesToTheControllersRoleTopicAlone",
         "TestOutboxFinishesAPostDispatchRefusesAndTellsTheArchitectAgainstScratchDispatch",
@@ -467,7 +467,7 @@ GROUPS = [
         "TestPodUpdateTheControllerAsksForIsRefusedWhereNoRoundCanOpen",
         "TestPodUpdateTheControllerAsksForOpensTheRoundOverThePodItsOnlyClaimsLaunchWaitsOn",
         "TestPodUpdateTheControllerAsksForOverAnOpenRoundOpensNoSecond",
-        "TestPodUpdateTheRoundsAsksAdoptNothingWhileTheImplementerIsInATurn",
+        "TestPodUpdateTheRoundsAsksQueueNothingWhileTheImplementerIsInATurn",
         "TestPodUpdateWaitsForAClaimThatLeftAnEarlierRound",
         "TestPodUpdateWritesOnTheIssueWhenThePodWentWithoutItsRound",
         "TestPollHoldReleaseRetriesAFailedPositionRead",
@@ -788,7 +788,7 @@ GROUPS = [
         "TestAPhaseEndedMessageToAnUnheldRoleWaitsAndReachesItsSessionInsideTheHour",
         "TestAPhaseEndedMessageWaitsOutTheParkedWakeOfItsReleasedPod",
         "TestAPhaseStartIntoReviewingCarriesTheNewsTheTesterNeverTook",
-        "TestAPhaseTaskWaitsForTheTurnOfAnotherClaimOfItsIssue",
+        "TestAPhaseTaskGoesAtOnceWhileAnotherClaimOfItsIssueIsInATurn",
         "TestAPluginTurnRefused400HoldsTheIssueForItsArchitect",
         "TestAPodGoneAfterASecondCorrectionNamesThePodsRepositoryAndTheRecordsNow",
         "TestAPodGoneFromAKeptVolumeSaysTheWorkStays",
@@ -1318,7 +1318,6 @@ GROUPS = [
         "TestARestartBetweenAStepsStartAndItsCompletion",
         "TestAReviewFetchReachesTheRepositoryItsSharedCloneHolds",
         "TestASessionsOrAnAppsApprovalOpensNoGate",
-        "TestAStartAtBranchRefusalIsANoticeTheOutboxTakes",
         "TestAStartForARootArchitectItsOwnExitSuspendedResumesIt",
         "TestAStartOfAnIssueInItsOwnTreeWaitsOnNoSiblingsLaunch",
         "TestAStatusRefusedAfterItsReasonPostedTellsTheArchitectTheReasonStands",
@@ -1425,7 +1424,6 @@ GROUPS = [
         "TestRepositoryScopedBeforeMergeChecksUseTheirOwnHeadsAtClose",
         "TestRigDaemon",
         "TestRunGrantedReleasesItsPermitOnEveryExit",
-        "TestSlotRoleAndTaskBranchWaitsAreDatedAndNamed",
         "TestSpawnSpecCarriesTheRoleAppIdentity",
         "TestStepModelsEvidenceRequiresANonemptyPassFile",
         "TestSupervisedMachineFindsEachClaimAddedBeforeOrAfterAnother",
@@ -1448,7 +1446,6 @@ GROUPS = [
         "TestTheEntrySweepConvergesAtLeastEveryMinuteWithNoOverride",
         "TestTheExamplePlanRunsItsTasksAtOneTime",
         "TestTheGateRefusesAPluginFromBeforeTheRename",
-        "TestTheGitIdentityOfARoleOfAPlanIsTheBotOfItsType",
         "TestTheIdleTickDoesNothingWhenReleaseIsOff",
         "TestTheJJVersionCheckGetsNoNATSSeed",
         "TestTheKeeperConfirmsTheGenerationWhoseReadyItTook",
@@ -1482,7 +1479,6 @@ GROUPS = [
         "TestAChildsAcceptanceRecordNamesItsOwnArchitect",
         "TestALegacyProductionReportGainsAFenceAtItsNextReport",
         "TestALookBoundAfterAPauseCountsFromTheReadyOfTheClaimThatWorksTheCheck",
-        "TestANextChangesBranchWithLaterCommitsTellsTheOwnerAndTheWorkerToMergeItsBase",
         "TestAPersonsRetroAfterAHeldSessionSetBackEndsTheWait",
         "TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheBootsStatusRepair",
         "TestAPodBuiltBeforeARoleIsKeptUntilMainsRuleOrItsRoundEndsIt",
@@ -1664,7 +1660,6 @@ GROUPS = [
         "TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead",
         "TestADeclineInAReplacedPodEndsWithThePod",
         "TestADeclineIsNotReadAgainstTheWaitsOfAPlanThatCannotBeRead",
-        "TestADeclineThatHoldsBackTheRoundOfAWaitOnATaskBranchTellsItOnce",
         "TestADeclinedReleaseNamesItsCommitsAndTheMergedHeadsItsReadWasSent",
         "TestADeliveryRankDecisionOrdersTheLine",
         "TestADeliveryRankReadThatFailsOtherwiseStartsNothing",
@@ -1798,7 +1793,6 @@ GROUPS = [
         "TestALeftTreeSuspendNamingAnAgentSuspendsIt",
         "TestALevelResumeDoesNotCarryDesignNews",
         "TestALimitHeldClaimThatWaitsOnThePodForAnotherCauseIsToldNothingOfIt",
-        "TestALimitTellsAWaitOnATaskBranchAndALaterWaitOfItsRole",
         "TestALimitThatHoldsBackTheRoundAClaimWaitsOnIsToldOnce",
         "TestALimitThatHoldsBackTheRoundAStartWaitsOnIsToldOnce",
         "TestALingeringTreesSummaryIsLeftWithNothingToSay",
@@ -1902,7 +1896,7 @@ GROUPS = [
         "TestAPhaseEndedMessageReachesTheClaimItNames",
         "TestAPhaseEndedMessageRetriesEveryFailureAndWaitsOutNoHolder",
         "TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce",
-        "TestAPhaseTaskWaitsForASendInFlightOnAnotherClaimOfItsIssue",
+        "TestAPhaseTaskGoesAtOnceWhileAnotherClaimOfItsIssueSends",
         "TestAPhaseWorkerHoldingOwedNewsIsNamedWithItsEntryByOneReadOfItsRuns",
         "TestAPlanRecordIsWrittenUnderItsIssueAndItsID",
         "TestAPlanRecordThatDispatchRefusesEndsWithAWarning",
@@ -2028,7 +2022,6 @@ GROUPS = [
         "TestARestartBetweenTheKeptPodRecordAndTheRoundsEndStillNamesTheRoles",
         "TestARestartKeepsTheDeathRelaunchInTheFirstQueue",
         "TestARestartKeepsTheMessageMark",
-        "TestARestartNeverConfirmsANewsTaskWhoseAdoptionOrIdentityFailedBeforeItsPrompt",
         "TestARestartPlacesTheRelaunchAfterAnEndFromOutsideThePodInTheSecondQueue",
         "TestARestartRaisesTheWakesStillWaitingAndEachHappensOnce",
         "TestARestingRootOfAnotherProjectHoldsTheSignOff",
@@ -2125,8 +2118,6 @@ GROUPS = [
         "TestAStaleStartRecordsNoAgentOnARunningClaimThatRecordsNone",
         "TestAStaleStepSuspensionIsUndoneByTheNextStepsStart",
         "TestAStartAgainJoinsANeedItLacks",
-        "TestAStartAtBranchRefusalHookAnswersOnlyADurableNotice",
-        "TestAStartAtBranchRefusalIsToldOncePerTask",
         "TestAStartComputedFromAnUnfinalCreditTellsThePairBeforeItOnceThatCreditIsGivenBack",
         "TestAStartForAnotherAgentStartsTheClaimInANewSession",
         "TestAStartForAnotherAgentWaitsForTheRunningClaimsTurnToEnd",
@@ -2141,7 +2132,6 @@ GROUPS = [
         "TestAStartThatWaitsBehindAStandingDeclineIsToldOnce",
         "TestAStartThatWaitsOnThePodOpensARoundAtOnce",
         "TestAStartWaitingOnAHeldPodWithOnlyRetiredClaimsIsToldOnce",
-        "TestAStartWaitingOnATaskBranchOpensItsPodsUpdateRound",
         "TestAStartWaitingOnAnUnusedHeldPodWithOnlyRetiredClaimsIsToldByItsFence",
         "TestAStartWaitingOnReviewCommitsOpensItsPodsUpdateRound",
         "TestAStartWaitsForTheOperatorToResumeAClaimItSuspended",
@@ -2155,7 +2145,6 @@ GROUPS = [
         "TestAStatusRowWaitsForAnAcceptanceOfItsIssue",
         "TestAStatusRowWritesNothingOverAnAcceptanceTheRecordHolds",
         "TestAStatusWriteReadsTheIssuesRowWhenItsDetailCannotBeRead",
-        "TestAStepOfASecondTaskWaitsForAPodOfAnEarlierImage",
         "TestAStepRecordSendsItsVariantAfterItsRecord",
         "TestAStepRunsCommitsReachDispatchThroughTheStepsRead",
         "TestAStepStopSuspendsTheAgentThatRanTheStoppedStep",
@@ -2597,7 +2586,7 @@ GROUPS = [
         "TestStepStandsAnswersFromTheClaimsCustomStep",
         "TestSupervisedReadersRaceWithNoAdd",
         "TestTaskAttestationReadsDropStaleEntriesAndPositions",
-        "TestTaskAttestationReadsUseTheRecordedMergedHeadAfterBranchDeletion",
+        "TestTaskAttestationReadsReadTheJoinedHeadAfterBranchDeletion",
         "TestTerminalReplayAppliesPersistedReadyFactOnce",
         "TestTesterAWithdrawalAppliedWhileTheUploadRunsReachesTheNextVersion",
         "TestTheAcceptanceOfATaskAheadOfAnotherIsHeldByItsOwner",
@@ -2629,7 +2618,6 @@ GROUPS = [
         "TestTheBootsPreparationRecordsOnTheRepositoriesWhoseInstallationReadsAnswer",
         "TestTheBoundOfAConfirmationARestartLeftInDoubtSendsTheReviewerItsTaskAgain",
         "TestTheBoundRowOfTheFirstOfTwoChecksStartsItsLastLook",
-        "TestTheBranchStartHooksReadAndRaiseTheIssuesMark",
         "TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers",
         "TestTheByIssueReplacementReadsThePauseHoldsAgainUnderTheLaunchTurn",
         "TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive",
@@ -2792,7 +2780,6 @@ GROUPS = [
         "TestTheStallBackstopTellsAReplacementWaitingForItsIssuePod",
         "TestTheStallBackstopTellsNobodyOfATurnItDidNotEnd",
         "TestTheStallBackstopTellsTheOwnerOfAnEndTheStoreWouldNotWrite",
-        "TestTheStartCallerSendsTheMergedHeadToTheRuntime",
         "TestTheStartCallerWithNoMergedHeadHoldsTheStartUntilTheRecordNamesOne",
         "TestTheStartOfALookOfTheFirstCheckActsWhileASecondIsOpen",
         "TestTheStartReadLooksUpTheBranchOfEachTaskWhoseImplementerHandedOff",
@@ -2863,10 +2850,10 @@ PLUGIN_PACK = [
 ]
 
 # The real-server grant rows (daemon_nats_grant_servers_test), which no group holds and the race
-# legs skip (daemon_test's -test.skip): they start nats-server containers of the two hub releases
-# through the image helper, which reaches the host's Docker socket, so they run outside the sandbox
-# with a Postgres service of their own and none of the NATS services daemon_test and its race
-# groups take.
+# legs skip (daemon_test's -test.skip): they start nats-server containers of testnats.Release
+# through the image helper, so they run in a requires-docker part of their own, which loads that
+# release's image, with a Postgres service of their own and none of the NATS services daemon_test
+# and its race groups take.
 NATS_GRANT_SERVERS = [
     "TestDaemonPermissionsOnRealServers",
     "TestEachFreshGenerationsConnectionIsWatchedForItsReconnect",
@@ -2886,5 +2873,6 @@ STEP_MODELS_CHAIN = [
     "TestAStandInSettlesOnlyOnceEverySubagentHasReported",
     "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
     "TestStepModelsLive",
+    "TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome",
     "TestTheStandInGivesEachResponseItsOwnID",
 ]

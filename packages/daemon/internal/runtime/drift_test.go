@@ -30,10 +30,9 @@ var (
 // narrowed-github-credentials window lacks although its slot's App reaches it, the enrollment,
 // an exchange identity a launch is refused for, the session store, an unreadable recorded shape,
 // the floor, a repository the issue has left, and a pod below the workspace-merged-heads entry
-// whose issue records a merged head break. A start waits for a slot its issue's plan now names
-// or for task-branch adoption the pod lacks. Either opens a round even though existing roles
-// can keep working. A kind no declaration names breaks, because nothing shows its roles can
-// keep working under it.
+// whose issue records a merged head break. A start waits for a slot its issue's plan now names,
+// which opens a round even though existing roles can keep working. A kind no declaration names
+// breaks, because nothing shows its roles can keep working under it.
 func TestTheDriftKindDeclarations(t *testing.T) {
 	seen := map[DriftKind]bool{}
 	for _, d := range DriftDeclarations() {

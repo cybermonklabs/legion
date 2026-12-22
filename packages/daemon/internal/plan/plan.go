@@ -354,11 +354,10 @@ func RolesOf(p Plan, d Deployment) map[string]RoleDef {
 // its own (SourceOf), as RoleOf has it decide every other part of the role, else d's role of the
 // name, which holds a plan's roles where a reader merged them in (RolesOf). A step whose role is of
 // type review — the reviewer and any review role the issue's plan defines — commits nothing in its
-// phase, so its phase task adopts no working copy, though it works in that checkout as every other
-// role does and its turn still holds another claim's adoption. Every other role that works the
-// checkout commits in its phase: a role of any other type, and a role nobody defines. The project
-// controller works no checkout and commits nothing. RoleCommits is the reading of it for a claim of
-// an issue.
+// phase, so it is a review worker (ReviewWorker), told the recorded head it reviews, though it works
+// in that checkout as every other role does. Every other role that works the checkout commits in its
+// phase: a role of any other type, and a role nobody defines. The project controller works no
+// checkout and commits nothing. RoleCommits is the reading of it for a claim of an issue.
 func (d Deployment) CommitsInPhase(role claim.Role, planned *PlanRole) bool {
 	if role == claim.RoleController {
 		return false
