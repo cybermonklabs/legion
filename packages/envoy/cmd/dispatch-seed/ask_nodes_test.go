@@ -176,12 +176,12 @@ func resolutionText(t *testing.T, resolution model.AskResolution) string {
 
 // assertNoClosedIssueHoldsAnOpenAsk holds the seeded asks of the issues to what a close and a
 // reopen leave them. The repair's own probe (api.IssueAsksOwed), which counts the issues whose asks
-// api.RepairIssueAsks would withdraw or restore, counts none of either kind: no closed issue holds
-// an open ask, and no open issue a withdrawn one. The asks of the closed issues hold every state a
-// close leaves - answered, resolved and withdrawn - so the plan placed asks of each state on them
-// and this reads something of each. And every withdrawn ask is on a closed issue and holds the
-// reason that issue's close records (api.WithdrawnReason). That each ask's node states what its
-// row holds is assertAsksNameTheirNodes's to hold.
+// the server's ask repair (api.RunIssueAskRepair) would withdraw or restore, counts none of either
+// kind: no closed issue holds an open ask, and no open issue a withdrawn one. The asks of the
+// closed issues hold every state a close leaves - answered, resolved and withdrawn - so the plan
+// placed asks of each state on them and this reads something of each. And every withdrawn ask is
+// on a closed issue and holds the reason that issue's close records (api.WithdrawnReason). That
+// each ask's node states what its row holds is assertAsksNameTheirNodes's to hold.
 func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -190,7 +190,7 @@ func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
 		t.Fatalf("ask api.IssueAsksOwed over the seeded database: %v", err)
 	}
 	if closedWithOpen != 0 || openWithWithdrawn != 0 {
-		t.Errorf("api.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask over the seeded database, so a server's boot runs api.RepairIssueAsks over them",
+		t.Errorf("api.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask over the seeded database, so a server's ask repair (api.RunIssueAskRepair) acts on them",
 			closedWithOpen, openWithWithdrawn)
 	}
 
@@ -291,7 +291,7 @@ func assertSettleRefusesAnUnmarkedAsk(t *testing.T, run *seedRun) {
 
 // assertSettleRefusesAnAskTheRepairOwes holds the seed's settle step (settleOwedWork) to refusing a
 // data set holding an issue whose asks a server's repair would withdraw or restore
-// (api.RepairIssueAsks). It runs the step once on run's database as the seed left it, where it
+// (api.RunIssueAskRepair). It runs the step once on run's database as the seed left it, where it
 // passes, and then makes one issue of each such kind in turn: it sets a withdrawn ask of a closed
 // issue open, and opens a closed issue holding a withdrawn ask. After each change it runs the step
 // and puts the row back as it was, and the step must have refused, naming the probe it asked
