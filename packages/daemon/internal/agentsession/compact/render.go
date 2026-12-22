@@ -30,6 +30,8 @@ const (
 // Shape is the pixel size of a text cell and the width of a frame.
 type Shape struct{ CellW, CellH, Width int }
 
+func (s Shape) capacity() int { return (s.Width / s.CellW) * (maxFrameEdge / s.CellH) }
+
 var (
 	Anthropic = Shape{11, 16, maxFrameEdge}
 	Wide      = Shape{8, 22, maxFrameEdge}
@@ -65,6 +67,10 @@ func Render(text string, s Shape) (frames [][]byte, uncovered float64, first run
 	if err != nil {
 		return nil, 0, 0, err
 	}
+	return renderScanned(text, s, ttf, scan)
+}
+
+func renderScanned(text string, s Shape, ttf *sfnt.Font, scan renderScan) (frames [][]byte, uncovered float64, first rune, err error) {
 	face, dot, err := rendererFace(ttf, s)
 	if err != nil {
 		return nil, scan.ratio, scan.first, err
@@ -75,8 +81,7 @@ func Render(text string, s Shape) (frames [][]byte, uncovered float64, first run
 		}
 	}()
 
-	cols, maxRows := s.Width/s.CellW, maxFrameEdge/s.CellH
-	capacity := cols * maxRows
+	cols, capacity := s.Width/s.CellW, s.capacity()
 	minRows := (minFrameHeight + s.CellH - 1) / s.CellH
 	stride := 1 + (s.Width+3)/4 // filter byte, then four pixels per byte
 	frames = make([][]byte, 0, (scan.cells-1)/capacity+1)
@@ -101,6 +106,9 @@ func Render(text string, s Shape) (frames [][]byte, uncovered float64, first run
 			text = text[n:]
 			if r == ' ' {
 				continue
+			}
+			if r == '\n' {
+				r = paragraph
 			}
 			if r != paragraph && !scan.covered[r] {
 				r = '?'
@@ -129,6 +137,9 @@ func Render(text string, s Shape) (frames [][]byte, uncovered float64, first run
 // stripEscapes drops only the ESC of a cut sequence. Waiting for its
 // terminator could otherwise erase the transcript text after a truncated result.
 func stripEscapes(text string) string {
+	if strings.IndexByte(text, '\x1b') < 0 {
+		return text
+	}
 	var out strings.Builder
 	for {
 		i := strings.IndexByte(text, '\x1b')
@@ -190,9 +201,17 @@ func escapeLen(text string) int {
 }
 
 func normalizeRenderText(text string) string {
-	if strings.IndexByte(text, '\x1b') >= 0 {
-		text = stripEscapes(text)
-	}
+	return normalizeText(text, "¶ ")
+}
+
+func normalizeText(text, lineBreak string) string {
+	text = stripEscapes(text)
+	text = strings.Map(func(r rune) rune {
+		if unicode.In(r, unicode.Cf, unicode.Co) {
+			return -1
+		}
+		return r
+	}, text)
 	text = norm.NFC.String(text)
 	var out strings.Builder
 	copied, start := 0, -1
@@ -209,7 +228,7 @@ func normalizeRenderText(text string) string {
 		start, replacement = -1, ""
 	}
 	for i, r := range text {
-		if unicode.IsGraphic(r) && !unicode.IsSpace(r) {
+		if !unicode.IsControl(r) && !unicode.IsSpace(r) {
 			flush(i)
 			continue
 		}
@@ -218,7 +237,7 @@ func normalizeRenderText(text string) string {
 		}
 		switch r {
 		case '\r', '\n', '\u0085', '\u2028', '\u2029':
-			replacement = "¶ "
+			replacement = lineBreak
 		default:
 			if replacement == "" && unicode.IsSpace(r) {
 				replacement = " "
@@ -235,6 +254,8 @@ func normalizeRenderText(text string) string {
 
 type renderScan struct {
 	cells       int
+	graphic     int
+	missing     int
 	covered     map[rune]bool
 	ratio       float64
 	first       rune
@@ -244,34 +265,38 @@ type renderScan struct {
 // scanRenderText measures coverage without allocating or encoding a frame.
 func scanRenderText(normalized string, ttf *sfnt.Font) (renderScan, error) {
 	s := renderScan{covered: make(map[rune]bool), firstOffset: -1}
+	err := s.add(normalized, 0, ttf)
+	return s, err
+}
+
+func (s *renderScan) add(normalized string, offset int, ttf *sfnt.Font) error {
 	var buf sfnt.Buffer
-	var graphic, missing int
 	for i, r := range normalized {
 		s.cells++
-		if r == ' ' || r == paragraph {
+		if r == ' ' || r == paragraph || r == '\n' {
 			continue
 		}
-		graphic++
+		s.graphic++
 		covered, seen := s.covered[r]
 		if !seen {
 			index, err := ttf.GlyphIndex(&buf, r)
 			if err != nil {
-				return renderScan{}, err
+				return err
 			}
 			covered = index != 0
 			s.covered[r] = covered
 		}
 		if !covered {
-			if missing == 0 {
-				s.first, s.firstOffset = r, i
+			if s.missing == 0 {
+				s.first, s.firstOffset = r, offset+i
 			}
-			missing++
+			s.missing++
 		}
 	}
-	if graphic != 0 {
-		s.ratio = float64(missing) / float64(graphic)
+	if s.graphic != 0 {
+		s.ratio = float64(s.missing) / float64(s.graphic)
 	}
-	return s, nil
+	return nil
 }
 
 func rendererFace(ttf *sfnt.Font, s Shape) (font.Face, fixed.Point26_6, error) {

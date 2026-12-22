@@ -10,7 +10,9 @@ go_library(
         "remote.go",
         "render.go",
         "runner.go",
+        "serialize.go",
         "shake.go",
+        "snapcompact.go",
         "soft.go",
     ],
     embedsrcs = [
@@ -45,6 +47,7 @@ go_test(
         "remote_test.go",
         "render_test.go",
         "runner_test.go",
+        "snapcompact_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/daemon/internal/agentsession/e2e/mockmodel",

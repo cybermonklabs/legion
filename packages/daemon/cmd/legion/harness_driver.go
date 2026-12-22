@@ -482,7 +482,7 @@ func runHarnessDriver(ctx context.Context, dsnFile string, df driverFlags, logge
 }
 
 func harnessCompactionMethods() driver.Option {
-	return driver.WithCompactionMethods(compact.NewRemote(), compact.NewHandoff(), compact.NewNewWindow())
+	return driver.WithCompactionMethods(compact.NewRemote(), compact.NewSnapcompact(), compact.NewHandoff(), compact.NewNewWindow())
 }
 
 // newHarnessExecutorCommand is `legion harness executor`: an executor alone, serving the
