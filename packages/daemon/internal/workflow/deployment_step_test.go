@@ -1226,6 +1226,100 @@ func TestAChildWhoseFirstStepsRoleTheDeploymentLostRefusesItsStart(t *testing.T)
 			"deployment's `roles` setting defines the role again, or the owner gives the step another role")
 }
 
+// A step that waited for its busy agent, whose role the deployment then lost, starts nothing when
+// the agent is free (design row 3): the start the workflow core owes of that wait (its
+// agent_available) is refused at its door (StartWaitedStep, refuseLostStart). Tasks x and y each
+// have one step of the checker keyed k, and y's step waits for k, which x's step holds. The daemon
+// then runs under a deployment that no longer defines the checker, and x's pass frees k: the core
+// owes y's start, no checker starts for y, y runs at step 1 with its start still owed (its one
+// step obligation), nothing is held, the refusal is recorded against that owed start and the
+// controller is told once. A second hand-on of the issue's agents tells nothing again.
+//
+// The fault it catches is a waited start that reads no deployment (StartWaitedStep without its
+// lostWork check), which queues y's checker start and records no refusal. Its control: the same
+// pass under a deployment that still defines the checker starts y's step once and records nothing.
+func TestAStepThatWaitedForItsAgentWhoseRoleTheDeploymentLostRefusesItsStart(t *testing.T) {
+	t.Parallel()
+	const refused = "step 1 names the role checker, which the deployment no longer defines; no agent starts for it until the " +
+		"deployment's `roles` setting defines the role again, or the owner gives the step another role"
+	for _, lost := range []bool{true, false} {
+		name := "the role is kept"
+		if lost {
+			name = "the role is lost"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine, logged := waitEngine()
+			withDeployment(engine)
+			root := stepRoot(t, pool, phase.Admitted)
+			seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+			seedKeyed(t, pool, root.Key, root.Generation,
+				keyedTask{id: "x", steps: []string{"checker:k"}, state: record.TaskWaiting},
+				keyedTask{id: "y", steps: []string{"checker:k"}, state: record.TaskWaiting},
+				keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+			if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and role = $2", root.Key, deploymentChecker); err != nil {
+				t.Fatalf("store the type of the checker: %v", err)
+			}
+			standAsRows(t, pool, root.Key)
+
+			firstStep(t, pool, engine, root.Key)
+			assertWaits(t, tasksOf(t, pool, engine, root.Key), "y", stepPlace(1), record.StepWaitAgent)
+			if kinds := obligationsOf(t, pool, root.Key, "y"); !slices.Equal(kinds, []string{"start"}) {
+				t.Fatalf("y's open obligations before x passes = %v, want the core's one wait for k", kinds)
+			}
+
+			if lost {
+				// The daemon now runs under a deployment that no longer defines the checker, as its restart
+				// under such settings builds it: every door of a step's start reads the engine's deployment.
+				engine.cfg.Deployment = plan.Deployment{Roles: plan.BuiltinRoles()}
+			}
+			taskMoves(t, pool, engine, root.Key, "x", TriggerStepPassed, "")
+
+			starts := startsOfTaskStep(t, pool, root.Key, deploymentChecker, "y")
+			if !lost {
+				if len(starts) != 1 {
+					t.Fatalf("y's checker starts once x freed k = %+v, want the one the core owed; the engine logged:\n%s", starts, logged)
+				}
+				if errors := startErrorsOf(t, pool, root.Key); len(errors) != 0 {
+					t.Fatalf("the start of a defined role recorded the start errors %q, want none", errors)
+				}
+				if notices := coreObligationControllerNotices(t, pool, root.Key); len(notices) != 0 {
+					t.Fatalf("the start of a defined role told the controller %+v, want nothing", notices)
+				}
+				return
+			}
+			assertWaitedStartRefused := func(after string) {
+				t.Helper()
+				if starts := startsOfTaskStep(t, pool, root.Key, deploymentChecker, "y"); len(starts) != 0 {
+					t.Fatalf("y's checker starts %s = %+v, want none: the deployment no longer defines the checker; the engine logged:\n%s",
+						after, starts, logged)
+				}
+				assertTask(t, tasksOf(t, pool, engine, root.Key), "y", record.TaskRunning, stepPlace(1))
+				if kinds := obligationsOf(t, pool, root.Key, "y"); !slices.Equal(kinds, []string{"step"}) {
+					t.Fatalf("y's open obligations %s = %v, want its step's one, still owed", after, kinds)
+				}
+				if issue := issueOf(t, pool, engine, root.Key); issue.Phase == phase.Held || issue.Hold != nil {
+					t.Fatalf("%s %s stands in %s with hold %+v, want it not held: a lost role holds nothing", root.Key, after, issue.Phase, issue.Hold)
+				}
+				if errors := startErrorsOf(t, pool, root.Key); !slices.Equal(errors, []string{refused}) {
+					t.Fatalf("the start errors of %s %s = %q, want the one refusal %q", root.Key, after, errors, refused)
+				}
+				notices := coreObligationControllerNotices(t, pool, root.Key)
+				if len(notices) != 1 || notices[0].Reason != refused || notices[0].Obligation == nil || notices[0].Obligation.Kind != obligationStepKind {
+					t.Fatalf("the controller notices of %s %s = %+v, want exactly one, of the refusal, naming y's step obligation", root.Key, after, notices)
+				}
+			}
+			assertWaitedStartRefused("once x freed k")
+
+			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				return engine.coreEvents.AgentAvailable(ctx, tx, root.Key, "again:"+root.Key)
+			})
+			assertWaitedStartRefused("after a second hand-on of its agents")
+		})
+	}
+}
+
 // An engine whose configuration sets no deployment holds Legion's own roles (New), and both
 // readers of the deployment that write a step's type read them there: the project's default steps
 // (defaultRows, through planSteps) and an owner's plan `implementer tester` (writeVersion, through
