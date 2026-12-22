@@ -282,8 +282,10 @@ bun_test(
     data = _LANE_DATA + [
         ":e2e_population",
         "//.github/scripts:dispatch-browser-shard-suite.sh",
+        "//:bun_install_inputs",
         "//packages/claude-envoy:reads_dispatch",
         "//packages/contracts:reads_dispatch_harness",
+        "//packages/envoy/internal/dispatch/api:reads_dispatch",
     ],
     overlay = API_GENERATED,
     script = "test:harness",
