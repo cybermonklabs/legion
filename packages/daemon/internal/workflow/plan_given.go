@@ -390,6 +390,9 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return intake.PlanRefused([]plan.Refusal{intake.HeldPlanChanged(fact.Issue, fact.Held, given.stored.Version)}), nil
 	}
 	held := heldPlan(given.stored, fact.Held)
+	if reasons := plan.BoundPullRequestRefusals(fact.Plan, held, e.cfg.RepositoryRenames); len(reasons) != 0 {
+		return intake.PlanRefused(reasons), nil
+	}
 	changed := plan.ChangedTasks(held, fact.Plan) // sorted
 	var running []plan.Refusal
 	for _, id := range changed {

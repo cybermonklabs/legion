@@ -33,50 +33,55 @@ type importedRig struct {
 	head   string
 }
 
-// newImportedRig readies the tasks rig as newTasksRig does, but before the boot the bot pushes
-// importedBranch and opens its pull request, and Dispatch holds the walk's issue as one it opened for
-// that pull request: its creator is Dispatch's actor of such issues and its one link is the pull
-// request's import URL (pullrequestissue), as INFRA-4843's open writes them. The store of the
-// scratch Dispatch is raised to block schema 22, the release that creates plan_task.pull_request,
-// so the architect's plan can name it. project sets the project's default steps.
+// The opened-for marker distinguishes imported issues from ordinary issues whose plans name
+// pull requests explicitly.
 func newImportedRig(t *testing.T, project config.Project) *importedRig {
+	t.Helper()
+	return newExistingPullRig(t, project, true, nil)
+}
+
+func newExistingPullRig(t *testing.T, project config.Project, openedFor bool, files map[string]string) *importedRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
 	r := &importedRig{tasksRig: newTasksPodRig(t, &proof, false)}
-	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, project, nil)
-	r.head = r.repo.Commit(t, importedBranch, map[string]string{"deps.txt": "lodash 4.17.21\n"}, "Bump lodash to 4.17.21")
-	var opened struct {
-		Number int `json:"number"`
+	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{env: []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}})
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, dispatch, 1, project, nil)
+	if files == nil {
+		files = map[string]string{"deps.txt": "lodash 4.17.21\n"}
 	}
-	r.hub("bot", http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"title": "Bump lodash to 4.17.21",
-		"head": importedBranch, "base": "main", "body": "Bumps lodash."}, http.StatusCreated, &opened)
-	r.number = opened.Number
-	r.dispatch.dispatchSQL(`update issues set created_by = $2::jsonb where key = $1`, r.key,
-		fmt.Sprintf(`{"kind":%q,"id":%q}`, pullrequestissue.ActorKind, pullrequestissue.ActorID))
-	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]any{"external_links": []map[string]string{
-		{"url": pullrequestissue.ImportURL(liveRepo, int64(r.number))}}}, http.StatusOK, nil)
-	r.raiseDispatchSchema(22)
+	r.number, r.head = r.openExistingPull("bot", importedBranch, files)
+	if openedFor {
+		r.dispatch.dispatchSQL(`update issues set created_by = $2::jsonb where key = $1`, r.key,
+			fmt.Sprintf(`{"kind":%q,"id":%q}`, pullrequestissue.ActorKind, pullrequestissue.ActorID))
+		r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]any{"external_links": []map[string]string{
+			{"url": pullrequestissue.ImportURL(liveRepo, int64(r.number))}}}, http.StatusOK, nil)
+	}
 	r.boot()
 	r.registerArchitects()
 	architect := r.worker(claim.RoleArchitect)
 	architect.walksSteps.Store(true)
 	architect.turnsAtArrival.Store(true)
 	r.keepSessionFile(r.key, architect.session)
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the daemon to read "+r.key+"'s opened pull request", func() bool {
-		repo, number := r.openedFor()
-		return strings.EqualFold(repo, liveRepo) && number == r.number
-	})
+	if openedFor {
+		testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the daemon to read "+r.key+"'s opened pull request", func() bool {
+			repo, number := r.openedFor()
+			return strings.EqualFold(repo, liveRepo) && number == r.number
+		})
+	} else if repo, number := r.openedFor(); repo != "" || number != 0 {
+		t.Fatalf("%s was opened for %s#%d, want an ordinary issue", r.key, repo, number)
+	}
 	return r
 }
 
-// raiseDispatchSchema raises every block type of the scratch Dispatch's store to version and starts
-// the server again, which installs the schema its store holds at its boot.
-func (r *importedRig) raiseDispatchSchema(version int) {
+func (r *importedRig) openExistingPull(author, branch string, files map[string]string) (int, string) {
 	r.t.Helper()
-	r.dispatch.stop()
-	r.dispatch.dispatchSQL(`update graph_nodes set attributes = jsonb_set(attributes, '{version}', to_jsonb($1::int))
-		where kind = 'supertag' and coalesce((attributes->>'block_type')::boolean, false)`, version)
-	r.dispatch.start()
+	head := r.repo.Commit(r.t, branch, files, "Commit on "+branch)
+	var opened struct {
+		Number int `json:"number"`
+	}
+	r.hub(author, http.MethodPost, "/repos/"+liveRepo+"/pulls",
+		map[string]string{"title": "Work on " + branch, "head": branch, "base": "main"}, http.StatusCreated, &opened)
+	return opened.Number, head
 }
 
 // openedFor is the pull request the daemon's record holds as the one Dispatch opened the walk's
@@ -176,6 +181,7 @@ func (r *importedRig) recordsName(task string, kinds ...string) {
 // branch is never written or reset, and Legion opens no pull request; Dispatch's step records of t
 // name P.
 func TestAnArchitectRunsTheImportedPullRequestAsItsTask(t *testing.T) {
+	t.Parallel()
 	r := newImportedRig(t, config.Project{})
 	artifact := r.document("plan.md", fmt.Sprintf(":::plan_task{#t pull_request=%q steps=\"reviewer acceptance:owner\"}\nReview and merge the bot's update.\n:::\n", r.pullRequest()))
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
@@ -199,11 +205,8 @@ func TestAnArchitectRunsTheImportedPullRequestAsItsTask(t *testing.T) {
 	r.recordsName("t", "step", "merge")
 }
 
-// Check v-refusal, case 14 as amended: a task whose work is P and that no step attests runs as
-// written. The architect gives t P with the owner's acceptance alone; Legion takes the plan, starts
-// no implementer and no step of its own, and the owner's acceptance moves t to its merge, which
-// merges P.
 func TestAPullRequestTaskThatNoStepAttestsRunsAsWritten(t *testing.T) {
+	t.Parallel()
 	r := newImportedRig(t, config.Project{})
 	artifact := r.document("plan.md", fmt.Sprintf(":::plan_task{#t pull_request=%q steps=\"acceptance:owner\"}\nAccept and merge the bot's update.\n:::\n", r.pullRequest()))
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
@@ -228,6 +231,7 @@ func TestAPullRequestTaskThatNoStepAttestsRunsAsWritten(t *testing.T) {
 // task has P as its work and runs the project's default steps less the implementer, so no
 // implementer starts beside P, and the tester, the reviewer and the owner's acceptance read P.
 func TestAnImportedPullRequestRunsTheDefaultWithoutAnImplementer(t *testing.T) {
+	t.Parallel()
 	defaults, err := planmodel.ParseSteps("implementer tester reviewer acceptance:owner")
 	if err != nil {
 		t.Fatal(err)

@@ -133,13 +133,16 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 // repairs. Its active steps read its joined inputs: the snapshot that started that work, until
 // an ancestry read of its passed head replaces them with the inputs that head was found to
 // contain. A task that only attests must instead read the latest passed implementation inputs.
+// An existing pull request's needs order its start but contribute no commits to its work.
 func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]string, bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {
 		return nil, false
 	}
 	var inputs map[string]string
-	if p.Implements(task) {
+	switch {
+	case !row.PullRequest.IsZero():
+	case p.Implements(task):
 		inputs = maps.Clone(row.JoinedInputs)
 		if inputs == nil {
 			inputs = map[string]string{}
@@ -149,7 +152,7 @@ func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]str
 				delete(inputs, key)
 			}
 		}
-	} else {
+	default:
 		var ready bool
 		inputs, ready = p.JoinInputs(task)
 		if !ready {
@@ -160,6 +163,9 @@ func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]str
 		input, _ := p.TaskOf(id)
 		if input.PassedHead == "" || id != task && !input.State.StepsPassed() {
 			return nil, false
+		}
+		if inputs == nil {
+			inputs = make(map[string]string, 1)
 		}
 		inputs[id] = input.PassedHead
 	}
