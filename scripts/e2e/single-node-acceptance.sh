@@ -560,10 +560,11 @@ store_answers() { docker exec "$rig_postgres_id" psql -U legion -d legion -tAc "
 issue_branch_row_done() {
   store_answers "select 1 from single_node_outbox_audit where op = 'DELETE' and row->>'issue' = '$issue' and row->>'kind' = 'issue_branch'"
 }
-# The time of the issue's first issue_branch row, less one microsecond: the end of a window that
-# holds the daemon's first rows of the issue and none of its writes.
+# The last millisecond before the one that holds the issue's first issue_branch row: the end of a
+# window that holds the daemon's first rows of the issue and none of its writes. The counter reads
+# times to the millisecond, so a window that ended a microsecond before the row held it.
 before_issue_branch() {
-  docker exec "$rig_postgres_id" psql -U legion -d legion -tAc "select to_char((at - interval '1 microsecond') at time zone 'utc', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
+  docker exec "$rig_postgres_id" psql -U legion -d legion -tAc "select to_char((date_trunc('milliseconds', at) - interval '1 millisecond') at time zone 'utc', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')
     from single_node_outbox_audit where op = 'INSERT' and row->>'issue' = '$issue' and row->>'kind' = 'issue_branch' order by seq limit 1"
 }
 outbox_row_done() { store_answers "select 1 from single_node_outbox_audit where op = 'DELETE' and (row->>'id')::bigint = $1"; }
