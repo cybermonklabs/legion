@@ -208,6 +208,53 @@ func TestStoredEarlyTesterGatesListedWorkWithoutReplayingImplementation(t *testi
 	})
 }
 
+func TestFallbackRestoreDecreasesMoveEligibleWaits(t *testing.T) {
+	t.Parallel()
+	for _, replay := range []bool{false, true} {
+		name := "ordinary"
+		if replay {
+			name = "restored"
+		}
+		t.Run(name, func(t *testing.T) {
+			s := attesting()
+			s.Tasks[0].State = TaskDone
+			c := &s.Tasks[2]
+			c.Line = append(c.Line[:1],
+				LineStep{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},
+				LineStep{Phase: Merging, Role: Architect})
+			c.At, c.State, c.Wait, c.JoinAttempt = 1, TaskRunning, WaitAttestation, 1
+			c.Needs, c.AttestationTargets = []string{"a"}, []string{"a"}
+			c.PassedHead, c.JoinedHead = "c1", "c1"
+			c.JoinedInputs = []Input{{Key: "a", Head: "a1"}}
+			if replay {
+				c.JoinedInputs = putInput(c.JoinedInputs, Input{Key: AttestationReplayKey("c"), Head: "2"})
+			}
+			s.Rows = []Row{{Task: "c", Role: Tester, Place: 1, Completed: 100}, {Task: "c", Role: Implementer, Place: 2, Completed: 110}}
+			s.Evidence = []Attestation{{Task: "a", Attester: "c", Position: 1, SourceHead: "a1", Attempt: 1, Verdict: VerdictPass}}
+			count := func(s State) int {
+				n := 0
+				for _, task := range s.Tasks {
+					step, ok := stepAt(task, task.At)
+					if task.State == TaskRunning && task.Wait == WaitAttestation && ok && !retriesListedInput(s, task, step.Role) {
+						n++
+					}
+				}
+				return n
+			}
+			before := count(s)
+			st := stepping{s: s, at: 200}
+			st.settlePass()
+			got := st.s.Tasks[2]
+			if got.At != 2 || (got.Wait == WaitAttestation) != replay || headOf(got.JoinedInputs, AttestationReplayKey("c")) != "" {
+				t.Fatalf("wrong branch: at %d, waiting for %q, inputs %+v", got.At, got.Wait, got.JoinedInputs)
+			}
+			if after := count(st.s); after >= before {
+				t.Errorf("one settle move did not lower the move-eligible count: before %d, after %d", before, after)
+			}
+		})
+	}
+}
+
 func TestAnImplementingTestAttestsItsOwnAndListedWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
