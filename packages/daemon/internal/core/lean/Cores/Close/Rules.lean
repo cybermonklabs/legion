@@ -103,6 +103,8 @@ structure Facts where
   told : List String
   /-- The unmerged heads supplied by the loader in `record.CloseFacts.Unmerged`, in plan order. -/
   unmerged : List UnmergedHead
+  /-- The default-branch merge that carried this child's merge, when a read proved one. -/
+  carried : Merge
   deriving DecidableEq, Repr
 
 /-- The ruled wait: `record.CloseWait` with the approved checks the answer does not list, and each task's passed head
@@ -145,11 +147,15 @@ repository. -/
 def follows (repo : String) (number : Int64) : Bool :=
   f.followsNumber != 0 && number == f.followsNumber && equalFold repo f.followsRepo
 
+/-- Production checks target the carrier when one is proved; regular checks keep the child's merge. -/
+def productionMerge : Merge :=
+  if f.carried.merged then f.carried else f.merge
+
 /-- `ProductionCheck.ReplacedAssessment`: a result-triggered assessment of the merge a next change
 followed, after the generation merged another pull request. -/
 def replaced (c : ProductionCheck) : Bool :=
   c.generation != 0 && c.generation == f.generation && 0 < c.relookSeq && f.follows c.repo c.number &&
-    f.merge.number != 0 && !f.follows f.merge.repo f.merge.number
+    f.productionMerge.number != 0 && !f.follows f.productionMerge.repo f.productionMerge.number
 
 /-- CL-5 and CL-18/20: the read's answer where it counts. -/
 def fresh : Option CheckReadAnswer :=
@@ -171,7 +177,11 @@ def assessed : List ProductionCheck := f.production.filter fun c => !f.replaced 
 
 /-- The production term over the assessed checks. -/
 def productionFacts : CloseFacts :=
-  { f.checking with production := f.assessed.map copyCheck, productionOn := f.productionOn, openChange := f.openChange }
+  { f.checking with
+    merge := f.productionMerge
+    production := f.assessed.map copyCheck
+    productionOn := f.productionOn
+    openChange := f.openChange }
 
 def productionTerm : String := Close.productionTerm f.productionFacts
 

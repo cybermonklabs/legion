@@ -230,7 +230,7 @@ instance : Wire Rules.Facts where
     Wire.put x.entered <| Wire.put x.enteredGeneration <| Wire.put x.beneath <| Wire.put x.openChildren <|
     Wire.put x.pullRequests <| Wire.put x.read <| Wire.put x.generation <| Wire.put x.production <|
     Wire.put x.productionOn <| Wire.put x.defects <| Wire.put x.openChange <| Wire.put x.followsNumber <|
-    Wire.put x.followsRepo <| Wire.put x.told <| Wire.put x.unmerged rest
+    Wire.put x.followsRepo <| Wire.put x.told <| Wire.put x.unmerged <| Wire.put x.carried rest
   get bs := do
     let (repo, bs) ← Wire.get (α := String) bs
     let (merge, bs) ← Wire.get (α := Merge) bs
@@ -251,8 +251,9 @@ instance : Wire Rules.Facts where
     let (followsRepo, bs) ← Wire.get (α := String) bs
     let (told, bs) ← Wire.get (α := List String) bs
     let (unmerged, bs) ← Wire.get (α := List Rules.UnmergedHead) bs
+    let (carried, bs) ← Wire.get (α := Merge) bs
     pure (⟨repo, merge, merges, renames, entered, enteredGeneration, beneath, openChildren, pullRequests,
-      read, generation, production, productionOn, defects, openChange, followsNumber, followsRepo, told, unmerged⟩, bs)
+      read, generation, production, productionOn, defects, openChange, followsNumber, followsRepo, told, unmerged, carried⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire CheckWait where
@@ -376,7 +377,7 @@ instance : Mark Rules.Facts where
     Mark.mark (p + 10) x.read, Mark.mark (p + 11) x.generation, Mark.mark (p + 12) x.production,
     Mark.mark (p + 13) x.productionOn, Mark.mark (p + 14) x.defects, Mark.mark (p + 15) x.openChange,
     Mark.mark (p + 16) x.followsNumber, Mark.mark (p + 17) x.followsRepo, Mark.mark (p + 18) x.told,
-    Mark.mark (p + 19) x.unmerged⟩
+    Mark.mark (p + 19) x.unmerged, Mark.mark (p + 20) x.carried⟩
 
 instance : Mark CheckWait where
   mark p x := ⟨Mark.mark (p + 1) x.check, Mark.mark (p + 2) x.state, Mark.mark (p + 3) x.answer,

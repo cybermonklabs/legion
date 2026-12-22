@@ -35,7 +35,7 @@ open Close Close.Rules
 second 5 lists no check and holds no approval: its close waits for nothing. -/
 def clean : Facts :=
   ⟨"o/r", ⟨1, "h1", "m1", "main", "o/r", Time.zero⟩, [], [], ⟨1, 0⟩, 2, [], [], [],
-    some ⟨2, ⟨5, 0⟩, "", .decoded ⟨[], none, none, []⟩⟩, 2, [], false, [], false, 0, "", [], []⟩
+    some ⟨2, ⟨5, 0⟩, "", .decoded ⟨[], none, none, []⟩⟩, 2, [], false, [], false, 0, "", [], [], default⟩
 
 theorem clean_done : (Rules.closeWaitOf clean).done = true := by decide
 

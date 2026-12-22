@@ -15,6 +15,12 @@ const codecSeed = 6532
 // value; codecWaits is Go's wait of each.
 func codecFacts() ([]Facts, []record.CloseWait) {
 	facts, waits := []Facts{{}}, []record.CloseWait{{}}
+	for _, c := range closeCases() {
+		if c.facts.Carried.Merged() {
+			facts = append(facts, FactsOf(c.facts))
+			waits = append(waits, record.CloseWaitOf(c.facts))
+		}
+	}
 	for seed := uint64(codecSeed); seed < codecSeed+200; seed++ {
 		f := newFactsGen(seed).facts()
 		facts = append(facts, FactsOf(f))
