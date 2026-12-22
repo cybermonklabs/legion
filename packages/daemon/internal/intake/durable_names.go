@@ -540,7 +540,7 @@ func (d *durableNames) create(config jetstream.ConsumerConfig) consumernames.Cre
 		case consumernames.NativeAll:
 			physical.DeliverPolicy = jetstream.DeliverAllPolicy
 		default:
-			physical.DeliverPolicy, physical.OptStartSeq = jetstream.DeliverByStartSequencePolicy, start.Seq
+			physical.DeliverPolicy, physical.OptStartSeq = jetstream.DeliverByStartSequencePolicy, start.Seq+1
 		}
 		if start.Native != consumernames.NativeNew {
 			if err := readRemadeFailures(ctx, d.pool, d.project, config.Durable, d.remade); err != nil {

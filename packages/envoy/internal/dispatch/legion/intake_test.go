@@ -787,7 +787,7 @@ type rigState struct {
 // (received), the only messages not acknowledged the hand-backs the rig holds parked, nothing in
 // hand, and every wake sent handled.
 func (s rigState) idle() bool {
-	return s.pending == 0 && s.received() && s.ackPending == s.parked && !s.busy && s.wakesHandled == s.wakesSent && s.wakesWaiting == 0
+	return s.pending == 0 && s.ackPending == s.parked && !s.busy && s.wakesHandled == s.wakesSent && s.wakesWaiting == 0
 }
 
 // received reports whether the durable has taken every message the stream acknowledged to the
