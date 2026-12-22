@@ -152,6 +152,62 @@ func TestOutboxStartCannotBorrowTheLiveSameRoleTask(t *testing.T) {
 	}
 }
 
+// A retro the close kept running on its entry (record.RunRetro.Entry above 0) decides a start of
+// the retro phase on its own record, which names no task (stepStandsIn), so the plan task the start
+// names is judged on the run its claim's entry is read on (startEntry). b's implementer runs b's
+// step on entry 3 and is that retro's agent: a start of task a on b's claim and entry 3, which the
+// retro and the entry alone pass, finishes before StartedBy and reaches no claim. The control is
+// b's own start, which reaches the claim with b's task; a start that names no task, an earlier
+// writer's, keeps the retro's and the entry's judgement alone and reaches it too.
+func TestARetainedRetroStartStandsOnlyForTheTaskOfItsClaimsRun(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, task string
+		reaches    bool
+	}{
+		{name: "task a on b's claim and entry", task: "a"},
+		{name: "control: task b on its own claim and entry", task: "b", reaches: true},
+		{name: "an unnamed earlier writer's start", reaches: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newOneStartRig(t)
+			seedStartFenceTasks(t, rig, 1, claim.RoleImplementer)
+			// b's run's entry (seedStartFenceTasks), which the retro of run 1 kept at the close.
+			const entry = 3
+			agent := mustClaimToken(t, rig.issue.Key, "impl-b")
+			started := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
+			if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
+				if err := records.MarkRunStarted(ctx, tx, rig.issue.Key, 1, rig.issue.Tree, started.Add(-time.Hour), true); err != nil {
+					return err
+				}
+				if err := records.MarkRetroStarted(ctx, tx, rig.issue.Key, 1, started); err != nil {
+					return err
+				}
+				return records.OpenRetroAfterClose(ctx, tx, rig.issue.Key, 1, rig.issue.Tree, started,
+					started.Add(workflow.RetroAfterCloseBound), agent, entry)
+			}); err != nil {
+				t.Fatalf("open the retro of run 1 on b's entry %d: %v", entry, err)
+			}
+			token := runTaskStart(t, rig, tc.task, claim.RoleImplementer, "impl-b", phase.Retro, entry)
+			if token != agent {
+				t.Fatalf("the start ran on %s, want the retro's agent %s", token, agent)
+			}
+			if tc.reaches {
+				assertTaskStart(t, rig, token, tc.task, entry)
+				return
+			}
+			if m, found := rig.sup.Machine(token); found {
+				t.Errorf("task a's retro start on b's claim and entry %d reached %s: %+v", entry, token, m.Claim())
+			}
+			if len(rig.rt.CallsOf("Spawn")) != 0 {
+				t.Error("task a's retro start on b's claim and entry spawned a process")
+			}
+		})
+	}
+}
+
 // Queue while the run is open, then invalidate it before its existing claim registers ready.
 // The outbox has already run; only the send-time fence can retire the old pending delivery.
 func TestPendingDeliveryCannotBorrowTheLiveSameRoleTask(t *testing.T) {
