@@ -189,6 +189,27 @@ class ReportTest(unittest.TestCase):
             self.assertNotIn('| `outside_codebook` |', text)
             self.assertEqual(verify_report(text, path, START, END), {'kinds': 0, 'links': 0})
 
+    def test_frozen_predictions_remain_counts_without_proposing_uncited_labels(self):
+        from report import render_report, verify_report
+        a, b = episode(1), episode(2)
+        with TemporaryDirectory() as d:
+            path = Path(d)
+            write_rows(path / 'episodes.jsonl', [a, b])
+            frozen = {**label(a, 'failed_check'), 'labels': [], 'named_predictions': ['failed_check'],
+                      'unresolved_kinds': [], 'missing_citations': ['failed_check']}
+            open_case = {**label(b, 'failed_check'), 'labels': [], 'named_predictions': [],
+                         'unresolved_kinds': ['failed_check'], 'missing_citations': []}
+            write_rows(path / 'labels.jsonl', [frozen, open_case])
+            book = Codebook('fixture-book', (Kind('failed_check', 'Check failed', 'Error', 'Success', ()),))
+            meta = {'start': START, 'end': END, 'commit': 'fixture', 'started_at': START,
+                    'wall_seconds': 1.25, 'models': ['model-test'], 'classifier': 'frozen-opus'}
+            text = render_report(path, book, meta, {}, [])
+            self.assertIn('| `failed_check` | 1 | 1 |', text)
+            self.assertEqual(verify_report(text, path, START, END), {'kinds': 1, 'links': 0})
+            write_rows(path / 'labels.jsonl', [{**frozen, 'missing_citations': []}, open_case], replace=True)
+            with self.assertRaisesRegex(ValueError, 'frozen decisions'):
+                verify_report(text, path, START, END)
+
     def test_episode_outputs_leave_no_recognized_credentials(self):
         from kinds import episode_state
         from report import write_cases
