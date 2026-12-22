@@ -441,15 +441,15 @@ func othersRun(key string, stored *record.StoredPlan, task string) bool {
 // hook is counted, since no step failed; a task stopped before its first step went out, and a new
 // task, keep their counts. A task that stood at its merge leaves it whether it starts or waits, so
 // the open retro beside that merge ends first, as a restart (endRetroBesideMerge). Whether it
-// waits is the workflow core's judgement (CoreEvents.JudgeRestart, workflow.RestartWaits): a task
-// that needs a task waits at no act, its stop's reason gone (moveTask), keeping its start's reason
-// and the person's re-admission on its own row (waitAtNoAct); the reports it carries stay on their
-// own rows. The core's ready selection starts it once its needs let it, as any waiting task
-// (readyTasks), the version's own selection among them, and its start names that reason and those
-// reports. Else it takes its branch (startTaskCopy: the one it was given at its first start, or its
-// first), and the core decides the start on the task as it stood before the restart moved it
-// (CoreEvents.ReadyFirstStart, from its stopped place, standing and count of passes): the start
-// writeRestart writes.
+// waits is the workflow core's rule (coreworkflow.RestartWaits), read on the needs its plan row
+// names: a task that needs a task waits at no act, its stop's reason gone (moveTask), keeping its
+// start's reason and the person's re-admission on its own row (waitAtNoAct); the reports it carries
+// stay on their own rows. The core's ready selection starts it once its needs let it, as any
+// waiting task (readyTasks), the version's own selection among them, and its start names that
+// reason and those reports. Else it takes its branch (startTaskCopy: the one it was given at its
+// first start, or its first), and the core decides the start on the task as it stood before the
+// restart moved it (CoreEvents.ReadyFirstStart, from its stopped place, standing and count of
+// passes): the start writeRestart writes.
 //
 // Its callers hand it a stopped task, or the new task of a later version, waiting: a task held
 // for its stop is never done or left, since each write of done or left clears the issue's hold in
@@ -459,13 +459,11 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	if !s.walk.Stored || len(steps) == 0 {
 		return false, fmt.Errorf("restart task %s of %s: its line %v holds no first step", s.walk.Task, s.issue.Key, s.walk.Line)
 	}
-	if _, ok := s.plan.TaskOf(s.walk.Task); !ok {
+	row, ok := s.plan.TaskOf(s.walk.Task)
+	if !ok {
 		return false, fmt.Errorf("restart task %s of %s: its plan holds no such task", s.walk.Task, s.issue.Key)
 	}
-	waits, err := e.coreEvents.JudgeRestart(ctx, tx, s.issue.Key, s.walk.Task)
-	if err != nil {
-		return false, err
-	}
+	waits := coreworkflow.RestartWaits(row.Needs)
 	if s.issue.SlotBinding != nil && s.issue.SlotBinding.Task == s.walk.Task {
 		if err := e.endSlotBinding(ctx, tx, &s.issue); err != nil {
 			return false, err

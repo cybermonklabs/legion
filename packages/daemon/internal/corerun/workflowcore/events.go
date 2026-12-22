@@ -304,22 +304,6 @@ func (e Events) ReadyFirstStart(ctx context.Context, tx pgx.Tx, issue string, r 
 	return heldApply(result, fmt.Sprintf("start task %s of %s", r.Task, issue))
 }
 
-// JudgeRestart is the core's judgement of the explicit restart of task, a stopped task of issue, on
-// the state the record holds in tx, read and never written (corerun.Runner.StateIn,
-// workflow.RestartWaits): whether the restart leaves it waiting at no act for the ready selection
-// rather than starting it at its first step.
-func (e Events) JudgeRestart(ctx context.Context, tx pgx.Tx, issue, task string) (bool, error) {
-	state, err := e.runner.StateIn(ctx, tx, issue, Event(issue, workflow.NewReadyFirstStart(TimeOf(e.core.flow.Now()),
-		workflow.ReadyFirstStart{Task: task, Origin: workflow.ReadyFromRestart})))
-	if err != nil {
-		return false, fmt.Errorf("judge the restart of task %s of %s: %w", task, issue, err)
-	}
-	if len(state.Issues) != 1 {
-		return false, fmt.Errorf("judge the restart of task %s of %s: the load holds %d issues, want 1", task, issue, len(state.Issues))
-	}
-	return workflow.RestartWaits(state.Issues[0], task), nil
-}
-
 // Delivered tells the core, in the fact's transaction, that the outbox row carrying the start its
 // effect id owed is finished (workflow.NewDelivered, under DeliveredKey as the outbox's own report
 // of a delivery is): a writer of the fact finished that row unrun, so the start is no longer live,

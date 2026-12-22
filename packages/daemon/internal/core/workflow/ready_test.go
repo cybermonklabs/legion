@@ -312,7 +312,7 @@ func TestEntryPolicyMatchesRemainingCallers(t *testing.T) {
 			}
 		})
 	}
-	if !RestartWaits(stopped("x"), "default") || RestartWaits(stopped(), "default") {
+	if !RestartWaits([]string{"x"}) || RestartWaits(nil) {
 		t.Fatal("RestartWaits: a restart that needs a task must wait at no act, and one that needs none must not")
 	}
 }

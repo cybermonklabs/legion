@@ -72,10 +72,6 @@ type CoreEvents interface {
 	// children, start it, or nothing where the task no longer stands as r says. stopped is the
 	// place a restart's task stood at before the restart moved anything.
 	ReadyFirstStart(ctx context.Context, tx pgx.Tx, issue string, r coreworkflow.ReadyFirstStart, stopped record.TaskPlace) error
-	// JudgeRestart is the core's judgement of the explicit restart of task of issue on the record as
-	// tx holds it, read and never written: whether it waits at no act for the ready selection rather
-	// than starting at its first step (workflow.RestartWaits).
-	JudgeRestart(ctx context.Context, tx pgx.Tx, issue, task string) (bool, error)
 	// HandBack starts again, in the fact's transaction, each start of issue's steps the engine
 	// refused (refuseLostStart) that the core still owes, through StartStep with the refused start's
 	// own obligation. A start whose model the deployment lists again starts once; a start whose

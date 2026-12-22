@@ -186,13 +186,13 @@ func readyTasks(s State) []Task {
 	return ready
 }
 
-// RestartWaits says whether the explicit restart of task, a stopped task of s (or the task a version
-// gave in its place), leaves it waiting at no act instead of starting it at its first step: it needs
-// a task. The ready selection starts it once its needs let it (readyTasks), at the same fact's
-// selection where they already do. A task s does not hold waits.
-func RestartWaits(s State, task string) bool {
-	t, ok := taskOf(s.Tasks, task)
-	return !ok || len(t.Needs) > 0
+// RestartWaits says whether the explicit restart of a stopped task (or the task a version gave in
+// its place) whose plan block names needs leaves it waiting at no act instead of starting it at its
+// first step: it needs a task. The ready selection starts it once its needs let it (readyTasks), at
+// the same fact's selection where they already do. The engine's restart reads it on the needs of
+// the task's plan row, and the restart's first start reads it on the task the core holds.
+func RestartWaits(needs []string) bool {
+	return len(needs) > 0
 }
 
 // readyHeld says whether no first start may begin for source: while a task of the issue verifies,
@@ -295,7 +295,7 @@ func readyFirstStart(s State, at core.Time, r ReadyFirstStart) (State, []Effect)
 	switch r.Origin {
 	case ReadyFromRestart:
 		stands := r.Waiting && t.WaitingForNeeds || !r.Waiting && t.State == TaskHeld
-		if !stands || t.At != r.StoppedAt || t.Pass != r.Pass || RestartWaits(s, t.ID) {
+		if !stands || t.At != r.StoppedAt || t.Pass != r.Pass || RestartWaits(t.Needs) {
 			return s, nil
 		}
 	default:
