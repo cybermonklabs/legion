@@ -244,8 +244,9 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// Read gates for the same issues the Inbox listed, in its ask-details batch. A batch is one
-	// transaction, so the asks' counts stay out of it and are read in slices after it
-	// (countAskBacklinksInSlices).
+	// transaction, so the asks' counts stay out of it and are read in slices once the read's
+	// transaction has committed (countAskBacklinksInSlices): each slice takes a connection of the
+	// pool, which refuses a second one to a caller that still holds the transaction's.
 	batch := &pgx.Batch{}
 	applyAskDetails := queueAskReadDetailsCounted(r.Context(), batch, caller, askPointers, false)
 	gates := queueApprovalGates(r.Context(), batch, issueKeys)
@@ -259,10 +260,6 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := countAskBacklinksInSlices(r.Context(), s.deps.Store.Pool, caller, askPointers, inboxCountSlice); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	// The Inbox's asks and the threads under them are one read of the stored trees: each row
 	// registers its texts with this reader, and one query answers the page.
 	trees := wantsDisplayTrees(r)
@@ -273,6 +270,10 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := countAskBacklinksInSlices(r.Context(), s.deps.Store.Pool, caller, askPointers, inboxCountSlice); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
