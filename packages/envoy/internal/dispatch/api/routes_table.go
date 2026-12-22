@@ -32,6 +32,9 @@ const (
 	authAny routeAuth = "any"
 	// authBearer accepts a bearer token only.
 	authBearer routeAuth = "bearer"
+	// authSignIn requires the person's current sign-in, not a personal agent token,
+	// even when the token has every scope the route names.
+	authSignIn routeAuth = "sign-in"
 )
 
 // writeScope is what a mutating route's write belongs to, which is what lets one check decide a
