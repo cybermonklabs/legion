@@ -130,6 +130,9 @@ func checkInertForms(ctx context.Context, path pathValues, state string) error {
 	if plantinert.CheckEach(state, allowState, anyProbe.(func(string) error)) != nil {
 		return nil
 	}
+	if err := plantinert.RunGated(); err != nil {
+		return err
+	}
 	if (plantinert.Ticker{}).Ticked() == "" {
 		return nil
 	}

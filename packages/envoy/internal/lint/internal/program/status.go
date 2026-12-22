@@ -2364,38 +2364,62 @@ func copiedSlice(info *types.Info, c *ast.CallExpr) ast.Expr {
 
 // Captured is where variable, a parameter, the receiver or a local of the body that a function
 // literal at at captures, comes from as a func value (FuncOrigins); ok is false where the body
-// assigns it at or after at, assigns it in a function literal, or takes its address. The one
-// assignment at at it reads is of that literal itself (var walk func(); walk = func() { walk() }):
-// the literal runs only once the assignment is done, so the variable holds it then.
+// assigns it at or after at in a function literal, or takes its address. Where the body's own
+// statements assign it at or after at, the literal can run after any of its values, so every
+// value the body gives it counts, a call's result as that call's, as the body's own reads count
+// them; otherwise the values before at. The one assignment at at it reads is of that literal
+// itself (var walk func(); walk = func() { walk() }): the literal runs only once the assignment
+// is done, so the variable holds it then.
 func (s *Sink) Captured(variable *types.Var, at token.Pos) ([]Origin, bool) {
 	held := s.assignmentsOf(variable)
 	if held.unread {
 		return nil, false
 	}
 	var own *ast.FuncLit
+	readAt := at
 	for _, each := range held.values {
-		var end token.Pos
+		var assigned ast.Node
 		switch {
 		case each.value != nil:
-			end = each.value.End()
+			assigned = each.value
 		case each.call != nil:
-			end = each.call.End()
+			assigned = each.call
 		case each.element != nil:
-			end = each.element.End()
+			assigned = each.element
 		}
 		if lit, ok := ast.Unparen(each.value).(*ast.FuncLit); ok && lit.Pos() == at && own == nil {
 			own = lit
 			continue
 		}
-		if end > at {
+		if assigned == nil || assigned.End() <= at {
+			continue
+		}
+		if inFuncLit(s.body, assigned.Pos()) {
 			return nil, false
 		}
+		readAt = s.body.End()
 	}
-	origins := s.variable(variable, at, readsFunc, map[*types.Var]bool{})
+	origins := s.variable(variable, readAt, readsFunc, map[*types.Var]bool{})
 	if own != nil {
 		origins = append(origins, Origin{Kind: ReadFunc, Expr: own})
 	}
 	return origins, true
+}
+
+// inFuncLit reports whether at, a place in root, is inside a function literal root holds.
+func inFuncLit(root ast.Node, at token.Pos) bool {
+	inside := false
+	ast.Inspect(root, func(visited ast.Node) bool {
+		if inside || visited == nil || at < visited.Pos() || at >= visited.End() {
+			return false
+		}
+		if _, literal := visited.(*ast.FuncLit); literal {
+			inside = true
+			return false
+		}
+		return true
+	})
+	return inside
 }
 
 // CapturedError is where variable, a parameter, a named result or a local of the body that a

@@ -297,7 +297,7 @@ func (b *builder) unkeptListed() []*node {
 	var listed []*node
 	for _, n := range b.nodes {
 		switch {
-		case n.recorded:
+		case n.recorded, n == b.initial:
 		case n.object == nil && !inPlace[n],
 			n.object != nil && (token.IsExported(n.object.Name()) || n.object.Signature().Recv() != nil || taken[n.object]):
 			listed = append(listed, n)

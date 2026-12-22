@@ -517,10 +517,12 @@ func TestEachHiddenRowRouteReadsItsRowAfterItsReadCheck(t *testing.T) {
 // program does (a type that only embeds a context is none), a conversion to an interface whose
 // calls package api's pass follows, a write of a variable that program writes func values into
 // and reads (OnTitle, which indexer.KindStep calls), a call of a function of that program that
-// writes its parameter there, and one of a function that writes there a literal running a func
-// value it captures from what the call passes (notes' indexer.NewNotes). A call or a read counts
-// only where a walk of the census reaches it, from the handler of a route but a GET no row of
-// goingToolRoutesV2 binds, routeLayers, judgeStep or a judge: served's conversion to
+// writes its parameter there, one of a function that writes there a literal running a func
+// value it captures from what the call passes (notes' indexer.NewNotes), and one of a function
+// that hands its parameter on to such a function (gates' first indexer.Gate, which no run of
+// that program reaches, and which hands it to keepGated, which writes indexer.gated). A call or
+// a read counts only where a walk of the census reaches it, from the handler of a route but a
+// GET no row of goingToolRoutesV2 binds, routeLayers, judgeStep or a judge: served's conversion to
 // indexer.Pager and write of indexer.OnPage, which no function of package api reaches, its
 // conversion to indexer.Bell, which only ringUnwalked reaches, a function of package api no walk
 // reaches, and its conversion to indexer.Chime, which only the handler of the unbound GET
@@ -530,9 +532,10 @@ func TestEachHiddenRowRouteReadsItsRowAfterItsReadCheck(t *testing.T) {
 // table names as computing only their result (paramSigner), a write of a function that runs
 // nothing (indexer.OnQuiet), a write of a field the table names a field main wires in
 // (indexer.Endpoint.Token, which main's dial writes), a setter's call that passes only such a
-// function (rings' Queue.Add), and a call of a function whose literal runs nothing the call hands
-// it (notes' indexer.KeyNotes) are not reported either, while a type whose method of the interface
-// an interface it embeds answers (wrappedTitler), and one whose method also runs a function of the
+// function (rings' Queue.Add), a call of a function whose literal runs nothing the call hands it
+// (notes' indexer.KeyNotes), and a func value that runs nothing handed on to a setter (gates'
+// second indexer.Gate) are not reported either, while a type whose method of the interface an
+// interface it embeds answers (wrappedTitler), and one whose method also runs a function of the
 // module (loudSigner) or a call outside it the table does not name (fileSigner), is. The server
 // has test files of its own package, as the real one does, so the checks run once, in its test
 // variant, which go vet vets in its place.
@@ -553,6 +556,7 @@ var servedReports = []string{
 	servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: rule: internal/dispatch/served: it converts internal/dispatch/served.wrappedTitler to internal/dispatch/indexer.Titler",
 	servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: rule: internal/dispatch/served: it writes internal/dispatch/indexer.OnTitle",
 	servedVariant + "internal/dispatch/served/served.go:135: capabilitycensus: rule: served.notes: it calls indexer.NewNotes, which writes internal/dispatch/indexer.Notes.note",
+	servedVariant + "internal/dispatch/served/served.go:155: capabilitycensus: rule: served.gates: it calls indexer.Gate, which writes internal/dispatch/indexer.gated",
 	servedVariant + "internal/dispatch/served/served.go:18: capabilitycensus: rule: served.installTransport: it changes net/http.DefaultTransport",
 	servedVariant + "internal/dispatch/served/served.go:27: capabilitycensus: rule: served.resetServed: it assigns internal/dispatch/served.ErrServed",
 	servedVariant + "internal/dispatch/served/served.go:50: capabilitycensus: rule: served.install: it calls indexer.Queue.Add, which writes internal/dispatch/indexer.Queue.steps",
@@ -891,7 +895,16 @@ func TestEachStoppedInsertNamesItsTableAndAnUpsertItsUpdates(t *testing.T) {
 // writes an element of by its index is unread (RunIndexed). The result of a call through a
 // parameter is read through what each call of the function passes there (sendQueued). A route's
 // walk enters a function a field's setter is passed only where it walks that function itself: the
-// forms route's queue runs no step the late route queues (refuseLateClosed).
+// forms route's queue runs no step the late route queues (refuseLateClosed). A parameter of a
+// function no run of the program reaches holds nothing (Gated's, which its stored literal runs),
+// while the calls package-level variables' values make are the package's initialization's, so a
+// parameter such a call passes is read there (initGated's, unread), and a result such a call
+// gives a variable is followed into the callee's returns (stepOf's literal, unread; quietStep's,
+// which runs nothing). A method another package takes as a value runs through the value, so its
+// parameter is unread (Valve.Open, which openValve takes). A captured variable the body gives a
+// call's result after the literal that captures it holds that result too (Stopped's stop, the
+// cancel of context.WithCancel), and a call of another package's function that holds no call or
+// effect but returns a literal is kept, so its result is followed (Spent's plantlimit.Take).
 func TestACallThatRunsNothingARuleReadsCallsNothing(t *testing.T) {
 	t.Parallel()
 	census := inertCensus(t)
@@ -913,6 +926,7 @@ func TestAnInterfaceTheTableNamesRunsTheTypesItLists(t *testing.T) {
 			"plantinert.ghost, which package api's program does not hold"),
 		inertReports[3], inertReports[4],
 		reported(plant, 3, checkUnread, "plantinert.Unmet", "Census.Implementers names it, and no call a walk enters runs a method of it"),
+		inertReports[5], inertReports[6], inertReports[7],
 	)
 }
 
@@ -948,4 +962,9 @@ var inertReports = []string{
 	reported("internal/dispatch/plantinert/inert.go", 390, checkUnread, "plantinert.RunIndexed", "it calls step, a func value the census cannot follow"),
 	reported("internal/dispatch/plantinert/inert.go", 3, checkUnread, "plantinert.Gate.open", "Census.Seams names it a test seam, and "+
 		"plantinert.Gate.SetOpenForTest, which a function of the program calls, sets it"),
+	reported("internal/dispatch/plantinert/inert.go", 432, checkUnread, "plantinert.initGated", "it calls its parameter 0, which a call of "+
+		"plantinert.initGated passes a value the census cannot follow"),
+	reported("internal/dispatch/plantinert/inert.go", 444, checkUnread, "plantinert.stepOf", "it calls initSteps[state], a func value that names no function"),
+	reported("internal/dispatch/plantinert/spent.go", 39, checkUnread, "plantinert.Valve.Open", "it calls its parameter 0, which a call of "+
+		"plantinert.Valve.Open passes a value the census cannot follow"),
 }

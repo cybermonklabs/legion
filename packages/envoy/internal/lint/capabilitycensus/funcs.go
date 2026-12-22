@@ -273,7 +273,8 @@ func (r *reader) returnedFuncs(n *node, c *call, index int, callees []*node, sit
 // of n the program holds. A function literal its holder passes to a function outside the module
 // that hands it that parameter is read by Census.Callbacks (callbackFuncs). It is unread where n is
 // any other function literal, or a function its program takes as a value, whose calls through the
-// value the census cannot list, and where the program holds no call of n.
+// value the census cannot list, and where the program holds no call of n; nothing where no run of
+// the program reaches n at all (neverRuns).
 func (r *reader) paramFuncs(n *node, param int, seen map[any]bool) funcs {
 	key := paramKey{n, param}
 	if seen[key] {
@@ -286,6 +287,9 @@ func (r *reader) paramFuncs(n *node, param int, seen map[any]bool) funcs {
 	}
 	if r.takenAsValue(n) {
 		return funcs{unread: true}
+	}
+	if r.neverRuns(n) {
+		return funcs{}
 	}
 	callers := r.callersOf(n)
 	if len(callers) == 0 {
@@ -707,6 +711,62 @@ func (r *reader) takenAsValue(n *node) bool {
 	}
 	name := textName(n)
 	return name == "" || r.taken[name]
+}
+
+// neverRuns reports whether n, a declared function of a package of the program besides api, runs
+// at no run of the program. Anything that can run it counts: a call of the program that names it,
+// a generic one by its origin, and an interface call through its type's method, or that runs it
+// through a variable or a field it is stored in (callersOf, program.CallSite.Runs); a file that
+// takes it as a value, a method value among them, which a call through the value can run
+// (takenAsValue); being an init function of its package (initFunc); and, as a method, a type the
+// program converts to an interface that answers it, through which code outside the module can
+// call it (convertedMethods). Only code outside the program can run it then: a test, another
+// binary, or the server's main package, whose calls that hand it a func value the served pass
+// reports (servedFollows). A function of package api is never one, since the census reads that
+// package's syntax, where a package-level declaration's calls are no function's.
+func (r *reader) neverRuns(n *node) bool {
+	if n.api || n.fn == nil || n.literal() || n.fn.Package.Path == apiPath || initFunc(n.fn) || len(r.callersOf(n)) > 0 || r.takenAsValue(n) {
+		return false
+	}
+	if r.convertedRun == nil {
+		r.convertedRun = convertedMethods(r.prog, r.prog.Packages)
+	}
+	return !r.convertedRun[n.fn]
+}
+
+// initFunc reports whether fn is an init function of its package: one of Go's, or the one the
+// summary holds the calls of its package-level variables' values in. Each runs with no call.
+func initFunc(fn *program.Func) bool {
+	return fn.Function.Name == "init" && fn.Function.Receiver == ""
+}
+
+// convertedMethods is each method of a type that a package of pkgs converts to an interface or
+// hands a generic function or type as a type argument (program.Package.Converted), declared on
+// the type or promoted to it (program.Type): code outside the module can call it through that
+// interface where no call of the program names it.
+func convertedMethods(prog *program.Program, pkgs []*program.Package) map[*program.Func]bool {
+	methods := map[*program.Func]bool{}
+	for _, pkg := range pkgs {
+		for _, each := range pkg.Converted {
+			key := pkg.Strings[each.Type]
+			dot := strings.LastIndex(key, ".")
+			declaring := prog.Package(key[:dot])
+			if declaring == nil {
+				continue
+			}
+			for _, t := range declaring.Types {
+				if t.Name != key[dot+1:] {
+					continue
+				}
+				for _, method := range t.Methods {
+					if fn := prog.Function(declaring, method.Func); fn != nil {
+						methods[fn] = true
+					}
+				}
+			}
+		}
+	}
+	return methods
 }
 
 // conversion is a conversion to an interface of the module (program.Conversion), from the type or

@@ -100,17 +100,14 @@ func newBuiltCode(prog *program.Program) *builtCode {
 	return code
 }
 
-// textName is n's name as program.TextName gives it; "" for a function literal.
+// textName is n's name as program.TextName gives it, "<path>.F" or "<path>.Recv.M" (a summary's
+// Function.Name holds the receiver already); "" for a function literal.
 func textName(n *node) string {
 	switch {
 	case n.object != nil:
 		return program.TextName(n.object)
-	case n.fn != nil && n.lit == nil && n.fn.Function.Declaring == 0:
-		name := n.fn.Package.Path + "."
-		if receiver := strings.TrimPrefix(n.fn.Function.Receiver, "*"); receiver != "" {
-			name += receiver + "."
-		}
-		return name + n.fn.Function.Name
+	case n.fn != nil && n.lit == nil && n.fn.Function.Name != "":
+		return n.fn.Package.Path + "." + n.fn.Function.Name
 	}
 	return ""
 }

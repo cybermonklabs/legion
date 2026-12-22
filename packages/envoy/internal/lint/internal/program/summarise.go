@@ -104,6 +104,8 @@ type builder struct {
 	// (Package.Unkept), and reached what each function of the package does (reaches).
 	unkept  map[Ref][]outsideRef
 	reached map[*node][]outsideRef
+	// initial is the package's initialization (declareInit), nil where it makes no call.
+	initial *node
 }
 
 // writer is whether typeName's pointer's method set is a response writer's: it holds methods
@@ -249,6 +251,7 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 	}
 	b.declare()
 	b.pkg.Declared = len(b.nodes)
+	b.declareInit()
 	first := slices.MinFunc(b.sources, func(x, y *ast.File) int {
 		return strings.Compare(pass.Fset.File(x.Pos()).Name(), pass.Fset.File(y.Pos()).Name())
 	})
@@ -258,7 +261,9 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 	}
 	for _, n := range b.nodes {
 		b.collectCalls(n)
-		b.readEffects(n)
+		if n != b.initial {
+			b.readEffects(n)
+		}
 		n.uses = b.parameterUses(n)
 	}
 	b.markCarriers()
@@ -278,13 +283,19 @@ func Holds(fn *Function) bool {
 }
 
 // carriedLive is, for each function of pkg, a summary the closure carries, whether a call of it can
-// run something a rule reads: it holds a call or an effect, it writes a parameter into a variable or
-// a field (a Store's Params), whose calls the census follows the parameter at (storedParamHolder),
-// or it holds a literal that can, which the census walks with it, one of a go statement among them.
+// run something a rule reads: it holds a call or an effect, it returns a func value that is no nil
+// and no value the census cannot follow (FuncReturns), which a caller's read of the call's result
+// follows into, as the summary of its own package counts it (readEffects), it writes a parameter
+// into a variable or a field (a Store's Params), whose calls the census follows the parameter at
+// (storedParamHolder), or it holds a literal that can, which the census walks with it, one of a go
+// statement among them.
 func carriedLive(pkg *Package) []bool {
 	live := make([]bool, len(pkg.Functions))
 	for index := range pkg.Functions {
-		live[index] = Holds(&pkg.Functions[index])
+		fn := &pkg.Functions[index]
+		live[index] = Holds(fn) || slices.ContainsFunc(fn.FuncReturns, func(each Returned) bool {
+			return slices.ContainsFunc(each.From, func(read Read) bool { return read.Kind != ReadNil && read.Kind != ReadUnread })
+		})
 	}
 	for _, store := range pkg.Stores {
 		for _, param := range store.Params {
@@ -327,6 +338,44 @@ func (b *builder) declare() {
 			}
 		}
 	}
+}
+
+// declareInit adds the package's initialization as one more node, after the bodies Declared
+// counts: the calls each package-level variable's value makes outside a function literal, which
+// run once as the package initializes, so a function only such a call names has a caller. It is
+// named init, as Go's init functions are, and holds no effect, store or literal of its own: the
+// package-level declarations' are read as they always are.
+func (b *builder) declareInit() {
+	var calls []ast.Stmt
+	var at token.Pos
+	for _, file := range b.sources {
+		for _, declared := range file.Decls {
+			general, ok := declared.(*ast.GenDecl)
+			if !ok || general.Tok != token.VAR {
+				continue
+			}
+			ast.Inspect(general, func(visited ast.Node) bool {
+				switch x := visited.(type) {
+				case *ast.FuncLit:
+					return false
+				case *ast.CallExpr:
+					if !at.IsValid() {
+						at = general.TokPos
+					}
+					calls = append(calls, &ast.ExprStmt{X: x})
+					return false
+				}
+				return true
+			})
+		}
+	}
+	if len(calls) == 0 {
+		return
+	}
+	// The body's braces both stand at the first such declaration's var keyword, where no variable
+	// is declared, so the readings that tell a body's own locals by position find none in it.
+	b.initial = &node{body: &ast.BlockStmt{Lbrace: at, List: calls, Rbrace: at}, at: at, name: "init", sig: types.NewSignatureType(nil, nil, nil, nil, nil, false)}
+	b.nodes = append(b.nodes, b.initial)
 }
 
 // addLiterals adds a node for every function literal under root, which declaring's body holds: each
@@ -1453,7 +1502,9 @@ func (b *builder) recordStores() {
 	var keys []string
 	open := map[string]bool{}
 	for _, n := range b.nodes {
-		b.readStores(n.body, n, stores, &keys, open)
+		if n != b.initial {
+			b.readStores(n.body, n, stores, &keys, open)
+		}
 	}
 	for _, file := range b.sources {
 		for _, declared := range file.Decls {
@@ -2044,11 +2095,15 @@ func (b *builder) storeOrigins(each *storeWrites, origins []Origin, n *node) {
 	}
 }
 
-// storeResult adds result index of call, a call of n's body, to what each holds (StoredResult), or
-// where call calls a function outside the module, that function (outsideAnswer); false where n is
-// no function the summary keeps, or the call no call it keeps: a conversion, a builtin, or a call
-// of a function that runs nothing a rule reads.
+// storeResult adds result index of call, a call of n's body, or with n nil of a package-level
+// declaration, which the package's initialization makes (declareInit), to what each holds
+// (StoredResult), or where call calls a function outside the module, that function
+// (outsideAnswer); false where n is no function the summary keeps, or the call no call it keeps:
+// a conversion, a builtin, or a call of a function that runs nothing a rule reads.
 func (b *builder) storeResult(each *storeWrites, call *ast.CallExpr, index int, n *node) bool {
+	if n == nil {
+		n = b.initial
+	}
 	if n == nil || !n.recorded {
 		return false
 	}
