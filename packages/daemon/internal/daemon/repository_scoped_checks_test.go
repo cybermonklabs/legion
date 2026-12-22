@@ -170,7 +170,7 @@ func TestRepositoryScopedBeforeMergeChecksUseTheirOwnHeadsAtClose(t *testing.T) 
 	})
 	requireScopedCloseHeld(t, r, "source proof without the unscoped primary proof")
 	primary := r.awaitResultFact(r.recordCheck(doneByChecksBeforeCheck, "pass", stepRecordsHead))
-	r.awaitCloseRead(r.key, "actual primary proof", primary, scopedReadState(scopedCloseCheck, record.CheckStatePass, scopedCloseSource, doneByChecksSecondHead))
+	r.awaitCloseReadApplied(r.key, "actual primary proof", primary, scopedReadState(scopedCloseCheck, record.CheckStatePass, scopedCloseSource, doneByChecksSecondHead))
 	r.awaitIssue(r.key, "both applicable proofs", inPhase(phase.Done))
 }
 
@@ -215,6 +215,6 @@ func TestRepositoryScopedAfterMergeChecksUseTheirOwnMergedBranch(t *testing.T) {
 	})
 	requireScopedCloseHeld(t, r, "source-release proof without primary proof")
 	primary := r.awaitResultFact(r.recordCheck(doneByChecksBeforeCheck, "pass", stepRecordsHead))
-	r.awaitCloseRead(r.key, "actual primary proof", primary, scopedReadState(scopedCloseCheck, record.CheckStatePass, "", ""))
+	r.awaitCloseReadApplied(r.key, "actual primary proof", primary, scopedReadState(scopedCloseCheck, record.CheckStatePass, "", ""))
 	r.awaitIssue(r.key, "source merged branch and unchanged primary proof", inPhase(phase.Done))
 }

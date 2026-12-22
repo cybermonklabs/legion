@@ -682,7 +682,7 @@ func putForInstanceDelete(t *testing.T, reg *SessionRegistry, sessionID, instanc
 	t.Helper()
 	entry := SessionEntry{Port: 13381, MachineID: "test-machine", Dir: "/test", ClientInstanceID: instanceID}
 	if err := testnats.AwaitWrite(t, "the registration of "+sessionID, func(ctx context.Context) error {
-		_, err := reg.PutWithin(ctx, sessionID, entry)
+		_, _, err := reg.PutWithin(ctx, sessionID, entry, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("Put %s: %v", sessionID, err)
@@ -1016,6 +1016,34 @@ func waitForSessionEviction(t *testing.T, reg *SessionRegistry, sessionID string
 		entries, listErr := reg.List()
 		return getErr != nil && listErr == nil && len(entries) == 0
 	})
+}
+
+// The session registry's watcher keeps kvwatch's production read waits -- a scan that delivers
+// nothing for 10 s times out, and the bucket is read again 5 s later -- when the listener passes
+// WithSessionScanIdleTimeout and WithSessionRereadDelay the zero values of a release build's
+// variables (cmd/listener, sessionScanIdleBuild).
+func TestAReleaseBuildRegistryKeepsTheProductionReadWaits(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name       string
+		options    []SessionRegistryOption
+		idle, read time.Duration
+	}{
+		{"the release build's zero values", []SessionRegistryOption{WithSessionScanIdleTimeout(0), WithSessionRereadDelay(0)}, 10 * time.Second, 5 * time.Second},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			client := setupNATS(t)
+			reg, err := OpenSessionRegistry(t.Context(), client.Conn, append([]SessionRegistryOption{WithSessionReplicas(1)}, c.options...)...)
+			if err != nil {
+				t.Fatalf("open the session registry: %v", err)
+			}
+			t.Cleanup(reg.StopWatch)
+			if idle, read := reg.watcher.ReadWaits(); idle != c.idle || read != c.read {
+				t.Fatalf("scan idle %v, re-read %v; want %v and %v", idle, read, c.idle, c.read)
+			}
+		})
+	}
 }
 
 // TestMain removes the NATS server the package's tests share (testnats.Main). Each test takes a

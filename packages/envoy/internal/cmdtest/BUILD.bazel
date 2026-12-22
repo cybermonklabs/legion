@@ -26,6 +26,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cmdtest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/procgroup",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/logtest",

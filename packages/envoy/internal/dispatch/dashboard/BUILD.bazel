@@ -17,6 +17,7 @@ go_library(
 go_test(
     name = "dashboard_test",
     srcs = [
+        "dashboard_refusal_test.go",
         "dashboard_test.go",
         "two_builds_test.go",
     ],
@@ -34,5 +35,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/logtest",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )

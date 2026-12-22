@@ -31,7 +31,7 @@
 -- cannot decode it owes, and this is that release: the boot applies every migration before the
 -- API serves and before any outbox lane claims a row (st.Migrate in daemon.Run), so the last
 -- statement below is the whole of the upgrade's side of it. The same delete stands in
--- docs/kubernetes.md as an operator step, to run with the daemon stopped, and it stays there as
+-- docs/rollbacks/sections/rolling-back-the-release-that-keeps-a-slot-to-the-merge.md as an operator step, to run with the daemon stopped, and it stays there as
 -- a precaution with no window behind it: a daemon of the earlier release cannot write such a row
 -- after this migration has run, since it names awaiting_slot_notice_at among the columns it
 -- reads an issue with and so fails every issue read before it reaches the code that would queue

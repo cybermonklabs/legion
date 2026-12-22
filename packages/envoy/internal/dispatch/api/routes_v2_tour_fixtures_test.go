@@ -2,11 +2,7 @@ package api
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
@@ -66,6 +62,11 @@ type routeTour struct {
 	keys atomic.Int32
 }
 
+const (
+	tourExclusionProject = "TOURROSTER"
+	tourExclusionService = "roster-reader"
+)
+
 // newRouteTour builds the tour's server: the package's own test server (newRegisteredTestServer)
 // on a database of its own, its test hooks in, with the listener, GitHub, the secrets broker, the
 // broker that decides a broker-issued token, Rewrite and Define's model and the store of the
@@ -78,11 +79,7 @@ func newRouteTour(t *testing.T) *routeTour {
 	githubURL := githubtest.Server(t, githubtest.Spec{Handle: github.serve})
 	secrets := newTourSecretsBroker(t)
 	brokerTokens := ciphertokentest.NewStubBroker(t)
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate the App's key: %v", err)
-	}
-	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	pemText := fixtureAppPEM(t)
 	stand := modeltest.New(t,
 		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: `{"body":"Which way does the tour go?","options":[],"multiple":false}`}},
 		modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"tour","meaning":"The way the tour goes.","links":[]}]}`}},
@@ -100,6 +97,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		brokerTokens:             stubBrokerTokens(t, brokerTokens),
 		oidc:                     serviceTokens.verifier(t),
 		projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
+		exclusionRosterReaders:   map[string]string{tourExclusionProject: tourExclusionService, "NOROSTER": tourExclusionService},
 		agentStream:              agentStream,
 		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		dashboardAssets:          holdingSourceMap(tourSourceMap),

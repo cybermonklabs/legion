@@ -5,6 +5,8 @@
 #                     its arguments, LEGION_E2E_STEP_MODELS_EVIDENCE naming a new, empty directory
 #                     step-models-evidence of the undeclared outputs, and LEGION_E2E_DAEMON_LOG
 #                     daemon.log in it, where the pass file stays;
+#                     and it gets the declared checkout and legion runfile and a private HOME;
+#   missing legion    a missing declared binary fails before the inner can build or run anything;
 #   missing           the inner passes and writes no passed.txt: the target fails, naming the file;
 #   empty             the inner passes and writes an empty passed.txt: the target fails, naming the
 #                     file;
@@ -43,11 +45,13 @@ summary() {
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/runfiles/_main" "$work/tmp/checkout"
+export TEST_SRCDIR=$work/runfiles TEST_TMPDIR=$work/tmp LEGION_TEST_CHECKOUT=$work/tmp/checkout
+export LEGION_TEST_BUILD_LEGION=_main/legion
+ln -s /bin/true "$TEST_SRCDIR/$LEGION_TEST_BUILD_LEGION"
 
-# The stand-in inner test: each argument on a line of its own on stdout; in $work/inner.env the two
-# variables the runner exports and how many entries the evidence directory held when it started;
-# then passed.txt as $PASS_FILE says (nonempty, empty, or none when unset), and the status
-# $INNER_STATUS (0 by default).
+# The stand-in inner test prints its arguments and records its inputs and evidence directory in
+# $work/inner.env. PASS_FILE chooses what it writes to passed.txt; INNER_STATUS sets its exit code.
 cat > "$work/inner" <<SH
 #!/usr/bin/env bash
 printf 'arg: %s\n' "\$@"
@@ -55,6 +59,10 @@ printf 'arg: %s\n' "\$@"
   echo "evidence=\$LEGION_E2E_STEP_MODELS_EVIDENCE"
   echo "daemon_log=\$LEGION_E2E_DAEMON_LOG"
   echo "entries=\$(ls -A "\$LEGION_E2E_STEP_MODELS_EVIDENCE" | wc -l)"
+  echo "checkout=\${LEGION_E2E_CHECKOUT_ROOT:-}"
+  echo "legion=\${LEGION_E2E_LEGION_BINARY:-}"
+  echo "home=\$HOME"
+  echo "cache=\${XDG_CACHE_HOME:-}"
 } > '$work/inner.env'
 case \${PASS_FILE:-} in
   nonempty) echo "TestStepModelsLive passed every check" > "\$LEGION_E2E_STEP_MODELS_EVIDENCE/passed.txt" ;;
@@ -79,7 +87,8 @@ env_of() { sed -n "s/^$1=//p" "$work/inner.env"; }
 ran() { [ -e "$work/inner.env" ] && echo true || echo false; }
 
 echo "passed"
-PASS_FILE=nonempty run passed "$runner" "$work/inner" -test.run '^(TestStepModelsLive)$' -test.v
+HOME=$work/caller-home XDG_CACHE_HOME=$work/caller-cache LEGION_E2E_CHECKOUT_ROOT=$work/caller-tree \
+  LEGION_E2E_LEGION_BINARY=/bin/false PASS_FILE=nonempty run passed "$runner" "$work/inner" -test.run '^(TestStepModelsLive)$' -test.v
 evidence=$work/passed.outputs/step-models-evidence
 check "it passes" "$(is "$(cat "$work/passed.status")" 0)"
 check "the inner runs with its arguments" \
@@ -89,7 +98,18 @@ check "LEGION_E2E_STEP_MODELS_EVIDENCE names step-models-evidence of the undecla
 check "LEGION_E2E_DAEMON_LOG names daemon.log in it" "$(is "$(env_of daemon_log)" "$evidence/daemon.log")"
 check "the directory is there and empty when the inner starts" "$(is "$(env_of entries | tr -d ' ')" 0)"
 check "the pass file stays in the undeclared outputs" "$( [ -s "$evidence/passed.txt" ] && echo true || echo false)"
+check "the checkout is the declared source tree" "$(is "$(env_of checkout)" "$LEGION_TEST_CHECKOUT")"
+check "legion is the absolute path of the declared runfile" "$(is "$(env_of legion)" "$TEST_SRCDIR/$LEGION_TEST_BUILD_LEGION")"
+check "HOME is under TEST_TMPDIR" "$(is "$(env_of home)" "$TEST_TMPDIR/home")"
+check "the cache is under that HOME, not the caller's cache" "$(is "$(env_of cache)" "$TEST_TMPDIR/home/.cache")"
 check "it says the chain passed" "$(contains "$(cat "$work/passed.out")" 'the step-models chain passed: TestStepModelsLive passed every check')"
+
+echo "missing legion"
+LEGION_TEST_BUILD_LEGION=_main/missing-legion LEGION_E2E_LEGION_BINARY=/bin/true \
+  PASS_FILE=nonempty run missing_legion "$runner" "$work/inner"
+check "it fails" "$(is "$(cat "$work/missing_legion.status")" 2)"
+check "it names the missing runfile" "$(contains "$(cat "$work/missing_legion.err")" "$TEST_SRCDIR/_main/missing-legion")"
+check "it does not run the inner with the caller's legion" "$(is "$(ran)" false)"
 
 echo "missing"
 run missing "$runner" "$work/inner"

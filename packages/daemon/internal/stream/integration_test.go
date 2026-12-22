@@ -79,7 +79,7 @@ func TestMain(m *testing.M) {
 	// The shim this package starts runs the real jj of a real adoption, and inherits this
 	// process's environment: in a Legion issue pod that names the pod's own live workspace, its
 	// git configuration and its credential, so the guard takes them out first, after the branch
-	// above where this binary runs as the shim's child (docs/testing.md).
+	// above where this binary runs as the shim's child (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md).
 	if err := fixtureenv.Guard(); err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		os.Exit(1)
@@ -530,7 +530,7 @@ func TestTheRealShimRefusesAnAdoptionAStaleLockWedges(t *testing.T) {
 	jj := fixturegit.CompiledJJ(t)
 	home, workspace := t.TempDir(), t.TempDir()
 	// The init takes no -R and opens no workspace, so with no Dir jj would walk up from the test
-	// process's directory to the closest .jj and write that repository (docs/testing.md).
+	// process's directory to the closest .jj and write that repository (docs/testing/a-test-that-starts-jj-or-git-names-a-working-directory.md).
 	fixturegit.Isolated(t, home).With("JJ_USER=implementer", "JJ_EMAIL=implementer@example.test").
 		Run(workspace, append([]string{jj}, fixturegit.JJInit(workspace, true)[1:]...)...)
 	// A file the adoption's first jj snapshots, so that jj rewrites the git index it cannot lock.

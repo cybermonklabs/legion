@@ -154,7 +154,7 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			return len(items), err
 		}},
 		{"branch rules", repoPath + "/rules/branches/main", `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"one"}]}}]`, `[{"type":"code_scanning","parameters":{"code_scanning_tools":[{"tool":"two"}]}}]`, func(c *Client) (int, error) {
-			result, err := c.BranchRuleChecks(ctx, "token", "acme", "widgets", "main", 10, "", nil)
+			result, err := c.BranchRuleChecks(ctx, "token", "acme", "widgets", "main", 10, "", nil, nil)
 			return len(result.Required), err
 		}},
 		{"webhook deliveries", "/app/hook/deliveries", fmt.Sprintf(`[{"id":1,"delivered_at":%q}]`, now.Format(time.RFC3339)), fmt.Sprintf(`[{"id":2,"delivered_at":%q}]`, now.Format(time.RFC3339)), func(c *Client) (int, error) {

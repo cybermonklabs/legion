@@ -89,6 +89,8 @@ go_test(
         "group_test.go",
         "inactive_writes_test.go",
         "intervals_test.go",
+        "journal_landings_test.go",
+        "journal_refusals_test.go",
         "judgement_identity_test.go",
         "just_in_time_check_test.go",
         "land_guard_test.go",

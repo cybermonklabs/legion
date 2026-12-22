@@ -152,12 +152,6 @@ const (
 	azureTenantID       = "example-azure-tenant-id"
 	azureClientID       = "example-azure-client-id"
 	azureIssuer         = "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-dispatch"
-	// azureChatEndpoint, chatEndpointURL and chatTokenSecret are the answerer's two forms: the
-	// chat deployment of the same Azure AI Foundry resource the embedder's endpoint names, and an
-	// OpenAI-shaped service with the Secret Manager secret holding the bearer token it presents.
-	azureChatEndpoint = "https://example-resource.services.ai.azure.com/models"
-	chatEndpointURL   = "https://example-chat.internal.example/v1"
-	chatTokenSecret   = "projects/example-project/secrets/example-chat-token"
 )
 
 // setAzureEndpoint sets the Azure embedder's endpoint and quota, which come together, and no
@@ -174,8 +168,7 @@ func setAzureKey(a *gcp.DispatchArgs) {
 	a.AzureEmbedKeySecret = pulumi.String(azureEmbedKeySecret)
 }
 
-// setAzureSignIn sets the shared keyless Azure sign-in, which whichever of the embedder and the
-// answerer is on Azure reads.
+// setAzureSignIn sets the keyless Azure sign-in, which the embedder reads when it is on Azure.
 func setAzureSignIn(a *gcp.DispatchArgs) {
 	a.AzureTenantId = pulumi.String(azureTenantID)
 	a.AzureClientId = pulumi.String(azureClientID)
@@ -187,27 +180,6 @@ func setAzureFederation(a *gcp.DispatchArgs) {
 	setAzureEndpoint(a)
 	a.AzureEmbedDeployment = pulumi.String("example-embed-deployment")
 	setAzureSignIn(a)
-}
-
-// setAzureChat sets the Azure answerer: the chat endpoint, the quota and the deployment that come
-// with it, the api-version and the scope that endpoint's inference family takes, and the shared
-// sign-in it takes no API key beside. It sets no embedder input, so meaning search stays on
-// Bedrock: that mixed deployment is what the shared sign-in exists for.
-func setAzureChat(a *gcp.DispatchArgs) {
-	a.AzureChatEndpoint = pulumi.String(azureChatEndpoint)
-	a.AzureChatDeployment = pulumi.String("example-chat-deployment")
-	a.AzureChatTokensPerMinute = pulumi.IntRef(120000)
-	a.AzureChatApiVersion = pulumi.StringRef("2024-05-01-preview")
-	a.AzureChatScope = pulumi.StringRef("https://cognitiveservices.azure.com/.default")
-	setAzureSignIn(a)
-}
-
-// setChatEndpoint sets the answerer's other form: the base URL, the model each request names, and
-// the Secret Manager secret whose value the pod mounts as the bearer token file.
-func setChatEndpoint(a *gcp.DispatchArgs) {
-	a.ChatEndpoint = pulumi.String(chatEndpointURL)
-	a.ChatModel = pulumi.StringRef("example-chat-model")
-	a.ChatTokenSecret = pulumi.String(chatTokenSecret)
 }
 
 func runDispatch(t *testing.T, args *gcp.DispatchArgs, providers bool) (*pulumitest.Mocks, error) {
@@ -448,6 +420,13 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 			*a = *dispatchClusterOnlyArgs()
 			a.Hostname = "ex--dispatch"
 		}, err: []string{`hostname: host label "ex--dispatch"`}},
+		// The app's ServiceAccount is <hostname>, so this hostname would make it the merge bot
+		// runner's, which the component also renders in the same namespace.
+		{name: "the merge bot runner's account as the hostname", input: "hostname", edit: func(a *gcp.DispatchArgs) { a.Hostname = "merge-bot-runner" }, err: []string{`hostname "merge-bot-runner"`, "merge bot runner's ServiceAccount"}},
+		{name: "the merge bot runner's account as a cluster-only hostname", input: "hostname", edit: func(a *gcp.DispatchArgs) {
+			*a = *dispatchClusterOnlyArgs()
+			a.Hostname = "merge-bot-runner"
+		}, err: []string{`hostname "merge-bot-runner"`, "merge bot runner's ServiceAccount"}},
 		{name: "an invalid tailnet DNS name", input: "tailnetDnsName", edit: func(a *gcp.DispatchArgs) { a.TailnetDnsName = "Example-Tailnet.ts.net" }, err: []string{"tailnetDnsName", "ts.net"}},
 		{name: "no tags", input: "tags", edit: func(a *gcp.DispatchArgs) { a.Tags = nil }, err: []string{"tags", "at least one"}},
 		{name: "an invalid tag", input: "tags", edit: func(a *gcp.DispatchArgs) { a.Tags = []string{"example-dispatch"} }, err: []string{"tags[0]", "tag:"}},
@@ -457,6 +436,12 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		{name: "an unpinned front-door tools image", input: "frontDoorToolsImage", edit: func(a *gcp.DispatchArgs) { a.FrontDoorToolsImage = "example.invalid/envoy:latest" }, err: []string{"frontDoorToolsImage", "@sha256:"}},
 		{name: "no front-door tools image", input: "frontDoorToolsImage", edit: func(a *gcp.DispatchArgs) { a.FrontDoorToolsImage = "" }, err: []string{"frontDoorToolsImage", "pinned by digest"}},
 		{name: "an unpinned merge window image", input: "mergeWindowImage", edit: func(a *gcp.DispatchArgs) { a.MergeWindowImage = "example.invalid/envoy-merge-window:latest" }, err: []string{"mergeWindowImage", "@sha256:"}},
+		{name: "a merge bot runner Google account that is a person's address", input: "mergeBotRunnerGoogleServiceAccount", edit: func(a *gcp.DispatchArgs) {
+			a.MergeBotRunnerGoogleServiceAccount = "reader@example.com"
+		}, err: []string{"mergeBotRunnerGoogleServiceAccount", "<account>@<project>.iam.gserviceaccount.com"}},
+		{name: "a merge bot runner Google account that is a Compute Engine default", input: "mergeBotRunnerGoogleServiceAccount", edit: func(a *gcp.DispatchArgs) {
+			a.MergeBotRunnerGoogleServiceAccount = "123456789012-compute@developer.gserviceaccount.com"
+		}, err: []string{"mergeBotRunnerGoogleServiceAccount", "<account>@<project>.iam.gserviceaccount.com"}},
 		{name: "no region", input: "region", edit: func(a *gcp.DispatchArgs) { a.Region = "" }, err: []string{"region", "required"}},
 		{name: "no sign-in client ID", input: "signInClientId", edit: func(a *gcp.DispatchArgs) { a.SignInClientId = "" }, err: []string{"signInClientId", "required"}},
 		{name: "an invalid sign-in domain", input: "signInDomain", edit: func(a *gcp.DispatchArgs) { a.SignInDomain = "Example.COM" }, err: []string{"signInDomain", "lowercase DNS name"}},
@@ -758,10 +743,10 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		{name: "an Azure deployment without the endpoint", input: "azureEmbedDeployment", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedDeployment = pulumi.String("example-embed-deployment") }, err: []string{"azureEmbedEndpoint is required when azureEmbedDeployment is set"}},
 		{name: "an Azure quota without the endpoint", input: "azureEmbedTokensPerMinute", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedTokensPerMinute = pulumi.IntRef(300000) }, err: []string{"azureEmbedEndpoint is required when azureEmbedTokensPerMinute is set"}},
 		{name: "an Azure key without the endpoint", input: "azureEmbedKeySecret", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedKeySecret = pulumi.String(azureEmbedKeySecret) }, err: []string{"azureEmbedEndpoint is required when azureEmbedKeySecret is set"}},
-		// The sign-in is shared, so it takes either endpoint and is refused with neither.
-		{name: "an Azure tenant without either endpoint", input: "azureTenantId", edit: func(a *gcp.DispatchArgs) { a.AzureTenantId = pulumi.String(azureTenantID) }, err: []string{"azureEmbedEndpoint or azureChatEndpoint is required when azureTenantId is set", "whichever of the embedder and the answerer is on Azure"}},
-		{name: "an Azure client without either endpoint", input: "azureClientId", edit: func(a *gcp.DispatchArgs) { a.AzureClientId = pulumi.String(azureClientID) }, err: []string{"azureEmbedEndpoint or azureChatEndpoint is required when azureClientId is set"}},
-		{name: "an Azure audience without either endpoint", input: "azureFederationAudience", edit: func(a *gcp.DispatchArgs) { a.AzureFederationAudience = pulumi.StringRef("api://example-audience") }, err: []string{"azureEmbedEndpoint or azureChatEndpoint is required when azureFederationAudience is set"}},
+		// The sign-in is the embedder's, so it is refused without the embed endpoint.
+		{name: "an Azure tenant without the embed endpoint", input: "azureTenantId", edit: func(a *gcp.DispatchArgs) { a.AzureTenantId = pulumi.String(azureTenantID) }, err: []string{"azureEmbedEndpoint is required when azureTenantId is set", "the Azure sign-in is the embedder's"}},
+		{name: "an Azure client without the embed endpoint", input: "azureClientId", edit: func(a *gcp.DispatchArgs) { a.AzureClientId = pulumi.String(azureClientID) }, err: []string{"azureEmbedEndpoint is required when azureClientId is set"}},
+		{name: "an Azure audience without the embed endpoint", input: "azureFederationAudience", edit: func(a *gcp.DispatchArgs) { a.AzureFederationAudience = pulumi.StringRef("api://example-audience") }, err: []string{"azureEmbedEndpoint is required when azureFederationAudience is set"}},
 		{name: "both Azure credential forms", input: "azureEmbedKeySecret", edit: func(a *gcp.DispatchArgs) {
 			setAzureFederation(a)
 			a.AzureEmbedKeySecret = pulumi.String(azureEmbedKeySecret)
@@ -783,50 +768,6 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 			setAzureFederation(a)
 			a.AzureFederationAudience = pulumi.StringRef("")
 		}, err: []string{"azureFederationAudience is empty", "api://AzureADTokenExchange"}},
-		{name: "an Azure chat deployment without the chat endpoint", input: "azureChatDeployment", edit: func(a *gcp.DispatchArgs) { a.AzureChatDeployment = pulumi.String("example-chat-deployment") }, err: []string{"azureChatEndpoint is required when azureChatDeployment is set"}},
-		{name: "an Azure chat api-version without the chat endpoint", input: "azureChatApiVersion", edit: func(a *gcp.DispatchArgs) { a.AzureChatApiVersion = pulumi.StringRef("2024-05-01-preview") }, err: []string{"azureChatEndpoint is required when azureChatApiVersion is set"}},
-		{name: "an Azure chat scope without the chat endpoint", input: "azureChatScope", edit: func(a *gcp.DispatchArgs) { a.AzureChatScope = pulumi.StringRef("https://ai.azure.com/.default") }, err: []string{"azureChatEndpoint is required when azureChatScope is set"}},
-		{name: "an Azure chat quota without the chat endpoint", input: "azureChatTokensPerMinute", edit: func(a *gcp.DispatchArgs) { a.AzureChatTokensPerMinute = pulumi.IntRef(120000) }, err: []string{"azureChatEndpoint is required when azureChatTokensPerMinute is set"}},
-		{name: "a chat model without the chat endpoint", input: "chatModel", edit: func(a *gcp.DispatchArgs) { a.ChatModel = pulumi.StringRef("example-chat-model") }, err: []string{"chatEndpoint is required when chatModel is set"}},
-		{name: "a chat token without the chat endpoint", input: "chatTokenSecret", edit: func(a *gcp.DispatchArgs) { a.ChatTokenSecret = pulumi.String(chatTokenSecret) }, err: []string{"chatEndpoint is required when chatTokenSecret is set"}},
-		{name: "both answerer forms", input: "chatEndpoint", edit: func(a *gcp.DispatchArgs) {
-			setAzureChat(a)
-			setChatEndpoint(a)
-		}, err: []string{"chatEndpoint is set with azureChatEndpoint", "one deployment names one answerer"}},
-		{name: "an Azure chat endpoint without its quota", input: "azureChatTokensPerMinute", edit: func(a *gcp.DispatchArgs) {
-			setAzureChat(a)
-			a.AzureChatTokensPerMinute = nil
-		}, err: []string{"azureChatTokensPerMinute is required when azureChatEndpoint is set"}},
-		{name: "a zero Azure chat quota", input: "azureChatTokensPerMinute", edit: func(a *gcp.DispatchArgs) { setAzureChat(a); a.AzureChatTokensPerMinute = pulumi.IntRef(0) }, err: []string{"azureChatTokensPerMinute 0", "positive integer"}},
-		{name: "a negative Azure chat quota", input: "azureChatTokensPerMinute", edit: func(a *gcp.DispatchArgs) { setAzureChat(a); a.AzureChatTokensPerMinute = pulumi.IntRef(-1) }, err: []string{"azureChatTokensPerMinute -1", "positive integer"}},
-		{name: "an Azure chat endpoint without its deployment", input: "azureChatDeployment", edit: func(a *gcp.DispatchArgs) {
-			setAzureChat(a)
-			a.AzureChatDeployment = nil
-		}, err: []string{"azureChatDeployment is required when azureChatEndpoint is set"}},
-		{name: "an Azure chat endpoint without the sign-in", input: "azureChatEndpoint", edit: func(a *gcp.DispatchArgs) {
-			setAzureChat(a)
-			a.AzureTenantId, a.AzureClientId = nil, nil
-		}, err: []string{"azureChatEndpoint needs the keyless Azure sign-in", "takes no API key"}},
-		{name: "an empty Azure chat api-version", input: "azureChatApiVersion", edit: func(a *gcp.DispatchArgs) {
-			setAzureChat(a)
-			a.AzureChatApiVersion = pulumi.StringRef("")
-		}, err: []string{"azureChatApiVersion is empty", "sends no api-version"}},
-		{name: "an empty Azure chat scope", input: "azureChatScope", edit: func(a *gcp.DispatchArgs) {
-			setAzureChat(a)
-			a.AzureChatScope = pulumi.StringRef("")
-		}, err: []string{"azureChatScope is empty", "leave it unset"}},
-		{name: "a chat endpoint without its token", input: "chatTokenSecret", edit: func(a *gcp.DispatchArgs) {
-			setChatEndpoint(a)
-			a.ChatTokenSecret = nil
-		}, err: []string{"chatTokenSecret is required when chatEndpoint is set"}},
-		{name: "a chat endpoint without its model", input: "chatModel", edit: func(a *gcp.DispatchArgs) {
-			setChatEndpoint(a)
-			a.ChatModel = nil
-		}, err: []string{"chatModel is required when chatEndpoint is set"}},
-		{name: "an empty chat model", input: "chatModel", edit: func(a *gcp.DispatchArgs) {
-			setChatEndpoint(a)
-			a.ChatModel = pulumi.StringRef("")
-		}, err: []string{"chatModel is empty"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -919,6 +860,9 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed in the Cloud SQL proxy image", "cloudSqlProxyImage", func(a *gcp.DispatchArgs) { a.CloudSqlProxyImage = "example.invalid/" + seed + digest }},
 		{"a seed in the front-door tools image", "frontDoorToolsImage", func(a *gcp.DispatchArgs) { a.FrontDoorToolsImage = "example.invalid/" + seed + digest }},
 		{"a seed in the merge window image", "mergeWindowImage", func(a *gcp.DispatchArgs) { a.MergeWindowImage = "example.invalid/" + seed + digest }},
+		{"a seed in the merge bot runner's Google account", "mergeBotRunnerGoogleServiceAccount", func(a *gcp.DispatchArgs) {
+			a.MergeBotRunnerGoogleServiceAccount = lower + "@example-project.iam.gserviceaccount.com"
+		}},
 		{"a seed in a merge window repository", "mergeWindowRepos[0]", func(a *gcp.DispatchArgs) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/" + seed}
@@ -1009,18 +953,6 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed in the Azure federation audience", "azureFederationAudience", func(a *gcp.DispatchArgs) {
 			setAzureFederation(a)
 			a.AzureFederationAudience = pulumi.StringRef("api://" + lower)
-		}},
-		{"a seed as the Azure chat api-version", "azureChatApiVersion", func(a *gcp.DispatchArgs) {
-			setAzureChat(a)
-			a.AzureChatApiVersion = pulumi.StringRef(seed)
-		}},
-		{"a seed inside the Azure chat scope", "azureChatScope", func(a *gcp.DispatchArgs) {
-			setAzureChat(a)
-			a.AzureChatScope = pulumi.StringRef("https://" + lower + ".azure.com/.default")
-		}},
-		{"a seed as the chat model", "chatModel", func(a *gcp.DispatchArgs) {
-			setChatEndpoint(a)
-			a.ChatModel = pulumi.StringRef(seed)
 		}},
 		{"a lowercase seed as the existing cluster's name", "existingCluster.name", func(a *gcp.DispatchArgs) {
 			a.ExistingCluster = &gcp.DispatchClusterArgs{Name: lower, Location: "us-central1"}
@@ -1900,7 +1832,7 @@ func TestDispatchFrontDoorAloneWritesItsTLSSecret(t *testing.T) {
 		}
 	}
 
-	require.ElementsMatch(t, []string{"example-dispatch", "example-dispatch-listener", "example-dispatch-tailnet"},
+	require.ElementsMatch(t, []string{"example-dispatch", "example-dispatch-listener", "example-dispatch-tailnet", "example-dispatch-merge-bot-runner"},
 		registrationNames(registrationsOf(m, "kubernetes:core/v1:ServiceAccount")))
 	for _, workload := range dispatchWorkloads {
 		require.Equal(t, workload.deployment, deploymentPodTemplate(t, m, workload.deployment)["spec"].(map[string]any)["serviceAccountName"],
@@ -3363,72 +3295,6 @@ func TestDispatchPodWithAzureFederationMatchesGolden(t *testing.T) {
 	requirePodGolden(t, m, "example-dispatch", "dispatch-pod-with-azure-federation.golden")
 }
 
-// The mixed deployment this group exists for: meaning search stays on Bedrock, so the pod carries
-// no DISPATCH_EMBEDDER, and the server answers on an Azure chat deployment, so it carries
-// DISPATCH_ANSWERER=azure, the endpoint, the deployment, the quota, the api-version and the scope,
-// and the shared sign-in, whose projected token the answerer alone now reads.
-func TestDispatchPodWithAzureAnswererMatchesGolden(t *testing.T) {
-	t.Parallel()
-	args := dispatchArgs()
-	setAzureChat(args)
-	m, err := runDispatch(t, args, true)
-	require.NoError(t, err)
-	requirePodGolden(t, m, "example-dispatch", "dispatch-pod-with-azure-answerer.golden")
-}
-
-// The answerer's other form: the pod carries DISPATCH_ANSWERER=endpoint, the endpoint, the model
-// and DISPATCH_CHAT_TOKEN_FILE naming the bearer token mounted from its own SecretProviderClass,
-// and no Azure variable at all.
-func TestDispatchPodWithChatEndpointMatchesGolden(t *testing.T) {
-	t.Parallel()
-	args := dispatchArgs()
-	setChatEndpoint(args)
-	m, err := runDispatch(t, args, true)
-	require.NoError(t, err)
-	requirePodGolden(t, m, "example-dispatch", "dispatch-pod-with-chat-endpoint.golden")
-}
-
-// The endpoint answerer's token is read at run time from Secret Manager: its own
-// SecretProviderClass, written to the file token the pod mounts at /var/run/secrets/chat-token,
-// and one per-secret accessor for the pods' principal, on that secret alone, which the app's
-// Deployment waits for. The Azure answerer registers neither: it signs in with the projected
-// token and stores no secret.
-func TestDispatchRegistersTheChatTokenSecretOnlyWithTheEndpointForm(t *testing.T) {
-	t.Parallel()
-	args := dispatchArgs()
-	setChatEndpoint(args)
-	m, err := runDispatch(t, args, true)
-	require.NoError(t, err)
-	class := m.Named(t, "kubernetes:secrets-store.csi.x-k8s.io/v1:SecretProviderClass", "example-dispatch-chat-token").Inputs.Mappable()
-	require.Equal(t, "example-dispatch-chat-token", class["metadata"].(map[string]any)["name"])
-	spec := class["spec"].(map[string]any)
-	require.Equal(t, "gke", spec["provider"])
-	require.Equal(t, "- resourceName: "+chatTokenSecret+"/versions/latest\n  path: token\n", spec["parameters"].(map[string]any)["secrets"])
-	require.ElementsMatch(t, append(slices.Clone(dispatchSeedAccessors), "example-dispatch-chat-token-accessor"),
-		registrationNames(registrationsOf(m, "gcp:secretmanager/secretIamMember:SecretIamMember")))
-	inputs := m.Named(t, "gcp:secretmanager/secretIamMember:SecretIamMember", "example-dispatch-chat-token-accessor").Inputs.Mappable()
-	require.Equal(t, chatTokenSecret, inputs["secretId"])
-	require.Equal(t, "roles/secretmanager.secretAccessor", inputs["role"])
-	require.Contains(t, m.Named(t, "kubernetes:apps/v1:Deployment", "example-dispatch").RPC.GetDependencies(), chatTokenAccessorURN)
-	for _, other := range []string{"example-dispatch-listener", "example-dispatch-tailnet"} {
-		require.NotContains(t, m.Named(t, "kubernetes:apps/v1:Deployment", other).RPC.GetDependencies(), chatTokenAccessorURN,
-			"%s mounts no chat token", other)
-	}
-
-	args = dispatchArgs()
-	setAzureChat(args)
-	m, err = runDispatch(t, args, true)
-	require.NoError(t, err)
-	require.ElementsMatch(t, dispatchSeedAccessors,
-		registrationNames(registrationsOf(m, "gcp:secretmanager/secretIamMember:SecretIamMember")), "only the NATS seed's accessors exist")
-	for _, r := range m.Registrations() {
-		require.NotEqual(t, "example-dispatch-chat-token", r.Name)
-	}
-}
-
-// chatTokenAccessorURN is the endpoint answerer's accessor, which the app's Deployment waits for.
-const chatTokenAccessorURN = "urn:pulumi:s::p::" + dispatchType + "$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-chat-token-accessor"
-
 // legionStateTokenSecret is the Secret Manager secret holding project key's Legion state reader
 // token, which a deployment makes for each project whose daemon Dispatch reads.
 func legionStateTokenSecret(key string) string {
@@ -3557,7 +3423,7 @@ func TestDispatchProjectsTheTokenForTheGivenAudience(t *testing.T) {
 func TestDispatchAzureLeavesTheOtherWorkloadsUnchanged(t *testing.T) {
 	t.Parallel()
 	for name, set := range map[string]func(*gcp.DispatchArgs){
-		"key": setAzureKey, "federation": setAzureFederation, "azure answerer": setAzureChat, "chat endpoint": setChatEndpoint,
+		"key": setAzureKey, "federation": setAzureFederation,
 	} {
 		t.Run(name, func(t *testing.T) {
 			args := dispatchArgs()
@@ -3827,8 +3693,6 @@ func TestDispatchKubernetesProvidersUpdateConfigMapsInPlace(t *testing.T) {
 		{"the broker relay and the GitHub App", dispatchBrokerAndAppArgs(t)},
 		{"the Azure embedder's key", edited(setAzureKey)},
 		{"the Azure embedder's federation", edited(setAzureFederation)},
-		{"the Azure answerer", edited(setAzureChat)},
-		{"the chat endpoint answerer", edited(setChatEndpoint)},
 		{"a priority class and every budget", edited(func(a *gcp.DispatchArgs) {
 			a.PriorityClassName = pulumi.StringRef("example-priority")
 			a.AppPdbMinAvailable = pulumi.IntRef(1)

@@ -186,7 +186,7 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *
 	// The window is this row's own, in place of consumerSpec's 200 ms, and it is what makes the
 	// delivered count below sound: a row whose subject is the broker's own delivery behaviour
 	// must count deliveries, and such a count needs a window above the measured distribution of
-	// the progress keeper's first report (docs/testing.md, "A test asserts no count of work a
+	// the progress keeper's first report (docs/testing/a-test-asserts-no-count-of-work-a-broker-may-repeat.md, "A test asserts no count of work a
 	// broker may repeat"). Until the keeper has reported once, the window alone stands between
 	// the held fact and the server making it due again (the delivery mechanism:
 	// ConsumerSpec.HandlerLimit's comment in consume.go). consumeMessage takes the keeper's

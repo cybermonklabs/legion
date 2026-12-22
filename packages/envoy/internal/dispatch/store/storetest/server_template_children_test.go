@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// The rows of this file start copies of this test binary (os.Args[0], -test.run=^…$, docs/testing.md
+// The rows of this file start copies of this test binary (os.Args[0], -test.run=^…$, docs/testing/a-go-test-that-starts-a-copy-of-its-own-test-binary.md
 // "A Go test that starts a copy of its own test binary") with STORETEST_OPEN_SET naming a scheme
 // and a fake migration set of the row's own (rowOpenSet), so each copy's TestMain finds or makes,
 // and each copy's Open clones, a template of the row's and never a real one. A row reads what a

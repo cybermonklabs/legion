@@ -1,6 +1,7 @@
 package classify
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -217,19 +218,21 @@ func TestAReaderReadsAgainOnlyForAnAnswerTheRoundCannotDecideOn(t *testing.T) {
 	}
 }
 
-// A push to no commit (record.NoCommit) is GitHub's deletion of the branch. It names no code, so it
-// is never on its way (CodeOnItsWay), whether the record holds the pull request open or merged, and
-// the path does not run through it to a push that makes the branch again. A release before the
-// deletion guard stored the deletion as it stored any push. With nothing else on its way, an
-// approval of the head stands (ApprovalStands), and an approval of another head is set aside
-// (ApprovalSetAside), since nothing more is coming. A real push from the head is on its way in
-// either state, beside a deletion or not. A merged record holds one only where its merge did not
-// name the head, and that push can be the code that merged. While a push is on its way no approval
-// stands, and none is set aside, since the push's new head decides the round.
+// A push to no commit (GitHub's zero commit of either length: 40 zeros, or 64 in a SHA-256
+// repository) is GitHub's deletion of the branch. It names no code, so it is never on its way
+// (CodeOnItsWay), whether the record holds the pull request open or merged, and the path does not
+// run through it to a push that makes the branch again. A release before the deletion guard stored
+// the deletion as it stored any push. With nothing else on its way, an approval of the head stands
+// (ApprovalStands), and an approval of another head is set aside (ApprovalSetAside), since nothing
+// more is coming. A real push from the head is on its way in either state, beside a deletion or not.
+// A merged record holds one only where its merge did not name the head, and that push can be the
+// code that merged. While a push is on its way no approval stands, and none is set aside, since the
+// push's new head decides the round.
 func TestAPushToNoCommitIsNeverCodeOnItsWay(t *testing.T) {
 	const head, other = "h2", "h1"
-	deletion := record.ClassifiedPush{SHA: record.NoCommit, Before: head, Sender: "author"}
-	madeAgain := record.ClassifiedPush{SHA: "h4", Before: record.NoCommit, Sender: "author"}
+	deletion := record.ClassifiedPush{SHA: strings.Repeat("0", 40), Before: head, Sender: "author"}
+	sha256Deletion := record.ClassifiedPush{SHA: strings.Repeat("0", 64), Before: head, Sender: "author"}
+	madeAgain := record.ClassifiedPush{SHA: "h4", Before: strings.Repeat("0", 40), Sender: "author"}
 	push := record.ClassifiedPush{SHA: "h3", Before: head, Sender: "author"}
 	for _, tc := range []struct {
 		name     string
@@ -239,6 +242,8 @@ func TestAPushToNoCommitIsNeverCodeOnItsWay(t *testing.T) {
 	}{
 		{"an open pull request holding the deletion of its branch", record.PullRequestOpen, []record.ClassifiedPush{deletion}, false},
 		{"a merged pull request holding the deletion of its branch", record.PullRequestMerged, []record.ClassifiedPush{deletion}, false},
+		{"an open pull request holding a SHA-256 repository's deletion of its branch", record.PullRequestOpen, []record.ClassifiedPush{sha256Deletion}, false},
+		{"a merged pull request holding a SHA-256 repository's deletion of its branch", record.PullRequestMerged, []record.ClassifiedPush{sha256Deletion}, false},
 		{"a merged pull request holding its branch's deletion and the branch made again", record.PullRequestMerged,
 			[]record.ClassifiedPush{deletion, madeAgain}, false},
 		{"an open pull request holding a push from its head", record.PullRequestOpen, []record.ClassifiedPush{push}, true},

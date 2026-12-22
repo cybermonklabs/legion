@@ -31,7 +31,7 @@ var replayNow = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 // fact back from feed, the fake Dispatch the test stores its events in. Its acknowledgement window
 // is a hang guard, not the subject: it bounds each statement a replay makes, which consumerSpec's
 // 200 ms cuts on a loaded runner and any fixed span lets the machine decide, so it is what is left
-// of the test binary's deadline less 30 s (testwait.Remaining, docs/testing.md).
+// of the test binary's deadline less 30 s (testwait.Remaining, docs/testing/the-fixtures-a-test-takes-rather-than-copies.md).
 func replaySpec(t *testing.T, logs *logtest.Buffer, feed *dispatchFeed) ConsumerSpec {
 	spec := consumerSpec(logs)
 	spec.AckWait = testwait.Remaining(t)

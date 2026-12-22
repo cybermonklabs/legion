@@ -131,3 +131,10 @@ func (r *errorRecorder) Deadline() (time.Time, bool) {
 	}
 	return time.Time{}, false
 }
+
+// recorded is a copy of the failures Errorf recorded so far.
+func (r *errorRecorder) recorded() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.errors...)
+}

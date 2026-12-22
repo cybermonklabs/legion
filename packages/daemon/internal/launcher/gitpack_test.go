@@ -257,7 +257,7 @@ const waitForever = "end=$((SECONDS + 60)); while [ \"$SECONDS\" -lt \"$end\" ];
 // standInBound ends the bounds of a sweep's packs where the row says (end), at a fact of the
 // pack's run, rather than at a time a loaded machine can reach before the stand-in has made its
 // files: each bound the sweep asks for (gitLockSweep.expire) is a testwait.StandInDeadline that
-// passes at end, as the deadline it stands in for passes (docs/testing.md). A bound asked for after
+// passes at end, as the deadline it stands in for passes (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md). A bound asked for after
 // end has passed already.
 type standInBound struct {
 	ended chan struct{}

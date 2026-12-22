@@ -93,6 +93,7 @@ go_test(
         "//packages/envoy/internal/cipher/secretstore/gcp",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/logtest",
         "//packages/envoy/natscred",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",

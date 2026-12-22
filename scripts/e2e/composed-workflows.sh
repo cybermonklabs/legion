@@ -113,7 +113,7 @@ tar -xf "$scratch/producer.tar" -C "$scratch/previous"
 # no production source or generated file is rewritten, and the archive hash above is of the
 # unchanged producer. The overlay's own hash is recorded apart.
 reader_overlay=packages/daemon/internal/dispatch/composed_previous_reader_test.go
-go -C "$scratch/previous/packages/envoy" build -o "$scratch/previous-dispatch" ./cmd/dispatch
+go -C "$scratch/previous/packages/envoy" build -tags testhooks -o "$scratch/previous-dispatch" ./cmd/dispatch
 cp "$root/$reader_overlay" "$scratch/previous/$reader_overlay"
 reader_overlay_sha=$(sha256sum "$scratch/previous/$reader_overlay" | awk '{print $1}')
 go -C "$scratch/previous/packages/daemon" test -c -tags e2e -o "$scratch/previous-plan-reader.test" ./internal/dispatch

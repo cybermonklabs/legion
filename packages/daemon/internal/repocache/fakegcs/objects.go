@@ -53,10 +53,10 @@ type object struct {
 	path        string
 }
 
-// objectResource is Cloud Storage's JSON object resource, all of its fields strings as Cloud
-// Storage writes them, generation and size included, and the custom metadata an upload carried
-// (Metadata). Cloud Storage leaves the metadata field out where there is none, and so does the
-// double.
+// objectResource is Cloud Storage's JSON object resource, in the fields and the order its answer
+// to an object read holds, all of them strings as Cloud Storage writes them, generation and size
+// included, and the custom metadata an upload carried (Metadata): Cloud Storage leaves the field
+// out where there is none, and so does the double.
 type objectResource struct {
 	Kind           string            `json:"kind"`
 	ID             string            `json:"id"`
@@ -392,7 +392,8 @@ type storageErrorItem struct {
 	Location     string `json:"location,omitempty"`
 }
 
-// conditionNotMet is Cloud Storage's refusal of a generation precondition that does not hold.
+// conditionNotMet is Cloud Storage's refusal of a generation precondition that does not hold,
+// word for word as Cloud Storage writes it.
 var conditionNotMet = storageErrorItem{
 	Message:      "At least one of the pre-conditions you specified did not hold.",
 	Reason:       "conditionNotMet",

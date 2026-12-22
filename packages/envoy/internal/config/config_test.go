@@ -228,7 +228,7 @@ func loadWith(t *testing.T, values map[string]string) (Service, error) {
 	t.Helper()
 	t.Setenv("ENVOY_MACHINE_ID", "test-machine")
 	t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
-	for _, name := range []string{"ENVOY_NATS_REPLICAS", "ENVOY_STREAM_MAX_BYTES", "ENVOY_SESSION_MAX_AGE"} {
+	for _, name := range []string{"ENVOY_NATS_REPLICAS", "ENVOY_STREAM_MAX_BYTES", "ENVOY_SESSION_MAX_AGE", "ENVOY_NOTIFICATIONS_RETENTION"} {
 		if value, ok := values[name]; ok {
 			t.Setenv(name, value)
 		} else {
@@ -238,6 +238,29 @@ func loadWith(t *testing.T, values map[string]string) (Service, error) {
 		}
 	}
 	return Load(9020)
+}
+
+func TestLoadNotificationRetention(t *testing.T) {
+	for _, tc := range []struct {
+		value    string
+		interest bool
+		invalid  bool
+	}{
+		{"", false, false},
+		{"limits", false, false},
+		{"interest", true, false},
+		{"other", false, true},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			service, err := loadWith(t, map[string]string{"ENVOY_NOTIFICATIONS_RETENTION": tc.value})
+			if (err != nil) != tc.invalid {
+				t.Fatalf("Load(%q): %v", tc.value, err)
+			}
+			if !tc.invalid && service.InterestRetention != tc.interest {
+				t.Fatalf("interest = %v, want %v", service.InterestRetention, tc.interest)
+			}
+		})
+	}
 }
 
 // ENVOY_EDGE_PROJECTS is the projects an edge listener serves, read as a broker token's own list
