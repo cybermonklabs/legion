@@ -1,9 +1,5 @@
 {
-  "additionalProperties": false,
   "properties": {
-    "advice": {
-      "$ref": "#/components/schemas/WriteAdvice"
-    },
     "author": {
       "$ref": "#/components/schemas/Actor"
     },
@@ -80,6 +76,12 @@
         "null",
         "string"
       ]
+    },
+    "people": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "reply_block": {
       "anyOf": [
