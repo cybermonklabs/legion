@@ -1,5 +1,6 @@
 import type {
   BlockInvalidEventPayload,
+  CheckResultEventPayload,
   CheckStateChangedEventPayload,
   CommentDeliveryEventPayload,
   IssueEventPayload,
@@ -158,6 +159,15 @@ export function pullRequestCloseLine(
 export function noRoleRecorder(actorKind: string, issue: string): string {
   return `${actorKind === "user" ? "a person" : "a session"} with no role of ${issue}`;
 }
+
+/** What a `result.recorded` says its check did, by its verdict, in the issue log and the
+ *  Activity tab alike: `could_not_run` is an attempt that did not finish, which proves the check
+ *  neither way. */
+export const RESULT_OUTCOME_WORDS: Readonly<Record<CheckResultEventPayload["verdict"], string>> = {
+  pass: "passed",
+  fail: "failed",
+  could_not_run: "could not run",
+};
 
 /**
  * A delivery receipt's line, a message's and a comment mention's alike. A queued attempt reads as
@@ -344,6 +354,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return event.payload.reason === "closed" ? "Claim released on close" : "Claim released";
     case "issue.deployed":
       return `Deployed by run ${event.payload.run_id}`;
+    case "attestation.recorded":
+      return `Task ${event.payload.attester} step ${event.payload.place} attested ${event.payload.task}: ${event.payload.verdict} at ${event.payload.read_head}`;
     case "issue.role_holders_changed":
       return event.payload.holders.length === 0
         ? "Role holders cleared"
@@ -405,7 +417,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "result.recorded": {
       // That line names the recording issue, so it adds no " on".
       const { issue, role } = event.payload;
-      const outcome = `Check ${event.payload.check_block_id} ${event.payload.verdict === "pass" ? "passed" : "failed"} at ${event.payload.commit_sha}`;
+      const outcome = `Check ${event.payload.check_block_id} ${RESULT_OUTCOME_WORDS[event.payload.verdict]} at ${event.payload.commit_sha}`;
       if (role !== "") {
         return `${outcome}, recorded by ${role}${issue === event.payload.check_issue ? "" : ` on ${issue}`}`;
       }

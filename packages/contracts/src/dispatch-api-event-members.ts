@@ -25,6 +25,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "ask.handed_back": true,
   "ask.opened": true,
   "ask.resolved": true,
+  "attestation.recorded": true,
   "block.invalid": true,
   "block.repaired": true,
   "check.state_changed": true,

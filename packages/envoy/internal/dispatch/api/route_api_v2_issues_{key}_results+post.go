@@ -20,9 +20,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"proven sessions (PATCH /api/v2/projects/<project>), a session's role is taken only from a credential " +
 			"that proves that session, and a credential that proves no session, such as the shared token, records " +
 			"with no role whatever session it names. A role the request names is at most 32 characters of a-z, 0-9 and -, " +
-			"verdict pass or fail, commit " + commitid.Words + " (400 RESULT_INPUT otherwise), and the counts default " +
-			"to 0; a pass counting any failed, skipped or " +
-			"excluded case is 400 RESULT_CONTRADICTS. The commit must be held by the repository the check's issue " +
+			"verdict pass, fail or could_not_run, commit " + commitid.Words + ", request_id step/<id> or delivery/<id> " +
+			"(400 RESULT_INPUT otherwise), and the counts default to 0; a pass counting any failed, skipped or " +
+			"excluded case is 400 RESULT_CONTRADICTS. could_not_run, the word spec results use, records an attempt " +
+			"that did not finish: its observed says why the check could not run (400 RESULT_INPUT where it is empty " +
+			"or whitespace), and every read gives it not_counted, so it never makes a pass stand or ends one. " +
+			"request_id is optional and names what asked for the attempt: step/<id>, the record of the Legion step " +
+			"run the session works under (PUT /api/v2/issues/{key}/steps/{id}), or delivery/<id>, a task the Legion " +
+			"daemon delivered outside a step, the id 1 to 128 letters, digits, ., _, : or -; Dispatch stores it as " +
+			"named, answers it on the result and carries it on result.recorded, and a result with none leaves the " +
+			"key out of both. The commit must be held by the repository the check's issue " +
 			"resolves to, by the repository of a pull request attributed to the issue (an open or merged head Dispatch " +
 			"stores at the commit decides with no read), or by one in which the issue's external links name an open or " +
 			"merged GitHub pull request " +

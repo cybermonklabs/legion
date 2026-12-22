@@ -381,6 +381,31 @@ test("a retracted result shows as retracted with its reason", async () => {
   expect(screen.getByTestId("verification-check-pass-stands").textContent).toBe("No pass stands");
 });
 
+test("a result that could not run says so, never Fail, with why it counts for nothing", async () => {
+  const notCounted = "it records an attempt that could not run, which proves the check neither way";
+  const { getIssueResults, view } = renderTab(verification, [
+    check(
+      "c-yes",
+      [
+        result({
+          verdict: "could_not_run",
+          observed: "The staging cluster did not answer.",
+          not_counted: notCounted,
+        }),
+      ],
+      { pass_stands: { answer: "no", reason: "no_result" } }
+    ),
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+
+  const row = await screen.findByTestId("verification-result");
+  expect(within(row).getByTestId("verification-result-verdict").textContent).toBe("Could not run");
+  expect(row.textContent).toContain(notCounted);
+});
+
 test("a check names what the server compared its results with", async () => {
   const { getIssueResults, view } = renderTab(verification, [
     check("c-branch", [result()], {

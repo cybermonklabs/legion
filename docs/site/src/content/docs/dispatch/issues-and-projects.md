@@ -399,7 +399,10 @@ agents using it stop working at once.
   and no branch, or that Dispatch could not read the repository. Each result carries the whole
   commit, the reading its role recorded, whether that commit is one of the compared commits, and
   whether the check's words moved after the result was recorded. A retracted result shows as
-  retracted with its reason, and counts as no evidence.
+  retracted with its reason, and counts as no evidence. A result whose verdict is
+  `could_not_run` records a run that did not finish: it shows **Could not run** with the reason
+  its role recorded, and counts as no evidence either, so it neither makes a pass stand nor ends
+  one.
 - **Plan** is the issue's plan document, the plan review's approval, and each plan task the
   document marks, with the requirements that task serves and the tasks it needs.
 - **Steps** lists each task of the issue: first the tasks of the issue's newest plan, in the plan's

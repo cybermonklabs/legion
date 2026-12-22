@@ -2251,7 +2251,10 @@ type CheckCI struct {
 
 // CheckResultEventPayload is the payload of result.recorded, appended on the check's issue: the
 // result, the issue it was recorded on (Issue, which is the check's issue only when the result
-// was recorded there) and the check it proves.
+// was recorded there) and the check it proves. Verdict is pass, fail or could_not_run, an attempt
+// that did not finish and proves the check neither way. RequestID names what asked for the
+// attempt (`step/<step record id>` or `delivery/<delivery id>`), and is left out where the
+// recorder named none, so such an event carries the payload an earlier release wrote.
 type CheckResultEventPayload struct {
 	ResultID        string `json:"result_id"`
 	Issue           string `json:"issue"`
@@ -2263,6 +2266,7 @@ type CheckResultEventPayload struct {
 	Verdict         string `json:"verdict"`
 	Role            string `json:"role"`
 	CommitSHA       string `json:"commit_sha"`
+	RequestID       string `json:"request_id,omitempty"`
 }
 
 // CheckResultRetractedEventPayload is the payload of result.retracted, appended on the check's
@@ -4817,6 +4821,28 @@ type AttestationRecord struct {
 	Report     *string   `json:"report"`
 	Writer     Actor     `json:"writer"`
 	WrittenAt  time.Time `json:"written_at"`
+}
+
+// AttestationRecordedEventType is the event a write of an attestation appends on its issue where
+// the write set the attestation's fact.
+const AttestationRecordedEventType = "attestation.recorded"
+
+// AttestationRecordedEventPayload is the payload of attestation.recorded: the attestation's key
+// (Generation, Task, Attester, Place) and the fact the write set, each as AttestationRecord holds
+// it. The event's issue, actor and time are the attestation's issue, its writer and the moment of
+// the write, so the payload repeats none of them.
+type AttestationRecordedEventPayload struct {
+	Generation int64   `json:"generation"`
+	Task       string  `json:"task"`
+	Attester   string  `json:"attester"`
+	Place      int     `json:"place"`
+	Step       string  `json:"step"`
+	Entry      int64   `json:"entry"`
+	Attempt    int64   `json:"attempt"`
+	SourceHead string  `json:"source_head"`
+	ReadHead   string  `json:"read_head"`
+	Verdict    string  `json:"verdict"`
+	Report     *string `json:"report"`
 }
 
 // IssueAttestations is every attestation of one issue (GET /issues/{key}/attestations, which

@@ -574,7 +574,7 @@ func Quiet(e model.Event) bool {
 		"architecture.synced", "architecture.sync_failed", "user_state.updated", "user_agent_state.updated",
 		"user_thread_state.updated", "decision.kept", "priority.updated",
 		"project.access_changed", "access_group.changed", "issue.role_holders_changed", "project.controller_changed",
-		model.GitHubRepositoryInvalidatedEvent:
+		model.GitHubRepositoryInvalidatedEvent, model.AttestationRecordedEventType:
 		// Settings, importer and per-viewer bookkeeping: retained on their log and carried by
 		// the event feed, but nobody is woken by them. A Keep records that a person read a
 		// decision and agreed with it, which asks its agent for nothing. A priority's write is
@@ -583,7 +583,9 @@ func Quiet(e model.Event) bool {
 		// visibility, or of a group, is who may see what: every reader resolves its viewer again
 		// on it, and nobody is asked anything by it. A change of an issue's role holders is the
 		// Legion daemon's own record of which session it gave each role: a reader of the issue's
-		// log reads it to learn who held a role at a past time, and it asks nobody anything. A
+		// log reads it to learn who held a role at a past time, and it asks nobody anything. An
+		// attestation is the daemon's own record of the verdict one of its steps gave on a task's
+		// work, which the event store reads, and it asks nobody anything either. A
 		// repository's invalidation withdraws an open page's snippets of those repositories, and it
 		// asks nobody anything. This build writes no settings.repo_project.updated; the case stays for
 		// the events and outbox rows an earlier build wrote (outbox/publisher.go).

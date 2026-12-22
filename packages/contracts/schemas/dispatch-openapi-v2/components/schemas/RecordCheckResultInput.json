@@ -28,6 +28,9 @@
     "observed": {
       "type": "string"
     },
+    "request_id": {
+      "type": "string"
+    },
     "role": {
       "type": "string"
     },

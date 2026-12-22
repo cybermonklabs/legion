@@ -409,7 +409,12 @@ export const ChildEventPayloadSchema = z.strictObject({ child_key: z.string() })
 export type ChildEventPayload = z.output<typeof ChildEventPayloadSchema>;
 
 /** `result.recorded`: one result recorded against a check, appended on the **check's** issue and
- *  naming in `issue` the issue it was recorded on. */
+ *  naming in `issue` the issue it was recorded on. `verdict` `could_not_run` is an attempt that did
+ *  not finish, the word spec results use: it proves the check neither way. `request_id` names what
+ *  asked for the attempt, `step/<step record id>` for a Legion step run or `delivery/<delivery id>`
+ *  for a task the Legion daemon delivered outside a step, and is absent where the recorder named
+ *  none: a person, and every event an earlier release wrote. Strict: the Go writer
+ *  (`model.CheckResultEventPayload`) emits exactly these fields. */
 export const CheckResultEventPayloadSchema = z
   .strictObject({
     result_id: z.string(),
@@ -419,13 +424,44 @@ export const CheckResultEventPayloadSchema = z
     check_block_id: z.string(),
     check_version: z.number().int(),
     when: CheckWhenSchema,
-    verdict: z.enum(["pass", "fail"]),
+    verdict: z.enum(["pass", "fail", "could_not_run"]),
     role: z.string(),
     commit_sha: z.string(),
+    request_id: z.string().optional(),
   })
   .readonly();
 
 export type CheckResultEventPayload = z.output<typeof CheckResultEventPayloadSchema>;
+
+/** `attestation.recorded`: the Legion daemon's write of one attestation
+ *  (`PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}`) that set its fact,
+ *  appended on that issue: the verdict the step at `place` of task `attester` gave in the plan's
+ *  `generation` on the work of task `task`. `step` is the attesting run's step record id, `entry`
+ *  and `attempt` that run's entry and join attempt, `source_head` the head of `task` the step read
+ *  and `read_head` the head it read it at, `verdict` `pass`, `fail` or `read` (a reviewer's
+ *  completed read, no approval), and `report` the handoff the attesting completion named, null for
+ *  none. A write that sets nothing appends none. Quiet: it wakes nobody. Strict: the Go writer
+ *  (`attestationRecorded` in `packages/envoy/internal/dispatch/api/attestations.go`) emits exactly
+ *  these fields. */
+export const AttestationRecordedEventPayloadSchema = z
+  .strictObject({
+    generation: z.number().int(),
+    task: z.string(),
+    attester: z.string(),
+    place: z.number().int(),
+    step: z.string(),
+    entry: z.number().int(),
+    attempt: z.number().int(),
+    source_head: z.string(),
+    read_head: z.string(),
+    verdict: z.enum(["pass", "fail", "read"]),
+    report: z.string().nullable(),
+  })
+  .readonly();
+
+export type AttestationRecordedEventPayload = z.output<
+  typeof AttestationRecordedEventPayloadSchema
+>;
 
 /** `result.retracted`: one recorded result marked wrong, appended on the **check's** issue as
  *  `result.recorded` is, and naming in `issue` the issue the result was recorded on. The result

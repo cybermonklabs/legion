@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `dispatch result --issue <KEY>` takes `--request-id`, what asked for the run
+  (`step/<step record id>` or `delivery/<delivery id>`), and sends it as `request_id`, and takes
+  `--verdict could_not_run` with an `--observed` that says why the check could not run (INFRA-979
+  plan row 75).
+time: 2026-12-22T08:39:24Z
+custom:
+    Issue: INFRA-979

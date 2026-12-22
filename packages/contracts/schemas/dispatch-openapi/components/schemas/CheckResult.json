@@ -76,6 +76,9 @@
       ],
       "type": "object"
     },
+    "request_id": {
+      "type": "string"
+    },
     "retracted": {
       "$ref": "#/components/schemas/CheckResultRetracted"
     },

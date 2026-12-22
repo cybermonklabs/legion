@@ -43,6 +43,24 @@ import (
 // never stored (resultRoleOf); the response reports when it differs from the held role.
 var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
+// checkResultRequestID is the form of a result's request_id, what asked for the attempt the
+// result records: `step/<id>`, the record of the Legion step run the recording session works under
+// (the uuid the daemon writes it under, PUT /issues/{key}/steps/{id}, one per start of a step, so
+// it names the attempt too), or `delivery/<id>`, a task the daemon delivered outside a step, by the
+// delivery id it keeps across every send of the task. The id is 1 to 128 letters, digits, `.`,
+// `_`, `:` or `-`. Dispatch stores the request as the recorder names it and looks nothing up: the
+// daemon's write of a step's record can land after a result recorded under it. The table's own
+// check (check_results_request_id_check) holds the same form, or "" for none.
+var checkResultRequestID = regexp.MustCompile(`^(step|delivery)/[A-Za-z0-9._:-]{1,128}$`)
+
+// verdictCouldNotRun is the verdict of an attempt that did not finish, the word spec results use
+// for it (spec_results.go): it proves the check neither way, so every read counts it for nothing
+// (couldNotRunNotCounted), and its observed says why the check could not run.
+const verdictCouldNotRun = "could_not_run"
+
+// couldNotRunNotCounted is the not_counted every read answers on a could_not_run result.
+const couldNotRunNotCounted = "it records an attempt that could not run, which proves the check neither way"
+
 // The two values of a check's `when`, beside before_merge (docs.CheckWhenBeforeMerge), that the
 // closed enum pmdoc/schema/blocks.json declares under `choices`.
 const (
@@ -95,7 +113,10 @@ type resolvedCheck struct {
 // the recording session holds on {key}, taken only from a credential that proves the session while
 // the project records proven sessions (resultRoleOf), and a named role only earns the answer's
 // notice, the count and the log line (answerRole). A later release refuses a body that names it
-// (dispatch://INFRA-3994).
+// (dispatch://INFRA-3994). RequestID is optional and names what asked for the attempt
+// (checkResultRequestID): `step/<step record id>` for a Legion step run, `delivery/<delivery id>`
+// for a task the daemon delivered outside a step, and "" for none, which a person and every
+// earlier client send.
 type checkResultInput struct {
 	Actor           *model.Actor `json:"actor"`
 	Check           string       `json:"check" required:"true"`
@@ -110,6 +131,7 @@ type checkResultInput struct {
 	Skipped         int          `json:"skipped"`
 	Excluded        int          `json:"excluded"`
 	Screenshots     []string     `json:"screenshots"`
+	RequestID       string       `json:"request_id"`
 }
 
 // checkResultRecorded is the body POST /api/v1/issues/{key}/results and POST
@@ -681,12 +703,14 @@ func (s *server) recordResultUnderOwnerLocks(
 		CommitSHA: input.Commit, CommitRepo: linkedCommitRepo, NegativeControl: input.NegativeControl,
 		Failed: input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
 		Verdict: input.Verdict, Screenshots: nonNilStrings(input.Screenshots),
-		Session: sessionOf(actor), Actor: actor,
+		Session: sessionOf(actor), Actor: actor, RequestID: input.RequestID,
+		NotCounted: verdictNotCounted(input.Verdict),
 	}
 	event, err := s.appendEvent(ctx, tx, issueOwner(check.IssueKey).event("result.recorded", actor, model.CheckResultEventPayload{
 		ResultID: result.ID, Issue: issueKey, CheckIssue: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID, CheckVersion: resolved.Version,
 		When: resolved.Attributes.When, Verdict: result.Verdict, Role: result.Role, CommitSHA: result.CommitSHA,
+		RequestID: result.RequestID,
 	}))
 	if err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
@@ -877,7 +901,10 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 
 // refusal is every refusal a result's own fields earn, before anything is read. The three counts
 // are each a non-negative number check_results keeps in an integer column, so a count past that
-// column (fitsIntegerColumn) is refused here, before the query that would fail to encode it.
+// column (fitsIntegerColumn) is refused here, before the query that would fail to encode it. A
+// could_not_run result says in observed why the check could not run, as a spec result's does: one
+// whose observed is empty or whitespace alone is refused, since an attempt that did not run with no
+// reason is no record a reader can act on.
 func (input checkResultInput) refusal() error {
 	if strings.TrimSpace(input.Check) == "" {
 		return errorf(apicode.ResultInput, "check names the check block the result proves")
@@ -886,8 +913,16 @@ func (input checkResultInput) refusal() error {
 		return errorf(apicode.ResultInput,
 			"role is optional, and Dispatch records the role that the session holds, not this one. A role this call names is at most 32 characters of a-z, 0-9 and -")
 	}
-	if input.Verdict != "pass" && input.Verdict != "fail" {
-		return errorf(apicode.ResultInput, "verdict is pass or fail")
+	if input.Verdict != "pass" && input.Verdict != "fail" && input.Verdict != verdictCouldNotRun {
+		return errorf(apicode.ResultInput, "verdict is pass, fail or could_not_run")
+	}
+	if input.Verdict == verdictCouldNotRun && strings.TrimSpace(input.Observed) == "" {
+		return errorf(apicode.ResultInput,
+			"a could_not_run result says in observed why the check could not run, and this one's observed is empty")
+	}
+	if input.RequestID != "" && !checkResultRequestID.MatchString(input.RequestID) {
+		return errorf(apicode.ResultInput,
+			"request_id names what asked for the attempt: step/<step record id> or delivery/<delivery id>, the id 1 to 128 letters, digits, '.', '_', ':' or '-'; leave it out for none")
 	}
 	if !commitid.Valid(input.Commit) {
 		return errorf(apicode.ResultInput, "commit is the commit the check ran at: "+commitid.Words)

@@ -1,0 +1,24 @@
+kind: Added
+body: |-
+  Dispatch records three more facts of a check attempt (INFRA-979 plan row 75):
+
+  - A result names what asked for its attempt in `request_id`: `step/<step record id>` for a
+    Legion step run, `delivery/<delivery id>` for a task the Legion daemon delivered outside a
+    step, and nothing for a person. `POST /api/v1|v2/issues/{key}/results` takes it, any other
+    form is 400 `RESULT_INPUT`, and the result, the results read and `result.recorded` carry it.
+    A result that names none, as every earlier client sends, leaves the key out of all three, and
+    its row holds `''`.
+  - A result's verdict may be `could_not_run`, the word spec results use: an attempt that did not
+    finish, whose `observed` says why (400 `RESULT_INPUT` where it is empty or whitespace). Every
+    read gives such a result `not_counted`, so it never makes a pass stand, ends one, or meets a
+    pass at its commit, and `result.recorded` carries the verdict.
+  - The Legion daemon's attestation write (`PUT /issues/{key}/attestations/...`) appends one quiet
+    `attestation.recorded` on the issue when it sets the attestation's fact, its payload the
+    attestation's key and fact (generation, task, attester, place, step, entry, attempt,
+    source_head, read_head, verdict, report). A write that sets nothing appends none.
+
+  Migration `20261222082634_check_results_request_could_not_run` adds `check_results.request_id`
+  (`not null default ''`) and widens the verdict check, both checks `not valid`.
+time: 2026-12-22T08:39:24Z
+custom:
+    Issue: INFRA-979

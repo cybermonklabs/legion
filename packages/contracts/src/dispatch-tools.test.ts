@@ -854,6 +854,7 @@ describe("dispatchToolSpecs", () => {
       ["skipped", 0],
       ["excluded", 0],
       ["screenshots", []],
+      ["request_id", "step/0ff864dd-db8d-5414-a33b-b9edaf2d05bd"],
       ["retract", "res-2"],
       ["reason", "The run read a stale build."],
     ] as const) {
@@ -863,9 +864,24 @@ describe("dispatchToolSpecs", () => {
     }
     const { commit: _commit, verdict: _verdict, ...partial } = job;
     expect(refusal(partial)).toEqual([`a CI job's result needs verdict, commit. ${rule}`]);
+    // A role's result of a check of a Verification document may be could_not_run too, the
+    // spec results' word: observed then says why the check could not run.
     expect(refusal({ ...validCalls.dispatch_result, verdict: "could_not_run" })).toEqual([
-      "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.",
+      "verdict could_not_run needs observed, the words that say why the check could not run.",
     ]);
+    expect(
+      refusal({ ...validCalls.dispatch_result, verdict: "could_not_run", observed: " \t\n" })
+    ).toEqual([
+      "verdict could_not_run needs observed, the words that say why the check could not run.",
+    ]);
+    expect(
+      schema.safeParse({
+        ...validCalls.dispatch_result,
+        verdict: "could_not_run",
+        observed: "The staging cluster did not answer, so the check could not run.",
+        request_id: "step/0ff864dd-db8d-5414-a33b-b9edaf2d05bd",
+      }).success
+    ).toBe(true);
   });
 
   test("dispatch_deploy takes the commit of a SHA-256 repository, 64 hex digits, as it takes 40, and refuses any other length", () => {

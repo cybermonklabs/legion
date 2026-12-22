@@ -94,11 +94,12 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
     ...defined("skipped", optionalNumber(args, "skipped")),
     ...defined("excluded", optionalNumber(args, "excluded")),
     ...defined("screenshots", optionalStringArray(args, "screenshots")),
+    ...defined("request_id", optionalString(args, "request_id")),
   };
   const input = {
     actor,
     check: stringArg(args, "check"),
-    verdict: stringArg(args, "verdict") as "pass" | "fail",
+    verdict: stringArg(args, "verdict") as "pass" | "fail" | "could_not_run",
     commit: stringArg(args, "commit"),
     ...optional,
   };

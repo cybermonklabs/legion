@@ -333,7 +333,8 @@ func (c *comparisonReader) withLiveDeploy(ctx context.Context, check displaymode
 }
 
 // markNotCounted bounds a live reading to one build and one observation interval. A named
-// historical read never sets comparison.live and therefore never reads today's deploy.
+// historical read never sets comparison.live and therefore never reads today's deploy. A result
+// that counts for nothing already, a could_not_run (verdictNotCounted), keeps its own reason.
 func markNotCounted(check *displaymodel.CheckBlock, compared comparison) {
 	if !compared.live || compared.deploy == nil {
 		return
@@ -341,6 +342,7 @@ func markNotCounted(check *displaymodel.CheckBlock, compared comparison) {
 	for index := range check.Results {
 		result := &check.Results[index]
 		switch {
+		case result.NotCounted != "":
 		case result.CommitSHA != compared.deploy.Commit:
 			result.NotCounted = "it names a commit that the current deploy of the program this check reads does not run"
 		case result.CreatedAt.Before(compared.deploy.DeployedAt):

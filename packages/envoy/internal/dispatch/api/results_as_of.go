@@ -85,7 +85,8 @@ func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string
 // that the present read derives from that run, which the read at a cut does not make; and of each
 // result, where its commit stands and the currency that older clients print. Of each result of a
 // check that the present read compares with the program's current deploy (readsTheLiveDeploy), it
-// leaves out not_counted, which the present read writes from that deploy now (markNotCounted).
+// leaves out not_counted, which the present read writes from that deploy now (markNotCounted),
+// but for a could_not_run result, whose not_counted its verdict alone gives (verdictNotCounted).
 // It also leaves out, for reason E, each check's version and digest, which no record gives at
 // the cut (checkBlocksAtTheCut), and whether the words of the check moved after each result,
 // which compares them.
@@ -104,7 +105,7 @@ func checksAtTheCut(ctx context.Context, checks []displaymodel.CheckBlock) {
 		for number := range check.Results {
 			result := resultAt(number)
 			leaveOut(ctx, result+"/commit_stands", result+"/currency", result+"/check_words_moved")
-			if live {
+			if live && check.Results[number].NotCounted == "" {
 				leaveOut(ctx, result+"/not_counted")
 			}
 		}

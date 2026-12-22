@@ -184,6 +184,10 @@ var _ = declareRoute(routeDecl{
 		"no_result_from_deploy. pass_stands.deploy lists the program, commit and deploy time. not_counted " +
 		"explains why the wrong build or a result before that deploy does not count. A named commit read does " +
 		"not consult today's deploy.\n\n" +
+		"A result whose verdict is could_not_run records an attempt that did not finish. Every read, of any " +
+		"check and at any commit, gives it not_counted, so it never makes a pass stand, ends one, or meets a " +
+		"pass at its commit. A result's request_id names what asked for its attempt, step/<id> or " +
+		"delivery/<id>, as its recorder named it, and is absent where the recorder named none.\n\n" +
 		"currency is a compatibility field for dispatch clients older than pi-envoy " + resultsCurrencyClientVersion + ". A result at a " +
 		"matching basis with unchanged check words, no retraction and no not_counted reason has currency " +
 		"current. A result at another commit or at a matching basis with changed check words has currency " +

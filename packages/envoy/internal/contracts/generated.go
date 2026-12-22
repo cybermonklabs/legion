@@ -470,6 +470,7 @@ var DispatchEventTypes = []string{
 	"ask.resolved",
 	"ask.rewrite_failed",
 	"ask.rewriting",
+	"attestation.recorded",
 	"block.invalid",
 	"block.repaired",
 	"check.state_changed",

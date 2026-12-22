@@ -1333,6 +1333,7 @@ export const QUESTION_MAP_RULES: Record<
   "ask.handed_back": "ask",
   "ask.opened": "ask",
   "ask.resolved": "ask",
+  "attestation.recorded": "none",
   "block.invalid": "none",
   "block.repaired": "none",
   "check.state_changed": "none",
@@ -1919,6 +1920,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "role.undelivered") {
     // The outbox's report that an event's copy for a role reached no session: a line in the
     // issue's log and nothing more.
+    return targets;
+  }
+  if (event.type === "attestation.recorded") {
+    // The Legion daemon's record of the verdict one of its steps gave on a task's work, which no
+    // page reads but the issue's log: a line there and nothing more.
     return targets;
   }
   if (event.type === "artifact.created" || event.type === "artifact.version") {

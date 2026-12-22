@@ -1105,6 +1105,7 @@ const RESULT_RECORD_FIELDS = [
   "skipped",
   "excluded",
   "screenshots",
+  "request_id",
 ] as const;
 
 /** The arguments a CI job's record of a check of the spec files carries beside project. */
@@ -1202,7 +1203,7 @@ function resultProblem(value: unknown): string | undefined {
   };
   // Destructured, not read as `input.project`: claude-envoy compiles this file under
   // noPropertyAccessFromIndexSignature, and Biome asks for no `input["project"]`.
-  const { project, verdict } = input;
+  const { project, verdict, observed } = input;
   if (project !== undefined) {
     const others = RESULT_NOT_PROJECT_FIELDS.filter((field) => input[field] !== undefined);
     if (others.length > 0) {
@@ -1213,9 +1214,6 @@ function resultProblem(value: unknown): string | undefined {
       return `a CI job's result needs ${missing.join(", ")}. ${RESULT_PROJECT_RULE}`;
     }
     return undefined;
-  }
-  if (verdict === "could_not_run") {
-    return "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.";
   }
   const carried = RESULT_RECORD_FIELDS.filter((field) => input[field] !== undefined);
   if (typeof input.retract === "string") {
@@ -1234,6 +1232,12 @@ function resultProblem(value: unknown): string | undefined {
   const missing = RESULT_REQUIRED_FIELDS.filter((field) => input[field] === undefined);
   if (missing.length > 0) {
     return `recording a result needs ${missing.join(", ")}. ${RESULT_RETRACT_RULE}`;
+  }
+  if (
+    verdict === "could_not_run" &&
+    (typeof observed !== "string" || goTrimSpace(observed) === "")
+  ) {
+    return "verdict could_not_run needs observed, the words that say why the check could not run.";
   }
   return undefined;
 }
@@ -3006,6 +3010,13 @@ export const dispatchToolSpecs = [
       "check. A pass of an after_merge or default_branch check and any fail may leave it out. " +
       "A check a document version rewords while the result is being written is 409 " +
       "CHECK_CONTENDED, with nothing recorded: run the same command again. " +
+      "verdict could_not_run records a run of the check that did not finish, and observed says " +
+      "why it could not run: a could_not_run with no observed, or one of whitespace alone, is " +
+      "refused. Dispatch counts such a result for nothing: it neither passes nor fails the check. " +
+      "request_id names what asked for the run: step/<id>, the record of the Legion step run " +
+      "your session works under, or delivery/<id>, a task the Legion daemon delivered outside " +
+      "a step. Dispatch stores it with the result and puts it on result.recorded; any other " +
+      "form is 400 RESULT_INPUT. Leave it out when nothing asked, as a person does. " +
       RESULT_RETRACT_RULE +
       " The retraction keeps both records: the result stays readable, and it proves nothing " +
       "from then on. Record a new result where the check still needs one. A retraction is " +
@@ -3068,7 +3079,7 @@ export const dispatchToolSpecs = [
       verdict: z
         .enum(["pass", "fail", "could_not_run"])
         .describe(
-          "Whether the check passed. could_not_run goes with project alone: the test did not finish."
+          "Whether the check passed. could_not_run is a run that did not finish: with issue, observed says why the check could not run, and Dispatch counts the result for nothing."
         )
         .optional(),
       commit: z
@@ -3100,6 +3111,12 @@ export const dispatchToolSpecs = [
         .array(z.string())
         .describe(
           "dispatch:// references to image documents of this issue or of the check's issue."
+        )
+        .optional(),
+      request_id: z
+        .string()
+        .describe(
+          "What asked for this run: step/<id>, the record of the Legion step run you work under, or delivery/<id>, a task the Legion daemon delivered outside a step. Leave it out when nothing asked, as a person does."
         )
         .optional(),
       retract: z

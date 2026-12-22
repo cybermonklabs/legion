@@ -579,7 +579,7 @@ test("every fact a node's body draws has a plain label, and a block attribute ke
 });
 
 test("a result's verdict reads as a word", () => {
-  expect(Object.keys(RESULT_VERDICT_WORDS).sort()).toEqual(["fail", "pass"]);
+  expect(Object.keys(RESULT_VERDICT_WORDS).sort()).toEqual(["could_not_run", "fail", "pass"]);
   for (const word of Object.values(RESULT_VERDICT_WORDS)) {
     expect(word).toMatch(/^[A-Z][^_]*$/);
   }

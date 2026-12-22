@@ -213,6 +213,19 @@ function checkWordsText(result: CheckResult, checkVersion: number): string | und
     : `This check's words (version ${result.check_version})`;
 }
 
+/** A result's verdict as the tab draws it: a pass, a fail, and an attempt that could not run,
+ *  which counts for nothing and so takes no pass or fail colour. */
+const VERDICT_WORDS: Readonly<Record<string, string>> = {
+  pass: "Pass",
+  fail: "Fail",
+  could_not_run: "Could not run",
+};
+const VERDICT_TEXT: Readonly<Record<string, string>> = {
+  pass: successText,
+  fail: dangerText,
+  could_not_run: textMutedOnSurface,
+};
+
 function Result({
   checkVersion,
   result,
@@ -226,10 +239,10 @@ function Result({
     <li className="space-y-2" data-testid="verification-result">
       <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 text-sm ${textMutedOnSurface}`}>
         <span
-          className={`${pillShapeClassName} ${surfaceMutedBg} ${result.verdict === "pass" ? successText : dangerText}`}
+          className={`${pillShapeClassName} ${surfaceMutedBg} ${VERDICT_TEXT[result.verdict] ?? dangerText}`}
           data-testid="verification-result-verdict"
         >
-          {result.verdict === "pass" ? "Pass" : "Fail"}
+          {VERDICT_WORDS[result.verdict] ?? "Fail"}
         </span>
         {retracted === undefined ? null : (
           <span className={pillClassName("label")} data-testid="verification-result-retracted">

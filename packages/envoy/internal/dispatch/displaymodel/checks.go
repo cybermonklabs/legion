@@ -93,6 +93,11 @@ type CheckResult struct {
 	Actor           model.Actor `json:"actor"`
 	CreatedAt       time.Time   `json:"created_at"`
 	EventSeq        *int64      `json:"event_seq,omitempty"`
+	// RequestID names what asked for the attempt the result records, as its recorder named it:
+	// `step/<step record id>` for a Legion step run, `delivery/<delivery id>` for a task the
+	// Legion daemon delivered outside a step. It is left out where the recorder named none, as a
+	// person and every client before it do, and on every result Dispatch derives from CI.
+	RequestID string `json:"request_id,omitempty"`
 	// NotCounted is why this result counts for nothing, where it does. No surface counts such a
 	// result as evidence, a reader prints it after "It counts for nothing: ", and it is left out of
 	// the JSON on every result that counts.

@@ -64,12 +64,19 @@ func TestTheCheckRowsAgreeWithParseIssuePriority(t *testing.T) {
 func TestTheCheckRowsAgreeWithCheckResultInput(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
-	valid := checkResultInput{Check: "done", Commit: headCommit, Verdict: "fail"}
+	valid := checkResultInput{Check: "done", Commit: headCommit, Verdict: "fail", Observed: "The staging cluster did not answer."}
 	holdStringCheckRows(t, db, "check_results_verdict_check", "verdict", func(value string) bool {
 		input := valid
 		input.Verdict = value
 		return input.refusal() == nil
-	}, "pass", "fail", "", "Pass", "could_not_run")
+	}, "pass", "fail", "", "Pass", "could_not_run", "not_run", "Could_not_run")
+	holdStringCheckRows(t, db, "check_results_request_id_check", "request_id", func(value string) bool {
+		input := valid
+		input.RequestID = value
+		return input.refusal() == nil
+	}, "", "step/0ff864dd-db8d-5414-a33b-b9edaf2d05bd", "delivery/outbox:42", "step/a.b_c:d-e",
+		"step/"+strings.Repeat("a", 128), "step/"+strings.Repeat("a", 129), "step/", "delivery/", "step", "Step/x", "run/x",
+		"step/a b", "step/a/b", "step/x\n", "\nstep/x", "step/é", " step/x")
 	for _, column := range []string{"failed", "skipped", "excluded"} {
 		var rows []storetest.CheckRow
 		for _, value := range []int{-1, 0, 1, 2147483647} {

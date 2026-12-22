@@ -244,6 +244,56 @@ test("eventDescription says a session or a person with no role recorded with no 
   ]);
 });
 
+// A could_not_run result is a run that did not finish, which the line says in words and never
+// as a fail; one that names its request reads the same, since the request is no part of the line.
+test("eventDescription says a check could not run, never that it failed", () => {
+  const event: DispatchEvent = {
+    ...commentEvent("comment.edited"),
+    actor: { id: "ses-tester", kind: "session" },
+    type: "result.recorded",
+    payload: {
+      result_id: "res-2",
+      issue: "CORE-1",
+      check_issue: "CORE-1",
+      check_artifact_id: "artifact-1",
+      check_block_id: "k1",
+      check_version: 1,
+      when: "before_merge",
+      verdict: "could_not_run",
+      role: "tester",
+      commit_sha: "1".repeat(40),
+      request_id: "step/0ff864dd-db8d-5414-a33b-b9edaf2d05bd",
+    },
+  };
+  expect(eventDescription(event)).toEqual([
+    `Check k1 could not run at ${"1".repeat(40)}, recorded by tester`,
+  ]);
+});
+
+// The daemon's attestation is a line of the issue's log: which step of which task attested which
+// task's work, its verdict and the head it read.
+test("eventDescription names an attestation's step, task, verdict and head", () => {
+  const event: DispatchEvent = {
+    ...commentEvent("comment.edited"),
+    actor: { id: "legion-daemon:CORE", kind: "session" },
+    type: "attestation.recorded",
+    payload: {
+      generation: 1,
+      task: "a",
+      attester: "c",
+      place: 2,
+      step: "0ff864dd-db8d-5414-a33b-b9edaf2d05bd",
+      entry: 1,
+      attempt: 1,
+      source_head: "a".repeat(40),
+      read_head: "c".repeat(40),
+      verdict: "pass",
+      report: null,
+    },
+  };
+  expect(eventDescription(event)).toEqual([`Task c step 2 attested a: pass at ${"c".repeat(40)}`]);
+});
+
 test("eventDescription labels an edited ask with its new question", () => {
   // The question is a part of its own, which the one reader draws (`SentenceParts`): the line
   // never carries the question's source.

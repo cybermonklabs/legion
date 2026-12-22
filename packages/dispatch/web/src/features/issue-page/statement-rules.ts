@@ -230,8 +230,9 @@ export interface CheckStanding {
  * newer result at another commit, or at one Dispatch could not place, says nothing about the
  * basis, so it neither hides a fail there nor turns a pass there over; and a result recorded
  * against words the check no longer has stands for nothing, since it is evidence about a check
- * that no longer reads that way. The results read sends no verdict but `pass` and `fail`
- * (`api/results.go` refuses any other). Where nothing stands at the basis, it is `checkState`'s
+ * that no longer reads that way. The results read sends no verdict but `pass`, `fail` and
+ * `could_not_run`, and a `could_not_run` result always carries `not_counted`, so only a pass or a
+ * fail stands. Where nothing stands at the basis, it is `checkState`'s
  * answer: Out of date for a newest result at another commit or over moved words, Retracted,
  * Cannot tell, or Failed for a newest fail at a commit Dispatch could not place.
  */

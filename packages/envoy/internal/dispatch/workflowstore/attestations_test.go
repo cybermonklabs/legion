@@ -50,7 +50,8 @@ func putAttestation(t *testing.T, pool *store.Pool, write AttestationWrite, at t
 
 func tryPutAttestation(pool *store.Pool, write AttestationWrite, at time.Time) (Attestation, error) {
 	return committed(pool, func(ctx context.Context, tx pgx.Tx) (Attestation, error) {
-		return PutAttestation(ctx, tx, write, daemon, at)
+		written, _, err := PutAttestation(ctx, tx, write, daemon, at)
+		return written, err
 	})
 }
 

@@ -112,17 +112,18 @@ func AttestationID(issue string, generation int64, task, attester string, place 
 }
 
 // PutAttestation writes one attestation inside the caller's transaction and answers it as it
-// stands after the write. The write that finds no node makes it and states its key and its
-// `part_of` relation to the issue. A write whose attempt and entry, in that order, are not below
-// the ones the node holds sets each attribute of the fact whose value differs from the node's, so
-// the node holds the write's fact whole; a write below them sets nothing. A value outside its form
-// is refused ErrAttestationInput and writes nothing.
-func PutAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, actor model.Actor, at time.Time) (Attestation, error) {
+// stands after the write, and whether the write set anything. The write that finds no node makes
+// it and states its key and its `part_of` relation to the issue. A write whose attempt and entry,
+// in that order, are not below the ones the node holds sets each attribute of the fact whose value
+// differs from the node's, so the node holds the write's fact whole; a write below them sets
+// nothing, and so does a write of the fact the node holds. A value outside its form is refused
+// ErrAttestationInput and writes nothing.
+func PutAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, actor model.Actor, at time.Time) (Attestation, bool, error) {
 	id, stated, err := write.attributes()
 	if err != nil {
-		return Attestation{}, err
+		return Attestation{}, false, err
 	}
-	if _, _, err := putNode(ctx, tx, nodeWrite{
+	_, set, err := putNode(ctx, tx, nodeWrite{
 		kind: KindAttestation, id: id, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
 		replaces: func(held map[string]json.RawMessage) ([]string, error) {
 			heldAttempt, attempted, err := heldNumber(held, AttributeAttempt)
@@ -151,17 +152,18 @@ func PutAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, acto
 			}
 			return differing, nil
 		},
-	}); err != nil {
-		return Attestation{}, err
+	})
+	if err != nil {
+		return Attestation{}, false, err
 	}
 	read, err := readAttestations(ctx, tx, write.Issue, &id)
 	if err != nil {
-		return Attestation{}, err
+		return Attestation{}, false, err
 	}
 	if len(read) != 1 {
-		return Attestation{}, fmt.Errorf("the read of %s answers %d attestations of id %s, which this write holds", write.Issue, len(read), id)
+		return Attestation{}, false, fmt.Errorf("the read of %s answers %d attestations of id %s, which this write holds", write.Issue, len(read), id)
 	}
-	return read[0], nil
+	return read[0], set, nil
 }
 
 // IssueAttestations answers every attestation of one issue, of every generation, in the order of

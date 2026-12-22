@@ -40,6 +40,7 @@ import type {
   ReferencesPublishedEventPayload,
 } from "./dispatch-api-documents";
 import type {
+  AttestationRecordedEventPayload,
   CheckResultEventPayload,
   CheckResultRetractedEventPayload,
   CheckStateChangedEventPayload,
@@ -232,6 +233,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "issue.role_holders_changed";
       readonly payload: IssueRoleHoldersChangedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "attestation.recorded";
+      readonly payload: AttestationRecordedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "issue.deployed";

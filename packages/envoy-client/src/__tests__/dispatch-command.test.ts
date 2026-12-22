@@ -970,6 +970,30 @@ const resultArgs = {
   commit,
 };
 
+// `dispatch result --issue` takes `--request-id`, what asked for the run, as request_id, and
+// `--verdict could_not_run` with `--observed` saying why the check could not run (INFRA-979 row
+// 75); the tool's schema refuses a could_not_run with no observed (dispatch-tools.test.ts).
+test("dispatch result takes --request-id, and could_not_run with the --observed that says why", () => {
+  const step = "step/0ff864dd-db8d-5414-a33b-b9edaf2d05bd";
+  const notRun = result().map((word) => (word === "pass" ? "could_not_run" : word));
+  expect(
+    parseCommand(
+      [...notRun, "--observed", "Staging did not answer.", "--request-id", step],
+      noFiles
+    )
+  ).toEqual({
+    kind: "call",
+    tool: "dispatch_result",
+    args: {
+      ...resultArgs,
+      verdict: "could_not_run",
+      observed: "Staging did not answer.",
+      request_id: step,
+    },
+    dryRun: false,
+  });
+});
+
 // `--run -` would send the one character "-" to a caller who meant stdin, which only `--run-file -`
 // reads. So every text flag refuses a bare `-`, but `dispatch artifact --path`, whose value names
 // a local file. Every other value passes as given.

@@ -790,9 +790,10 @@ export const RESULT_STANDS_WORDS = joinWords("RESULT_STANDS_WORDS", {
   unknown: undefined,
 } as const satisfies Record<ResultCommitStands["answer"], string | undefined>);
 
-/** What a recorded result says it saw, in the page's own words rather than the wire's `pass`
- *  and `fail`: the verdict is drawn as a fact of the result's own node (R15). */
+/** What a recorded result says it saw, in the page's own words rather than the wire's `pass`,
+ *  `fail` and `could_not_run`: the verdict is drawn as a fact of the result's own node (R15). */
 export const RESULT_VERDICT_WORDS = joinWords("RESULT_VERDICT_WORDS", {
+  could_not_run: "Could not run",
   fail: "Fail",
   pass: "Pass",
 } as const);
