@@ -1030,13 +1030,14 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   -- A passed task holds no completion, on main or not: its own pull request's event moves nothing and tells nothing
   -- (`standing` reads a passed task at its implementation step as implementing, while main's engine read it as done,
   -- `record.PhaseAt`, and never raised the event for it).
-  if !found || standing (s.tasks.getD ti default) != Implementing || stepsPassed (s.tasks.getD ti default) then
+  if !found || stepsPassed (s.tasks.getD ti default) then
     return (st.s, [])
   let t := s.tasks.getD ti default
+  let stands := standing t
   -- The row of the step t stands at, as the settle reads it, and that step's run: another step's completion moves no
   -- step.
   let row := stepRow s t
-  if row.commit == "" && row.record == "" then
+  if !implementationCompletion t stands row.verdict || (row.commit == "" && row.record == "") then
     return (st.s, [])
   let pr := p.pullRequest
   -- LEGION 2026-12-18 16:29Z and 17:48Z: a pull request that can change no more holds no completion; one closed without
@@ -1044,25 +1045,24 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   -- 20:12Z: where the task's work is on main, it ends by applying the task's step as work on main.
   if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
     if !s.lingers then
+      let (ended, worked) := endingOf s t stands row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
       if onMain t || mergedToMain pr then
-        let (word, _) := handoffOf Implementing
-        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
+        let (word, _) := handoffOf stands
         st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
                                        head := row.commit, verdict := row.verdict, summary := row.summary,
                                        body := row.report } ended worked (mainHead t pr)
       else
-        st := endHold st ti (settledPullRequestWords t.id row.commit pr)
-          (endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2
+        st := endHold st ti (settledPullRequestWords t.id row.commit pr) worked
   else if row.commit == pr.head then
     if !s.lingers && appliesImplementation pr then
-      let (word, _) := handoffOf Implementing
+      let (word, _) := handoffOf stands
       st := { st with s.movedAt := «at» }
       let (entry, _) := entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role
-      let (ended, worked) := endingOf s t Implementing row entry
+      let (ended, worked) := endingOf s t stands row entry
       st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
                            verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   else if p.tells && pr.state == PullRequestOpen then
-    st := tellPullRequestAtAnotherHead st t row.commit pr
+    st := tellImplementationAtAnotherHead st t stands row pr
   return (st.s, st.effects)
 
 /-- The task `id` runs at `place` and waits for nothing: the one case where a report behind its role's entry sends
@@ -1268,9 +1268,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let pr := s.pullRequest
   if stands == Planning || stands == Retro then
     st := moveOn st ti carried ended worked
-  else if stands == Implementing then
+  else if implementationCompletion t stands r.verdict then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
-      st := tellPullRequestAtAnotherHead st t r.commit pr
+      st := tellImplementationAtAnotherHead st t stands row pr
     else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then

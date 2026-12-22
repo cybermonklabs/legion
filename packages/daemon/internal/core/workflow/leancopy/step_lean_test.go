@@ -3326,7 +3326,7 @@ func caseAttesting() workflow.State {
 			{ID: "b", Line: impl("LEG-7/impl-b"), At: 1, State: workflow.TaskPassed, PassedHead: "b1", JoinedHead: "b1",
 				JoinedInputs: []workflow.Input{{Key: "head:b", Head: "b1"}}, ReadComparedKnown: true},
 			{ID: "c", Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Attests: true}},
-				At: 1, State: workflow.TaskRunning, Needs: []string{"a", "b"}, JoinedHead: "c0",
+				At: 1, State: workflow.TaskRunning, Needs: []string{"a", "b"}, AttestationTargets: []string{"a", "b"}, JoinedHead: "c0",
 				JoinedInputs: []workflow.Input{{Key: "a", Head: "a0"}, {Key: "b", Head: "b0"}}, JoinAttempt: 1,
 				PullState: workflow.PullRequestOpen, PullHead: "c1"},
 			{ID: "d", Line: impl("LEG-7/impl-d"), At: 1, State: workflow.TaskRunning, Needs: []string{"a"}},
@@ -5476,7 +5476,7 @@ func settleFixpointPre(joined string, t workflow.Task, rows []workflow.Row, evid
 				PassedHead: "hw", JoinedHead: "hw", JoinedInputs: []workflow.Input{{Key: "head:w", Head: "hw"}},
 				PullState: workflow.PullRequestMerged, PullHead: "hw"},
 			{ID: "u", Line: []workflow.LineStep{settleFixpointTest()}, At: 1, State: workflow.TaskRunning,
-				Wait: workflow.WaitAttestation, Needs: []string{"w"}, PassedHead: "hu", JoinedHead: joined,
+				Wait: workflow.WaitAttestation, Needs: []string{"w"}, AttestationTargets: []string{"w"}, PassedHead: "hu", JoinedHead: joined,
 				JoinedInputs: []workflow.Input{{Key: "w", Head: "hw"}}, PullState: workflow.PullRequestMerged, PullHead: joined},
 			t},
 		Rows: append([]workflow.Row{
@@ -5831,6 +5831,7 @@ func gateMergedUnread(shut bool) workflow.State {
 	if shut {
 		impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl", Implements: true}
 		s.Tasks = append(s.Tasks, workflow.Task{ID: "o", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskRunning})
+		s.Tasks[0].Needs = []string{"o"}
 	}
 	return s
 }
@@ -5919,7 +5920,7 @@ func lateReportOfMergedInput(completed bool) workflow.State {
 		Type: workflow.TypeReview}
 	merge := workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger, Claim: "merger"}
 	c := workflow.Task{ID: "c", Line: []workflow.LineStep{review, merge}, At: 1, State: workflow.TaskRunning,
-		Needs: []string{"a"}, Wait: workflow.WaitAttestation, JoinedHead: "c1",
+		Needs: []string{"a"}, AttestationTargets: []string{"a"}, Wait: workflow.WaitAttestation, JoinedHead: "c1",
 		JoinedInputs: []workflow.Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1, PullState: workflow.PullRequestOpen, PullHead: "c1"}
 	row := workflow.Row{Task: "c", Place: 1, Role: workflow.Reviewer, Record: "rec-rev",
 		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "c1", Body: "fix a"}}
@@ -6396,11 +6397,7 @@ func lackingBothHead() workflow.State {
 // mergedShutGateHead is the copy's shutGate PullRequestMerged: m at its merge's gate with no read of h,
 // its own pull request merged to main and the issue's, while o, which implements, runs.
 func mergedShutGateHead() workflow.State {
-	s := gateMergedHead(false, true)
-	s.Tasks[1].JoinedInputs = nil
-	s.Tasks = append(s.Tasks, workflow.Task{ID: "o", At: 1, State: workflow.TaskRunning,
-		Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl", Implements: true}}})
-	return s
+	return gateMergedUnread(true)
 }
 
 // integrationWithD is the copy's integration PullRequestMerged: t implements nothing, reads a and c, both
@@ -6418,7 +6415,8 @@ func integrationWithD() workflow.State {
 			{ID: "d", Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "LEG-7/impl-d",
 				Implements: true}}, At: 1, State: workflow.TaskRunning, Needs: []string{"a"}},
 			{ID: "t", Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: "LEG-7/tester", Attests: true,
-				Type: workflow.TypeTesting}}, At: 1, State: workflow.TaskRunning, Needs: []string{"a", "c"}, JoinedHead: "t0",
+				Type: workflow.TypeTesting}}, At: 1, State: workflow.TaskRunning, Needs: []string{"a", "c"},
+				AttestationTargets: []string{"a", "c"}, JoinedHead: "t0",
 				JoinedInputs: []workflow.Input{{Key: "a", Head: "a0"}, {Key: "c", Head: "c0"}}, JoinAttempt: 1,
 				PullState: workflow.PullRequestOpen, PullHead: "t1"}},
 		Runs: []workflow.Run{
@@ -6662,7 +6660,7 @@ func severalMergesCases() []stepCase {
 		want := []workflow.EffectKind{workflow.EffectTakeMerge}
 		if tc.owed {
 			s.Owed = []workflow.Owed{{Task: "b", Place: 2, Role: workflow.Merger, Claim: merger, Entry: 1, Effect: 2}}
-			want = []workflow.EffectKind{workflow.EffectClose, workflow.EffectTakeMerge}
+			want = []workflow.EffectKind{workflow.EffectMoot, workflow.EffectTakeMerge}
 		}
 		event := workflow.NewAwaitAgent(200, workflow.Owe{
 			Task: "b", Place: 2, Phase: workflow.Merging, Role: workflow.Merger, Claim: merger,
