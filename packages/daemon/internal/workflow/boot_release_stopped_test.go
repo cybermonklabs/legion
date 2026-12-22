@@ -216,6 +216,73 @@ func TestTheBootStartsEachClaimTheProjectReleaseStoppedOnce(t *testing.T) {
 	}
 }
 
+func makeQueuedReleaseStartUnreadable(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, retroRun string) {
+	t.Helper()
+	tag, err := pool.Exec(t.Context(), `update outbox set payload = payload || '{"crit":["probe-unknown"]}'::jsonb
+		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = $2
+		  and coalesce(payload->>'retroRun', '') = $3`, issue, string(role), retroRun)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("make %s's queued %s start unreadable: %d rows, %v; want one", issue, role, tag.RowsAffected(), err)
+	}
+}
+
+func TestTheBootKeepsTheQueuedStartOfAReleaseStoppedClaim(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name             string
+		look, unreadable bool
+	}{
+		{name: "ordinary readable"},
+		{name: "ordinary unreadable", unreadable: true},
+		{name: "look readable", look: true},
+		{name: "look unreadable", look: true, unreadable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, pool := t.Context(), migratedPool(t)
+			const root = "LEGION-208"
+			const role = claim.RoleTester
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			seedIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: root, Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true})
+			seedSlot(t, pool, record.Slot{Issue: root, Index: 0})
+			issue := root
+			start := record.ReleaseStoppedStart(root, role, "", 1)
+			if tc.look {
+				issue = "LEGION-212"
+				seedIssue(t, pool, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Tree: root, Project: "LEGION", Title: "closed", Phase: phase.Done, Generation: 1, Status: "done", Rank: "V"})
+				opened := engine.now().Add(-time.Hour)
+				const lookID = "LOOKIDOFLEGION212LOOKTWO00"
+				putProductionCheck(t, pool, record.ProductionCheck{
+					Issue: issue, Project: "LEGION", Tree: root, Repo: "acme/widgets", Number: 12, MergeSHA: "merge-12",
+					OpenedAt: opened, BoundAt: opened.Add(24 * time.Hour), Role: role, Looks: 2, LookOpen: true,
+					LookWakeAt: &opened, LastWakeKind: wakeMerge, LastWakeDetail: "merge-12", LastWakeAt: &opened,
+					LookID: lookID, LookIDLook: 2, LookIDOpenedAt: opened,
+				})
+				start.CheckLook, start.CheckOpenedAt, start.LookID = 2, opened, lookID
+			}
+			seedReleaseStopped(t, pool, issue, role, 0)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				row, err := record.NewOutboxRow(issue, start, time.Now())
+				if err != nil {
+					return err
+				}
+				return record.NewStore().Enqueue(ctx, tx, row)
+			})
+			if tc.unreadable {
+				makeQueuedReleaseStartUnreadable(t, pool, issue, role, "")
+			}
+			if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+				t.Fatalf("apply the boot: %v", err)
+			}
+			if n := len(roleStartsOf(t, pool, issue, role)); n != 1 {
+				t.Errorf("the boot left %d tester start rows, want 1: the queued start covers the claim", n)
+			}
+		})
+	}
+}
+
 // A root's architect the project release stopped at admitted comes back as it does in every other
 // phase: one start with no task, no entry and no phase, marked ruleResume, though phase.RoleFor
 // answers the architect for admitted and its phases row names an entry
@@ -314,11 +381,13 @@ func TestTheBootStartsTheAgentOfARetroAfterACloseTheProjectReleaseStopped(t *tes
 		// delivered stands for the outbox having run the retro's start before the release, and
 		// ended for the retro's report before the boot.
 		delivered, ended bool
+		unreadable       bool
 		stopped          claim.Role
 		starts           bool
 	}{
 		{name: "the agent of the open retro", started: true, delivered: true, stopped: claim.RoleImplementer, starts: true},
 		{name: "a start of the retro the release held", started: true, stopped: claim.RoleImplementer},
+		{name: "an unreadable start of the retro the release held", started: true, stopped: claim.RoleImplementer, unreadable: true},
 		{name: "the retro ended", started: true, delivered: true, ended: true, stopped: claim.RoleImplementer},
 		{name: "a claim of another role than the retro's agent", started: true, delivered: true, stopped: claim.RoleTester},
 		{name: "no retro of the issue", stopped: claim.RoleImplementer},
@@ -341,6 +410,9 @@ func TestTheBootStartsTheAgentOfARetroAfterACloseTheProjectReleaseStopped(t *tes
 				}
 			}
 			seedRunClaim(t, r.pool, "LEGION-209", tc.stopped, 3, "suspended", "project_release", "ses-"+string(tc.stopped))
+			if tc.unreadable {
+				makeQueuedReleaseStartUnreadable(t, r.pool, "LEGION-209", tc.stopped, "3")
+			}
 
 			mark := r.mark(t)
 			r.apply("boot:LEGION:1", intake.DaemonBooted{Boot: 1})
@@ -447,10 +519,13 @@ func TestTheBootStartsTheRootArchitectOfAClosedTreeTheProjectReleaseStoppedWhile
 		// retro, and the root's close opens the root's own, whose run started with the child's.
 		started bool
 		// ended, when not zero, reports both retros and moves the clock that far past them.
-		ended  time.Duration
-		starts bool
+		ended              time.Duration
+		queued, unreadable bool
+		starts             bool
 	}{
 		{name: "a retro after a close of the tree is open", started: true, starts: true},
+		{name: "the release held a readable start of the architect's wake", started: true, queued: true},
+		{name: "the release held an unreadable start of the architect's wake", started: true, queued: true, unreadable: true},
 		{name: "the tree's last retro ended over an hour ago", started: true, ended: time.Hour + time.Minute},
 		{name: "no retro after a close in the tree"},
 	} {
@@ -477,6 +552,21 @@ func TestTheBootStartsTheRootArchitectOfAClosedTreeTheProjectReleaseStoppedWhile
 				r.at(tc.ended)
 			}
 			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "suspended", "project_release", "session-architect")
+			if tc.queued {
+				root := *issueRecord(t, r.pool, "LEGION-208")
+				wake := wakeRow(root, claim.RoleArchitect, pods.WakeRoleMessage, treeRoleToken(t, root.Key, claim.RoleArchitect), 0, "")
+				wake.RetroWake, wake.RuleResume = true, true
+				seedRecord(t, r.pool, func(tx pgx.Tx) error {
+					row, err := record.NewOutboxRow(root.Key, wake, r.clock.now)
+					if err != nil {
+						return err
+					}
+					return record.NewStore().Enqueue(t.Context(), tx, row)
+				})
+				if tc.unreadable {
+					makeQueuedReleaseStartUnreadable(t, r.pool, root.Key, claim.RoleArchitect, "")
+				}
+			}
 
 			mark := r.mark(t)
 			r.apply("boot:LEGION:1", intake.DaemonBooted{Boot: 1})
