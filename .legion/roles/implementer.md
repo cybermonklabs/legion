@@ -21,7 +21,7 @@
 
   - `bun scripts/semantic-line-breaks.ts <file>` for each guide and `ARCHITECTURE.md` that you changed.
 
-  - `bazel test` on the label of each other test target that the change reaches, with the pod's Bazel bounds.
+  - `bazel test` on the label of each other test target that the change reaches, with the [pod bounds](../../docs/testing/running-tests-with-bazel.md#bazel-in-a-legion-pod).
 
 - **In the pod**, set `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` to `$LEGION_TEST_PG_DSN`.
   Under gVisor the tests of `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper` in `packages/envoy` fail: cite CI's run at the head for each one it runs, and run the others outside the pod, as the next item says.

@@ -86,6 +86,7 @@ const reviewCleanupTask = "\n\nBefore pushing neutral cleanup, read the base bra
 	"If you cannot push, leave the fix in a review thread. Quote the command and any refusal.\n\n" +
 	"Use the shared first-commit procedure in the task's working copy. " +
 	"Do not commit or push unless its starting commit is `LEGION_REVIEW_HEAD`. " +
+	"`<copy>` and `<branch>` are the directory and branch in your task's `Working copy:` line. " +
 	"Set the task's bookmark with `jj -R \"<copy>\" bookmark set <branch> -r @-`. " +
 	"Then push it with `jj -R \"<copy>\" git push --remote origin --bookmark <branch>`. " +
 	"If either command refuses, report the refusal. Do not force it. " +

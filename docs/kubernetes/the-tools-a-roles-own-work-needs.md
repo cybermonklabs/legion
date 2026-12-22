@@ -23,8 +23,9 @@ E: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), are y
 So `apt` cannot write a system prefix in an unprivileged container.
 Do not unpack tools into a writable `$HOME` or leave a client on a path that later commands or subagents use.
 Setting up those tools is an operator capability (`packages/daemon/internal/capabilities/capabilities.go`).
-A test harness's own prefix on the issue's disk, reached by an absolute path or through a `PATH` its own script exports around its own commands, passes that test and is the role's own business
-— which is how the Dispatch browser suite starts its own Postgres with `pgvector` and `pg_textsearch` in a pod.
+A role can put a test harness's private prefix on the issue's disk.
+Use an absolute path or a `PATH` set only for that harness's commands.
+That is how the Dispatch browser suite starts its own Postgres with `pgvector` and `pg_textsearch` in a pod.
 So a role wanting a client of its own on its `PATH` has the image, a pinned runner, or `uv run --with` for a library.
 The five priced options and their verdicts:
 
@@ -56,13 +57,14 @@ Each item below names an option and its measurement, then the verdict on it.
   `redis-cli`, `sqlite3` and `dig` ran from the prefix with `LD_LIBRARY_PATH` set and `psql` did not, Debian's `/usr/bin/psql` being a Perl wrapper that loads `PgCommon.pm` through Perl's own search path, which no extraction prefix is on
 
   **rejected as the way to get these five clients onto a role's `PATH`**:
-  that is the withheld `operator-setup` capability (`packages/daemon/internal/capabilities/capabilities.go`, decision dispatch://LEGION-200) under the test the shared issue prompt gives a role, and it is fragile for exactly the client this change exists for.
-  The same unpacking inside a test harness's own environment passes that test and is a different verdict — and it would not have got a role `psql` either way
+  That needs the `operator-setup` capability (`packages/daemon/internal/capabilities/capabilities.go`) and is fragile for `psql`.
+  A test harness can unpack clients into its own prefix, but this would still not supply `psql`.
 
 - `runtime.kubernetes.setup`, the operator-set command run before each role's agent starts — it runs on every start of every role, so once for each role the issue starts and again at each relaunch
 
   **rejected**: it buys nothing the image does not, since it is still an unprivileged container
 
-Run a tool the image lacks through a package runner. Pin its package and version, and keep it off any `PATH` that outlives the command.
+Run a tool the image lacks through a package runner.
+Pin its package and version, and keep it off any `PATH` that outlives the command.
 A tool no runner reaches is an image change, which carries the new name to every site an existing client's two names appear at (`git grep -n -e redis-cli -e redis-tools`), the smoke step of `packages/daemon/docker/worker.Dockerfile` included.
 The change adds the tool to the `toolchain` row of `packages/daemon/internal/capabilities/image.go` only when every deployment's image must carry it, since the probe refuses an image without it.

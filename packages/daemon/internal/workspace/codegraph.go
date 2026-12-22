@@ -112,7 +112,7 @@ const (
 // warmLeaseName is the lease file a warm-up holds under `.codegraph/`, beside the index itself, so
 // every process that shares the index shares the lease; CodeGraph's own `.gitignore` there (`*`)
 // keeps it out of the repository.
-// The worker image's CodeGraph plugin reads this name to recognize the warm-up lease.
+// The worker image's CodeGraph plugin and roles/claude-mechanics.md read this name.
 const warmLeaseName = "legion-warm.lock"
 
 // warming holds the workspace directories with a background warm-up in flight in this process.

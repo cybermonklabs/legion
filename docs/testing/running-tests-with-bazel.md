@@ -51,7 +51,21 @@ The worker image carries Bazel:
 `bazel` and `bazelisk` on its `PATH` are the bazelisk of the `bazelisk` row of `.github/ci-tools.yaml`, and its `~/.bazeliskrc` points bazelisk at `/opt/bazelisk`, which holds the Bazel `.bazelversion` pins, so bazelisk runs that version with no download.
 A Bazel at another version is not there and cannot be downloaded there:
 set `BAZELISK_HOME` to a directory of your own under `$TMPDIR` for it.
-In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m` and `--jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048` on single targets and run `bazel shutdown` when done.
+
+### Bazel in a Legion pod
+
+Use the issue volume for the output root.
+Put startup flags before `test` or `run`, and resource flags after the command.
+Run one target at a time, with the same resource bounds for Gazelle.
+Stop only this pod's Bazel server when done.
+
+```sh
+bazel --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m test \
+  --jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048 //packages/daemon/internal/prompts:prompts_test
+bazel --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m run \
+  --jobs=2 --local_resources=cpu=2 --local_resources=memory=2048 //:gazelle
+bazel --output_user_root="$TMPDIR/bazel" shutdown
+```
 
 ## How many tests an edit reruns
 

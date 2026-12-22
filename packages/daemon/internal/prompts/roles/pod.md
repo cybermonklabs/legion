@@ -42,7 +42,7 @@ Roles share memory, a clone and each task's Jujutsu (`jj`) working copy.
 
 ### Working with Legion
 
-- **The current state first.** Call `read_record` on a wake or relaunch before you act. Before starting a task, use `dispatch read` to read its plan task thread and issue comments that mention your role. A later recorded decision of the issue's architect overrides conflicting task text.
+- **Read task decisions.** At task start, use `dispatch api --path /api/v1/issues/<issue>/comments`. Read the task thread (`anchor.quote`, replies) and comments for your role (`mentions[].target`). A later recorded architect decision overrides task text. On wake or relaunch, call `read_record` before acting.
 
 - **Wakes, not polls.** Wait for either outcome. Do not poll or sleep. A draft run's `ci-ok` tested nothing. `Not tested: the merge window holds this pull request` is not red CI. `merge-window` and `merge-bot` hold only merges, not other verdicts.
 
@@ -60,6 +60,6 @@ Roles share memory, a clone and each task's Jujutsu (`jj`) working copy.
 
 - **Isolate tests.** Use separate test databases and ports. Never use `OMP_SESSION_SQL_DSN_FILE` for tests or migrations.
 
-- **Read skills in Legion.** Use Oh My Pi's listed name. Read specs and plans in Dispatch. Use a `jj` workspace for a worktree. Import Git writes with `jj git import`. A skill's branch finish means your handoff.
+- **Read skills in Legion.** Use Oh My Pi's listed name. A spec or plan a skill puts under `docs/superpowers/` is the issue's spec or `plan.md` in Dispatch. Commit neither. Use a `jj` workspace for a worktree. Import Git writes with `jj git import`. A skill's branch finish means your handoff.
 
 - **Handoff.** Planners, implementers, testers and reviewers call `handoff_complete` once. Give the head and at most one 1,000-character paragraph of unrecorded facts. Keep evidence, reviews and plans in their records. Retry only as directed. Tell the architect if reminders persist after an already-recorded answer.

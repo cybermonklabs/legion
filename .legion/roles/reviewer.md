@@ -8,7 +8,8 @@
 - **CI lanes.**
   A pull request's run builds the targets the change reaches and runs the reached tests whose timeout is short or moderate and that are not tagged `external`; the merge group or the merge bot's train runs every required test before the merge, the others among them, `.github/workflows/ci.yaml` keeps `private-names` off pull requests, and no label changes that.
   A test's result is found by its Bazel label in the run's `bazel-bep-*` artifacts, never by a leg: packing moves a test between legs from run to run.
-  So a `before_merge` `ci_check` names no test job or leg, such as `test-arm64 (3)`, nor `private-names` or `ci-ok`: a check that needs a test's result runs `bazel test` on its label at the head, in the pod or, where the pod cannot run it, through `legion-remote-test.sh`.
+  So a `before_merge` `ci_check` names no test job or leg, such as `test-arm64 (3)`, nor `private-names` or `ci-ok`.
+  A check that needs a test's result runs `bazel test` on its label at the head with the [pod bounds](../../docs/testing/running-tests-with-bazel.md#bazel-in-a-legion-pod), or through `legion-remote-test.sh` if the pod cannot run it.
   A change that puts a slow suite on the pull request is a smaller finding.
   So is a job that runs the same tests twice on one tree.
 
