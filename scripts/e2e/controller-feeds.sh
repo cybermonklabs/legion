@@ -59,6 +59,7 @@ python3 "$root/scripts/e2e/controller-feeds/mutate.py" "$kit/source" "$control" 
 (cd "$kit/source" && bun install --frozen-lockfile) >"$evidence_dir/install.log" 2>&1
 
 status=0
+# The pipe drains the rig's transcript writer before the checks read its file.
 (
   root=$kit/source
   export LEGION_E2E_REPO_ROOT="$root"
@@ -66,7 +67,7 @@ status=0
   # shellcheck source-path=SCRIPTDIR source=lib/live-rig.sh
   . "$root/scripts/e2e/lib/live-rig.sh"
   live_rig_proof "controller feeds $control" "controller-feeds-$control" '^TestControllerFeedsLive$' "$evidence_dir" pass standin
-) || status=$?
+) | cat || status=${PIPESTATUS[0]}
 case $control in
   creation) marker='feed delivery: FEEDA creation copy dispatch-[0-9]+ reached no controller input' ;;
   deletion|deletion-audience-after) marker='feed deletion: FEEDA has 0 copies for priority retired-priority, want one' ;;

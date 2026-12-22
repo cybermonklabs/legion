@@ -179,6 +179,8 @@ func TestControllerFeedsLive(t *testing.T) {
 			t.Fatalf("release: keeper started %s, but the observer found %s", successor, observer.session)
 		}
 		assertControllerFeedProof(t, a, observer, db, baseline, through, "FEEDA", []controllerFeedExpected{{"created", kept, "", []string{kept, keptTitle, "created"}}}, true)
+		awaitControllerFeedPublicationThrough(t, db, baseline, through)
+		assertControllerFeedProof(t, b, bObserver, db, baseline, through, "FEEDB", nil, false)
 	})
 	a.awaitInboundIdle(a.controller)
 
@@ -234,6 +236,8 @@ func TestControllerFeedsLive(t *testing.T) {
 			t.Fatalf("restart: expected the same holder %s, but found %s", session, observer.session)
 		}
 		assertControllerFeedProof(t, a, observer, db, baseline, through, "FEEDA", []controllerFeedExpected{{"created", waiting, "", []string{waiting, waitingTitle, "created"}}}, true)
+		awaitControllerFeedPublicationThrough(t, db, baseline, through)
+		assertControllerFeedProof(t, b, bObserver, db, baseline, through, "FEEDB", nil, false)
 	})
 }
 
