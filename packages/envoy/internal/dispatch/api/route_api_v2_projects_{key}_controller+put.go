@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/projects/{key}/controller", Auth: authAny,
+		Sight: sightPath,
 		Description: "Publish a Legion controller with status_session for status writes and session for P0 writes and its own project's settings writes. " +
 			"Both fields accept null; two non-null values must name the same session. If status_session is omitted, it takes the value of session. " +
 			"Only this project's daemon, with its own broker credential naming the project and holding legion-status, may publish either non-null binding. " +
