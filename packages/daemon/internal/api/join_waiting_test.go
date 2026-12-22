@@ -809,10 +809,14 @@ func TestAJoinWaitThatBeginsDuringTheImplementersGitHubReadWritesNothing(t *test
 //
 // Then the join resolves (c's step waits for nothing again, under the fact lock) and the same
 // completion is sent again, under a fresh grant; its key was left unspent, so it is judged again.
-// It is taken (200), its key spent (a core_events row), Dispatch takes exactly one handoff write,
-// and #42 is still the one recorded pull request, open at head-c: the route's second read finds #42
-// recorded, and the workflow ignores an opened of a pull request it already records. On both plan
-// settings.
+// On the plan that does not attest it is taken (200), its key spent (a core_events row), Dispatch
+// takes exactly one handoff write, and #42 is still the one recorded pull request, open at head-c:
+// the route's second read finds #42 recorded, and the workflow ignores an opened of a pull request
+// it already records. On the plan that attests, the join gives c the base of its join branch
+// (legion/LEGION-208.a), so the retry is first refused HANDOFF_PULL_REQUEST_BASE, naming that base,
+// with no Dispatch request: the instruction a worker gets after a rejoin, not a stall. Once #42's
+// base is set to it (GitHub moves updated_at for the edit), the same completion sent again is taken
+// as on the other plan.
 //
 // The control: the join does not resolve, and the completion sent again is refused
 // HANDOFF_JOIN_WAITING again, with no Dispatch request, so the retry is taken because the join
@@ -876,6 +880,20 @@ func TestAPullRequestRecordedBeforeAJoinWaitDoesNotStallTheRetry(t *testing.T) {
 				again.GrantID = rig.worker.grant(t)
 				before := testdb.TableRows(t, rig.h.store.Pool())
 				answer := rig.h.complete(again)
+				if resolves && attests {
+					const joinBase = "legion/LEGION-208.a"
+					t.Logf("the retry before #42's base is set answered %d %s", answer.Code, answer.Body.String())
+					if !strings.Contains(answer.Body.String(), `"code":"HANDOFF_PULL_REQUEST_BASE"`) || !strings.Contains(answer.Body.String(), joinBase) {
+						t.Fatalf("the retry answered %d %s; want HANDOFF_PULL_REQUEST_BASE naming c's join base %s", answer.Code, answer.Body.String(), joinBase)
+					}
+					if taken := rig.handoffs.taken(); len(taken) != 0 {
+						t.Fatalf("the retry refused for its base sent Dispatch %q; want nothing", taken)
+					}
+					rig.github.set(func(g *handoffGitHub) { g.pullBase, g.pullUpdatedAt = joinBase, g.pullUpdatedAt.Add(time.Hour) })
+					again.GrantID = rig.worker.grant(t)
+					before = testdb.TableRows(t, rig.h.store.Pool())
+					answer = rig.h.complete(again)
+				}
 				changed := testdb.ChangedTables(before, testdb.TableRows(t, rig.h.store.Pool()))
 				taken := rig.handoffs.taken()
 				rows, state, head, err := pullRequestRow(ctx, rig.h, 42)
