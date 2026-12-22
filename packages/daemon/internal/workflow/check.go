@@ -512,8 +512,6 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 	if !strings.EqualFold(target, merge) {
 		fmt.Fprintf(&text, "\nProduction target: merge commit %s, which contains the recorded merge.", target)
 	}
-	text.WriteByte('\n')
-	text.WriteString(intake.LookIDLine(lookID))
 	reassessment := check.ReassessmentReasons(issue)
 	if len(reassessment) > 0 {
 		fmt.Fprintf(&text, "\nReassess these carried production failures of next change %d at its retained merge:", issue.NextChange)
