@@ -390,7 +390,7 @@ func TestCoreSubscriptionRestoresAfterConnectionRecovery(t *testing.T) {
 	}
 
 	client.Conn.Close()
-	flushes := testnats.Context(t)
+	flushes := testwait.Context(t)
 	waitFor(t, "core role subscription to recover", func() bool {
 		if err := publisher.Publish("notifications.role.recovery", []byte("recovered")); err != nil {
 			t.Fatalf("publish to recovered core role lane: %v", err)
@@ -438,7 +438,7 @@ func TestCoreSubOKReportsTheReplacementAfterTheClientReplacesAClosedConnection(t
 	if returned.IsValid() {
 		t.Fatal("the handle SubscribeCore returned is still valid after its connection closed; the test proves nothing")
 	}
-	flushes := testnats.Context(t)
+	flushes := testwait.Context(t)
 	waitFor(t, "the replacement core subscription to deliver", func() bool {
 		if err := publisher.Publish(subject, []byte("recovered")); err != nil {
 			t.Fatalf("publish: %v", err)
@@ -475,7 +475,7 @@ func TestACoreSubscriptionRecoversWhileTheJetStreamOneCannotBind(t *testing.T) {
 	}
 
 	client.Conn.Close()
-	flushes := testnats.Context(t)
+	flushes := testwait.Context(t)
 	waitFor(t, "core role subscription to recover beside a durable that refuses the bind", func() bool {
 		if err := publisher.Publish("notifications.role.held-durable", []byte("recovered")); err != nil {
 			t.Fatalf("publish to the core role lane: %v", err)
