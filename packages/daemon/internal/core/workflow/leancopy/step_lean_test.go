@@ -3093,7 +3093,7 @@ func caseAttesting() workflow.State {
 			{ID: "b", Line: impl("LEG-7/impl-b"), At: 1, State: workflow.TaskPassed, PassedHead: "b1", JoinedHead: "b1",
 				JoinedInputs: []workflow.Input{{Key: "head:b", Head: "b1"}}, ReadComparedKnown: true},
 			{ID: "c", Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Attests: true}},
-				At: 1, State: workflow.TaskRunning, Needs: []string{"a", "b"}, JoinedHead: "c0",
+				At: 1, State: workflow.TaskRunning, Needs: []string{"a", "b"}, AttestationTargets: []string{"a", "b"}, JoinedHead: "c0",
 				JoinedInputs: []workflow.Input{{Key: "a", Head: "a0"}, {Key: "b", Head: "b0"}}, JoinAttempt: 1,
 				PullState: workflow.PullRequestOpen, PullHead: "c1"},
 			{ID: "d", Line: impl("LEG-7/impl-d"), At: 1, State: workflow.TaskRunning, Needs: []string{"a"}},
@@ -5024,7 +5024,7 @@ func lateReportOfMergedInput(completed bool) workflow.State {
 		Type: workflow.TypeReview}
 	merge := workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger, Claim: "merger"}
 	c := workflow.Task{ID: "c", Line: []workflow.LineStep{review, merge}, At: 1, State: workflow.TaskRunning,
-		Needs: []string{"a"}, Wait: workflow.WaitAttestation, JoinedHead: "c1",
+		Needs: []string{"a"}, AttestationTargets: []string{"a"}, Wait: workflow.WaitAttestation, JoinedHead: "c1",
 		JoinedInputs: []workflow.Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1, PullState: workflow.PullRequestOpen, PullHead: "c1"}
 	row := workflow.Row{Task: "c", Place: 1, Role: workflow.Reviewer, Record: "rec-rev",
 		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "c1", Body: "fix a"}}
@@ -5523,7 +5523,7 @@ func integrationWithD() workflow.State {
 			{ID: "d", Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "LEG-7/impl-d",
 				Implements: true}}, At: 1, State: workflow.TaskRunning, Needs: []string{"a"}},
 			{ID: "t", Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: "LEG-7/tester", Attests: true,
-				Type: workflow.TypeTesting}}, At: 1, State: workflow.TaskRunning, Needs: []string{"a", "c"}, JoinedHead: "t0",
+				Type: workflow.TypeTesting}}, At: 1, State: workflow.TaskRunning, Needs: []string{"a", "c"}, AttestationTargets: []string{"a", "c"}, JoinedHead: "t0",
 				JoinedInputs: []workflow.Input{{Key: "a", Head: "a0"}, {Key: "c", Head: "c0"}}, JoinAttempt: 1,
 				PullState: workflow.PullRequestOpen, PullHead: "t1"}},
 		Runs: []workflow.Run{

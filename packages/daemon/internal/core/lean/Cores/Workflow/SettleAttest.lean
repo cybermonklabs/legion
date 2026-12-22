@@ -2986,6 +2986,7 @@ def rejoinCase : Stepping :=
         { (default : Task) with id := "i", line := [dupStep], «at» := 1, state := TaskPassed, passedHead := "h1" },
         { (default : Task) with
           id := "a", needs := ["i"], «at» := 1, state := TaskRunning,
+          attestationTargets := some ["i"],
           line := [{ (default : LineStep) with phase := Testing, role := Tester, attests := true }] }] },
     effects := [], «at» := 0 }
 
