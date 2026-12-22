@@ -298,7 +298,9 @@ export interface CardWakeDeps {
 export type CardWakeStep =
   | { readonly heldFor: number; readonly at: number }
   | { readonly unseenFor: number; readonly at: number; readonly sentAt: number }
-  | { readonly woke: number };
+  | { readonly woke: number }
+  | { readonly step: "startup-card" | "startup-card-ended"; readonly card: string; readonly at: number }
+  | { readonly step: "checking"; readonly idle: boolean | undefined; readonly seen: number; readonly at: number };
 
 /** Tests only: the file `cardWakeRecord` appends each `CardWakeStep` to, one JSON line each, so a
  *  test across the process boundary reads the hold the module chose and the wake it sent rather
@@ -450,6 +452,7 @@ export class CardWake {
     };
     if (held) {
       this.#unseenStartup.set(details.envoyCard, this.#deps.now());
+      this.#deps.record?.({ step: "startup-card", card: details.envoyCard, at: this.#deps.now() });
       return { deliverAs: "followUp", triggerTurn: false, details };
     }
     return { deliverAs: "aside", triggerTurn: true, details };
@@ -483,6 +486,7 @@ export class CardWake {
     const marker = envoyCardMarker(message.details);
     if (marker?.wake === undefined) return;
     if (marker.wake === "startup") {
+      this.#deps.record?.({ step: "startup-card-ended", card: marker.envoyCard, at: this.#deps.now() });
       this.#unseenStartup.delete(marker.envoyCard);
       if (this.#startTurnHold() !== undefined) this.#owed.add(marker.envoyCard);
     }
@@ -567,6 +571,7 @@ export class CardWake {
       return;
     }
     const idle = context.isIdle?.();
+    this.#deps.record?.({ step: "checking", idle, seen: this.#seen.length, at: now });
     if (idle !== true) {
       // A host busy at the check with a run going runs a turn, which reads the cards; a startup
       // card stays for the run's `agent_end` to check again. One busy with no run sets a prompt up

@@ -174,6 +174,7 @@ func TestGoalCheckLive(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.evidence = root
+			r.rt.environment = append(r.rt.environment, "ENVOY_CARD_WAKE_RECORD_FILE="+filepath.Join(root, "card-wake.jsonl"))
 			files := map[string]string{"README.md": "# Report exports\n"}
 			if part == "role" {
 				files[".legion/roles/architect.md"] = "---\nmode: replace\n---\n" + goalLiveRoleFile
