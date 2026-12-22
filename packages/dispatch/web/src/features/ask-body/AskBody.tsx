@@ -24,6 +24,7 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import { useTooltips } from "../../components/tooltips";
+import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
@@ -238,6 +239,7 @@ function AskByline({
   ask,
   author,
   at,
+  markFirstScreen,
   marks,
   onOpenChange,
   open,
@@ -249,6 +251,7 @@ function AskByline({
   ask: Ask;
   author: Ask["author"];
   at: string;
+  markFirstScreen: boolean;
   marks?: TextMarks;
   onOpenChange: (open: boolean) => void;
   open: boolean;
@@ -257,6 +260,7 @@ function AskByline({
   thread: AskRead | undefined;
 }): ReactNode {
   const tooltips = useTooltips();
+  const firstScreen = useTurnFirstScreen();
   const text = useAgentText(author);
   const asker = author === ask.author ? ask : { ...ask, author };
   const title =
@@ -339,6 +343,7 @@ function AskByline({
               className="inline-flex min-h-(--byline-box) items-center @max-[20rem]/ask-body:min-h-0"
               data-byline-asked=""
               {...marks?.pageChrome}
+              {...(markFirstScreen ? firstScreen : undefined)}
             >
               {author.id === "" ? null : (
                 <span
@@ -991,6 +996,7 @@ export function AskBody({
       ask={displayedAsk}
       at={time?.createdAt ?? displayedAsk.created_at}
       author={who?.author ?? displayedAsk.author}
+      markFirstScreen={completed === null}
       marks={marks}
       onOpenChange={setAskerOpen}
       open={askerOpen}

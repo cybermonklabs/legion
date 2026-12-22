@@ -363,6 +363,7 @@ test.each([
 });
 
 const ANSWERED_ASK = answeredAsk();
+const OPEN_ASK = answeredAsk({ answer: null, state: "open" });
 const SUGGESTION = {
   ...COMMENT,
   anchor: {
@@ -390,6 +391,12 @@ const previewCorpus = [
 type FirstConversationCase = [label: string, reads: PanelReads, id: string, content: string];
 
 const firstConversationCases: FirstConversationCase[] = [
+  [
+    "an open ask",
+    { asks: [{ ...OPEN_ASK, last_reply: null, thread: thread(OPEN_ASK) }] },
+    "ask:ask-1",
+    "[data-ask-byline]",
+  ],
   [
     "an answered ask",
     { asks: [{ ...ANSWERED_ASK, last_reply: null, thread: thread(ANSWERED_ASK) }] },
