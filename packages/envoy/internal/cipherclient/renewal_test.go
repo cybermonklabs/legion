@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -27,6 +28,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -70,7 +72,7 @@ func TestABrokerThatIsDownIsWaitedOut(t *testing.T) {
 			"issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
 		}
 	})
-	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), RenewBefore: time.Second, HTTP: &http.Client{Transport: ownTransport(t)}})
+	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), HTTP: &http.Client{Transport: ownTransport(t)}})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -122,7 +124,7 @@ func TestABusyBrokerIsAskedAgainRatherThanEndingTheLoop(t *testing.T) {
 		}
 		return 200, map[string]any{"access_token": "token-" + strconv.Itoa(n), "token_type": "DPoP", "expires_in": 3600}
 	})
-	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), RenewBefore: time.Second, HTTP: &http.Client{Transport: ownTransport(t)}})
+	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), HTTP: &http.Client{Transport: ownTransport(t)}})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -175,22 +177,20 @@ func TestABusyBrokerIsAskedAgainRatherThanEndingTheLoop(t *testing.T) {
 // TypeScript suite reads it by relative path.
 const renewalCorpusPath = "testdata/renewal.json"
 
-// renewalCorpus is testdata/renewal.json: each row a token's life when it lands, the window, and
-// how long after it lands the rule trades again, all in seconds.
+// renewalCorpus is testdata/renewal.json: each row a token's life when it lands and how long after
+// it lands the rule trades again, both in seconds.
 type renewalCorpus struct {
 	Version int `json:"version"`
 	Rows    []struct {
 		Name               string  `json:"name"`
 		LifeSeconds        float64 `json:"life_seconds"`
-		RenewBeforeSeconds float64 `json:"renew_before_seconds"`
 		RenewsAfterSeconds float64 `json:"renews_after_seconds"`
 	} `json:"rows"`
 }
 
 // TestRenewalCorpus replays every row of testdata/renewal.json through renewalAt: a token is
-// traded again RenewBefore ahead of its expiry and never before half of what it had left when it
-// landed, so a token between one and two windows renews at its half life rather than soon after
-// it lands, and the TypeScript client, which replays the same file, renews at the same moment.
+// traded again once half of what it had left when it landed has passed, and at once where it has
+// already lapsed, the moment the TypeScript client, which replays the same file, trades it again.
 func TestRenewalCorpus(t *testing.T) {
 	t.Parallel()
 	corpus := readRenewalCorpus(t)
@@ -198,26 +198,27 @@ func TestRenewalCorpus(t *testing.T) {
 	for _, row := range corpus.Rows {
 		t.Run(row.Name, func(t *testing.T) {
 			client, err := New(Config{BrokerURL: cipheraddr.New("https://secrets.example"), Key: testKey(t), Subject: projectedStub(),
-				RenewBefore: corpusSeconds(row.RenewBeforeSeconds), Now: func() time.Time { return now }})
+				Now: func() time.Time { return now }})
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}
 			token := &Token{Expiry: now.Add(corpusSeconds(row.LifeSeconds))}
 			if got, want := client.renewalAt(token, now).Sub(now), corpusSeconds(row.RenewsAfterSeconds); got != want {
-				t.Errorf("a token of %v s with a window of %v s renews %s after it lands, want %s", row.LifeSeconds, row.RenewBeforeSeconds, got, want)
+				t.Errorf("a token of %v s renews %s after it lands, want %s", row.LifeSeconds, got, want)
 			}
 		})
 	}
 }
 
 // TestALaunchersCredentialThatLapsesFirstDecidesTheRenewal: a token that names its launcher
-// credential's expiry is traded again by that too, where it comes first, by the corpus's rule with
-// CredentialRenewBefore as its window. Rows: an hour's token and an hour's credential, which the
-// access token alone traded again 55 minutes on, with 5 minutes of the credential left; a
-// credential of 20 minutes, inside two windows, at its half life; a credential that outlives the
-// token, which the token decides; one already past as the token lands, which the token decides
-// too, so a clock far off the broker's cannot make the client trade without pause; and a token
-// that names none, the corpus's own rule.
+// credential's expiry is traded again by that too, where it comes first: CredentialRenewBefore
+// ahead of the credential's expiry, or at the credential's half life where that is later. Rows: an
+// hour's token and an hour's credential, which the token's half life decides, 30 minutes on, with
+// 30 minutes of the credential left; a credential of 40 minutes, due 25 minutes on, before the
+// token's half life; a credential of 20 minutes, shorter than two of its windows, at its own half
+// life; a credential that outlives the token, which the token decides; one already past as the
+// token lands, which the token decides too, so a clock far off the broker's cannot make the client
+// trade without pause; and a token that names none, the corpus's rule.
 func TestALaunchersCredentialThatLapsesFirstDecidesTheRenewal(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -231,11 +232,12 @@ func TestALaunchersCredentialThatLapsesFirstDecidesTheRenewal(t *testing.T) {
 		token, credential time.Duration // 0: the answer names no credential expiry
 		want              time.Duration
 	}{
-		{name: "an hour's token and an hour's credential", token: time.Hour, credential: time.Hour, want: 45 * time.Minute},
-		{name: "a credential inside two windows", token: time.Hour, credential: 20 * time.Minute, want: 10 * time.Minute},
-		{name: "a credential that outlives the token", token: 15 * time.Minute, credential: time.Hour, want: 10 * time.Minute},
-		{name: "a credential already past", token: 15 * time.Minute, credential: -time.Minute, want: 10 * time.Minute},
-		{name: "no credential named", token: time.Hour, want: 55 * time.Minute},
+		{name: "an hour's token and an hour's credential", token: time.Hour, credential: time.Hour, want: 30 * time.Minute},
+		{name: "a credential due before the token's half life", token: time.Hour, credential: 40 * time.Minute, want: 25 * time.Minute},
+		{name: "a credential shorter than two of its windows", token: time.Hour, credential: 20 * time.Minute, want: 10 * time.Minute},
+		{name: "a credential that outlives the token", token: 15 * time.Minute, credential: time.Hour, want: 7*time.Minute + 30*time.Second},
+		{name: "a credential already past", token: 15 * time.Minute, credential: -time.Minute, want: 7*time.Minute + 30*time.Second},
+		{name: "no credential named", token: time.Hour, want: 30 * time.Minute},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			token := &Token{Expiry: now.Add(row.token)}
@@ -250,12 +252,11 @@ func TestALaunchersCredentialThatLapsesFirstDecidesTheRenewal(t *testing.T) {
 }
 
 // TestTokenTradesAgainAtTheCorpusMoment drives Token with a stepped clock across each row of
-// testdata/renewal.json a token can land by, under the row's own window: Token trades as the
-// token lands, answers that token at every call a step apart before the corpus's renewal moment,
-// and trades again at exactly that moment, which is when Run renews it and when the TypeScript
-// client trades again. A Token that held a token only until RenewBefore ahead of its expiry
-// traded one between one and two windows again before its half life, and one of the window or
-// less at every call.
+// testdata/renewal.json a token can land by: Token trades as the token lands, answers that token
+// at every call a step apart before the corpus's renewal moment, and trades again at exactly that
+// moment, which is when Run renews it and when the TypeScript client trades again. A Token that
+// traded sooner would spend the broker's per-address bucket on tokens still good for half their
+// life.
 func TestTokenTradesAgainAtTheCorpusMoment(t *testing.T) {
 	t.Parallel()
 	const step = 500 * time.Millisecond
@@ -275,7 +276,7 @@ func TestTokenTradesAgainAtTheCorpusMoment(t *testing.T) {
 			landed := time.Now()
 			clock := landed
 			client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(),
-				RenewBefore: corpusSeconds(row.RenewBeforeSeconds), Now: func() time.Time { return clock }, HTTP: &http.Client{Transport: ownTransport(t)}})
+				Now: func() time.Time { return clock }, HTTP: &http.Client{Transport: ownTransport(t)}})
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}
@@ -313,16 +314,16 @@ func TestTokenTradesAgainAtTheCorpusMoment(t *testing.T) {
 
 // TestRunRenewsAtTheMomentWorkedOutAsTheTokenLanded: Run trades again at the renewal moment it
 // stored as the token landed, however long onToken took, and RenewalAt answers that same moment
-// inside onToken, where natscred's keeper reads it. A token of 400 s under the default window of
-// 300 s renews at its half life, 200 s after it lands. An onToken that takes 40 s leaves it 360 s,
-// whose half, worked out again then, is 220 s after the landing: a loop that worked the moment out
-// after onToken renewed 20 s late, half of what onToken took.
+// inside onToken, where natscred's keeper reads it. A token of 400 s renews at its half life, 200 s
+// after it lands. An onToken that takes 40 s leaves it 360 s, whose half, worked out again then, is
+// 220 s after the landing: a loop that worked the moment out after onToken renewed 20 s late, half
+// of what onToken took.
 func TestRunRenewsAtTheMomentWorkedOutAsTheTokenLanded(t *testing.T) {
 	t.Parallel()
 	const (
 		life = 400 * time.Second
 		took = 40 * time.Second
-		// renews is half of life, since life is under twice DefaultRenewBefore.
+		// renews is half of life.
 		renews = 200 * time.Second
 	)
 	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
@@ -364,10 +365,78 @@ func TestRunRenewsAtTheMomentWorkedOutAsTheTokenLanded(t *testing.T) {
 	}
 }
 
-// TestTokenReusesAShortTokenUntilHalfwayThroughItsLife: Token reuses a token that lives less than
-// RenewBefore, such as the 270 seconds the broker gives a restricted member's machine login,
-// until halfway through what was left of its life when it landed, as Run renews one
-// (untilRenewal), rather than trading again at every call, which empties the broker's bucket.
+// TestRunTradesAgainThroughTheSecondHalfOfTheTokenInHand: while the token in hand is still live,
+// Run waits no longer than half of what is left of it between two trades, nor less than a second,
+// and the wait a 503 asked for still wins where it is longer. A token of 120 s lands and every
+// trade after it is answered 503: the loop sleeps to its renewal, 60 s on, and then, where its
+// doubling steps are 15 s, 30 s, 60 s and on, waits 15 s, 22.5 s and 11.25 s, halving what is left
+// down to 1 s, which it waits twice, and once the token has lapsed takes its doubling step again,
+// by then 5 minutes. The doubling steps alone would trade at 75 s, 105 s and 165 s, leaving the
+// last 15 s of the token with no trade, where a stall that ended would still lapse it. A 503 asking
+// for 45 s is waited out in full both times, though half of what is left of the token is 30 s and
+// then 7.5 s. The control is a loop that never lands a token: with nothing live in hand its waits
+// are the doubling steps alone, 15 s to a cap of 5 minutes.
+func TestRunTradesAgainThroughTheSecondHalfOfTheTokenInHand(t *testing.T) {
+	t.Parallel()
+	const life = 120 * time.Second
+	outage := keySetOutage(t)
+	for _, row := range []struct {
+		name string
+		// lands is whether the first trade lands a token of life; every other trade is answered
+		// answer, and the trade after the last of want ends the loop.
+		lands  bool
+		answer unreadablekeysettest.Answer
+		want   []time.Duration
+	}{
+		{"a live token, and a broker answering 503 with no wait", true, outage.Asking(""), []time.Duration{
+			60 * time.Second, 15 * time.Second, 22500 * time.Millisecond, 11250 * time.Millisecond, 5625 * time.Millisecond,
+			2812500 * time.Microsecond, 1406250 * time.Microsecond, time.Second, time.Second, 5 * time.Minute,
+		}},
+		{"a live token, and a 503 asking for longer than half of what is left of it", true, outage.Asking("45"), []time.Duration{
+			60 * time.Second, 45 * time.Second, 45 * time.Second,
+		}},
+		{"control: no token in hand", false, outage.Asking(""), []time.Duration{
+			15 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 5 * time.Minute, 5 * time.Minute,
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			clock := &waitingClock{now: outageStart, stop: ctx}
+			broker := newOutageBroker(t, clock, func(n int) *unreadablekeysettest.Answer {
+				switch {
+				case n == 0 && row.lands:
+					return nil
+				case n == len(row.want):
+					cancel()
+				}
+				return &row.answer
+			}, func(int) map[string]any {
+				return map[string]any{"access_token": "access-token-0", "token_type": "DPoP", "expires_in": int64(life / time.Second)}
+			})
+			landed := 0
+			err := outageClient(t, broker, clock, nil).Run(ctx, func(context.Context, *Token) error { landed++; return nil })
+			if err != nil {
+				t.Fatalf("Run = %v; want no error once its context ends: an outage is no refusal", err)
+			}
+			want := 0
+			if row.lands {
+				want = 1
+			}
+			if landed != want {
+				t.Fatalf("the loop handed its caller %d tokens, want %d", landed, want)
+			}
+			if waits := clock.Waits(); !slices.Equal(waits, row.want) {
+				t.Errorf("the loop waited %v between its trades (at %v after the start), want %v", waits, sinceStart(broker.Arrivals()), row.want)
+			}
+		})
+	}
+}
+
+// TestTokenReusesAShortTokenUntilHalfwayThroughItsLife: Token reuses a short token, such as the
+// 270 seconds the broker gives a restricted member's machine login, until halfway through what was
+// left of its life when it landed, as Run renews one (renewalAt), rather than trading again at
+// every call, which empties the broker's bucket.
 func TestTokenReusesAShortTokenUntilHalfwayThroughItsLife(t *testing.T) {
 	t.Parallel()
 	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
@@ -399,7 +468,7 @@ func TestTokenReusesAShortTokenUntilHalfwayThroughItsLife(t *testing.T) {
 	}
 }
 
-// readRenewalCorpus is testdata/renewal.json, refused where it is not version 1 with rows.
+// readRenewalCorpus is testdata/renewal.json, refused where it is not version 2 with rows.
 func readRenewalCorpus(t *testing.T) renewalCorpus {
 	t.Helper()
 	data, err := os.ReadFile(renewalCorpusPath)
@@ -410,8 +479,8 @@ func readRenewalCorpus(t *testing.T) renewalCorpus {
 	if err := json.Unmarshal(data, &corpus); err != nil {
 		t.Fatalf("parse %s: %v", renewalCorpusPath, err)
 	}
-	if corpus.Version != 1 || len(corpus.Rows) == 0 {
-		t.Fatalf("%s is version %d with %d rows, want version 1 with rows", renewalCorpusPath, corpus.Version, len(corpus.Rows))
+	if corpus.Version != 2 || len(corpus.Rows) == 0 {
+		t.Fatalf("%s is version %d with %d rows, want version 2 with rows", renewalCorpusPath, corpus.Version, len(corpus.Rows))
 	}
 	return corpus
 }
@@ -525,7 +594,7 @@ func TestARetriedTradeIsLoggedAsWhatHappened(t *testing.T) {
 				return tc.status, tc.body
 			})
 			logged := &logtest.Recorder{}
-			client, err := New(Config{BrokerURL: cipheraddr.New(broker.URL()), Key: testKey(t), Subject: projectedStub(), RenewBefore: time.Minute, Log: slog.New(logged), HTTP: broker.server.Client()})
+			client, err := New(Config{BrokerURL: cipheraddr.New(broker.URL()), Key: testKey(t), Subject: projectedStub(), Log: slog.New(logged), HTTP: broker.server.Client()})
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}
