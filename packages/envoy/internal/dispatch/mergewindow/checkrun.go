@@ -223,6 +223,9 @@ func queueStaySummary(v HeadVerdict, stays []int) string {
 // one, and "ACME-3 at board rank V, inheriting a higher rank from an unfinished issue that waits on
 // it through blocked_by" where the issue it inherits from is.
 func rankText(r DeliveryRank) string {
+	if r.Known && !r.HasIssue {
+		return "no Dispatch issue for this pull request (issues in other repositories need a link to the pull request)"
+	}
 	return rankWords(r, func(b deliveryrank.Base) (string, bool) { return "board rank " + b.Board, !b.Private })
 }
 

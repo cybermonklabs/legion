@@ -174,6 +174,11 @@ func TestWindowHoldsOnlyConflictsAboveIt(t *testing.T) {
 		s := window(pull(1, noIssue), pull(2, issueAt("ACME", 10)), pull(3, issueAt("OTHER", 20)))
 		verdicts := mergewindow.Evaluate(s, answer(s)).Heads
 		requireKind(t, verdicts, 1, mergewindow.Free, freeTitle(1))
+		head, _ := verdictOf(t, verdicts, 1)
+		if !strings.Contains(head.Summary, "no Dispatch issue for this pull request") ||
+			!strings.Contains(head.Summary, "issues in other repositories need a link to the pull request") {
+			t.Fatalf("check summary does not explain how to link an issue in another repository:\n%s", head.Summary)
+		}
 	})
 	// In a repository whose rules require the deployment's approval check (check mode), approval
 	// is a passing run of that check, not a review: a pull request with one at its head and no
