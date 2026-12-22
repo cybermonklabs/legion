@@ -443,14 +443,32 @@ test("a comment thread's card draws the quote it is anchored to and the thread w
   expect(turns[1]?.hasAttribute("data-inbox-thread-unread")).toBe(true);
 });
 
+function answerEarlierReads(
+  body: (read: string) => Record<string, unknown> | Promise<Record<string, unknown>> | undefined
+) {
+  const batched = spyOn(api, "getReferenceReads").mockImplementation(async (paths) => ({
+    items: await Promise.all(
+      paths.map(async (read) => {
+        const value = await body(read);
+        return { body: value ?? {}, read, status: value === undefined ? 404 : 200 };
+      })
+    ),
+    limit: paths.length,
+    offset: 0,
+    total: paths.length,
+  }));
+  restores.push(batched);
+  return batched;
+}
+
 test("resolving an earlier reply's reference does not remeasure its unchanged table cells", async () => {
   const viewport = installIntersectionObserver();
   restores.push({ mockRestore: viewport.restore });
   const map = Promise.withResolvers<ReferenceQuestions>();
-  const questions = spyOn(api, "getReferenceQuestions").mockReturnValue(map.promise);
-  restores.push(questions);
+  const questions = answerEarlierReads((read) =>
+    read === "/api/v1/asks/ask-2" ? askRead(answeredAsk({ id: "ask-2" })) : map.promise
+  );
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("getAsk", askRead(answeredAsk({ id: "ask-2" })));
   serveCommentThread([
     comment("comment-1", "Root"),
     comment("older-reply", "Read #rollout.\n\n| Item | Count |\n| --- | --- |\n| Retry | 3 |", {
@@ -479,7 +497,11 @@ test("resolving an earlier reply's reference does not remeasure its unchanged ta
   if (card === undefined) throw new Error("the earlier reply is not watched");
   await act(async () => viewport.show(card));
   await waitFor(() => expect(rect.mock.calls.length).toBeGreaterThan(0));
-  expect(questions).toHaveBeenCalledWith("comment", "older-reply");
+  await waitFor(() =>
+    expect(questions).toHaveBeenCalledWith([
+      "/api/v1/references/questions?id=older-reply&kind=comment",
+    ])
+  );
   rect.mockClear();
 
   await act(async () => {
@@ -501,8 +523,9 @@ test("resolving an earlier reply's reference does not remeasure its unchanged ta
 test("an expanded earlier reply waits until it comes into view to read its references", async () => {
   const viewport = installIntersectionObserver();
   restores.push({ mockRestore: viewport.restore });
-  const questions = spyOn(api, "getReferenceQuestions").mockResolvedValue({ questions: [] });
+  const questions = spyOn(api, "getReferenceQuestions").mockRejectedValue(new ApiError(404, {}));
   restores.push(questions);
+  const batched = answerEarlierReads(() => undefined);
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   serveCommentThread([
     comment("comment-1", "Root"),
@@ -525,15 +548,62 @@ test("an expanded earlier reply waits until it comes into view to read its refer
   await user.click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
   const body = await screen.findByText("Earlier says #rollout.");
   expect(questions.mock.calls).toEqual([["comment", "comment-2"]]);
+  expect(batched.mock.calls).toHaveLength(0);
   const card = viewport.observed().find((element) => element.contains(body));
   if (card === undefined) throw new Error("the earlier reply is not watched");
   await act(async () => viewport.show(card));
   await waitFor(() =>
-    expect(questions.mock.calls).toEqual([
-      ["comment", "comment-2"],
-      ["comment", "earlier"],
-    ])
+    expect(batched).toHaveBeenCalledWith(["/api/v1/references/questions?id=earlier&kind=comment"])
   );
+  expect(questions.mock.calls).toEqual([["comment", "comment-2"]]);
+});
+
+test("earlier replies coming into view together ask for their question maps in one request", async () => {
+  const viewport = installIntersectionObserver();
+  restores.push({ mockRestore: viewport.restore });
+  const single = spyOn(api, "getReferenceQuestions").mockRejectedValue(new ApiError(404, {}));
+  const batched = answerEarlierReads(() => undefined);
+  restores.push(single);
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  serveCommentThread([
+    comment("comment-1", "Root"),
+    comment("earlier-1", "Read #rollout.", {
+      created_at: "2026-10-12T00:05:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("earlier-2", "Check #rollout.", {
+      created_at: "2026-10-12T00:10:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("middle-reply", "Already read", {
+      created_at: "2026-10-12T00:20:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("comment-2", "Newest", {
+      created_at: "2026-10-12T01:00:00Z",
+      reply_to: "comment-1",
+    }),
+  ]);
+  const user = userEvent.setup();
+  renderCard(commentRow());
+  await user.click(await screen.findByRole("button", { name: "Show 2 earlier replies" }));
+  const first = await screen.findByText("Read #rollout.");
+  const second = await screen.findByText("Check #rollout.");
+  const cards = viewport.observed().filter((card) => card.contains(first) || card.contains(second));
+  expect(cards).toHaveLength(2);
+  await act(async () => {
+    for (const card of cards) viewport.show(card);
+  });
+  await waitFor(() =>
+    expect(single.mock.calls.length + batched.mock.calls.length).toBeGreaterThan(0)
+  );
+  expect(single.mock.calls).toHaveLength(0);
+  expect(batched.mock.calls.map(([paths]) => [...paths].sort())).toEqual([
+    [
+      "/api/v1/references/questions?id=earlier-1&kind=comment",
+      "/api/v1/references/questions?id=earlier-2&kind=comment",
+    ],
+  ]);
 });
 
 /** What each turn of `body`'s thread reads in its head: the author, what the thread is on, and

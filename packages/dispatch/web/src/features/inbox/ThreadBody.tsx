@@ -71,6 +71,7 @@ import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
+import { ReadTogether } from "../refs/reference-reads-together";
 import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
@@ -211,13 +212,15 @@ function ThreadEarlierReplies({
       onToggle={() => setDrawn((current) => (current === null ? 0 : null))}
       open={drawn !== null}
       replies={(id) => (
-        <div aria-busy={(drawn ?? 0) < total} className="space-y-2" id={id} ref={setList}>
-          {folded.slice(0, drawn ?? 0).map((turn) => (
-            <HeldUntilNear cards={cards} id={turn.id} key={turn.id}>
-              {turnView(turn)}
-            </HeldUntilNear>
-          ))}
-        </div>
+        <ReadTogether waiting={false}>
+          <div aria-busy={(drawn ?? 0) < total} className="space-y-2" id={id} ref={setList}>
+            {folded.slice(0, drawn ?? 0).map((turn) => (
+              <HeldUntilNear cards={cards} id={turn.id} key={turn.id}>
+                {turnView(turn)}
+              </HeldUntilNear>
+            ))}
+          </div>
+        </ReadTogether>
       )}
     />
   );
