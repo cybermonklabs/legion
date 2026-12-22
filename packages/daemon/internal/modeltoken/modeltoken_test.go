@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // childConfig is the Config a test hands a fresh process of this test binary (TestMain), whose
@@ -50,7 +51,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // tokenChildCopy is the path of this test binary, which a test runs as the child with childConfig
