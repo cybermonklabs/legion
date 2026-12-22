@@ -33,13 +33,14 @@ type storedVersionAnswer struct {
 // seedStoredVersion is POST /api/v1/artifacts/{id}/_test/stored-version and POST
 // /api/v2/_test/artifacts/{id}/stored-version: it appends to the document, with no event, a
 // version whose stored markdown is the body's markdown byte for byte and records the issue's task
-// count from it, or under "task_progress": "uncounted" clears that count, after seeding the
+// count from the tree it is seeded from (the browser's tree, else the markdown's rendering), or
+// under "task_progress": "uncounted" clears that count, after seeding the
 // browser's tree the body carries into the document's empty live tree
 // (docs.Service.SeedStoredVersionForTest), and answers 200 {version}. It is a fixture writer: no
 // write guard reads the markdown, so a version it stores says nothing of what a writer accepts.
 // The document is read before the body, so an id that names none is answered 404 as on every
-// route of a document. Markdown whose task items the reader cannot count where the hook counts
-// them, a task_progress it does not take and a tree the hook refuses are 400 INVALID_BODY, naming
+// route of a document. Markdown sent with no tree that renders none where the hook counts it, a
+// task_progress it does not take and a tree the hook refuses are 400 INVALID_BODY, naming
 // the refusal, and a document whose live tree holds anything is 409 PRECONDITION_FAILED; none of
 // them stores anything. Test-only: mounted only under Deps.TestHooksEnabled.
 func (s *server) seedStoredVersion(w http.ResponseWriter, r *http.Request) {
