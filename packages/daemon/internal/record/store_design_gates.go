@@ -1,13 +1,18 @@
 package record
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/stateevent"
 )
 
 // gateColumns reads the basis's text columns as "" where no basis stands, its served references
@@ -35,7 +40,9 @@ const gateColumns = `issue, step, artifact_id, latest_version, approved_version,
 // migration's way back for the project first, which puts its rows in version mode, and the boot
 // after such a release's boot puts every row of the project in version mode again before any fact
 // applies (ResetGatesAfterEarlierRelease) (dispatch://INFRA-6065, R2).
-func scanGate(row scanner) (DesignGate, error) {
+//
+// extra are the destinations of any columns the statement selects after gateColumns.
+func scanGate(row scanner, extra ...any) (DesignGate, error) {
 	var gate DesignGate
 	var approvedSeq, toldSeq, basisSeq, keptSeq, digestSeq *int64
 	var approvedAt, toldAt, basisAt, registeredAt, keptAt, digestAt *time.Time
@@ -43,13 +50,13 @@ func scanGate(row scanner) (DesignGate, error) {
 	var current, toldOpen *bool
 	var step, pendingAsk, digest string
 	var basis GateBasis
-	if err := row.Scan(&gate.Issue, &step, &gate.ArtifactID, &gate.LatestVersion, &gate.ApprovedVersion, &approvedSeq, &approvedAt,
+	if err := row.Scan(append([]any{&gate.Issue, &step, &gate.ArtifactID, &gate.LatestVersion, &gate.ApprovedVersion, &approvedSeq, &approvedAt,
 		&gate.ToldChangesVersion, &gate.ToldChangesReason, &toldSeq, &toldAt, &gate.EverOpened,
 		&basis.Issue, &basis.ArtifactID, &basis.Version, &basisSeq, &basisAt, &basis.Approver,
 		&basis.Serves, &basis.Reason, &basis.Session, &registeredAt, &pendingAsk,
 		&keptVersion, &keptSeq, &keptAt, &gate.RestsOn, &gate.BasisMoves,
 		&digestVersion, &current, &digest, &digestSeq, &digestAt, &gate.ApprovedDigest,
-		&toldOpen, &basis.RootVersion, &gate.Carried); err != nil {
+		&toldOpen, &basis.RootVersion, &gate.Carried}, extra...)...); err != nil {
 		return DesignGate{}, err
 	}
 	gate.Step = DesignStep(step)
@@ -287,7 +294,19 @@ func gatesWhere(ctx context.Context, tx pgx.Tx, condition string, arg any, what 
 // only in hash mode (scanGate). A gate with no basis writes every basis column null, its root
 // version among them, which is how a basis that ended leaves the row, and a gate in version mode
 // writes every verdict column null. digest_owed is the database's to derive, and no write names it.
-// It is the single writer of every gate change, so it is also the only place ever_opened can rise.
+// It is the one upsert of a gate row, so it is also the only place ever_opened can rise: a
+// generation's clear (clearGates) deletes rows, and the boot's reset (ResetGatesAfterEarlierRelease)
+// rewrites the hash gate's columns, and neither writes ever_opened.
+//
+// It is also where a write moves the gate's answer (GateOpen). With the state events on
+// (PublishState), the write is compared with the row it replaces, as an issue's is (PutStanding):
+// the row is read with its key locked, so nothing moves it before the upsert, and the upsert
+// returns the row as Postgres stores it, so each side's answer is the one every reader of the
+// gate reads (scanGate). Where the answer moved, or the step's first row was written, the write
+// queues the state change naming the step's designGate (gateChange), due at the transaction's own
+// time, now(). The switch decides the read of the old row and the queue alone, so the upsert is
+// one statement either way. Every test seed that writes a gate through here with the events off
+// queues nothing, which is why this queue can live here and PublishChangedGates' cannot.
 //
 // A gate built with no step is written as DesignStepSpec (DesignStep.OrSpec, the one place that
 // rule is written). Go names no missing field at build time, so a caller that forgets the step
@@ -366,7 +385,35 @@ func (s *Postgres) PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) erro
 	// row adds one where the basis it writes differs from the row's in its ancestor, document,
 	// version or request, which counts a basis set on a row that had none and the end of one, and
 	// adds nothing otherwise. The gate's own value is never written.
-	_, err := tx.Exec(ctx, `insert into design_gates (issue, step, artifact_id, latest_version, approved_version, approved_seq, approved_at,
+	args := []any{gate.Issue, string(step), gate.ArtifactID, gate.LatestVersion, gate.ApprovedVersion, approvedSeq, approvedAt,
+		gate.ToldChangesVersion, toldReason, toldSeq, toldAt,
+		gate.EverOpened || GateOpen(gate),
+		basisIssue, basisArtifact, basisVersion, basisSeq, basisAt, basisApprover, basisServes,
+		basisReason, basisSession, registeredAt, pendingAsk, keptVersion, keptSeq, keptAt, gate.RestsOn,
+		digestVersion, current, digest, digestSeq, digestAt, approvedDigest, toldOpen, rootVersion, gate.Carried}
+	state := s.state.Load()
+	var before *DesignGate
+	if state != nil {
+		var err error
+		if before, err = lockedGate(ctx, tx, gate.Issue, step); err != nil {
+			return fmt.Errorf("put design gate for %s: read the row it replaces: %w", gate.Issue, err)
+		}
+	}
+	var due time.Time
+	after, err := scanGate(tx.QueryRow(ctx, putGateSQL, args...), &due)
+	if err != nil {
+		return fmt.Errorf("put design gate for %s: %w", gate.Issue, err)
+	}
+	noteRecordWrite(ctx)
+	if state == nil {
+		return nil
+	}
+	return s.queueStateChange(ctx, tx, state, keyProject(gate.Issue), gate.Issue, gateChange(step, before, &after), due)
+}
+
+// putGateSQL is PutGate's upsert, returning the row it wrote as scanGate reads it and the
+// transaction's own time; PutGate's comment says what each column's write keeps.
+const putGateSQL = `insert into design_gates (issue, step, artifact_id, latest_version, approved_version, approved_seq, approved_at,
 		told_changes_version, told_changes_reason, told_changes_seq, told_changes_at, ever_opened,
 		basis_issue, basis_artifact_id, basis_version, basis_approved_seq, basis_approved_at, basis_approver, basis_serves,
 		basis_reason, basis_session, basis_registered_at, basis_pending_ask, kept_person_version, kept_person_seq, kept_person_at, rests_on,
@@ -398,16 +445,47 @@ func (s *Postgres) PutGate(ctx context.Context, tx pgx.Tx, gate DesignGate) erro
 		basis_moves = design_gates.basis_moves + case
 			when (design_gates.basis_issue, design_gates.basis_artifact_id, design_gates.basis_version, design_gates.basis_pending_ask)
 				is distinct from (excluded.basis_issue, excluded.basis_artifact_id, excluded.basis_version, excluded.basis_pending_ask) then 1
-			else 0 end`,
-		gate.Issue, string(step), gate.ArtifactID, gate.LatestVersion, gate.ApprovedVersion, approvedSeq, approvedAt,
-		gate.ToldChangesVersion, toldReason, toldSeq, toldAt,
-		gate.EverOpened || GateOpen(gate),
-		basisIssue, basisArtifact, basisVersion, basisSeq, basisAt, basisApprover, basisServes,
-		basisReason, basisSession, registeredAt, pendingAsk, keptVersion, keptSeq, keptAt, gate.RestsOn,
-		digestVersion, current, digest, digestSeq, digestAt, approvedDigest, toldOpen, rootVersion, gate.Carried)
-	if err != nil {
-		return fmt.Errorf("put design gate for %s: %w", gate.Issue, err)
+			else 0 end
+		returning ` + gateColumns + `, now()`
+
+// lockedGate is the gate of step of issue as the record stores it, read with its row locked until
+// tx ends, so that no other write moves it before tx's own write; nil for a step the issue holds
+// no row of.
+func lockedGate(ctx context.Context, tx pgx.Tx, issue string, step DesignStep) (*DesignGate, error) {
+	gate, err := scanGate(tx.QueryRow(ctx, `select `+gateColumns+` from design_gates where issue = $1 and step = $2 for update`, issue, string(step)))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
 	}
-	noteRecordWrite(ctx)
-	return nil
+	if err != nil {
+		return nil, err
+	}
+	return &gate, nil
+}
+
+// gateChange is the designGate change of one step of an issue that a write moved from before to
+// after, the rows the step held before and after it, or none where its answer stands as it was.
+// Each side is the step's answer (gateAnswer). A step that is not one of DesignSteps (a
+// `decisions` row an earlier release wrote) changes nothing on the lane, as no reader of this
+// release is handed its row (GatesOf).
+func gateChange(step DesignStep, before, after *DesignGate) []StateFieldChange {
+	if !step.Valid() {
+		return nil
+	}
+	old, answer := gateAnswer(before), gateAnswer(after)
+	if bytes.Equal(old, answer) {
+		return nil
+	}
+	return []StateFieldChange{{Field: StateFieldDesignGate, Step: string(step), Old: old, New: answer}}
+}
+
+// gateAnswer is a step's answer as a designGate change carries it: open where its row's approval
+// stands (GateOpen), closed where it does not, and null where the issue holds no row of the step.
+func gateAnswer(gate *DesignGate) json.RawMessage {
+	switch {
+	case gate == nil:
+		return stateevent.Null
+	case GateOpen(*gate):
+		return stateevent.GateOpen
+	}
+	return stateevent.GateClosed
 }
