@@ -514,9 +514,8 @@ export function patchIssue(
 }
 
 /** `POST /api/v1/issues/{key}/status-change`: the issue's status, with what happens to the open
- *  issues under it or the issues above it (`include_children`, `unlink_children`,
- *  `include_parent`) so that each parent's status stays in line with its children's. With
- *  `dry_run` it writes nothing and answers what the call would change. */
+ *  issues under it (`include_children`, `unlink_children`) so that a closed issue has no open issue
+ *  below it. With `dry_run` it writes nothing and answers what the call would change. */
 export function changeIssueStatus(
   key: string,
   input: Body<"/api/v1/issues/{key}/status-change", "post">,

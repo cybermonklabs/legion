@@ -50,7 +50,7 @@ The cases check:
 Each case also checks a completed startup inventory, including below-threshold tables, against the population its first pass could read: every HNSW heap present before the process started, and nothing the catalog lacks at the check.
 The fixed inventory regression in `cmd/dispatch` separately checks each sampled age against its catalog bounds without shortening the production hourly interval.
 The process tests reuse these cases with isolated `storetest` databases, `startDispatchProcessWith`, `testwait` and an absolute age threshold of 10000.
-In CI, the inventory regression and process cases a–e and g run sequentially through `//packages/envoy/cmd/dispatch:dispatch_alone_test`, an `exclusive` target that Bazel runs alone in its test leg with the Postgres its services start, in every merge group, train and daily run.
+In CI, the inventory regression and process cases a–e and g run sequentially through `//packages/envoy/cmd/dispatch:dispatch_alone_test`, an `exclusive-if-local` target that Bazel runs alone in its test leg with the Postgres its services start, in every merge group, train and daily run.
 `dispatch_test` itself leaves them out.
 This placement keeps other tests from changing PostgreSQL's server-wide XID counter or snapshot horizon during the freeze fixtures.
 Case f remains in the regular `dispatch_test` target.
