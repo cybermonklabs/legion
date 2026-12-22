@@ -76,14 +76,22 @@ type Config struct {
 	// Chain reads each session's predecessor chain. A nil reader leaves the service healthy but
 	// makes every tail check and inherited read unavailable.
 	Chain ChainReader
+	// Step reads whether Dispatch reports its native removal step on, which the start check
+	// reads; nil is the program's reader of Dispatch's /healthz at Settings.DispatchHealthURL
+	// (dispatchHealthStep).
+	Step DispatchStep
+	// Ownership reads whether fan-out owns its partitions, which the start check reads; nil is
+	// fanoutready.Read on the replica's storage connection (fanoutOwnership).
+	Ownership PartitionOwnership
 	// hooks are the points a test of this package watches or holds a replica's work at, which only
 	// the package's own tests set (export_test.go).
 	hooks hooks
 }
 
 // Service is one replica of the catch-up service. New makes it; Start dials its connections, waits
-// for its stores and serves its endpoints; Stop drains it. Health reports where it is, and Handler
-// serves that report on /healthz and /readyz with its metrics on /metrics.
+// for its stores, and serves its endpoints once its start check passes; Stop drains it. Health
+// reports where it is, and Handler serves that report on /healthz and /readyz with its metrics on
+// /metrics.
 type Service struct {
 	settings Values
 	now      func() time.Time
@@ -107,6 +115,14 @@ type Service struct {
 	hooks    hooks
 	history  ProfileHistory
 	chain    ChainReader
+	// step and ownership are the facts the start check reads (startCheck), and startWaiting the
+	// envoy_catchup_start_waiting gauge.
+	step         DispatchStep
+	ownership    PartitionOwnership
+	startWaiting atomic.Int64
+	// servingMu guards gate, the replica's serving gate (setServing), and is taken before mu.
+	servingMu sync.Mutex
+	gate      servingGate
 	// retentionTTL is a session copy's TTL as the retention rule reads it: native.FanoutCopyTTL,
 	// or a test's shorter one (hooks.retentionTTL).
 	retentionTTL time.Duration
@@ -188,6 +204,9 @@ type Service struct {
 	consumption    *bus.Consumption
 	retirements    *bus.Consumption
 	collecting     chan struct{}
+	// startWaitDone closes once the start check's loop (waitAtStart), which Start begins where its
+	// first check fails, has returned.
+	startWaitDone chan struct{}
 	// pageBytes is the byte bound of one stored-read page: Settings.PageBytes, or where that is
 	// unset the page budget of one source at the deployed source limit, which Start reads.
 	pageBytes   int64
@@ -234,6 +253,8 @@ func New(cfg Config) (*Service, error) {
 		hooks:               cfg.hooks,
 		history:             cfg.ProfileHistory,
 		chain:               cfg.Chain,
+		step:                cfg.Step,
+		ownership:           cfg.Ownership,
 		retentionTTL:        retentionTTL,
 		visibilityFreshness: cmp.Or(cfg.hooks.visibilityFreshness, visibilityFreshness),
 		clockSkew:           clockSkew,
@@ -243,6 +264,14 @@ func New(cfg Config) (*Service, error) {
 		recordIndex:         newRecordIndex(),
 		health:              listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the catch-up service has not started"},
 	}
+	if s.step == nil {
+		s.step = newDispatchHealthStep(cfg.Settings.DispatchHealthURL)
+	}
+	if s.ownership == nil {
+		s.ownership = fanoutOwnership{s}
+	}
+	s.gate.notHolding[servingStartWait] = true
+	s.registry.NewGaugeFunc(StartWaitingSeries, "1 while the replica waits at its start for Dispatch to report its native removal step on or for fan-out to own its partitions, 0 otherwise.", s.startWaiting.Load)
 	s.registry.NewGaugeFunc("envoy_catchup_requests_in_flight", "Catch-up requests whose handler runs now.", s.inFlight.Load)
 	s.registry.NewGaugeFunc("envoy_catchup_active_readers", "Catch-up requests this replica runs now, at most 32.", s.activeReaders.Load)
 	s.answersGivenUp = s.registry.NewCounter("envoy_catchup_answers_given_up_total", "Catch-up answers not published within the minute after their reads, and given up.")
@@ -276,16 +305,20 @@ func (r *startRefusal) Error() string { return r.err.Error() }
 func (r *startRefusal) Unwrap() error { return r.err }
 
 // Start connects the service's three clients, waits for each to connect and for each store the
-// service reads, then serves its endpoints, starts taking requests from the queue's durable
-// (consume) and owner retirements from catchup-retirements, begins its collection, and returns nil
-// once it does. Until then Health is starting and names what it waits for: a connection, or a
-// store that does not exist yet or whose read failed, which it reads again
-// every second. No wait gives up, since the stores are their owners' to make. It refuses to start,
-// with an error naming what it refused, a queue durable whose AckWait is longer than 10 seconds, a
-// durable catchup-retirements that is not the one it takes retirement requests through, a
-// Settings.PageBytes below the page budget of one source at the deployed source limit, and a
-// sender-budget bucket that allows no per-message TTL; Health is unhealthy after a refusal. ctx
-// bounds the start, and so does Stop. A service starts once.
+// service reads, and reports healthy. Then it runs its start check once (startCheck): where
+// Dispatch reports its native removal step on and fan-out owns its partitions, it serves its
+// endpoints, starts taking requests from the queue's durable (consume) and owner retirements from
+// catchup-retirements, begins its collection, and returns nil once it does; where either fails, it
+// returns nil and goes on reading both every startCheckEvery (waitAtStart), serving nothing until
+// both hold. Until it reports healthy, Health is starting and names what it waits for: a
+// connection, or a store that does not exist yet or whose read failed, which it reads again every
+// second. No wait gives up, since the stores are their owners' to make, and Dispatch's step and
+// fan-out's ownership theirs. It refuses to start, with an error naming what it refused, a queue
+// durable whose AckWait is longer than 10 seconds, a durable catchup-retirements that is not the
+// one it takes retirement requests through, a Settings.PageBytes below the page budget of one
+// source at the deployed source limit, and a sender-budget bucket that allows no per-message TTL;
+// Health is unhealthy after a refusal. ctx bounds the start, and so does Stop. A service starts
+// once.
 func (s *Service) Start(ctx context.Context) error {
 	s.mu.Lock()
 	if s.started {
@@ -348,18 +381,12 @@ func (s *Service) start(ctx context.Context) error {
 	if err := s.awaitStores(ctx, store); err != nil {
 		return err
 	}
-	if err := s.serveEndpoints(ctx, answer); err != nil {
-		return err
-	}
-	if err := s.consume(ctx, store); err != nil {
-		return err
-	}
-	if err := s.consumeRetirements(ctx); err != nil {
-		return err
-	}
-	s.startCollection(ctx)
 	s.report(listenerwire.HealthHealthy, "")
-	return nil
+	if !s.startCheck(ctx) {
+		s.waitAtStart(ctx)
+		return nil
+	}
+	return s.beginServing(ctx)
 }
 
 // startCollection runs the replica's collection (runCollection) until the stop channel closes, on a
@@ -679,11 +706,12 @@ func (s *Service) report(status, why string) {
 	}
 }
 
-// Health is the service's health now: starting until Start serves the endpoints and consumes the
-// queue, naming what it waits for; healthy while it serves them with all three connections connected
-// and its endpoints on the answering one, and degraded while one is not or the endpoints are on a
-// connection the answering client no longer serves on; unhealthy after Start refused to start; and
-// degraded once Stop begins.
+// Health is the service's health now: starting until Start has read every store, naming what it
+// waits for; healthy once it has, with all three connections connected and, while it serves, its
+// endpoints on the answering one, whether or not its start check still waits; degraded while a
+// connection is not, or the endpoints are on a connection the answering client no longer serves
+// on; unhealthy after Start refused to start or the endpoints could not be added; and degraded
+// once Stop begins.
 func (s *Service) Health() listenerwire.Health {
 	s.mu.Lock()
 	health, answer, store, pinned, service := s.health, s.answer, s.store, s.pinnedClient, s.service
@@ -701,7 +729,7 @@ func (s *Service) Health() listenerwire.Health {
 	}
 	// The endpoints stay on the connection they were added on, which the answering client replaces
 	// once it has closed.
-	if !service.Connected() {
+	if service != nil && !service.Connected() {
 		return listenerwire.Health{Status: listenerwire.HealthDegraded, Error: "the endpoints' connection to NATS is not the answering connection"}
 	}
 	return health
@@ -710,8 +738,9 @@ func (s *Service) Health() listenerwire.Health {
 // Handler serves the service's health (Health) on /healthz and /readyz as listenerwire.Health, the
 // one health body of Envoy's services, and its metrics on /metrics. Liveness, /healthz, answers 200
 // but for an unhealthy service, which answers 503; readiness, /readyz, answers 200 only for a
-// healthy one. So a starting service answers 200 and 503, a healthy one 200 and 200, and an
-// unhealthy one 503 and 503.
+// healthy one whose hub check passes, and reads neither the start wait nor the sending connection,
+// so a replica that waits for Dispatch's step or fan-out's ownership reports ready. So a starting
+// service answers 200 and 503, a healthy one 200 and 200, and an unhealthy one 503 and 503.
 func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", s.registry.Handler())
@@ -724,7 +753,7 @@ func (s *Service) Handler() http.Handler {
 			}
 			health := s.Health()
 			status := http.StatusOK
-			if health.Status == listenerwire.HealthUnhealthy || (path == "/readyz" && health.Status != listenerwire.HealthHealthy) {
+			if health.Status == listenerwire.HealthUnhealthy || (path == "/readyz" && (health.Status != listenerwire.HealthHealthy || !s.causeHolds(servingHubCheck))) {
 				status = http.StatusServiceUnavailable
 			}
 			w.Header().Set("Content-Type", "application/json")
@@ -738,11 +767,11 @@ func (s *Service) Handler() http.Handler {
 // Stop drains the service: it reports that it stops, closes the stop channel, so Start, every
 // request's waits, every run, every sender of a dead letter's notice and the collection end at once
 // (a stored read's wait answers its page with its bound ended, and a run hands its request back to
-// the durable, so another replica takes it at once), and waits for Start to return; then it stops
-// the endpoints, so no new request reaches a handler, waits for each request's handler to answer,
-// for each notice sender and for the collection to return, stops the queue's and the owner
-// retirements' consumptions, which pull no more and return once each handler
-// has acknowledged its message or handed it back to the durable, waits for the pinned watcher
+// the durable, so another replica takes it at once), and waits for Start and the start check's loop
+// (waitAtStart) to return; then it stops the endpoints, so no new request reaches a handler, waits
+// for each request's handler to answer, for each notice sender and for the collection to return,
+// stops the queue's and the owner retirements' consumptions, which pull no more and return once each
+// handler has acknowledged its message or handed it back to the durable, waits for the pinned watcher
 // (keepPinned), and drains the three clients. ctx bounds it: once Start has returned, at ctx's end
 // it closes each client and returns ctx's error; a pinned dial still running then installs nothing
 // and closes the client it gets.
@@ -759,6 +788,16 @@ func (s *Service) Stop(ctx context.Context) error {
 	if started {
 		select {
 		case <-s.startDone:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	s.mu.Lock()
+	waiting := s.startWaitDone
+	s.mu.Unlock()
+	if waiting != nil {
+		select {
+		case <-waiting:
 		case <-ctx.Done():
 			return ctx.Err()
 		}

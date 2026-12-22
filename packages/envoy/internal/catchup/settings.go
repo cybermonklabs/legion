@@ -57,6 +57,9 @@ const (
 	// LandingWaitSetting is landing_wait, the longest a write waits for the record of a head value
 	// to land in ENVOY_NOTIFICATIONS.
 	LandingWaitSetting = "ENVOY_CATCHUP_LANDING_WAIT"
+	// DispatchHealthURLSetting is the /healthz address of the stack's Dispatch, whose report of the
+	// native removal step the start check reads (dispatchHealthStep).
+	DispatchHealthURLSetting = "ENVOY_CATCHUP_DISPATCH_HEALTH_URL"
 )
 
 // The defaults and bounds of the table's rows. Settings writes each row's default and rule from
@@ -109,6 +112,7 @@ func Settings() []serviceboot.Setting {
 		{Name: ReadingAgeSetting, Type: "duration", Default: "none", RuleText: "Go duration such as 2s, above 0", Required: "always", Description: "τ, the oldest reading of ENVOY_NOTIFICATIONS' stored bytes an ordinary write is admitted under"},
 		{Name: WriterBytesSetting, Type: "bytes", Default: "none", RuleText: bytesRule, Required: "always", Description: "B_w, the most unreflected bytes the replica's ordinary writes of ENVOY_NOTIFICATIONS hold"},
 		{Name: LandingWaitSetting, Type: "duration", Default: defaultLandingWait.String(), RuleText: duration(minLandingWait), Description: "landing_wait, the longest a write waits for a head value's record to land in ENVOY_NOTIFICATIONS before it answers unavailable"},
+		{Name: DispatchHealthURLSetting, Type: "URL", Default: "unset, which the start check reads as the step off", RuleText: "http or https URL with a host and no user", Description: "the /healthz of the stack's Dispatch, whose native_removal.step the start check reads before the replica serves"},
 	}
 }
 
@@ -146,6 +150,9 @@ type Values struct {
 	NotificationsWriterBytes uint64
 	// LandingWait is landing_wait.
 	LandingWait time.Duration
+	// DispatchHealthURL is the /healthz address of the stack's Dispatch, "" where the setting is
+	// unset, which the start check reads as the step off.
+	DispatchHealthURL string
 }
 
 // ReadSettings takes the program's settings from environ, the process environment as os.Environ
@@ -248,6 +255,11 @@ func ReadSettings(environ []string) (Values, error) {
 	if v.NotificationsReadingAge, err = serviceboot.ParseDuration(ReadingAgeSetting, raw, minReadingAge); err != nil {
 		return Values{}, err
 	}
+	if raw, ok := set[DispatchHealthURLSetting]; ok {
+		if v.DispatchHealthURL, err = readDispatchHealthURL(raw); err != nil {
+			return Values{}, err
+		}
+	}
 	if err := v.check(); err != nil {
 		return Values{}, err
 	}
@@ -285,6 +297,11 @@ func (v Values) check() error {
 	}
 	if err := senderbudget.CheckBurst(v.SenderMessagesPerMinute, v.SenderMessageBurst); err != nil {
 		return err
+	}
+	if v.DispatchHealthURL != "" {
+		if _, err := readDispatchHealthURL(v.DispatchHealthURL); err != nil {
+			return err
+		}
 	}
 	for _, d := range []struct {
 		name           string
@@ -406,4 +423,14 @@ func readWhole(raw string) (int, error) {
 		return 0, errNotWhole
 	}
 	return strconv.Atoi(raw)
+}
+
+// readDispatchHealthURL reads raw, the value of DispatchHealthURLSetting: an http or https URL with
+// a host and no user, so no credential rides in the address the start check logs.
+func readDispatchHealthURL(raw string) (string, error) {
+	address, err := url.Parse(raw)
+	if err != nil || (address.Scheme != "http" && address.Scheme != "https") || address.Host == "" || address.User != nil {
+		return "", fmt.Errorf("invalid %s: want an http or https URL with a host and no user", DispatchHealthURLSetting)
+	}
+	return raw, nil
 }

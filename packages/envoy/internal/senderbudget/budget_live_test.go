@@ -146,11 +146,14 @@ func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 const replicaServing = "the replica process serves its endpoints"
 
 // startProcess starts a replica whose connections reach member in a process of its own: the
-// program of testdata/replica, on the rig's clock, sharing no memory with this process. It returns
+// program of testdata/replica, on the rig's clock, sharing no memory with this process. It stores a
+// fresh readiness entry of fan-out's first, and the environment names a fake Dispatch that reports
+// the native removal step on (catchuptest.Environ), so the replica's start check passes. It returns
 // once every member holds the interest of each of the replica's endpoints. The replica stops at
 // the end of the test.
 func (r *budgetRig) startProcess(member int) {
 	r.t.Helper()
+	catchuptest.FanoutOwned(r.t, r.cluster)
 	r.clock.file = filepath.Join(r.t.TempDir(), "clock")
 	r.clock.write()
 	binary := cmdtest.BuildCommand(r.t, cmdtest.Command{Name: "senderbudget-replica", Target: "./testdata/replica"})

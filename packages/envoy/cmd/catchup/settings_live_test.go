@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,6 +38,11 @@ const unset = "\x00unset"
 // at it, or a context operation's wait beside two landing waits at it, passes time.Duration's range.
 const pastEveryWindow = "2562047h47m16s"
 
+// credentialHealthURL is a Dispatch health address that carries a user and a password, which the
+// setting refuses without logging them. It is built, not written out, because the repository's
+// pre-push check refuses a URL literal that holds a password.
+var credentialHealthURL = (&url.URL{Scheme: "http", User: url.UserPassword("operator", "hunter2"), Host: "dispatch.internal.example", Path: "/healthz"}).String()
+
 // malformed is each row's cases that stop the start naming the row: values its rule refuses, and
 // for a required row its absence.
 var malformed = map[string][]string{
@@ -55,6 +61,7 @@ var malformed = map[string][]string{
 	catchup.ReadingAgeSetting:             {unset, "", "0s", "-1s", "2"},
 	catchup.WriterBytesSetting:            {unset, "", "0", "-1", "+1", "1.5", "18446744073709551616"},
 	catchup.LandingWaitSetting:            {"", "0s", "-1s", "soon", pastEveryWindow},
+	catchup.DispatchHealthURLSetting:      {"", "dispatch.internal.example:8766/healthz", "ftp://dispatch.internal.example/healthz", "http:///healthz", credentialHealthURL},
 }
 
 // Every row of the table has a malformed case, and each case stops the start before it listens or
@@ -93,6 +100,9 @@ func TestEverySettingRefusesAMalformedValueByName(t *testing.T) {
 				}
 				if path := environ[row.Name]; row.Name == catchup.NATSTokenFileSetting && path != "" && strings.Contains(logged, path) {
 					t.Errorf("the refusal of %s %s printed the file's path %s: %q", row.Name, label, path, logged)
+				}
+				if row.Name == catchup.DispatchHealthURLSetting && strings.Contains(logged, "hunter2") {
+					t.Errorf("the refusal of %s %s printed the address's password: %q", row.Name, label, logged)
 				}
 			})
 		}

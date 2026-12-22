@@ -185,12 +185,15 @@ func placementRefused(err error) bool {
 	return errors.As(err, &refusal) && refusal.ErrorCode == 10005 && strings.Contains(refusal.Description, "peer offline")
 }
 
-// CreateStores makes each of Stores on cluster.
+// CreateStores makes each of Stores on cluster, then fan-out's bucket envoy_fanout
+// (testnats.CatchupFanoutStore), whose readiness entry the start check reads (FanoutOwned) and
+// which the service does not wait for, since its start check reads a missing bucket as not owned.
 func CreateStores(t testing.TB, cluster *testnats.CatchupCluster) {
 	t.Helper()
 	for _, store := range Stores() {
 		Create(t, cluster, store)
 	}
+	Create(t, cluster, testnats.CatchupFanoutStore())
 }
 
 // RoleLeasesBucket is the role service's bucket of role leases: a store of the hub beside the
@@ -226,9 +229,10 @@ func EndpointSubjects() []string {
 
 // Environ is the catch-up program's environment for cluster: the URL of each of its members, the
 // file holding the cluster's token, which its callout admits as either catch-up kind
-// (testnats.CatchupCluster.TokenFile), the context cap ContextCap, and an admission of
-// ENVOY_NOTIFICATIONS that refuses no write (UnboundedSoftLimit), then each name=value of extra,
-// whose entry for a name wins over one before it (catchup.ReadSettings).
+// (testnats.CatchupCluster.TokenFile), the context cap ContextCap, an admission of
+// ENVOY_NOTIFICATIONS that refuses no write (UnboundedSoftLimit), and the /healthz address of a
+// fake Dispatch that reports the native removal step on (DispatchStepOn), then each name=value of
+// extra, whose entry for a name wins over one before it (catchup.ReadSettings).
 func Environ(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) []string {
 	t.Helper()
 	urls := make([]string, len(cluster.Servers))
@@ -242,6 +246,7 @@ func Environ(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) []
 		catchup.NotificationsSoftLimitSetting + "=" + strconv.FormatUint(UnboundedSoftLimit, 10),
 		catchup.ReadingAgeSetting + "=" + time.Hour.String(),
 		catchup.WriterBytesSetting + "=" + strconv.FormatUint(UnboundedSoftLimit, 10),
+		catchup.DispatchHealthURLSetting + "=" + DispatchStepOn(t).URL,
 	}
 	return append(environ, extra...)
 }
@@ -255,15 +260,16 @@ func New(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) *catch
 
 // NewWith is New, with configure, when it is not nil, given the service's Config to change before
 // the service is made of it: a test gives the service a clock or a ProfileHistory of its own there,
-// and a test of the catch-up package its hooks. The Config's ProfileHistory is a fresh Histories
-// until configure sets another.
+// and a test of the catch-up package its hooks. The Config's ProfileHistory is a fresh Histories,
+// its Step StepOn and its Ownership Owned until configure sets others; a test of the start check
+// sets them to nil for the program's own readers.
 func NewWith(t testing.TB, cluster *testnats.CatchupCluster, configure func(*catchup.Config), extra ...string) *catchup.Service {
 	t.Helper()
 	values, err := catchup.ReadSettings(Environ(t, cluster, extra...))
 	if err != nil {
 		t.Fatalf("the catch-up settings for the cluster: %v", err)
 	}
-	config := catchup.Config{Settings: values, ProfileHistory: NewHistories(), Chain: NewChains()}
+	config := catchup.Config{Settings: values, ProfileHistory: NewHistories(), Chain: NewChains(), Step: StepOn{}, Ownership: Owned{}}
 	if configure != nil {
 		configure(&config)
 	}
