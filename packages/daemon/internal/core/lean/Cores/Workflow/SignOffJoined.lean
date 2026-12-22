@@ -27,13 +27,14 @@ one (S4OnMain's case).
 
 ## The copy's sign-off
 
-The copy's move of a task on from its acceptance is `moveOn` (`Step.lean`): the settle runs it once the acceptance's
-row stands (`settlePass`; the loader writes the owner's sign-off as that row, completed at the sign-off's moment and
-naming no commit: `corerun/workflowcore/load.go`'s `signOffRows`), and it is the counterpart of the engine's
-`TriggerSignOff` transition (`engine_acceptance.go`'s `signOff`). Its pass records the passed head (`passAttested`,
-`Attest.lean`), the counterpart of the engine's head block (`engine_transition.go`, its `lastPassed`): at a task's last
-implementation step or its last step, `passHead` of the step and its row, the passed head written only where the step
-is the last implementation step or the task implements nothing.
+The copy's move of a task on from its acceptance is `moveOn` (`Step.lean`), and its pass records the passed head
+(`passAttested`, `Attest.lean`): at a task's last implementation step or its last step, `passHead` of the step and its
+row, the passed head written only where the step is the last implementation step or the task implements nothing. The
+core takes the sign-off (cybermonklabs/legion#11047): its sign_off event writes the acceptance's row, completed at the
+sign-off's moment and naming no commit, and the settle's sign-off pass (`settleSignOffs`, `Step.lean`) moves each task
+signed off with `moveOn`, in place of the engine's `TriggerSignOff` transition and its head block
+(`engine_transition.go`, its `lastPassed`). So the theorems speak of `passAttested` and `moveOn`, and they hold the
+core's order to the order the engine's sign-off passed.
 
 The rule is `passHead` (`Attest.lean`): the head the pass names (`namedHead`), and, last, at an acceptance (`Accepting`,
 the owner's step) of a task that implements nothing where `namedHead` names none, the task's joined head
@@ -60,26 +61,15 @@ has no refusal at an acceptance with no step before it: there `acceptedHead` rea
 - `sign_off_moves` (`SignOffMoves`): a sign-off of a task that implements nothing always moves it, with `signOffHead`,
   never empty, as its passed head: the merge's gate holds it at its acceptance, waiting for its attestation, its
   acceptance's run ended, or lets it through and it moves on (`SettleAttest.MovesFrom`).
-- `record_before_implements` (`passRecordedBefore`): for a task that implements, and at every step that is no
+- `record_before_implements` (`passRecordedWith namedHead`): for a task that implements, and at every step that is no
   acceptance, the record is the one with no fallback.
-
-## A task that waits for its join (LEGION, 2026-12-19 11:10:53Z)
-
-ClassifyJoinWait: with a sign-off that takes every acceptance-first task, on a plan that does not attest, the owner's
-sign-off of such a task that still waits for the join of its needs moves it to merging with joined head "", and the
-merger and the retro start on a branch that never took its needs' work. LEGION ruled: `signOffRefusal` refuses the
-sign-off while the task waits for the join of its needs, with the reason "the task waits for the join of its needs",
-writing no sign-off mark; the owner signs off once the join lands. `signOff` is the sign-off as the engine judges and
-the copy moves it: that refusal, changing nothing, else `moveOn`. `SignOffRule` states both parts over a sign-off;
-`join_wait_refused` and `sign_off_rule` hold of `signOff`, which states the engine's refusal in the copy's terms (the
-engine's own refusal is tested in Go, `workflow/signoff_join_wait_test.go`). `SignsOff`'s premise that the task stands
-with no wait holds the rule's premise, not waiting for its join (`signsOff_not_joining`), so `sign_off_moves` and
-`passHead_signOff` need no other. `Faults/SignOffBeforeJoin.lean` plants that sign-off, which moves the waiting task
-with an empty joined head, refuted, with the control after the join.
 
 `Faults/SignOffRefused.lean` plants the two refusals, refuted, with the control on a task that implements;
 `Faults/SignOffJoinedReplaces.lean` plants the joined head replacing the head the sign-off names, refuted on S4OnMain's
-merge-forward line, with the control where the pass names none.
+merge-forward line, with the control where the pass names none. The refusal of a sign-off while the task waits for the
+join of its needs (`SIGNOFF_JOIN_WAITING`) is the core's judgement (`signOffJudged`, `Step.lean`), which
+`Faults/SignOffBeforeJoin.lean` plants without and refutes; Go tests the route to it
+(`workflow/signoff_join_wait_test.go`).
 -/
 
 namespace Workflow.SignOffJoined
@@ -87,9 +77,7 @@ namespace Workflow.SignOffJoined
 open Workflow
 
 /-- The owner's sign-off of the task `t` at its last step, as the copy runs it: on a plan that attests, `t` stands
-running with no wait at its acceptance (`Accepting`), the last step place of its line, and implements nothing. Standing
-with no wait, it does not wait for the join of its needs (`signsOff_not_joining`), the premise of LEGION's rule of
-11:10:53Z: a sign-off of a task that waits for its join is refused (`signOff`, `SignOffRule`). -/
+running with no wait at its acceptance (`Accepting`), the last step place of its line, and implements nothing. -/
 def SignsOff (s : State) (t : Task) : Prop :=
   s.attests = true ∧ isStepPlace t t.«at» = true ∧ isStepPlace t (t.«at» + 1) = false ∧
     (stepAt t t.«at»).1.phase = Accepting ∧ implements t = false ∧ t.state = TaskRunning ∧ t.wait = ""
@@ -281,8 +269,10 @@ theorem sign_off_moves : SignOffMoves passAttested moveOn := by
 
 /-! ## A task that implements keeps the record before the rule -/
 
-/-- `passAttested`'s record before the rule: the head every pass names, `namedHead`, with no fallback. -/
-def passRecordedBefore (st : Stepping) (ti : Nat) : Task × Bool := Id.run do
+/-- `passAttested`'s record with `headOf` in place of `passHead`: the copy's record is `passRecordedWith passHead`
+(`passRecorded_with`), the record before the rule `passRecordedWith namedHead`, and a plant changes only `headOf`. -/
+def passRecordedWith (headOf : List Row → Task → LineStep → Row → String) (st : Stepping) (ti : Nat) : Task × Bool :=
+    Id.run do
   let mut t := st.s.tasks.getD ti default
   let lastStep := isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)
   let implemented := t.«at» == lastImplementation t
@@ -290,84 +280,43 @@ def passRecordedBefore (st : Stepping) (ti : Nat) : Task × Bool := Id.run do
   if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
-    let head := namedHead st.s.rows t step row
+    let head := headOf st.s.rows t step row
     if implemented || !implements t then
       t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
     t := { t with joinedHead := head }
     changed := true
   return (t, changed)
 
+/-- The copy's record is `passRecordedWith passHead`. -/
+theorem passRecorded_with (x : Stepping) (j : Nat) : SettleFrame.passRecorded x j = passRecordedWith passHead x j := by
+  unfold SettleFrame.passRecorded passRecordedWith
+  rfl
+
+/-- Two records whose head functions agree on the task's step and its row are one record. -/
+theorem passRecordedWith_congr {h₁ h₂ : List Row → Task → LineStep → Row → String} (x : Stepping) (j : Nat)
+    (h : h₁ x.s.rows (x.s.tasks.getD j default) (stepAt (x.s.tasks.getD j default) (x.s.tasks.getD j default).«at»).1
+        (rowAt x.s.rows (x.s.tasks.getD j default).id (x.s.tasks.getD j default).«at»
+          (stepAt (x.s.tasks.getD j default) (x.s.tasks.getD j default).«at»).1.role) =
+      h₂ x.s.rows (x.s.tasks.getD j default) (stepAt (x.s.tasks.getD j default) (x.s.tasks.getD j default).«at»).1
+        (rowAt x.s.rows (x.s.tasks.getD j default).id (x.s.tasks.getD j default).«at»
+          (stepAt (x.s.tasks.getD j default) (x.s.tasks.getD j default).«at»).1.role)) :
+    passRecordedWith h₁ x j = passRecordedWith h₂ x j := by
+  unfold passRecordedWith
+  generalize x.s.tasks.getD j default = T at h ⊢
+  dsimp only
+  rw [h]
+
 /-- A task that implements, or a pass at a step that is no acceptance, records what it recorded before the rule. -/
 theorem record_before_implements (x : Stepping) (j : Nat)
     (h : implements (x.s.tasks.getD j default) = true ∨
       ((stepAt (x.s.tasks.getD j default) (x.s.tasks.getD j default).«at»).1.phase ≠ Accepting)) :
-    SettleFrame.passRecorded x j = passRecordedBefore x j := by
-  unfold SettleFrame.passRecorded passRecordedBefore
+    SettleFrame.passRecorded x j = passRecordedWith namedHead x j := by
+  rw [passRecorded_with]
+  apply passRecordedWith_congr
   generalize x.s.tasks.getD j default = T at h ⊢
-  have hh : passHead x.s.rows T (stepAt T T.«at»).1 (rowAt x.s.rows T.id T.«at» (stepAt T T.«at»).1.role) =
-      namedHead x.s.rows T (stepAt T T.«at»).1 (rowAt x.s.rows T.id T.«at» (stepAt T T.«at»).1.role) := by
-    rcases h with h | h
-    · exact passHead_implements _ _ h
-    · simp [passHead, namedHead, h]
-  dsimp only
-  rw [hh]
-
-/-! ## A task that waits for its join (LEGION, 2026-12-19 11:10:53Z) -/
-
-/-- The code of the engine's refusal of a sign-off while the task waits for the join of its needs (`signOffRefusal`). -/
-def signOffJoinWaiting : String := "SIGNOFF_JOIN_WAITING"
-
-/-- The reason that refusal names. -/
-def joinWaitReason : String := "the task waits for the join of its needs"
-
-/-- What the owner's sign-off answers: its refusal, a code and its reason, where it refuses, and the stepping it
-leaves. -/
-structure SignOffAnswer where
-  refusal : Option (String × String)
-  st : Stepping
-
-/-- The owner's sign-off of the task at index `j`, as the engine judges it (`signOffRefusal`) and the copy moves it:
-while the task waits for the join of its needs, refused with that reason, changing nothing (no sign-off mark, no move);
-else the move on from its acceptance (`moveOn`). -/
-def signOff (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord) : SignOffAnswer :=
-  if (x.s.tasks.getD j default).wait == WaitJoin then
-    { refusal := some (signOffJoinWaiting, joinWaitReason), st := x }
-  else { refusal := none, st := moveOn x j c n w }
-
-/-- LEGION's rule over a sign-off: a sign-off of a task that waits for the join of its needs is refused with that
-reason and changes nothing; a sign-off of a task that implements nothing (`SignsOff`), its joined head known, is taken:
-it is the copy's move, which moves the task with `signOffHead` as its passed head (`SignOffMovedAt`). -/
-def SignOffRule (signOff : Stepping → Nat → Handoff → Notice → StepRecord → SignOffAnswer) : Prop :=
-  (∀ (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
-      (x.s.tasks.getD j default).wait = WaitJoin →
-      (signOff x j c n w).refusal = some (signOffJoinWaiting, joinWaitReason) ∧ (signOff x j c n w).st = x) ∧
-    (∀ (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord), j < x.s.tasks.length →
-      (x.s.tasks.map (·.id)).Nodup → SignsOff x.s (x.s.tasks.getD j default) →
-      (x.s.tasks.getD j default).joinedHead ≠ "" →
-      (signOff x j c n w).refusal = none ∧ (signOff x j c n w).st = moveOn x j c n w ∧
-        SignOffMovedAt passAttested moveOn x j c n w)
-
-/-- `SignsOff`'s task stands with no wait, so it does not wait for the join of its needs: the rule's premise. -/
-theorem signsOff_not_joining {s : State} {t : Task} (h : SignsOff s t) : t.wait ≠ WaitJoin := by
-  rw [h.2.2.2.2.2.2]; decide
-
-/-- A sign-off of a task that waits for the join of its needs is refused with that reason, and changes nothing. -/
-theorem join_wait_refused (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
-    (h : (x.s.tasks.getD j default).wait = WaitJoin) :
-    (signOff x j c n w).refusal = some (signOffJoinWaiting, joinWaitReason) ∧ (signOff x j c n w).st = x := by
-  have hc : ((x.s.tasks.getD j default).wait == WaitJoin) = true := by rw [h]; rfl
-  unfold signOff
-  rw [if_pos hc]
-  exact ⟨rfl, rfl⟩
-
-/-- The copy's sign-off meets the rule. -/
-theorem sign_off_rule : SignOffRule signOff := by
-  refine ⟨fun x j c n w h => join_wait_refused x j c n w h, fun x j c n w hj hN hT hJ => ?_⟩
-  have hc : ((x.s.tasks.getD j default).wait == WaitJoin) = false := by
-    rw [hT.2.2.2.2.2.2]; rfl
-  unfold signOff
-  rw [if_neg (by rw [hc]; exact Bool.false_ne_true)]
-  exact ⟨rfl, rfl, sign_off_moves x j c n w hj hN hT hJ⟩
+  rcases h with h | h
+  · exact passHead_implements _ _ h
+  · simp [passHead, namedHead, h]
 
 /-- info: 'Workflow.SignOffJoined.passHead_signOff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms passHead_signOff
@@ -385,11 +334,5 @@ theorem sign_off_rule : SignOffRule signOff := by
 #guard_msgs in #print axioms sign_off_moves
 /-- info: 'Workflow.SignOffJoined.record_before_implements' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms record_before_implements
-/-- info: 'Workflow.SignOffJoined.signsOff_not_joining' depends on axioms: [propext] -/
-#guard_msgs in #print axioms signsOff_not_joining
-/-- info: 'Workflow.SignOffJoined.join_wait_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms join_wait_refused
-/-- info: 'Workflow.SignOffJoined.sign_off_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms sign_off_rule
 
 end Workflow.SignOffJoined

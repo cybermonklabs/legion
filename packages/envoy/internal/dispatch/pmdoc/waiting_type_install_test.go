@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
+//nolint:paralleltest // it installs the process-wide manifest.
 func TestTheWaitingTypeContractInstallsTheStoresOfTheReleasesBesideIt(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest.
 	previous := active.Load()
 	t.Cleanup(previous.install)
 
