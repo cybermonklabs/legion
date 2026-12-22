@@ -186,9 +186,10 @@ theorem settleRound_reached {s : State} {x : Stepping} {ti : Nat} {row : Row} {b
     {c : Handoff} {n : Notice} {w : StepRecord} (h : NoNew s x) (hti : ti < x.s.tasks.length) :
     Reached s (settleRound x ti row by_ at' c n w) := by
   have hx : KeepsDone x x := NoNew.toKeeps h
-  have hT : ∀ (y : Stepping) (o : Nat), NoNew s y → NoNew s (tellRejection y (x.s.tasks.getD ti default) row o) :=
-    fun y o hy => by
-      obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_shape y (x.s.tasks.getD ti default) row o
+  have hT : ∀ (y : Stepping) (o : Nat) (b : String), NoNew s y →
+      NoNew s (tellRejection y (x.s.tasks.getD ti default) row o b) :=
+    fun y o b hy => by
+      obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_prompts y (x.s.tasks.getD ti default) row o b
       exact NoNew.same hy (by rw [hs]) (by rw [hs])
   unfold Workflow.settleRound
   dsimp only
@@ -209,9 +210,10 @@ theorem settleRound_reached {s : State} {x : Stepping} {ti : Nat} {row : Row} {b
     simp only [Workflow.clearReruns, putTask, List.length_set]; exact hti'
   repeat' split
   all_goals first
-    | exact ⟨_, hT x _ h, KeepsDone.rerunPassed (hT x _ h).toKeeps⟩
-    | exact ⟨_, hT x _ h, KeepsDone.moveOn (hT x _ h).toKeeps (DoneBefore.self _ _)⟩
-    | exact ⟨_, hT R2 _ hR, KeepsDone.roundOpens (hT R2 _ hR).toKeeps⟩
+    | exact (hT x _ _ h).reached
+    | exact ⟨_, hT x _ _ h, KeepsDone.rerunPassed (hT x _ _ h).toKeeps⟩
+    | exact ⟨_, hT x _ _ h, KeepsDone.moveOn (hT x _ _ h).toKeeps (DoneBefore.self _ _)⟩
+    | exact ⟨_, hT R2 _ _ hR, KeepsDone.roundOpens (hT R2 _ _ hR).toKeeps⟩
     | exact ⟨_, hR, KeepsDone.returnWork (KeepsDone.clearReruns hR.toKeeps) hti''⟩
     | exact ⟨_, hR, KeepsDone.returnWork hR.toKeeps hti'⟩
     | exact ⟨_, h, KeepsDone.rerunPassed hx⟩
@@ -247,16 +249,16 @@ theorem reachAt_reached {s : State} {t : Core.Time} {r : Report} {st : Stepping}
     have hP := pre_noNew hN hp
     exact ⟨_, hP, KeepsDone.returnWork (KeepsDone.clearReruns hP.toKeeps)
       (by simp only [Workflow.clearReruns, putTask, List.length_set]; rw [length_of_shape hP.2.2.1]; exact hti)⟩
-  | waitOnGitHub _ ih =>
+  | endRound _ ih =>
     obtain ⟨a, ha, hk⟩ := ih
-    exact ⟨a, ha, KeepsDone.waitOnGitHub hk⟩
+    exact ⟨a, ha, KeepsDone.endRound hk⟩
   | plain f hq hr ih =>
     obtain ⟨a, ha, hk⟩ := ih
     exact ⟨a, ha, KeepsDone.emit hk⟩
   | ite _ _ iha ihb =>
     split
-    · exact iha
-    · exact ihb
+    · exact iha ‹_›
+    · exact ihb ‹_›
 
 /-! ## The events -/
 
@@ -457,8 +459,8 @@ section
 open C5Reach
 variable {X : List Task}
 
-theorem din_holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : AllDoneIn X x.s.tasks) (ht : DoneIn X t) : AllDoneIn X (holdsStart x t mb c n).2.s.tasks := by
+theorem din_holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : AllDoneIn X x.s.tasks) (ht : DoneIn X t) : AllDoneIn X (holdsStart x t mb c reason n).2.s.tasks := by
   unfold holdsStart holdRetro awaitChildren
   dsimp only [Id.run, pure, bind]
   repeat' split
@@ -492,11 +494,11 @@ theorem din_enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reason
 
 theorem din_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : AllDoneIn X x.s.tasks) (ht : DoneIn X t) : AllDoneIn X (enter x t mb c reason n).s.tasks := by
-  have h1 : AllDoneIn X (holdsStart (forgetRunningAgent x t.id) t mb c n).2.s.tasks :=
+  have h1 : AllDoneIn X (holdsStart (forgetRunningAgent x t.id) t mb c reason n).2.s.tasks :=
     din_holdsStart (by rw [forget_tasks]; exact h) ht
   unfold enter
   simp only []
-  generalize holdsStart (forgetRunningAgent x t.id) t mb c n = q at h1 ⊢
+  generalize holdsStart (forgetRunningAgent x t.id) t mb c reason n = q at h1 ⊢
   obtain ⟨b, st'⟩ := q
   cases b <;> dsimp only [Id.run, pure, bind] at h1 ⊢
   · simp only [Bool.false_eq_true, ↓reduceIte]
@@ -528,14 +530,17 @@ theorem din_returnInputStep {p : Stepping} {t : Task} {row : Row} {c : Handoff} 
   · exact h
   · have hw : DoneIn X (returnedInput p.s i) := DoneIn.notDone (by unfold returnedInput; exact running_ne_done)
     generalize returnedInput p.s i = mv at hw ⊢
-    have h1 : AllDoneIn X (enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks i).1 mv } mv true c ""
+    generalize hL : leftFrom p (p.s.tasks.getD (taskIndex p.s.tasks i).1 default)
+      (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks i).1 default)) = L
+    have hLt : L.s.tasks = p.s.tasks := by rw [← hL]; exact (SettleFrame.same_leftFrom _ _ _).1
+    have h1 : AllDoneIn X (enter { L with s.tasks := putTask L.s.tasks (taskIndex p.s.tasks i).1 mv } mv true c ""
         default).s.tasks :=
-      din_enter (h.set hw) hw
-    generalize enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks i).1 mv } mv true c "" default
+      din_enter (by rw [hLt]; exact h.set hw) hw
+    generalize enter { L with s.tasks := putTask L.s.tasks (taskIndex p.s.tasks i).1 mv } mv true c "" default
       = P at h1 ⊢
     obtain ⟨ws, hws⟩ := markAgentWait_eq
-      { P with effects := (oweFailedFrom P.effects p.effects.length i (returnWhy p.s t row i)) }
-      p.effects.length i (returnWhy p.s t row i)
+      { P with effects := (oweFailedFrom P.effects L.effects.length i (returnWhy p.s t row i)) }
+      L.effects.length i (returnWhy p.s t row i)
     rw [hws]
     exact h1
 
@@ -585,10 +590,14 @@ theorem din_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {re
     subst hP
     simp only [Bool.false_eq_true, ↓reduceIte]
     repeat' split
+    -- The returned task is written running (Go 3b377c07), so it is done nowhere (`DoneIn.notDone`).
     all_goals repeat' (first
       | with_reducible exact h
       | with_reducible refine din_enter ?_ (DoneIn.fields (h.getD ti) rfl id)
       | with_reducible refine AllDoneIn.set ?_ (DoneIn.fields (h.getD ti) rfl id)
+      | with_reducible refine din_enter ?_ (DoneIn.notDone (by dsimp only; decide))
+      | with_reducible refine AllDoneIn.set ?_ (DoneIn.notDone (by dsimp only; decide))
+      | rw [(SettleFrame.same_leftFrom _ _ _).1]
       | simp only [emit_tasks, putTask])
   · simp only [↓reduceIte]
     split <;> (try simp only [emit_tasks]) <;> exact hr
@@ -597,21 +606,23 @@ theorem din_clearReruns {st : Stepping} {ti : Nat} (h : AllDoneIn X st.s.tasks) 
     AllDoneIn X (clearReruns st ti).s.tasks :=
   h.set (DoneIn.fields (h.getD ti) rfl id)
 
-set_option maxHeartbeats 1000000 in
-theorem din_resetApproval {st : Stepping} {ti : Nat} {why : String} {stale : List Int64}
-    (h : AllDoneIn X st.s.tasks) : AllDoneIn X (resetApproval st ti why stale).s.tasks := by
-  unfold resetApproval
-  dsimp only [Id.run, pure, bind]
-  split
+theorem din_resetApproval {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : AllDoneIn X st.s.tasks) : AllDoneIn X (resetApproval st ti why stale newCommit).s.tasks := by
+  rcases Rows.resetApproval_tasks st ti why stale newCommit with hr | hr <;> rw [hr]
   · exact h
-  · split <;> simp only [Rows.tellMerger_tasks, Rows.oweRerun_tasks] <;>
-      exact h.set (DoneIn.fields (h.getD ti) rfl id)
+  · exact h.set (DoneIn.fields (h.getD ti) rfl id)
 
 theorem din_resetOn {st : Stepping} {ti : Nat} {o : OwnEvent} (h : AllDoneIn X st.s.tasks) :
     AllDoneIn X (resetOn st ti o).s.tasks := by
   unfold resetOn
   split
-  · exact din_resetApproval h
+  · dsimp only
+    split
+    · exact din_resetApproval h
+    · split
+      · rw [Rows.rerunAgain_tasks]
+        exact h.set (DoneIn.fields (h.getD ti) rfl id)
+      · exact h
   · exact h
 
 set_option maxHeartbeats 1000000 in
@@ -682,24 +693,21 @@ end
 
 set_option maxHeartbeats 1000000 in
 /-- S3: the round after a pull-request event settles from a stepping that made no task done since the step's input
-(`settleRound_reached`), then its wait on GitHub, or at a read of GitHub's merge state the end of its obligation alone
-(`endRound`), writes no task. -/
+(`settleRound_reached`), then its obligation ends (`endRound`; 4acf7572 deleted the round's own read of GitHub's merge
+state), and writes no task. -/
 theorem roundAfter_doneSince {s : State} {y : Stepping} {ti : Nat} {by_ : String} (h : NoNew s y)
     (hti : ti < y.s.tasks.length) : DoneSince s (roundAfter y ti by_) := by
-  have hT : ∀ z : Stepping, Reached s z →
-      DoneSince s (if (by_ == CauseMergeState) = true then endRound z ti else waitOnGitHub z ti) := by
-    intro z ⟨a, ha, hk⟩
-    split
-    · exact ha.keeps (KeepsDone.endRound hk)
-    · exact ha.keeps (KeepsDone.waitOnGitHub hk)
+  have hT : ∀ z : Stepping, Reached s z → DoneSince s (endRound z ti) :=
+    fun _ ⟨_, ha, hk⟩ => ha.keeps (KeepsDone.endRound hk)
   unfold roundAfter
   dsimp only [Id.run]
   split
   · split <;> exact hT _ (settleRound_reached (NoNew.same h rfl rfl) hti)
   · exact hT _ h.reached
 
-/-- S3: the widened `pull_request` event: the review event or the change, then the round, which a passed task on main
-skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+/-- S3: the widened `pull_request` event: nothing at a fact only the round reads where no round stands or is held
+(`roundOnly`), else the review event or the change, then the round, which a passed task on main skips (`roundEvent`'s
+guard, LEGION 2026-12-17 22:52Z). -/
 theorem doneOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hN : (s.tasks.map (·.id)).Nodup) :
     DoneOut s (roundEvent s t p) := by
   have h0 : NoNew s { s, effects := [], «at» := t } := NoNew.refl hN [] t
@@ -711,6 +719,8 @@ theorem doneOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (h
   · rename_i hf
     have hfound : (taskIndex s.tasks p.task).2 = true := by simpa using hf
     have hti : (taskIndex s.tasks p.task).1 < s.tasks.length := (taskIndex_found_proof hfound).1
+    split
+    · exact doneOut_same hN []
     split
     · exact doneOut_pullRequestEvent _ _ _ hN
     · try dsimp only
@@ -799,9 +809,10 @@ theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
   by_cases h8 : (e.kind == EventSettle) = true
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
-    exact doneOut_keeps (NoNew.refl hN [] _) (KeepsDone.returnLacking (KeepsDone.joinCarried
-      (KeepsDone.releaseHeldRetro (KeepsDone.endOverRuns (KeepsDone.settleAttestations
-        (KeepsDone.releaseVerifying (KeepsDone.refl _ hN)))))))
+    exact doneOut_keeps (NoNew.refl hN [] _) (KeepsDone.returnLacking (Rows.oweCarriedReruns_induct _
+      (KeepsDone.joinCarried (KeepsDone.releaseHeldRetro (KeepsDone.endOverRuns
+        (KeepsDone.settleAttestations (KeepsDone.releaseVerifying (KeepsDone.refl _ hN))))))
+      (fun _ _ _ hx => KeepsDone.oweRerun hx)))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

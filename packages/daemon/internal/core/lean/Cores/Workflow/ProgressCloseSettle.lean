@@ -222,7 +222,7 @@ theorem taskOf_mem {tasks : List Task} (hN : (tasks.map (·.id)).Nodup) {u : Tas
 /-- A need of a task of the state, and an implementation input, does not merge. -/
 theorem input_not_merges {s : State} (hI : Inv s) {t u : Task} (ht : t ∈ s.tasks) (hu : u ∈ s.tasks)
     (h : u.id ∈ t.needs ++ implementationInputs s.tasks t) : merges u = false := by
-  have hM := hI.1.2.2.2.2.1
+  have hM := hI.1.2.2.2.2.1.1
   obtain ⟨rank, hrank⟩ := hI.1.2.2.2.1
   cases hmu : merges u
   · rfl

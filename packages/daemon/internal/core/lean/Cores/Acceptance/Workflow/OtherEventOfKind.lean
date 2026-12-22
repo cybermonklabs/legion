@@ -60,7 +60,9 @@ theorem old_holds : ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup
     ∃ R A B C D : Stepping,
       VerifyingReleased { s, effects := [], «at» := t } R ∧
       AttestationsRepeated R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ plant s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) := by
+        JoinedAgain C D ∧
+        plant s (NewSettle t) =
+          ((returnLacking (oweCarriedReruns D)).s, (returnLacking (oweCarriedReruns D)).effects) := by
   intro s t hN
   rw [plant_other fun h => junk_ne t h.2]
   exact settle_passes_step.at_newSettle s t hN
@@ -79,7 +81,9 @@ theorem refutes : ¬ SettlePassesAt plant := by
     decide +kernel
   obtain ⟨-, hDo⟩ := later_effects hK rfl hB hC hD hfin
   have hDa : D.s.attests = false := (later_attests hK rfl hB hC hD hfin).trans rfl
-  rw [returnLacking_not_attests hDa, plant_at] at hS
+  have hO : oweCarriedReruns D = D :=
+    Rows.oweCarriedReruns_of_none D (by rw [later_tasks hK rfl hB hC hD hfin]; decide +kernel)
+  rw [hO, returnLacking_not_attests hDa, plant_at] at hS
   have ho : ([] : List Owed) = D.s.owed := congrArg (fun p => p.1.owed) hS
   rw [hDo] at ho
   exact absurd ho (by decide +kernel)
