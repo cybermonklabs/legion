@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // readSpellingPath is the path a read's spelling names in the lines it logs and to a request's run
@@ -120,11 +121,12 @@ func (s *Service) spellRead(ctx context.Context, artifactID string, tree *pmdoc.
 // readSpellingSource is what a read's spelling of artifactID reads before it takes its place, in
 // one statement on a connection of the service's pool, which the query returns before it answers:
 // the document's issue key, "" for a project document, which its lines name, and its latest stored
-// version's markdown, "" for a document with none, which seeds its tree.
+// version's text (versions.TextOf, which reads a delta row's chain), "" for a document with none
+// or whose latest version is a file, which seeds its tree.
 func (s *Service) readSpellingSource(ctx context.Context, artifactID string) (issue, latest string, err error) {
 	err = s.store.Pool.QueryRow(ctx, `
 		select coalesce(a.issue_key, ''),
-			coalesce((select v.markdown from artifact_versions v where v.artifact_id = a.id
+			coalesce((select `+versions.TextOf("v")+` from artifact_versions v where v.artifact_id = a.id
 				order by v.number desc limit 1), '')
 		from artifacts a where a.id = $1
 	`, artifactID).Scan(&issue, &latest)

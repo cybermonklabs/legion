@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -220,12 +221,12 @@ func (st *settlement) endWatch() {
 	st.watch.end()
 }
 
-// latestStoredVersion is artifactID's latest stored version's number and markdown, read on a
-// pooled connection returned before it answers, for a write that holds no lock: -1 and "" for a
-// document with no version.
+// latestStoredVersion is artifactID's latest stored version's number and text (versions.TextOf,
+// which reads a delta row's chain, "" for a file), read on a pooled connection returned before it
+// answers, for a write that holds no lock: -1 and "" for a document with no version.
 func (s *Service) latestStoredVersion(ctx context.Context, artifactID string) (number int, markdown string, err error) {
 	err = s.store.Pool.QueryRow(ctx, `
-		select v.number, v.markdown from artifact_versions v where v.artifact_id = $1
+		select v.number, coalesce(`+versions.TextOf("v")+`, '') from artifact_versions v where v.artifact_id = $1
 		order by v.number desc limit 1
 	`, artifactID).Scan(&number, &markdown)
 	if err != nil {

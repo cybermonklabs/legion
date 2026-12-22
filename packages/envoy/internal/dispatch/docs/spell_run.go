@@ -78,6 +78,10 @@ type spellRun struct {
 	// vector it holds, where the build before its lock found that the write's update in this
 	// build's own form would pass the decode cap there (Service.foreseeDecodeCap).
 	foreseen map[string]foreseenForm
+	// measured is, by rendering, the size the run measured of it (spellRun.measure), so the try
+	// under the lock weighs what the build before it weighed without measuring it again.
+	measuredMu sync.Mutex
+	measured   map[string]pmdoc.DocumentSize
 
 	// locked says a lock is held for the run: a request's try, from its start to its end, and a
 	// settlement's transaction from its owner lock on. It is read by searches on other
@@ -299,6 +303,25 @@ func (r *spellRun) spell(ctx context.Context, artifactID, path string, form pmdo
 func (r *spellRun) use(ctx context.Context, index int) {
 	r.used = append(r.used, index)
 	r.spelled[index].issue = issueOf(ctx, r.spelled[index].artifactID)
+}
+
+// measure is pmdoc.MeasureDocument of markdown, made once in r: a measure made under the lock
+// takes the build's before it where the rendering is the same.
+func (r *spellRun) measure(markdown string) pmdoc.DocumentSize {
+	r.measuredMu.Lock()
+	size, ok := r.measured[markdown]
+	r.measuredMu.Unlock()
+	if ok {
+		return size
+	}
+	size = pmdoc.MeasureDocument(markdown)
+	r.measuredMu.Lock()
+	if r.measured == nil {
+		r.measured = make(map[string]pmdoc.DocumentSize)
+	}
+	r.measured[markdown] = size
+	r.measuredMu.Unlock()
+	return size
 }
 
 // lookup is the spelling r made of tree in form, and its index in r.spelled. A tree that differs

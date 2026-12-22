@@ -47,6 +47,21 @@ func (w writeSearches) memo() *pmdoc.Spellings {
 	return &pmdoc.Spellings{}
 }
 
+// weighRendering is weighRendering of before and after, each measure made once in the write's run
+// (spellRun.measure), so a seed the build before the lock weighed is not measured again under it.
+func (w writeSearches) weighRendering(before, after string) error {
+	return weigh(w.renderingOf(before), w.renderingOf(after))
+}
+
+// renderingOf is renderingOf(markdown), measured through the write's run where one holds it.
+func (w writeSearches) renderingOf(markdown string) rendering {
+	run := spellRunFrom(w.ctx)
+	if run == nil {
+		return renderingOf(markdown)
+	}
+	return rendering{bytes: len(markdown), measured: func() pmdoc.DocumentSize { return run.measure(markdown) }}
+}
+
 // stampFresh gives each block of tree that carries no id one minted through the write's memo, the
 // same on each try of the write. The memo answers a tree equal to one it stamped with the same
 // ids, so two equal blocks given fresh ids in one try would share them: each stamp is keyed by its

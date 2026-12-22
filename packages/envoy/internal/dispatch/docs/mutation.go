@@ -1332,7 +1332,8 @@ func (s *Service) seedInForm(ctx context.Context, artifactID, path string, tree 
 	if spelling.Fitted {
 		plain = spelling.Unbound
 	}
-	refusal := weighRendering("", plain)
+	weighs := s.searchesOf(ctx)
+	refusal := weighs.weighRendering("", plain)
 	if refusal == nil {
 		return seeded, form, spelling.Losses, nil
 	}
@@ -1340,12 +1341,12 @@ func (s *Service) seedInForm(ctx context.Context, artifactID, path string, tree 
 	if err != nil {
 		return renderedTree{}, form, nil, refusal
 	}
-	if err := weighRendering("", base); err != nil {
+	if err := weighs.weighRendering("", base); err != nil {
 		return renderedTree{}, form, nil, err
 	}
 	form = within
 	// A spelling the bound did not bring within is the one just refused.
-	if spelling.Fitted && weighRendering("", seeded.markdown) == nil {
+	if spelling.Fitted && weighs.weighRendering("", seeded.markdown) == nil {
 		return seeded, form, spelling.Losses, nil
 	}
 	if !pmdoc.BaseFormDiffers(tree) {
@@ -1355,7 +1356,7 @@ func (s *Service) seedInForm(ctx context.Context, artifactID, path string, tree 
 	if seeded, spelling, err = s.spelledSeed(ctx, artifactID, path, form, tree); err != nil {
 		return renderedTree{}, form, nil, err
 	}
-	if err := weighRendering("", seeded.markdown); err != nil {
+	if err := weighs.weighRendering("", seeded.markdown); err != nil {
 		return renderedTree{}, form, nil, err
 	}
 	return seeded, form, spelling.Losses, nil
