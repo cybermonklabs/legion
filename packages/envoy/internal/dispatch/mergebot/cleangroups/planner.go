@@ -5,9 +5,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"path"
 	"slices"
-	"strings"
 	"sync"
 
 	"golang.org/x/sync/errgroup"
@@ -365,10 +363,13 @@ func (p *planner) probeHead(ctx context.Context, i int) error {
 	}
 	mergeBase := forks[0]
 	if lower.Number == 0 {
-		if p.forks[i][0], err = p.syntheticFork(ctx, c, mergeBase); err != nil {
+		bf, err := p.syntheticFork(ctx, c, mergeBase)
+		if err != nil {
 			return err
 		}
-		mergeBase = p.forks[i][0]
+		if bf != "" {
+			mergeBase, p.forks[i][0] = bf, bf
+		}
 	} else {
 		m, err := p.stackMergeBase(ctx, i, lower, mergeBase)
 		if err != nil {
@@ -444,7 +445,7 @@ func (p *planner) stackOnBase(ctx context.Context, i int) (Merge, error) {
 
 func (p *planner) syntheticFork(ctx context.Context, c Candidate, mainFork string) (string, error) {
 	if p.in.Base == p.in.Main {
-		return mainFork, nil
+		return "", nil
 	}
 	forks, err := p.git.ForkPoints(ctx, p.in.Base, c.Head)
 	if err != nil {
@@ -459,7 +460,7 @@ func (p *planner) syntheticFork(ctx context.Context, c Candidate, mainFork strin
 			return forks[0], nil
 		}
 	}
-	return mainFork, nil
+	return "", nil
 }
 
 // Fold the lower fork points rather than crediting the upper with their changes. If that
@@ -473,7 +474,8 @@ func (p *planner) stackMergeBase(ctx context.Context, i int, lower Landed, fork 
 	if len(mainForks) != 1 {
 		return Merge{}, nil
 	}
-	upstream, err := p.syntheticFork(ctx, c, mainForks[0])
+	mainFork := mainForks[0]
+	bf, err := p.syntheticFork(ctx, c, mainFork)
 	if err != nil {
 		return Merge{}, err
 	}
@@ -481,31 +483,25 @@ func (p *planner) stackMergeBase(ctx context.Context, i int, lower Landed, fork 
 	if err != nil {
 		return Merge{}, err
 	}
-	if p.stackAnc[i].empty() && upstream != mainForks[0] {
-		stillLanded, err := p.sameLandedChanges(ctx, upstream, tips)
-		if err != nil {
-			return Merge{}, fmt.Errorf("check #%d's landed layers against the synthetic fork point: %w", c.Number, err)
-		}
-		if stillLanded {
-			return Merge{Tree: upstream}, nil
-		}
+	if bf != "" {
+		return p.foldSyntheticStack(ctx, c.Number, mainFork, bf, tips)
 	}
 	if len(tips) == 1 {
-		holds, err := p.git.Contains(ctx, tips[0].Head, upstream)
+		holds, err := p.git.Contains(ctx, tips[0].Head, mainFork)
 		if err != nil {
 			return Merge{}, fmt.Errorf("check #%d's lower fork point: %w", c.Number, err)
 		}
 		if holds {
 			return Merge{Tree: tips[0].Head}, nil
 		}
-		base, err := p.git.ForkPoints(ctx, upstream, tips[0].Head)
+		base, err := p.git.ForkPoints(ctx, mainFork, tips[0].Head)
 		if err != nil {
 			return Merge{}, fmt.Errorf("find #%d's lower fork point from upstream: %w", c.Number, err)
 		}
 		if len(base) != 1 {
 			return Merge{}, nil
 		}
-		m, err := p.chainMerge(ctx, upstream, tips[0].Head, base[0])
+		m, err := p.chainMerge(ctx, mainFork, tips[0].Head, base[0])
 		if err != nil {
 			return Merge{}, fmt.Errorf("merge #%d's lower layer onto its upstream fork: %w", c.Number, err)
 		}
@@ -514,7 +510,7 @@ func (p *planner) stackMergeBase(ctx context.Context, i int, lower Landed, fork 
 	bases := make([]string, len(tips))
 	foldBase := ""
 	for k, tip := range tips {
-		points, err := p.git.ForkPoints(ctx, mainForks[0], tip.Head)
+		points, err := p.git.ForkPoints(ctx, mainFork, tip.Head)
 		if err != nil {
 			return Merge{}, fmt.Errorf("find #%d's lower layer #%d fork point from main: %w", c.Number, tip.Number, err)
 		}
@@ -525,7 +521,7 @@ func (p *planner) stackMergeBase(ctx context.Context, i int, lower Landed, fork 
 		switch {
 		case foldBase == "":
 			foldBase = points[0]
-		case foldBase == points[0] || foldBase == mainForks[0]:
+		case foldBase == points[0] || foldBase == mainFork:
 		default:
 			holds, err := p.git.Contains(ctx, points[0], foldBase)
 			if err != nil {
@@ -537,16 +533,28 @@ func (p *planner) stackMergeBase(ctx context.Context, i int, lower Landed, fork 
 				return Merge{}, fmt.Errorf("order #%d's lower fork points: %w", c.Number, err)
 			} else if !holds {
 				// The upper's main fork contains both sides of the default branch.
-				foldBase = mainForks[0]
+				foldBase = mainFork
 			}
 		}
 	}
-	onto := foldBase
-	var merged Merge
+	merged, err := p.foldLowers(ctx, c.Number, foldBase, tips, bases)
+	if err != nil || !merged.Clean() || foldBase == mainFork {
+		return merged, err
+	}
+	merged, err = p.git.MergeTrees(ctx, foldBase, mainFork, merged.Tree)
+	if err != nil {
+		return Merge{}, fmt.Errorf("normalize #%d's folded lower layers onto its main fork: %w", c.Number, err)
+	}
+	return merged, nil
+}
+
+func (p *planner) foldLowers(ctx context.Context, number int, onto string, tips []Landed, bases []string) (Merge, error) {
+	merged := Merge{Tree: onto}
 	for k, tip := range tips {
+		var err error
 		merged, err = p.chainMerge(ctx, onto, tip.Head, bases[k])
 		if err != nil {
-			return Merge{}, fmt.Errorf("fold lower layer #%d into #%d's merge base: %w", tip.Number, c.Number, err)
+			return Merge{}, fmt.Errorf("fold lower layer #%d into #%d's merge base: %w", tip.Number, number, err)
 		}
 		if !merged.Clean() {
 			return merged, nil
@@ -554,14 +562,8 @@ func (p *planner) stackMergeBase(ctx context.Context, i int, lower Landed, fork 
 		if k+1 < len(tips) {
 			onto, err = p.git.Commit(ctx, onto, merged.Tree, tip.Number, tip.Head)
 			if err != nil {
-				return Merge{}, fmt.Errorf("commit lower layer #%d for #%d's merge base: %w", tip.Number, c.Number, err)
+				return Merge{}, fmt.Errorf("commit lower layer #%d for #%d's merge base: %w", tip.Number, number, err)
 			}
-		}
-	}
-	if foldBase != upstream {
-		merged, err = p.git.MergeTrees(ctx, foldBase, upstream, merged.Tree)
-		if err != nil {
-			return Merge{}, fmt.Errorf("normalize #%d's folded lower layers onto its upstream fork: %w", c.Number, err)
 		}
 	}
 	return merged, nil
@@ -614,34 +616,66 @@ nextHead:
 	return tips, nil
 }
 
-// A landed layer is represented by content, not ancestry. If the tree of the synthetic fork
-// and the current base agree around every lower change, the fork already represents those
-// changes, including any subsequent squash that amended them before the upper merged it.
-func (p *planner) sameLandedChanges(ctx context.Context, fork string, tips []Landed) (bool, error) {
-	if fork == p.in.Base {
-		return true, nil
-	}
-	advanced, err := p.git.Changes(ctx, fork, p.in.Base)
-	if err != nil || len(advanced) == 0 {
-		return err == nil, err
-	}
+func (p *planner) foldSyntheticStack(ctx context.Context, number int, mainFork, fork string, tips []Landed) (Merge, error) {
+	var prefix []Squash
+	readPrefix := false
+	pending := tips[:0]
+	var bases []string
 	for _, tip := range tips {
-		points, err := p.git.ForkPoints(ctx, fork, tip.Head)
-		if err != nil || len(points) != 1 {
-			return false, err
+		holds, err := p.git.Contains(ctx, fork, tip.Head)
+		if err != nil {
+			return Merge{}, fmt.Errorf("check #%d's synthetic fork against lower layer #%d: %w", number, tip.Number, err)
 		}
-		lower, err := p.git.Changes(ctx, points[0], tip.Head)
+		if holds {
+			continue
+		}
+		if landed, ok := p.landed[tip.Number]; ok {
+			if fork == p.in.Base {
+				continue
+			}
+			if !readPrefix {
+				prefix, err = p.git.Squashes(ctx, mainFork, fork)
+				if err != nil {
+					return Merge{}, fmt.Errorf("list the squashes in #%d's synthetic fork: %w", number, err)
+				}
+				readPrefix = true
+			}
+			holds, err := p.replayedIn(ctx, mainFork, landed.Head, prefix)
+			if err != nil {
+				return Merge{}, fmt.Errorf("check the squash of lower layer #%d in #%d's synthetic fork: %w", tip.Number, number, err)
+			}
+			if holds {
+				continue
+			}
+		}
+		points, err := p.git.ForkPoints(ctx, fork, tip.Head)
+		if err != nil {
+			return Merge{}, fmt.Errorf("find #%d's lower layer #%d fork point from the synthetic base: %w", number, tip.Number, err)
+		}
+		if len(points) != 1 {
+			return Merge{}, nil
+		}
+		pending = append(pending, tip)
+		bases = append(bases, points[0])
+	}
+	return p.foldLowers(ctx, number, fork, pending, bases)
+}
+
+// A squash does not preserve the lower head's ancestry. Require an exact replay in the
+// shared prefix before treating a lower introduced by squash as present at that fork.
+func (p *planner) replayedIn(ctx context.Context, mainFork, head string, prefix []Squash) (bool, error) {
+	forks, err := p.git.ForkPoints(ctx, mainFork, head)
+	if err != nil || len(forks) != 1 {
+		return false, err
+	}
+	for _, step := range prefix {
+		m, err := p.chainMerge(ctx, step.Parent, head, forks[0])
 		if err != nil {
 			return false, err
 		}
-		for _, a := range advanced {
-			for _, b := range lower {
-				if a.Path == b.Path || strings.HasPrefix(a.Path, b.Path+"/") || strings.HasPrefix(b.Path, a.Path+"/") ||
-					(path.Dir(a.Path) != "." && path.Dir(a.Path) == path.Dir(b.Path)) {
-					return false, nil
-				}
-			}
+		if m.Clean() && m.Tree == step.Tree {
+			return true, nil
 		}
 	}
-	return true, nil
+	return false, nil
 }

@@ -88,7 +88,7 @@ func (r *Repository) Close() error {
 // Git reads promisor remotes from repository config, not the object store. Do not copy
 // unrelated remotes or any clone setting that can change a merge.
 func (r *Repository) copyPromisors(ctx context.Context) error {
-	out, err := runGit(ctx, r.dir, gitEnvironment, nil, "config", "--local", "--null", "--get-regexp",
+	out, err := runGit(ctx, r.dir, gitEnvironment, nil, "config", "--local", "--includes", "--null", "--get-regexp",
 		`^(extensions\.partialclone|core\.repositoryformatversion|remote\..*\.(url|promisor|partialclonefilter))$`)
 	if exitOne(err) {
 		return nil
@@ -104,7 +104,7 @@ func (r *Repository) copyPromisors(ctx context.Context) error {
 		case key == "extensions.partialclone" && value != "":
 			promisors["remote."+value] = true
 		case strings.HasSuffix(key, ".promisor"):
-			enabled, err := runGit(ctx, r.dir, gitEnvironment, nil, "config", "--local", "--type=bool", "--get", "--", key)
+			enabled, err := runGit(ctx, r.dir, gitEnvironment, nil, "config", "--local", "--includes", "--type=bool", "--get", "--", key)
 			if err != nil {
 				return fmt.Errorf("read whether %s is enabled: %w", key, err)
 			}
@@ -273,6 +273,23 @@ func (r *Repository) Unique(ctx context.Context, commit, base string) ([]string,
 		return nil, err
 	}
 	return strings.Fields(string(out)), nil
+}
+
+func (r *Repository) Squashes(ctx context.Context, base, head string) ([]Squash, error) {
+	out, err := r.run(ctx, nil, "log", "--first-parent", "--min-parents=1", "--max-parents=1", "--format=%P %T",
+		"--end-of-options", head, "^"+base, "--")
+	if err != nil {
+		return nil, err
+	}
+	ids := strings.Fields(string(out))
+	if len(ids)%2 != 0 {
+		return nil, fmt.Errorf("git log returned an incomplete parent and tree")
+	}
+	squashes := make([]Squash, 0, len(ids)/2)
+	for j := 0; j < len(ids); j += 2 {
+		squashes = append(squashes, Squash{Parent: ids[j], Tree: ids[j+1]})
+	}
+	return squashes, nil
 }
 
 // Contains reports whether ancestor is commit or one of its ancestors.

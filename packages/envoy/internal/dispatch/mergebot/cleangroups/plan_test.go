@@ -161,6 +161,10 @@ func (f *fakeGit) Contains(_ context.Context, commit, ancestor string) (bool, er
 	return true, nil
 }
 
+func (*fakeGit) Squashes(context.Context, string, string) ([]Squash, error) {
+	return nil, nil
+}
+
 func (f *fakeGit) Commit(_ context.Context, parent, tree string, number int, head string) (string, error) {
 	return setID("c", numbersOf(tree)), nil
 }

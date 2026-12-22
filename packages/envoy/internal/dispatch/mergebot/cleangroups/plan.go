@@ -97,9 +97,16 @@ type Git interface {
 	Unique(ctx context.Context, commit, base string) ([]string, error)
 	// Contains reports whether ancestor is commit or one of its ancestors.
 	Contains(ctx context.Context, commit, ancestor string) (bool, error)
+	// Squashes lists the single-parent commits on head's first-parent history since base.
+	Squashes(ctx context.Context, base, head string) ([]Squash, error)
 	// Commit writes tree as a commit whose one parent is parent, for the candidate number at
 	// head, and answers it.
 	Commit(ctx context.Context, parent, tree string, number int, head string) (string, error)
+}
+
+type Squash struct {
+	Parent string
+	Tree   string
 }
 
 // DefaultMigrations is Options.Migrations where it is nil: a file whose name starts with a
@@ -281,9 +288,9 @@ type Status struct {
 //
 //  1. Held candidates and candidates based on branches outside the train do not ride.
 //     For a candidate on the default branch, start with its unique fork point from Main.
-//     On a synthetic base, use a newer shared fork point that contains it, when there is one.
-//     For a stack layer, measure its change from the combined lower layers and any newer
-//     upstream commits it merged. Lower layers already squashed into Base are not dependencies.
+//     On a synthetic base, start at a newer shared fork that contains the main fork, if one
+//     exists. Include lower layers not yet represented there when measuring a stack layer's
+//     change. Lower layers already squashed into Base are not dependencies.
 //     Candidates with a base conflict or an unresolved dependency ride no round.
 //  2. Use changed paths to filter pairs. Probe pairs sharing a file or a file/directory
 //     prefix; use the stack merge base for immediate layers and omit more distant pairs in

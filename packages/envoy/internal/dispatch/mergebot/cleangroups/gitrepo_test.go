@@ -70,6 +70,12 @@ func (r *repo) commit(files map[string]*string, parents ...string) string {
 	return r.git(env, "", append(args, r.git(env, "", "write-tree"))...)
 }
 
+func (r *repo) squash(head, parent string) string {
+	r.t.Helper()
+	tree := r.git(nil, "", "rev-parse", head+"^{tree}")
+	return r.git(nil, "", "commit-tree", tree, "-p", parent, "-m", "synthetic squash")
+}
+
 const lines = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n"
 
 type countingGit struct {
@@ -627,24 +633,53 @@ func TestAnUpperLayerCanRevertEitherIndependentLowerHead(t *testing.T) {
 func TestALandedStackLayerUsesTheSyntheticForkBeforeAnUnrelatedSquash(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
-	main := r.commit(map[string]*string{"f": new("main\n")})
-	lo := r.commit(map[string]*string{"f": new("lower\n")}, main)
-	mid := r.commit(map[string]*string{"f": new("amended\n")}, lo)
-	c1 := r.commit(map[string]*string{"f": new("lower\n")}, main)
-	c2 := r.commit(map[string]*string{"f": new("amended\n")}, c1)
-	c3 := r.commit(map[string]*string{"other": new("keep me\n")}, c2)
-	upper := r.commit(map[string]*string{"f": new("upper\n")}, lo, c2)
+	main := r.commit(map[string]*string{"src/f": new("main\n")})
+	lo := r.commit(map[string]*string{"src/f": new("lower\n")}, main)
+	mid := r.commit(map[string]*string{"src/f": new("amended\n")}, lo)
+	c1 := r.squash(lo, main)
+	c2 := r.squash(mid, c1)
+	c3 := r.commit(map[string]*string{"src/g": new("keep me\n")}, c2)
+	upper := r.commit(map[string]*string{"src/f": new("upper\n")}, lo, c2)
 	got, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: c3, DefaultBranch: "main",
 		Landed:     []Landed{{Number: 1, Head: lo, HeadBranch: "lower"}, {Number: 2, Head: mid}},
-		Candidates: []Candidate{{Number: 3, Head: upper, BaseBranch: "lower"}},
+		Candidates: []Candidate{{Number: 4, Head: upper, BaseBranch: "lower"}},
 	}, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := statusOf(t, got, 3); s.Class != ClassRound1 {
-		t.Fatalf("status %+v; want a clean merge over the synthetic fork", s)
+	if s := statusOf(t, got, 4); s.Class != ClassRound1 {
+		t.Fatalf("status %+v; want a clean merge over the synthetic fork even when the new file shares the directory", s)
 	}
-	for file, want := range map[string]string{"f": "upper", "other": "keep me"} {
+	for file, want := range map[string]string{"src/f": "upper", "src/g": "keep me"} {
+		if content := r.git(nil, "", "cat-file", "-p", got.Chain.Tree+":"+file); content != want {
+			t.Errorf("%s: got %q, want %q", file, content, want)
+		}
+	}
+}
+
+func TestAStackLayerDoesNotRestoreAChangeRevertedAfterItsSyntheticFork(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	main := r.commit(map[string]*string{"f": new("main\n")})
+	pre := r.commit(map[string]*string{"unrelated": new("first\n")}, main)
+	c1 := r.squash(pre, main)
+	lower := r.commit(map[string]*string{"f": new("lower\n")}, main)
+	c2 := r.commit(map[string]*string{"f": new("lower\n")}, c1)
+	revert := r.commit(map[string]*string{"f": new("main\n"), "z": new("show advance\n")}, lower)
+	c3 := r.commit(map[string]*string{"f": new("main\n"), "z": new("show advance\n")}, c2)
+	combined := r.commit(map[string]*string{"unrelated": new("first\n")}, lower, c1)
+	upper := r.commit(map[string]*string{"own": new("approved\n")}, combined)
+	got, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: c3, DefaultBranch: "main",
+		Landed:     []Landed{{Number: 1, Head: pre}, {Number: 2, Head: lower, HeadBranch: "lower"}, {Number: 3, Head: revert}},
+		Candidates: []Candidate{{Number: 4, Head: upper, BaseBranch: "lower"}},
+	}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := statusOf(t, got, 4); s.Class != ClassRound1 {
+		t.Fatalf("status %+v; want a clean merge", s)
+	}
+	for file, want := range map[string]string{"f": "main", "z": "show advance", "own": "approved"} {
 		if content := r.git(nil, "", "cat-file", "-p", got.Chain.Tree+":"+file); content != want {
 			t.Errorf("%s: got %q, want %q", file, content, want)
 		}
@@ -660,27 +695,45 @@ func TestProbeCanFetchMissingBlobsFromALocalPromisor(t *testing.T) {
 	origin.git(nil, "", "update-ref", "refs/heads/main", main)
 	origin.git(nil, "", "update-ref", "refs/heads/candidate", head)
 	origin.git(nil, "", "config", "uploadpack.allowFilter", "true")
-	clone := &repo{t: t, dir: t.TempDir(), env: origin.env}
-	clone.git(nil, "", "clone", "--quiet", "--no-checkout", "--filter=blob:none", "file://"+origin.dir, ".")
-	blob := origin.git(nil, "", "rev-parse", root+":f")
-	cmd := exec.Command("git", "cat-file", "--batch-check")
-	cmd.Dir = clone.dir
-	cmd.Env = append(slices.Clone(clone.env), "GIT_NO_LAZY_FETCH=1")
-	cmd.Stdin = strings.NewReader(blob + "\n" + root + "\n")
-	out, err := cmd.Output()
-	if err != nil || !strings.HasPrefix(string(out), blob+" missing\n"+root+" commit ") {
-		t.Fatalf("blobless control returned %q, %v; want missing blob and present commit", out, err)
-	}
-	got, err := Plan(t.Context(), openRepo(t, clone), Input{Main: main, Base: main, Candidates: []Candidate{{Number: 1, Head: head}}}, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s := statusOf(t, got, 1); s.Class != ClassRound1 {
-		t.Fatalf("status %+v; want the candidate to merge in the partial clone", s)
-	}
-	want := strings.TrimSpace(strings.NewReplacer("one", "MAIN", "ten", "HEAD").Replace(lines))
-	if content := clone.git(nil, "", "cat-file", "-p", got.Chain.Tree+":f"); content != want {
-		t.Errorf("merged file %q, want %q", content, want)
+	for _, mode := range []string{"local config", "included config"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			clone := &repo{t: t, dir: t.TempDir(), env: origin.env}
+			clone.git(nil, "", "clone", "--quiet", "--no-checkout", "--filter=blob:none", "file://"+origin.dir, ".")
+			if mode == "included config" {
+				config := filepath.Join(clone.dir, ".git", "promisor.conf")
+				for _, field := range []string{"url", "promisor", "partialclonefilter"} {
+					key := "remote.origin." + field
+					value := clone.git(nil, "", "config", "--local", "--get", key)
+					clone.git(nil, "", "config", "--file", config, key, value)
+				}
+				clone.git(nil, "", "config", "--local", "--remove-section", "remote.origin")
+				clone.git(nil, "", "config", "--local", "include.path", "promisor.conf")
+				if value := clone.git(nil, "", "config", "--local", "--includes", "--get", "remote.origin.promisor"); value != "true" {
+					t.Fatalf("included remote.origin.promisor is %q, want true", value)
+				}
+			}
+			blob := origin.git(nil, "", "rev-parse", root+":f")
+			cmd := exec.Command("git", "cat-file", "--batch-check")
+			cmd.Dir = clone.dir
+			cmd.Env = append(slices.Clone(clone.env), "GIT_NO_LAZY_FETCH=1")
+			cmd.Stdin = strings.NewReader(blob + "\n" + root + "\n")
+			out, err := cmd.Output()
+			if err != nil || !strings.HasPrefix(string(out), blob+" missing\n"+root+" commit ") {
+				t.Fatalf("blobless control returned %q, %v; want missing blob and present commit", out, err)
+			}
+			got, err := Plan(t.Context(), openRepo(t, clone), Input{Main: main, Base: main, Candidates: []Candidate{{Number: 1, Head: head}}}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s := statusOf(t, got, 1); s.Class != ClassRound1 {
+				t.Fatalf("status %+v; want the candidate to merge in the partial clone", s)
+			}
+			want := strings.TrimSpace(strings.NewReplacer("one", "MAIN", "ten", "HEAD").Replace(lines))
+			if content := clone.git(nil, "", "cat-file", "-p", got.Chain.Tree+":f"); content != want {
+				t.Errorf("merged file %q, want %q", content, want)
+			}
+		})
 	}
 }
 

@@ -799,6 +799,9 @@ go run ./cmd/merge-groups --repo <clone> --main <default-branch-tip> \
 ```
 
 If the base contains several planned chains, include their links in landing order.
+When a candidate has already merged an earlier chain head, the planner measures its change from
+that shared commit and any lower layers not yet in it. Later squashes, including reverts, stay
+part of the base rather than being counted as changes made by the candidate.
 
 ## Operator checks
 
