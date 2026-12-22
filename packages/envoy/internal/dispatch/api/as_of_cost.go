@@ -235,7 +235,7 @@ func newAsOfCostRig(ctx context.Context, database *store.Store, embedder embed.E
 	}
 	const origin = "https://dispatch.example"
 	broker := events.NewBroker()
-	service := docs.New(docs.Deps{Store: traced, Events: broker, Origins: text.NewOrigins(origin)})
+	service := docs.New(docs.Deps{Store: traced, Events: broker, Origins: text.ServerOrigins(origin, nil, nil)})
 	deps, err := NewDeps(DepsInput{
 		Store: traced, Identity: identity.HeaderIdentity{People: people}, ServerURL: origin,
 		Docs: service, Events: broker, Embedder: embedder,

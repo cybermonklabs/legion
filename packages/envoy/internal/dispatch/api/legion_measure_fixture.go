@@ -98,7 +98,7 @@ func withLegionMeasurementServer(ctx context.Context, database *store.Store, run
 	}
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
-		Store: database, Events: broker, Origins: text.NewOrigins(serverURL), Settle: 20 * time.Millisecond,
+		Store: database, Events: broker, Origins: text.ServerOrigins(serverURL, nil, nil), Settle: 20 * time.Millisecond,
 	})
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)

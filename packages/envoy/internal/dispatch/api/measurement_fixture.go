@@ -69,7 +69,7 @@ func openMeasurementFixture(ctx context.Context, databaseURL string, tracer pgx.
 	}
 	const serverURL = "https://dispatch.example"
 	broker := events.NewBroker()
-	docService := docs.New(docs.Deps{Store: database, Events: broker, Origins: text.NewOrigins(serverURL), Settle: settle})
+	docService := docs.New(docs.Deps{Store: database, Events: broker, Origins: text.ServerOrigins(serverURL, nil, nil), Settle: settle})
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, docService.Shutdown(context.WithoutCancel(ctx)))

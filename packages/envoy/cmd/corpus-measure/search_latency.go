@@ -41,7 +41,7 @@ func measureSearchLatency(ctx context.Context, out io.Writer, databaseURL string
 	const serverURL = "https://dispatch.example"
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
-		Store: database, Events: broker, Origins: text.NewOrigins(serverURL), Settle: time.Hour,
+		Store: database, Events: broker, Origins: text.ServerOrigins(serverURL, nil, nil), Settle: time.Hour,
 	})
 	defer func() {
 		if shutdownErr := documentService.Shutdown(context.WithoutCancel(ctx)); shutdownErr != nil {

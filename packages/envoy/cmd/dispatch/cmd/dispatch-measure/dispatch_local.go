@@ -1,4 +1,4 @@
-//go:build !bazel
+//go:build !bazel && testhooks
 
 package main
 

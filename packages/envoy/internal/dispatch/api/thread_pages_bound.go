@@ -53,7 +53,7 @@ func RunThreadPages(ctx context.Context, out io.Writer, databaseURL string) (err
 	defer database.Pool.Close()
 
 	const serverURL = "https://dispatch.example"
-	origins := text.NewOrigins(serverURL)
+	origins := text.ServerOrigins(serverURL, nil, nil)
 	people := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
 	for _, login := range []string{boundPerson, "bob"} {
 		if err := people.Record(ctx, login); err != nil {
