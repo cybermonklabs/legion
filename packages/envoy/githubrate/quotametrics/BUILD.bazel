@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "quotametrics",
+    srcs = ["metrics.go"],
+    importpath = "github.com/sjawhar/envoy/githubrate/quotametrics",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/githubrate",
+        "//packages/envoy/internal/metrics",
+    ],
+)
+
+go_test(
+    name = "quotametrics_test",
+    srcs = ["metrics_test.go"],
+    deps = [
+        ":quotametrics",
+        "//packages/envoy/githubrate",
+    ],
+)

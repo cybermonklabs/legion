@@ -1,0 +1,5 @@
+kind: Added
+body: The Envoy image's event job program has a git-facts job that records, for each listed repository, its pull requests' merge commits, merge conflicts, fixes after a requested change, and approvals.
+time: 2026-12-22T06:30:00Z
+custom:
+  Issue: git-facts
