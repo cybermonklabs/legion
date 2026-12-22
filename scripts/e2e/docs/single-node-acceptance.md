@@ -44,11 +44,17 @@ An operator's `NATS_AUTH=broker` in a pane has the agent's plugin trade a machin
   Once the plan registers, the person links a draft pull request of their own to the issue (branch `sna-link/<KEY>`, outside the run's `legion/<KEY>-` branches), which holds the issue's close while it is linked and open; the run waits until the daemon's state holds it open and linked in the issue's set.
   The daemon reads a linked pull request only once Dispatch answers that its webhook App is installed on the repository, which the scratch Dispatch, holding no App key, cannot; so the daemon of this run reaches Dispatch through [`lib/webhook-app-answer.ts`](lib/webhook-app-answer.md), which answers that check and passes every other request on, and Dispatch takes DPoP proofs signed for its address (`DISPATCH_PROOF_ORIGINS`).
   Once `left`'s reviewer starts, the person squash-merges `left`'s own pull request as soon as GitHub takes the merge, so `left` enters its merge with its merge already made.
+  The person finds `left`'s pull request by `left`'s step records (`pull_request`), or before any names it by the daemon's state (the set's `task`): its branch need not be `legion/<KEY>.left`, and was the issue's own `legion/<KEY>` in the runs of 2026-12-22.
   `--expect taken-merge` is the run on S5's head: it then waits for `combine`'s pull request to merge, removes the link, and waits for `done`.
   It passes when [`several-merges-judge.ts`](several-merges-judge.md) `--early-merge left --link-removed-at <the removal>` passes the run's records, and the same judge fails them with `combine`'s merger put on `left`'s merge (`--merger-ran left`, the merger control).
-  `--expect merger-started` is the run on S5's base, Feature 3 without S5: it stops once `left`'s merge step is recorded, and passes when the judge fails the run because a merger agent ran `left`'s merge.
+  `--expect merger-started` is the run on S5's base, a build without S5's take: it stops once `left`'s merge step is recorded, and passes when the judge fails the run because a merger agent ran `left`'s merge.
   There a link that holds the close makes the move into merging start a merger on a pull request GitHub already merged (`startMove`'s `mergeClosesAtMove` and `setHolds` in `workflow/engine_phase_start.go`), where S5 takes that merge and ends `left` alone.
+  The base needs the read of a linked pull request on a plan of several merges (`pullRequestScopeIn` reading it on the standing task): without it the daemon refuses every read of the link (`mergingScopeOn`: "its plan of 3 tasks holds no one task that merges"), and the run fails at the wait for the link in the set.
   A person's merge that lands only after `left` entered its merge does not make the case: the judge says `UNKNOWN`, and the run fails.
+  A merge made during the review leaves the reviewer no open pull request to review (`409 REVIEW_NO_PULL_REQUEST`), and on the builds of 2026-12-22 `left`'s review round never decided, so `left` never entered its merge.
+
+- `taken-merge-implementing` (S5's case, the merge made earlier): the `taken-merge` run, with the person's merge of `left`'s own pull request made while `left`'s implementer works, as soon as GitHub takes it, and before the implementer's step ends, so its held completion ends at the merged head and S5's take follows.
+  It takes the same `--expect` values and is judged by the same rules; a merge that lands only after the implementer's step ended does not make the case.
 
 - `counter-control`: the counter's own controls on the live rig ([daemon-writes.md](daemon-writes.md#controls)), on one issue whose architect is told to register nothing.
 

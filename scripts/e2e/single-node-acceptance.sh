@@ -11,10 +11,11 @@ set -Eeuo pipefail
 . "$(dirname "$0")/lib/subreaper.sh"
 
 usage() {
-  printf '%s\n' 'usage: single-node-acceptance.sh --scenario joined|two-merges|taken-merge|counter-control --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
+  printf '%s\n' 'usage: single-node-acceptance.sh --scenario joined|two-merges|taken-merge|taken-merge-implementing|counter-control --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
     '  joined:          --expect writes (the daemon makes git and pull-request writes) or no-writes' \
     '  two-merges:      --expect refused (register_plan refuses the plan) or two-merges' \
     '  taken-merge:     --expect merger-started (a merger runs a merge GitHub already made) or taken-merge' \
+    '  taken-merge-implementing: the same, with the person'\''s merge made while left'\''s implementer works' \
     '  counter-control: the counter'\''s own controls; takes no --expect'
 }
 scenario='' source_root='' kit='' expect=''
@@ -34,7 +35,8 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$scenario:$expect" in
-  joined:writes | joined:no-writes | two-merges:refused | two-merges:two-merges | taken-merge:merger-started | taken-merge:taken-merge | counter-control:) ;;
+  joined:writes | joined:no-writes | two-merges:refused | two-merges:two-merges | counter-control:) ;;
+  taken-merge:merger-started | taken-merge:taken-merge | taken-merge-implementing:merger-started | taken-merge-implementing:taken-merge) ;;
   *) usage >&2; exit 2 ;;
 esac
 [ -d "$source_root/packages/daemon" ] || { echo "--source must name a Legion checkout" >&2; exit 2; }
@@ -513,24 +515,39 @@ EOF
 
 # S5's case: Feature 3's plan, and two acts of a person. A draft pull request of the person's own,
 # linked to the issue, holds the issue's close while it is linked and open; and the person merges
-# left's own pull request on GitHub during left's review, so left enters its merge with that merge
-# already made. The take of that merge ends left alone, with no merger, while right and combine go
-# on; the link holds only the issue's final verification, until the person removes it after
-# combine's merge (taken_merge_drive).
+# left's own pull request on GitHub, so left enters its merge with that merge already made. The take
+# of that merge ends left alone, with no merger, while right and combine go on; the link holds only
+# the issue's final verification, until the person removes it after combine's merge
+# (taken_merge_drive). In taken-merge the person merges during left's review; in
+# taken-merge-implementing while left's implementer works, before its completion, so the
+# implementer's held completion ends at the merged head.
 taken_merge_spec() { two_merges_spec; }
 taken_merge_plan() { two_merges_plan; }
 taken_merge_verification() { two_merges_verification; }
+taken_merge_drive() { taken_merge_drive_at reviewing; }
+taken_merge_implementing_spec() { two_merges_spec; }
+taken_merge_implementing_plan() { two_merges_plan; }
+taken_merge_implementing_verification() { two_merges_verification; }
+taken_merge_implementing_drive() { taken_merge_drive_at implementing; }
 
+# instructions_for_taken_merge MOMENT tells every role of the person's two acts, the merge of left's
+# pull request at MOMENT (reviewing or implementing).
 instructions_for_taken_merge() {
+  local when
+  case $1 in
+    reviewing) when="while its review runs" ;;
+    implementing) when="while its implementer works, before the implementer completes its step" ;;
+  esac
   instructions_for_work
-  cat >>"$work/instructions.md" <<'EOF'
+  cat >>"$work/instructions.md" <<EOF
 
 A person also acts on this issue, on purpose. They link a draft pull request of their own to the
-issue for a while, and they merge the pull request of task left on GitHub while its review runs,
+issue for a while, and they merge the pull request of task left on GitHub $when,
 before Legion's merger would. Take Legion's notices about either (pr-merged, pr-holds-close) as
 expected and act on neither: do not merge, close, mark ready, push to, review or comment on the
-linked pull request, and do not remove its link; the person removes it. Left's reviewer reviews
-left's pull request at its head as usual, merged or not.
+linked pull request, and do not remove its link; the person removes it. Left's implementer
+completes its step as usual, and left's reviewer reviews left's pull request at its head as usual,
+merged or not.
 EOF
 }
 
@@ -539,6 +556,7 @@ task_steps() {
   dispatch_get "issues/$issue/steps" | jq -c --arg task "$1" '[.tasks[]? | select(.task == $task) | .steps[]?]'
 }
 task_step_started() { task_steps "$1" | jq -e --arg role "$2" 'any(.[]; .role == $role and .started_at != null)'; }
+task_step_ended() { task_steps "$1" | jq -e --arg role "$2" 'any(.[]; .role == $role and .kind != "retro" and .ended_at != null)'; }
 task_merge_entered() { task_steps "$1" | jq -e 'any(.[]; .kind == "merge")'; }
 # task_merge_settled TASK holds once a merge step of TASK names its agent or has ended: a merger
 # started on it, or the record of a merge GitHub already made, written whole.
@@ -556,6 +574,19 @@ own_pull_merged() {
   local pr
   pr=$(own_pull "$1") && [ -n "$pr" ] &&
     [ -n "$(timeout 60 gh api "repos/$repo/pulls/$pr" --jq '.merged_at // empty')" ]
+}
+# task_pull TASK prints TASK's own pull request: as its step records name it (own_pull), or, before
+# any does, as the daemon's state holds it open on TASK's branch (the set's `task`, which a linked
+# pull request on no task's branch lacks), from the relay's delivery of its opening on.
+task_pull() {
+  local pr
+  pr=$(own_pull "$1") || pr=''
+  if [ -n "$pr" ]; then
+    printf '%s\n' "$pr"
+    return
+  fi
+  daemon_state | jq -r --arg issue "$issue" --arg task "$1" \
+    '[.issues[$issue].pullRequests[]? | select(.task == $task and .state == "open" and (.linked | not)) | .number] | first // empty'
 }
 
 # awaits SECONDS DESCRIPTION COMMAND... polls COMMAND every 2 s and answers 1 at the bound, where
@@ -593,22 +624,28 @@ open_link_pull() {
     fail "the person could not open a pull request from $link_branch on $repo"
 }
 
-# merge_before_entry TASK merges TASK's own pull request as the person, squashed, as soon as GitHub
-# takes the merge (the default branch's required checks pass), and gives up once TASK has entered
-# its merge, since the merge must be one GitHub already made when TASK enters it. It writes what it
-# did to early-merge.json.
-merge_before_entry() {
-  local task=$1 pr='' out='' began=$SECONDS
-  note "the person merges $task's own pull request before $task enters its merge"
+# merge_early TASK MOMENT merges TASK's own pull request (task_pull) as the person, squashed, as soon
+# as GitHub takes the merge (the default branch's required checks pass), and gives up at the moment
+# the merge must come before: for MOMENT reviewing TASK's entry into its merge, so the merge is one
+# GitHub already made when TASK enters it; for MOMENT implementing the end of TASK's implementer
+# step, so the implementer's completion ends at the merged head. It writes what it did to
+# early-merge.json.
+merge_early() {
+  local task=$1 at=$2 pr='' out='' began=$SECONDS deadline what
+  case $at in
+    reviewing) deadline=(task_merge_entered "$task") what="$task entered its merge" ;;
+    implementing) deadline=(task_step_ended "$task" implementer) what="$task's implementer step ended" ;;
+  esac
+  note "the person merges $task's own pull request before $what"
   while ((SECONDS - began < 1800)); do
-    if task_merge_entered "$task" >/dev/null 2>&1; then
-      note "$task entered its merge before the person's merge landed (its pull request: ${pr:-none named yet})${out:+; GitHub last said: ${out:0:300}}"
+    if "${deadline[@]}" >/dev/null 2>&1; then
+      note "$what before the person's merge landed (its pull request: ${pr:-none named yet})${out:+; GitHub last said: ${out:0:300}}"
       return 1
     fi
-    [ -n "$pr" ] || pr=$(own_pull "$task" 2>/dev/null) || pr=''
+    [ -n "$pr" ] || pr=$(task_pull "$task" 2>/dev/null) || pr=''
     if [ -n "$pr" ] && out=$(timeout 60 gh pr merge "$pr" -R "$repo" --squash 2>&1); then
-      jq -cn --arg task "$task" --arg pr "$pr" --arg at "$(now)" '{task: $task, pull_request: ($pr | tonumber), merged_by_the_person_at: $at}' \
-        >"$run_dir/early-merge.json"
+      jq -cn --arg task "$task" --arg moment "$at" --arg pr "$pr" --arg at "$(now)" \
+        '{task: $task, moment: $moment, pull_request: ($pr | tonumber), merged_by_the_person_at: $at}' >"$run_dir/early-merge.json"
       note "the person merged $repo#$pr, $task's own pull request, at $(jq -r .merged_by_the_person_at "$run_dir/early-merge.json")"
       return 0
     fi
@@ -626,14 +663,14 @@ link_in_set() {
     'any(.issues[$issue].pullRequests[]?; .linked and .number == $pr and .state == "open")'
 }
 
-# taken_merge_drive is the person's part of the run, between the plan's registration and the
-# capture: the link, the merge of left's pull request before left enters its merge, and, on S5's
+# taken_merge_drive_at MOMENT is the person's part of the run, between the plan's registration and
+# the capture: the link, the merge of left's pull request at MOMENT (merge_early), and, on S5's
 # head (--expect taken-merge), the removal of the link once combine's pull request merged and the
 # wait for done. The run on S5's base (--expect merger-started) ends once left's merge step is
 # recorded: that record decides it. A wait that runs out is noted and the run goes on to its
 # judge, which says UNKNOWN where the run did not make its case.
-taken_merge_drive() {
-  local removed
+taken_merge_drive_at() {
+  local at=$1 removed role
   open_link_pull
   dispatch_human PATCH "issues/$issue" "$(jq -cn --arg url "https://github.com/$repo/pull/$link_pr" '{external_links: [{url: $url}]}')" >/dev/null ||
     fail "the person could not link $repo#$link_pr to $issue"
@@ -641,9 +678,10 @@ taken_merge_drive() {
   # Without the link in the set nothing holds the close at left's entry, and the run would not
   # tell S5's head from its base.
   until_true 600 "the daemon to hold $repo#$link_pr open and linked in $issue's set" link_in_set
-  awaits 3600 "left's reviewer step to start" task_step_started left reviewer || return 0
-  merge_before_entry left || return 0
-  awaits 1800 "left's merge step" task_merge_settled left || return 0
+  case $at in reviewing) role=reviewer ;; implementing) role=implementer ;; esac
+  awaits 3600 "left's $role step to start" task_step_started left "$role" || return 0
+  merge_early left "$at" || return 0
+  awaits 3600 "left's merge step" task_merge_settled left || return 0
   task_steps left >"$run_dir/left-steps-at-merge.json" || true
   note "left's merge steps: $(jq -c '[.[] | select(.kind == "merge") | {agent, session, started_at, ended_at, result}]' "$run_dir/left-steps-at-merge.json" || true)"
   [ "$expect" = taken-merge ] || return 0
@@ -734,7 +772,7 @@ provision_fixture_buckets "$kit/fixturebuckets" "nats://$nats_host:$port_nats"
 dispatch_identity_start
 dispatch_broker_start
 start_listener
-[ "$scenario" != taken-merge ] || start_webhook_answer
+case $scenario in taken-merge | taken-merge-implementing) start_webhook_answer ;; esac
 start_dispatch
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
 dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
@@ -749,7 +787,8 @@ for package in pi-envoy pi-legion; do
 done
 case $scenario in
   counter-control) instructions_for_control ;;
-  taken-merge) instructions_for_taken_merge ;;
+  taken-merge) instructions_for_taken_merge reviewing ;;
+  taken-merge-implementing) instructions_for_taken_merge implementing ;;
   *) instructions_for_work ;;
 esac
 start_daemon
@@ -890,7 +929,7 @@ run_counter_control() {
 }
 
 case $scenario in
-  joined | two-merges | taken-merge) begin "$scenario"; run_work; pass ;;
+  joined | two-merges | taken-merge | taken-merge-implementing) begin "$scenario"; run_work; pass ;;
   counter-control) run_counter_control ;;
 esac
 
