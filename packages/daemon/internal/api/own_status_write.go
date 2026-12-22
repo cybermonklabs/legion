@@ -367,11 +367,12 @@ func (s *server) fenceHeldWrite(ctx context.Context, held record.OwnWriteAsker, 
 // sequence Dispatch answered it at (landOwnWrite), which bounds its events, before the route
 // applies its own fact. Dispatch's refusal deletes the row only where it settles that the row's
 // write never lands: a Refused verdict, but KEY_REUSED, of the request that recorded the row, or
-// one its key's stored answer replays; that refusal is answered as it is. Every other answer keeps
-// the row, since the write may have landed, and is answered wrapped in an *ownWriteUnsettled, so the
-// row and the caller's words follow one rule. It answers intake.ErrOwnWriteUnrecorded, wrapped, and
-// an *intake.OwnWriteHeld, where it sent no status write. setDispatchStatus and an acceptance's
-// write back (writeBack) make every such write.
+// one its key's stored answer replays; that refusal is answered as it is. Dispatch's answer that it
+// kept the issue as it stands (dispatch.StatusKept) settles the same, and deletes the row too. Every
+// other answer keeps the row, since the write may have landed, and is answered wrapped in an
+// *ownWriteUnsettled, so the row and the caller's words follow one rule. It answers
+// intake.ErrOwnWriteUnrecorded, wrapped, and an *intake.OwnWriteHeld, where it sent no status
+// write. setDispatchStatus and an acceptance's write back (writeBack) make every such write.
 func (s *server) sendOwnWrite(ctx context.Context, reading dispatch.Issue, write record.OwnWriteAsker) (dispatch.Issue, error) {
 	var written dispatch.Issue
 	err := intake.WriteOwnStatus(ctx, s.pool, s.records, intake.OwnWrite{Asker: write, RetakesSameWrite: true, DropFailed: s.ownWriteDropFailed,
@@ -383,6 +384,8 @@ func (s *server) sendOwnWrite(ctx context.Context, reading dispatch.Issue, write
 			case err == nil:
 				s.landOwnWrite(ctx, row, written.LastSeq)
 				return false, nil
+			case dispatch.Kept(err):
+				return true, err
 			case dispatch.VerdictOf(err) == dispatch.Refused && errors.As(err, &refusal) && refusal.Code != dispatch.IdempotencyKeyReused && (recorded || refusal.Replayed):
 				return true, err
 			}
