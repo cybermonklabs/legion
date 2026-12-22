@@ -7,28 +7,28 @@ import (
 )
 
 type TakeInRequest struct {
-	Parent           *string  `json:"parent"`
-	ExpectedParent   *string  `json:"expected_parent"`
-	Tree             string   `json:"tree"`
-	Session          string   `json:"session"`
-	Operation        string   `json:"operation"`
-	BlockID          string   `json:"block_id"`
-	IncludeChildren  bool     `json:"include_children"`
-	Kind             string   `json:"kind,omitempty"`
-	Acknowledged     []string `json:"acknowledged,omitempty"`
-	ExpectedRevision *uint64  `json:"expected_revision,omitempty"`
-	Generation       uint64            `json:"-"`
+	Parent           *string            `json:"parent"`
+	ExpectedParent   *string            `json:"expected_parent"`
+	Tree             string             `json:"tree"`
+	Session          string             `json:"session"`
+	Operation        string             `json:"operation"`
+	BlockID          string             `json:"block_id"`
+	IncludeChildren  bool               `json:"include_children"`
+	Kind             string             `json:"kind,omitempty"`
+	Acknowledged     []string           `json:"acknowledged,omitempty"`
+	ExpectedRevision *uint64            `json:"expected_revision,omitempty"`
+	Generation       uint64             `json:"-"`
 	Children         []SubWorkflowChild `json:"-"`
 }
 
 type TakeInReceipt struct {
-	Operation string   `json:"operation"`
-	Session   string   `json:"session"`
-	BlockID   string   `json:"block_id"`
-	Tree      string   `json:"tree"`
-	Kind      string   `json:"kind"`
-	Revision  uint64   `json:"revision"`
-	Issues    []string `json:"issues,omitempty"`
+	Operation string                    `json:"operation"`
+	Session   string                    `json:"session"`
+	BlockID   string                    `json:"block_id"`
+	Tree      string                    `json:"tree"`
+	Kind      string                    `json:"kind"`
+	Revision  uint64                    `json:"revision"`
+	Issues    []string                  `json:"issues,omitempty"`
 	Children  []SubWorkflowChildReceipt `json:"children,omitempty"`
 }
 

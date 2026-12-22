@@ -835,9 +835,9 @@ type SubWorkflowState struct {
 }
 
 type Issue struct {
-	Key        string      `json:"key"`
-	Generation uint64      `json:"generation"`
-	Phase      phase.Phase `json:"phase"`
+	Key          string                      `json:"key"`
+	Generation   uint64                      `json:"generation"`
+	Phase        phase.Phase                 `json:"phase"`
 	SubWorkflows map[string]SubWorkflowState `json:"subWorkflows,omitempty"`
 	// StepRole is the role that works the issue's running step where the issue stands at step or
 	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the issue's plan,

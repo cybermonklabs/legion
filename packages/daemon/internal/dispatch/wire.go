@@ -73,8 +73,8 @@ type issueResponse struct {
 	Claim                  *claimResponse  `json:"claim"`
 	// ExternalLinks is nil where the answer carries no `external_links`, or a null, and a slice,
 	// empty for an issue with none, where it carries a list (Issue.LinksKnown).
-	ExternalLinks []IssueLink `json:"external_links"`
-	SubWorkflowView bool `json:"sub_workflow_view"`
+	ExternalLinks   []IssueLink `json:"external_links"`
+	SubWorkflowView bool        `json:"sub_workflow_view"`
 }
 
 // issue is the response as Issue: the issue as Dispatch's row read of one issue answers it
