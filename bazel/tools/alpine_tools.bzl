@@ -160,32 +160,34 @@ def _alpine_tools_impl(rctx):
     for name, program in _PROGRAMS.items():
         rctx.file("bin/" + name, _wrapper(rctx, release, library_path, program))
 
-    # Git's exec path. Each program Git starts from it by name gets the loader wrapper; each shell
-    # command and the libraries those source keep their bytes and run by their own #!/bin/sh.
-    core = "git/usr/libexec/git-core"
+    # Git's exec path: the helpers of git and of git-daemon (git-daemon, git-http-backend and
+    # git-shell, which the fixtures' local servers run). Each program Git starts from it by name
+    # gets the loader wrapper; each shell command and the libraries those source keep their bytes
+    # and run by their own #!/bin/sh.
     kinds = {}
-    for helper in rctx.path("pkg/" + core).readdir():
-        name = helper.basename
-        if name == "mergetools":
-            for tool in helper.readdir():
-                rctx.file("exec/mergetools/" + tool.basename, rctx.read(tool), executable = False)
-            continue
-        if name in _SOURCED:
-            rctx.file("exec/" + name, rctx.read(helper), executable = False)
-            continue
-        real = str(helper.realpath)
-        if real not in kinds:
-            head = rctx.read(helper)[:4]
-            if head.startswith("#!"):
-                kinds[real] = "script"
-            elif head == "\177ELF":
-                kinds[real] = "elf"
+    for core in ["git/usr/libexec/git-core", "git-daemon/usr/libexec/git-core"]:
+        for helper in rctx.path("pkg/" + core).readdir():
+            name = helper.basename
+            if name == "mergetools":
+                for tool in helper.readdir():
+                    rctx.file("exec/mergetools/" + tool.basename, rctx.read(tool), executable = False)
+                continue
+            if name in _SOURCED:
+                rctx.file("exec/" + name, rctx.read(helper), executable = False)
+                continue
+            real = str(helper.realpath)
+            if real not in kinds:
+                head = rctx.read(helper)[:4]
+                if head.startswith("#!"):
+                    kinds[real] = "script"
+                elif head == "\177ELF":
+                    kinds[real] = "elf"
+                else:
+                    fail("alpine_tools: %s is neither a #! script nor an ELF program" % helper)
+            if kinds[real] == "script":
+                rctx.file("exec/" + name, rctx.read(helper), executable = True)
             else:
-                fail("alpine_tools: %s is neither a #! script nor an ELF program" % helper)
-        if kinds[real] == "script":
-            rctx.file("exec/" + name, rctx.read(helper), executable = True)
-        else:
-            rctx.file("exec/" + name, _wrapper(rctx, release, library_path, core + "/" + name))
+                rctx.file("exec/" + name, _wrapper(rctx, release, library_path, core + "/" + name))
 
     rctx.delete("downloads")
     rctx.file("BUILD.bazel", _BUILD)
