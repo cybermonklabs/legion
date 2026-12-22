@@ -125,6 +125,9 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if boot.ParentStatusRuleProjects, err = parentStatusRuleProjects(env); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.WriteCIAbsenceResults, err = strictOnOffSetting(env, "DISPATCH_CI_ABSENCE_WRITES"); err != nil {
+		return bootConfig{}, err
+	}
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
 	if err := checkSignInSettings(boot, identityMode); err != nil {
 		return bootConfig{}, err

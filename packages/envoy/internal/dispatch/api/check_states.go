@@ -744,7 +744,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	if err != nil {
 		return computed, err
 	}
-	subjects, err := c.subjectsOf(ctx, heads)
+	subjects, err := checkStateSubjects(ctx, c.pool, heads)
 	if err != nil {
 		return computed, err
 	}
@@ -767,7 +767,9 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	for index, subject := range subjects {
 		scoped := placement.checksAt(subject.repo, checks)
 		reads[index].checks = scoped
-		cis, expiry, err := checkStatesCIAt(ctx, c.ciRecords, checkStateHead{repo: subject.repo, sha: subject.head, checks: scoped, pullRequests: subject.pullRequests})
+		cis, expiry, err := checkStatesCIAt(ctx, c.ciRecords, checkStateHead{
+			repo: subject.repo, sha: subject.head, checks: scoped, pullRequests: subject.pullRequests, keepExpired: !subject.current, resultStore: c.pool,
+		})
 		if err != nil && !ciReadSettles(err) {
 			computed.retry = true
 		}
@@ -830,7 +832,7 @@ func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, re
 	}
 	number := subject.pullRequests[0].number
 	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: subject.repo, Commit: subject.head, PullRequest: &number}
-	state := subjectState(own, basis, conflicted, ci)
+	state := subjectState(own, basis, subject.repo, !proved && validCICheck(check), conflicted, ci)
 	at := checkStateAt{
 		check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
 		roles: nonNilStrings(state.Roles), results: nonNilStrings(state.Results),
@@ -944,14 +946,14 @@ func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) st
 	return strings.ToLower(*repo)
 }
 
-// subjectsOf is the subjects of an issue whose stored heads are heads: the head of each open pull
+// checkStateSubjects is the subjects of an issue whose stored heads are heads: the head of each open pull
 // request, and each former head of an open pull request, read across every case spelling of its
 // repository (check_states_repo_spellings) and kept only where it is of the pull request's open
 // lifetime: no row of the pull request under any spelling closed or reopened (closed_at,
 // opened_at), or the push that left the head came after the latest of those. A pull request at a
 // head now and at the same head before (a force push back) is at it once, as its open head. The
 // subjects are in order of repository and commit.
-func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
+func checkStateSubjects(ctx context.Context, q queryer, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
 	type subjectKey struct{ repo, head string }
 	grouped := map[subjectKey]*checkStateSubject{}
 	var order []subjectKey
@@ -978,7 +980,7 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 		}
 	}
 	if len(repos) > 0 {
-		rows, err := c.pool.Query(ctx, `
+		rows, err := q.Query(ctx, `
 			with pulls as (
 				select p.repo, p.number, check_states_repo_spellings(p.repo) as spellings
 				from unnest($1::text[], $2::int[]) as p (repo, number)
@@ -1095,7 +1097,7 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 func (p checkStatesPlacement) checksAt(repo string, checks []displaymodel.CheckBlock) []displaymodel.CheckBlock {
 	at := make([]displaymodel.CheckBlock, 0, len(checks))
 	for _, check := range checks {
-		if validCICheck(check, len(check.Results) > 0) {
+		if validCICheck(check) {
 			scope := docs.CheckAttributesOfBlock(check).CIRepo
 			if parsed, ok := refs.ParseExternalRepo(scope); ok {
 				scope = parsed

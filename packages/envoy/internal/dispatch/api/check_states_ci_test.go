@@ -236,7 +236,7 @@ func stateOfCheck(check displaymodel.CheckBlock, head checkStateHead, answer che
 	}
 	number := head.pullRequests[0].number
 	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: head.repo, Commit: head.sha, PullRequest: &number}
-	subject := subjectState(placed, basis, passAndFailCommits(placed), ci)
+	subject := subjectState(placed, basis, head.repo, false, passAndFailCommits(placed), ci)
 	want := ciStateWant{state: subject.Answer, reason: subject.Reason, roles: subject.Roles, proved: proved}
 	if ci != nil {
 		want.ciCase = ci.Case

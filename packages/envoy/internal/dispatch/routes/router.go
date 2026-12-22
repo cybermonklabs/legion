@@ -279,7 +279,8 @@ type AppContextOptions struct {
 	// CIRecords is the check states settler's reader of the listener's CI record bucket
 	// (cmd/dispatch: ciRecordReaders' settler reader), nil where the process has no NATS; see
 	// api.Deps.CIRecords.
-	CIRecords api.CIRecords
+	CIRecords             api.CIRecords
+	WriteCIAbsenceResults bool
 	// CheckStatesCurrentHeadExpiry is on where NATS is on and no CI reconcile pass runs
 	// (cmd/dispatch: no GitHub App private key); see api.Deps.CheckStatesCurrentHeadExpiry.
 	CheckStatesCurrentHeadExpiry bool
@@ -423,6 +424,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		ListenerRosterUncached:   opts.ListenerRosterUncached,
 		OutboxPublishes:          opts.OutboxPublishes,
 		CIRecords:                opts.CIRecords,
+		WriteCIAbsenceResults:    opts.WriteCIAbsenceResults,
 		Metrics:                  opts.Metrics,
 		AnswersLatency:           opts.AnswersLatency,
 		DashboardEntry:           opts.DashboardEntry,

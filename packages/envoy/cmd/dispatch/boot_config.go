@@ -33,6 +33,7 @@ type bootConfig struct {
 	// (api.NewParentStatusRule), which refuses a key that no project has, builds the server with
 	// it, and runs its repair at the start (api.RunParentStatusRepairAtBoot). Empty is the rule off.
 	ParentStatusRuleProjects []string
+	WriteCIAbsenceResults    bool
 	// NewIssueLabel and NewIssueSession are DISPATCH_NEW_ISSUE_LABEL and
 	// DISPATCH_NEW_ISSUE_SESSION: the label an issue the search bar files from a person's typed
 	// words carries, and the session that issue is routed to and its first message is sent to.
