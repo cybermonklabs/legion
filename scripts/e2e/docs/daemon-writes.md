@@ -76,5 +76,5 @@ The first line is `daemon writes: <VERDICT> <count>`, and the report lists each 
 an issue the daemon never saw must read `UNKNOWN`;
 the window from the issue's start to just before its first `issue_branch` row, which holds the daemon's first rows of the issue (its design gate and its status) and no write, must read `ZERO 0`;
 an `issue_branch` row inserted into the outbox, which makes `legion/<KEY>` again after the driver deleted it, must read `COUNT 1`;
-and that same window read against another repository must read `UNKNOWN`, since the row ran and GitHub there shows no write.
+and that same window read against another repository, a small one the proof human reads whole (`SINGLE_NODE_BLIND_REPOSITORY`, `cybermonklabs/legion-verdict-scratch` by default), must read `UNKNOWN` for that reason alone: the row ran and GitHub there shows no write.
 The fixture tests hold the same four judgments, the attribution rules, a task branch the store names by a slug, and a write on the second page of a pull request's events, which the reader reads and whose unread page stops the read.

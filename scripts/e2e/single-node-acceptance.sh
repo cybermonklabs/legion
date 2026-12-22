@@ -832,8 +832,12 @@ run_counter_control() {
   [ "$verdict" = "daemon writes: COUNT 1" ] || fail "the injected write reads '$verdict', not COUNT 1"
   pass
   begin control-github-blind
-  verdict=$(count_writes github-blind --repo "${SINGLE_NODE_BLIND_REPOSITORY:-cybermonklabs/legion}" --issue "$issue" --since "$t2" --until "$deleted")
+  # A small repository the proof human reads whole, which holds none of the run's writes: the read
+  # must answer UNKNOWN because the row ran and GitHub there shows no write it made.
+  verdict=$(count_writes github-blind --repo "${SINGLE_NODE_BLIND_REPOSITORY:-cybermonklabs/legion-verdict-scratch}" --issue "$issue" --since "$t2" --until "$deleted")
   [[ $verdict == "daemon writes: UNKNOWN "* ]] || fail "the injected write read on another repository reads '$verdict', not UNKNOWN"
+  grep -q 'ran and GitHub shows no write' "$evidence/counter/github-blind.txt" ||
+    fail "the injected write read on another repository is UNKNOWN for another reason than a row that ran with no GitHub write (counter/github-blind.txt)"
   pass
   runner capture --label end >/dev/null || note "the capture is incomplete; see $run_dir/snapshots/end/index.json"
 }
