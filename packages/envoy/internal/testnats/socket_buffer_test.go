@@ -19,7 +19,8 @@ type severableShape struct {
 	socket net.Conn
 }
 
-// embeddingShape embeds a net.Conn beside other fields.
+// embeddingShape is the shape of writeCountingConn (handshake_stalled_test.go): an embedded
+// net.Conn beside other fields.
 type embeddingShape struct {
 	net.Conn
 	writes int

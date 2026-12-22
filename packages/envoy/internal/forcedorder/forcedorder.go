@@ -90,9 +90,9 @@ var electsOnEveryVote = map[string]bool{"2.15.4": true}
 // cluster proposes the start when a replica becomes the consumer's leader (:6669-6677).
 var clampsStartToReplicaLast = map[string]bool{"2.10.29": true}
 
-// ClampsStartToReplicaLast reports whether the linked nats-server's replicas clamp a consumer's
-// start sequence to their own last stream sequence plus one (clampsStartToReplicaLast).
-func ClampsStartToReplicaLast() bool { return clampsStartToReplicaLast[natsserver.VERSION] }
+// replicasClampStart reports whether the linked nats-server's replicas clamp a consumer's start
+// sequence to their own last stream sequence plus one (clampsStartToReplicaLast).
+func replicasClampStart() bool { return clampsStartToReplicaLast[natsserver.VERSION] }
 
 // findsNoUnappliedConsumer are the hooked nats-server versions whose JetStream API answers a
 // consumer's info "consumer not found" while the meta layer has assigned the consumer and no
@@ -111,7 +111,7 @@ var findsNoUnappliedConsumer = map[string]bool{"2.15.4": true}
 func InfoFindsAnUnappliedConsumer() bool { return !findsNoUnappliedConsumer[natsserver.VERSION] }
 
 // AwaitEveryCopyStored is the wait a row makes before each create by start sequence on a server
-// whose replicas clamp such a start (ClampsStartToReplicaLast): it reads stream's last sequence on
+// whose replicas clamp such a start (replicasClampStart): it reads stream's last sequence on
 // conn, from the stream's leader, and waits until every copy of stream stores it
 // (testnats.Cluster.AwaitStreamStored). Without it a replica that has not yet stored the stream's
 // last messages when it creates the consumer starts it at its own last sequence plus one, and once
@@ -121,7 +121,7 @@ func InfoFindsAnUnappliedConsumer() bool { return !findsNoUnappliedConsumer[nats
 // (v2.15.4), whose rows keep creating while a replica lags.
 func (s *Servers) AwaitEveryCopyStored(t *testing.T, conn *natsgo.Conn, stream string) {
 	t.Helper()
-	if !ClampsStartToReplicaLast() || s.Topology.Replicas < 2 {
+	if !replicasClampStart() || s.Topology.Replicas < 2 {
 		return
 	}
 	js, err := conn.JetStream(testnats.MaxWait(t))
