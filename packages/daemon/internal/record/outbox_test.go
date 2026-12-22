@@ -1293,6 +1293,7 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 			Payload: json.RawMessage(`{"task":"a","branch":"legion/LEGION-208"}`)}, reason: taskCopyRemoveRefusal},
 		{name: "a task copy's removal with an unknown field", row: OutboxRow{ID: 70, Kind: OutboxKindTaskCopyRemove, Issue: "LEGION-208",
 			Payload: json.RawMessage(`{"task":"b","branch":"legion/LEGION-208.b","dir":"/tmp"}`)}, reason: "unknown field"},
+		{name: "a release's teardown naming the scope only its line uses", row: OutboxRow{ID: 74, Kind: OutboxKindIssueRelease, Payload: json.RawMessage(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"podUid":"pod-a","readScope":"unrecorded"}`)}, reason: "names the scope of its workspace read"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := DecodeOutboxPayload(tc.row)
