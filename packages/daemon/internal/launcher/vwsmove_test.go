@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -66,8 +67,9 @@ func TestMoveSkippedWhenBaseIsForkPoint(t *testing.T) {
 			}
 			want := [][]string{{"status"}, {"workspace", "vws-status", "--json"}}
 			if !same {
-				want = append(want, []string{"file", "list", "--ignore-working-copy", "--color=never", "-T",
-					`if(file_type == "git-submodule" || file_type == "conflict", json(path) ++ "\n")`}, []string{"workspace", "update-base", "--base", fork})
+				list := []string{"file", "list", "--ignore-working-copy", "--color=never", "-T",
+					`if(file_type == "git-submodule" || file_type == "conflict", json(path) ++ "\n")`}
+				want = append(want, list, append(slices.Clone(list), "-r", base), []string{"workspace", "update-base", "--base", fork})
 			}
 			if !reflect.DeepEqual(commands, want) {
 				t.Fatalf("commands = %v, want %v", commands, want)
@@ -209,6 +211,35 @@ func TestMoveNeverRequestsWindowForCheckoutMount(t *testing.T) {
 	}
 }
 
+func TestMoveRefusalDoesNotRequestAnotherWindowAtNextPoll(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	owner := &manager{writer: shimwire.NewWriter(&out), movesSupported: true}
+	dir := t.TempDir()
+	fake := &moveVWSFake{status: &vwsv1.StatusResult{State: vwsv1.StatusResult_READY, Mounts: []*vwsv1.MountStatus{{WorkspacePath: dir, UpperEntries: 10000}}}}
+	mover := &workspaceMover{client: fake, dir: dir, managers: []*manager{owner}, logf: func(string, ...any) {}, jj: func(_ context.Context, _ ...string) (string, error) {
+		return "", errors.New("refused before replacement")
+	}}
+	mover.poll(t.Context())
+	if out.Len() == 0 {
+		t.Fatal("fixture did not request its initial move window")
+	}
+	out.Reset()
+	result, err := mover.execute(t.Context())
+	if err != nil || result.Commit != "" || len(fake.requests) != 0 {
+		t.Fatalf("expected retryable refusal before replacement: %+v, %v", result, err)
+	}
+	mover.poll(t.Context())
+	if out.Len() != 0 {
+		t.Fatalf("refusal immediately requested another role restart: %s", out.String())
+	}
+	mover.retryAfter = time.Now().Add(-time.Second)
+	mover.poll(t.Context())
+	if out.Len() == 0 {
+		t.Fatal("eligible move was permanently suppressed after the retry delay")
+	}
+}
+
 // The replacement models the sidecar's implicit root metadata and explicit carries.
 type replacingMoveClient struct {
 	moveVWSFake
@@ -309,11 +340,12 @@ func TestMoveRefusesInvalidUTF8BeforeReplacement(t *testing.T) {
 
 func TestMoveRetainsPathsJJDoesNotSnapshot(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ path, gitlinks, carry, want string }{
-		{"vendor/project/.git/objects/local", "", "", "nested working-copy metadata"},
-		{"scratch/project/.jj/work", "", "", "nested working-copy metadata"},
-		{"vendor/module/local", "\"vendor/module\"\n", "", "populated submodule"},
-		{"ignored/project/.git/objects/local", "", `"ignored"`, ""},
+	for _, tc := range []struct{ path, gitlinks, baseGitlinks, carry, want string }{
+		{"vendor/project/.git/objects/local", "", "", "", "nested working-copy metadata"},
+		{"scratch/project/.jj/work", "", "", "", "nested working-copy metadata"},
+		{"vendor/module/local", "\"vendor/module\"\n", "", "", "populated submodule"},
+		{"vendor/lower-only/local", "", "\"vendor/lower-only\"\n", "", "populated submodule"},
+		{"ignored/project/.git/objects/local", "", "", `"ignored"`, ""},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			dir := t.TempDir()
@@ -328,6 +360,9 @@ func TestMoveRetainsPathsJJDoesNotSnapshot(t *testing.T) {
 			var log strings.Builder
 			m := &workspaceMover{dir: dir, client: client, logf: func(s string, args ...any) { fmt.Fprintf(&log, s, args...) }, jj: func(_ context.Context, args ...string) (string, error) {
 				if args[0] == "file" {
+					if slices.Contains(args, strings.Repeat("a", 40)) {
+						return tc.baseGitlinks, nil
+					}
 					return tc.gitlinks, nil
 				}
 				return `{"base_commit":"` + strings.Repeat("a", 40) + `","fork_point":"` + strings.Repeat("b", 40) + `","carry":[` + tc.carry + `]}`, nil

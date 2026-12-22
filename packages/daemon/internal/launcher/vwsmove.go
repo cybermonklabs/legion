@@ -23,6 +23,7 @@ import (
 
 const workspaceMoveEntries = 10000
 const workspaceMoveBudget = 5 * time.Minute
+const workspaceMoveRetryDelay = 5 * time.Minute
 const WorkspaceMoveJJSubcommand = "workspace-move-jj"
 
 type moveClient interface {
@@ -37,8 +38,9 @@ type workspaceMover struct {
 	logf     func(string, ...any)
 	jj       func(context.Context, ...string) (string, error)
 	// A reconnect may send starts while the old connection is still moving the mount.
-	barrier sync.RWMutex
-	failed  error
+	barrier    sync.RWMutex
+	failed     error
+	retryAfter time.Time
 }
 
 func serveWorkspaceMoves(ctx context.Context, cfg Config, managers []*manager) <-chan struct{} {
@@ -76,6 +78,14 @@ func serveWorkspaceMoves(ctx context.Context, cfg Config, managers []*manager) <
 }
 
 func (m *workspaceMover) poll(ctx context.Context) {
+	if !m.barrier.TryRLock() {
+		return
+	}
+	eligible := m.failed == nil && !time.Now().Before(m.retryAfter)
+	m.barrier.RUnlock()
+	if !eligible {
+		return
+	}
 	bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	status, err := m.client.Status(bounded)
@@ -144,6 +154,9 @@ func (m *workspaceMover) execute(ctx context.Context) (shimwire.WorkspaceMoved, 
 		if m.failed != nil {
 			return result, m.failed
 		}
+		// A safe refusal can persist. Give relaunched roles time to do work
+		// before asking for another window that would stop their processes.
+		m.retryAfter = time.Now().Add(workspaceMoveRetryDelay)
 	}
 	return result, nil
 }
@@ -172,14 +185,18 @@ func (m *workspaceMover) move(ctx context.Context) (shimwire.WorkspaceMoved, err
 	if status.Fork == status.Base {
 		return shimwire.WorkspaceMoved{Commit: status.Base}, nil
 	}
-	// jj omits some names when snapshotting. Check paths the sidecar would discard,
-	// including populated submodule and conflicted directories.
-	entries, err := m.jj(ctx, "file", "list", "--ignore-working-copy", "--color=never", "-T",
-		`if(file_type == "git-submodule" || file_type == "conflict", json(path) ++ "\n")`)
+	// jj can omit submodule entries from both the current tree and the mounted base.
+	// Check both before replacing paths that the sidecar would discard.
+	const unsafePaths = `if(file_type == "git-submodule" || file_type == "conflict", json(path) ++ "\n")`
+	entries, err := m.jj(ctx, "file", "list", "--ignore-working-copy", "--color=never", "-T", unsafePaths)
 	if err != nil {
 		return shimwire.WorkspaceMoved{}, err
 	}
-	if err := movePathNames(ctx, m.dir, status.Carry, entries); err != nil {
+	baseEntries, err := m.jj(ctx, "file", "list", "--ignore-working-copy", "--color=never", "-T", unsafePaths, "-r", status.Base)
+	if err != nil {
+		return shimwire.WorkspaceMoved{}, err
+	}
+	if err := movePathNames(ctx, m.dir, status.Carry, entries, baseEntries); err != nil {
 		return shimwire.WorkspaceMoved{}, err
 	}
 	carry := make([][]byte, len(status.Carry))
@@ -210,25 +227,27 @@ func (m *workspaceMover) move(ctx context.Context) (shimwire.WorkspaceMoved, err
 }
 
 // WalkDir does not follow links. Only entries the sidecar carries whole can be skipped.
-func movePathNames(ctx context.Context, root string, carry []string, entries string) error {
+func movePathNames(ctx context.Context, root string, carry []string, entryLists ...string) error {
 	preserved := map[string]struct{}{".jj": {}, ".git": {}}
 	for _, path := range carry {
 		preserved[path] = struct{}{}
 	}
 	possibleSubmodules := make(map[string]struct{})
-	dec := json.NewDecoder(strings.NewReader(entries))
-	for {
-		var path string
-		if err := dec.Decode(&path); err != nil {
-			if errors.Is(err, io.EOF) {
-				break
+	for _, entries := range entryLists {
+		dec := json.NewDecoder(strings.NewReader(entries))
+		for {
+			var path string
+			if err := dec.Decode(&path); err != nil {
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				return fmt.Errorf("read jj submodule and conflict paths: %w", err)
 			}
-			return fmt.Errorf("read jj submodule and conflict paths: %w", err)
+			if path == "." || !fs.ValidPath(path) || strings.ContainsRune(path, 0) {
+				return fmt.Errorf("invalid jj submodule or conflict path %q", path)
+			}
+			possibleSubmodules[path] = struct{}{}
 		}
-		if path == "." || !fs.ValidPath(path) || strings.ContainsRune(path, 0) {
-			return fmt.Errorf("invalid jj submodule or conflict path %q", path)
-		}
-		possibleSubmodules[path] = struct{}{}
 	}
 	root = filepath.Clean(root)
 	prefix := strings.TrimRight(root, string(filepath.Separator)) + string(filepath.Separator)
