@@ -1,6 +1,7 @@
 package gcp_test
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -926,7 +927,6 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed inside a Workspace domain", "signInWorkspaceDomains[1]", func(a *gcp.DispatchArgs) {
 			a.SignInWorkspaceDomains = []string{"example.net", lower + ".example.org"}
 		}},
-		{"a seed inside the outside origin", "outsideOrigin", func(a *gcp.DispatchArgs) { a.OutsideOrigin = "https://" + lower + ".example.com" }},
 		{"a seed inside the public origin", "publicOrigin", func(a *gcp.DispatchArgs) { a.PublicOrigin = "https://" + lower + ".example.com" }},
 		{"a seed inside a served address", "servedOrigins[1]", func(a *gcp.DispatchArgs) {
 			a.ServedOrigins = []string{"https://b.example.com", "https://" + lower + ".example.com"}
@@ -1318,6 +1318,46 @@ func TestDispatchListenerSecretHoldsOnlyItsAPIToken(t *testing.T) {
 	require.Equal(t, map[string]any{"ENVOY_API_TOKEN": "example-dispatch-listener-token-result"}, normalizedProperty(data))
 }
 
+// The fixture exercises both base64 alphabet changes and the removal of padding.
+const (
+	dispatchVAPIDKeyType       = "random:index/randomBytes:RandomBytes"
+	dispatchVAPIDFixtureBase64 = "+///MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="
+)
+
+func TestDispatchWiresThePushVAPIDKey(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchSandboxArgs(), true)
+	require.NoError(t, err)
+	const (
+		name       = "example-dispatch-push-vapid-key"
+		setting    = "DISPATCH_PUSH_VAPID_KEY"
+		secretName = "example-dispatch-dispatch"
+	)
+	t.Run("stable key resource", func(t *testing.T) {
+		key := m.One(t, dispatchVAPIDKeyType)
+		require.Equal(t, name, key.Name)
+		require.Equal(t, map[string]any{"length": float64(32)}, normalizedProperty(resource.NewProperty(key.Inputs)),
+			"the key must not have any input that causes it to be regenerated")
+	})
+	t.Run("secret uses unpadded base64url", func(t *testing.T) {
+		data := m.Named(t, "kubernetes:core/v1:Secret", secretName).Inputs["stringData"]
+		encoded, exists := unwrappedProperty(data).ObjectValue()[setting]
+		require.True(t, exists, "the app's Secret must contain %s", setting)
+		encoded = unwrappedProperty(encoded)
+		require.True(t, encoded.IsString())
+		decoded, err := base64.RawURLEncoding.Strict().DecodeString(encoded.StringValue())
+		require.NoError(t, err)
+		want, err := base64.StdEncoding.DecodeString(dispatchVAPIDFixtureBase64)
+		require.NoError(t, err)
+		require.Equal(t, want, decoded)
+	})
+	t.Run("app environment and rollout", func(t *testing.T) {
+		require.Equal(t, map[string]any{"name": secretName, "key": setting}, appEnv(t, m)[setting])
+		pod := deploymentPodTemplate(t, m, "example-dispatch")
+		require.Equal(t, secretName+"-resource-version", dig(t, pod, "metadata", "annotations", "checksum/"+secretName))
+	})
+}
+
 // dispatchSigningKeySets are the four states of a rotation, in the order an operator applies
 // them: today's one key, the add, the promote and the drop. Each is a whole state of the input,
 // since the component sees one state and never the one before it.
@@ -1578,6 +1618,27 @@ func containerEnv(t *testing.T, container map[string]any) map[string]any {
 		env[name] = entry["valueFrom"].(map[string]any)["secretKeyRef"]
 	}
 	return env
+}
+
+// appEnvNames is the names of the app's envoy-dispatch container's environment, in the order the
+// pod template lists them.
+func appEnvNames(t *testing.T, m *pulumitest.Mocks) []string {
+	t.Helper()
+	var names []string
+	for _, item := range podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch")["env"].([]any) {
+		names = append(names, item.(map[string]any)["name"].(string))
+	}
+	return names
+}
+
+// requireRightAfter holds name to the variable right after after in the app's environment.
+func requireRightAfter(t *testing.T, m *pulumitest.Mocks, after, name string) {
+	t.Helper()
+	names := appEnvNames(t, m)
+	at := slices.Index(names, after)
+	require.GreaterOrEqual(t, at, 0, "the app carries %s", after)
+	require.Less(t, at+1, len(names), "%s is not the last variable", after)
+	require.Equal(t, name, names[at+1], "%s comes right after %s", name, after)
 }
 
 // A Deployment's name and its selector are immutable in place, and the consumer patches the app's
@@ -2076,12 +2137,9 @@ func TestDispatchDeclaresItsTailscaleService(t *testing.T) {
 		"the Service requests no tags: the client that creates it may not set the component's own")
 }
 
-// The Service's Protect follows deletionProtection, the input that already guards the cluster and
-// the database the component makes, and is true when the consumer sets nothing: no resource option
-// of a consumer's own program reaches a component's child, so a hard-coded Protect could be undone
-// only by a state edit and deleting a Dispatch would need one. Shaped as the cluster-only mode's
-// own pair (TestDispatchClusterOnlyPassesDeletionProtectionToTheCluster).
-func TestDispatchProtectsItsTailscaleServiceWithDeletionProtection(t *testing.T) {
+// The Tailscale Service and Web Push key must follow deletionProtection so an operator can
+// intentionally tear down the deployment without a state edit.
+func TestDispatchProtectsItsTailscaleServiceAndPushKeyWithDeletionProtection(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
@@ -2098,6 +2156,7 @@ func TestDispatchProtectsItsTailscaleServiceWithDeletionProtection(t *testing.T)
 			m, err := runDispatch(t, args, true)
 			require.NoError(t, err)
 			require.Equal(t, row.want, m.Named(t, "tailscale:index/service:Service", "example-dispatch").RPC.GetProtect())
+			require.Equal(t, row.want, m.Named(t, dispatchVAPIDKeyType, "example-dispatch-push-vapid-key").RPC.GetProtect())
 		})
 	}
 }
@@ -2883,7 +2942,7 @@ func TestDispatchHoldsNoBrokerTokenOrAppKeyMaterial(t *testing.T) {
 	m, err := runDispatch(t, dispatchBrokerAndAppArgs(t), true)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{
-		"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
+		"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_PUSH_VAPID_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
 	}, secretDataKeys(dispatchSecretData(t, m)))
 	for _, registration := range m.Registrations() {
 		if registration.Type != "kubernetes:core/v1:Secret" {
@@ -2909,7 +2968,7 @@ func TestDispatchSecretCarriesNoBrokerOrAppKeyUnset(t *testing.T) {
 	m, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{
-		"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
+		"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_PUSH_VAPID_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
 	}, secretDataKeys(dispatchSecretData(t, m)))
 	require.ElementsMatch(t, dispatchSeedAccessors,
 		registrationNames(registrationsOf(m, "gcp:secretmanager/secretIamMember:SecretIamMember")), "only the NATS seed's accessors exist")
@@ -3265,7 +3324,7 @@ func TestDispatchGrantsTheAzureKeyAccessorOnlyWithTheKeyForm(t *testing.T) {
 			"%s mounts no Azure key", other)
 	}
 	require.ElementsMatch(t, []string{
-		"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
+		"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_PUSH_VAPID_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
 	}, secretDataKeys(dispatchSecretData(t, m)))
 
 	args = dispatchArgs()

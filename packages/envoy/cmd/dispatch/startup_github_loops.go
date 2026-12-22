@@ -60,7 +60,7 @@ func (startup *startupState) startGitHubLoops() {
 	sweeper, err := webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas, boot.RedeliveryHook, 0, gitHubCalls)
 	if err != nil {
 		slog.Error("dispatch: open webhook redelivery", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	redeliveryInterval := redeliver.Interval
 	if boot.RedeliveryInterval > 0 {
@@ -119,7 +119,7 @@ func (startup *startupState) startGitHubLoops() {
 	mergeReads, err := mergeStateLoop(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls)
 	if err != nil {
 		slog.Error("dispatch: open the merge-state reader", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	if mergeReads != nil {
 		slog.Info("dispatch: reading the merge state of pull requests with a subscribed session", "client_id", appCfg.ClientID, "interval", mergeReads.MinGap)
@@ -131,13 +131,13 @@ func (startup *startupState) startGitHubLoops() {
 	// against the configured list, before the switch below would only log the window off.
 	if err := mergeBotNeedsAppKey(boot, appCfg); err != nil {
 		slog.Error("dispatch: start the merge bot", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	switch {
 	case len(mergeWindow) > 0:
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), startup.windowReconcileRecords, mergeWindow, slog.Default()).
 			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
-			WithEveryPullRequest(slices.DeleteFunc(slices.Clone(mergeWindow), func(repo string) bool { return boot.MergeBotModes.Of(repo) == mergebot.ModeOff }))
+			WithEveryPullRequest(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
 		// The reconcile's runner alone takes the refresh wake (delivery.MergeWindowRefreshChannel),
 		// which asks for reads of GitHub; the evaluator below is woken by the facts those reads write
 		// (mergewindow.MergeWindowChannel) and by Dispatch's events, never by a request for a read.
@@ -162,7 +162,7 @@ func (startup *startupState) startGitHubLoops() {
 			githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRateCounter(gitHubCalls))
 		if err != nil {
 			slog.Error("dispatch: open the merge bot's writer", "error", err)
-			os.Exit(1)
+			startup.exitBoot()
 		}
 		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker, writer)
 		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor, worker)
@@ -191,7 +191,7 @@ func (startup *startupState) startGitHubLoops() {
 	mergeGroupCancel, err := boot.mergeGroupCancelClient(ratelimit.New(database.Pool), gitHubCalls)
 	if err != nil {
 		slog.Error("dispatch: build the merge-group cancel App client", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	shownCancels := make([]string, len(boot.MergeGroupCancels))
 	for i, entry := range boot.MergeGroupCancels {
@@ -261,4 +261,8 @@ func (boot *bootConfig) mergeGroupCancelClient(limits githubapp.Limits, counted 
 		return nil, nil
 	}
 	return githubapp.NewCancelClient(boot.CancelApp, boot.GitHubAPIBase, githubapp.WithLimits(limits), githubapp.WithRateCounter(counted))
+}
+
+func mergeBotRepositories(modes mergebot.Modes, window []string) []string {
+	return slices.DeleteFunc(slices.Clone(window), func(repo string) bool { return modes.Of(repo) == mergebot.ModeOff })
 }

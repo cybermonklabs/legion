@@ -1459,16 +1459,18 @@ func (r *router) googleSignInHere(next http.HandlerFunc) http.HandlerFunc {
 // former address's host, at any port, every such request is refused, whatever its Origin and
 // Sec-Fetch-Site say (hostOrigins.atFormer): the server no longer serves that address, and a page
 // there writes as no one. A document socket (opensDocumentSocket) is such a write there too, though
-// its upgrade is a GET: it carries the person's edits on the cookie alone, and it reads no
-// Authorization header, so one beside the cookie makes it no agent's. Everywhere else it is left
-// to the socket's own upgrade, which holds it to the page's origin. The RUM forward, the GitHub
-// link start (authGitHubStart) and the link's completion (authGitHubComplete) likewise read only
-// person identity, so an Authorization header there never skips this guard, and a link start or
-// completion another site's page, or a page at another of the server's addresses, posts is
-// refused here. A POST /api/csp-reports passes whatever cookie, Origin or Sec-Fetch-Site it
-// carries, at a former address's host too: a browser sends a page's CSP report with or without
-// the reader's cookie and with an Origin of its own choice, and the route reads no credential and
-// writes nothing as anyone (takeCSPReports).
+// its upgrade is a GET: it can carry the person's edits on the cookie, and an Authorization
+// header beside the cookie does not make it an agent's here. This check refuses every such socket
+// at a former address, whatever Authorization header it carries, though a broker-issued token
+// beside the cookie would decide the socket in place of the cookie (api's
+// refuseDocumentSocketCredential). Everywhere else it is left to the socket's own upgrade, which
+// holds it to the page's origin. The RUM forward, the GitHub link start (authGitHubStart) and the
+// link's completion (authGitHubComplete) likewise read only person identity, so an Authorization
+// header there never skips this guard, and a link start or completion another site's page, or a
+// page at another of the server's addresses, posts is refused here. A POST /api/csp-reports passes
+// whatever cookie, Origin or Sec-Fetch-Site it carries, at a former address's host too: a browser
+// sends a page's CSP report with or without the reader's cookie and with an Origin of its own
+// choice, and the route reads no credential and writes nothing as anyone (takeCSPReports).
 func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// The method and the headers are read before any cookie is parsed, as most requests are
@@ -1515,8 +1517,6 @@ func unsafeMethod(method string) bool {
 	}
 }
 
-// opensDocumentSocket reports whether req opens a document room's socket (api's GET /ws/doc/{room}),
-// which writes a document as the person whose session cookie opened it.
 func opensDocumentSocket(req *http.Request) bool {
 	return req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/ws/doc/")
 }
@@ -1551,8 +1551,9 @@ func oauthStateCookieFor(value string, maxAge int, secure bool) *http.Cookie {
 	}
 }
 
-// The router's own refusal codes, for the /auth routes, the dashboard's files and
-// /api/csp-reports. They are this package's own and not apicode's, as SIGNIN_UNCONFIGURED,
+// The router's own refusal codes, for the /auth routes, the dashboard's files, /api/csp-reports
+// and a request that comes while the server is still starting. These refusals are outside the
+// versioned API: they are this package's own and not apicode's, as SIGNIN_UNCONFIGURED,
 // SIGNIN_SUPERSEDED, EVENT_HEAD_UNAVAILABLE and the dev sign-in's codes are.
 const (
 	// codeSigninStartFailed is a sign-in /auth/start could not open: a state cookie that could
@@ -1584,6 +1585,8 @@ const (
 	codeAssetStoreUnavailable = "ASSET_STORE_UNAVAILABLE"
 	// codeAssetStoreBusy is a retained asset refused at the memory cap or past its fetch bound.
 	codeAssetStoreBusy = "ASSET_STORE_BUSY"
+	// codeNotReady is a request refused while the server is still starting.
+	codeNotReady = "NOT_READY"
 	// codeCSPReportsRateLimited is a POST /api/csp-reports whose reports the process's report
 	// limit has no room for now (takeCSPReports).
 	codeCSPReportsRateLimited = "CSP_REPORTS_RATE_LIMITED"
@@ -1601,6 +1604,11 @@ const (
 // apiV2Roots is the path root of /api/v2, whose refusals the router writes under that version's
 // names (writeAPIRefusal) and whose unknown paths answer NO_ROUTE.
 var apiV2Roots = []string{"/api/v2"}
+
+// RefuseWhileStarting answers an application request before the server opens its routes.
+func RefuseWhileStarting(w http.ResponseWriter, _ *http.Request) {
+	writeCodeError(w, http.StatusServiceUnavailable, "Dispatch is not ready to serve requests", codeNotReady)
+}
 
 func writeCodeError(w http.ResponseWriter, status int, message, code string) {
 	api.WriteJSON(w, status, map[string]string{"error": message, "code": code})

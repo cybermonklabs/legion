@@ -117,7 +117,7 @@ func soloDatabase(t *testing.T, binary twoBuildExecutable) *store.Store {
 	t.Logf("solo template for %s is keyed %s", binary.path, key)
 	return storetest.OpenFrom(t, key, func(rawURL string) error {
 		file.requirePath(t, binary.path)
-		migrateInOrder(t, rawURL, binary)
+		migrateInOrder(t, rawURL, laneStep{binary, "boot"})
 		ctx := context.Background()
 		config, err := store.ConnConfig(rawURL)
 		if err != nil {

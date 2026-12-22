@@ -243,9 +243,11 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 	if previous.commit == commit {
 		current = twoBuildCurrentBeside(t, previous)
 	} else {
-		// Let the ordinary lane finish before starting the edited cold boots, so they
-		// do not contend with both reference cold starts. The pair also checks which
-		// build published first and provides the NATS connection and boot options.
+		// Let the ordinary lane finish before starting N's boot and N+1's migrate step on the
+		// edited database, so they do not contend with both reference cold starts. The pair also
+		// checks its own lane's order, the previous build's step first and this tree's migrate
+		// step second (requireEarlierBuildFirst), and provides the NATS connection and boot
+		// options.
 		pair = newTwoBuildsOf(t, previous)
 		current = pair.executable
 	}
@@ -255,8 +257,9 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 
 	lane := storetest.Empty(t)
 	migrateLaneDatabase(t, lane, current, next)
-	// Both boots stop and the fixture closes its own connections before this check.
-	// The grace preserves the clone's check for a future client that stays connected.
+	// N's boot and N+1's migrate step have exited, and the fixture closes its own connections,
+	// before this check. The grace preserves the clone's check for a future client that stays
+	// connected.
 	if err := storetest.WaitForNoClientSessions(t, lane); err != nil {
 		t.Fatalf("check for client sessions on the edited rollout database: %v", err)
 	}
@@ -281,7 +284,7 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 		recordsOf[m.Name] = m.AppliedChecksum()
 	}
 	fresh := storetest.Empty(t)
-	migrateInOrder(t, fresh, next)
+	migrateInOrder(t, fresh, laneStep{next, "migrate"})
 	conn, err := pgx.Connect(ctx, fresh)
 	if err != nil {
 		t.Fatalf("connect to the database N+1 migrated from empty: %v", err)

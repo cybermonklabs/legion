@@ -499,7 +499,11 @@ func TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback(t *testing.T) {
 	}
 	database := soloDatabase(t, build.executable())
 	builds := &twoBuilds{dispatchPair: newPairOn(t, database), build: build, executable: currentTwoBuildExecutable(t)}
-	requireEarlierBuildFirst(t, builds)
+	// The rollback build alone migrated the database (soloDatabase), which its boot recorded.
+	if steps := migrateRead[[]string](t, database, `select coalesce(array_agg(seq || ' ' || build_commit || ' ' || step order by seq), '{}')
+		from twobuild_harness.lane_steps`); !slices.Equal(steps, []string{"1 " + build.commit + " boot"}) {
+		t.Fatalf("the database the row runs on was not migrated by the %s alone: twobuild_harness.lane_steps holds %q", builds.previousName(), steps)
+	}
 	// The rollback build's template and database are resolved; reserve the two slots the
 	// previous and current processes run on at once.
 	dispatchSlots.reserve(t, 2)
@@ -718,6 +722,9 @@ func TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback(t *testing.T) {
 			envelope(create(previous, "already-envelope", shape, preferred, false))
 		}
 	}
+	// The candidate's migrate step runs while the rollback build serves, after its writes, as a
+	// rollout's step does; the candidate then serves once its readiness opens.
+	builds.migrateLane(t, builds.executable)
 	current := builds.startCurrent(t, env)
 	for _, in := range intents {
 		if in.legacy != "" {
