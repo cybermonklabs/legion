@@ -400,21 +400,15 @@ The parent's listener registration carries those topics, but a matching event re
 subagent's conversation, not the parent's unless the parent also follows it.
 The subagent's subscriptions end when its session shuts down.
 
-The subagent opens no relay subject and has no Envoy identity of its own.
-Its reply address is its parent's session, found through the sessions each top-level instance
-publishes under `Symbol.for("legion.pi-envoy.envoy-session")` (`src/envoy-session.ts`).
-The host's roster records the id the main session of the tree had when the subagent was spawned
-or restored (`history.rootSessionId`). Each top-level session's record keeps the ids it has held
-in this process, so the subagent's reply address follows its parent through a `/fork`, `/new` or
-resume. If the roster does not identify a recorded session, the extension walks the subagent's
-transcript path to a transcript the parent holds now or held before a switch. Otherwise the
-subagent has no reply address.
+On a listener with direct subagent support, `envoy_whoami` and `envoy_send` register the subagent's private address on the parent's relay.
+The host roster or transcript ancestry identifies the parent, including after it switches sessions.
+Worker threads ask the main thread to register the address and pass replies to them.
+The reply hint names the subagent, and direct replies do not appear in the parent's `envoy_inbox`.
+The parent can revive a parked subagent to deliver a reply.
+The tools use the parent's address only after a successful registration with a listener that has never advertised direct subagent support.
+Once the listener advertises that support, failed registration or a missing capability returns an error instead of using the parent's address.
 
-Oh My Pi can run a subagent on a worker thread, by default once nine or more run at once.
-A worker has its own `globalThis`, so the subagent asks the main thread for the reply address over
-a `BroadcastChannel`. It has no reply address if no answer comes within two seconds. This channel
-resolves addresses only; a worker-thread subagent cannot subscribe to the parent's relay.
-
+`envoy_publish` uses the parent's session as the source when it can find the parent.
 The listener forwards a role message to no holder that is the message's own source, so a
 subagent's `envoy_publish` to a role its parent holds reaches no session.
 The subagent reaches its parent with a `write` to the parent's `agent://` address.
