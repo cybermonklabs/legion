@@ -157,7 +157,8 @@ The `>` wildcard matches one or more following levels.
 The `*` wildcard matches exactly one level.
 A session's topic reaches `ci` or `stream` subjects only when it names that kind as its kind: a `*` or `>` before the owner position, a `>` at the owner or repository position, or a wildcard at the kind position does not reach them.
 A `*` in the owner or repository position does: `notifications.github.acme.*.ci.>` receives the CI copies of every repository of `acme`, and `notifications.github.acme.*.stream.>` its Event Streams events.
-A daemon's filters and Dispatch's intake leave both kinds out too (`GithubSessionTopics`, `GithubFiltersWithoutNamedOnly`).
+The Legion daemon names `stream.>` for each repository it reads and excludes raw CI copies.
+Dispatch's narrowed intake filters exclude both kinds.
 
 `{owner}` and `{repo}` are each one level: a dot in either is written `_`, as
 `sanitizeSubjectSegment` writes one, so `sjawhar/.github` publishes under
