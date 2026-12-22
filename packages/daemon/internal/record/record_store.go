@@ -82,12 +82,13 @@ type Store interface {
 	// (Issue.NextChangeStart) only where it records a new issue, and leaves a recorded issue's to
 	// PutNextChangeStart and FillNextChangeStartHead.
 	PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) error
-	// PutStandingNotingGatewayClass writes issue as PutStanding does, and answers the outbox key
+	// PutStandingNotingGatewayClass writes issue as PutStanding does, and answers what the write did
+	// that the daemon's writer acts on once it commits (StandingWrite): the outbox key
 	// (OutboxRow.Issue) of the gateway_class row the write queued, where it is a first write of an
 	// issue that starts now (Issue.StartsNow) or a write that moves the issue's gateway class, or ""
-	// where it queued none: the daemon's writer wakes that row's lane on commit, and no lane for a
-	// write that queued no row.
-	PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) (string, error)
+	// where it queued none, so the writer wakes that row's lane on commit, and no lane for a write
+	// that queued no row; and whether the write moved the over mark of the issue's claims.
+	PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) (StandingWrite, error)
 	// BindSlot records an effective approval, or marks that approval as owing a slot again.
 	BindSlot(ctx context.Context, tx pgx.Tx, issue string, binding SlotBinding) error
 	// ClearSlotBinding ends the approval's claim to a slot.

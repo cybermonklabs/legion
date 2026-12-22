@@ -669,7 +669,7 @@ func treeOthers(claims []supervise.Claim, tree string, root claim.Token) []claim
 // `token=<token>`, that claim of the daemon's project or none; `issue=<KEY>`, that issue's claims
 // in any state; or a keyset page, `limit` (1 to store.ClaimsPageLimit) shown claims whose token
 // sorts after `after` in byte order. A page names the next token while more follow. Without a
-// parameter, the route returns all shown claims: live claims and retired claims of open or
+// parameter, the route returns all shown claims: live claims and over claims of open or
 // lingering trees. A token or an issue beside another parameter, or an invalid limit, is
 // refused with 400.
 //

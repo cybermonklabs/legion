@@ -197,7 +197,10 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 		return m.writeFailed("AdmitClaim", err)
 	}
 	m.confirmWork(c.WorkAdvance)
-	m.rowState = bound.State
+	// The admission's write answers the over mark of the row it left, as every claim write does
+	// (Store.AdmitClaim, writeClaim): a claim admitted queued on an issue that has left the workflow
+	// is over at once.
+	m.rowState, m.claim.Over = bound.State, bound.Over
 	m.settleOwedWrite(ctx, "AdmitClaim")
 	m.recorded(ctx, nil)
 	if m.claim.Tree != bound.Tree {

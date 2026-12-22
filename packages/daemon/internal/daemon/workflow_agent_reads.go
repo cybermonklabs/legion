@@ -85,7 +85,6 @@ func (w *workflowRuntime) storedStepAgent(ctx context.Context, tx pgx.Tx, r *out
 		w.log.Warn("legion step record names no agent: the read of its claim failed", "claim", string(token), "error", err)
 		return workflow.StepAgent{}
 	}
-	// #8921 port: evicts once the claim is over (follow-up commit on this rehearsal)
 	if !found || !supervise.ClaimOver(&c) {
 		return workflow.StepAgent{}
 	}

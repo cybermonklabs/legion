@@ -127,6 +127,8 @@ func (s *Store) ReopenTreeForRetro(ctx context.Context, project, tree string) (t
 // reads its issue's current tree under the serializer that orders workflow moves. An operator-held
 // lifetime only keeps claims bound to its epoch. The project controller belongs to no tree: its
 // claim is written at epoch zero.
+// It answers the claim as written, with the over mark the write left (supervise.Claim.Over,
+// putClaim): a claim admitted queued on an issue that has left the workflow is over at once.
 func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
 	controller := claim.IsController(c.Role, c.Issue, c.Tree)
 	if !controller {
@@ -135,7 +137,9 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if controller {
 			c.TreeEpoch = 0
-			return s.putClaim(ctx, tx, c)
+			var err error
+			c.Over, err = s.putClaim(ctx, tx, c)
+			return err
 		}
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
@@ -162,7 +166,8 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 			return err
 		}
 		c.TreeEpoch = epoch
-		return s.putClaim(ctx, tx, c)
+		c.Over, err = s.putClaim(ctx, tx, c)
+		return err
 	})
 	if err != nil {
 		return supervise.Claim{}, fmt.Errorf("admit claim %s: %w", c.Token, err)
