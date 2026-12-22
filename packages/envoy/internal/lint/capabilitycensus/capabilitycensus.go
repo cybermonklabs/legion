@@ -38,14 +38,15 @@
 // Stops is the census of where the rule stops, each entry with its reason; an entry that names a
 // function the program does not hold, or a route the census does not cover, is reported at the
 // package clause of the package it names, so a rename cannot leave one behind. Each entry holds
-// only the refusals it counts: a walk or a route stop those in and beneath the function it names,
-// a site stop those of its code its function makes; one that holds another number is reported, so
-// a refusal added beneath a stop is a fault until a judge reaches it or the stop counts it. A walk
-// or a route stop whose reason is that the refusals beneath it never reach the answer (Drops)
-// holds besides only while its function's signature can carry no error out (drops), pins each
-// panic and channel send of a value that can hold an error in its function's own body (leaves)
-// and each write beneath it (writes.go), and counts each refusal its own body makes at a sink as
-// a rule all the same, since a status it writes is the answer.
+// only what its reason was written for: a site stop the refusals of its code its function makes,
+// by their count, and a walk or a route stop the lines Census.Held pins for it, the refusals in and
+// beneath the function it names and that function's callers among them. A stop whose holdings
+// differ from its pins is reported, so a refusal or a caller added beneath a stop is a fault until
+// a judge reaches it or the pins hold it. A walk or a route stop whose reason is that the refusals
+// beneath it never reach the answer (Drops) holds besides only while its function's signature can
+// carry no error out (drops), pins each panic and channel send of a value that can hold an error in
+// its function's own body (leaves) and each write beneath it (writes.go), and counts each refusal
+// its own body makes at a sink as a rule all the same, since a status it writes is the answer.
 //
 // Nothing a walk cannot follow passes silently: on every walk, the pin walks beneath the stops
 // among them, a call no summary site matches, a call of an interface method whose implementations

@@ -103,7 +103,9 @@ type Census struct {
 	// from the function, where what it tests maps to a code a refusal the stop holds carries, or the
 	// stop holds a refusal whose code the census cannot read; or, for a Drops stop alone,
 	// "<function> leaves <how> <type> <target>", each panic and each channel send of a value that
-	// can hold an error in the stopped function's own body (leaves). The returns of the function of
+	// can hold an error in the stopped function's own body (leaves), and "<function> writes
+	// <table>" or "<function> writes unread", each write beneath it and each statement there whose
+	// SQL the census cannot read (writes.go). The returns of the function of
 	// a Holds walk or route stop ("returns <name>") hold "<holder> returns <origin>", each origin
 	// the follow reaches from an error the function returns that the census reads as a code, by the
 	// function whose own body holds it, once whatever routes stop at it (stopReturns). An origin pin
