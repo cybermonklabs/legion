@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,7 +31,12 @@ import (
 func TestUpgradeRetiresTheStoppedTaskWithoutStoppingItsWorker(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	st, dsn := storeBefore(t, migrationsFrom(t, "no_mid_phase_child_stop.up.sql")...)
+	// The current record writer needs start_fresh to seed the earlier release's rows, so the store
+	// holds it before the upgrade runs the migrations from the child stop on.
+	lacks := slices.DeleteFunc(migrationsFrom(t, "no_mid_phase_child_stop.up.sql"), func(name string) bool {
+		return strings.HasSuffix(name, "_start_fresh.up.sql")
+	})
+	st, dsn := storeBefore(t, lacks...)
 	cfg := workflowConfigOn(t, workflowNATS(t), liveTreeBoard)
 	cfg.PostgresDSN = dsn
 	project, err := claim.ProjectToken(cfg.Project)
