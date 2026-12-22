@@ -922,7 +922,13 @@ func TestEachStoppedInsertNamesItsTableAndAnUpsertItsUpdates(t *testing.T) {
 // outside the module runs what each type of the module that implements it returns (HeldOutside
 // runs releaseHeld, which reports, as the judge's walk does the named function it is). A call of
 // an interface method runs a generic type's method that implements it, by its origin (Chimed runs
-// chime.Chime, which reports its unstored tone).
+// chime.Chime, which reports its unstored tone). A literal taken as a value has its parameter
+// read at each run of it its holder's summary follows: its own call, and a call through the
+// parameter of a function it is handed to (Settings, Dial's literal), and a literal ranged over
+// runs the loop body as its yield (Anchored); one handed to a function that stores the parameter
+// is unread (Hold). A field's map or slice element at any depth holds each write of an element
+// through the field or a local sharing the map (Hub, Viewers), and a map one hands to a function
+// that writes it is unread (Board).
 func TestACallThatRunsNothingARuleReadsCallsNothing(t *testing.T) {
 	t.Parallel()
 	census := inertCensus(t)
@@ -945,7 +951,7 @@ func TestAnInterfaceTheTableNamesRunsTheTypesItLists(t *testing.T) {
 		inertReports[3], inertReports[4],
 		reported(plant, 3, checkUnread, "plantinert.Unmet", "Census.Implementers names it, and no call a walk enters runs a method of it"),
 		inertReports[5], inertReports[6], inertReports[7], inertReports[8], inertReports[9], inertReports[10],
-		inertReports[11], inertReports[12],
+		inertReports[11], inertReports[12], inertReports[13], inertReports[14],
 	)
 }
 
@@ -987,6 +993,9 @@ var inertReports = []string{
 	reported("internal/dispatch/plantinert/inert.go", 444, checkUnread, "plantinert.stepOf", "it calls initSteps[state], a func value that names no function"),
 	reported("internal/dispatch/plantinert/inert.go", 562, checkUnread, "plantinert.boxContext.Value", "it calls b.step, plantinert.boxContext.step, "+
 		"a func-typed variable or field that no non-test file of its package stores"),
+	reported("internal/dispatch/plantinert/inert.go", 603, checkUnread, "plantinert.holdSteps", "it calls its parameter 0, which a call of "+
+		"plantinert.holdSteps passes a value the census cannot follow"),
+	reported("internal/dispatch/plantinert/inert.go", 710, checkUnread, "plantinert.Board.Show", "it calls pin, a func value the census cannot follow"),
 	reported("internal/dispatch/plantinert/outside.go", 20, checkUnread, "plantinert.releaseHeld", "it calls heldStep, plantinert.heldStep, a func-typed "+
 		"variable or field that no non-test file of its package stores"),
 	reported("internal/dispatch/plantinert/outside.go", 27, checkUnread, "plantinert.HeldOutside", "it calls release, a func value that is no function "+

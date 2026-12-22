@@ -362,10 +362,11 @@ func (r *reader) returnedFuncs(n *node, c *call, index int, callees []*node, sit
 
 // paramFuncs is what parameter param of n (-1 its receiver) can be as a func value at every call
 // of n the program holds. A function literal its holder passes to a function outside the module
-// that hands it that parameter is read by Census.Callbacks (callbackFuncs). It is unread where n is
-// any other function literal, or a function its program takes as a value, whose calls through the
-// value the census cannot list, and where the program holds no call of n; nothing where no run of
-// the program reaches n at all (neverRuns).
+// that hands it that parameter is read by Census.Callbacks (callbackFuncs), and any other literal
+// at each run of it its holder's summary follows (literalParamFuncs). It is unread where n is a
+// function its program takes as a value, whose calls through the value the census cannot list,
+// and where the program holds no call of n; nothing where no run of the program reaches n at all
+// (neverRuns).
 func (r *reader) paramFuncs(n *node, param int, seen map[any]bool) funcs {
 	key := paramKey{n, param}
 	if seen[key] {
@@ -375,6 +376,9 @@ func (r *reader) paramFuncs(n *node, param int, seen map[any]bool) funcs {
 	defer delete(seen, key)
 	if fns, ok := r.callbackFuncs(n, param); ok {
 		return fns
+	}
+	if n.literal() {
+		return r.literalParamFuncs(n, param, seen)
 	}
 	if r.takenAsValue(n) {
 		return funcs{unread: true}
@@ -393,18 +397,167 @@ func (r *reader) paramFuncs(n *node, param int, seen map[any]bool) funcs {
 	return all
 }
 
+// literalParamFuncs is what parameter param of n, a function literal of a package besides api, can
+// be as a func value, read from how the function whose own body holds it uses it (valueParamFuncs);
+// unread for a literal of package api and of a package-level declaration.
+func (r *reader) literalParamFuncs(n *node, param int, seen map[any]bool) funcs {
+	if n.fn == nil || n.fn.Within == nil {
+		return funcs{unread: true}
+	}
+	holder := r.nodes[n.fn.Within]
+	if holder == nil || holder.fn == nil {
+		return funcs{unread: true}
+	}
+	return r.valueParamFuncs(n, holder, n.fn.Function.Value, param, seen)
+}
+
+// valueParamFuncs is what parameter param of n, a function literal, is given at each run of the
+// value holder's body makes of it, which use says how the body uses (program.ValueUse): what each
+// call of it passes there; what each call through the parameter of a function it is handed to
+// passes there (handedParamFuncs); as the yield of a range statement over it, the loop body, whose
+// calls are its function's, so it calls nothing besides; and, where holder returns it, what each
+// call of holder the program holds gives there through how its caller uses the result
+// (program.Function.Results). It is unread where use is not every use of the value, where holder
+// returns it and is a literal or a function its program takes as a value, or no call of the
+// program runs holder, and where a call it is handed to runs no function the census holds.
+func (r *reader) valueParamFuncs(n, holder *node, use program.ValueUse, param int, seen map[any]bool) funcs {
+	if !use.Followed {
+		return funcs{unread: true}
+	}
+	var all funcs
+	for _, index := range use.Calls {
+		c := callbackCall(holder, index)
+		if c == nil {
+			return funcs{unread: true}
+		}
+		all.add(r.funcsOf(holder, r.paramArgument(holder, c, n, param, param), true, false, seen))
+	}
+	for _, hand := range use.Hands {
+		c := callbackCall(holder, hand.Call)
+		if c == nil || len(r.runs(c)) == 0 {
+			return funcs{unread: true}
+		}
+		for _, callee := range r.runs(c) {
+			all.add(r.handedParamFuncs(n, callee, hand.Arg-r.receiverShift(edge{caller: holder, call: c, callee: callee}), param, seen))
+		}
+	}
+	if use.Ranged {
+		if param != 0 {
+			return funcs{unread: true}
+		}
+		all.inert = true
+	}
+	if len(use.Returns) == 0 {
+		return all
+	}
+	callers := r.callersOf(holder)
+	if holder.literal() || r.takenAsValue(holder) || len(callers) == 0 {
+		return funcs{unread: true}
+	}
+	for _, result := range use.Returns {
+		for _, each := range callers {
+			key := resultKey{call: each.call, result: result, lit: n, param: param}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			got := funcs{unread: true}
+			if used, ok := resultUseOf(each, result); ok {
+				got = r.valueParamFuncs(n, each.fn, used, param, seen)
+			}
+			delete(seen, key)
+			all.add(got)
+		}
+	}
+	return all
+}
+
+// resultKey is a result of a call whose use a reading of parameter param of the literal lit
+// follows (valueParamFuncs).
+type resultKey struct {
+	call          *call
+	result, param int
+	lit           *node
+}
+
+// resultUseOf is how each's function uses result of its call (program.Function.Results); false
+// where its summary keeps none, a function of package api among them.
+func resultUseOf(each caller, result int) (program.ValueUse, bool) {
+	if each.fn.fn == nil || each.call.site == nil {
+		return program.ValueUse{}, false
+	}
+	index := slices.Index(each.fn.fn.Calls, each.call.site)
+	for _, used := range each.fn.fn.Function.Results {
+		if used.Call == index && used.Result == result {
+			return used.Use, true
+		}
+	}
+	return program.ValueUse{}, false
+}
+
+// literalHand is a parameter of a function a reading of parameter param of the literal lit follows
+// the literal into (handedParamFuncs).
+type literalHand struct {
+	callee, lit   *node
+	handed, param int
+}
+
+// handedParamFuncs is what parameter param of n, a function literal callee is handed as its
+// parameter handed, is given by each call through that parameter, and through each parameter it
+// hands it on to in turn, as callee's summary reads them (program.ParameterUse); unread where that
+// summary keeps no reading of every use of the parameter, a variadic one's and a literal's among
+// them.
+func (r *reader) handedParamFuncs(n, callee *node, handed, param int, seen map[any]bool) funcs {
+	key := literalHand{callee: callee, lit: n, handed: handed, param: param}
+	if seen[key] {
+		return funcs{}
+	}
+	seen[key] = true
+	defer delete(seen, key)
+	if callee.fn == nil {
+		return funcs{unread: true}
+	}
+	for _, use := range callee.fn.Function.Uses {
+		if use.Param != handed {
+			continue
+		}
+		if !use.Followed {
+			return funcs{unread: true}
+		}
+		var all funcs
+		for _, index := range use.Calls {
+			c := callbackCall(callee, index)
+			if c == nil {
+				return funcs{unread: true}
+			}
+			all.add(r.funcsOf(callee, r.paramArgument(callee, c, n, param, param), true, false, seen))
+		}
+		for _, hand := range use.Hands {
+			c := callbackCall(callee, hand.Call)
+			if c == nil || len(r.runs(c)) == 0 {
+				return funcs{unread: true}
+			}
+			for _, next := range r.runs(c) {
+				all.add(r.handedParamFuncs(n, next, hand.Arg-r.receiverShift(edge{caller: callee, call: c, callee: next}), param, seen))
+			}
+		}
+		return all
+	}
+	return funcs{unread: true}
+}
+
 // storedFuncs is what the variable or field key holds as a func value, or as the elements of a
-// slice, an array or a map of them: each function the program writes there, each parameter it
-// writes there, followed at every call of its function, or, with hold, kept (held), each result of
-// a call it writes there, followed into the returns of what the call runs (resultFuncs, and
-// funcCallFuncs for a call through a func value), what each variable or field it copies there
-// holds (program.StoredCopies), and what each argument of a call outside the module whose result
-// it writes there can run of the module (program.StoredPassed, passedFuncs); inert where a write
-// stores a value that calls nothing the census reads (program.StoredInert). With hold, a key a
-// parameter writes has every function it holds free: a walk follows each by its name, as it
-// follows what the parameter is passed (shapeOf). A key no non-test file writes, and one only a
-// setter no call of the program runs writes (its function's parameter), is a test seam: one
-// Census.Seams names calls nothing, and one it does not name is reported (funcs.seams). A key
+// slice, an array or a map of them at any depth: each function the program writes there, each
+// parameter it writes there, followed at every call of its function, or, with hold, kept (held),
+// each result of a call it writes there, followed into the returns of what the call runs
+// (resultFuncs, and funcCallFuncs for a call through a func value), what each variable or field it
+// copies there holds (program.StoredCopies), and what each argument of a call outside the module
+// whose result it writes there can run of the module (program.StoredPassed, passedFuncs); inert
+// where a write stores a value that calls nothing the census reads (program.StoredInert). With
+// hold, a key a parameter writes has every function it holds free: a walk follows each by its
+// name, as it follows what the parameter is passed (shapeOf). A key no non-test file writes, and
+// one only a setter no call of the program runs writes (its function's parameter), is a test seam:
+// one Census.Seams names calls nothing, and one it does not name is reported (funcs.seams). A key
 // Census.Seams names that a non-test file writes anything else, or that a setter a call of the
 // program runs writes, is reported too (seamStored, seamSetters). A key Census.DepsFields names, a
 // field main wires in, calls nothing where no non-test file of the closure writes it, and
