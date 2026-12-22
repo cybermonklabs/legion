@@ -12,7 +12,7 @@ It is sourced, never run, after [`lib/rig.sh`](rig.md#librigsh) and the caller's
 - `start_docker_postgres` starts the run's Postgres as the container `pg_container` names, the pg_textsearch image CI's Postgres services run, with its data on a tmpfs, `--cpus 2 --memory 2g` and its password in an `--env-file`, and makes the daemon's database `legion` beside Dispatch's.
   It sets `rig_postgres_creating` before the create and clears it once docker answers an id, which it keeps in `rig_postgres_id`, so a teardown knows a create docker answered no id for; then `port_pg` and `pg_url`.
 
-- `start_scratch_dispatch BINARY` starts a Dispatch built with `-tags testhooks` on a held port, on the run's Postgres, NATS and listener, trusting `X-Dispatch-User` as a scratch Dispatch does, with a scratch home, none of `app_key_unsets` and `rig_path`, and sets `dispatch_base`.
+- `start_scratch_dispatch BINARY` starts a Dispatch built with `-tags testhooks` on a held port, on the run's Postgres, NATS and listener (`listener_host` and `port_listener`, the caller's), trusting `X-Dispatch-User` as a scratch Dispatch does, with a scratch home, none of `app_key_unsets` and `rig_path`, and sets `dispatch_base`.
 
 - `scratch_legion_config` prints the `legion.yaml` keys every scratch rig's daemon takes: the run's project, port, store, state directory, Oh My Pi, Envoy, NATS and Dispatch with `dispatch_token_broker`, the design gate off, `admission_cap: 1` and `worker_wakes_per_minute: 0`.
 

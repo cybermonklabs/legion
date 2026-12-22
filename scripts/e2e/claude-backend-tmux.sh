@@ -198,6 +198,9 @@ daemon_keeper_pid=
 watcher_pid=
 port_daemon=
 port_listener=
+# The address the run's listener serves on, which lib/rig-services.sh's Dispatch and daemon config
+# reach it at: loopback, where start_listener holds its port.
+listener_host=127.0.0.1
 port_dispatch=
 port_pg=
 port_nats=

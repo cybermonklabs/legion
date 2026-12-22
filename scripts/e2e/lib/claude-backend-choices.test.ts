@@ -55,9 +55,15 @@ const functions = [
 // before drop_role_environment runs; lib/workflow.sh's proof_human_login, which the proof
 // human's broker reason names; and lib/rig-services.sh's wait for a container.
 const globals = [
-  ...["repo", "role_issue", "rig_path", "proof_human_bin", "github_route", "airlock_bundle"].map(
-    assignment
-  ),
+  ...[
+    "repo",
+    "role_issue",
+    "rig_path",
+    "listener_host",
+    "proof_human_bin",
+    "github_route",
+    "airlock_bundle",
+  ].map(assignment),
   scriptAssignments(workflow)("proof_human_login"),
   scriptAssignments(rigServices)("rig_service_wait"),
 ].join("\n");

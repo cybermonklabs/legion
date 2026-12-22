@@ -81,7 +81,10 @@ port_listener=
 port_dispatch=
 port_pg=
 port_nats=
-nats_host=127.0.0.1
+# The run's own loopback address, which claim_nats_host claims in the rig step: NATS and the
+# listener bind there, so a port this run freed before compose bound it is no other stack's to take.
+nats_host=
+listener_host=
 dispatch_base=
 # The proof human writes to Dispatch through the trusted user header, as no session.
 dispatch_actor=
@@ -111,6 +114,8 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/leftovers.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/model-endpoint.sh
 . "$root/scripts/e2e/lib/model-endpoint.sh"
+# shellcheck source-path=SCRIPTDIR source=../../packages/envoy/scripts/lib/nats-host.sh
+. "$root/packages/envoy/scripts/lib/nats-host.sh"
 unset DISPATCH_TOKEN
 # The operator's own session is in this shell's environment, and the daemon would pass it to every
 # pane: an agent would then take the operator's session file, settings, Envoy identity or GitHub
@@ -125,13 +130,26 @@ for name in $(compgen -e); do
 done
 
 # ---- teardown ------------------------------------------------------------------------------------
-# stop_agents stops what can write to the test repository: the relay, the daemon and every pane.
+# stop_agents stops what can write to the test repository: the relay, the daemon and every pane,
+# each pane's process group first (tmux makes it the pane's own), so an agent's git push in flight
+# ends before the GitHub read-back rather than at the sweep after it.
 stop_agents() {
+  local -a panes=()
+  local pane
   stop_pid "$relay_pid"
   relay_pid=
   stop_pid "$daemon_pid"
   daemon_pid=
-  [ -z "$ptoken" ] || TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" kill-server >/dev/null 2>&1 || true
+  [ -n "$ptoken" ] || return 0
+  mapfile -t panes < <(TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" list-panes -a -F '#{pane_pid}' 2>/dev/null || true)
+  for pane in "${panes[@]}"; do kill -TERM -- "-$pane" 2>/dev/null || true; done
+  for _ in $(seq 20); do
+    for pane in "${panes[@]}"; do kill -0 -- "-$pane" 2>/dev/null && break; pane=; done
+    [ -n "${pane:-}" ] || break
+    sleep 0.5
+  done
+  for pane in "${panes[@]}"; do kill -KILL -- "-$pane" 2>/dev/null || true; done
+  TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" kill-server >/dev/null 2>&1 || true
 }
 
 # remove_run_github runs each issue's cleanup in the shared runner (staging-run.ts cleanup), which
@@ -270,6 +288,7 @@ teardown() {
   remove_postgres || failed=1
   [ ! -d "$profile_agent/sessions" ] || cp -a "$profile_agent/sessions/." "$evidence/transcripts/" 2>/dev/null
   rm -rf "$work/model-gateway-cache"
+  release_nats_host
   teardown_status=$failed
   return "$failed"
 }
@@ -294,7 +313,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 # ---- the rig's services --------------------------------------------------------------------------
-free_port() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+free_port() { python3 -c 'import socket, sys; s = socket.socket(); s.bind((sys.argv[1], 0)); print(s.getsockname()[1])' "$nats_host"; }
 
 envoy_compose() {
   docker compose -p "$compose_project" -f "$envoy_compose_file" -f "$work/envoy.compose.yml" "$@"
@@ -302,12 +321,12 @@ envoy_compose() {
 
 # build_envoy_image builds the Envoy image of --source's commit from its own
 # packages/envoy/docker/Dockerfile, once per commit, and checks the image's revision label is that
-# commit. A tree with changes no commit holds is refused, since its image would carry them under the
-# commit's name.
+# commit. A tree with changes no commit holds, an untracked file among them, is refused, since its
+# image would carry them under the commit's name.
 build_envoy_image() {
   local commit label
   commit=$(git -C "$source_root" rev-parse HEAD) || fail "--source is no git checkout"
-  [ -z "$(git -C "$source_root" status --porcelain --untracked-files=no)" ] ||
+  [ -z "$(git -C "$source_root" status --porcelain)" ] ||
     fail "--source holds changes no commit holds, so an Envoy image of it would carry them under $commit"
   envoy_image=legion-sna-envoy:$commit
   if ! docker image inspect "$envoy_image" >/dev/null 2>&1; then
@@ -324,11 +343,13 @@ build_envoy_image() {
 
 # start_envoy brings up --source's single-node.compose.yml under the run's own compose project: its
 # NATS, its one-shot that makes the buckets the listener copies, and its listener. A file of the
-# run's own beside it gives each its ports and its container name, the listener the image of
-# --source's commit, the GitHub webhook route the relay posts to (with envoy_ci_state, the one
-# bucket that route opens, among the buckets made) and the review App as its verdict App, and NATS
-# and the listener the overview's limits. The token and the webhook secret reach compose through
-# its environment, never its arguments.
+# run's own beside it gives each its ports, its container name and the run's own loopback address
+# (nats_host: NATS's --addr and health check, the buckets' and the listener's NATS URL, the
+# listener's listen host and health check), the listener the image of --source's commit, the
+# GitHub webhook route the relay posts to (with envoy_ci_state, the one bucket that route opens,
+# among the buckets made) and the review App as its verdict App, and NATS and the listener the
+# overview's limits. The token and the webhook secret reach compose through its environment, never
+# its arguments.
 start_envoy() {
   local monitor
   envoy_compose_file=$source_root/packages/envoy/deploy/compose/single-node.compose.yml
@@ -345,16 +366,23 @@ services:
     container_name: legion-sna-nats-$run_word-$$
     cpus: 1
     mem_limit: 512m
+    command: [--name=envoy-nats, "--addr=$nats_host", "--port=$port_nats", "--http_port=$monitor", --jetstream, --store_dir=/data]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://$nats_host:$monitor/healthz?js-enabled-only=true"]
   buckets:
     container_name: legion-sna-buckets-$run_word-$$
-    command: [buckets, create, "--nats=nats://127.0.0.1:$port_nats", --bucket=envoy_interests, --bucket=envoy_roles, --bucket=envoy_sessions, --bucket=envoy_known_sessions, --bucket=envoy_ci_state]
+    command: [buckets, create, "--nats=nats://$nats_host:$port_nats", --bucket=envoy_interests, --bucket=envoy_roles, --bucket=envoy_sessions, --bucket=envoy_known_sessions, --bucket=envoy_ci_state]
   listener:
     container_name: $listener_container
     image: $envoy_image
     pull_policy: never
     cpus: 2
     mem_limit: 1g
+    healthcheck:
+      test: [CMD, curl, -f, "http://$nats_host:$port_listener/healthz"]
     environment:
+      ENVOY_LISTEN_HOST: "$nats_host"
+      NATS_URLS: "nats://$nats_host:$port_nats"
       ENVOY_WEBHOOKS: github
       ENVOY_GITHUB_WEBHOOK_SECRET: \${ENVOY_GITHUB_WEBHOOK_SECRET:-}
       ENVOY_VERDICT_APP_ID: "$review_app_id"
@@ -372,7 +400,7 @@ EOF
   until_true 60 "the Envoy listener to answer /v1/sessions" listener_answers
 }
 
-listener_answers() { curl -fsS -H "@$work/envoy-auth-header" "http://127.0.0.1:$port_listener/v1/sessions" >/dev/null; }
+listener_answers() { curl -fsS -H "@$work/envoy-auth-header" "http://$listener_host:$port_listener/v1/sessions" >/dev/null; }
 
 # role_app_entry ROLE ID SECRET prints ROLE's github_apps entry: its App id, and a token command
 # that takes the App's installation token from the secrets broker's github-app secret SECRET, as a
@@ -685,8 +713,10 @@ start_docker_postgres
 note "Postgres on 127.0.0.1:$port_pg (container $rig_postgres_id)"
 dispatch_identity_start
 dispatch_broker_start
+claim_nats_host "$work" || fail "no loopback address could be claimed for NATS and the listener (above)"
+listener_host=$nats_host
 start_envoy
-note "Envoy: compose project $compose_project, NATS on 127.0.0.1:$port_nats, the listener on 127.0.0.1:$port_listener"
+note "Envoy: compose project $compose_project, NATS on $nats_host:$port_nats, the listener on $listener_host:$port_listener"
 start_scratch_dispatch "$kit/envoy-dispatch"
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
 dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
@@ -702,7 +732,7 @@ case $scenario in counter-control) instructions_for_control ;; *) instructions_f
 start_daemon
 bun "$root/scripts/e2e/daemon-writes.ts" install --dsn-file "$work/store-dsn" >/dev/null
 start_process relay bun "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \
-  --listener "http://127.0.0.1:$port_listener" --secret-file "$work/webhook-secret" --log "$evidence/relay.jsonl"
+  --listener "http://$listener_host:$port_listener" --secret-file "$work/webhook-secret" --log "$evidence/relay.jsonl"
 note "project $project, profile $profile, Oh My Pi $pin, Dispatch/listener/daemon ports $port_dispatch/$port_listener/$port_daemon"
 pass
 

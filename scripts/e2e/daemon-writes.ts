@@ -139,14 +139,16 @@ function isPush(write: GitHubWrite): boolean {
 }
 
 // taskBranchOf is the branch a task_branch row acts on: the task's branch the store names for its
-// issue, generation and task, else legion/<issue>.<task>.
+// issue, generation and task, where an empty one is the issue's own branch, as the store reads ''
+// (record.PlanTask.BranchOf); else, for a store that names none, legion/<issue>.<task>.
 function taskBranchOf(row: Row, branches: TaskBranchRow[]): string {
   const task = typeof row.payload.task === "string" ? row.payload.task : "";
   const generation = Number(row.payload.generation);
   const named = branches.find(
-    (b) => b.issue === row.issue && b.task === task && b.generation === generation && b.branch
+    (b) => b.issue === row.issue && b.task === task && b.generation === generation
   );
-  return named?.branch ?? branchOf(row.issue, task);
+  if (named === undefined) return branchOf(row.issue, task);
+  return named.branch || branchOf(row.issue);
 }
 
 // Whether a GitHub write is the effect of an outbox row of a GitHub write kind: a write to the

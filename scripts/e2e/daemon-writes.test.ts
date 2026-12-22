@@ -273,6 +273,25 @@ describe("judge", () => {
     expect(v.count).toBe(2);
     expect(v.unattributed).toHaveLength(0);
   });
+
+  test("a task whose stored branch is empty acts on the issue's own branch, as the store reads ''", () => {
+    const v = judge(
+      input({
+        audit: [
+          ...observed,
+          ...ran(3, "task_branch", "2026-12-22T05:10:00Z", "2026-12-22T05:10:05Z", {
+            task: "only",
+            generation: 1,
+          }),
+        ],
+        branches: [{ issue, generation: 1, task: "only", branch: "" }],
+        github: [{ ...created(`legion/${issue}`, "2026-12-22T05:10:02Z"), kind: "push" }],
+      })
+    );
+    expect(v.verdict).toBe("COUNT");
+    expect(v.count).toBe(1);
+    expect(v.unattributed).toHaveLength(0);
+  });
 });
 
 describe("readGitHub", () => {

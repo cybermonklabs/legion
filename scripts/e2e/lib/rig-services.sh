@@ -52,7 +52,7 @@ start_docker_postgres() {
 
 # start_scratch_dispatch BINARY starts BINARY, a Dispatch server built with -tags testhooks, on a
 # port the kernel chose and held until it serves (lib/rig.sh's start_held), on the run's Postgres,
-# NATS and Envoy listener (pg_url, nats_host, port_nats, port_listener), trusting the
+# NATS and Envoy listener (pg_url, nats_host, port_nats, listener_host, port_listener), trusting the
 # X-Dispatch-User header as a scratch Dispatch does. HOME and XDG_CONFIG_HOME are a scratch home, so
 # the server reads no envoy.json of the operator's; they are the server's alone, set by its env, not
 # the held-port helper's that runs it. Its environment holds none of app_key_unsets and runs on
@@ -67,7 +67,7 @@ start_scratch_dispatch() {
     DISPATCH_AGENT_TOKEN="$dispatch_token" ENVOY_TOKEN="$envoy_token" \
     DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
     DISPATCH_LISTEN_HOST=127.0.0.1 NATS_URLS="nats://$nats_host:$port_nats" \
-    ENVOY_URL="http://127.0.0.1:$port_listener" \
+    ENVOY_URL="http://$listener_host:$port_listener" \
     start_held dispatch port_dispatch DISPATCH_LISTEN_FD \
     --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
@@ -92,7 +92,7 @@ postgres_dsn: $pg_url/legion?sslmode=disable
 state_dir: $state
 operator_token_file: $work/operator-token
 omp_invocation: mise x $pin -- omp
-envoy_url: http://127.0.0.1:$port_listener
+envoy_url: http://$listener_host:$port_listener
 envoy_token_file: $work/envoy-token
 nats_urls:
   - nats://$nats_host:$port_nats
