@@ -425,15 +425,11 @@ func SupersededSetBacks(ctx context.Context, store Store, tx pgx.Tx, key string,
 // eachSetBack calls each with the id and the payload of every set-back of key still in the outbox
 // (ReassertStatusRow), oldest first, read in key's own project (claim.ProjectOfKey).
 func eachSetBack(ctx context.Context, store Store, tx pgx.Tx, key string, each func(id int64, write StatusWrite)) error {
-	project := claim.ProjectOfKey(key)
-	rows, err := store.PendingStatusWrites(ctx, tx, project)
+	rows, err := store.PendingStatusWritesOf(ctx, tx, key)
 	if err != nil {
-		return fmt.Errorf("read the pending status writes of %s: %w", project, err)
+		return fmt.Errorf("read the pending status writes of %s: %w", key, err)
 	}
 	for _, row := range rows {
-		if row.Issue != key {
-			continue
-		}
 		payload, unreadable := DecodeOutboxPayload(row)
 		if unreadable != nil {
 			continue

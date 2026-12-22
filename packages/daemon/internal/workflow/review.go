@@ -68,7 +68,10 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 		e.logUnappliedSettlement(ctx, fact, *pr, candidate)
 		if pr.Run != nil {
 			*pr = settled
-			if err := e.store.PutPullRequest(ctx, tx, *pr); err != nil {
+			// The row is written back as it was read, its head run apart: it is a write back
+			// (record.PullRequestWriteBack). Nothing in the daemon reads the kind; in tests the base
+			// and state log logs a move of the base or the state under it, and the test fails.
+			if err := e.store.PutPullRequest(ctx, tx, *pr, record.PullRequestWriteBack); err != nil {
 				return intake.Result{}, err
 			}
 		}
@@ -371,7 +374,8 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 		pr.Mergeability, pr.MergeState, pr.ReviewsRequested, pr.HeadChecks = fact.Mergeable, fact.MergeState, fact.ReviewsRequested, fact.HeadChecks
 		pr.NullMergeableReads, pr.NullMergeableSince, pr.EvidenceReadAt = nulls, since, stateReadAt
 		pr.Base, pr.BaseMoved, pr.ConflictingHead, pr.ConflictRead, pr.StateReadAt = base, "", conflicting, first, stateReadAt
-		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+		// The answer is a read on the base it records, so its write owes no read of a base move.
+		if err := e.putPullRequest(context.WithValue(ctx, mergeStateAnswerKey{}, true), tx, *pr); err != nil {
 			return intake.Result{}, err
 		}
 	}
@@ -1991,12 +1995,16 @@ func toldFinding(r round) record.StuckTold {
 // a reviewer's completion, and a push to the base.
 // It names a head move for an opened or reopened pull request, a synchronize, and a CI settlement
 // of a head the record does not hold. A push to the branch leaves its head move to its synchronize
-// (its case says why the push is not one). Apply calls it once, after the handler,
-// so a handler's own early return cannot drop the read and no handler recomputes the round
-// settleRound has just computed (dispatch://INFRA-714 R3). GitHub's own answer does not ask - the
-// fact a read applies is mergeability, and a read that asked for another would read the same head
-// for as long as GitHub kept answering the same way. What a read answers is the ladder's to decide
-// (daemon's mergeStateLadder), and the next fact of the issue asks again.
+// (its case says why the push is not one). Apply calls it after the handler, so a handler's own
+// early return cannot drop the read and no handler recomputes the round settleRound has just
+// computed. A fact's handler and its writes of a pull request can each
+// ask a read of one pull request in one commit: this function, and putPullRequest for a write
+// that moves a recorded pull request's base or reopens it (askMergeStateOfMove). The daemon's
+// read queue folds asks of one pull request together (daemon's queueMergeStateRead). GitHub's
+// own answer does not ask - the fact a read applies is mergeability, and a read that asked for
+// another would read the same head for as long as GitHub kept answering the same way. What a read
+// answers is the ladder's to decide (daemon's mergeStateLadder), and the next fact of the issue
+// asks again.
 //
 // A base push is the one fact of many pull requests, and the one this leaves alone: its handler
 // walks the open pull requests recorded on the base once, and asks for their reads as one batch
@@ -2071,8 +2079,7 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 			return err
 		}
 		if owed {
-			read := keyOf(prs[at])
-			pg.OnCommit(ctx, func() { e.cfg.ReadMergeState(read) })
+			e.askMergeStateRead(ctx, keyOf(prs[at]))
 		}
 	}
 	return nil

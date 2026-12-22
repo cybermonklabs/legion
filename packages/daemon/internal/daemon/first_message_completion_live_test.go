@@ -53,7 +53,8 @@ func TestAFutureRoleCannotCompleteTheCurrentPhase(t *testing.T) {
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue, Repo: liveRepo,
 			Number: completion.number, Branch: "legion/" + issue, HeadSHA: completion.head, Base: "main", Failing: []string{},
-			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}, record.PullRequestWritePut)
+
 	}); err != nil {
 		t.Fatal(err)
 	}

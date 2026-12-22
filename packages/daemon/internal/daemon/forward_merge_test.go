@@ -59,7 +59,7 @@ func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently
 				State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets", Number: 42,
 				Branch: "legion/LEGION-208", Base: "main", HeadSHA: pushedHead, Failing: []string{},
 				ForwardRead: &record.ForwardRead{ForwardMergeRead: pending},
-			})
+			}, record.PullRequestWritePut)
 		}); err != nil {
 			t.Fatalf("seed pending forward-merge read: %v", err)
 		}

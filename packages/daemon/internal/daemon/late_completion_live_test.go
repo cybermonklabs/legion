@@ -571,7 +571,7 @@ func (r *lateCompletionLive) seed() {
 			State: record.PullRequestOpen, Issue: r.key, Repo: liveRepo, Number: r.number, Branch: "legion/" + r.key,
 			HeadSHA: r.head, Base: "main", Failing: []string{},
 			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
-		}); err != nil {
+		}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		if err := r.admit(ctx, tx, r.key); err != nil {

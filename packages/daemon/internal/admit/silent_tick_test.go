@@ -202,7 +202,7 @@ func TestControllerTickNamesTheSilentIssues(t *testing.T) {
 				{State: record.PullRequestOpen, Issue: "LEGION-730", Number: 730},
 			} {
 				pr.Repo, pr.Branch, pr.HeadSHA, pr.Failing = "acme/widgets", "legion/"+pr.Issue, "head-"+pr.Issue, []string{}
-				if err := records.PutPullRequest(context.Background(), tx, pr); err != nil {
+				if err := records.PutPullRequest(context.Background(), tx, pr, record.PullRequestWritePut); err != nil {
 					t.Fatalf("record the pull request of %s: %v", pr.Issue, err)
 				}
 			}

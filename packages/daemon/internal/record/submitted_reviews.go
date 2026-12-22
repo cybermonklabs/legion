@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // ReviewEvent is an event a role submits a review with (api's review submission route), as the
@@ -171,7 +172,8 @@ func (s *Postgres) PutSubmittedReview(ctx context.Context, tx pgx.Tx, submitted 
 }
 
 // SubmittedReviewOf is the row that records GitHub's review id of repo, repo compared without
-// case, nil where the daemon submitted no such review.
+// case, nil where the daemon submitted no such review. A scoped caller must cover the stored
+// issue's tree before the row can decide anything.
 func (s *Postgres) SubmittedReviewOf(ctx context.Context, tx pgx.Tx, repo string, id int64) (*SubmittedReview, error) {
 	if id == 0 {
 		return nil, nil
@@ -183,6 +185,9 @@ func (s *Postgres) SubmittedReviewOf(ctx context.Context, tx pgx.Tx, repo string
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read the submitted review %d of %s: %w", id, repo, err)
+	}
+	if err := treelock.ProjectReadOfIssues(ctx, tx, stored.Issue); err != nil {
+		return nil, err
 	}
 	return &stored, nil
 }

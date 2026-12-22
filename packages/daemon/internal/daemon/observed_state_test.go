@@ -311,7 +311,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 			{Issue: "LEGION-175", Repo: "acme/widgets", Number: 175, Branch: "legion/LEGION-175", HeadSHA: "head-175", HeadUpdatedAt: opened,
 				State: record.PullRequestOpen, Failing: []string{"lint"}},
 		} {
-			if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+			if err := records.PutPullRequest(ctx, tx, pr, record.PullRequestWritePut); err != nil {
 				return err
 			}
 		}

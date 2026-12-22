@@ -214,7 +214,7 @@ func (r *admissionIssuesLive) seedTrees() {
 			State: record.PullRequestOpen, Issue: r.accepting, Repo: liveRepo, Number: r.acceptingPR,
 			Branch: "legion/" + r.accepting, HeadSHA: admissionIssuesHead, CheckedHead: admissionIssuesHead,
 			CheckRuns: []record.AttemptRun{{Name: admissionIssuesCheck, ID: 1}}, Failing: []string{},
-		}); err != nil {
+		}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		if err := r.records.PutPhase(ctx, tx, record.PhaseRow{

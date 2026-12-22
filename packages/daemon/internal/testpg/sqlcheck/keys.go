@@ -241,7 +241,9 @@ func oneBoundOutput(j judged) bool {
 	return len(j.bound) == 1 && j.bound[0]
 }
 
-// keyOf reports whether a relation's column identifies one issue/tree or part of a pull request.
+// keyOf reports whether a relation's column identifies one issue/tree or part of a repository key.
+// The submitted_reviews partial unique index pairs review_id with lower(repo); an equality on
+// review_id only matches rows in that index.
 func (r *relation) keyOf(column string) statementKeys {
 	switch r.table {
 	case "core_subjects", "core_events", "core_effects":
@@ -253,6 +255,8 @@ func (r *relation) keyOf(column string) statementKeys {
 		return statementKeys{column: true}
 	case column == "repo":
 		return statementKeys{repo: true}
+	case r.table == "submitted_reviews" && column == "review_id":
+		return statementKeys{repoPart: true}
 	case column == "number" || column == "branch":
 		return statementKeys{repoPart: true}
 	}

@@ -13,7 +13,7 @@ import (
 )
 
 // Pool is the database a Runner applies on: its transactions, and the gate of its facts
-// (store.Pool.FactGate), which an apply outside a fact waits in, exclusive, before its transaction
+// (store.Pool.FactGate), which an apply outside a fact waits in before its transaction
 // (store.TransactScoped). Nothing in this package calls FactGate: the method is here so that a pool
 // with no fact gate cannot be handed to a runner (NewComposed, and workflowcore.Runner, take a
 // Pool). store.TransactScoped finds the gate only at run time, and runs a pool without one
@@ -60,8 +60,8 @@ type Core[S, E, F any] interface {
 	// time its source saw it, which At replaces and the runner stores beside the runner time
 	// (core_events.source_at).
 	At(e E, at core.Time) (E, core.Time)
-	// LockComposition takes, in tx, the lock of the project state subject's step shares, before the
-	// runner locks subject, and answers the project's last runner time.
+	// LockComposition locks the project state subject's step shares, after the subject's tree is
+	// covered and before the runner locks the subject row. It answers the project's last runner time.
 	LockComposition(ctx context.Context, tx pgx.Tx, subject string) (core.Time, error)
 	// Load reads, in tx, the state of subject that e needs, from the core's own tables and kept. A
 	// subject the core holds is refused with a *HeldSubject, and what Load wrote of the hold stands.

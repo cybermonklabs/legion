@@ -1,6 +1,7 @@
 package corerun_test
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -43,8 +44,9 @@ func TestAPointAppliesAtOrAfterItsDueTimeWhenTheClockStepsBack(t *testing.T) {
 		t.Fatalf("DeliverPoint at the point's due time = %v, %v; want true, nil", delivered, err)
 	}
 	var at core.Time
-	if err := pool.QueryRow(t.Context(), `select at from core_events where core = 'tally' and subject = $1 and key = 'point:P:1'`, p.Issue).Scan(&at); err != nil {
-		t.Fatalf("read the time the point applied at: %v", err)
+	key := fmt.Sprintf("point:%s:%d", p.Project, p.ID)
+	if err := pool.QueryRow(t.Context(), `select at from core_events where core = 'tally' and subject = $1 and key = $2`, p.Issue, key).Scan(&at); err != nil {
+		t.Fatalf("read the time point %s applied at: %v", key, err)
 	}
 	if at < p.Due || total(t, pool, "s") != 1 || spent(t, pool, p) != 1 {
 		t.Fatalf("the point applied at %d with total %d and its key spent %d times; want it applied once at or after %d",

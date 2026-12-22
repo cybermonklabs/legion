@@ -266,7 +266,10 @@ func TestADueBackstopWakesItsPodsLifecycleLaneOnce(t *testing.T) {
 				}
 			}
 			if tc.cut != 0 {
-				fired := fault.Cut(faultMatch, tc.cut)
+				// The backstop's fact names its pod's issue, so it takes that issue's tree
+				// (intake.ScopeOf), and its transaction sends legion_take_trees, not the exclusive
+				// take faultMatch names.
+				fired := fault.Cut("legion_take_trees", tc.cut)
 				w.fireDueBackstops(ctx, time.Now().UTC())
 				testdb.Met(t, fired)
 			} else {

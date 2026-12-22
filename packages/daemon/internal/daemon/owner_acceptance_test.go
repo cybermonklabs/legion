@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -691,12 +692,14 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	// Boot must create step_sign_offs and the owner-plan selection table before installing their fence.
+	// Boot creates the sign-off and selection tables before installing their fence, then
+	// applies the scope and lock migrations that use its triggers.
 	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
 		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
 			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||
 			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration ||
-			migration.Version == ownerPlanSelectionMigration || migration.Version == treeFenceMigration
+			migration.Version == ownerPlanSelectionMigration || migration.Version == treeFenceMigration ||
+			migration.Version == treeScopeHeadsMigration || migration.Version == treeLocksMigration
 	}))
 	pool := st.Pool()
 	records := record.NewStore()
@@ -722,6 +725,11 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	}
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("boot on this release: %v", err)
+	}
+	// This fixture did not clone the migrated test template. Read the installed fences
+	// before the post-boot facts send queries through the SQL audit.
+	if err := sqlcheck.Load(ctx, pool); err != nil {
+		t.Fatalf("load the upgraded database's SQL audit: %v", err)
 	}
 	owner := mustClaimToken(t, "LEGION-208", claim.RoleArchitect)
 	putOwnerClaim(t, st, owner, "LEGION-208", "LEGION-208", supervise.StateIdle, "", "ses-owner")

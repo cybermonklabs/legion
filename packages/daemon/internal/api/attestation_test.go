@@ -189,7 +189,7 @@ func mergeTaskPullRequests(t *testing.T, h *harness, key string, tasks ...string
 				return err
 			}
 			if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 40 + i, Branch: branch,
-				HeadSHA: "source-" + id, State: record.PullRequestMerged, Failing: []string{}}); err != nil {
+				HeadSHA: "source-" + id, State: record.PullRequestMerged, Failing: []string{}}, record.PullRequestWritePut); err != nil {
 				return err
 			}
 		}
@@ -259,7 +259,7 @@ func TestAttestationReadNamesTheRunsEntryWhileTheClaimServesTheEntryBefore(t *te
 			return err
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 50, Branch: branch,
-			HeadSHA: "joined-head", State: record.PullRequestOpen, Failing: []string{}}); err != nil {
+			HeadSHA: "joined-head", State: record.PullRequestOpen, Failing: []string{}}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		open, err := records.OpenRuns(ctx, tx, []string{key})

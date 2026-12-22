@@ -189,7 +189,7 @@ func seedPullRequest(t *testing.T, pool *pgxpool.Pool, issue string, number int,
 	inTx(t, pool, func(tx pgx.Tx) {
 		pr := record.PullRequest{Issue: issue, Repo: "acme/widgets", Number: number, Branch: "legion/" + issue,
 			HeadSHA: fmt.Sprintf("head-%d", number), Generation: 1, State: state}
-		if err := record.NewStore().PutPullRequest(context.Background(), tx, pr); err != nil {
+		if err := record.NewStore().PutPullRequest(context.Background(), tx, pr, record.PullRequestWritePut); err != nil {
 			t.Fatalf("record the pull request of %s: %v", issue, err)
 		}
 	})

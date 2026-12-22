@@ -201,28 +201,52 @@ func TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart(t *testing.T) {
 	t.Run("the deploy over a wait the release before wrote", func(t *testing.T) {
 		t.Parallel()
 		pool, st := poolBeforeTheLegacyWaitConversion(t)
-		engine, _ := waitEngine()
-		root := stepRoot(t, pool, phase.Implementing)
-		seedKeyed(t, pool, root.Key, root.Generation,
-			keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-			keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-			keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			return engine.store.SetStepWait(t.Context(), tx, root.Key, root.Generation, "y", record.StepWaitAgent, &stepClock)
-		})
+		const key = "LEGION-208"
+		// Seed the rows the old release left, without calling writers that take today's tree barriers.
+		legacyRoot(t, pool, key, phase.Implementing, nil, "in_progress")
+		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at,
+				failing, fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, merge_state)
+				values ($1, 'sjawhar/legion', 42, $2, 'head', $3, '[]', 0, 0, '[]', 1, '', '', 'clean')`,
+				key, claim.IssueBranch(key), stepClock); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+				values ($1, 1, 1, 'owner', 'plan-artifact', $2, $3)`, key, treeRoleToken(t, key, claim.RoleArchitect), stepClock); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs,
+				state, running_kind, position, step_wait, step_wait_since) values
+				($1, 1, 'x', 1, 'Do x.', '{}', 'running', 'step', 1, '', null),
+				($1, 1, 'y', 1, 'Do y.', '{}', 'running', 'step', 1, 'agent', $2),
+				($1, 1, 'z', 1, 'Do z.', '{x,y}', 'waiting', '', 0, '', null)`, key, stepClock); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent) values
+				($1, 1, 'x', 1, 'implementer', 'implementation', 'k', 'k'),
+				($1, 1, 'y', 1, 'implementer', 'implementation', 'k', 'k'),
+				($1, 1, 'z', 1, 'reviewer', 'review', '', 'reviewer')`, key); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `insert into plan_key_names (issue, name, agent_key, generation) values ($1, 'k', 'k', 1)`, key)
+			return err
+		}); err != nil {
+			t.Fatalf("seed the release-before wait: %v", err)
+		}
 		var mark int64
-		if err := pool.QueryRow(t.Context(), `select agent_wait_effect from plan_tasks where issue = $1 and generation = $2 and task = 'y' and step_wait = 'agent'`,
-			root.Key, int64(root.Generation)).Scan(&mark); err != nil || mark != 0 {
+		if err := pool.QueryRow(t.Context(), `select agent_wait_effect from plan_tasks where issue = $1 and generation = 1 and task = 'y' and step_wait = 'agent'`,
+			key).Scan(&mark); err != nil || mark != 0 {
 			t.Fatalf("y's row reads mark %d (%v) before the deploy, want a wait for its agent with mark 0: the case is not seeded", mark, err)
 		}
 		if _, err := st.Migrate(t.Context()); err != nil {
 			t.Fatalf("deploy: %v", err)
 		}
-		s := committedCoreState(t, pool, engine, root.Key)
+		engine, _ := waitEngine()
+		s := committedCoreState(t, pool, engine, key)
 		if waiting := waitingTasks(s); !slices.Equal(waiting, []string{"y"}) {
 			t.Fatalf("the loaded state's tasks that wait for their agent are %v, want y: the case is not reached", waiting)
 		}
-		if missing := missingHeldStarts(t, pool, root.Key, s); len(missing) != 0 {
+		if missing := missingHeldStarts(t, pool, key, s); len(missing) != 0 {
 			t.Fatalf("after the deploy: %s", strings.Join(missing, "; "))
 		}
 	})

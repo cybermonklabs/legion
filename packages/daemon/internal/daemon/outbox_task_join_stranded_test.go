@@ -49,7 +49,8 @@ func TestAMergeIntoAJoinBranchAfterItsFoldStaysOnTheJoin(t *testing.T) {
 	putOutboxIssue(t, rig.pool, rig.records, other)
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return rig.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: other.Key, Repo: "acme/widgets", Number: 70,
-			Branch: "legion/LEGION-300", Base: joinBranchOfD, HeadSHA: "head-70", Failing: []string{}, State: record.PullRequestOpen})
+			Branch: "legion/LEGION-300", Base: joinBranchOfD, HeadSHA: "head-70", Failing: []string{}, State: record.PullRequestOpen}, record.PullRequestWritePut)
+
 	}); err != nil {
 		t.Fatalf("record %s's pull request #70: %v", other.Key, err)
 	}

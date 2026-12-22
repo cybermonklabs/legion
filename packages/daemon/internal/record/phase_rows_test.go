@@ -293,7 +293,7 @@ func TestTheHandedOffListReadsTheRuleOfLetsImplementationMove(t *testing.T) {
 				if tc.pr.stacked {
 					pr.Base, pr.MergedIntoIssueBase = "legion/LEGION-341", true
 				}
-				must(t, records.PutPullRequest(ctx, tx, *pr))
+				must(t, records.PutPullRequest(ctx, tx, *pr, PullRequestWritePut))
 			}
 			if got := LetsImplementationMove(pr); got != tc.moves {
 				t.Errorf("LetsImplementationMove of %s's pull request %+v = %t, want %t", issue.Key, tc.pr, got, tc.moves)
@@ -422,11 +422,11 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 			t.Fatalf("the tasks handed off with no pull request = %q, want %q: b's commit, read off b's own step's row, and no task of LEGION-299, which stands at no step",
 				got, want)
 		}
-		must(t, records.PutPullRequest(ctx, tx, open(86, branches["a"])))
+		must(t, records.PutPullRequest(ctx, tx, open(86, branches["a"]), PullRequestWritePut))
 		if got := read(tx); !slices.Equal(got, want) {
 			t.Fatalf("the tasks handed off with a's pull request open on %s = %q, want %q: a's pull request is not b's", branches["a"], got, want)
 		}
-		must(t, records.PutPullRequest(ctx, tx, open(87, branches["b"])))
+		must(t, records.PutPullRequest(ctx, tx, open(87, branches["b"]), PullRequestWritePut))
 		_, _, err := records.EndRun(ctx, tx, bRun, "")
 		must(t, err)
 		if got := read(tx); len(got) != 0 {
@@ -519,7 +519,7 @@ func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
 				}
 				pr := PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 86, Branch: otherBranch,
 					Base: issue.DefaultBranch, State: PullRequestOpen, HeadSHA: "another-task-head", Failing: []string{}}
-				must(t, records.PutPullRequest(ctx, tx, pr))
+				must(t, records.PutPullRequest(ctx, tx, pr, PullRequestWritePut))
 				listed := func(label string, want *Run, commit string) {
 					t.Helper()
 					got, err := records.HandedOffWithoutOpenOrMergedPullRequest(ctx, tx, issue.Project)
@@ -556,16 +556,16 @@ func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
 				listed("newer attempt's own completion", &run, "second-head")
 				otherPR := pr
 				pr.Number, pr.Branch, pr.HeadSHA = 87, task.BranchOf(issue.Key), "second-head"
-				must(t, records.PutPullRequest(ctx, tx, pr))
+				must(t, records.PutPullRequest(ctx, tx, pr, PullRequestWritePut))
 				listed("own branch's open PR", nil, "")
 				pr.State = PullRequestClosed
-				must(t, records.PutPullRequest(ctx, tx, pr))
+				must(t, records.PutPullRequest(ctx, tx, pr, PullRequestWritePut))
 				listed("own branch's closed PR", &run, "second-head")
 				_, _, err = records.EndRun(ctx, tx, run.Ref, "")
 				must(t, err)
 				latePR := pr
 				latePR.Number, latePR.State, latePR.HeadSHA = 88, PullRequestOpen, "later-head"
-				must(t, records.PutPullRequest(ctx, tx, latePR))
+				must(t, records.PutPullRequest(ctx, tx, latePR, PullRequestWritePut))
 				stored, found, err := records.Run(ctx, tx, run.Ref)
 				must(t, err)
 				if !found || stored.PullRequest == nil || stored.PullRequest.Number != pr.Number ||
@@ -579,9 +579,9 @@ func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
 				must(t, records.MoveTask(ctx, tx, task.ID, task.Place, TaskDone))
 				listed("authoritative task completion", nil, "")
 				latePR.State = PullRequestClosed
-				must(t, records.PutPullRequest(ctx, tx, latePR))
+				must(t, records.PutPullRequest(ctx, tx, latePR, PullRequestWritePut))
 				otherPR.State = PullRequestClosed
-				must(t, records.PutPullRequest(ctx, tx, otherPR))
+				must(t, records.PutPullRequest(ctx, tx, otherPR, PullRequestWritePut))
 				must(t, records.CarryPlan(ctx, tx, issue.Key, issue.Generation, issue.Generation+1, false))
 				issue.Generation++
 				task = taskOf(t, tx, issue.Key, issue.Generation, tc.task)

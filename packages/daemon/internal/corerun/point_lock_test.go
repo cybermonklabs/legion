@@ -51,11 +51,11 @@ func (p pointWaitPool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.
 }
 
 // Delivery must not read the obligation until the apply that ends it commits. The usual path
-// waits at the barrier. A holder without the barrier forces delivery to wait at the subject
+// waits at the tree key. A holder without a tree key forces delivery to wait at the subject
 // row as well, so moving PointEvent ahead of the row lock would still fail this test.
 func TestAPointWhoseObligationAnApplyEndsWhileItsDeliveryWaitsOnTheLockIsNotDelivered(t *testing.T) {
 	t.Parallel()
-	t.Run("project barrier", func(t *testing.T) {
+	t.Run("tree key", func(t *testing.T) {
 		t.Parallel()
 		testPointDeliveryAfterEnd(t, true)
 	})
@@ -65,7 +65,7 @@ func TestAPointWhoseObligationAnApplyEndsWhileItsDeliveryWaitsOnTheLockIsNotDeli
 	})
 }
 
-func testPointDeliveryAfterEnd(t *testing.T, holdBarrier bool) {
+func testPointDeliveryAfterEnd(t *testing.T, holdTree bool) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
@@ -84,7 +84,7 @@ func testPointDeliveryAfterEnd(t *testing.T, holdBarrier bool) {
 	applied := make(chan error, 1)
 	go func() {
 		event := tallyEvent{Kind: "end"}
-		if holdBarrier {
+		if holdTree {
 			_, err := ending.Apply(ctx, p.Issue, "end", event)
 			applied <- err
 			return

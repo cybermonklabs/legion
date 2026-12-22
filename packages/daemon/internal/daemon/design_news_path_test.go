@@ -186,7 +186,7 @@ func (r *newsPathRig) member(m pathMember, i int) {
 	r.inTx(func(tx pgx.Tx) error {
 		if err := r.records.PutPullRequest(r.ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: m.key, Repo: "acme/widgets",
 			Number: 800 + i, Branch: "legion/" + m.key, HeadSHA: pathHead(m.key), CheckedHead: pathHead(m.key),
-			MergeState: record.MergeStateClean, Failing: []string{}}); err != nil {
+			MergeState: record.MergeStateClean, Failing: []string{}}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		role := recordtest.LineRole(m.at)
