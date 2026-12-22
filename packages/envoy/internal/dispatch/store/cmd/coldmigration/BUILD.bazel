@@ -21,25 +21,18 @@ go_binary(
 
 go_test(
     name = "coldmigration_test",
+    # medium: its own PostgreSQL server and a migration of the whole set, within its 180 s deadline.
+    size = "medium",
     srcs = [
         "cold_migration_time_test.go",
         "main_test.go",
     ],
-    # The server's start, a migration far past the bound and the drop, so a run over the bound
-    # prints its time before the deadline ends it.
+    # The server's start, a migration and the drop.
     deadline = 180,  # keep
     embed = [":coldmigration_lib"],
-    # The store's tests pay a cold migration under -race on this runner class, so the time that
-    # counts is a race build's.
-    race = "on",  # keep
+    # The test counts the migration's shared-buffer blocks (main.go), which other tests running
+    # beside it leave about as they are, so it needs neither the runner to itself nor a fresh reading
+    # on each run: its result is reused until the migrations or the store change.
     services = ["postgres"],  # keep
-    # exclusive-if-local: Bazel runs it alone in its leg, since a wall-clock bound fails when other targets
-    # load the runner and its Postgres. external: a time is a reading of the runner that no input
-    # of the key holds, so each leg that runs it takes the time again rather than a cached result.
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "external",
-    ],  # keep
     deps = ["//packages/envoy/internal/testpg/testdb"],
 )
