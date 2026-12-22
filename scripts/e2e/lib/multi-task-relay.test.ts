@@ -30,6 +30,7 @@ function pull(state: string, merged: boolean): Record<string, unknown> {
     number: 7,
     state,
     merged,
+    merged_at: merged ? "2026-12-22T00:00:00Z" : null,
     merged_by: merged ? { login: "merger" } : null,
     user: { login: "author" },
     head: { ref: "legion/MTX-1-task", sha: "abc" },
@@ -93,9 +94,12 @@ esac
     { mode: 0o755 }
   );
   let version = 0;
+  // touch gives the list a new ETag, so the relay reads it whole again, with the pull request as
+  // it was.
+  const touch = () => writeFileSync(join(pulls, "etag"), `"v${++version}"`);
   const show = (state: string, merged: boolean) => {
     writeFileSync(join(pulls, "7.json"), JSON.stringify(pull(state, merged)));
-    writeFileSync(join(pulls, "etag"), `"v${++version}"`);
+    touch();
   };
   const start = () => {
     const child = Bun.spawn(
@@ -126,7 +130,7 @@ github_relay`,
       await promise;
     }
   };
-  return { got, lists: () => lists, show, start, when };
+  return { got, lists: () => lists, show, start, touch, when };
 }
 
 test("a change the listener does not answer 2xx is sent again under the same delivery id, and then marked seen", async () => {
@@ -134,10 +138,12 @@ test("a change the listener does not answer 2xx is sent again under the same del
   r.show("closed", false);
   r.start();
   await r.when(() => r.got.length >= 2);
-  // Two more reads of the unchanged list send nothing more.
+  // The list read whole again, under a new ETag, sends nothing more: the pull request is seen.
+  r.touch();
   const read = r.lists();
   await r.when(() => r.lists() >= read + 2);
   expect(r.got).toHaveLength(2);
+  expect(r.got[0]?.id).toMatch(/^[0-9a-f-]{36}$/);
   expect(r.got[1]?.id).toBe(r.got[0]?.id ?? "");
   expect(r.got.map((each) => [each.action, each.merged])).toEqual([
     ["closed", false],
@@ -155,5 +161,38 @@ test("a merge at the head of an unmerged close the listener took but did not ans
   await r.when(() => r.got.some((each) => each.merged));
   const merged = r.got.find((each) => each.merged);
   expect(merged?.action).toBe("closed");
+  expect(r.got[0]?.id).toMatch(/^[0-9a-f-]{36}$/);
+  expect(merged?.id).toMatch(/^[0-9a-f-]{36}$/);
   expect(merged?.id).not.toBe(r.got[0]?.id ?? "");
+}, 90_000);
+
+test("a merge at the head of an unmerged close the listener answered 2xx is sent as a closed of its own", async () => {
+  const r = run([]);
+  r.show("closed", false);
+  r.start();
+  await r.when(() => r.got.length >= 1);
+  // Reopened and merged at the same head before the next poll: the list shows closed again.
+  r.show("closed", true);
+  const read = r.lists();
+  await r.when(() => r.lists() >= read + 2);
+  expect(r.got.map((each) => [each.action, each.merged])).toEqual([
+    ["closed", false],
+    ["closed", true],
+  ]);
+  expect(r.got[1]?.id).toMatch(/^[0-9a-f-]{36}$/);
+  expect(r.got[1]?.id).not.toBe(r.got[0]?.id ?? "");
+}, 90_000);
+
+test("a reopen after a close the listener took but did not answer 2xx is sent as reopened", async () => {
+  const r = run([200, 503]);
+  r.show("open", false);
+  r.start();
+  await r.when(() => r.got.length >= 1);
+  r.show("closed", false);
+  await r.when(() => r.got.length >= 2);
+  // Reopened before the next poll: the list shows the pull request as it was first delivered.
+  r.show("open", false);
+  const read = r.lists();
+  await r.when(() => r.lists() >= read + 2);
+  expect(r.got.map((each) => each.action)).toEqual(["opened", "closed", "reopened"]);
 }, 90_000);

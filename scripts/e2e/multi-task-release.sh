@@ -296,15 +296,17 @@ agent_descendant() {
 # objects as its API answered them, and its sender is GitHub's `merged_by` of a merged pull request
 # and its `user` otherwise.
 # Each delivery is a line of $evidence/github-deliveries.log with the listener's answer; a read that
-# fails is a line of $evidence/github-relay-errors.log. A change whose read fails is posted at a
-# later poll; one whose delivery the listener does not answer 2xx is not marked seen and keeps its
-# delivery id, keyed by the pull request's number, state, head and whether it merged, so a merge at
-# a head an unmerged close was posted at gets an id of its own. The list's ETag is kept only once
-# every change it showed was delivered, so the next poll reads the list whole again and sends that
-# change again under the same id, as GitHub redelivers an event, and the listener's stream keeps one
-# copy of an event it took but did not answer 2xx: a lost merge event would hold its issue in
-# merging for good. It runs in the background for the whole run, with errexit and the ERR trap off,
-# so a command of it that fails ends neither it nor the run and prints no check's FAIL line.
+# fails is a line of $evidence/github-relay-errors.log. A pull request's state is its state, head and
+# whether it merged, and each change is judged against the last state the relay sent the listener,
+# answered 2xx or not: a merge after an unmerged close is a `closed` of its own, and a reopen after
+# a close the listener took but did not answer 2xx is a `reopened`. A change whose read fails is
+# posted at a later poll that still shows it; one the listener does not answer 2xx is sent again
+# under the same delivery id while the pull request still shows it, as GitHub redelivers an event,
+# so the listener's stream keeps one copy of an event it took but did not answer 2xx. The list's
+# ETag is kept only once every change it showed was delivered, so the next poll reads the list whole
+# again: a lost merge event would hold its issue in merging for good. It runs in the background for
+# the whole run, with errexit and the ERR trap off, so a command of it that fails ends neither it nor
+# the run and prints no check's FAIL line.
 relay_sign() {
   python3 -c 'import hashlib, hmac, sys
 key = open(sys.argv[1], "rb").read().strip()
@@ -326,7 +328,7 @@ relay_post() {
   [[ $status == 2[0-9][0-9] ]]
 }
 github_relay() {
-  local dir=$work/github-relay etag='' answer listed delivered number state head seen action merged pending
+  local dir=$work/github-relay etag='' answer listed delivered number state head merged key seen posted prev action before id
   set +e
   trap - ERR
   mkdir -p "$dir"
@@ -339,39 +341,48 @@ github_relay() {
       listed=$(sed -n 's/^[Ee][Tt]ag: *//p' <<<"$answer" | tr -d '\r' | head -n 1)
       delivered=1
       sed '1,/^\r\{0,1\}$/d' <<<"$answer" |
-        jq -r --arg prefix "legion/$project-" '.[] | select(.head.ref | startswith($prefix)) | [.number, .state, .head.sha] | @tsv' >"$dir/now.tsv" || {
+        jq -r --arg prefix "legion/$project-" '.[] | select(.head.ref | startswith($prefix)) | [.number, .state, .head.sha, (.merged_at != null)] | @tsv' >"$dir/now.tsv" || {
         : >"$dir/now.tsv"
         delivered=
       }
-      while IFS=$'\t' read -r number state head; do
+      # seen.tsv holds each pull request's last change the listener answered 2xx, and pending.tsv
+      # the change sent after it that the listener did not, with its delivery id, action and
+      # `before`: a change is judged against the last one sent, answered or not.
+      while IFS=$'\t' read -r number state head merged; do
+        key="$number"$'\t'"$state"$'\t'"$head"$'\t'"$merged"
         seen=$(awk -F '\t' -v n="$number" '$1 == n' "$dir/seen.tsv")
-        [ "$seen" != "$number"$'\t'"$state"$'\t'"$head" ] || continue
+        posted=$(awk -F '\t' -v n="$number" '$1 == n' "$dir/pending.tsv")
+        [ -n "$posted" ] || [ "$seen" != "$key" ] || continue
         timeout 60 gh api "repos/$repo/pulls/$number" >"$dir/pull.json" 2>>"$evidence/github-relay-errors.log" || {
           delivered=
           continue
         }
-        if [ -z "$seen" ]; then
-          action=opened
-          [ "$state" = open ] || action=closed
-        elif [ "$(cut -f2 <<<"$seen")" != "$state" ]; then
-          action=closed
-          [ "$state" = open ] && action=reopened
+        if [ -n "$posted" ] && [ "$(cut -f1-4 <<<"$posted")" = "$key" ]; then
+          id=$(cut -f5 <<<"$posted") action=$(cut -f6 <<<"$posted") before=$(cut -f7 <<<"$posted")
         else
-          action=synchronize
+          prev=${posted:-$seen}
+          if [ -z "$prev" ]; then
+            action=opened
+            [ "$state" = open ] || action=closed
+          elif [ "$(cut -f2 <<<"$prev")" != "$state" ]; then
+            action=closed
+            [ "$state" = open ] && action=reopened
+          elif [ "$state" = closed ] && [ "$(cut -f4 <<<"$prev")" != "$merged" ]; then
+            action=closed
+          else
+            action=synchronize
+          fi
+          before=$(cut -f3 <<<"$prev") id=$(</proc/sys/kernel/random/uuid)
+          awk -F '\t' -v n="$number" '$1 != n' "$dir/pending.tsv" >"$dir/pending.next" && mv "$dir/pending.next" "$dir/pending.tsv"
+          printf '%s\t%s\t%s\t%s\n' "$key" "$id" "$action" "$before" >>"$dir/pending.tsv"
         fi
-        merged=$(jq -r '.merged // false' "$dir/pull.json")
-        pending=$(awk -F '\t' -v n="$number" -v s="$state" -v h="$head" -v m="$merged" '$1 == n && $2 == s && $3 == h && $4 == m { print $5 }' "$dir/pending.tsv")
-        if [ -z "$pending" ]; then
-          pending=$(</proc/sys/kernel/random/uuid)
-          printf '%s\t%s\t%s\t%s\t%s\n' "$number" "$state" "$head" "$merged" "$pending" >>"$dir/pending.tsv"
-        fi
-        relay_post "$action" "$dir/pull.json" "$(cut -f3 <<<"$seen")" "$pending" || {
+        relay_post "$action" "$dir/pull.json" "$before" "$id" || {
           delivered=
           continue
         }
         awk -F '\t' -v n="$number" '$1 != n' "$dir/pending.tsv" >"$dir/pending.next" && mv "$dir/pending.next" "$dir/pending.tsv"
         awk -F '\t' -v n="$number" '$1 != n' "$dir/seen.tsv" >"$dir/seen.next" && mv "$dir/seen.next" "$dir/seen.tsv"
-        printf '%s\t%s\t%s\n' "$number" "$state" "$head" >>"$dir/seen.tsv"
+        printf '%s\n' "$key" >>"$dir/seen.tsv"
       done <"$dir/now.tsv"
       [ -z "$delivered" ] || etag=$listed
     fi

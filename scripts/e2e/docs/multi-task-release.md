@@ -54,7 +54,8 @@ So the run's `github_relay` stands in for GitHub's delivery, and for nothing els
 
 The listener starts with its GitHub route on (`ENVOY_WEBHOOKS=github`, a secret of the run's own, and the review role's App as its verdict App).
 Each delivery is a line of `github-deliveries.log` in the evidence with the listener's answer, and `gh`'s error output for each read of GitHub that did not answer 200, an unchanged list's 304 among them, goes to `github-relay-errors.log`.
-A change whose read fails is posted at a later poll, and one whose delivery the listener does not answer 2xx is sent again at the next poll under the same delivery id, as GitHub redelivers an event; the id is kept for the pull request's number, state, head and whether it merged, so a merge at the head of an unmerged close is a delivery of its own.
+Each change is judged against the last state, head and merge the relay sent the listener, answered 2xx or not, so a merge after an unmerged close is a `closed` of its own and a reopen after a close the listener took but did not answer 2xx is a `reopened`.
+A change whose read fails is posted at a later poll that still shows it, and one the listener does not answer 2xx is sent again under the same delivery id while the pull request still shows it, as GitHub redelivers an event.
 The relay marks each pull request seen once its own change is delivered, and keeps the list's ETag only once every change the list showed was delivered.
 
 ## The issues

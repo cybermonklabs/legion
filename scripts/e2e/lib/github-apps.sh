@@ -351,8 +351,8 @@ app_proxy_reason() {
 # it. The release's expires_at is a minute before the earliest end of such a grant, the half hour's
 # start plus the lifetime, both read on the box's clock, so at least 28 minutes ahead; the daemon
 # reuses a cached lease only while more than 20 minutes remain on it and mints a new one at its
-# next use after that, and each lease ends a minute before its grant, so no lease it serves outlives
-# its grant.
+# next use after that, and each lease ends at least a minute before its grant does, so no lease it
+# serves outlives its grant.
 # A placeholder of a run nested inside the daemon's own proxy run works through that outer run's
 # proxy, also once the nested run has ended, so the daemon runs inside one (the caller's start of
 # it). jq prints the release and reads the placeholder from its own environment, so the placeholder
