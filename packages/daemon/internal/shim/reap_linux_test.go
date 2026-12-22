@@ -136,7 +136,7 @@ func startReapHelper(t *testing.T, plan reapHelperPlan) *reapHelper {
 		case <-h.done:
 		default:
 			_ = h.cmd.Process.Kill()
-			<-h.done
+			testwait.Receive(t, "the killed reap helper to end", h.done)
 		}
 	})
 	return h

@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The first line that differs is named with the file's side and Go's, counted from 1, and a file
@@ -75,7 +77,7 @@ func checked(t *testing.T, path string, value any, rewrite string) []string {
 		defer close(done)
 		Check(recorder, path, value, false, rewrite)
 	}()
-	<-done
+	testwait.Receive(t, "Check to report", done)
 	return recorder.reported
 }
 
@@ -125,7 +127,7 @@ func TestCheckTextPinsTheTextItIsGivenByteForByte(t *testing.T) {
 		CheckText(recorder, path, []byte(text), false, rewrite)
 		CheckText(recorder, path, []byte(`{"kind":"tick","origin":"agent"}`+"\n"), false, rewrite)
 	}()
-	<-done
+	testwait.Receive(t, "CheckText to report", done)
 	if len(recorder.reported) != 1 || !strings.Contains(recorder.reported[0], path) || !strings.Contains(recorder.reported[0], "`"+rewrite+"`") {
 		t.Fatalf("CheckText reported %q, want nothing over the file that matches and one failure naming %s and the rewrite over one that differs", recorder.reported, path)
 	}

@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/testpool"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The cases for DatabaseURL, the rewrite of LEGION_TEST_PG_DSN a test binary of this module
@@ -447,7 +449,7 @@ func TestRequireUnderBazelFailsABazelTestWithNoServerAlone(t *testing.T) {
 				RequireUnderBazel(recorder)
 				returned = true
 			}()
-			<-done
+			testwait.Receive(t, "RequireUnderBazel to return or fail", done)
 			if tc.fails {
 				if returned || !strings.HasPrefix(recorder.message, "LEGION_TEST_PG_DSN is unset in a Bazel test") {
 					t.Fatalf("RequireUnderBazel returned %t and failed the test with %q, want it to fail the test saying LEGION_TEST_PG_DSN is unset in a Bazel test", returned, recorder.message)

@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // rowsPool is a pool on an empty database of the test's own (Database), closed at the test's end.
@@ -75,7 +77,7 @@ func TestTableRowsFailsOnASchemaWithNoTable(t *testing.T) {
 		defer close(done)
 		read = TableRows(recorder, pool)
 	}()
-	<-done
+	testwait.Receive(t, "TableRows to fail", done)
 	if want := "the current schema holds none"; !strings.Contains(recorder.message, want) {
 		t.Fatalf("TableRows of an empty database answered %q and failed the test with %q, want it failed saying %q", read, recorder.message, want)
 	}

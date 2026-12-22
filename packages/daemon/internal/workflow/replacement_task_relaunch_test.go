@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A stopped task's replacing start must replace the task its worker's claim already holds, not
@@ -124,13 +125,13 @@ func TestAStoppedTasksReplacingVersionReplacesItsDeliveredStartAtRelaunch(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer machine.Wait()
+	defer testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	send := func(event supervise.Event) {
 		t.Helper()
 		if err := machine.Handle(ctx, event); err != nil {
 			t.Fatalf("handle %T: %v", event, err)
 		}
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	}
 
 	mustTake(t, "the owner's stop", apply("stop", ownersStop(t, root, task.ID)))

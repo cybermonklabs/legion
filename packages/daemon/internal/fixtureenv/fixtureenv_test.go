@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // guardFailureChildEnv makes this package's test binary the child of
@@ -49,7 +50,7 @@ func TestMustGuardEndsATestProcessWhoseGuardFails(t *testing.T) {
 	if err := guardChildCopyRefusal(); err != nil {
 		t.Fatal(err)
 	}
-	child := exec.Command(os.Args[0], "-h")
+	child := exec.CommandContext(testwait.Context(t), os.Args[0], "-h")
 	child.Env = append(os.Environ(), guardFailureChildEnv+"=1")
 	out, err := child.CombinedOutput()
 	var exited *exec.ExitError

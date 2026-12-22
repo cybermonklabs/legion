@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // Region answers the region its extract names by both markers, from the line the start marker
@@ -83,7 +85,7 @@ func TestRegionFailsNamingWhatItCannotPlace(t *testing.T) {
 				defer close(done)
 				regionOfExtract(r, "guide_extract.txt", row.extract, "the region", row.start, row.end)
 			}()
-			<-done
+			testwait.Receive(t, "Region to fail or return", done)
 			if r.fatal == "" {
 				t.Fatalf("Region from %q to %q returned a region of %q instead of failing", row.start, row.end, row.extract)
 			}

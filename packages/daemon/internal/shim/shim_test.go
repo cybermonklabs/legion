@@ -106,7 +106,7 @@ func TestAProcessStartedAsTheFakeOMPStartsNoCopy(t *testing.T) {
 func TestACopyStartedAsTheFakeOMPRunsAsTheFake(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	cmd := exec.Command(fakeOMPCopy(t), "-h")
+	cmd := exec.CommandContext(testwait.Context(t), fakeOMPCopy(t), "-h")
 	cmd.Env = append(os.Environ(), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+filepath.Join(dir, "marker"), "FAKE_OMP_LOG="+filepath.Join(dir, "log"))
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -1881,7 +1881,7 @@ func TestAdoptWorkingCopyStartsTheIncomingRoleOnAFreshCommitOverADescribedOne(t 
 			workspace := t.TempDir()
 			jjAs := func(user string, args ...string) string {
 				t.Helper()
-				command := exec.Command(jj, append(args, "-R", workspace)...)
+				command := exec.CommandContext(testwait.Context(t), jj, append(args, "-R", workspace)...)
 				// -R names the repository, not a working directory: the helper runs in the
 				// workspace it reads, since jj searches upward from the directory it runs in for
 				// the closest .jj, and the test process stands in a real workspace in a pod.
@@ -1979,7 +1979,7 @@ func TestAdoptWorkingCopySnapshotsTheWorkingCopyOnlyToReadAndChangeIt(t *testing
 		Run(workspace, append([]string{jj}, fixturegit.JJInit(workspace, true)[1:]...)...)
 	snapshots := func() int {
 		t.Helper()
-		command := exec.Command(jj, "op", "log", "--no-graph", "-T", `description ++ "\n"`, "--ignore-working-copy", "-R", workspace)
+		command := exec.CommandContext(testwait.Context(t), jj, "op", "log", "--no-graph", "-T", `description ++ "\n"`, "--ignore-working-copy", "-R", workspace)
 		command.Dir = workspace
 		command.Env = fixtureenv.Isolated(home)
 		output, err := command.Output()
@@ -2354,7 +2354,7 @@ func TestThePinnedJJCarriesTheChunkedPackPatch(t *testing.T) {
 	list := func(limit string) (stdout, stderr string, err error) {
 		t.Helper()
 		var out, errOut strings.Builder
-		command := exec.Command(jj, "--ignore-working-copy", "file", "list", "-r", "@-")
+		command := exec.CommandContext(testwait.Context(t), jj, "--ignore-working-copy", "file", "list", "-r", "@-")
 		command.Dir = repository
 		command.Env = append(fixtureenv.Isolated(home), "JJ_PACK_MAPPED_LIMIT="+limit)
 		command.Stdout, command.Stderr = &out, &errOut
