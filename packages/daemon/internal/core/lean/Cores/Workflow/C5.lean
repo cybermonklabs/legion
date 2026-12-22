@@ -152,7 +152,8 @@ def MergeTakeCause (s : State) (effs : List Effect) (o : Owed) : Prop :=
     ∃ t ∈ s.tasks, t.id = o.task ∧ (stepAt t o.place).1.phase = Merging ∧ (stepAt t o.place).1.role = o.role
 
 def EventPull (s : State) (e : Event) : PullRequest :=
-  if e.kind == EventPullRequest && s.ownsPullRequest e.pullRequest.pullRequest then e.pullRequest.pullRequest
+  if e.kind == EventPullRequest && implementationGateRuns s e.pullRequest &&
+      s.ownsPullRequest e.pullRequest.pullRequest then e.pullRequest.pullRequest
   else s.pullRequest
 
 /-- The move of `o`'s task into its merge at `o`'s place, whose step is of `o`'s role, finds the task's own pull
@@ -186,11 +187,20 @@ def LeaveCause (s : State) (e : Event) (o : Owed) : Prop :=
 /-- `o` is owed for a run a settle ends: an `end_step` of `o`'s task, role and entry, `stopped`, at a `Settle` or
 a `SettleStart`, where `o`'s entry is above 0 (`doc.go`, "A Settle at time t": "each task Owed still holds for it
 (its Task, Role and Entry, where Entry is above 0) is mooted as run end, then end_step names the run ... with
-Result stopped"). Under the input rule `C5Frames.RunEntryNamesRun` that task, role and entry name one run. -/
+Result stopped"). Under `C5Frames.RunEntryNamesRun` that task, role and entry name one run. A pull-request
+event may instead take the standing merger's run: its `take_merge` names the owed task, place and role. -/
 def RunEnded (e : Event) (effs : List Effect) (o : Owed) : Prop :=
-  (e.kind = EventSettle ∨ e.kind = EventSettleStart) ∧ 0 < o.entry ∧
+  ((e.kind = EventSettle ∨ e.kind = EventSettleStart) ∧ 0 < o.entry ∧
     ∃ g ∈ effs, g.kind = EffectEndStep ∧ g.step.result = ResultStopped ∧ g.step.task = o.task ∧
-      g.step.role = o.role ∧ g.step.entry = o.entry
+      g.step.role = o.role ∧ g.step.entry = o.entry) ∨
+  (e.kind = EventPullRequest ∧
+    ∃ g ∈ effs, g.kind = EffectTakeMerge ∧ g.step.task = o.task ∧ g.step.place = o.place ∧ g.step.role = o.role)
+
+theorem RunEnded.mono {e : Event} {xs ys : List Effect} {o : Owed}
+    (h : RunEnded e xs o) (hs : ∀ g ∈ xs, g ∈ ys) : RunEnded e ys o := by
+  rcases h with ⟨he, hp, g, hg, rest⟩ | ⟨he, g, hg, rest⟩
+  · exact Or.inl ⟨he, hp, g, hs g hg, rest⟩
+  · exact Or.inr ⟨he, g, hs g hg, rest⟩
 
 /-- A step moot names a task owed before the step or by an owe effect in it, by the cause of its word: an owe or a
 held start of its place and role, where the event enters that task at that place (`MergeEntered`) and that role is
@@ -1705,13 +1715,13 @@ theorem ok_of_block_in {st st' : Stepping} {m : Owed → Bool} {by_ : Core.Withd
         simp only [mootOf, h.issue]
       · have hby : f.moot.by_ = by_ := by rw [hfm]; rfl
         rw [hby]
-        rcases hw o hol hmo with ⟨h1, hcauses⟩ | ⟨h1, hev, hent, g, hg, hr⟩ | hl
+        rcases hw o hol hmo with ⟨h1, hcauses⟩ | ⟨h1, hend⟩ | hl
         · refine Or.inl ⟨h1, ?_⟩
           rcases hcauses with ⟨g, hg, hr⟩ | ⟨⟨⟨g, hg, hr⟩, hmg⟩, hen⟩ | hb
           · exact Or.inl ⟨g, hT g hg, hr⟩
           · exact Or.inr (Or.inl ⟨⟨⟨g, hT g hg, hr⟩, hmg⟩, hen⟩)
           · exact Or.inr (Or.inr hb)
-        · exact Or.inr (Or.inl ⟨h1, hev, hent, g, hT g hg, hr⟩)
+        · exact Or.inr (Or.inl ⟨h1, hend.mono hT⟩)
         · exact Or.inr (Or.inr hl)
     · exact hmt hE hT f hf' hk
   · intro o hoo
@@ -3707,8 +3717,8 @@ theorem ok_endRun {st : Stepping} {r : OpenRun} (h : Ok s e A st)
   case hw =>
     intro o _ hmo
     simp only [Bool.and_eq_true, beq_iff_eq] at hmo
-    exact Or.inr (Or.inl ⟨rfl, he, by rw [hmo.2]; exact hr, _, List.mem_singleton_self _, rfl, rfl,
-      hmo.1.1.symm, hmo.1.2.symm, hmo.2.symm⟩)
+    exact Or.inr (Or.inl ⟨rfl, Or.inl ⟨he, by rw [hmo.2]; exact hr, _, List.mem_singleton_self _,
+      rfl, rfl, hmo.1.1.symm, hmo.1.2.symm, hmo.2.symm⟩⟩)
   case hlines =>
     simp only [emit_eq, mootOwed_eq]
     exact h.lines

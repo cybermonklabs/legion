@@ -229,11 +229,16 @@ def takesMergeAtMove (s : State) (t : Task) : Bool :=
 
 def takeSelectedMerge (st : Stepping) (t : Task) (step : LineStep) (record : StepRecord) (ended : Notice) :
     Stepping := Id.run do
-  let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
+  let entry := entryRun st.s.runs t.id t.«at» step.role
   let (ti, _) := taskIndex st.s.tasks t.id
   let merge := (selectedPull t).key
   let state := if lastToFinish st.s.tasks t.id then TaskVerifying else TaskDone
-  let mut st := { st with s.mergerOwed := ran && entry.given,
+  let remaining := st.s.mergerOwed.filter (fun d => d.task != t.id)
+  let debt := if entry.2 && entry.1.given then
+      put remaining ({ task := t.id, entry := entry.1.entry } : MergerDebt) (fun x y => compare x.task y.task)
+    else remaining
+  let mut st := { st with
+    s.mergerOwed := debt
     s.tasks := putTask st.s.tasks ti { t with state, takenMerge := merge } }
   st := tellEnded st ended
   return (emit st { (default : Effect) with kind := EffectTakeMerge, step := record, merge }).2
@@ -257,7 +262,7 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
     if stands && !row.decision.person && row.decision.state != "" then
       st := { st with s.rows := putRow st.s.rows { row with decision := default } }
   st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
-  let merge := if step.phase == Merging then selectedPull t else default
+  let merge := selectedPull t
   if step.phase == Merging && takesMergeAtMove st.s t then
     return takeMerge st t step claim ended
   if step.phase == Merging && merge.state == PullRequestMerged && merge.mergedIntoIssueBase then
@@ -269,7 +274,7 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
     st := { st with s.linked := withoutLinkedDecisions st.s.linked }
   st := owe st EffectOweTask { (default : Owe) with
     claim, role := step.role, task := t.id, place := t.«at», phase := step.phase, entry, movedBack, report := carried,
-    reason, failed, fromAgentWait := fromAgent, fresh } merge.key
+    reason, failed, fromAgentWait := fromAgent, fresh } (if step.phase == Merging then merge.key else default)
   st := rememberRunningAgent st t step claim
   st := tellEnded st ended
   if step.phase == Merging && merge.mergedToMain then
@@ -940,7 +945,7 @@ def takeStanding (st : Stepping) (ti : Nat) (step : LineStep) : Stepping :=
     | some r => { record with claim := r.claim, entry := r.entry, generation := r.generation }
     | none => record
   let st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.RunEnd
-  takeSelectedMerge st (st.s.tasks.getD ti default) step record default
+  takeSelectedMerge st t step record default
 
 def standAtMerge (st : Stepping) (ti : Nat) (step : LineStep) : Stepping :=
   let t := st.s.tasks.getD ti default
@@ -950,26 +955,49 @@ def standAtMerge (st : Stepping) (ti : Nat) (step : LineStep) : Stepping :=
     (emit st { (default : Effect) with kind := EffectTellCloseHolds, merge := merge.key }).2
   else st
 
+def mergeObservationCause (p : PullRequestEvent) : Bool :=
+  p.cause == "merge" || p.cause == "merge_batch" || p.cause == "merge_batch_round"
+
+def pullRequestGateOnly (p : PullRequestEvent) : Bool :=
+  !(mergeObservationCause p || p.cause == "merge_recheck" || p.cause == "merge_entry")
+
+def observesStandingMerge (p : PullRequestEvent) (found : Bool) : Bool :=
+  found && p.cause != "merge_batch_round"
+
+def earlyMergeEligible (s : State) (p : PullRequestEvent) (found : Bool) : Bool :=
+  let pr := p.pullRequest
+  found && pr.repo != "" && pr.number > 0 && pr.state == PullRequestMerged && s.ownsPullRequest pr
+
+def earlyMergeAppliesGate (p : PullRequestEvent) : Bool :=
+  if p.pullRequest.mergedIntoIssueBase then p.cause == "merge" else p.cause != "merge_batch"
+
+/-- The implementing gate is called in Go's `pullRequestStep` default arm and by `earlyOwnMerge`
+under its cause and row guards. A standing observation, a recheck, and a handed entry do not call it. -/
+def implementationGateRuns (s : State) (p : PullRequestEvent) : Bool :=
+  if mergeObservationCause p then
+    let (ti, found) := taskIndex s.tasks p.task
+    !(observesStandingMerge p found && (mergePlaceOf (s.tasks.getD ti default)).2) &&
+      earlyMergeEligible s p found && earlyMergeAppliesGate p
+  else pullRequestGateOnly p
+
 def earlyOwnMerge (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   let (ti, found) := taskIndex s.tasks p.task
   let pr := p.pullRequest
-  if !found || pr.repo == "" || pr.number <= 0 || pr.state != PullRequestMerged || !s.ownsPullRequest pr then
+  if !earlyMergeEligible s p found then
     return (s, [])
-  if pr.mergedIntoIssueBase then
-    return if p.cause == "merge" then pullRequestEvent s «at» p else (s, [])
   let t := s.tasks.getD ti default
-  let (s', effects) := if p.cause == "merge_batch" then (s, []) else pullRequestEvent s «at» p
-  if p.cause == "merge_batch_round" then
+  let (s', effects) := if earlyMergeAppliesGate p then pullRequestEvent s «at» p else (s, [])
+  if pr.mergedIntoIssueBase || p.cause == "merge_batch_round" then
     return (s', effects)
   let why := s!"pull request {pr.repo}#{pr.number} of {s.issue} merged while its task {goQuote t.id} was in {t.mergeNoticePhase}, not merging"
-  let st := (emit { s := s', effects, «at» } { (default : Effect) with kind := EffectNotice,
-    notice := { (default : Notice) with to := s.owner, kind := NoticePullRequestMerged, task := t.id,
-      role := Architect, why } }).2
+  let notice : Notice := { (default : Notice) with
+    to := s.owner, kind := NoticePullRequestMerged, task := t.id, role := Architect, why }
+  let st := (emit { s := s', effects, «at» } { (default : Effect) with kind := EffectNotice, notice }).2
   return (st.s, st.effects)
 
 def mergeObserved (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   let (ti, found) := taskIndex s.tasks p.task
-  if found && p.cause != "merge_batch_round" then
+  if observesStandingMerge p found then
     let t := s.tasks.getD ti default
     let (step, standsAt) := mergePlaceOf t
     if standsAt then
@@ -999,7 +1027,7 @@ def mergeEntry (s : State) («at» : Core.Time) (p : PullRequestEvent) : State �
   return (s, [])
 
 def pullRequestStep (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect :=
-  if p.cause == "merge" || p.cause == "merge_batch" || p.cause == "merge_batch_round" then mergeObserved s «at» p
+  if mergeObservationCause p then mergeObserved s «at» p
   else if p.cause == "merge_recheck" then mergeRecheck s «at» p
   else if p.cause == "merge_entry" then mergeEntry s «at» p
   else pullRequestEvent s «at» p
