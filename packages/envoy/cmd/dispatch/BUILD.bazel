@@ -670,11 +670,11 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 600,
+    shared = True,
     tags = [
         "cpu:16",
         "exclusive-if-local",
     ],
-    shared = True,
     tools = ["source_tree_git"],
 )
 
