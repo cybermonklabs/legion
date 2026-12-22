@@ -130,7 +130,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ -n "$preparing" ]; then
-  [ $# -eq 0 ] && [ -z "$output" ] || usage
+  [ $# -eq 0 ] || usage
+  [ -z "$output" ] || usage
   [ -d "$prepare" ] || die "-prepare '$prepare' names no directory"
   prepare="$(cd "$prepare" && pwd)"
 else
