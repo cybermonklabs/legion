@@ -274,6 +274,13 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	if err != nil {
 		return meInbox{}, err
 	}
+	// Gates are shared by ask and thread rows. Fill their reasons once, before shaping rows
+	// concurrently, without fetching or writing trees outside the Inbox snapshot.
+	shapeBuilt(request.Trees, func(reader *displayTreeReader) {
+		for _, gate := range gates {
+			registerApprovalGateTrees(reader, gate)
+		}
+	})
 	titles, err := decodeInboxTitles(page.Titles)
 	if err != nil {
 		return meInbox{}, err
@@ -545,7 +552,7 @@ func (s *server) decodeInboxThreads(rows []inbox.ThreadRow) ([]displaymodel.MyRe
 
 // decodeInboxGates builds the approval gate of each issue the page names, as queueApprovalGates
 // does, from the records of its three statements.
-func decodeInboxGates(records inbox.Gates) (map[string][]model.ApprovalGateLine, error) {
+func decodeInboxGates(records inbox.Gates) (map[string][]displaymodel.ApprovalGateLine, error) {
 	if len(records.Versions) == 0 {
 		return nil, nil
 	}
@@ -570,7 +577,7 @@ func decodeInboxGates(records inbox.Gates) (map[string][]model.ApprovalGateLine,
 			return nil, err
 		}
 	}
-	gates := make(map[string][]model.ApprovalGateLine, len(inputs))
+	gates := make(map[string][]displaymodel.ApprovalGateLine, len(inputs))
 	fillGates(gates, inputs)
 	return gates, nil
 }

@@ -22,10 +22,8 @@ _BUILD_SOURCES = _PACKAGE + [
 ]
 
 # What scripts/verify-build.sh and tests/build-inputs.test.ts read beside them:
-# .github/scripts/release-push.sh, whose check-built verify-build.sh runs, and release.yaml.
+# .github/scripts/release-push.sh, whose check-built verify-build.sh runs.
 _BUILD_DATA = _BUILD_SOURCES + [
-    # tests/build-inputs.test.ts holds its $CLAUDE_ENVOY_VERSION_ARGS to scripts/build-inputs.txt.
-    "//:.github/workflows/release.yaml",
     "//.github/scripts:reads_claude_envoy_build",
 ]
 
@@ -390,8 +388,9 @@ filegroup(
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-# The guides' layout target reads this package's architecture.
+# The guides' line-break test (//scripts:bun_test_semantic_line_breaks_guides) reads this package's
+# architecture.
 exports_files(
     ["ARCHITECTURE.md"],
-    visibility = ["//:__pkg__"],
+    visibility = ["//scripts:__pkg__"],
 )
