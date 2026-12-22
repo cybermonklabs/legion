@@ -52,19 +52,20 @@ func linkedPullRequestTerms() string {
 	return `subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `,
 	linked_pulls as materialized (
 		select link.repo as repo, link.number, link.url
-		from (
-			select parsed.url, lower(parsed.part[1] || '/' || parsed.part[2]) as repo, parsed.part[3]::int as number
-			from (
-				select l.url, regexp_match(l.url, '` + pullRequestURLPattern + `') as part
-				from issue_external_links l where l.issue_key = $1
-			) parsed
-			where parsed.part is not null and parsed.part[2] not in ('.', '..')
-		) link
+		from (` + pullRequestLinksQuery + `) link
 		join issues i on i.key = $1
 		` + refs.IssueRepoJoin + `
 		where not ` + attributionHeld("link.repo") + `
 	)`
 }
+
+const pullRequestLinksQuery = `
+	select parsed.url, lower(parsed.part[1] || '/' || parsed.part[2]) as repo, parsed.part[3]::int as number
+	from (
+		select l.url, regexp_match(l.url, '` + pullRequestURLPattern + `') as part
+		from issue_external_links l where l.issue_key = $1
+	) parsed
+	where parsed.part is not null and parsed.part[2] not in ('.', '..')`
 
 // pullRequestURLPattern is a pull request's own URL as a link names it (refs.PullRequestURLPattern),
 // which linkedPullRequestTerms matches in SQL and LeaveLinkedHeadsUnread in Go (pullRequestLink)
