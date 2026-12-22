@@ -57,6 +57,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -247,7 +248,7 @@ var treeSources = withTreeStatements([]treeSource{
 	{kind: kindAsk, columns: `'', stored.id::text, stored.question, stored.options, stored.answer, stored.resolution`,
 		from: `asks stored`, filter: `stored.created_at < $1`,
 		key: `stored.id`, after: `stored.id > $2::uuid`, scan: scanAsk},
-	textSource(kindVersion, "artifact_versions", "markdown"),
+	versionSource(),
 	textSource(kindReview, "artifact_reviews", "reason"),
 	textSource(kindResult, "check_results", "observed"),
 	{kind: kindComponent, columns: `stored.project_key, stored.id, stored.prose`,
@@ -269,6 +270,17 @@ var treeSources = withTreeStatements([]treeSource{
 func textSource(kind, table, column string) treeSource {
 	return treeSource{kind: kind, columns: `'', stored.id::text, stored.` + column, from: table + ` stored`,
 		filter: `stored.` + column + ` <> '' and stored.created_at < $1`,
+		key:    `stored.id`, after: `stored.id > $2::uuid`, scan: scanText}
+}
+
+// versionSource is the source of document versions, the one kind whose text this pass reads
+// through the accessor: a version is one that holds document text (versions.IsDocument) of more
+// than no bytes (versions.DocumentSizeOf), which reads the row's size and not its text, and its
+// text is read with versions.TextOf, which answers a whole row's and a delta row's alike. It is
+// keyed and timed as textSource's sources are.
+func versionSource() treeSource {
+	return treeSource{kind: kindVersion, columns: `'', stored.id::text, ` + versions.TextOf("stored"), from: `artifact_versions stored`,
+		filter: versions.IsDocument("stored") + ` and ` + versions.DocumentSizeOf("stored") + ` > 0 and stored.created_at < $1`,
 		key:    `stored.id`, after: `stored.id > $2::uuid`, scan: scanText}
 }
 

@@ -44,18 +44,16 @@ CHECKOUT_BUILDS = [
     "TestLegionObservationsProcess",
 ]
 
-# The whole-process merge bot proofs (merge_bot_runtime_test.go, merge_bot_results_runtime_test.go,
-# and the person-order proof that runs the staging harness, merge_bot_person_order_runtime_test.go):
-# each builds the server and the merge window worker with -overlay in the checkout, stamps the
-# server with the checkout's HEAD, and runs the checkout's dispatch command under bun; the staging
-# proof's next-poll recovery case runs the same harness alone (not parallel).
-# dispatch_merge_bot_runtime_test runs them all.
+# The whole-process merge bot proofs (merge_bot_runtime_test.go and
+# merge_bot_results_runtime_test.go): each builds the server and the merge window worker with
+# -overlay in the checkout, stamps the server with the checkout's HEAD, and runs the checkout's
+# dispatch command under bun; the staging proof's next-poll recovery case runs the same harness
+# alone (not parallel). dispatch_merge_bot_runtime_test runs them all.
 # keep
 MERGE_BOT_RUNTIME = [
     "TestMergeBotResultsReadsRuntime",
     "TestMergeBotStagingRuntime",
     "TestMergeBotStagingRuntimeRecoveryOnTheNextPoll",
-    "TestMergeBotPersonOrderRuntime",
 ]
 
 # The boot refusal rows, each on a server built without pg_textsearch preloaded or loadable, which
@@ -188,7 +186,6 @@ go_library(
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/architecture",
-        "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/cipher",
@@ -244,6 +241,7 @@ go_library(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttreefill",
         "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/envconf",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/mergestate",
@@ -264,6 +262,7 @@ go_library(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_pmezard_go_difflib//difflib",
     ],
@@ -404,7 +403,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",
     # merge_bot_runtime_control_anchors_test.go: the files the staging controls mutate.
-    "//packages/envoy/internal/dispatch/asks:go_files",
+    "//packages/envoy/internal/dispatch/checkapply:go_files",
     "//packages/envoy/internal/dispatch/mergebot:go_files",
     "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:go_files",
     "//packages/envoy/internal/dispatch/mergewindow/conflicts:go_files",
@@ -477,6 +476,7 @@ go_test(
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
+        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
@@ -536,6 +536,7 @@ go_test(
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
+        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/githubappjwt",
@@ -570,7 +571,6 @@ go_test(
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatsstream",
-        "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
@@ -588,18 +588,34 @@ go_test(
     ],
 )
 
-# The tests of dispatch_test's //go:build memory files, in its build with that tag. exclusive-if-local:
-# no other test runs beside its memory measurements. It takes dispatch_test's declared binaries (its
-# env) and the Postgres its services start, in the sandbox.
+# The full-margin test's paired GOGC=5 edit measurements dominate the memory suite's CPU
+# time. Give that test its own CI target; tagged discovery still runs all other memory tests.
+# Both targets use the same Dispatch and Postgres fixtures and run alone when executed locally.
+_FULL_MARGIN_MEMORY_TEST = anchored(["TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"])
+
 # keep
 go_tagged_test(
     name = "dispatch_memory_test",
     of = "dispatch_test",
+    args = [
+        "-test.skip",
+        _FULL_MARGIN_MEMORY_TEST,
+    ],
     deadline = 3600,
     tag = "memory",
     tags = [
         "cpu:16",
         "exclusive-if-local",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "dispatch_full_margin_memory_test",
+    of = "dispatch_memory_test",
+    args = [
+        "-test.run",
+        _FULL_MARGIN_MEMORY_TEST,
     ],
 )
 
@@ -708,8 +724,9 @@ go_test_part(
 # envoy-dispatch-runtime-inactive, from :checkout_builds, and the worker and checker from their
 # go_binary rules. A planted control still builds the changed command with an overlay. The CLI runs
 # from the declared Bun install, and the checkout and source files remain available for those
-# controls. It builds nothing, but runs its person-order cases at once: on a 4-CPU arm64 pod, its
-# process tree held at most 2,595 MB by summed PSS (each shared page split among the up to 407
+# controls. It builds nothing. These figures were read while it still ran its person-order cases at
+# once, which went with the person-order route, so they bound it from above: on a 4-CPU arm64 pod,
+# its process tree held at most 2,595 MB by summed PSS (each shared page split among the up to 407
 # processes that map it; their summed RSS, which counts it in each, read 15.1 GB), sampled with a
 # 0.1 s pause between readings (runs 20261221T060716Z-e429098076a0-f008 and
 # 20261221T060719Z-e429098076a0-eff0), and averaged 1.66 and 1.65 CPUs. So it reserves 2,900 MB,
@@ -991,6 +1008,7 @@ dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
     builds = {
         "DISPATCH_FIRST_ROLLOUT_BUILD": "//packages/envoy/scripts:dispatch_first_rollout_release",
+        "DISPATCH_INCLUDE_PARENT_BUILD": "//packages/envoy/scripts:dispatch_include_parent_release",
         "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
         "DISPATCH_RANK_FIRST_BUILD": "//packages/envoy/scripts:dispatch_rank_first_release",
         "DISPATCH_RETRY_ROLLBACK_BUILD": "//packages/envoy/scripts:dispatch_retry_rollback_release",
@@ -1022,6 +1040,7 @@ dispatch_build_test(
     name = "dispatch_twobuild_newest_release_test",
     builds = {
         "DISPATCH_FIRST_ROLLOUT_BUILD": "//packages/envoy/scripts:dispatch_first_rollout_release",
+        "DISPATCH_INCLUDE_PARENT_BUILD": "//packages/envoy/scripts:dispatch_include_parent_release",
         "DISPATCH_PREVIOUS_BUILD": "previous",
         "DISPATCH_RANK_FIRST_BUILD": "//packages/envoy/scripts:dispatch_rank_first_release",
         "DISPATCH_RETRY_ROLLBACK_BUILD": "//packages/envoy/scripts:dispatch_retry_rollback_release",

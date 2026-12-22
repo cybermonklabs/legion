@@ -79,6 +79,7 @@ _ANSWERS_OMP = [
     "extensions/stale-asks-omp.test.ts",
     "extensions/ask-nudge-omp.test.ts",
     "extensions/dispatch-first-omp.test.ts",
+    "extensions/worker-thread-session-omp.test.ts",
 ]
 
 _DELIVERY_OMP = [
@@ -121,7 +122,8 @@ bun_test(
 )
 
 # Job test-x86_64: `bun run test:answers-omp`, the real-binary rows of what a session reads before
-# a model request: people's answers, stale asks, the ask self-check and the dispatch-first skill.
+# a model request: people's answers, stale asks, the ask self-check and the dispatch-first skill;
+# and the address a `task` subagent sends as when the host runs it on a worker thread.
 bun_test(
     name = "bun_test_answers_omp",
     timeout = "long",
@@ -316,8 +318,9 @@ filegroup(
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-# The guides' layout target reads this package's architecture.
+# The guides' line-break test (//scripts:bun_test_semantic_line_breaks_guides) reads this package's
+# architecture.
 exports_files(
     ["ARCHITECTURE.md"],
-    visibility = ["//:__pkg__"],
+    visibility = ["//scripts:__pkg__"],
 )
