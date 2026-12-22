@@ -581,6 +581,24 @@ theorem rowAt_of {a b : List Row} {id : String} (h : ∀ p r, rowOf b id p r = r
   unfold rowAt
   rw [h]
 
+/-- The report a sign-off hands on (`acceptedReport`) reads its task's rows alone. -/
+theorem acceptedReport_rows {a b : State} {T : Task} (h : ∀ p r, rowOf b.rows T.id p r = rowOf a.rows T.id p r) :
+    acceptedReport b T = acceptedReport a T := by
+  unfold acceptedReport
+  try dsimp only
+  generalize stepAt T (T.«at» - 1) = q
+  obtain ⟨step, before⟩ := q
+  cases before
+  · rfl
+  · dsimp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    rw [rowAt_of h]
+
+/-- The report a move of the settle carries (`movedHandoff`) reads its task's rows alone. -/
+theorem movedHandoff_rows {a b : State} {T : Task} (h : ∀ p r, rowOf b.rows T.id p r = rowOf a.rows T.id p r)
+    (p : Phase) (row : Row) : movedHandoff b T p row = movedHandoff a T p row := by
+  unfold movedHandoff
+  rw [acceptedReport_rows h]
+
 theorem endingOf_fields (s : State) (t : Task) (p : Phase) (row : Row) (entry : Run) :
     (endingOf s t p row entry).2.task = t.id ∧ (endingOf s t p row entry).2.place = t.«at» ∧
       (endingOf s t p row entry).2.role = (stepAt t t.«at»).1.role ∧ (endingOf s t p row entry).2.claim = row.claim ∧
@@ -1362,10 +1380,12 @@ theorem settleAt_attests (st : Stepping) (j : Nat) : (settleAt st j).s.attests =
 /-- doc.go lines 551-561 for the task `T` at index `k` of `st`, its move read on the stepping `X` its settle reached it
 with: `T` is the task there, its pass is recorded (`passedFrom X k`: where the merge's gate is read, the gate read on
 `X`; then `T`'s wait left; as `AttestFrame` keeps the rest), and from there `T` moves on on `st`'s plan (`MovesFrom`),
-carrying its row's report, the phase-finished notice and its run as the step it left reads them (`moveEnding`: no notice
-told from the owner's acceptance, a sign-off); the settle's effects `outEffs` go on from the move's, the starts of a move
-from the owner's acceptance naming the place before it (`acceptedEffects`, from `X`'s effects on; LEGION, 2026-12-18
-00:59Z and 01:16Z), and its task `outT` is the moved task, or that task made done from passed. -/
+carrying the report a move on carries (`movedHandoff`: its row's, and out of the owner's acceptance, a sign-off, the
+report of the step the owner accepted, as Go's `settlePass` hands it on), the phase-finished notice and its run as the
+step it left reads them (`moveEnding`: no notice told from the owner's acceptance, a sign-off); the settle's effects
+`outEffs` go on from the move's, the starts of a move from the owner's acceptance naming the place before it
+(`acceptedEffects`, from `X`'s effects on; LEGION, 2026-12-18 00:59Z and 01:16Z), and its task `outT` is the moved
+task, or that task made done from passed. -/
 def MovedOn (st : Stepping) (k : Nat) (outT : Task) (outEffs : List Effect) : Prop :=
   let X := settleAt st k
   let T := st.s.tasks.getD k default
@@ -1373,7 +1393,7 @@ def MovedOn (st : Stepping) (k : Nat) (outT : Task) (outEffs : List Effect) : Pr
   let ending := moveEnding X.s T step.phase (stepRow st.s T) (entryRun X.s.runs T.id T.«at» step.role).1
   let B := passedFrom X k
   ∃ s' effs, X.s.tasks.getD k default = T ∧ AttestFrame X B ∧ B.s.tasks.getD k default = { T with wait := "" } ∧
-    MovesFrom st.s B k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 s' effs ∧
+    MovesFrom st.s B k (movedHandoff st.s T step.phase (stepRow st.s T)) ending.1 ending.2 s' effs ∧
     (∃ l, outEffs = acceptedEffects step.phase T X.effects.length effs ++ l) ∧
     DoneOrSame (s'.tasks.getD k default) outT
 
@@ -1673,8 +1693,9 @@ theorem moveOn_held (x : Stepping) (n : Nat) (c : Handoff) (e : Notice) (w : Ste
 /-- doc.go lines 551-569 for the task `T` at index `k` of the settle's input `st` that waits at a step whose work stands,
 from the stepping `X` to `Y`: where the merge's gate is not read, or opens on `X`, its pass is recorded (`passedFrom X
 k`: where the gate is read, the gate read on `X`; then `T`'s wait left) and it moves on from there on `st`'s plan
-carrying its row's report, the step it left ended (`moveEnding`: no notice told from the owner's acceptance, a sign-off),
-at `X`'s time (`MovesFrom`), the starts of a move from the owner's acceptance naming the place before it
+carrying the report a move on carries (`movedHandoff`: its row's, and out of the owner's acceptance the report of the
+step the owner accepted), the step it left ended (`moveEnding`: no notice told from the owner's acceptance, a
+sign-off), at `X`'s time (`MovesFrom`), the starts of a move from the owner's acceptance naming the place before it
 (`acceptedEffects`, from `X`'s effects on; LEGION, 2026-12-18 00:59Z and 01:16Z); where the gate is read and shut on
 `X`, the pass is held: the gate read on `X`, nothing else moves and nothing else is told, then `T` waits for
 attestation, which withdraws the starts still owed at its place (LEGION, 2026-12-16 17:05Z; `HeldMove`). -/
@@ -1685,7 +1706,7 @@ def MovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
   let B := passedFrom X k
   ((¬ GateRead T ∨ GateOpensAt X k) →
     AttestFrame X B ∧ B.s.tasks.getD k default = { T with wait := "" } ∧ Y.«at» = X.«at» ∧
-      ∃ effs, MovesFrom st.s B k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 Y.s effs ∧
+      ∃ effs, MovesFrom st.s B k (movedHandoff st.s T step.phase (stepRow st.s T)) ending.1 ending.2 Y.s effs ∧
         Y.effects = acceptedEffects step.phase T X.effects.length effs) ∧
   (GateRead T → ¬ GateOpensAt X k →
     (∃ M, AttestFrame X M ∧ Y = waitAttestation M k) ∧ (Y.s.tasks.getD k default).wait = WaitAttestation ∧
@@ -2329,6 +2350,10 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
       have hrow : rowAt x.s.rows T.id T.«at» (stepAt T T.«at»).1.role = stepRow st.s T :=
         rowAt_of hRx _ _
       rw [hrow] at hy
+      -- The report the copy's move carries (`moveHandoff`) reads `x`'s rows of `T`, which are `st`'s.
+      have hH : moveHandoff x.s T (stepAt T T.«at»).1.phase (stepRow st.s T) =
+          movedHandoff st.s T (stepAt T T.«at»).1.phase (stepRow st.s T) :=
+        (moveHandoff_eq x.s T _ _).trans (movedHandoff_rows (a := st.s) (b := x.s) (T := T) hRx _ _)
       have hdn : ((finishAttested st).s.tasks.getD n default).state ≠ TaskDone := by
         rw [hU, hUT, hr]; decide
       -- While a task of the stepping at its turn verifies, the rejoin of this waiting task, carried or not, holds it
@@ -2463,22 +2488,21 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
                   rw [hs, moveEnding_snd, workedEnd_ending]
                   exact ⟨e1, e2, e3, e4, e5, rfl⟩
                 · unfold MovedOn
-                  dsimp only [rowHandoff]
+                  dsimp only
                   rw [← hXat, hT]
                   have hpf := passAttested_passedFrom x n hxa hwx hh
                   obtain ⟨hAF, -, -⟩ := passAttested_through hxl hh
-                  have hmv := moveOn_moves x n (rowHandoff (stepAt T T.«at»).1.phase (stepRow st.s T))
+                  have hmv := moveOn_moves x n (movedHandoff st.s T (stepAt T T.«at»).1.phase (stepRow st.s T))
                     (moveEnding x.s T (stepAt T T.«at»).1.phase (stepRow st.s T)
                       (entryRun x.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1).1
                     (moveEnding x.s T (stepAt T T.«at»).1.phase (stepRow st.s T)
                       (entryRun x.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1).2 (s := st.s)
                     ((passAttested_attests x n).trans (hxa.trans ha.symm)) hxl hxN hh
-                  dsimp only [rowHandoff] at hmv
                   rw [hpf] at hAF hmv
                   refine ⟨_, _, hxU, hAF, ?_, hmv, ⟨[], ?_⟩, Or.inl ?_⟩
                   · rw [← hpf, hPass hh, hxU]
-                  · rw [List.append_nil, acceptedMove_effects]; congr 3; simp only [bne_iff_ne, ne_eq, ite_not]
-                  · rw [acceptedMove_s]; congr 4; simp only [bne_iff_ne, ne_eq, ite_not]
+                  · rw [List.append_nil, acceptedMove_effects, hH]
+                  · rw [acceptedMove_s, hH]
             · have hb : (passAttested x n).1 = true := hHeld.mpr ⟨by rw [hxU]; exact g1, by rw [hXat]; exact g2⟩
               rcases moveOn_ends x n _ _ _ hxl hwx with ⟨-, h1, -, h3⟩ | ⟨hb', -⟩
               · rw [acceptedMove_s]; exact ⟨h1, h3 hsx⟩
@@ -2502,7 +2526,7 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
                     · exact absurd g ng
                 have hpf := passAttested_passedFrom x n hxa hwx hh
                 obtain ⟨hAF, -, -⟩ := passAttested_through hxl hh
-                have hmv := moveOn_moves x n (rowHandoff (stepAt T T.«at»).1.phase (stepRow st.s T))
+                have hmv := moveOn_moves x n (movedHandoff st.s T (stepAt T T.«at»).1.phase (stepRow st.s T))
                   (moveEnding x.s T (stepAt T T.«at»).1.phase (stepRow st.s T)
                     (entryRun x.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1).1
                   (moveEnding x.s T (stepAt T T.«at»).1.phase (stepRow st.s T)
@@ -2511,8 +2535,8 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
                 rw [hpf] at hAF hmv
                 refine ⟨hAF, by rw [← hpf, hPass hh, hxU],
                   by rw [acceptedMove_at, moveOn_at_through hh, hpf, passedFrom_at], _, movesFrom_congr hmv ?_ rfl, ?_⟩
-                · rw [acceptedMove_s]; congr 2; simp only [rowHandoff, bne_iff_ne, ne_eq, ite_not]
-                · rw [acceptedMove_effects]; congr 3; simp only [rowHandoff, bne_iff_ne, ne_eq, ite_not]
+                · rw [acceptedMove_s, hH]
+                · rw [acceptedMove_effects, hH]
               · have hb : (passAttested x n).1 = true := hHeld.mpr ⟨by rw [hxU]; exact g1, g2⟩
                 rcases moveOn_ends x n _ _ _ hxl hwx with ⟨-, h1, -, h3⟩ | ⟨hb', -⟩
                 · rw [acceptedMove_held x n hxl _ _ _ hb hwx]
@@ -2658,9 +2682,9 @@ verifies (`aTaskVerifies`): nothing re-attests while a task verifies (LEGION's r
 
 doc.go lines 562-569 read the gate on the issue at `T`'s move, after the moves the settle made before it: the stepping
 `settleAt st j`. Where the gate is not read (`GateRead`), or is read and opens there (`GateOpensAt`), `T` moves on
-(`MovedOn`: its pass recorded, it leaves its place as lines 551-557 say, carrying its row's report) and its step
-ends with its row's claim and record; where the gate is read and shut there, `T` still waits for attestation, not
-passed.
+(`MovedOn`: its pass recorded, it leaves its place as lines 551-557 say, carrying the report a move on carries,
+`movedHandoff`) and its step ends with its row's claim and record; where the gate is read and shut there, `T` still
+waits for attestation, not passed.
 
 The fifth clause is the making done read whole: the rounds of lines 651-652 repeated until a round makes none
 (`finishedTasks`), a task one of them makes done is that done task at the end. The sixth is the ask of lines 320-322

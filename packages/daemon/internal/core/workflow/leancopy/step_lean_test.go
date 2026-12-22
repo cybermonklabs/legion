@@ -753,11 +753,13 @@ func generateSettle(seed uint64) (workflow.State, []workflow.Event) {
 			s.Rows = append(s.Rows, workflow.Row{Task: "s", Place: 2, Role: workflow.Architect, Completed: 160})
 		}
 	}
-	// The owner's sign-off (sign_off), by chance, after the settles: naming no task, task s, task a or
-	// a task the plan does not hold, and by chance again; drawn last, so it changes nothing before it.
+	// Keep the sign-off head draw separate so the other draws stay stable for existing seeds.
 	if r.IntN(2) == 0 {
+		heads := rand.New(rand.NewPCG(seed, 6547))
 		for range 1 + r.IntN(2) {
-			events = append(events, workflow.NewSignOff(at, []string{"", "", "s", "a", "z"}[r.IntN(5)]))
+			task := []string{"", "", "s", "a", "z"}[r.IntN(5)]
+			head := []string{"h2", "", "stale"}[heads.IntN(3)]
+			events = append(events, workflow.NewSignOff(at, task, head))
 			at += core.Time(1 + r.IntN(50))
 		}
 	}
@@ -2428,7 +2430,8 @@ var stepRules = []string{
 	"refuse ATTESTATION_WAITING", "refuse ATTESTATION_INPUT_RUNNING", "refuse ATTESTATION_STALE_READ",
 	"refuse ATTESTATION_OLD_HEAD", "refuse HANDOFF_REPORT_REQUIRED", "refuse HANDOFF_REPORT_UNEXPECTED",
 	"refuse PLAN_RATING_REQUIRED", "refuse PLAN_RATING_UNEXPECTED",
-	"refuse SIGNOFF_OUTSIDE_ACCEPTING", "refuse SIGNOFF_CHILD_OPEN", "refuse TASK_NOT_AT_PHASE", "the sign-off event moves its task",
+	"refuse SIGNOFF_OUTSIDE_ACCEPTING", "refuse SIGNOFF_CHILD_OPEN", "refuse TASK_NOT_AT_PHASE",
+	"refuse SIGNOFF_HEAD_MISMATCH", "the sign-off event moves its task",
 	"refuse BACKWARD_REFUSED", "refuse BACKWARD_STALE_GENERATION", "refuse BACKWARD_STALE_ENTRY", "refuse PHASE_NOT_RESTARTED",
 	"refuse HELD_FOR_CHILDREN",
 	"retry enters a step no run entered", "fresh retry enters a step no run entered",
@@ -3256,6 +3259,56 @@ func caseSignedOff() workflow.State {
 	return s
 }
 
+func caseSignOffHeadPrecedence() workflow.State {
+	s := caseSignedOff()
+	s.Rows = s.Rows[:len(s.Rows)-1]
+	s.Rows[len(s.Rows)-1].Commit = "reported-head"
+	s.Tasks[0].PullState, s.Tasks[0].PullHead = workflow.PullRequestOpen, "pull-head"
+	return s
+}
+
+func caseSignOffWithoutHead() workflow.State {
+	s := caseSignedOff()
+	s.Rows = s.Rows[:len(s.Rows)-2]
+	return s
+}
+
+func caseSignOffWithRecordedHead() workflow.State {
+	s := caseSignedOff()
+	s.Rows[len(s.Rows)-1].Commit = "signed-head"
+	return s
+}
+
+func checkSignOffHeadRefusal(t *testing.T, before, after workflow.State, effects []workflow.Effect, words string) {
+	t.Helper()
+	wantKinds(t, "sign-off with no matching head", effects, workflow.EffectRefuse)
+	want := workflow.Refusal{Status: 409, Code: "SIGNOFF_HEAD_MISMATCH", Words: words}
+	if got := effects[0].Refuse; got != want {
+		t.Errorf("sign-off refusal = %+v, want %+v", got, want)
+	}
+	before.LastEffect++
+	if effects[0].ID != before.LastEffect || !reflect.DeepEqual(after, before) {
+		t.Fatalf("refused sign-off did not leave the state unchanged apart from effect %d: effect %d, task at %d, rows %+v",
+			before.LastEffect, effects[0].ID, after.Tasks[0].At, after.Rows)
+	}
+}
+
+func checkSignOffEventMove(t *testing.T, s workflow.State, effects []workflow.Effect, commit string, completed core.Time) {
+	t.Helper()
+	wantKinds(t, "the sign-off", effects, workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectEndStep)
+	if at := s.Tasks[0].At; at != 6 {
+		t.Errorf("the sign-off left task a at %d, want its retro, 6", at)
+	}
+	wantEnd := workflow.StepRecord{Task: "a", Place: 5, Role: workflow.Architect, Result: workflow.ResultPassed, Commit: commit}
+	if got := effects[2].Step; got != wantEnd {
+		t.Errorf("the sign-off ended %+v, want %+v", got, wantEnd)
+	}
+	row, ok := genRowOf(s.Rows, workflow.Row{Task: "a", Place: 5, Role: workflow.Architect})
+	if !ok || row.Commit != commit || row.Completed != completed {
+		t.Errorf("acceptance row = %+v (present: %t), want commit %q and completion at %d", row, ok, commit, completed)
+	}
+}
+
 // caseRoundOrder is core/workflow's TestARoundMovesTheSignedOffTaskBeforeTheAttestationMove state: on a plan that
 // attests, with a line of no merge (implementer, reviewer, the owner's acceptance, the retro), task a stands signed
 // off at its acceptance (place 3) and task b waits there for its attestation, its acceptance's row completed too.
@@ -3289,7 +3342,7 @@ func caseRoundOrder() workflow.State {
 
 // caseTestedPastAcceptance is core/workflow's testedPastAcceptance: task a, on a plan that does not attest, on the line
 // implementer, owner's acceptance, tester, at its tester's place 3, the tester's first entry given; the owner signed
-// the acceptance at place 2 off at 150 on the earlier visit, and that sign-off still stands, so its row is completed.
+// the acceptance at place 2 off at 150 on an earlier head, and the accepted step now records h2.
 func caseTestedPastAcceptance() workflow.State {
 	implemented := caseImplemented()
 	implemented.Place = 1
@@ -3302,7 +3355,7 @@ func caseTestedPastAcceptance() workflow.State {
 		}}},
 		Runs: []workflow.Run{caseRun("a", 1, workflow.Implementer, 1), {Task: "a", Place: 2, Role: workflow.Architect, Claim: genOwner},
 			caseRun("a", 3, workflow.Tester, 1)},
-		Rows: []workflow.Row{implemented, {Task: "a", Place: 2, Role: workflow.Architect, Completed: 150}},
+		Rows: []workflow.Row{implemented, {Task: "a", Place: 2, Role: workflow.Architect, Completed: 150, Commit: "first-accepted-head"}},
 	}
 }
 
@@ -4769,20 +4822,50 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			name: "sign_off_event_moves",
-			start: func() workflow.State {
-				s := caseSignedOff()
-				s.Rows = s.Rows[:len(s.Rows)-1]
-				return s
-			}(),
-			events: []workflow.Event{workflow.NewSignOff(300, ""), workflow.NewSignOff(400, "")},
+			name:   "sign_off_event_moves",
+			start:  caseSignOffHeadPrecedence(),
+			events: []workflow.Event{workflow.NewSignOff(300, "", "h2"), workflow.NewSignOff(400, "", "stale")},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "the sign-off", effects[0], workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectEndStep)
+				checkSignOffEventMove(t, states[0], effects[0], "h2", 300)
 				wantKinds(t, "a second sign-off", effects[1], workflow.EffectRefuse)
-				if states[0].Tasks[0].At != 6 || effects[1][0].Refuse.Code != "SIGNOFF_OUTSIDE_ACCEPTING" {
-					t.Fatalf("the sign-off left task a at %d and the second answered %+v; want its retro, 6, and SIGNOFF_OUTSIDE_ACCEPTING",
-						states[0].Tasks[0].At, effects[1][0].Refuse)
+				if effects[1][0].Refuse.Code != "SIGNOFF_OUTSIDE_ACCEPTING" {
+					t.Fatalf("the second sign-off answered %+v, want SIGNOFF_OUTSIDE_ACCEPTING", effects[1][0].Refuse)
 				}
+			},
+		},
+		{
+			name:  "sign_off_event_head_mismatch",
+			start: caseSignOffHeadPrecedence(),
+			events: []workflow.Event{
+				workflow.NewSignOff(300, "a", "reported-head"),
+				workflow.NewSignOff(310, "a", "pull-head"),
+			},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				before := caseSignOffHeadPrecedence()
+				for i, head := range []string{"reported-head", "pull-head"} {
+					words := fmt.Sprintf("The acceptance of LEG-7 passes commit h2, not %s. Read the evidence at h2 before you sign off. Nothing was recorded.", head)
+					checkSignOffHeadRefusal(t, before, states[i], effects[i], words)
+					before = states[i]
+				}
+			},
+		},
+		{
+			name:   "sign_off_event_no_head",
+			start:  caseSignOffWithoutHead(),
+			events: []workflow.Event{workflow.NewSignOff(300, "a", "")},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				checkSignOffHeadRefusal(t, caseSignOffWithoutHead(), states[0], effects[0],
+					"No commit is recorded for the acceptance of LEG-7. Read the task and its evidence before you sign off. Nothing was recorded.")
+			},
+		},
+		{
+			name:   "sign_off_event_keeps_recorded_head",
+			start:  caseSignOffWithRecordedHead(),
+			events: []workflow.Event{workflow.NewSignOff(300, "a", "h2"), workflow.NewSignOff(310, "a", "signed-head")},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				checkSignOffHeadRefusal(t, caseSignOffWithRecordedHead(), states[0], effects[0],
+					"The acceptance of LEG-7 passes commit signed-head, not h2. Read the evidence at signed-head before you sign off. Nothing was recorded.")
+				checkSignOffEventMove(t, states[1], effects[1], "signed-head", 200)
 			},
 		},
 		{
@@ -4805,7 +4888,11 @@ func stepCases() []stepCase {
 				s.Beneath = []string{"LEG-9", "LEG-10"}
 				return s
 			}(),
-			events: []workflow.Event{workflow.NewSignOff(300, ""), workflow.NewSignOff(310, "z"), workflow.NewSignOff(320, "a")},
+			events: []workflow.Event{
+				workflow.NewSignOff(300, "", "stale"),
+				workflow.NewSignOff(310, "z", "stale"),
+				workflow.NewSignOff(320, "a", "stale"),
+			},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				for i, code := range []string{"SIGNOFF_CHILD_IN_WORKFLOW", "TASK_NOT_AT_PHASE", "SIGNOFF_CHILD_IN_WORKFLOW"} {
 					wantKinds(t, "a refused sign-off", effects[i], workflow.EffectRefuse)
@@ -4823,7 +4910,7 @@ func stepCases() []stepCase {
 				s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
 				return s
 			}(),
-			events: []workflow.Event{workflow.NewSignOff(300, "")},
+			events: []workflow.Event{workflow.NewSignOff(300, "", "stale")},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				wantKinds(t, "the sign-off of a waiting issue", effects[0], workflow.EffectRefuse)
 				if effects[0][0].Refuse.Code != "WAITING_ON_CHILDREN" {
@@ -4960,11 +5047,10 @@ func stepCases() []stepCase {
 		},
 		{
 			// TestAReturnIntoASignedOffAcceptanceLeavesTheTaskThere (core/workflow): the entry into an owner's acceptance
-			// clears its row's completion, the sign-off of an earlier visit, so the step's settle leaves the task there;
-			// a sign-off of this visit then moves it on.
+			// clears the earlier visit's sign-off and commit. A sign-off at the new head then moves the task on.
 			name:   "return_into_signed_off_acceptance",
 			start:  caseTestedPastAcceptance(),
-			events: []workflow.Event{workflow.NewReport(200, caseFailToAcceptance()), workflow.NewSignOff(300, "")},
+			events: []workflow.Event{workflow.NewReport(200, caseFailToAcceptance()), workflow.NewSignOff(300, "", "h2")},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				if a := states[0].Tasks[0]; a.At != 2 || a.State != workflow.TaskRunning || a.Wait != "" {
 					t.Fatalf("the return left task a at %d (%s, wait %q), want it running at its acceptance, 2", a.At, a.State, a.Wait)
@@ -4975,12 +5061,18 @@ func stepCases() []stepCase {
 					}
 				}
 				for _, row := range states[0].Rows {
-					if row.Task == "a" && row.Place == 2 && row.Role == workflow.Architect && row.Completed != 0 {
-						t.Fatalf("the acceptance's row after the return is %+v, want its completion cleared", row)
+					if row.Task == "a" && row.Place == 2 && row.Role == workflow.Architect && (row.Completed != 0 || row.Commit != "") {
+						t.Fatalf("the acceptance's row after the return is %+v, want no completion or commit from the earlier visit", row)
 					}
 				}
 				if a := states[1].Tasks[0]; a.At != 3 {
 					t.Fatalf("the sign-off of this visit left task a at %d, want its tester, 3", a.At)
+				}
+				if !slices.ContainsFunc(effects[1], func(e workflow.Effect) bool {
+					return e.Kind == workflow.EffectEndStep && e.Step.Task == "a" && e.Step.Place == 2 &&
+						e.Step.Role == workflow.Architect && e.Step.Commit == "h2"
+				}) {
+					t.Fatalf("the sign-off did not end the acceptance at h2: %+v", effects[1])
 				}
 			},
 		},
@@ -6931,6 +7023,26 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 			t.Logf("the comparison failed as planted: %v", d)
 		})
 	}
+	t.Run("go_sign_off_head_unchecked", func(t *testing.T) {
+		t.Parallel()
+		start := caseSignOffHeadPrecedence()
+		events := []workflow.Event{workflow.NewSignOff(300, "a", "pull-head")}
+		if d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil); err != nil || d != nil {
+			t.Fatalf("Go and the copy disagree before the sign-off fault: %v %v", d, err)
+		}
+		unchecked := func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+			e.SignOffCommit = "h2"
+			return workflow.Step(s, e)
+		}
+		d, err := compareWithLean(leancopy.Copy, unchecked, start, events, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d == nil || d.event != 0 {
+			t.Fatalf("the comparison answered %v, want a difference on the sign-off event", d)
+		}
+		t.Logf("the comparison failed as planted: %v", d)
+	})
 	t.Run("go_no_behaviour", func(t *testing.T) {
 		t.Parallel()
 		runs := []stepCase{{name: "the planted faults' events", start: start, events: events}}

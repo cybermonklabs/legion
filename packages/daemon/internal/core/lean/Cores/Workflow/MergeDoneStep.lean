@@ -545,8 +545,8 @@ theorem mainOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hc : Rows.
 
 /-- The owner's sign-off: a refusal writes no task, and otherwise the acceptance's row is written and the settle of the
 attestations runs, each of whose rounds runs the sign-off pass (INFRA-6532 S4). -/
-theorem mainOut_signOff (s : State) (t : Core.Time) (task : String) (hc : Rows.Contract s) (hm : MergeContract s) :
-    MainOut s (signOff s t task) := by
+theorem mainOut_signOff (s : State) (t : Core.Time) (task commit : String) (hc : Rows.Contract s)
+    (hm : MergeContract s) : MainOut s (signOff s t task commit) := by
   have hk : KeepsMain { s, effects := [], «at» := t } { s, effects := [], «at» := t } :=
     KeepsMain.refl_of (X := { s, effects := [], «at» := t }) hc hm
   unfold signOff
@@ -666,7 +666,7 @@ theorem step_mainOut (s : State) (e : Event) (hc : Rows.Contract s) (hm : MergeC
     exact mainOut_agentAvailable _ _ _ _ hc hm
   by_cases h10 : (e.kind == EventSignOff) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
-    exact mainOut_signOff _ _ _ hc hm
+    exact mainOut_signOff _ _ _ _ hc hm
   by_cases h11 : (e.kind == EventBackward) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, Bool.false_eq_true, ↓reduceIte]
     exact mainOut_backward _ _ _ hc hm

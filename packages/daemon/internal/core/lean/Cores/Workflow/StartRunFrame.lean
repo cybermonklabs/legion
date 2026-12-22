@@ -764,7 +764,8 @@ theorem settleStart_runsKept (s : State) (t : Core.Time) (p : StartPlace) : Runs
 
 /-- The owner's sign-off writes no open run: a refusal writes nothing, and otherwise the acceptance's row is written and
 the settle of the attestations runs, each of whose rounds runs the sign-off pass. -/
-theorem signOff_runsKept (s : State) (t : Core.Time) (task : String) : RunsKept s (signOff s t task) := by
+theorem signOff_runsKept (s : State) (t : Core.Time) (task commit : String) :
+    RunsKept s (signOff s t task commit) := by
   unfold signOff
   dsimp only
   split
@@ -836,7 +837,7 @@ theorem step_runs_sublist (s : State) (e : Event) :
   · rw [if_pos h8]; exact agentAvailable_runsKept s e.«at» s.generation (some e.point)
   rw [if_neg h8]
   by_cases h9 : (e.kind == EventSignOff) = true
-  · rw [if_pos h9]; exact signOff_runsKept s e.«at» e.signOffTask
+  · rw [if_pos h9]; exact signOff_runsKept s e.«at» e.signOffTask e.signOffCommit
   rw [if_neg h9]
   by_cases h10 : (e.kind == EventBackward) = true
   · rw [if_pos h10]; exact backward_runsKept s e.«at» e.backward

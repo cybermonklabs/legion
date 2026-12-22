@@ -735,7 +735,8 @@ theorem settleStart_lwKept (s : State) (t : Core.Time) (p : StartPlace) : LwKept
 
 /-- The owner's sign-off writes no point: a refusal writes nothing, and otherwise the acceptance's row is written and
 the settle of the attestations runs, each of whose rounds runs the sign-off pass. -/
-theorem signOff_lwKept (s : State) (t : Core.Time) (task : String) : LwKept s (signOff s t task) := by
+theorem signOff_lwKept (s : State) (t : Core.Time) (task commit : String) :
+    LwKept s (signOff s t task commit) := by
   unfold signOff
   dsimp only
   split
@@ -805,7 +806,7 @@ theorem step_lostWorkers (s : State) (e : Event) (hk : e.kind ≠ EventWorkerLos
   · rw [if_pos h8]; exact agentAvailable_lwKept s e.«at» s.generation (some e.point)
   rw [if_neg h8]
   by_cases h9 : (e.kind == EventSignOff) = true
-  · rw [if_pos h9]; exact signOff_lwKept s e.«at» e.signOffTask
+  · rw [if_pos h9]; exact signOff_lwKept s e.«at» e.signOffTask e.signOffCommit
   rw [if_neg h9]
   by_cases h10 : (e.kind == EventBackward) = true
   · rw [if_pos h10]; exact backward_lwKept s e.«at» e.backward

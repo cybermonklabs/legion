@@ -203,7 +203,7 @@ theorem step_keeps_inv (s : State) (e : Event) (h : AgentInv s) : AgentInv (step
   · rw [if_pos h8]; exact agentAvailable_keeps s e.«at» s.generation (some e.point) h
   rw [if_neg h8]
   by_cases h9 : (e.kind == EventSignOff) = true
-  · rw [if_pos h9]; exact signOff_keeps s e.«at» e.signOffTask h
+  · rw [if_pos h9]; exact signOff_keeps s e.«at» e.signOffTask e.signOffCommit h
   rw [if_neg h9]
   by_cases h10 : (e.kind == EventBackward) = true
   · rw [if_pos h10]; exact backward_keeps s e.«at» e.backward h

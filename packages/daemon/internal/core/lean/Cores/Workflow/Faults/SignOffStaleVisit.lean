@@ -250,13 +250,9 @@ def settlePass (st : Stepping) : Stepping := Id.run do
         !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
           (!row.decision.person || row.commit != "" || row.record != "")) then
       continue
-    let (word, writer) := handoffOf step.phase
-    let word := if writer != row.role then "" else word
     let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
     let (ended, worked) := moveEnding st.s t step.phase row entry
-    st := acceptedMove step.phase t st.effects.length
-      (moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                      verdict := row.verdict, summary := row.summary, body := row.report } ended worked)
+    st := acceptedMove step.phase t st.effects.length (moveOn st ti (moveHandoff st.s t step.phase row) ended worked)
   return st
 
 def settleSignOffs (st : Stepping) : Stepping := Id.run do
@@ -548,13 +544,13 @@ def settle (s : State) (at_ : Core.Time) : State × List Effect :=
   let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations (releaseVerifying st)) none)))
   (st.s, st.effects)
 
-def signOff (s : State) (at_ : Core.Time) (task : String) : State × List Effect :=
-  let j := signOffJudged s task
+def signOff (s : State) (at_ : Core.Time) (task commit : String) : State × List Effect :=
+  let j := signOffReadJudged s task commit
   if j.1 != "" then refuse { s, effects := [], «at» := at_ } 409 j.1 j.2.1
   else
     let t := s.tasks.getD j.2.2 default
     let st := settleAttestations
-      { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
+      { s := { s with rows := putRow s.rows (signedOffRow s t at_ commit) }, effects := [], «at» := at_ }
     (st.s, st.effects)
 
 def moveBack (st : Stepping) (ti : Nat) (target : Int64) (reason : String) (ended : Notice) (worked : StepRecord) :
@@ -640,7 +636,7 @@ def step (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
   else if e.kind == EventPullRequest then pullRequestEvent s e.«at» e.pullRequest
   else if e.kind == EventSettle then settle s e.«at»
-  else if e.kind == EventSignOff then signOff s e.«at» e.signOffTask
+  else if e.kind == EventSignOff then signOff s e.«at» e.signOffTask e.signOffCommit
   else if e.kind == EventBackward then backward s e.«at» e.backward
   else if e.kind == EventRetry then retry s e.«at» e.retry
   else if e.kind == EventWorkerLost then workerLost s e.«at» e.workerLost
@@ -848,9 +844,9 @@ theorem control_rejoin :
       Plant.step (rejoinStart 0) (NewSettle 200) = step (rejoinStart 0) (NewSettle 200) ∧
       Plant.step (landed step (rejoinStart 0) 200 "c" "a2" cJoin) (NewSettle 300) =
         step (landed step (rejoinStart 0) 200 "c" "a2" cJoin) (NewSettle 300) ∧
-      stepsPassed (taskOf (step (landed step (rejoinStart 150) 200 "c" "a2" cJoin) (NewSignOff 310 "c")).1.tasks
+      stepsPassed (taskOf (step (landed step (rejoinStart 150) 200 "c" "a2" cJoin) (NewSignOff 310 "c" "a2")).1.tasks
         "c").1 = true ∧
-      (step (landed step (rejoinStart 150) 200 "c" "a2" cJoin) (NewSignOff 310 "c")).2.any
+      (step (landed step (rejoinStart 150) 200 "c" "a2" cJoin) (NewSignOff 310 "c" "a2")).2.any
         (endsAcceptance "c" 1) = true := by
   decide +kernel
 

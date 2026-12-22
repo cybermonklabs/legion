@@ -29,17 +29,19 @@ one (S4OnMain's case).
 
 The copy's move of a task on from its acceptance is `moveOn` (`Step.lean`): the settle runs it once the acceptance's
 row stands (`settlePass`; the loader writes the owner's sign-off as that row, completed at the sign-off's moment and
-naming no commit: `corerun/workflowcore/load.go`'s `signOffRows`), and it is the counterpart of the engine's
+naming the commit the owner read, none for a sign-off recorded before the sign-off named one:
+`corerun/workflowcore/load.go`'s `signOffRows`), and it is the counterpart of the engine's
 `TriggerSignOff` transition (`engine_acceptance.go`'s `signOff`). Its pass records the passed head (`passAttested`,
 `Attest.lean`), the counterpart of the engine's head block (`engine_transition.go`, its `lastPassed`): at a task's last
 implementation step or its last step, `passHead` of the step and its row, the passed head written only where the step
 is the last implementation step or the task implements nothing.
 
-The rule is `passHead` (`Attest.lean`): the head the pass names (`namedHead`), and, last, at an acceptance (`Accepting`,
-the owner's step) of a task that implements nothing where `namedHead` names none, the task's joined head
-(`Task.joinedHead`). At an acceptance the named head is `acceptedHead`, read as the engine's sign-off reads it: from the
-row of the step the acceptance accepts (the step before it, the engine's `acceptedRoleOn`), its commit or, at a review,
-the approved head, else the task's own pull request's head; the acceptance's own row, the sign-off, names nothing. At
+The rule is `passHead` (`Attest.lean`): at an acceptance (`Accepting`, the owner's step) whose row records a commit,
+that commit, the head the owner's sign-off named (`signedOffRow`; a row persisted before the sign-off named one records
+none); else the head the pass names (`namedHead`), and, last, at an acceptance of a task that implements nothing where
+`namedHead` names none, the task's joined head (`Task.joinedHead`). At an acceptance the named head is `acceptedHead`,
+read as the engine's sign-off reads it: from the row of the step the acceptance accepts (the step before it, the
+engine's `acceptedRoleOn`), its commit or, at a review, the approved head, else the task's own pull request's head. At
 every other step it is `stepHead` of the step's own row, as before. The copy knows what the task joined from one field:
 the loader reads it from `plan_tasks.joined_head`, which the end of the task's join writes (`workflow/task_copy.go`'s
 `taskJoined`, from the head the join's row read of the task's branch, `daemon/outbox_task_branch.go`): the needs'
@@ -51,17 +53,18 @@ has no refusal at an acceptance with no step before it: there `acceptedHead` rea
 
 ## Theorems
 
-- `passHead_signOff`, `passHead_named`, `namedHead_accepting`, `passHead_implements`, `passHead_other`: the rule's
-  fallback, a named head kept, the accepted step's head named at an acceptance, and every other pass as before.
+- `passHead_recorded`, `passHead_signOff`, `passHead_named`, `namedHead_accepting`, `passHead_implements`,
+  `passHead_other`: the acceptance row's recorded commit first, the rule's fallback where the row records none, a named
+  head kept, the accepted step's head named at an acceptance, and every other pass as before.
 - `pass_records_passHead`: `passAttested`'s one write of a passed head, restated with the new head: the passed head a
   pass records is `passHead`'s, exactly where the pass records one.
-- `signOff_records`: the sign-off's record writes `signOffHead`, the accepted step's head, else the pull request's, else
-  the joined head, as the passed and the joined head.
+- `signOff_records`: the sign-off's record writes `signOffHead`, the acceptance row's recorded commit, else the accepted
+  step's head, else the pull request's, else the joined head, as the passed and the joined head.
 - `sign_off_moves` (`SignOffMoves`): a sign-off of a task that implements nothing always moves it, with `signOffHead`,
   never empty, as its passed head: the merge's gate holds it at its acceptance, waiting for its attestation, its
   acceptance's run ended, or lets it through and it moves on (`SettleAttest.MovesFrom`).
 - `record_before_implements` (`passRecordedBefore`): for a task that implements, and at every step that is no
-  acceptance, the record is the one with no fallback.
+  acceptance, the record is the one with no joined-head fallback (`headBefore`).
 
 ## A task that waits for its join (LEGION, 2026-12-19 11:10:53Z)
 
@@ -74,12 +77,13 @@ the copy moves it: that refusal, changing nothing, else `moveOn`. `SignOffRule` 
 `join_wait_refused` and `sign_off_rule` hold of `signOff`, which states the engine's refusal in the copy's terms (the
 engine's own refusal is tested in Go, `workflow/signoff_join_wait_test.go`). `SignsOff`'s premise that the task stands
 with no wait holds the rule's premise, not waiting for its join (`signsOff_not_joining`), so `sign_off_moves` and
-`passHead_signOff` need no other. `Faults/SignOffBeforeJoin.lean` plants that sign-off, which moves the waiting task
-with an empty joined head, refuted, with the control after the join.
+`passHead_signOff` need no other. `Faults/SignOffBeforeJoin.lean` plants that sign-off, which keeps the core's check of
+the head the owner read and moves the waiting task with an empty joined head, refuted, with the control after the join.
 
 `Faults/SignOffRefused.lean` plants the two refusals, refuted, with the control on a task that implements;
-`Faults/SignOffJoinedReplaces.lean` plants the joined head replacing the head the sign-off names, refuted on S4OnMain's
-merge-forward line, with the control where the pass names none.
+`Faults/SignOffJoinedReplaces.lean` plants the joined head replacing the head the sign-off names, keeping the
+acceptance row's recorded commit first, refuted on S4OnMain's merge-forward line, with the control where the pass names
+none.
 -/
 
 namespace Workflow.SignOffJoined
@@ -98,16 +102,27 @@ instance (s : State) (t : Task) : Decidable (SignsOff s t) := by unfold SignsOff
 
 /-! ## The rule -/
 
-/-- The owner's sign-off of a task that implements nothing, where neither the step it accepts nor the task's pull
-request names a head, passes its joined head. -/
-theorem passHead_signOff (rows : List Row) (t : Task) {step : LineStep} (row : Row) (hp : step.phase = Accepting)
-    (hi : implements t = false) (hs : acceptedHead rows t = "") : passHead rows t step row = t.joinedHead := by
-  simp [passHead, namedHead, hp, hi, hs]
+/-- An acceptance whose row records a commit passes that commit: the head the owner's sign-off named
+(`signedOffRow`), whatever the accepted step, the pull request or the join name since. -/
+theorem passHead_recorded (rows : List Row) (t : Task) {step : LineStep} (row : Row) (hp : step.phase = Accepting)
+    (hr : row.commit ≠ "") : passHead rows t step row = row.commit := by
+  simp [passHead, hp, hr]
 
-/-- A head the pass names is the head passed: the joined head never replaces it. -/
+/-- The owner's sign-off of a task that implements nothing, where its acceptance's row records no commit and neither
+the step it accepts nor the task's pull request names a head, passes its joined head. -/
+theorem passHead_signOff (rows : List Row) (t : Task) {step : LineStep} (row : Row) (hp : step.phase = Accepting)
+    (hr : row.commit = "") (hi : implements t = false) (hs : acceptedHead rows t = "") :
+    passHead rows t step row = t.joinedHead := by
+  simp [passHead, namedHead, hp, hr, hi, hs]
+
+/-- A head the pass names is the head passed, where the step is no acceptance or its row records no commit: the
+joined head never replaces it. -/
 theorem passHead_named (rows : List Row) (t : Task) (step : LineStep) (row : Row)
-    (hs : namedHead rows t step row ≠ "") : passHead rows t step row = namedHead rows t step row := by
-  simp [passHead, hs]
+    (hr : row.commit = "" ∨ step.phase ≠ Accepting) (hs : namedHead rows t step row ≠ "") :
+    passHead rows t step row = namedHead rows t step row := by
+  rcases hr with hr | hr
+  · simp [passHead, hs, hr]
+  · simp [passHead, hs, hr]
 
 /-- At an acceptance the head a pass names is the accepted step's (`acceptedHead`), as the engine's sign-off reads the
 report of the step it accepts. -/
@@ -115,10 +130,14 @@ theorem namedHead_accepting (rows : List Row) (t : Task) {step : LineStep} (row 
     namedHead rows t step row = acceptedHead rows t := by
   simp [namedHead, hp]
 
-/-- A task that implements passes the head the pass names, never its joined head. -/
-theorem passHead_implements {rows : List Row} {t : Task} (step : LineStep) (row : Row) (hi : implements t = true) :
+/-- A task that implements passes the head the pass names, never its joined head, where the step is no acceptance or
+its row records no commit. -/
+theorem passHead_implements {rows : List Row} {t : Task} (step : LineStep) (row : Row)
+    (hr : row.commit = "" ∨ step.phase ≠ Accepting) (hi : implements t = true) :
     passHead rows t step row = namedHead rows t step row := by
-  simp [passHead, hi]
+  rcases hr with hr | hr
+  · simp [passHead, hi, hr]
+  · simp [passHead, hi, hr]
 
 /-- A step that is no acceptance passes the head it names, as before the rule. -/
 theorem passHead_other (rows : List Row) (t : Task) {step : LineStep} (row : Row) (hp : step.phase ≠ Accepting) :
@@ -156,12 +175,14 @@ theorem pass_records_passHead (x : Stepping) (j : Nat) :
   · rename_i hc
     rw [if_neg (fun h => hc h.1)]; rfl
 
-/-- The head the owner's sign-off of the task at index `j` of `x` passes, in LEGION's order: the head the step it
-accepts names, else its pull request's (`acceptedHead`), else, last, its joined head. -/
+/-- The head the owner's sign-off of the task at index `j` of `x` passes: the commit its acceptance's row records (the
+head the sign-off named), else, in LEGION's order, the head the step it accepts names, else its pull request's
+(`acceptedHead`), else, last, its joined head. -/
 def signOffHead (x : Stepping) (j : Nat) : String :=
   let T := x.s.tasks.getD j default
+  let recorded := (rowAt x.s.rows T.id T.«at» (stepAt T T.«at»).1.role).commit
   let named := acceptedHead x.s.rows T
-  if named == "" then T.joinedHead else named
+  if recorded != "" then recorded else if named == "" then T.joinedHead else named
 
 /-- The sign-off's head is never empty where the task's joined head is known. -/
 theorem signOffHead_ne (x : Stepping) (j : Nat) (hJ : (x.s.tasks.getD j default).joinedHead ≠ "") :
@@ -169,10 +190,13 @@ theorem signOffHead_ne (x : Stepping) (j : Nat) (hJ : (x.s.tasks.getD j default)
   unfold signOffHead
   dsimp only
   split
-  · exact hJ
   · rename_i h
-    intro he
-    exact h (by rw [he]; rfl)
+    simpa using h
+  · split
+    · exact hJ
+    · rename_i h
+      intro he
+      exact h (by rw [he]; rfl)
 
 /-- The sign-off's record: `signOffHead`, written as the task's passed and its joined head. -/
 theorem signOff_records (x : Stepping) (j : Nat) (hT : SignsOff x.s (x.s.tasks.getD j default)) :
@@ -189,8 +213,12 @@ theorem signOff_records (x : Stepping) (j : Nat) (hT : SignsOff x.s (x.s.tasks.g
   rw [if_pos hc]
   have hi' : (T.«at» == lastImplementation T || !implements T) = true := by simp [hi]
   have hh : passHead x.s.rows T (stepAt T T.«at»).1 (rowAt x.s.rows T.id T.«at» (stepAt T T.«at»).1.role) =
-      if acceptedHead x.s.rows T == "" then T.joinedHead else acceptedHead x.s.rows T := by
-    simp [passHead, namedHead, hp, hi]
+      if (rowAt x.s.rows T.id T.«at» (stepAt T T.«at»).1.role).commit != "" then
+        (rowAt x.s.rows T.id T.«at» (stepAt T T.«at»).1.role).commit
+      else if acceptedHead x.s.rows T == "" then T.joinedHead else acceptedHead x.s.rows T := by
+    unfold passHead namedHead
+    rw [hp, hi]
+    simp only [beq_self_eq_true, Bool.true_and, Bool.not_false, Bool.and_true, ↓reduceIte]
   rw [if_pos hi', hh]
   exact ⟨rfl, rfl, rfl⟩
 
@@ -281,7 +309,12 @@ theorem sign_off_moves : SignOffMoves passAttested moveOn := by
 
 /-! ## A task that implements keeps the record before the rule -/
 
-/-- `passAttested`'s record before the rule: the head every pass names, `namedHead`, with no fallback. -/
+/-- The head a pass names before the joined-head rule: the acceptance row's recorded commit, else `namedHead`, with no
+fallback on the joined head. -/
+def headBefore (rows : List Row) (t : Task) (step : LineStep) (row : Row) : String :=
+  if step.phase == Accepting && row.commit != "" then row.commit else namedHead rows t step row
+
+/-- `passAttested`'s record before the rule: the head every pass names, `headBefore`, with no joined-head fallback. -/
 def passRecordedBefore (st : Stepping) (ti : Nat) : Task × Bool := Id.run do
   let mut t := st.s.tasks.getD ti default
   let lastStep := isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)
@@ -290,7 +323,7 @@ def passRecordedBefore (st : Stepping) (ti : Nat) : Task × Bool := Id.run do
   if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
-    let head := namedHead st.s.rows t step row
+    let head := headBefore st.s.rows t step row
     if implemented || !implements t then
       t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
     t := { t with joinedHead := head }
@@ -305,10 +338,10 @@ theorem record_before_implements (x : Stepping) (j : Nat)
   unfold SettleFrame.passRecorded passRecordedBefore
   generalize x.s.tasks.getD j default = T at h ⊢
   have hh : passHead x.s.rows T (stepAt T T.«at»).1 (rowAt x.s.rows T.id T.«at» (stepAt T T.«at»).1.role) =
-      namedHead x.s.rows T (stepAt T T.«at»).1 (rowAt x.s.rows T.id T.«at» (stepAt T T.«at»).1.role) := by
+      headBefore x.s.rows T (stepAt T T.«at»).1 (rowAt x.s.rows T.id T.«at» (stepAt T T.«at»).1.role) := by
     rcases h with h | h
-    · exact passHead_implements _ _ h
-    · simp [passHead, namedHead, h]
+    · simp [passHead, headBefore, h]
+    · simp [passHead, headBefore, namedHead, h]
   dsimp only
   rw [hh]
 
@@ -369,6 +402,8 @@ theorem sign_off_rule : SignOffRule signOff := by
   rw [if_neg (by rw [hc]; exact Bool.false_ne_true)]
   exact ⟨rfl, rfl, sign_off_moves x j c n w hj hN hT hJ⟩
 
+/-- info: 'Workflow.SignOffJoined.passHead_recorded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms passHead_recorded
 /-- info: 'Workflow.SignOffJoined.passHead_signOff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms passHead_signOff
 /-- info: 'Workflow.SignOffJoined.passHead_named' depends on axioms: [propext, Classical.choice, Quot.sound] -/

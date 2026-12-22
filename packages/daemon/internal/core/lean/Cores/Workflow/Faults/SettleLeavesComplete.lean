@@ -39,12 +39,9 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     if step.phase == Reviewing && !onMain t &&
         !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
       continue
-    let (word, writer) := handoffOf step.phase
-    let word := if writer != row.role then "" else word
     let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
     let (ended, worked) := moveEnding st.s t step.phase row entry
-    st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+    st := moveOn st ti (moveHandoff st.s t step.phase row) ended worked
   return st
 
 /-- On `completeCase` the rule makes the passed task done; the fault leaves it passed. -/

@@ -966,10 +966,10 @@ def stepHead (t : Task) (step : LineStep) (row : Row) : String := Id.run do
     head := t.pullHead
   return head
 
-/-- Go's `acceptedHead`: the head the owner's sign-off names, read as the engine's sign-off reads it: from the report of
+/-- Go's `acceptedHead`: the head the accepted step names, read as the engine's sign-off reads it: from the report of
 the step it accepts (the step before the acceptance, the engine's `acceptedRoleOn`), that row's commit or, at a review,
 the approved head, else the head of the task's own pull request; at an acceptance that is the task's first step, the
-pull request's head alone. The acceptance's own row, the sign-off (the loader's `signOffRows`), names no head. -/
+pull request's head alone. It does not read the acceptance's own row: `passHead` reads that row's commit first. -/
 def acceptedHead (rows : List Row) (t : Task) : String :=
   if 1 < t.«at» then
     stepHead t (stepAt t (t.«at» - 1)).1 (rowAt rows t.id (t.«at» - 1) (stepAt t (t.«at» - 1)).1.role)
@@ -980,16 +980,20 @@ def acceptedHead (rows : List Row) (t : Task) : String :=
 def namedHead (rows : List Row) (t : Task) (step : LineStep) (row : Row) : String :=
   if step.phase == Accepting then acceptedHead rows t else stepHead t step row
 
-/-- Go's `passHead`: the head `passAttested` records of a pass, `namedHead`; and, last, at the owner's sign-off of a
-task that implements nothing (its acceptance, `Accepting`) where `namedHead` names none, what the task joined, its
+/-- Go's `passHead`: the head `passAttested` records of a pass. At an acceptance (`Accepting`) whose row records a
+commit, that commit: the sign-off writes the commit the owner read there (`signedOffRow`), so a pass of an accepted
+acceptance keeps the head the owner signed off, whatever the pull request moved to since. Otherwise `namedHead`; and,
+last, at the owner's sign-off of a task that implements nothing where `namedHead` names none, what the task joined, its
 joined head: the head the end of its join recorded (the engine's `taskJoined`), its needs' merged work, or the base
 head its branch started at where the join merged nothing in (LEGION, 2026-12-20 04:37:26Z, INFRA-6532). So the order
-at the sign-off is the engine's: the accepted step's commit or approved head, else the pull request's head, else the
-joined head. A planner names no commit, and such a task has no pull request where its branch holds nothing its base
-lacks, so `namedHead` is empty there. The joined head never replaces a head `namedHead` names
-(`SignOffJoined.lean`, `Faults/SignOffJoinedReplaces.lean`). -/
+at an acceptance whose row records no commit (a row persisted before the sign-off named one) is the engine's: the
+accepted step's commit or approved head, else the pull request's head, else the joined head. A planner names no
+commit, and such a task has no pull request where its branch holds nothing its base lacks, so `namedHead` is empty
+there. The joined head never replaces a head `namedHead` names (`SignOffJoined.lean`,
+`Faults/SignOffJoinedReplaces.lean`). -/
 def passHead (rows : List Row) (t : Task) (step : LineStep) (row : Row) : String :=
-  if namedHead rows t step row == "" && step.phase == Accepting && !implements t then t.joinedHead
+  if step.phase == Accepting && row.commit != "" then row.commit
+  else if namedHead rows t step row == "" && step.phase == Accepting && !implements t then t.joinedHead
   else namedHead rows t step row
 
 def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do

@@ -249,8 +249,8 @@ theorem pastOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.ta
 
 /-- The owner's sign-off (INFRA-6532 S4): a refusal writes no task, and otherwise the acceptance's row is written and
 the settle of the attestations runs, each of whose rounds runs the sign-off pass. -/
-theorem pastOut_signOff (s : State) (t : Core.Time) (task : String) (hN : (s.tasks.map (·.id)).Nodup) :
-    PastOut s (signOff s t task) := by
+theorem pastOut_signOff (s : State) (t : Core.Time) (task commit : String) (hN : (s.tasks.map (·.id)).Nodup) :
+    PastOut s (signOff s t task commit) := by
   have hk : KeepsPast (ref s) { s, effects := [], «at» := t } := KeepsPast.refl _ hN
   unfold signOff
   dsimp only
@@ -358,7 +358,7 @@ theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
     exact pastOut_agentAvailable _ _ _ _ hN
   by_cases h10 : (e.kind == EventSignOff) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
-    exact pastOut_signOff _ _ _ hN
+    exact pastOut_signOff _ _ _ _ hN
   by_cases h11 : (e.kind == EventBackward) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, Bool.false_eq_true, ↓reduceIte]
     exact pastOut_backward _ _ _ hN

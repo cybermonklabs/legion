@@ -616,6 +616,8 @@ structure Event where
   agentStart : Owe := default
   starting : StartPlace := default
   signOffTask : String := ""
+  /-- Go's `SignOffCommit`: the commit the owner read, which the acceptance must pass (`signOffReadJudged`). -/
+  signOffCommit : String := ""
   backward : Backward := default
   retry : Retry := default
   workerLost : WorkerLost := default
@@ -667,10 +669,11 @@ def NewSettleStartAgain (at_ : Core.Time) (task : String) (place entry : Int64) 
   { kind := EventSettleStart, «at» := at_, report := default, effect := 0, point := default,
     pullRequest := default, starting := { task, place, entry, role } }
 
-/-- `workflow.NewSignOff`: the owner's sign-off of `task`, "" where the call names none. -/
-def NewSignOff (at_ : Core.Time) (task : String) : Event :=
+/-- `workflow.NewSignOff`: the owner's sign-off of `task`, "" where the call names none, naming the commit `commit` the
+owner read. -/
+def NewSignOff (at_ : Core.Time) (task commit : String) : Event :=
   { kind := EventSignOff, «at» := at_, report := default, effect := 0, point := default,
-    pullRequest := default, signOffTask := task }
+    pullRequest := default, signOffTask := task, signOffCommit := commit }
 
 /-- `workflow.NewBackward`. -/
 def NewBackward (at_ : Core.Time) (b : Backward) : Event :=

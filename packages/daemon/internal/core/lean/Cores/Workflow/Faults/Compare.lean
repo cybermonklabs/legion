@@ -394,14 +394,10 @@ def settlePassMovedBack (st : Stepping) : Stepping := Id.run do
         !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
           (!row.decision.person || row.commit != "" || row.record != "")) then
       continue
-    let (word, writer) := handoffOf step.phase
-    let word := if writer != row.role then "" else word
     let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
     let (ended, worked) := moveEnding st.s t step.phase row entry
     st := acceptedMove step.phase t st.effects.length
-      (moveOnMovedBack st ti { word, version := row.version, role := row.role, session := row.session,
-                               head := row.commit, verdict := row.verdict, summary := row.summary,
-                               body := row.report } ended worked)
+      (moveOnMovedBack st ti (moveHandoff st.s t step.phase row) ended worked)
   return st
 
 def settleSignOffsMovedBack (st : Stepping) : Stepping := Id.run do
@@ -766,13 +762,13 @@ def settleMovedBack (s : State) (at_ : Core.Time) : State × List Effect :=
     (settleAttestationsMovedBack (releaseVerifying st)) none)))
   (st.s, st.effects)
 
-def signOffMovedBack (s : State) (at_ : Core.Time) (task : String) : State × List Effect :=
-  let j := signOffJudged s task
+def signOffMovedBack (s : State) (at_ : Core.Time) (task commit : String) : State × List Effect :=
+  let j := signOffReadJudged s task commit
   if j.1 != "" then refuse { s, effects := [], «at» := at_ } 409 j.1 j.2.1
   else
     let t := s.tasks.getD j.2.2 default
     let st := settleAttestationsMovedBack
-      { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
+      { s := { s with rows := putRow s.rows (signedOffRow s t at_ commit) }, effects := [], «at» := at_ }
     (st.s, st.effects)
 
 def moveBackMovedBack (st : Stepping) (ti : Nat) (target : Int64) (reason : String) (ended : Notice)
@@ -861,7 +857,7 @@ def stepMovedBack (s : State) (e : Event) : State × List Effect :=
   else if e.kind == EventSettle then settleMovedBack s e.«at»
   else if e.kind == EventWorkPoint && e.point.kind == "start" then
     agentAvailableMovedBack s e.«at» s.generation (some e.point)
-  else if e.kind == EventSignOff then signOffMovedBack s e.«at» e.signOffTask
+  else if e.kind == EventSignOff then signOffMovedBack s e.«at» e.signOffTask e.signOffCommit
   else if e.kind == EventBackward then backwardMovedBack s e.«at» e.backward
   else if e.kind == EventRetry then retryMovedBack s e.«at» e.retry
   else if e.kind == EventWorkerLost then workerLostMovedBack s e.«at» e.workerLost

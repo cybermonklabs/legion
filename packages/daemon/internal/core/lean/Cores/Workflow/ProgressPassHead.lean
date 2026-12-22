@@ -1270,8 +1270,8 @@ theorem phR_settleStart (s : State) (at_ : Core.Time) (p : StartPlace) (h : Pass
 
 /-- The owner's sign-off: its refusal, nothing, or the settle of the attestations, each of whose rounds runs the
 sign-off pass, over the state with the acceptance's row written, which writes no evidence. -/
-theorem phR_signOff (s : State) (at_ : Core.Time) (task : String) (h : PassReadHead s) :
-    PhR (signOff s at_ task) := by
+theorem phR_signOff (s : State) (at_ : Core.Time) (task commit : String) (h : PassReadHead s) :
+    PhR (signOff s at_ task commit) := by
   ok_unfold [Workflow.signOff]
   repeat' ph_step
 
@@ -1333,7 +1333,7 @@ theorem step_passReadHead (s : State) (e : Event) (h : PassReadHead s) : PassRea
   · rw [ite_eq_left_of_eq_true _ _ (eq_true h8)]; exact phR_agentAvailable s e.«at» s.generation (some e.point) h
   rw [ite_eq_right_of_eq_false _ _ (eq_false h8)]
   by_cases h9 : (e.kind == EventSignOff) = true
-  · rw [ite_eq_left_of_eq_true _ _ (eq_true h9)]; exact phR_signOff s e.«at» e.signOffTask h
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true h9)]; exact phR_signOff s e.«at» e.signOffTask e.signOffCommit h
   rw [ite_eq_right_of_eq_false _ _ (eq_false h9)]
   by_cases h10 : (e.kind == EventBackward) = true
   · rw [ite_eq_left_of_eq_true _ _ (eq_true h10)]; exact phR_backward s e.«at» e.backward h

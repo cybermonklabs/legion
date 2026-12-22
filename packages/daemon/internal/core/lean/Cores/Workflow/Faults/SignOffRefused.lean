@@ -7,15 +7,16 @@ Without LEGION's rule of 2026-12-19 06:55:33Z the engine fails the whole fact of
 validation takes (ClassifyB's `TestTheOwnersSignOffOfATaskThatImplementsNothingMovesIt`), and B stays at its acceptance:
 
 - 'no commit' (`refusesNoCommit`): where the sign-off writes the passed head of a task that implements nothing (its
-  last step) and the head the pass names (`namedHead`: the accepted step's commit, an approved review's head, else the
-  pull request's head) is empty, `record.Store.SetPassedHead` refuses it ("record the passed head of task b: no
-  commit", `record/attestations.go`, through the head block of `workflow/engine_transition.go`). ClassifyB's line
-  `planner acceptance:owner`, no pull request.
+  last step) and the head the pass names before the rule (`headBefore`: the commit the acceptance's row records, else
+  `namedHead`: the accepted step's commit, an approved review's head, else the pull request's head) is empty,
+  `record.Store.SetPassedHead` refuses it ("record the passed head of task b: no commit", `record/attestations.go`,
+  through the head block of `workflow/engine_transition.go`). ClassifyB's line `planner acceptance:owner`, no pull
+  request.
 - 'no step before its acceptance' (`refusesNoStepBefore`): the accepted-step lookup fails the sign-off of a task whose
   acceptance is its first place (`workflow/engine_acceptance.go`'s `acceptedRoleOn`). ClassifyB's line
   `acceptance:owner`.
 
-Each plant is the copy with no fallback (`passAttestedBefore`, `moveOnBefore`: the record with `namedHead`, then the
+Each plant is the copy with no fallback (`passAttestedBefore`, `moveOnBefore`: the record with `headBefore`, then the
 copy's own gate and move) with one refusal: where it refuses, nothing changes. `SignOffMoves` refuses each plant on its
 line (`refutes`, `refutes_alone`): the copy's sign-off writes `b`'s joined head `jb` as its passed head and holds `b`
 at its merge's gate, waiting for its attestation (`copy_planner_line`, `copy_acceptance_alone`); the plant leaves `b`
@@ -30,7 +31,7 @@ open Workflow Workflow.SignOffJoined
 
 /-! ## The copy before the rule -/
 
-/-- `passAttested` with no fallback, as `SettleFrame.passAttested_eq` splits it: the record with `namedHead`, then the
+/-- `passAttested` with no fallback, as `SettleFrame.passAttested_eq` splits it: the record with `headBefore`, then the
 copy's gate. -/
 def passAttestedBefore (st : Stepping) (ti : Nat) : Bool × Stepping :=
   SettleFrame.passGate st ti (SettleFrame.lastStepOf (st.s.tasks.getD ti default)) (passRecordedBefore st ti).1
@@ -64,11 +65,12 @@ def moveOnBefore (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice)
 /-! ## The plants -/
 
 /-- 'no commit': at an acceptance whose pass writes the passed head of a task that implements nothing, the head the
-pass names (`namedHead`: the accepted step's commit or approved head, else the pull request's) is empty. -/
+pass names before the rule (`headBefore`: the acceptance's row's commit, else the accepted step's commit or approved
+head, else the pull request's) is empty. -/
 def refusesNoCommit (s : State) (t : Task) : Bool :=
   let step := (stepAt t t.«at»).1
   step.phase == Accepting && Records s t && !implements t &&
-    namedHead s.rows t step (rowAt s.rows t.id t.«at» step.role) == ""
+    headBefore s.rows t step (rowAt s.rows t.id t.«at» step.role) == ""
 
 /-- 'no step before its acceptance': the acceptance is the task's first place. -/
 def refusesNoStepBefore (t : Task) : Bool :=

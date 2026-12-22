@@ -264,9 +264,9 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
       merge := { repo := t.pullRepo, number := t.pullNumber } }).2
   return st
 
-/-- A sign-off is of one visit (INFRA-6532 S4, the visit guard): the entry of `t` into its owner's acceptance clears
-the completion of each row of that place and the step's role, a sign-off of an earlier visit, so no settle reads it as
-this visit's (`signedOff`), and the store deletes the place's sign-off on the save (Go's `enter`,
+/-- The entry of `t` into its owner's acceptance clears the earlier visit's completion and commit
+so neither settlement nor a new sign-off reads the earlier visit's evidence. The store deletes
+the place's sign-off on the save (Go's `enter`,
 `core/workflow/step.go`; `saveRows`, `corerun/workflowcore/save.go`). The loader gives one row per task, place and
 role (`rows` skips the architect phase's rows, `load.go:520-522`, and every core write goes through `putRow`;
 `corerun/workflowcore`'s TestTheLoaderGivesOneRowPerAcceptanceKey), so there is one such row; clearing every row of
@@ -276,7 +276,8 @@ def clearSignOff (st : Stepping) (t : Task) : Stepping :=
   let step := (stepAt t t.«at»).1
   if step.phase != Accepting then st
   else { st with s.rows := st.s.rows.map fun row =>
-    if row.task == t.id && row.place == t.«at» && row.role == step.role then { row with completed := 0 } else row }
+    if row.task == t.id && row.place == t.«at» && row.role == step.role then
+      { row with completed := 0, commit := "" } else row }
 
 /-! The proofs of `enter` read its first step through these: `clearSignOff` writes the rows alone. -/
 
@@ -323,14 +324,13 @@ theorem clearSignOff_runningAgents (q : Stepping) (t : Task) :
     (clearSignOff q t).s.runningAgents = q.s.runningAgents := by
   rw [clearSignOff_s]
 
-/-- Where `clearSignOff` writes: at an acceptance, each row of `t` at its place and its step's role, its completion
-cleared; else it writes nothing. -/
+/-- `clearSignOff` clears the completion and commit of `t`'s row at its acceptance. It writes nothing elsewhere. -/
 theorem clearSignOff_rows (q : Stepping) (t : Task) :
     (clearSignOff q t).s.rows =
       if ((stepAt t t.«at»).1.phase == Accepting) = true then
         q.s.rows.map fun row =>
           if row.task == t.id && row.place == t.«at» && row.role == (stepAt t t.«at»).1.role then
-            { row with completed := 0 } else row
+            { row with completed := 0, commit := "" } else row
       else q.s.rows := by
   unfold clearSignOff
   by_cases ha : (stepAt t t.«at»).1.phase = Accepting
@@ -673,9 +673,38 @@ def rejoinAttester (st : Stepping) (ti : Nat) (carried : Bool := false) : Steppi
               «from» := if carried then "" else «from», reason := if carried then "" else rejoinReason, carried } }).2
   return st
 
+/-- The report the sign-off of `t`'s acceptance hands on: the report of the step before it, the step the owner
+accepted, read as `lastReport` reads a step's report; none where the acceptance is `t`'s first step, as on the line of
+a task that implements nothing whose one step is the owner's acceptance (Go's `acceptedReport`,
+`core/workflow/settle.go`). -/
+def acceptedReport (s : State) (t : Task) : Handoff :=
+  let place := t.«at» - 1
+  let (step, before) := stepAt t place
+  if !before then default
+  else
+    let row := rowAt s.rows t.id place step.role
+    let (word, writer) := handoffOf step.phase
+    let word := if writer != step.role then "" else word
+    { word, version := row.version, role := row.role, session := row.session, head := row.commit,
+      verdict := row.verdict, summary := row.summary, body := row.report }
+
+/-- The report a move of the settle of the attestations (`settlePass`) hands on from `t`'s step of phase `stands`, whose
+row is `row` (Go's `settlePass`, `core/workflow/attest.go`): out of the owner's acceptance, a move that is the owner's
+sign-off, the report of the step the owner accepted (`acceptedReport`), as the sign-off pass hands it on
+(`settleSignOffs`); out of any other step, the row's report, under the phase's handoff word where the row's role writes
+that phase. -/
+def moveHandoff (s : State) (t : Task) (stands : Phase) (row : Row) : Handoff :=
+  if stands == Accepting then acceptedReport s t
+  else
+    let (word, writer) := handoffOf stands
+    let word := if writer != row.role then "" else word
+    { word, version := row.version, role := row.role, session := row.session, head := row.commit,
+      verdict := row.verdict, summary := row.summary, body := row.report }
+
 /-- Go's `settlePass` (`attest.go`), one whole pass of the settle of the attestations: the finish (`finishAttested`),
 then, over the tasks the finish left, each stale join rejoined, and each wait for attestation whose work stands moved
-on (its merge's gate read on the way), or rejoined where the task implements nothing and its work was rejected, its
+on (its merge's gate read on the way), carrying the report `moveHandoff` names (out of the owner's acceptance, the
+report of the step the owner accepted), or rejoined where the task implements nothing and its work was rejected, its
 reviewer's row holds no report on this join, or its join is no longer current. -/
 def settlePass (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
@@ -728,13 +757,12 @@ def settlePass (st : Stepping) : Stepping := Id.run do
         !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
           (!row.decision.person || row.commit != "" || row.record != "")) then
       continue
-    let (word, writer) := handoffOf step.phase
-    let word := if writer != row.role then "" else word
+    -- A move out of the owner's acceptance is the owner's sign-off: it hands on the report of the step the owner
+    -- accepted, as the sign-off pass does (`moveHandoff`, `acceptedReport`), and tells no phase-finished notice
+    -- (`moveEnding`).
     let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
     let (ended, worked) := moveEnding st.s t step.phase row entry
-    st := acceptedMove step.phase t st.effects.length
-      (moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                      verdict := row.verdict, summary := row.summary, body := row.report } ended worked)
+    st := acceptedMove step.phase t st.effects.length (moveOn st ti (moveHandoff st.s t step.phase row) ended worked)
   return st
 
 /-- Whether one of the holds on the issue's acceptance holds it (`acceptanceHoldOf`, the one reader of the holds, in the
@@ -751,21 +779,6 @@ def signedOff (s : State) (t : Task) : Bool :=
   let (step, ok) := stepAt t t.«at»
   ok && t.state == TaskRunning && t.wait == "" && step.phase == Accepting &&
     (rowAt s.rows t.id t.«at» step.role).completed != 0
-
-/-- The report the sign-off of `t`'s acceptance hands on: the report of the step before it, the step the owner
-accepted, read as `lastReport` reads a step's report; none where the acceptance is `t`'s first step, as on the line of
-a task that implements nothing whose one step is the owner's acceptance (Go's `acceptedReport`,
-`core/workflow/settle.go`). -/
-def acceptedReport (s : State) (t : Task) : Handoff :=
-  let place := t.«at» - 1
-  let (step, before) := stepAt t place
-  if !before then default
-  else
-    let row := rowAt s.rows t.id place step.role
-    let (word, writer) := handoffOf step.phase
-    let word := if writer != step.role then "" else word
-    { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-      verdict := row.verdict, summary := row.summary, body := row.report }
 
 /-- Go's `settleSignOffs` (`core/workflow/settle.go`), the owner's sign-off pass (INFRA-6532 S4). Where the tree does not
 linger and no hold on the acceptance holds it (`signOffHeld`), each task signed off (`signedOff`), in task order, moves

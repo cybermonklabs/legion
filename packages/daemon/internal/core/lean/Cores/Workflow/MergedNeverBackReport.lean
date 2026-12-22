@@ -450,8 +450,8 @@ theorem mout_settle (s : State) (at_ : Core.Time) (hc : Rows.Contract s) : MOut 
 
 /-- The owner's sign-off (INFRA-6532 S4): a refusal writes no task, and otherwise the acceptance's row is written and the
 attestation settle runs, each of its rounds beginning with the sign-off pass. -/
-theorem mout_signOff (s : State) (at_ : Core.Time) (task : String) (hc : Rows.Contract s) :
-    MOut s (signOff s at_ task) := by
+theorem mout_signOff (s : State) (at_ : Core.Time) (task commit : String) (hc : Rows.Contract s) :
+    MOut s (signOff s at_ task commit) := by
   have hk : KeepsMerged { s, effects := [], «at» := at_ } { s, effects := [], «at» := at_ } := KeepsMerged.refl _ hc.1
   unfold signOff
   dsimp only

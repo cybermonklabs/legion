@@ -18,7 +18,8 @@ not attest, unless the case says otherwise.
 - `last_step_done`: an acceptance that is the last place of a line with no retro and no merge leaves the task done.
 - `held_stays`: a task held at its acceptance is left.
 - `acceptance_first_moves`: an acceptance that is the task's first step moves the task on, with no report.
-- `join_waiting_refused`: a sign-off while the task's join waits is refused SIGNOFF_JOIN_WAITING before the holds.
+- `join_waiting_refused`: a sign-off while the task's join waits is refused SIGNOFF_JOIN_WAITING before the holds and
+  before the head check.
 - `attesting_held`: on an attesting plan the pass moves the task as every move on moves it; on the default steps' line
   the move reads the merge's gate, which nothing opens, so the task waits for its attestation at its acceptance.
 - `attesting_moves`: on an attesting plan whose line holds no merge, the pass moves the task on to its retro.
@@ -114,15 +115,16 @@ def joinWaitingState : State := { beneathState with
   tasks := [{ (default : Task) with id := "a", «at» := 3, state := TaskRunning, wait := WaitJoin, line := defaultLine }],
   rows := signedState.rows.take 1 }
 
-/-- A sign-off while the join waits is refused SIGNOFF_JOIN_WAITING before the hold of the issue beneath, changing
-nothing but the effect counter (`TestASignOffWhileTheJoinWaitsIsRefused`, step_signoff_test.go); its control: the same
-task with no wait and no issue beneath is signed off. -/
+/-- A sign-off while the join waits is refused SIGNOFF_JOIN_WAITING before the hold of the issue beneath and before the
+head check, so a sign-off naming the stale commit `stale` is refused for the join alone, changing nothing but the
+effect counter (`TestASignOffWhileTheJoinWaitsIsRefused`, step_signoff_test.go); its control: the same task with no
+wait and no issue beneath is signed off, naming `h1`, the head its acceptance passes (`reviewRow`'s commit). -/
 theorem join_waiting_refused :
-    let out := step joinWaitingState (NewSignOff 300 "a")
+    let out := step joinWaitingState (NewSignOff 300 "a" "stale")
     out.2.map (·.refuse.code) = ["SIGNOFF_JOIN_WAITING"] ∧ out.1.tasks = joinWaitingState.tasks ∧
       out.1.rows = joinWaitingState.rows ∧
       (step { joinWaitingState with
-          tasks := joinWaitingState.tasks.map ({ · with wait := "" }), beneath := [] } (NewSignOff 300 "a")).2.all
+          tasks := joinWaitingState.tasks.map ({ · with wait := "" }), beneath := [] } (NewSignOff 300 "a" "h1")).2.all
         (·.kind != EffectRefuse) = true := by
   decide +kernel
 

@@ -937,8 +937,8 @@ theorem accOut_awaitAgent (t : Core.Time) (start : Owe) : AccOut s (awaitAgent s
   · exact accOut_of (AccIn.enterReady acc_nil)
   · exact accOut_of (AccIn.waitAgent (AccIn.forgetRunningAgent (AccIn.mootOwed acc_nil)))
 
-theorem accOut_signOff (t : Core.Time) (task : String) (hN : (s.tasks.map (·.id)).Nodup) :
-    AccOut s (signOff s t task) := by
+theorem accOut_signOff (t : Core.Time) (task commit : String) (hN : (s.tasks.map (·.id)).Nodup) :
+    AccOut s (signOff s t task commit) := by
   unfold signOff
   dsimp only
   split
@@ -1075,7 +1075,7 @@ theorem step_accOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) :
     exact accOut_agentAvailable _ _ _
   by_cases h10 : (e.kind == EventSignOff) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
-    exact accOut_signOff _ _ hN
+    exact accOut_signOff _ _ _ hN
   by_cases h11 : (e.kind == EventBackward) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, Bool.false_eq_true, ↓reduceIte]
     exact accOut_backward _ _

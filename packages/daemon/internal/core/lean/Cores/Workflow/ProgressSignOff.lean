@@ -64,9 +64,9 @@ theorem settleSignOffs_keeps {P : List (String × Int64)} (st : Stepping) (h : P
 /-- What the event `sign_off` answers (`signOff`): its refusal alone, from the state; or the settle of the attestations,
 each of whose rounds runs the sign-off pass, over the state with the acceptance's row written, an acceptance that is
 the task's first step included. -/
-theorem signOff_cases (s : State) (at_ : Core.Time) (task : String) :
-    (∃ code words, signOff s at_ task = refuse { s, effects := [], «at» := at_ } 409 code words) ∨
-    ∃ rows : List Row, signOff s at_ task =
+theorem signOff_cases (s : State) (at_ : Core.Time) (task commit : String) :
+    (∃ code words, signOff s at_ task commit = refuse { s, effects := [], «at» := at_ } 409 code words) ∨
+    ∃ rows : List Row, signOff s at_ task commit =
       ((settleAttestations { s := { s with rows }, effects := [], «at» := at_ }).s,
         (settleAttestations { s := { s with rows }, effects := [], «at» := at_ }).effects) := by
   unfold signOff
@@ -84,7 +84,8 @@ theorem eventKeeps_signOff : EventKeeps step EventSignOff := by
   have hpend : pendAfter P e = P := by simp [pendAfter, hk, EventAwaitAgent, EventSettleStart, EventSignOff]
   rw [hpend]
   have h0 : ProgressEntry.Keeps P { s, effects := [], «at» := e.«at» } := ProgressEntry.Keeps.start h
-  rcases signOff_cases s e.«at» e.signOffTask with ⟨code, words, he⟩ | ⟨rows, he⟩ <;> rw [he] at hid ⊢
+  rcases signOff_cases s e.«at» e.signOffTask e.signOffCommit with ⟨code, words, he⟩ | ⟨rows, he⟩ <;>
+    rw [he] at hid ⊢
   · exact ProgressEntry.Keeps.invAt (ProgressEntry.emit_keeps h0 _) hid
   · exact (ProgressReport.settleAttestations_keeps _ (ProgressEntry.rows_keeps h0 rows)).invAt hid
 

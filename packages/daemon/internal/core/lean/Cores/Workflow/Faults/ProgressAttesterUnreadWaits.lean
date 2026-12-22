@@ -66,7 +66,7 @@ def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × L
   else if e.kind == EventSettle then settlePass pass s e.«at»
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
-  else if e.kind == EventSignOff then signOff s e.«at» e.signOffTask
+  else if e.kind == EventSignOff then signOff s e.«at» e.signOffTask e.signOffCommit
   else if e.kind == EventBackward then backward s e.«at» e.backward
   else if e.kind == EventRetry then retry s e.«at» e.retry
   else if e.kind == EventWorkerLost then workerLost s e.«at» e.workerLost

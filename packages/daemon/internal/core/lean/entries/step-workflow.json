@@ -6197,6 +6197,21 @@
       "test": "TestLean_SignOffEventCases_attesting_settle_silent"
     },
     {
+      "name": "Workflow.SignOffEventCases.head_mismatch_refused",
+      "module": "Cores.Workflow.SignOffEventCases",
+      "test": "TestLean_SignOffEventCases_head_mismatch_refused"
+    },
+    {
+      "name": "Workflow.SignOffEventCases.head_none_refused",
+      "module": "Cores.Workflow.SignOffEventCases",
+      "test": "TestLean_SignOffEventCases_head_none_refused"
+    },
+    {
+      "name": "Workflow.SignOffEventCases.recorded_commit_first",
+      "module": "Cores.Workflow.SignOffEventCases",
+      "test": "TestLean_SignOffEventCases_recorded_commit_first"
+    },
+    {
       "name": "Workflow.good_signOff",
       "module": "Cores.Workflow.C5",
       "test": "TestLean_good_signOff"
@@ -9182,6 +9197,11 @@
       "test": "TestLean_SignOffJoined_passHead_signOff"
     },
     {
+      "name": "Workflow.SignOffJoined.passHead_recorded",
+      "module": "Cores.Workflow.SignOffJoined",
+      "test": "TestLean_SignOffJoined_passHead_recorded"
+    },
+    {
       "name": "Workflow.SignOffJoined.passHead_named",
       "module": "Cores.Workflow.SignOffJoined",
       "test": "TestLean_SignOffJoined_passHead_named"
@@ -10279,6 +10299,12 @@
       "id": "go-started-waiter-kept",
       "kind": "go",
       "test": "TestStepAgreesWithLean_PlantedFault/go_started_waiter_kept",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-sign-off-head-unchecked",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/go_sign_off_head_unchecked",
       "refutes": "TestStepAgreesWithLean"
     },
     {

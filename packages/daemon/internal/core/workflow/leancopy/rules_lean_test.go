@@ -2172,7 +2172,8 @@ var s4SignOffEventCases = leanlink.NewTheorems("../../lean", "Cores.Workflow.Sig
 	"Workflow.SignOffEventCases.one_of_two", "Workflow.SignOffEventCases.before_reviewer",
 	"Workflow.SignOffEventCases.no_plan_refused", "Workflow.SignOffEventCases.first_step_moves",
 	"Workflow.SignOffEventCases.lingering_writes_row", "Workflow.SignOffEventCases.attesting_writes_row",
-	"Workflow.SignOffEventCases.attesting_settle_silent")
+	"Workflow.SignOffEventCases.attesting_settle_silent", "Workflow.SignOffEventCases.head_mismatch_refused",
+	"Workflow.SignOffEventCases.head_none_refused", "Workflow.SignOffEventCases.recorded_commit_first")
 
 func TestLean_SignOffEventCases_moves_to_retro(t *testing.T) {
 	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.moves_to_retro")
@@ -2244,6 +2245,18 @@ func TestLean_SignOffEventCases_attesting_writes_row(t *testing.T) {
 
 func TestLean_SignOffEventCases_attesting_settle_silent(t *testing.T) {
 	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.attesting_settle_silent")
+}
+
+func TestLean_SignOffEventCases_head_mismatch_refused(t *testing.T) {
+	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.head_mismatch_refused")
+}
+
+func TestLean_SignOffEventCases_head_none_refused(t *testing.T) {
+	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.head_none_refused")
+}
+
+func TestLean_SignOffEventCases_recorded_commit_first(t *testing.T) {
+	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.recorded_commit_first")
 }
 
 var s4C5SignOffEvent = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5", "Workflow.good_signOff")
@@ -3246,6 +3259,7 @@ func TestLean_UnmergedHeads_Witness_controls(t *testing.T) {
 }
 
 var signOffJoined = leanlink.NewTheorems("../../lean", "Cores.Workflow.SignOffJoined",
+	"Workflow.SignOffJoined.passHead_recorded",
 	"Workflow.SignOffJoined.passHead_signOff",
 	"Workflow.SignOffJoined.passHead_named",
 	"Workflow.SignOffJoined.passHead_implements",
@@ -3257,6 +3271,10 @@ var signOffJoined = leanlink.NewTheorems("../../lean", "Cores.Workflow.SignOffJo
 
 func TestLean_SignOffJoined_passHead_signOff(t *testing.T) {
 	signOffJoined.Check(t, "Workflow.SignOffJoined.passHead_signOff")
+}
+
+func TestLean_SignOffJoined_passHead_recorded(t *testing.T) {
+	signOffJoined.Check(t, "Workflow.SignOffJoined.passHead_recorded")
 }
 
 func TestLean_SignOffJoined_passHead_named(t *testing.T) {

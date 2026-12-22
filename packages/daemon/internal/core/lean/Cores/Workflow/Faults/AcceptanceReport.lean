@@ -40,8 +40,10 @@ role was refused.
   plant C fails only where the run's recorded phase differs from its row's step.
 - `differs`: what plants A and B do at each witness, and `differs_C` what plant C does at WC. `control_late`: a legal
   late report of `a`'s implementer, an earlier place that is no acceptance, while `a` stands at its acceptance, is
-  taken alike by the copy and the three plants. `control_signOff`: the owner's sign-off moves `a` on in the copy and the
-  three plants, and the rule's check catches the completion it writes, so the check can fail.
+  taken alike by the copy and the three plants. `control_signOff`: at `waOpen`, WA with `a`'s own pull request open at
+  `h2`, the head its acceptance passes, the owner's sign-off naming `h2` moves `a` on in the copy and the three plants,
+  and the rule's check catches the completion it writes, so the check can fail. At WA itself no row and no pull request
+  names a head, so the copy refuses every sign-off there, SIGNOFF_HEAD_MISMATCH.
 -/
 
 namespace Workflow.Faults.AcceptanceReport
@@ -332,6 +334,12 @@ it; at `Accepting`, its `/accepting` case. -/
 def wbWith (phase : Phase) : State :=
   { wb with runs := wb.runs.map fun run => if run.role == "acceptance" then { run with phase } else run }
 
+/-- WA with `a`'s own pull request open at `h2`: no row names a head, so the head `a`'s acceptance passes is the pull
+request's (`signOffHeadOf`), which the owner's sign-off names. -/
+def waOpen : State := { wa with
+  tasks := [{ (default : Task) with id := "a", line := [implStep "i", accStep], «at» := 2, state := TaskRunning,
+                                    pullState := PullRequestOpen, pullHead := "h2" }] }
+
 /-! ## The proofs -/
 
 /-- **The copy meets the rule at WA**: it refuses the acceptance role's report, 409 ACCEPTANCE_IS_SIGN_OFF, spends its
@@ -393,16 +401,18 @@ theorem control_late :
   unfold KeepsAcceptanceRows AcceptanceRow
   decide +kernel
 
-/-- **Control, a real sign-off**: at WA, the owner's sign-off of `a` completes its acceptance row at 310 and moves `a`
-on (done), in the copy and in the three plants alike. The rule's check catches that completion: it fails for the
-sign-off, so a clean result at a report is not a blind one. -/
+/-- **Control, a real sign-off**: at `waOpen`, the owner's sign-off of `a` naming `h2`, the head its acceptance passes,
+completes its acceptance row at 310 and moves `a` on (done), in the copy and in the three plants alike. The rule's
+check catches that completion: it fails for the sign-off, so a clean result at a report is not a blind one. At WA
+itself the acceptance passes no head, so the same sign-off is refused, SIGNOFF_HEAD_MISMATCH. -/
 theorem control_signOff :
-    (rowAt (step wa (NewSignOff 310 "a")).1.rows "a" 2 "acceptance").completed = 310 ∧
-      ((taskOf (step wa (NewSignOff 310 "a")).1.tasks "a").1).state = TaskDone ∧
-      PlantA.step wa (NewSignOff 310 "a") = step wa (NewSignOff 310 "a") ∧
-      PlantB.step wa (NewSignOff 310 "a") = step wa (NewSignOff 310 "a") ∧
-      PlantC.step wa (NewSignOff 310 "a") = step wa (NewSignOff 310 "a") ∧
-      ¬ KeepsAcceptanceRows step wa (NewSignOff 310 "a") := by
+    (rowAt (step waOpen (NewSignOff 310 "a" "h2")).1.rows "a" 2 "acceptance").completed = 310 ∧
+      ((taskOf (step waOpen (NewSignOff 310 "a" "h2")).1.tasks "a").1).state = TaskDone ∧
+      PlantA.step waOpen (NewSignOff 310 "a" "h2") = step waOpen (NewSignOff 310 "a" "h2") ∧
+      PlantB.step waOpen (NewSignOff 310 "a" "h2") = step waOpen (NewSignOff 310 "a" "h2") ∧
+      PlantC.step waOpen (NewSignOff 310 "a" "h2") = step waOpen (NewSignOff 310 "a" "h2") ∧
+      ¬ KeepsAcceptanceRows step waOpen (NewSignOff 310 "a" "h2") ∧
+      (step wa (NewSignOff 310 "a" "h2")).2.map (·.refuse.code) = ["SIGNOFF_HEAD_MISMATCH"] := by
   unfold KeepsAcceptanceRows AcceptanceRow
   decide +kernel
 

@@ -4100,24 +4100,28 @@ theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (sett
 with the acceptance's row written, so each move is a sign-off's entry of the event (`C5Frames.SignOffEntry`) or the
 attestation pass's move of a task waiting for its attestation, and each rejoin the attestation pass's, as at a
 `Settle`. -/
-theorem good_signOff {t : Core.Time} {task : String} (he : e.kind = EventSignOff) : Good s e (signOff s t task).2 := by
+theorem good_signOff {t : Core.Time} {task commit : String} (he : e.kind = EventSignOff) :
+    Good s e (signOff s t task commit).2 := by
   have h0 : Ok s e s.applied { s, effects := [], «at» := t } := ok_initAt t (by rw [he]; decide)
   unfold Workflow.signOff
-  generalize signOffJudged s task = j
+  generalize signOffReadJudged s task commit = j
   obtain ⟨code, words, ti⟩ := j
   dsimp only
   split
   · exact good_refuse h0
   · have hr : Ok s e s.applied
-        { s := { s with rows := putRow s.rows (signedOffRow s (s.tasks.getD ti default) t) }, effects := [], «at» := t } :=
+        { s := { s with rows := putRow s.rows (signedOffRow s (s.tasks.getD ti default) t commit) }, effects := [],
+          «at» := t } :=
       ok_update h0 (C5Frames.lines_refl s)
     have hW0 : WaitsEntered s e
-        { s := { s with rows := putRow s.rows (signedOffRow s (s.tasks.getD ti default) t) }, effects := [], «at» := t } :=
+        { s := { s with rows := putRow s.rows (signedOffRow s (s.tasks.getD ti default) t commit) }, effects := [],
+          «at» := t } :=
       fun ha hl i hi hr hw =>
         Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inl ⟨ha, hl, _, WaitsFrame.getD_mem hi, rfl, hr,
           Or.inl hw, rfl⟩⟩)))))
     have hset : SettleOK s e
-        { s := { s with rows := putRow s.rows (signedOffRow s (s.tasks.getD ti default) t) }, effects := [], «at» := t } :=
+        { s := { s with rows := putRow s.rows (signedOffRow s (s.tasks.getD ti default) t commit) }, effects := [],
+          «at» := t } :=
       fun hd => ⟨hd, fun ha hl T hT hs hw =>
         Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, Or.inl hw, rfl⟩⟩)))))⟩
     exact (Ok.settleAttestations hr hset (Or.inr (Or.inr he)) (fun _ => ⟨rfl, hW0⟩)).1.good

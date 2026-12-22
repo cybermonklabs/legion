@@ -166,14 +166,10 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
         !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
           (!row.decision.person || row.commit != "" || row.record != "")) then
       continue
-    let (word, writer) := handoffOf step.phase
-    let word := if writer != row.role then "" else word
     let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
     let (ended, worked) := moveEnding st.s t step.phase row entry
     st := acceptedMove step.phase t st.effects.length
-      (moveOnGate gate st ti { word, version := row.version, role := row.role, session := row.session,
-                               head := row.commit, verdict := row.verdict, summary := row.summary,
-                               body := row.report } ended worked)
+      (moveOnGate gate st ti (moveHandoff st.s t step.phase row) ended worked)
   return st
 
 /-- `settleSignOffs` (`Step.lean`) over the gate `gate`. -/
@@ -434,14 +430,14 @@ def settleGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (at_ :
   (st.s, st.effects)
 
 /-- `signOff` (`Step.lean`) over the gate `gate`. -/
-def signOffGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (at_ : Core.Time) (task : String) :
+def signOffGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (at_ : Core.Time) (task commit : String) :
     State × List Effect :=
-  let j := signOffJudged s task
+  let j := signOffReadJudged s task commit
   if j.1 != "" then refuse { s, effects := [], «at» := at_ } 409 j.1 j.2.1
   else
     let t := s.tasks.getD j.2.2 default
     let st := settleAttestationsGate gate
-      { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
+      { s := { s with rows := putRow s.rows (signedOffRow s t at_ commit) }, effects := [], «at» := at_ }
     (st.s, st.effects)
 
 /-- `step` (`Step.lean:1950-1965`) over the gate `gate`. -/
@@ -456,7 +452,7 @@ def stepGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (e : Eve
   else if e.kind == EventSettle then settleGate gate s e.«at»
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
-  else if e.kind == EventSignOff then signOffGate gate s e.«at» e.signOffTask
+  else if e.kind == EventSignOff then signOffGate gate s e.«at» e.signOffTask e.signOffCommit
   else if e.kind == EventBackward then backward s e.«at» e.backward
   else if e.kind == EventRetry then retry s e.«at» e.retry
   else if e.kind == EventWorkerLost then workerLost s e.«at» e.workerLost
@@ -506,7 +502,7 @@ theorem settleAttestationsGate_copy : settleAttestationsGate mergeAttested = set
   rw [settleRoundsGate_copy]
 
 theorem signOffGate_copy : signOffGate mergeAttested = signOff := by
-  funext s at_ task
+  funext s at_ task commit
   unfold signOffGate signOff
   rw [settleAttestationsGate_copy]
 

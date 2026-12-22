@@ -8,18 +8,21 @@ import Cores.Workflow.SignOffRules
 `settleAttestations` runs after the owner's sign-off pass) with its move's notice as before LEGION's decision of
 2026-12-16 (10:26Z): its move of a task waiting for attestation at the owner's acceptance tells the owner a
 phase-finished notice, as `endingOf` reads it. Main tells none of a sign-off (`noticeFor`,
-`workflow/engine.go:4802-4803`); the copy's move reads `moveEnding`, which tells none from the acceptance. `differs`: on
+`workflow/engine.go:4802-4803`); the copy's move reads `moveEnding`, which tells none from the acceptance. Its report is
+the copy's (`moveHandoff`): out of the acceptance, the report of the step the owner accepted. `differs`: on
 `attestingSigned`, task `a` of an attesting plan signed off while it waits for attestation at its acceptance, the
-fault's pass emits a notice and the copy's none. `refutes`: the fault fails the statement of the settle's pass
-(`AttestationsSettled`, the rule of `settle_moves`), which fixes its output (`SettleDetermined.settled_is_the_copy`).
-`copy_meets` is the control.
+fault's pass emits a notice and the copy's none, and the copy's move owes the retro with the reviewer's report, the
+step the owner accepted (Go's `attestingSigned` sequence in `core/workflow/step_signoff_test.go`, whose control is a
+settle that carries the acceptance's row or tells the owner phase-finished). `refutes`: the fault fails the statement
+of the settle's pass (`AttestationsSettled`, the rule of `settle_moves`), which fixes its output
+(`SettleDetermined.settled_is_the_copy`). `copy_meets` is the control.
 -/
 
 namespace Workflow.Faults.AttestSignOffTold
 
 open SignOffRules SettlePasses Acceptance.Settle
 
-/-- `settlePass` with the move's notice read by `endingOf`. -/
+/-- `settlePass` with the move's notice read by `endingOf`; its report is the copy's (`moveHandoff`). -/
 def settleAttestationsTold (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -47,13 +50,10 @@ def settleAttestationsTold (st : Stepping) : Stepping := Id.run do
         !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
           (!row.decision.person || row.commit != "" || row.record != "")) then
       continue
-    let (word, writer) := handoffOf step.phase
-    let word := if writer != row.role then "" else word
     let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
     let (ended, worked) := endingOf st.s t step.phase row entry
     st := acceptedMove step.phase t st.effects.length
-      (moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                      verdict := row.verdict, summary := row.summary, body := row.report } ended worked)
+      (moveOn st ti (moveHandoff st.s t step.phase row) ended worked)
   return st
 
 /-- Task `a` of an attesting plan waits for attestation at its owner's acceptance (place 3), signed off, on a line
@@ -66,10 +66,19 @@ def attestingSigned : Stepping :=
                          line := defaultLine.take 4 }] },
     effects := [], «at» := 300 }
 
+/-- The reviewer's report at place 2 of `signedState` (`reviewRow`), under the review word: the report of the step the
+owner accepted, which a move out of the acceptance hands on (Go's `reviewHandoff`,
+`core/workflow/step_signoff_test.go`). -/
+def reviewHandoff : Handoff :=
+  { word := "review", version := 1, role := Reviewer, session := "s-r", head := "h1", verdict := "",
+    summary := "approved", body := "{\"head\":\"h1\"}" }
+
 theorem differs :
     (settleAttestationsTold attestingSigned).effects.any (·.kind == EffectNotice) = true ∧
     (settlePass attestingSigned).effects.any (·.kind == EffectNotice) = false ∧
-    ((settlePass attestingSigned).s.tasks.getD 0 default).«at» = 4 := by
+    ((settlePass attestingSigned).s.tasks.getD 0 default).«at» = 4 ∧
+    ((settlePass attestingSigned).effects.getD 0 default).kind = EffectOweTask ∧
+    ((settlePass attestingSigned).effects.getD 0 default).owe.report = reviewHandoff := by
   decide +kernel
 
 theorem refutes :

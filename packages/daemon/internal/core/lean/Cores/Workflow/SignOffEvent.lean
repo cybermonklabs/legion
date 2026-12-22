@@ -8,28 +8,36 @@ import Cores.Workflow.C5Frames
 Written in the copy first. Today the engine judges the owner's sign-off (`signOffRefusal`,
 `workflow/engine.go:3935-3960`) and moves its task (`signOff`, 3809-3851, through `transition` on `TriggerSignOff`).
 The copy makes both the core's: the event `sign_off` (`EventSignOff`, the task it names in `Event.signOffTask`, "" for
-none) is judged by `signOffJudged` and, where nothing refuses it, writes the acceptance's row and runs the settle of
+none, and the commit the owner read in `Event.signOffCommit`) is judged by `signOffReadJudged` (Go's
+`signOffReadJudged`: the judgement of the task and its holds, `signOffJudged`, then the head check,
+`signOffHeadJudged`) and, where nothing refuses it, writes the acceptance's row with that commit and runs the settle of
 the attestations (`settleAttestations`), each of whose rounds runs the owner's sign-off pass. The route calls the same
 `step` on a State loaded read-only for its refusal before it writes in Dispatch: one rule, called twice (LEGION's plan,
 row 4).
 
 Two statements, over every state whose tasks' ids are distinct:
 
-- `SignOffRefusal`: the refusal, each code exactly when its condition holds, the first in main's order (`Refused`):
-  the issue's wait on its open children (WAITING_ON_CHILDREN); then the task (`TaskRefused`: a named task of a run
-  with no plan rows, one the plan does not hold, one that stands elsewhere, TASK_NOT_AT_PHASE; no named task and none
-  at the acceptance, SIGNOFF_OUTSIDE_ACCEPTING naming the issue's standing; no named task and two or more there,
-  TASK_REQUIRED); then the task's step waiting for the join of its needs (`JoinRefused`: SIGNOFF_JOIN_WAITING); then
-  the first hold on the acceptance (`HoldRefused`: an issue beneath still in the workflow, a root resting on its
-  approval, an open Dispatch child). A refused sign-off changes nothing but the effect counter and
-  emits its refusal alone: nothing moves.
-- `SignOffApplied`: a sign-off nothing refuses (`Accepted`) writes the acceptance's row (`signedOffRow`) and is then the
+- `SignOffRefusal`: the refusal, each code exactly when its condition holds, the first in Go's order (`Refused`).
+  First the judgement of the task and its holds (`JudgedRefused`): the issue's wait on its open children
+  (WAITING_ON_CHILDREN); then the task (`TaskRefused`: a named task of a run with no plan rows, one the plan does not
+  hold, one that stands elsewhere, TASK_NOT_AT_PHASE; no named task and none at the acceptance,
+  SIGNOFF_OUTSIDE_ACCEPTING naming the issue's standing; no named task and two or more there, TASK_REQUIRED); then
+  the task's step waiting for the join of its needs (`JoinRefused`: SIGNOFF_JOIN_WAITING); then the first hold on the
+  acceptance (`HoldRefused`: an issue beneath still in the workflow, a root resting on its approval, an open Dispatch
+  child). Then, of a task that judgement accepts, the head check (`HeadRefused`): an acceptance that passes no head
+  (`signOffHeadOf`), or one that passes a head other than the commit the owner read, SIGNOFF_HEAD_MISMATCH with Go's
+  words. A refused sign-off changes nothing but the effect counter and emits its refusal alone: nothing moves.
+- `SignOffApplied`: a sign-off nothing refuses (`Accepted`: the judgement accepts its task, and its acceptance passes a
+  head, the commit the owner read) writes the acceptance's row with that commit (`signedOffRow`) and is then the
   settle of the attestations (`SettlePasses.AttestationsRepeated`: its round, the owner's sign-off pass and the pass of
   the attestation settle, repeated until a round changes nothing), the rule a `Settle` runs; an acceptance that is the
   task's first step included (Go's `signOff` has no early return).
 
 `judged_of_refused`, `refused_of_judged`, `judged_of_accepted` and `accepted_of_judged` read the judgement as the
-statement does; `signOff_refusal` and `signOff_applied` prove the copy's `step` meets both statements.
+statement does, through the readings of `signOffJudged` (`judged_of_judgedRefused`, `judgedRefused_of_judged`,
+`judged_of_judgedAccepted`, `judgedAccepted_of_judged`) and of the head check (`headJudged_refused`, `headJudged_none`,
+`headJudged_mismatch`, `headJudged_match`); `signOff_refusal` and `signOff_applied` prove the copy's `step` meets both
+statements.
 -/
 
 namespace Workflow
@@ -81,21 +89,42 @@ def HoldRefused (s : State) (T : Task) (code words : String) : Prop :=
 def JoinRefused (s : State) (T : Task) (code words : String) : Prop :=
   T.wait = WaitJoin ∧ code = "SIGNOFF_JOIN_WAITING" ∧ words = signOffJoinWaitingWords T.id s.issue
 
-/-- The owner's sign-off of `task` is refused with `code` and `words`, the first refusal in Go's order
-(`signOffJudged`): the issue's wait on its open children, where it stands in awaiting_children (the start the wait
-holds is the first task awaiting its children, `waitOwner`); then the task; then the task's wait for its join; then the
-hold. -/
-def Refused (s : State) (task code words : String) : Prop :=
+/-- The judgement of the task and its holds (`signOffJudged`) refuses the owner's sign-off of `task` with `code` and
+`words`, the first refusal in Go's order: the issue's wait on its open children, where it stands in awaiting_children
+(the start the wait holds is the first task awaiting its children, `waitOwner`); then the task; then the task's wait
+for its join; then the hold. -/
+def JudgedRefused (s : State) (task code words : String) : Prop :=
   issueStanding s = AwaitingChildren ∧ code = waitingOnChildren ∧
       words = signOffWaitingWords s.issue (waitOwner s) s.openChildren ∨
     issueStanding s ≠ AwaitingChildren ∧
       (TaskRefused s task code words ∨
         ∃ T, TaskFound s task T ∧ (JoinRefused s T code words ∨ T.wait ≠ WaitJoin ∧ HoldRefused s T code words))
 
-/-- Nothing refuses the owner's sign-off of `task`, which acts on `T`. -/
-def Accepted (s : State) (task : String) (T : Task) : Prop :=
+/-- Nothing in the judgement of the task and its holds (`signOffJudged`) refuses the owner's sign-off of `task`, which
+acts on `T`. -/
+def JudgedAccepted (s : State) (task : String) (T : Task) : Prop :=
   issueStanding s ≠ AwaitingChildren ∧ TaskFound s task T ∧ T.wait ≠ WaitJoin ∧ s.beneath = [] ∧ s.resting = [] ∧
     s.openChildren = []
+
+/-- The head check refuses the owner's sign-off of `T` naming the commit `commit` (Go's `signOffReadJudged`): its
+acceptance passes no head (`signOffHeadOf`: the acceptance row's commit, else the accepted step's commit or approved
+head, else the pull request's head, else, for a task that implements nothing, its joined head), or passes a head that
+is not `commit`: SIGNOFF_HEAD_MISMATCH, with Go's words for each. -/
+def HeadRefused (s : State) (T : Task) (commit code words : String) : Prop :=
+  signOffHeadOf s T = "" ∧ code = signOffHeadMismatch ∧ words = signOffNoHeadWords s.issue ∨
+  signOffHeadOf s T ≠ "" ∧ commit ≠ signOffHeadOf s T ∧ code = signOffHeadMismatch ∧
+    words = signOffMismatchWords s.issue (signOffHeadOf s T) commit
+
+/-- The owner's sign-off of `task` naming the commit `commit` is refused with `code` and `words`, the first refusal in
+Go's order (`signOffReadJudged`): the judgement of the task and its holds (`JudgedRefused`), else, of the task that
+judgement accepts, the head check (`HeadRefused`). -/
+def Refused (s : State) (task commit code words : String) : Prop :=
+  JudgedRefused s task code words ∨ ∃ T, JudgedAccepted s task T ∧ HeadRefused s T commit code words
+
+/-- Nothing refuses the owner's sign-off of `task` naming the commit `commit`, which acts on `T`: the judgement of the
+task and its holds accepts `T`, and `T`'s acceptance passes a head, `commit`. -/
+def Accepted (s : State) (task commit : String) (T : Task) : Prop :=
+  JudgedAccepted s task T ∧ signOffHeadOf s T ≠ "" ∧ commit = signOffHeadOf s T
 
 /-! ## The statements -/
 
@@ -104,7 +133,7 @@ kind `sign_off`, whatever its other fields, a sign-off `Refused` with `code` and
 counter and emits its refusal alone, 409. -/
 def SignOffRefusal (f : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event) (code words : String), e.kind = EventSignOff → (s.tasks.map (·.id)).Nodup →
-    Refused s e.signOffTask code words →
+    Refused s e.signOffTask e.signOffCommit code words →
     f s e = ({ s with lastEffect := s.lastEffect + 1 },
       [{ (default : Effect) with id := s.lastEffect + 1, kind := EffectRefuse,
                                  refuse := { status := 409, code, words } }])
@@ -112,14 +141,15 @@ def SignOffRefusal (f : State → Event → State × List Effect) : Prop :=
 /-- The apply statement over a step function `f`: at every state whose tasks' ids are distinct and every event of kind
 `sign_off`, a sign-off nothing refuses, of the task `T`, is the settle of the attestations (`AttestationsRepeated`,
 whose every round runs the owner's sign-off pass) on the state with the acceptance's row written (`signedOffRow`:
-completed at the event's time, keeping a completion it holds); an acceptance that is the task's first step included
-(Go's `signOff` has no early return). -/
+completed at the event's time with the commit the owner read, keeping a completion it holds); an acceptance that is
+the task's first step included (Go's `signOff` has no early return). -/
 def SignOffApplied (f : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event) (T : Task), e.kind = EventSignOff → (s.tasks.map (·.id)).Nodup →
-    Accepted s e.signOffTask T →
+    Accepted s e.signOffTask e.signOffCommit T →
       ∃ out : Stepping,
         SettlePasses.AttestationsRepeated
-          { s := { s with rows := putRow s.rows (signedOffRow s T e.«at») }, effects := [], «at» := e.«at» } out ∧
+          { s := { s with rows := putRow s.rows (signedOffRow s T e.«at» e.signOffCommit) }, effects := [],
+            «at» := e.«at» } out ∧
           f s e = (out.s, out.effects)
 
 /-! ## Lists -/
@@ -417,16 +447,17 @@ theorem taskRefused_code {s : State} {task code words : String} (h : TaskRefused
 theorem holdRefused_code {s : State} {T : Task} {code words : String} (h : HoldRefused s T code words) : code ≠ "" := by
   rcases h with ⟨-, rfl, -⟩ | ⟨-, -, rfl, -⟩ | ⟨-, -, -, rfl, -⟩ <;> decide
 
-theorem refused_code {s : State} {task code words : String} (h : Refused s task code words) : code ≠ "" := by
+theorem judgedRefused_code {s : State} {task code words : String} (h : JudgedRefused s task code words) :
+    code ≠ "" := by
   rcases h with ⟨-, rfl, -⟩ | ⟨-, hr | ⟨T, -, ⟨-, rfl, -⟩ | ⟨-, hh⟩⟩⟩
   · decide
   · exact taskRefused_code hr
   · decide
   · exact holdRefused_code hh
 
-/-- A refusal the statement names is the judgement's: its code and words. -/
-theorem judged_of_refused {s : State} {task code words : String} (hN : (s.tasks.map (·.id)).Nodup)
-    (h : Refused s task code words) :
+/-- A refusal of the judgement of the task and its holds is `signOffJudged`'s: its code and words. -/
+theorem judged_of_judgedRefused {s : State} {task code words : String} (hN : (s.tasks.map (·.id)).Nodup)
+    (h : JudgedRefused s task code words) :
     (signOffJudged s task).1 = code ∧ (signOffJudged s task).2.1 = words := by
   rcases h with ⟨hw, rfl, rfl⟩ | ⟨hw, hr | ⟨T, hT, ⟨hj, rfl, rfl⟩ | ⟨hj, hh⟩⟩⟩
   · rw [judged_wait hw]
@@ -441,9 +472,9 @@ theorem judged_of_refused {s : State} {task code words : String} (hN : (s.tasks.
     rw [judged_held hw hti (by rw [hg]; exact hj) h1, hg]
     exact ⟨h2, h3⟩
 
-/-- A sign-off the statement accepts is accepted by the judgement, of its task. -/
-theorem judged_of_accepted {s : State} {task : String} {T : Task} (hN : (s.tasks.map (·.id)).Nodup)
-    (h : Accepted s task T) :
+/-- A sign-off the judgement of the task and its holds accepts is accepted by `signOffJudged`, of its task. -/
+theorem judged_of_judgedAccepted {s : State} {task : String} {T : Task} (hN : (s.tasks.map (·.id)).Nodup)
+    (h : JudgedAccepted s task T) :
     (signOffJudged s task).1 = "" ∧ (signOffJudged s task).2.2 < s.tasks.length ∧
       s.tasks.getD (signOffJudged s task).2.2 default = T := by
   obtain ⟨hw, hT, hj, h1, h2, h3⟩ := h
@@ -451,9 +482,9 @@ theorem judged_of_accepted {s : State} {task : String} {T : Task} (hN : (s.tasks
   rw [judged_free hw hti (by rw [hg]; exact hj) (holdOf_none ⟨h1, h2, h3⟩)]
   exact ⟨rfl, hl, hg⟩
 
-/-- A refusal of the judgement is one the statement names. -/
-theorem refused_of_judged {s : State} {task : String} (h : (signOffJudged s task).1 ≠ "") :
-    Refused s task (signOffJudged s task).1 (signOffJudged s task).2.1 := by
+/-- A refusal of `signOffJudged` is one the judgement of the task and its holds names. -/
+theorem judgedRefused_of_judged {s : State} {task : String} (h : (signOffJudged s task).1 ≠ "") :
+    JudgedRefused s task (signOffJudged s task).1 (signOffJudged s task).2.1 := by
   by_cases hw : issueStanding s = AwaitingChildren
   · rw [judged_wait hw]
     exact Or.inl ⟨hw, rfl, rfl⟩
@@ -469,9 +500,10 @@ theorem refused_of_judged {s : State} {task : String} (h : (signOffJudged s task
         · rw [judged_held hw he hj hh]
           exact Or.inr ⟨hw, Or.inr ⟨_, hf, Or.inr ⟨hj, holdRefused_of hh⟩⟩⟩
 
-/-- A judgement that refuses nothing accepts a task the statement accepts. -/
-theorem accepted_of_judged {s : State} {task : String} (h : (signOffJudged s task).1 = "") :
-    (signOffJudged s task).2.2 < s.tasks.length ∧ Accepted s task (s.tasks.getD (signOffJudged s task).2.2 default) := by
+/-- A `signOffJudged` that refuses nothing accepts a task the judgement of the task and its holds accepts. -/
+theorem judgedAccepted_of_judged {s : State} {task : String} (h : (signOffJudged s task).1 = "") :
+    (signOffJudged s task).2.2 < s.tasks.length ∧
+      JudgedAccepted s task (s.tasks.getD (signOffJudged s task).2.2 default) := by
   by_cases hw : issueStanding s = AwaitingChildren
   · rw [judged_wait hw] at h
     exact absurd h (show waitingOnChildren ≠ "" by decide)
@@ -488,31 +520,156 @@ theorem accepted_of_judged {s : State} {task : String} (h : (signOffJudged s tas
         · rw [judged_held hw he hj hh] at h
           exact absurd h (holdRefused_code (holdRefused_of (T := s.tasks.getD ti default) hh))
 
+/-! ## The head check -/
+
+theorem headMismatch_ne : signOffHeadMismatch ≠ "" := by decide
+
+/-- The judgement of a sign-off naming `commit`: the head check after the judgement of the task and its holds. -/
+theorem readJudged_eq (s : State) (task commit : String) :
+    signOffReadJudged s task commit = signOffHeadJudged s commit (signOffJudged s task) := rfl
+
+/-- A refusal of the judgement of the task and its holds stands: the head check reads nothing. -/
+theorem headJudged_refused {s : State} {commit : String} {j : String × String × Nat} (h : j.1 ≠ "") :
+    signOffHeadJudged s commit j = j := by
+  have h' : (j.1 != "") = true := by simpa using h
+  simp only [signOffHeadJudged, h', ↓reduceIte]
+
+/-- An accepted task whose acceptance passes no head: SIGNOFF_HEAD_MISMATCH with the no-head words. -/
+theorem headJudged_none {s : State} {commit : String} {j : String × String × Nat} (hj : j.1 = "")
+    (hh : signOffHeadOf s (s.tasks.getD j.2.2 default) = "") :
+    signOffHeadJudged s commit j = (signOffHeadMismatch, signOffNoHeadWords s.issue, j.2.2) := by
+  have h' : (j.1 != "") = false := by simp [hj]
+  simp only [signOffHeadJudged, h', hh, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]
+
+/-- An accepted task whose acceptance passes a head other than `commit`: SIGNOFF_HEAD_MISMATCH with the mismatch
+words, naming that head and `commit`. -/
+theorem headJudged_mismatch {s : State} {commit : String} {j : String × String × Nat} (hj : j.1 = "")
+    (hh : signOffHeadOf s (s.tasks.getD j.2.2 default) ≠ "")
+    (hc : commit ≠ signOffHeadOf s (s.tasks.getD j.2.2 default)) :
+    signOffHeadJudged s commit j =
+      (signOffHeadMismatch, signOffMismatchWords s.issue (signOffHeadOf s (s.tasks.getD j.2.2 default)) commit,
+        j.2.2) := by
+  have h' : (j.1 != "") = false := by simp [hj]
+  have hh' : (signOffHeadOf s (s.tasks.getD j.2.2 default) == "") = false := by simpa using hh
+  have hc' : (commit != signOffHeadOf s (s.tasks.getD j.2.2 default)) = true := by simpa using hc
+  simp only [signOffHeadJudged, h', hh', hc', Bool.false_eq_true, ↓reduceIte]
+
+/-- An accepted task whose acceptance passes `commit`: accepted, of the same task. -/
+theorem headJudged_match {s : State} {commit : String} {j : String × String × Nat} (hj : j.1 = "")
+    (hh : signOffHeadOf s (s.tasks.getD j.2.2 default) ≠ "")
+    (hc : commit = signOffHeadOf s (s.tasks.getD j.2.2 default)) :
+    signOffHeadJudged s commit j = ("", "", j.2.2) := by
+  have h' : (j.1 != "") = false := by simp [hj]
+  have hh' : (signOffHeadOf s (s.tasks.getD j.2.2 default) == "") = false := by simpa using hh
+  have hc' : (commit != signOffHeadOf s (s.tasks.getD j.2.2 default)) = false := by simp [hc]
+  simp only [signOffHeadJudged, h', hh', hc', Bool.false_eq_true, ↓reduceIte]
+
+/-! ## The judgement with its head check, as the statement reads it -/
+
+theorem refused_code {s : State} {task commit code words : String} (h : Refused s task commit code words) :
+    code ≠ "" := by
+  rcases h with hr | ⟨T, -, ⟨-, rfl, -⟩ | ⟨-, -, rfl, -⟩⟩
+  · exact judgedRefused_code hr
+  · exact headMismatch_ne
+  · exact headMismatch_ne
+
+/-- A refusal the statement names is the judgement's: its code and words. -/
+theorem judged_of_refused {s : State} {task commit code words : String} (hN : (s.tasks.map (·.id)).Nodup)
+    (h : Refused s task commit code words) :
+    (signOffReadJudged s task commit).1 = code ∧ (signOffReadJudged s task commit).2.1 = words := by
+  rw [readJudged_eq]
+  rcases h with hr | ⟨T, hA, hh⟩
+  · obtain ⟨h1, h2⟩ := judged_of_judgedRefused hN hr
+    have hne : (signOffJudged s task).1 ≠ "" := by rw [h1]; exact judgedRefused_code hr
+    rw [headJudged_refused hne]
+    exact ⟨h1, h2⟩
+  · obtain ⟨h1, -, hg⟩ := judged_of_judgedAccepted hN hA
+    rcases hh with ⟨he, rfl, rfl⟩ | ⟨he, hc, rfl, rfl⟩
+    · have he' : signOffHeadOf s (s.tasks.getD (signOffJudged s task).2.2 default) = "" := by
+        rw [hg]; exact he
+      rw [headJudged_none h1 he']
+      exact ⟨rfl, rfl⟩
+    · have he' : signOffHeadOf s (s.tasks.getD (signOffJudged s task).2.2 default) ≠ "" := by
+        rw [hg]; exact he
+      have hc' : commit ≠ signOffHeadOf s (s.tasks.getD (signOffJudged s task).2.2 default) := by
+        rw [hg]; exact hc
+      rw [headJudged_mismatch h1 he' hc', hg]
+      exact ⟨rfl, rfl⟩
+
+/-- A sign-off the statement accepts is accepted by the judgement, of its task. -/
+theorem judged_of_accepted {s : State} {task commit : String} {T : Task} (hN : (s.tasks.map (·.id)).Nodup)
+    (h : Accepted s task commit T) :
+    (signOffReadJudged s task commit).1 = "" ∧ (signOffReadJudged s task commit).2.2 < s.tasks.length ∧
+      s.tasks.getD (signOffReadJudged s task commit).2.2 default = T := by
+  obtain ⟨hA, hh, hc⟩ := h
+  obtain ⟨h1, hl, hg⟩ := judged_of_judgedAccepted hN hA
+  have hh' : signOffHeadOf s (s.tasks.getD (signOffJudged s task).2.2 default) ≠ "" := by
+    rw [hg]; exact hh
+  have hc' : commit = signOffHeadOf s (s.tasks.getD (signOffJudged s task).2.2 default) := by
+    rw [hg]; exact hc
+  rw [readJudged_eq, headJudged_match h1 hh' hc']
+  exact ⟨rfl, hl, hg⟩
+
+/-- A refusal of the judgement is one the statement names. -/
+theorem refused_of_judged {s : State} {task commit : String} (h : (signOffReadJudged s task commit).1 ≠ "") :
+    Refused s task commit (signOffReadJudged s task commit).1 (signOffReadJudged s task commit).2.1 := by
+  rw [readJudged_eq] at h ⊢
+  by_cases hj : (signOffJudged s task).1 = ""
+  · obtain ⟨-, hA⟩ := judgedAccepted_of_judged hj
+    by_cases hh : signOffHeadOf s (s.tasks.getD (signOffJudged s task).2.2 default) = ""
+    · rw [headJudged_none hj hh]
+      exact Or.inr ⟨_, hA, Or.inl ⟨hh, rfl, rfl⟩⟩
+    · by_cases hc : commit = signOffHeadOf s (s.tasks.getD (signOffJudged s task).2.2 default)
+      · rw [headJudged_match hj hh hc] at h
+        exact absurd rfl h
+      · rw [headJudged_mismatch hj hh hc]
+        exact Or.inr ⟨_, hA, Or.inr ⟨hh, hc, rfl, rfl⟩⟩
+  · rw [headJudged_refused hj]
+    exact Or.inl (judgedRefused_of_judged hj)
+
+/-- A judgement that refuses nothing accepts a task the statement accepts. -/
+theorem accepted_of_judged {s : State} {task commit : String} (h : (signOffReadJudged s task commit).1 = "") :
+    (signOffReadJudged s task commit).2.2 < s.tasks.length ∧
+      Accepted s task commit (s.tasks.getD (signOffReadJudged s task commit).2.2 default) := by
+  rw [readJudged_eq] at h ⊢
+  by_cases hj : (signOffJudged s task).1 = ""
+  · obtain ⟨hl, hA⟩ := judgedAccepted_of_judged hj
+    by_cases hh : signOffHeadOf s (s.tasks.getD (signOffJudged s task).2.2 default) = ""
+    · rw [headJudged_none hj hh] at h
+      exact absurd h headMismatch_ne
+    · by_cases hc : commit = signOffHeadOf s (s.tasks.getD (signOffJudged s task).2.2 default)
+      · rw [headJudged_match hj hh hc]
+        exact ⟨hl, hA, hh, hc⟩
+      · rw [headJudged_mismatch hj hh hc] at h
+        exact absurd h headMismatch_ne
+  · rw [headJudged_refused hj] at h
+    exact absurd h hj
+
 /-- Each refusal names one code and one set of words. -/
-theorem refused_unique {s : State} {task c w c' w' : String} (hN : (s.tasks.map (·.id)).Nodup)
-    (h1 : Refused s task c w) (h2 : Refused s task c' w') : c = c' ∧ w = w' := by
+theorem refused_unique {s : State} {task commit c w c' w' : String} (hN : (s.tasks.map (·.id)).Nodup)
+    (h1 : Refused s task commit c w) (h2 : Refused s task commit c' w') : c = c' ∧ w = w' := by
   obtain ⟨a1, b1⟩ := judged_of_refused hN h1
   obtain ⟨a2, b2⟩ := judged_of_refused hN h2
   exact ⟨a1.symm.trans a2, b1.symm.trans b2⟩
 
 /-- A refused sign-off is not accepted. -/
-theorem refused_not_accepted {s : State} {task c w : String} {T : Task} (hN : (s.tasks.map (·.id)).Nodup)
-    (h1 : Refused s task c w) (h2 : Accepted s task T) : False := by
+theorem refused_not_accepted {s : State} {task commit c w : String} {T : Task} (hN : (s.tasks.map (·.id)).Nodup)
+    (h1 : Refused s task commit c w) (h2 : Accepted s task commit T) : False := by
   obtain ⟨a1, -⟩ := judged_of_refused hN h1
   obtain ⟨a2, -, -⟩ := judged_of_accepted hN h2
   exact refused_code h1 (a1.symm.trans a2)
 
 /-- Every sign-off is refused or accepted. -/
-theorem refused_or_accepted (s : State) (task : String) :
-    (∃ code words, Refused s task code words) ∨ ∃ T, Accepted s task T := by
-  by_cases h : (signOffJudged s task).1 = ""
+theorem refused_or_accepted (s : State) (task commit : String) :
+    (∃ code words, Refused s task commit code words) ∨ ∃ T, Accepted s task commit T := by
+  by_cases h : (signOffReadJudged s task commit).1 = ""
   · exact Or.inr ⟨_, (accepted_of_judged h).2⟩
   · exact Or.inl ⟨_, _, refused_of_judged h⟩
 
 /-! ## The copy meets the statements -/
 
 theorem step_signOff_kind {s : State} {e : Event} (he : e.kind = EventSignOff) :
-    step s e = signOff s e.«at» e.signOffTask := by
+    step s e = signOff s e.«at» e.signOffTask e.signOffCommit := by
   simp [step, he, EventSignOff, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable,
     EventAwaitAgent, EventSettle, EventSettleStart, EventWorkPoint]
 

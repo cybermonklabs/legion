@@ -118,15 +118,16 @@ def OldMovesFrom (B : Stepping) (i : Nat) (c : Handoff) (ended : Notice) (w : St
     Entry L i { T with «at» := T.«at» + 1 } false c "" ended tail s' effs)
 
 /-- `MovedOn` before the restatement: the stepping `B` the move starts from was any that `AttestFrame` allows. Its
-notice is the restated one (`moveEnding`, LEGION 2026-12-16), and its effects carry the sign-off's accepted place
-(`acceptedEffects`, LEGION 2026-12-18), so that the new relation stays at least as strong. -/
+notice is the restated one (`moveEnding`, LEGION 2026-12-16), its effects carry the sign-off's accepted place
+(`acceptedEffects`, LEGION 2026-12-18), and its report out of the owner's acceptance is the accepted step's
+(`movedHandoff`, as Go's `settlePass` hands it on), so that the new relation stays at least as strong. -/
 def OldMovedOn (st : Stepping) (k : Nat) (outT : Task) (outEffs : List Effect) : Prop :=
   let X := settleAt st k
   let T := st.s.tasks.getD k default
   let step := (stepAt T T.«at»).1
   let ending := moveEnding X.s T step.phase (stepRow st.s T) (entryRun X.s.runs T.id T.«at» step.role).1
   ∃ B s' effs, X.s.tasks.getD k default = T ∧ AttestFrame X B ∧ B.s.tasks.getD k default = { T with wait := "" } ∧
-    OldMovesFrom B k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 s' effs ∧
+    OldMovesFrom B k (movedHandoff st.s T step.phase (stepRow st.s T)) ending.1 ending.2 s' effs ∧
     (∃ l, outEffs = acceptedEffects step.phase T X.effects.length effs ++ l) ∧
     DoneOrSame (s'.tasks.getD k default) outT
 
@@ -135,15 +136,15 @@ wait withdraws the starts still owed at its place, LEGION 2026-12-16 17:05Z, so 
 def OldHeldMove (X : Stepping) (k : Nat) (Y : Stepping) : Prop :=
   ∃ M, RoundsFrame X M ∧ M.s.tasks = finishedTasks X.s ∧ Y = waitAttestation M k
 
-/-- `MovedStep` before the restatement: a move's `B` chosen, its time free, its held move a frame (its notice the
-restated one, as in `OldMovedOn`, and its effects carrying the sign-off's accepted place). -/
+/-- `MovedStep` before the restatement: a move's `B` chosen, its time free, its held move a frame (its notice and its
+report the restated ones, as in `OldMovedOn`, and its effects carrying the sign-off's accepted place). -/
 def OldMovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
   let T := st.s.tasks.getD k default
   let step := (stepAt T T.«at»).1
   let ending := moveEnding X.s T step.phase (stepRow st.s T) (entryRun X.s.runs T.id T.«at» step.role).1
   ((¬ GateRead T ∨ GateOpensAt X k) →
     ∃ B effs, AttestFrame X B ∧ B.s.tasks.getD k default = { T with wait := "" } ∧
-      OldMovesFrom B k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 Y.s effs ∧
+      OldMovesFrom B k (movedHandoff st.s T step.phase (stepRow st.s T)) ending.1 ending.2 Y.s effs ∧
       Y.effects = acceptedEffects step.phase T X.effects.length effs) ∧
   (GateRead T → ¬ GateOpensAt X k →
     (∃ M, AttestFrame X M ∧ Y = waitAttestation M k) ∧ (Y.s.tasks.getD k default).wait = WaitAttestation ∧
@@ -357,9 +358,10 @@ abbrev ending0 (st : Stepping) : Notice × StepRecord :=
     (entryRun (settleAt st 0).s.runs (st.s.tasks.getD 0 default).id (st.s.tasks.getD 0 default).«at»
       (stepAt (st.s.tasks.getD 0 default) (st.s.tasks.getD 0 default).«at»).1.role).1
 
-/-- The report the move of task 0 of `st` carries. -/
+/-- The report the move of task 0 of `st` carries, as `MovedStep` and `MovedOn` read it (`movedHandoff`). -/
 abbrev carried0 (st : Stepping) : Handoff :=
-  rowHandoff (stepAt (st.s.tasks.getD 0 default) (st.s.tasks.getD 0 default).«at»).1.phase
+  movedHandoff st.s (st.s.tasks.getD 0 default)
+    (stepAt (st.s.tasks.getD 0 default) (st.s.tasks.getD 0 default).«at»).1.phase
     (stepRow st.s (st.s.tasks.getD 0 default))
 
 /-- An input with one task, running and waiting for attestation, that the rounds leave as it is and that moves on by

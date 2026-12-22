@@ -10,7 +10,8 @@ holds; every other owe names 0, the start of an `AwaitAgent` and the start owed 
 among them, though the input's start names another place.
 
 1. `signOff_settle`: the sign-off pass of a `Settle`, on the default line: the retro's `owe_task` names place 2.
-2. `signOff_event`: the `sign_off` event of the same task: the same `owe_task`, naming place 2.
+2. `signOff_event`: the `sign_off` event of the same task, naming `h1`, the head its acceptance passes (the review's
+   commit): the same `owe_task`, naming place 2.
 3. `signOff_busy`: the sign-off where the retro's agent is busy: the `await_agent` that holds the start names place 2,
    and the held start the state keeps names 0.
 4. `attest_names`: an attesting plan's move out of the acceptance: the retro's `owe_task` names place 2.
@@ -36,11 +37,12 @@ theorem signOff_settle :
 /-- `signedState` before the sign-off: the acceptance's row not yet completed. -/
 def unsignedState : State := { signedState with rows := [reviewRow] }
 
-/-- 2. The `sign_off` event moves the same task with the same start. -/
+/-- 2. The `sign_off` event, naming `h1`, the commit of the review the acceptance accepts, moves the same task with the
+same start. -/
 theorem signOff_event :
-    ((step unsignedState (NewSignOff 200 "a")).2.getD 0 default).kind = EffectOweTask ∧
-    ((step unsignedState (NewSignOff 200 "a")).2.getD 0 default).owe.place = 4 ∧
-    ((step unsignedState (NewSignOff 200 "a")).2.getD 0 default).owe.accepted = 2 := by
+    ((step unsignedState (NewSignOff 200 "a" "h1")).2.getD 0 default).kind = EffectOweTask ∧
+    ((step unsignedState (NewSignOff 200 "a" "h1")).2.getD 0 default).owe.place = 4 ∧
+    ((step unsignedState (NewSignOff 200 "a" "h1")).2.getD 0 default).owe.accepted = 2 := by
   decide +kernel
 
 /-- `signedState` with another task's claim running as the retro's agent `i`, as the record's snapshot holds it. -/

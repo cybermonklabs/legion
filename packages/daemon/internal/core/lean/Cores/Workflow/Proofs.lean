@@ -692,7 +692,7 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
   let toldLast := afterTold ended B.s.lastEffect
   let cleared := if (step.phase == Accepting) = true then
     B.s.rows.map (fun row => if row.task == T'.id && row.place == n && row.role == step.role then
-      { row with completed := 0 } else row) else B.s.rows
+      { row with completed := 0, commit := "" } else row) else B.s.rows
   (hold.2 = true →
     let held := { T' with
       state := TaskHeldForChildren,
@@ -2815,7 +2815,7 @@ theorem entry_rows {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff
   -- The rows an entry into the acceptance leaves: the earlier visit's sign-offs of `T'` cleared, or none written.
   have hclr : ∀ (R : List Row) (b : Bool) (role : String),
       R = (if b = true then B.s.rows.map (fun row : Row => if row.task == T'.id && row.place == T'.«at» &&
-        row.role == role then { row with completed := 0 } else row) else B.s.rows) →
+        row.role == role then { row with completed := 0, commit := "" } else row) else B.s.rows) →
       R = B.s.rows ∨ (∃ row : Row, row.task = T'.id ∧ R = putRow B.s.rows row) ∨
         ∃ f : Row → Row, (∀ r, (f r).task = r.task ∧ (f r).place = r.place ∧ (f r).role = r.role) ∧
           (∀ r, r.task ≠ T'.id → f r = r) ∧ R = B.s.rows.map f := by
@@ -2908,7 +2908,7 @@ theorem signedOff_of_row {s : State} {t : Task}
 key holds none. -/
 theorem rowAt_cleared (id : String) (n : Int64) (role : String) : ∀ rows : List Row,
     (rowAt (rows.map fun row => if (row.task == id && row.place == n && row.role == role) = true then
-      { row with completed := 0 } else row) id n role).completed = 0
+      { row with completed := 0, commit := "" } else row) id n role).completed = 0
   | [] => rfl
   | x :: rows => by
     have ih := rowAt_cleared id n role rows

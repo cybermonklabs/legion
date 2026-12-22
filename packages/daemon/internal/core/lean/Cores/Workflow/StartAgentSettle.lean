@@ -445,8 +445,8 @@ theorem settleStart_keeps (s : State) (at_ : Core.Time) (p : StartPlace) (h : Ag
 /-- The owner's sign-off keeps the per-agent invariant: a refusal changes no task and no occupant; otherwise the
 acceptance's row is written, which no reserve reads, and the settle of the attestations runs, each of whose rounds runs
 the sign-off pass (`settleAttestations_keeps_of`, `moveOn_keeps`). -/
-theorem signOff_keeps (s : State) (at_ : Core.Time) (task : String) (h : AgentInv s) :
-    AgentInv (signOff s at_ task).1 := by
+theorem signOff_keeps (s : State) (at_ : Core.Time) (task commit : String) (h : AgentInv s) :
+    AgentInv (signOff s at_ task commit).1 := by
   unfold signOff
   dsimp only
   split

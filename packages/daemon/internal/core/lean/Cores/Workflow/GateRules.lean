@@ -206,14 +206,10 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
       !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
         (!row.decision.person || row.commit != "" || row.record != "")) then
     return .yield st
-  let (word, writer) := handoffOf step.phase
-  let word := if writer != row.role then "" else word
   let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
   let (ended, worked) := moveEnding st.s t step.phase row entry
   return .yield (acceptedMove step.phase t st.effects.length
-    (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
-                    head := row.commit, verdict := row.verdict, summary := row.summary,
-                    body := row.report } ended worked))
+    (moveOn st ti (moveHandoff st.s t step.phase row) ended worked))
 
 /-- The stepping one pass of the loop leaves. -/
 def settleStep (settled : State) (t : Task) (st : Stepping) : Stepping :=
@@ -350,6 +346,27 @@ def rowHandoff (p : Phase) (row : Row) : Handoff :=
   { word := if (handoffOf p).2 = row.role then (handoffOf p).1 else "", version := row.version,
     role := row.role, session := row.session, head := row.commit, verdict := row.verdict, summary := row.summary,
     body := row.report }
+
+/-- The report a move on carries (doc.go line 557, as Go's `settlePass` reads it, `core/workflow/attest.go`): out of
+the owner's acceptance, a move that is the owner's sign-off, the report of the step the owner accepted
+(`acceptedReport`, as the sign-off pass hands it on); out of any other step, its row's report (`rowHandoff`). -/
+def movedHandoff (s : State) (t : Task) (p : Phase) (row : Row) : Handoff :=
+  if p = Accepting then acceptedReport s t else rowHandoff p row
+
+/-- The copy's report of a move of the settle (`moveHandoff`) is `movedHandoff`. -/
+theorem moveHandoff_eq (s : State) (t : Task) (p : Phase) (row : Row) :
+    moveHandoff s t p row = movedHandoff s t p row := by
+  unfold moveHandoff movedHandoff
+  by_cases h : p = Accepting
+  · have hb : (p == Accepting) = true := beq_iff_eq.mpr h
+    rw [if_pos hb, if_pos h]
+  · have hb : ¬ ((p == Accepting) = true) := fun e => h (beq_iff_eq.mp e)
+    rw [if_neg hb, if_neg h]
+    unfold rowHandoff
+    generalize handoffOf p = q
+    obtain ⟨w, wr⟩ := q
+    try dsimp only
+    simp only [bne_iff_ne, ne_eq, ite_not]
 
 /-! ## The ancestry read the rounds ask -/
 

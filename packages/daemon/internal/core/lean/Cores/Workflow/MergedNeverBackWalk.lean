@@ -1403,14 +1403,10 @@ def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id
       !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
         (!row.decision.person || row.commit != "" || row.record != "")) then
     return .yield st
-  let (word, writer) := handoffOf step.phase
-  let word := if writer != row.role then "" else word
   let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
   let (ended, worked) := moveEnding st.s t step.phase row entry
   return .yield (acceptedMove step.phase t st.effects.length
-    (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
-                    head := row.commit, verdict := row.verdict, summary := row.summary,
-                    body := row.report } ended worked))
+    (moveOn st ti (moveHandoff st.s t step.phase row) ended worked))
 
 theorem MergedNeverBack.settlePass_eq (st : Stepping) :
     settlePass st = if (!st.s.attests || st.s.lingers) = true then st

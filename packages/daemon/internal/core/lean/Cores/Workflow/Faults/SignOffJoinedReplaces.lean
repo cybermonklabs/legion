@@ -10,6 +10,8 @@ moves only on a decision at the pull request's head), and the owner signs `b` of
 head at every acceptance of a task that implements nothing (`passHeadJoined`) passes `h1`, which the reviewer never
 approved and which is not what merges. LEGION ruled at 2026-12-20 04:37:26Z that the joined head is the last fallback:
 the approved head (or the accepted step's commit), else the pull request's head, else the joined head (`passHead`).
+The plant keeps the copy's first clause, the commit an acceptance's row records (the head the owner's sign-off named,
+`signedOffRow`), so it differs from the copy only where the joined head replaces a head the pass names.
 
 - `passAttestedJoined`, `moveOnJoined`: the plant, the copy with `passHeadJoined` in place of `passHead`.
 - `forward`: `b` at its acceptance on that line, the sign-off's row naming no commit.
@@ -28,9 +30,11 @@ open Workflow Workflow.SignOffJoined Workflow.Faults.SignOffRefused
 
 /-! ## The plant -/
 
-/-- The plant's head: at every acceptance of a task that implements nothing, its joined head, whatever the pass names. -/
+/-- The plant's head: at an acceptance whose row records a commit, that commit, as the copy's; else, at every
+acceptance of a task that implements nothing, its joined head, whatever the pass names. -/
 def passHeadJoined (rows : List Row) (t : Task) (step : LineStep) (row : Row) : String :=
-  if step.phase == Accepting && !implements t then t.joinedHead else namedHead rows t step row
+  if step.phase == Accepting && row.commit != "" then row.commit
+  else if step.phase == Accepting && !implements t then t.joinedHead else namedHead rows t step row
 
 /-- `passAttested`'s record with the plant's head. -/
 def passRecordedJoined (st : Stepping) (ti : Nat) : Task × Bool := Id.run do

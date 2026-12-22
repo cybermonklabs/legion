@@ -233,7 +233,7 @@ theorem mout_step (s : State) (e : Event) (hc : Rows.Contract s) : MOut s (step 
     exact mout_agentAvailable s e.«at» s.generation (some e.point) hc.1
   by_cases h10 : (e.kind == EventSignOff) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
-    exact mout_signOff s e.«at» e.signOffTask hc
+    exact mout_signOff s e.«at» e.signOffTask e.signOffCommit hc
   by_cases h11 : (e.kind == EventBackward) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, Bool.false_eq_true, ↓reduceIte]
     exact mout_backward s e.«at» e.backward hc.1
