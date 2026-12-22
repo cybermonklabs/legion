@@ -245,8 +245,9 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 	claimOf("ACME-8", legionclaim.RoleImplementer, supervise.StateWorking, before(30*time.Minute), time.Time{})
 	claimOf("ACME-9", legionclaim.RoleImplementer, supervise.StateIdle, before(30*time.Minute), before(10*time.Minute))
 	seed("the line", func(ctx context.Context, tx pgx.Tx) error {
-		// Each released root took a slot and gave it back for its wait, which is the one write of
-		// the mark (record.Store.ReleaseSlotForWait).
+		// Each released root took a slot and gave it back for its wait on a blocker issue, which is
+		// the one write of the mark (record.Store.ReleaseSlotForWait); a wait on another issue is no
+		// declared wait, so the release is not for declared waits alone (admit's rule).
 		for _, released := range []struct {
 			key, rank, blocker, status string
 			at                         time.Time
@@ -257,7 +258,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 			if err := running(ctx, tx, root(released.key, "in_progress", phase.Implementing, released.rank), true, true); err != nil {
 				return err
 			}
-			if err := records.ReleaseSlotForWait(ctx, tx, released.key, released.at); err != nil {
+			if err := records.ReleaseSlotForWait(ctx, tx, released.key, released.at, false); err != nil {
 				return err
 			}
 			slotIndex--
