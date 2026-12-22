@@ -70,7 +70,7 @@ merge's gate, and that it cannot read (2026-12-18 08:34Z), where its last join's
 now. -/
 theorem gate_attester_unread_rejoins : RejoinsIn UnreadGateAttesterCase returnLacking := fun st hc j hj hu =>
   (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadGateAttesterCase hu) hu.1.calm
-    (by rw [stallsAtGate_running hu.2.1]; simp [hu.2.2.2.2.2.2])).1 hu.2.2.2.2.2.1
+    (by rw [stallsAtGate_running hu.2.1, hu.2.2.2.2.2.2, Bool.and_false])).1 hu.2.2.2.2.2.1
 
 /-- Each such task, after the settle's last pass, runs and waits for its join (the progress guarantee's M5). -/
 theorem gate_attester_unread_joins (st : Stepping) (hc : Contract st.s) (j : Nat) (hj : j < st.s.tasks.length)
@@ -110,7 +110,7 @@ theorem rejoinsUnread_of_lackGate {s : State} {t : Task} (h : LackGate s t) : re
 
 theorem gate_lacking_rejoins : RejoinsIn LackGateAttesterCase returnLacking := fun st hc j hj hu =>
   (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_lackGate hu.1) hu.1.calm
-    (by rw [stallsAtGate_running hu.1.2.2.2.1]; simp [hu.2.2])).1 hu.2.1
+    (by rw [stallsAtGate_running hu.1.2.2.2.1, hu.2.2, Bool.and_false])).1 hu.2.1
 
 theorem gate_lacking_joins (st : Stepping) (hc : Contract st.s) (j : Nat) (hj : j < st.s.tasks.length)
     (hu : LackGateAttesterCase st.s (st.s.tasks.getD j default)) :
@@ -121,7 +121,7 @@ theorem gate_lacking_joins (st : Stepping) (hc : Contract st.s) (j : Nat) (hj : 
 
 theorem gate_lacking_stalls : StallsIn LackGateStallCase returnLacking := fun st hc j hj hu =>
   ((returnLacking_spec st hc).2.1 j hj).2.2.1 (rejoinsUnread_of_lackGate hu.1) hu.1.calm
-    (by rw [stallsAtGate_running hu.1.2.2.2.1]; simp [hu.2.1, hu.2.2])
+    (by rw [stallsAtGate_running hu.1.2.2.2.1, hu.2.1, hu.2.2, Bool.and_true, Bool.not_false])
 
 /-! ## Every other case is as it was -/
 
@@ -239,7 +239,7 @@ theorem returnLacking_gate_frame (st : Stepping) (hv : aTaskVerifies st.s.tasks 
           cases hline : (lackingTask p t).line with
           | nil => exact absurd hline hempty
           | cons a l => simp [hline]
-        simp only [hnonempty, Bool.not_false, Bool.and_true]
+        simp only [hnonempty, Bool.not_false, Bool.and_true, ↓reduceIte]
 
 /-! ## A task whose own pull request merged to main -/
 
