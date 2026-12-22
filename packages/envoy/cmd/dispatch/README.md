@@ -295,7 +295,7 @@ Use Bash from `packages/envoy`, with `TMPDIR` outside the checkout:
     git -C ../.. archive --format=tar "$sha" > "$source/$role.tar"
     tar -xf "$source/$role.tar" -C "$source/$role"
     (cd "$source/$role/packages/envoy" && GOWORK="$source/$role/go.work" GOTOOLCHAIN=auto \
-      go build -ldflags "-X main.buildCommit=$sha" -o "$TMPDIR/$binary" ./cmd/dispatch)
+      go build -tags testhooks -ldflags "-X main.buildCommit=$sha" -o "$TMPDIR/$binary" ./cmd/dispatch)
   done
   name=TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments
   mkdir -p "$EVIDENCE_DIR"

@@ -69,10 +69,20 @@ type mergeBotStagingLeftV2 struct {
 type mergeBotStagingReads interface {
 	DayStagings(context.Context, string, time.Time) ([]mergebot.Staging, error)
 	DayStagingLeft(context.Context, string, time.Time) ([]mergebot.StagingLeftTold, error)
+	DayEndedStagings(context.Context, string, time.Time) ([]mergebot.Staging, error)
+	DayEndedStagingLeft(context.Context, string, time.Time) ([]mergebot.StagingLeftTold, error)
 }
 
-// mergeBotDayViewer applies the day reads' common authentication and project visibility.
-func (s *server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request) (repo string, day time.Time, viewer model.Viewer, ok bool) {
+// mergeBotStagingQuery is GET /api/v2/merge-bot/staging's query: the day reads' repo and day, and
+// whether a staging falls on the day by its start or by its end.
+type mergeBotStagingQuery struct {
+	mergeBotDayQuery
+	By string `query:"by" enum:"started,ended" default:"started"`
+}
+
+// mergeBotDayViewer applies the day reads' common authentication and project visibility to the
+// day query of the caller's route.
+func (s *server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request, query mergeBotDayQuery) (repo string, day time.Time, viewer model.Viewer, ok bool) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -80,7 +90,7 @@ func (s *server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request) (repo
 		writeError(w, r, apicode.FeatureOff, "this Dispatch holds no merge bot records")
 		return
 	}
-	repo, day, ok = parseMergeBotDay(w, r)
+	repo, day, ok = parseMergeBotDayQuery(w, r, query)
 	if !ok {
 		return
 	}
@@ -104,11 +114,12 @@ func (s *server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request) (repo
 }
 
 func (s *server) getMergeBotStaging(w http.ResponseWriter, r *http.Request) {
-	repo, day, viewer, ok := s.mergeBotDayViewer(w, r)
+	query := v2Query[mergeBotStagingQuery](r)
+	repo, day, viewer, ok := s.mergeBotDayViewer(w, r, query.mergeBotDayQuery)
 	if !ok {
 		return
 	}
-	answer, err := mergeBotStagingDay(r.Context(), s.deps.MergeBot, viewer, repo, day)
+	answer, err := mergeBotStagingDay(r.Context(), s.deps.MergeBot, viewer, repo, day, query.By == "ended")
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -116,12 +127,18 @@ func (s *server) getMergeBotStaging(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer model.Viewer, repo string, day time.Time) (mergeBotStagingsV2, error) {
-	stagings, err := reads.DayStagings(ctx, repo, day)
+// mergeBotStagingDay answers the stagings of repo that started on day, or that ended on it where
+// byEnd is set, with their departures.
+func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer model.Viewer, repo string, day time.Time, byEnd bool) (mergeBotStagingsV2, error) {
+	read, readLeft := reads.DayStagings, reads.DayStagingLeft
+	if byEnd {
+		read, readLeft = reads.DayEndedStagings, reads.DayEndedStagingLeft
+	}
+	stagings, err := read(ctx, repo, day)
 	if err != nil {
 		return mergeBotStagingsV2{}, err
 	}
-	left, err := reads.DayStagingLeft(ctx, repo, day)
+	left, err := readLeft(ctx, repo, day)
 	if err != nil {
 		return mergeBotStagingsV2{}, err
 	}
