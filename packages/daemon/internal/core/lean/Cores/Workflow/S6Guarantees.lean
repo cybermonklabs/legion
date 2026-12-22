@@ -111,24 +111,25 @@ theorem endingOf_task (s : State) (t : Task) (stands : Phase) (row : Row) (entry
   simp only [endingOf]
   split <;> rfl
 
-/-- A move back nothing refuses raises the count of returns of the task it moves by one and changes no other task;
-its reason, posted or not, is an effect. -/
-theorem applyBackward_tasks (s : State) (t : Core.Time) (ti : Nat) (target : Int64) (b : Backward)
-    (hN : (s.tasks.map (·.id)).Nodup) (hti : ti < s.tasks.length) :
+private theorem applyBackward_plain_tasks (s : State) (t : Core.Time) (ti : Nat) (target : Int64) (b : Backward)
+    (hN : (s.tasks.map (·.id)).Nodup) (hti : ti < s.tasks.length)
+    (hMerger : backwardToAttester s.attests (s.tasks.getD ti default) b = false)
+    (hRepair : backwardWaitsForFix (s.tasks.getD ti default) target = false) :
     ((applyBackward { s, effects := [], «at» := t } ti target b).s.tasks.getD ti default).pass =
         (s.tasks.getD ti default).pass + 1 ∧
     (∀ j, ti ≠ j → (applyBackward { s, effects := [], «at» := t } ti target b).s.tasks.getD j default =
       s.tasks.getD j default) := by
-  unfold applyBackward
-  dsimp only
+  simp only [applyBackward, hMerger, hRepair, Bool.false_eq_true, ↓reduceIte]
   repeat' split
   all_goals
     try simp only [emit_eq]
     exact ⟨(moveBack_tasks _ ti target _ _ _ (by exact hN) (by exact hti)).1,
       (moveBack_tasks _ ti target _ _ _ (by exact hN) (by exact hti)).2⟩
 
-/-- A move back nothing refuses ends the run of the task it moves failed and returned. -/
-theorem applyBackward_ends (s : State) (t : Core.Time) (ti : Nat) (target : Int64) (b : Backward) (hne : target ≠ 0) :
+private theorem applyBackward_plain_ends (s : State) (t : Core.Time) (ti : Nat) (target : Int64) (b : Backward)
+    (hne : target ≠ 0)
+    (hMerger : backwardToAttester s.attests (s.tasks.getD ti default) b = false)
+    (hRepair : backwardWaitsForFix (s.tasks.getD ti default) target = false) :
     ∃ f ∈ (applyBackward { s, effects := [], «at» := t } ti target b).effects, f.kind = EffectEndStep ∧
       f.step.result = ResultFailed ∧ f.step.returnedTo ≠ 0 ∧ f.step.task = (s.tasks.getD ti default).id := by
   let task := s.tasks.getD ti default
@@ -145,6 +146,7 @@ theorem applyBackward_ends (s : State) (t : Core.Time) (ti : Nat) (target : Int6
   let post : Message := { to := "", role := b.role, body := backwardMoveReason stands toPhase b.role b.reason }
   let effect : Effect := { (default : Effect) with kind := EffectPost, message := post }
   have hid : ending.2.task = task.id := endingOf_task _ _ _ _ _
+  simp only [applyBackward, hMerger, hRepair, Bool.false_eq_true, ↓reduceIte]
   change ∃ f ∈ (if (moved.s.tasks.getD ti default).state == TaskAwaitingChildren then moved
       else (emit moved effect).2).effects,
     f.kind = EffectEndStep ∧ f.step.result = ResultFailed ∧ f.step.returnedTo ≠ 0 ∧ f.step.task = task.id
@@ -153,6 +155,252 @@ theorem applyBackward_ends (s : State) (t : Core.Time) (ti : Nat) (target : Int6
   · rw [emit_eq]
     exact ends_in_append prepared ti target b.reason ended ending.2
       [{ effect with id := moved.s.lastEffect + 1 }] task.id hid hne
+
+/-- The two CI paths of `applyBackward` delegate to their pinned return, in guard order. -/
+theorem applyBackward_ci (x : Stepping) (ti : Nat) (target : Int64) (b : Backward) :
+    let task := x.s.tasks.getD ti default
+    let entry := (backwardEntry x.s task b.role).1.entry
+    (backwardToAttester x.s.attests task b = true →
+      applyBackward x ti target b = ciMergeReturn x { (default : TestingWait) with
+        task := task.id, entry, tested := task.pullHead, reason := b.reason }) ∧
+    (backwardToAttester x.s.attests task b = false → backwardWaitsForFix task target = true →
+      applyBackward x ti target b = ciStepReturn x { (default : TestingWait) with
+        task := task.id, entry, number := target, reason := b.reason }) := by
+  dsimp only
+  constructor
+  · intro h
+    simp only [applyBackward, h, ↓reduceIte]
+  · intro h h'
+    simp only [applyBackward, h, h', Bool.false_eq_true, ↓reduceIte]
+
+/-- On a CI return the tasks are those of the pinned helper. Otherwise only the task that moves is changed and
+its return count rises once. -/
+theorem applyBackward_tasks (s : State) (t : Core.Time) (ti : Nat) (target : Int64) (b : Backward)
+    (hN : (s.tasks.map (·.id)).Nodup) (hti : ti < s.tasks.length) :
+    let x : Stepping := { s, effects := [], «at» := t }
+    let task := s.tasks.getD ti default
+    let entry := (backwardEntry s task b.role).1.entry
+    let out := applyBackward x ti target b
+    if backwardToAttester s.attests task b then
+      out.s.tasks = (ciMergeReturn x { (default : TestingWait) with
+        task := task.id, entry, tested := task.pullHead, reason := b.reason }).s.tasks
+    else if backwardWaitsForFix task target then
+      out.s.tasks = (ciStepReturn x { (default : TestingWait) with
+        task := task.id, entry, number := target, reason := b.reason }).s.tasks
+    else (out.s.tasks.getD ti default).pass = task.pass + 1 ∧
+      ∀ j, ti ≠ j → out.s.tasks.getD j default = s.tasks.getD j default := by
+  dsimp only
+  split
+  · exact congrArg (·.s.tasks) ((applyBackward_ci _ ti target b).1 (by assumption))
+  · rename_i hm
+    have hm' := Bool.eq_false_iff.mpr hm
+    split
+    · exact congrArg (·.s.tasks) ((applyBackward_ci _ ti target b).2 hm' (by assumption))
+    · exact applyBackward_plain_tasks _ _ _ _ _ hN hti hm' (Bool.eq_false_iff.mpr (by assumption))
+
+/-- On a CI return the ending and other effects are those of the pinned helper. An ordinary move ends its run
+failed and returned. -/
+theorem applyBackward_ends (s : State) (t : Core.Time) (ti : Nat) (target : Int64) (b : Backward) :
+    let x : Stepping := { s, effects := [], «at» := t }
+    let task := s.tasks.getD ti default
+    let entry := (backwardEntry s task b.role).1.entry
+    let out := applyBackward x ti target b
+    if backwardToAttester s.attests task b then
+      out.effects = (ciMergeReturn x { (default : TestingWait) with
+        task := task.id, entry, tested := task.pullHead, reason := b.reason }).effects
+    else if backwardWaitsForFix task target then
+      out.effects = (ciStepReturn x { (default : TestingWait) with
+        task := task.id, entry, number := target, reason := b.reason }).effects
+    else target ≠ 0 → ∃ f ∈ out.effects, f.kind = EffectEndStep ∧
+      f.step.result = ResultFailed ∧ f.step.returnedTo ≠ 0 ∧ f.step.task = task.id := by
+  dsimp only
+  split
+  · exact congrArg (·.effects) ((applyBackward_ci _ ti target b).1 (by assumption))
+  · rename_i hm
+    have hm' := Bool.eq_false_iff.mpr hm
+    split
+    · exact congrArg (·.effects) ((applyBackward_ci _ ti target b).2 hm' (by assumption))
+    · intro hne
+      exact applyBackward_plain_ends _ _ _ _ _ hne hm' (Bool.eq_false_iff.mpr (by assumption))
+
+private theorem enterCI_tasks (x : Stepping) (i : Nat) (u : Task) (back : Bool) (why : String)
+    (hi : i < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup)
+    (hid : (x.s.tasks.getD i default).id = u.id) :
+    let q := enterCI { x with s.tasks := putTask x.s.tasks i u } u back why
+    (q.s.tasks.getD i default).pass = u.pass ∧
+      ∀ j, i ≠ j → q.s.tasks.getD j default = x.s.tasks.getD j default := by
+  let put := { x with s.tasks := putTask x.s.tasks i u }
+  have hp : i < put.s.tasks.length := by simpa [put, putTask] using hi
+  have hn : (put.s.tasks.map (·.id)).Nodup := by
+    change ((x.s.tasks.set i u).map (·.id)).Nodup
+    rw [map_id_set hid]
+    exact hN
+  have hg : put.s.tasks.getD i default = u := getD_set_self hi
+  have hidx : (taskIndex put.s.tasks u.id).1 = i := by
+    rw [← hg, taskIndex_nodup hn hp]
+  obtain ⟨-, -, -, hE⟩ := enters (show (put.s.tasks.getD i default).id = u.id from congrArg Task.id hg)
+    hidx hp back default why default
+  exact ⟨(RevokeRules.entry_keeps hE hp).1,
+    fun j hj => (RevokeRules.entry_others hE hj).trans (getD_set_ne hj.symm)⟩
+
+private theorem ciMergeReturn_tasks (x : Stepping) (i : Nat) (w : TestingWait)
+    (hidx : taskIndex x.s.tasks w.task = (i, true))
+    (hi : i < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup) :
+    ((ciMergeReturn x w).s.tasks.getD i default).pass = (x.s.tasks.getD i default).pass ∧
+    ∀ j, i ≠ j → (ciMergeReturn x w).s.tasks.getD j default = x.s.tasks.getD j default := by
+  simp only [ciMergeReturn, hidx, Id.run_bind, Id.run_pure, Rows.id_run, Rows.id_bind, Rows.id_pure,
+    Bool.not_true, Bool.false_or]
+  split
+  · exact ⟨rfl, fun _ _ => rfl⟩
+  split
+  · exact ⟨rfl, fun _ _ => rfl⟩
+  let task := x.s.tasks.getD i default
+  generalize entryRun x.s.runs task.id task.«at» Merger = p
+  rcases p with ⟨entry, found⟩
+  dsimp only
+  split
+  · exact ⟨rfl, fun _ _ => rfl⟩
+  let put (z : Stepping) := { z with s.told := (ciFailures x.s task ++ [""]).foldl
+    (fun marks check => putTold marks (ciMark x.s task ToldCIAttester w.tested check)) x.s.told }
+  let z := mootOwed (put x) (fun o => o.task == task.id && o.place == task.«at») Core.NoLongerWanted
+  have hz : z.s.tasks = x.s.tasks := mootOwed_tasks _ _ _
+  let u := { task with «at» := ciAttestingPlace task, state := TaskRunning, wait := "" }
+  have finish (a : Stepping) (ha : a.s.tasks = x.s.tasks) (msg : String) :
+      ((wakeCIAttester a i task (ciAttestingPlace task) msg).s.tasks.getD i default).pass = task.pass ∧
+      ∀ j, i ≠ j → (wakeCIAttester a i task (ciAttestingPlace task) msg).s.tasks.getD j default =
+        x.s.tasks.getD j default := by
+    have h := enterCI_tasks a i u false "Follow the separate failure notice for this task."
+      (by rwa [ha]) (by rwa [ha]) (by rw [ha])
+    unfold wakeCIAttester
+    simp only [(same_ciTell _ _ _ _).1]
+    exact ⟨h.1, fun j hj => (h.2 j hj).trans (by rw [ha])⟩
+  exact finish _ hz _
+
+private theorem earlierCIPlace_ne_zero {a b : Int64} (hb : b ≠ 0) :
+    earlierCIPlace a b ≠ 0 := by
+  unfold earlierCIPlace
+  split
+  · exact hb
+  · rename_i ha
+    have ha' : a ≠ 0 := fun h => ha (beq_iff_eq.mpr h)
+    rcases le_total a b with hab | hba
+    · rw [min_eq_left hab]
+      exact ha'
+    · rw [min_eq_right hba]
+      exact hb
+
+private theorem afterCIFix_return_tasks (x : Stepping) (i : Nat) (f : CIFix)
+    (hfix : (x.s.tasks.getD i default).ciFix = some f)
+    (hret : f.endHead ≠ "" → f.returnTo ≠ 0)
+    (hi : i < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup) :
+    let before := (x.s.tasks.getD i default).pass
+    let after := ((afterCIFix x i).s.tasks.getD i default).pass
+    (after = before ∨ after = before + 1) ∧
+    ∀ j, i ≠ j → (afterCIFix x i).s.tasks.getD j default = x.s.tasks.getD j default := by
+  let task := x.s.tasks.getD i default
+  simp only [afterCIFix, hfix, Id.run_bind, Id.run_pure, Rows.id_run, Rows.id_bind, Rows.id_pure]
+  split
+  · exact ⟨Or.inl rfl, fun _ _ => rfl⟩
+  rename_i hRun
+  have hEnd : f.endHead ≠ "" := by
+    intro h
+    apply hRun
+    simp [h]
+  let target := if (f.head != f.endHead || f.received) && isStepPlace task (f.place + 1)
+    then earlierCIPlace f.returnTo (f.place + 1) else f.returnTo
+  have hTarget : target ≠ 0 := by
+    unfold target
+    split
+    · rename_i hChoose
+      simp only [Bool.and_eq_true] at hChoose
+      have hPlace : f.place + 1 ≠ 0 := by
+        intro he
+        rw [he] at hChoose
+        simp [isStepPlace, stepAt] at hChoose
+      exact earlierCIPlace_ne_zero hPlace
+    · exact hret hEnd
+  have hReturn (u : Task) (hp : u.pass = task.pass) (hid : u.id = task.id) (why : String) :
+      ((returnAfterCI x i u target why).s.tasks.getD i default).pass = task.pass + 1 ∧
+      ∀ j, i ≠ j → (returnAfterCI x i u target why).s.tasks.getD j default = x.s.tasks.getD j default := by
+    have h := enterCI_tasks x i { u with «at» := target, wait := "", state := TaskRunning, pass := u.pass + 1 }
+      true why hi hN hid.symm
+    exact ⟨h.1.trans (congrArg (· + 1) hp), h.2⟩
+  have hb : (target != 0) = true := bne_iff_ne.mpr hTarget
+  change (let q := if target != 0 then _ else _
+    (((q.s.tasks.getD i default).pass = task.pass ∨ (q.s.tasks.getD i default).pass = task.pass + 1) ∧
+      ∀ j, i ≠ j → q.s.tasks.getD j default = x.s.tasks.getD j default))
+  simp only [hb, ↓reduceIte]
+  split <;> exact ⟨Or.inr (hReturn _ rfl rfl _).1, (hReturn _ rfl rfl _).2⟩
+
+private theorem deferredReturn_tasks (x : Stepping) (i : Nat) (target : Int64) (c : Handoff) (w : StepRecord)
+    (hz : target ≠ 0) (hi : i < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup) :
+    let q := (deferCITransition x i target c w).getD x
+    let before := (x.s.tasks.getD i default).pass
+    ((q.s.tasks.getD i default).pass = before ∨ (q.s.tasks.getD i default).pass = before + 1) ∧
+    ∀ j, i ≠ j → q.s.tasks.getD j default = x.s.tasks.getD j default := by
+  dsimp only
+  let task := x.s.tasks.getD i default
+  cases hf : task.ciFix with
+  | none =>
+    change (x.s.tasks.getD i default).ciFix = none at hf
+    simp only [deferCITransition, hf, Id.run_bind, Id.run_pure, Rows.id_bind, Rows.id_run, Rows.id_pure, Option.getD_none]
+    exact ⟨Or.inl rfl, fun _ _ => rfl⟩
+  | some f =>
+    rw [deferCIReturn_eq x i target c w f hz hf]
+    let toFix := target == f.place && f.endHead == ""
+    let g := if toFix then { f with deferred := true, stepReport := c, received := true }
+      else { f with deferred := true, stepReport := c, returnTo := earlierCIPlace f.returnTo target }
+    let q := if toFix && f.entry > 0 then ciTell x f.place task (ciReportText c) else x
+    let u := { task with ciFix := some g, wait := WaitCI }
+    let z := forgetRunningAgent { q with s.tasks := putTask q.s.tasks i u } task.id
+    let z' := if w.entry > 0 then (emit z { (default : Effect) with
+      kind := EffectEndStep, step := { w with result := ResultFailed } }).2 else z
+    have hq : q.s.tasks = x.s.tasks := by
+      unfold q
+      split
+      · exact (same_ciTell _ _ _ _).1
+      · rfl
+    have hz' : z'.s.tasks = putTask x.s.tasks i u := by
+      unfold z'
+      split <;> exact congrArg (fun l => putTask l i u) hq
+    have hGet : z'.s.tasks.getD i default = u := by rw [hz']; exact getD_set_self hi
+    have hf' : (z'.s.tasks.getD i default).ciFix = some g := by rw [hGet]
+    have hRet : g.endHead ≠ "" → g.returnTo ≠ 0 := by
+      unfold g
+      split
+      · rename_i h
+        simp only [toFix, Bool.and_eq_true, beq_iff_eq] at h
+        exact fun hn => False.elim (hn h.2)
+      · exact fun _ => earlierCIPlace_ne_zero hz
+    have h := afterCIFix_return_tasks z' i g hf' hRet (by rw [hz']; simpa [putTask] using hi)
+      (by rw [hz']; change ((x.s.tasks.set i u).map (·.id)).Nodup; rwa [map_id_set rfl])
+    change _ ∧ ∀ j, i ≠ j → (afterCIFix z' i).s.tasks.getD j default = x.s.tasks.getD j default
+    exact ⟨by simpa only [hGet] using h.1, fun j hj =>
+      (h.2 j hj).trans (by rw [hz']; exact getD_set_ne hj.symm)⟩
+
+private theorem ciStepReturn_tasks (x : Stepping) (i : Nat) (w : TestingWait)
+    (hidx : taskIndex x.s.tasks w.task = (i, true)) (hz : w.number ≠ 0)
+    (hi : i < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup) :
+    let before := (x.s.tasks.getD i default).pass
+    let after := ((ciStepReturn x w).s.tasks.getD i default).pass
+    (after = before ∨ after = before + 1) ∧
+      ∀ j, i ≠ j → (ciStepReturn x w).s.tasks.getD j default = x.s.tasks.getD j default := by
+  simp only [ciStepReturn, hidx, Id.run_bind, Id.run_pure, Rows.id_run, Rows.id_bind, Rows.id_pure,
+    Bool.not_true, Bool.false_or]
+  split
+  · exact ⟨Or.inl rfl, fun _ _ => rfl⟩
+  let task := x.s.tasks.getD i default
+  generalize stepAt task task.«at» = p
+  rcases p with ⟨step, ok⟩
+  dsimp only
+  split
+  · exact ⟨Or.inl rfl, fun _ _ => rfl⟩
+  generalize entryRun x.s.runs task.id task.«at» step.role = p
+  rcases p with ⟨entry, found⟩
+  dsimp only
+  split
+  · exact ⟨Or.inl rfl, fun _ _ => rfl⟩
+  exact deferredReturn_tasks x i w.number _ _ hz hi hN
 
 /-! ## G1: no S6 event changes a task whose work is on main -/
 
@@ -181,7 +429,18 @@ theorem backward_others (s : State) (t : Core.Time) (b : Backward) (hN : (s.task
   split
   · rfl
   · rename_i ti target hj
-    exact (applyBackward_tasks s t ti target b hN (S6Judge.backwardJudge_applied hj).index).2 j (hne ti target hj)
+    have hM := S6Judge.backwardJudge_applied hj
+    have hIdx := SettleFrame.taskIndex_nodup hN hM.index
+    have ht : target ≠ 0 := by intro h; rw [h] at hM; exact (by decide : ¬ (0 : Int64) < 0) hM.pos
+    cases hm : backwardToAttester s.attests (s.tasks.getD ti default) b
+    · cases hr : backwardWaitsForFix (s.tasks.getD ti default) target
+      · exact (applyBackward_plain_tasks s t ti target b hN hM.index hm hr).2 j (hne ti target hj)
+      · change ((applyBackward _ ti target b).s.tasks.getD j default) = _
+        rw [(applyBackward_ci _ ti target b).2 hm hr]
+        exact (ciStepReturn_tasks _ ti _ hIdx ht hM.index hN).2 j (hne ti target hj)
+    · change ((applyBackward _ ti target b).s.tasks.getD j default) = _
+      rw [(applyBackward_ci _ ti target b).1 hm]
+      exact (ciMergeReturn_tasks _ ti _ hIdx hM.index hN).2 j (hne ti target hj)
 
 /-- A task that waits for its agent already is the task its wait for the agent writes. -/
 theorem with_wait_agent {t : Task} (h : t.wait = WaitAgent) : { t with wait := WaitAgent } = t := by

@@ -61,7 +61,7 @@ def wTask : Task := { (default : Task) with
 
 /-- A tester of `w`: needs `w`, runs its test at place 1, its join at `j` holding `w` at `hw`. -/
 def tester (id j : String) : Task := { (default : Task) with
-  id := id, line := [testStep], «at» := 1, state := TaskRunning, needs := ["w"], joinedHead := j,
+  id := id, line := [testStep], «at» := 1, state := TaskRunning, needs := ["w"], attestationTargets := some ["w"], joinedHead := j,
   joinedInputs := [{ key := "w", head := "hw" }], joinAttempt := 1 }
 
 /-- `m` needs `t` and `v`, and merges; it has not started. -/
@@ -138,6 +138,13 @@ theorem route_finishes :
     oldFence 1 = false ∧ oldFence 2 = false ∧
     (p3.tasks.getD 1 default).state = TaskDone ∧ (p3.tasks.getD 2 default).state = TaskDone ∧
     (p3.tasks.getD 3 default).state = "" ∧ inputsDone p3.tasks (p3.tasks.getD 3 default) = true := by
+  decide +kernel
+
+/-- A sibling tester that does not name `w` as a target does not add its attestation. -/
+example :
+    let t := { tester "t" "jt" with attestationTargets := none }
+    let s := { p0 with tasks := [wTask, t, tester "v" "jv", mTask] }
+    (step s (NewReport 200 (testerReport "t" 2 "rt"))).1.evidence = [] := by
   decide +kernel
 
 /-! ## The sheet's state `sD` -/

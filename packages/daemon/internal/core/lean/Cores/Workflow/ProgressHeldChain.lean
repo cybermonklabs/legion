@@ -51,32 +51,33 @@ theorem earlier_chain_lt {s : State} {i k : Nat} (h : Chain s i k) : k < i := by
 /-- **No held start blocks itself through a chain of earlier held starts.** -/
 theorem no_self_block (s : State) (i : Nat) : ¬ Chain s i i := fun h => Nat.lt_irrefl i (earlier_chain_lt h)
 
-/-- A running step's task waits for nothing at a step or for its join (`Occupants`): it holds no held start of a task
-that waits for its agent, so no chain of blockers runs through a running step back to a held start. -/
+/-- An ordinary occupant's primary waits for nothing or for its join. A repair occupant instead has its own
+delivery or report, so it terminates a chain even if the primary is waiting for an agent. -/
 theorem occupant_not_held {s : State} (hO : Occupants s) (hN : (s.tasks.map (·.id)).Nodup) {a : AgentOccupant}
-    (ha : a ∈ s.runningAgents) {u : Task} (hu : u ∈ s.tasks) (hid : u.id = a.task) : u.wait ≠ WaitAgent := by
+    (ha : a ∈ s.runningAgents) {u : Task} (hu : u ∈ s.tasks) (hid : u.id = a.task) :
+    u.wait ≠ WaitAgent ∨ RepairCanMoveAt s u a.place := by
   obtain ⟨v, hv, hvid, hvs⟩ := hO.2 a ha
   have : u = v := C5Frames.eq_of_ids_nodup hN hu hv (hid.trans hvid.symm)
   subst this
-  rcases hvs with ⟨hi, -⟩ | ⟨-, hw⟩
-  · rw [hi.2]; decide
-  · rw [hw]; decide
+  rcases hvs with ⟨⟨hi, -⟩ | ⟨-, hw⟩, -⟩ | hRepair
+  · exact Or.inl (by rw [hi.2]; decide)
+  · exact Or.inl (by rw [hw]; decide)
+  · exact Or.inr hRepair
 
 /-! ## Every chain ends in a running step -/
 
-/-- **Every chain of blockers ends in a running step**: where every held start is blocked and every held start is the
-core's own (episode ≠ 0, `Contract`), each held start of a task that waits for its agent has a held start at or below
-it that a running step blocks. -/
+/-- Every chain of blockers reaches a running occupant or the held key's own active repair. Earlier-held links
+decrease the index, so the terminal held start is at or below the original one. -/
 theorem chain_ends {s : State} (hep : ∀ w ∈ s.agentWaiters, w.episode ≠ 0)
     (hB : HeldBlocked s) :
     ∀ i, ∀ t ∈ s.tasks, t.state = TaskRunning → t.wait = WaitAgent → HeldStart s t i →
-      ∃ k ≤ i, ∃ a, OccupantHolds s k a := by
+      ∃ k ≤ i, (∃ a, OccupantHolds s k a) ∨ HeldRepair s k := by
   intro i
   induction i using Nat.strongRecOn with
   | _ i ih =>
     intro t ht hs hw hh
-    rcases hB t ht hs hw i hh with ⟨a, ha⟩ | ⟨j, hj⟩
-    · exact ⟨i, Nat.le_refl i, a, ha⟩
+    rcases hB t ht hs hw i hh with ⟨a, ha⟩ | ⟨j, hj⟩ | hRepair
+    · exact ⟨i, Nat.le_refl i, Or.inl ⟨a, ha⟩⟩
     · obtain ⟨hji, hg, hch, hinv, hf, hrun, -, -⟩ := hj
       obtain ⟨-, -, hwait, hat⟩ := invalidAgentWait_keeps hinv
       obtain ⟨-, hm, hid⟩ := C5Frames.taskIndex_found hf
@@ -85,8 +86,26 @@ theorem chain_ends {s : State} (hep : ∀ w ∈ s.agentWaiters, w.episode ≠ 0)
         refine hep _ ?_
         simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hjl, Option.getD_some]
         exact List.getElem_mem hjl
-      obtain ⟨k, hk, a, ha⟩ := ih j hji _ hm hrun hwait ⟨hjl, hid.symm, hat.symm, hg, hepj, hinv, hch⟩
-      exact ⟨k, Nat.le_trans hk (Nat.le_of_lt hji), a, ha⟩
+      obtain ⟨k, hk, hEnd⟩ := ih j hji _ hm hrun hwait ⟨hjl, hid.symm, hat.symm, hg, hepj, hinv, hch⟩
+      exact ⟨k, Nat.le_trans hk (Nat.le_of_lt hji), hEnd⟩
+    · exact ⟨i, Nat.le_refl i, Or.inr hRepair⟩
+
+/-- Control for the exact held-key case: no different-place occupant or earlier waiter is needed. -/
+example :
+    let t : Task := { (default : Task) with id := "a", «at» := 1, state := TaskRunning, wait := WaitAgent,
+      ciFix := some { (default : CIFix) with place := 1, entry := 2 } }
+    let s : State := { (default : State) with
+      tasks := [t]
+      agentWaiters := [{ (default : AgentWaiter) with task := "a", place := 1 }]
+      owed := [{ (default : Owed) with task := "a", place := 1, entry := 2 }] }
+    Blocked s 0 ∧ ¬ Blocked { s with tasks := [{ t with ciFix := none }] } 0 := by
+  dsimp only
+  constructor
+  · exact Or.inr (Or.inr (by decide +kernel))
+  · rintro (⟨a, ha⟩ | ⟨j, hj⟩ | h)
+    · exact List.not_mem_nil ha.1
+    · exact Nat.not_lt_zero j hj.1
+    · exact (by decide +kernel : ¬ HeldRepair _ 0) h
 
 /-! ## The occupant-only form is false: an earlier held start blocks with no running step -/
 
@@ -193,7 +212,7 @@ step, `w` M5. -/
 theorem blocker_moves (reaches : Notice → Prop) : Progressing reaches s := by
   have hN : (s.tasks.map (·.id)).Nodup := by decide +kernel
   have ht : NextMove reaches s t := by
-    refine NextMove.held 1 rfl rfl route.2.2.2.2.2.2.2.1 (Or.inr ⟨0, route.2.2.2.2.2.2.2.2.2.2.1⟩)
+    refine NextMove.held 1 rfl rfl route.2.2.2.2.2.2.2.1 (Or.inr (Or.inl ⟨0, route.2.2.2.2.2.2.2.2.2.2.1⟩))
       (fun a ha => absurd ha (route.2.2.2.2.2.2.2.2.2.1 a)) (fun a ha => absurd ha (route.2.2.2.2.2.2.2.2.2.1 a))
       (fun j hj v hv hvj => ?_)
     have hj0 : j = 0 := by have := hj.1; omega

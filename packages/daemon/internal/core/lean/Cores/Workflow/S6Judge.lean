@@ -14,6 +14,17 @@ open Workflow
 
 /-! ## The move back -/
 
+/-- The extra live evidence the two CI return branches require before accepting the move. -/
+structure BackwardCIRead (s : State) (b : Backward) (task : Task) (target : Int64) : Prop where
+  merger : backwardToAttester s.attests task b = true →
+    s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ "" ∧
+    currentBackwardMerger s task b (backwardEntry s task b.role).1 = true ∧
+    task.pullState = PullRequestOpen ∧ 0 < s.pullRequest.number ∧
+    s.pullRequest.number = task.pullNumber ∧ s.pullRequest.repo = task.pullRepo ∧
+    s.pullRequest.head = task.pullHead
+  repair : backwardToAttester s.attests task b = false → backwardWaitsForFix task target = true →
+    0 < (backwardEntry s task b.role).1.entry ∧ s.outOfWorkflow = false
+
 /-- What a move back that nothing refuses reads of the task at `ti` it moves to `target`: a task of the input that runs
 at a step of its line, of the requester's role, whose work is not on main, in a tree that does not linger, moved to an
 earlier place of its line. -/
@@ -26,6 +37,7 @@ structure Moves (s : State) (b : Backward) (ti : Nat) (target : Int64) : Prop wh
   lingers : s.lingers = false
   pos : 0 < target
   earlier : target < (s.tasks.getD ti default).«at»
+  ci : BackwardCIRead s b (s.tasks.getD ti default) target
 
 theorem stepAt_default_ok (p : Int64) : (stepAt (default : Task) p).2 = false := by
   unfold stepAt
@@ -60,7 +72,8 @@ theorem guard_applied {s : State} {b : Backward} {ti ti' : Nat} {target target' 
     (h : backwardGuard s b ti target two = .applied ti' target') :
     ti' = ti ∧ target' = target ∧
       (backwardRoles (s.tasks.getD ti default) (actStanding (s.tasks.getD ti default))).contains b.role = true ∧
-      onMain (s.tasks.getD ti default) = false ∧ s.lingers = false ∧ target ≠ 0 := by
+      onMain (s.tasks.getD ti default) = false ∧ s.lingers = false ∧ target ≠ 0 ∧
+      BackwardCIRead s b (s.tasks.getD ti default) target := by
   unfold backwardGuard at h
   dsimp only at h
   split at h
@@ -84,23 +97,60 @@ theorem guard_applied {s : State} {b : Backward} {ti ti' : Nat} {target target' 
   · exact absurd h (by simp)
   split at h
   · exact absurd h (by simp)
-  simp only [BackwardJudged.applied.injEq] at h
   have hc : (backwardRoles (s.tasks.getD ti default) (actStanding (s.tasks.getD ti default))).contains b.role = true := by
     simpa using h4
-  refine ⟨h.1.symm, h.2.symm, hc, by simpa using h5, by simpa using h6, ?_⟩
-  intro h0
-  have hmem : b.role ∈ backwardRoles (s.tasks.getD ti default) (actStanding (s.tasks.getD ti default)) := by
-    simpa using hc
-  have hlen : (backwardRoles (s.tasks.getD ti default) (actStanding (s.tasks.getD ti default))).length > 0 :=
-    List.length_pos_of_mem hmem
-  have h3' : ¬ (two.length = 2) := by
-    intro h2'
-    apply h2
-    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
-    exact ⟨h2', hlen⟩
-  apply h3
-  simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne, ne_eq]
-  exact ⟨h0, h3'⟩
+  have h0 : target ≠ 0 := by
+    intro hzero
+    have hmem : b.role ∈ backwardRoles (s.tasks.getD ti default) (actStanding (s.tasks.getD ti default)) := by
+      simpa using hc
+    have hlen : (backwardRoles (s.tasks.getD ti default) (actStanding (s.tasks.getD ti default))).length > 0 :=
+      List.length_pos_of_mem hmem
+    have h3' : ¬ (two.length = 2) := by
+      intro h2'
+      apply h2
+      simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
+      exact ⟨h2', hlen⟩
+    apply h3
+    simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne, ne_eq]
+    exact ⟨hzero, h3'⟩
+  have finish (hApp : BackwardJudged.applied ti target = .applied ti' target')
+      (hCI : BackwardCIRead s b (s.tasks.getD ti default) target) :
+      ti' = ti ∧ target' = target ∧
+        (backwardRoles (s.tasks.getD ti default) (actStanding (s.tasks.getD ti default))).contains b.role = true ∧
+        onMain (s.tasks.getD ti default) = false ∧ s.lingers = false ∧ target ≠ 0 ∧
+        BackwardCIRead s b (s.tasks.getD ti default) target := by
+    simp only [BackwardJudged.applied.injEq] at hApp
+    exact ⟨hApp.1.symm, hApp.2.symm, hc, by simpa using h5, by simpa using h6, h0, hCI⟩
+  split at h
+  · rename_i hmerger
+    split at h
+    · simp at h
+    rename_i hOpen
+    split at h
+    · simp at h
+    rename_i hEntry
+    split at h
+    · simp at h
+    rename_i hPull
+    apply finish h
+    constructor
+    · intro _
+      simp only [Bool.or_eq_true, bne_iff_ne, beq_iff_eq, decide_eq_true_eq, not_or,
+        Decidable.not_not, Bool.not_eq_true', Bool.not_eq_false, Int64.not_le] at hOpen hEntry hPull
+      exact ⟨hOpen.1, hOpen.2, hEntry, hPull.1.1.1.1, hPull.1.1.1.2, hPull.1.1.2, hPull.1.2, hPull.2⟩
+    · intro hn _
+      rw [hn] at hmerger
+      contradiction
+  · rename_i hNotMerger
+    split at h
+    · simp at h
+    rename_i hEntry
+    apply finish h
+    constructor
+    · exact fun hm => False.elim (hNotMerger hm)
+    · intro _ hr
+      simp only [hr, Bool.true_and, Bool.or_eq_true, decide_eq_true_eq, not_or, Int64.not_le] at hEntry
+      exact ⟨hEntry.1, Bool.eq_false_iff.mpr hEntry.2⟩
 
 theorem earlierFrom_bounds («at» : Int64) (to : Phase) :
     ∀ (l : List LineStep) (p q : Int64), q ∈ earlierFrom «at» to l p → 0 < q ∧ q < «at»
@@ -148,11 +198,11 @@ theorem backwardJudge_applied {s : State} {b : Backward} {ti : Nat} {target : In
   have fin : ∀ tg two, backwardGuard s b (backwardScope s b).1 tg two = .applied ti target →
       (tg ≠ 0 → 0 < tg ∧ tg < (s.tasks.getD (backwardScope s b).1 default).«at») → Moves s b ti target := by
     intro tg two hg hb
-    obtain ⟨hti, htg, hc, hm, hl, h0⟩ := guard_applied hg
+    obtain ⟨hti, htg, hc, hm, hl, h0, hCI⟩ := guard_applied hg
     subst hti
     subst htg
     obtain ⟨hon, hrun, hrole⟩ := roles_contains hc
-    exact ⟨index_of_onLine hon, hon, hrun, hrole, hm, hl, (hb h0).1, (hb h0).2⟩
+    exact ⟨index_of_onLine hon, hon, hrun, hrole, hm, hl, (hb h0).1, (hb h0).2, hCI⟩
   unfold backwardJudge at h
   dsimp only at h
   split at h
@@ -174,7 +224,11 @@ theorem backwardJudge_applied {s : State} {b : Backward} {ti : Nat} {target : In
     have hf : backwardReturnFits (s.tasks.getD (backwardScope s b).1 default) b.returnTo = true := by
       simpa using hfit
     exact fin _ _ h fun _ => ⟨hr.1, returnFits_bounds hf⟩
-  · exact fin _ _ h fun h0 => backwardPlace_bounds _ _ _ h0
+  · split at h
+    · rename_i hci
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hci
+      exact fin _ _ h fun _ => hci
+    · exact fin _ _ h fun h0 => backwardPlace_bounds _ _ _ h0
 
 /-! ## The retry and the lost worker -/
 

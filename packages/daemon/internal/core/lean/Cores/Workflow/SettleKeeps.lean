@@ -72,14 +72,15 @@ theorem kept_update {x : Stepping} {issue tree owner : String} {mergerOwed : Boo
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
-    {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openStep : StepEntry}
+    {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {leavesCI : Bool}
+    {tested : List TestedStates} {waitBounds : List TestingWait} {openStep : StepEntry}
     {lostWorkers : List LostWorker} {effects : List Effect}
     (h : Kept a x) :
     Kept a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, x.s.outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand, openStep,
-      lostWorkers⟩,
+      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand, leavesCI,
+      tested, waitBounds, openStep, lostWorkers⟩,
       effects, x.«at»⟩ :=
   h
 
@@ -428,10 +429,110 @@ theorem Kept.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason 
   kept_unfold [Workflow.enter]
   repeat' kept_step
 
+theorem Kept.moveOnPrimary {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Kept a st) :
+    Kept a (moveOnPrimary st ti c n w) := by
+  kept_unfold [Workflow.moveOnPrimary]
+  repeat' kept_step
+
+theorem Kept.enterCI {st : Stepping} {t : Task} {mb : Bool} {reason : String} (h : Kept a st) :
+    Kept a (enterCI st t mb reason) :=
+  Kept.enter h
+
+theorem Kept.returnAfterCI {st : Stepping} {ti : Nat} {t : Task} {target : Int64} {reason : String}
+    (h : Kept a st) : Kept a (returnAfterCI st ti t target reason) :=
+  Kept.enterCI h
+
+theorem Kept.resumeCIPass {st : Stepping} {ti : Nat} {c : Handoff} (h : Kept a st) :
+    Kept a (resumeCIPass st ti c) :=
+  Kept.moveOnPrimary h
+
+theorem Kept.afterCIFix {st : Stepping} {ti : Nat} {w : StepRecord} (h : Kept a st) :
+    Kept a (afterCIFix st ti w) := by
+  kept_unfold [Workflow.afterCIFix]
+  repeat' kept_step
+
+theorem Kept.ciTell {st : Stepping} {place : Int64} {t : Task} {why : String} (h : Kept a st) :
+    Kept a (ciTell st place t why) := by
+  unfold Workflow.ciTell
+  cases hs : stepAt t place with
+  | mk _ ok => cases ok <;> exact h
+
+theorem Kept.ciOwner {st : Stepping} {t : Task} {head check detail : String} (h : Kept a st) :
+    Kept a (ciOwner st t head check detail) := by
+  unfold Workflow.ciOwner
+  dsimp only
+  split <;> exact h
+
+theorem Kept.wakeCIAttester {st : Stepping} {ti : Nat} {t : Task} {place : Int64} {why : String} (h : Kept a st) :
+    Kept a (wakeCIAttester st ti t place why) := Kept.ciTell (Kept.enterCI h)
+
+theorem Kept.addFixChecks {st : Stepping} {ti : Nat} {f : CIFix} {t : Task} {failed : List String} (h : Kept a st) :
+    Kept a (addFixChecks st ti f t failed) := by
+  kept_unfold [Workflow.addFixChecks]
+  repeat' kept_step
+
+theorem Kept.ciAttester {st : Stepping} {ti : Nat} {t : Task} {head : String} {failed : List String} {finished : Bool}
+    (h : Kept a st) : Kept a (ciAttester st ti t head failed finished) := by
+  kept_unfold [Workflow.ciAttester]
+  repeat' kept_step
+
+private theorem kept_fold {α : Type} {l : List α} {f : Stepping → α → Stepping} {st : Stepping}
+    (h : Kept a st) (hf : ∀ q v, Kept a q → Kept a (f q v)) : Kept a (l.foldl f st) := by
+  induction l generalizing st with
+  | nil => exact h
+  | cons v l ih => exact ih (hf _ _ h)
+
+theorem Kept.tellCIStepFailures {st : Stepping} {t : Task} {head : String} {place entry : Int64}
+    {failed : List String} (h : Kept a st) : Kept a (tellCIStepFailures st t head place entry failed) := by
+  unfold Workflow.tellCIStepFailures
+  refine kept_fold h ?_
+  intro q check hq
+  dsimp only
+  split
+  · exact hq
+  · exact Kept.ciTell hq
+
+theorem Kept.settleTaskCIWithoutFix {st : Stepping} {ti : Nat} {t : Task} {head : String} {failed : List String}
+    (h : Kept a st) : Kept a (settleTaskCIWithoutFix Workflow.resumeCIPass st ti t head failed) := by
+  kept_unfold [Workflow.settleTaskCIWithoutFix]
+  repeat' first | kept_step | refine kept_fold (by assumption) ?_
+
+theorem Kept.settleTaskCI {st : Stepping} {ti : Nat} {t : Task} (h : Kept a st) :
+    Kept a (settleTaskCI Workflow.resumeCIPass st ti t) := by
+  kept_unfold [Workflow.settleTaskCI]
+  repeat' kept_step
+
+theorem Kept.parkCIPass {st : Stepping} {ti : Nat} {t : Task} {n : Notice} {w : StepRecord} (h : Kept a st) :
+    Kept a (parkCIPass st ti t n w) := by
+  kept_unfold [Workflow.parkCIPass]
+  repeat' kept_step
+
+theorem Kept.deferCIPass {st next : Stepping} {ti : Nat} {c : Handoff} {w : StepRecord}
+    (h : Kept a st) (he : deferCITransition st ti 0 c w = some next) : Kept a next := by
+  cases hf : (st.s.tasks.getD ti default).ciFix with
+  | none => rw [SettleFrame.deferCIPass_none _ _ _ _ hf] at he; contradiction
+  | some f =>
+    rw [SettleFrame.deferCIPass_eq _ _ _ _ _ hf] at he
+    dsimp only at he
+    split at he
+    · contradiction
+    · have hn := Option.some.inj he
+      rw [← hn]
+      exact Kept.afterCIFix (Kept.forgetRunningAgent h)
+
 theorem Kept.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Kept a st) :
     Kept a (moveOn st ti c n w) := by
-  kept_unfold [Workflow.moveOn]
-  repeat' kept_step
+  rw [SettleFrame.moveOn_cases]
+  let W := if w.result == "" then { w with result := ResultPassed } else w
+  change Kept a (match moveOnCI st ti c n W with | some q => q | none => moveOnPrimary st ti c n W)
+  cases he : deferCITransition st ti 0 c W with
+  | some q => simpa only [moveOnCI, he] using Kept.deferCIPass h he
+  | none =>
+    by_cases hp : parksCIPass st.s (st.s.tasks.getD ti default) = true
+    · simp only [moveOnCI, he, hp, ↓reduceIte]
+      exact Kept.settleTaskCI (Kept.parkCIPass h)
+    · simp only [moveOnCI, he, hp, ↓reduceIte]
+      exact Kept.moveOnPrimary h
 
 theorem Kept.settlePass {st : Stepping} (h : Kept a st) : Kept a (settlePass st) := by
   kept_unfold [Workflow.settlePass]
