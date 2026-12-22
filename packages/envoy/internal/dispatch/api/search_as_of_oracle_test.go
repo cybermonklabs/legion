@@ -446,8 +446,8 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase) {
 			if controls && slices.ContainsFunc(filtered, func(search cutSearch) bool { return search.name == other.name }) {
 				cutControlPostFilters(t, database, other, arms, cut, caseLabel)
 			}
-			if controls && statusFiltered {
-				cutControlReadsVersion(t, database, other.live, cut, caseLabel)
+			if statusFiltered {
+				cutControlReadsVersion(t, database, other.live, cut, controls, caseLabel)
 			}
 			headReads, _ := cutReadsHold(t, database, other.live, other.main, caseLabel)
 			if statusFiltered {
@@ -2100,18 +2100,26 @@ func cutReadsCostProblems(t *testing.T, head, main map[string]cutReadsArm, label
 	return problems
 }
 
-// A version read before the row filters can pass rule 6 when main also reads a version for every
-// window. The status filter splits the issue arm's windows, so requiring
-// 0 < versionReads < checked independently detects that order. cutControlReadsVersion plants it.
+// The issue arm reads an issue's version only for a window that has left its per-window test's row
+// filters, never before them, so its version reads are bounded by the rows that leave those
+// filters, both counted in the same plan (cutReadsArm.filtered, versionReads): it requires
+// 0 < versionReads <= filtered. A version read before the filters reads one for each window the
+// test runs on, which exceeds the rows leaving the filters wherever the filters reject a window;
+// cutControlReadsVersion plants it. A plan in which the arm holds no row-filter step or no read of
+// its version is refused: the bound would compare nothing.
 func cutReadsVersionProblem(t *testing.T, head map[string]cutReadsArm, kind, label string) string {
 	t.Helper()
 	arm := head[searchMeaningArmKinds[kind]]
-	t.Logf("VERSION READS %s arm=%s version_reads=%.0f checked=%.0f", label, kind, arm.versionReads, arm.checked)
-	if arm.versionReads > 0 && arm.versionReads < arm.checked {
+	t.Logf("VERSION READS %s arm=%s version_reads=%.0f leaving_row_filters=%.0f windows_tested=%.0f exact_tested=%.0f", label, kind, arm.versionReads, arm.filtered, arm.checked, arm.exactTested)
+	if !arm.filterFound || !arm.versionFound {
+		t.Fatalf("%s: the %s arm's plan holds a row-filter step %t and a read of its version %t, want both: the bound on its version reads compares nothing\n%s",
+			label, kind, arm.filterFound, arm.versionFound, arm.reads)
+	}
+	if arm.versionReads > 0 && arm.versionReads <= arm.filtered {
 		return ""
 	}
-	return fmt.Sprintf("the %s arm reads its version %.0f times for %.0f windows it checks under the head's statement at the cut, want at least one version read and fewer than the windows checked",
-		kind, arm.versionReads, arm.checked)
+	return fmt.Sprintf("the %s arm reads its version %.0f times under the head's statement at the cut, for the %.0f rows that leave its row filters, want at least one version read and at most one for each such row",
+		kind, arm.versionReads, arm.filtered)
 }
 
 // cutReadsVersionHolds fails the test on the problem cutReadsVersionProblem finds in the kind
@@ -2279,9 +2287,15 @@ func cutControlReadsDoubledCheck(t *testing.T, database *store.Store, head expla
 	}
 }
 
-// The planted count is always nonnegative, so the control preserves the windows while forcing
-// a version read before each issue's row filters. The checker must detect the extra reads.
-func cutControlReadsVersion(t *testing.T, database *store.Store, head explaintest.Statement, cut asof.Cut, label string) {
+// The planted count is always nonnegative, so the control preserves the windows while forcing a
+// version read before each issue's row filters, one for each window the exact read's test runs on
+// (cutReadsExactRead plants it there alone). Where the exact read tests windows and the row filters
+// reject one of the windows the arm tests, those reads exceed the rows that leave the filters, and
+// the checker (cutReadsVersionProblem) must find them. Where the exact read tests no window, the
+// planted read never runs, and where the filters reject none, no order of the reads can exceed
+// them: there the control only logs. mustReject marks the case that must reject a window its exact
+// read tests, so that the control fails the bound in at least one case.
+func cutControlReadsVersion(t *testing.T, database *store.Store, head explaintest.Statement, cut asof.Cut, mustReject bool, label string) {
 	t.Helper()
 	label += " control with the issue's version read before the row filters"
 	visibility := "e.id not in (select h.id from meaning_issue_hidden h)"
@@ -2290,14 +2304,22 @@ func cutControlReadsVersion(t *testing.T, database *store.Store, head explaintes
 	planted := head
 	planted.SQL = before + cutReadsPlantBeforeCheck(t, read, visibility, probe, label) + after
 	reads := cutReadsArmBlocks(t, database, planted)
+	arm := cutReadsArmOf(t, reads, "issue")
 	problem := cutReadsVersionProblem(t, reads, "issue", label)
-	arm := reads[searchMeaningArmKinds["issue"]]
-	if problem != "" && arm.checked > 0 && arm.versionReads >= arm.checked {
+	rejects := arm.exactTested > 0 && arm.checked > arm.filtered
+	switch {
+	case !rejects && mustReject:
+		t.Errorf("%s: the exact read tests %.0f windows and the row filters keep %.0f of the %.0f the issue arm tests, so the control cannot fail the bound, and this case must reject a window its exact read tests",
+			label, arm.exactTested, arm.filtered, arm.checked)
+	case !rejects:
+		t.Logf("%s: the exact read tests %.0f windows and the row filters keep %.0f of the %.0f the issue arm tests, so the control cannot fail the bound here; problem %q",
+			label, arm.exactTested, arm.filtered, arm.checked, problem)
+	case problem != "":
 		t.Logf("%s: the control read the issue's version before the row filters, and the checker found it: %s", label, problem)
-		return
+	default:
+		t.Errorf("%s: the control read the issue's version before the row filters, and the checker did not find it: the copy reads %.0f versions for %.0f windows tested, of which %.0f leave the row filters",
+			label, arm.versionReads, arm.checked, arm.filtered)
 	}
-	t.Errorf("%s: the control read the issue's version before the row filters, and the checker did not find versionReads >= checked: the copy reads %.0f versions for %.0f windows checked; problem %q",
-		label, arm.versionReads, arm.checked, problem)
 }
 
 // Restricting a mutation to the active exact read avoids changing the unused walk and count copies

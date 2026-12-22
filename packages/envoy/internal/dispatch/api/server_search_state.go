@@ -174,4 +174,8 @@ type serverSearchState struct {
 	// copies the vector arms read once it is done and embeddings before (meaningVectorsFilled): a
 	// done read is kept for the process's life, a not-done one for a second.
 	meaningVectorsFill fillRecordRead
+	// embeddingProjectKeysFill is what this process has read of the fill of embeddings.project_key,
+	// which a search at a cut reads before its transaction opens (embeddingProjectKeysFilledAtACut):
+	// a done read is kept for the process's life, a not-done one for a second.
+	embeddingProjectKeysFill fillRecordRead
 }

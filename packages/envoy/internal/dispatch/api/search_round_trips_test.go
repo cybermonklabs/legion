@@ -4,9 +4,11 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -159,5 +161,72 @@ func TestAnswererSearchReadsItsEngineOnce(t *testing.T) {
 	}
 	if engines != 1 || nodes != 0 {
 		t.Fatalf("answerer search sent %d engine readings and %d separate numnode reads, want 1 and 0", engines, nodes)
+	}
+}
+
+// A search at a cut reads the record of the embeddings project_key fill, which chooses its
+// statement (meaningStatementAtACut), as the server reads its other fills' records
+// (embeddingProjectKeysFilledAtACut, fillRecordRead): once the server has read it done, a search
+// at a cut sends no statement that reads it, and a not-done read is read again by the first search
+// after fillRecordReread. Each search names the project and is counted on its own request, after
+// the detached record insert.
+//
+// Control: with runMeaningSearch reading the record inside each search's transaction
+// (embeddingProjectKeysFilled), the search after the done read read it once more and this test
+// failed.
+func TestASearchAtACutPaysNoRoundTripForTheLabelFillOnceItReadsDone(t *testing.T) {
+	t.Parallel()
+	const project, title, spec = "TRIPCUT", "Quillmotor gearbox maintenance", "Routine upkeep notes."
+	counter := &roundTrips{}
+	options, database := tracedIssueReadOptions(t, counter)
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		issueEmbeddingText(title, spec): angledVector(0.9, 2),
+		searchAtCutQuery:                queryVector(),
+	}}
+	held := clocktest.Held()
+	options.embedder, options.clock = embedder, held
+	handler, _, _, served := newRegisteredTestServer(t, options)
+	issue := createInteractionIssue(t, handler, project, title, spec)
+	processAllPending(t, database, embedder)
+	awaitBackgroundWrites(t, served)
+	safeHorizon(t, served)
+	cut := databaseCut(t, database)
+	fillTextVersionsPast(t, database, cut)
+	target := "/api/v1/search?" + url.Values{"q": {searchAtCutQuery}, "project": {project}, asOfParameter: {cut.String()}}.Encode()
+
+	reads := func(name string) int {
+		t.Helper()
+		counter.take()
+		response := countedGet(t, handler, target)
+		served.detached.Wait()
+		trips, batched := counter.takeBatched()
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s answered %d: %s", name, response.Code, response.Body.String())
+		}
+		answer := decodeBody[displaymodel.SearchResponse](t, response)
+		if answer.Degraded != "" || len(answer.Results) == 0 || answer.Results[0].ID != issue.Key {
+			t.Fatalf("%s answered %+v, degraded %q; want %s first, not degraded: the fixture no longer reaches this path",
+				name, answer.Results, answer.Degraded, issue.Key)
+		}
+		read := 0
+		for _, statement := range append(trips, batched...) {
+			if strings.Contains(statement, "embeddings_project_key_backfill") {
+				read++
+			}
+		}
+		return read
+	}
+
+	recordEmbeddingProjectKeyFill(t, database, false)
+	if got := reads("the first search, the fill not done"); got != 1 {
+		t.Errorf("the first search at the cut read the fill's record %d times, want once", got)
+	}
+	recordEmbeddingProjectKeyFill(t, database, true)
+	held.Advance(fillRecordReread)
+	if got := reads("the search a fillRecordReread later, the fill done"); got != 1 {
+		t.Errorf("the search at the cut a fillRecordReread after a not-done read read the fill's record %d times, want once", got)
+	}
+	if got := reads("the search after the done read"); got != 0 {
+		t.Errorf("the search at the cut after the server read the fill done read its record %d times, want none", got)
 	}
 }

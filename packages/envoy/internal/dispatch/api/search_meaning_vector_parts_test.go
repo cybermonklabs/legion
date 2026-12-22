@@ -1036,6 +1036,117 @@ func TestAWalkThatComesBackShortIsReadExactly(t *testing.T) {
 	}
 }
 
+// TestAWalkThatComesBackShortNeedsTheUnlabelledRows is the control of
+// TestAWalkThatComesBackShortIsReadExactly's exact read of rows labelled with no project: the same
+// fixture, whose rows carry no project_key and whose project_key fill is not done, read by the
+// statement written once that fill is done (meaningVectorParams.labelled), which drops the read of
+// those rows. The short walk's two windows before the cut are then no candidate, so that test's
+// check fails.
+func TestAWalkThatComesBackShortNeedsTheUnlabelledRows(t *testing.T) {
+	// Not parallel: it replaces the package variable meaningVectorArmKinds.
+	db := vectorPartsDatabase(t)
+	vectorPartsTimedWindows(t, db, []struct {
+		id       string
+		cosine   float64
+		embedded string
+	}{{"after", 0.99, "2026-06-01T00:00:00Z"}, {"early", 0.7, "2025-06-01T00:00:00Z"}, {"earlier", 0.6, "2025-01-01T00:00:00Z"}})
+	statement, arguments := vectorPartsProbe(t, meaningVectorParams{first: 12, cut: `'2026-01-01T00:00:00Z'::timestamptz`, perProject: 2, labelled: true},
+		"probe_candidates", []string{"VLKA"})
+	tx := vectorPartsTx(t, db)
+	for _, setting := range []string{"set local hnsw.ef_search = 1", "set local hnsw.iterative_scan = off",
+		"set local enable_seqscan = off", "set local enable_sort = off"} {
+		if _, err := tx.Exec(t.Context(), setting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var ids []string
+	if err := tx.QueryRow(t.Context(), statement, arguments...).Scan(&ids); err != nil {
+		t.Fatalf("run the arm: %v\n%s", err, statement)
+	}
+	explaintest.RequireControlFails(t, "the arm whose walk came back short", "written once the project_key fill is done",
+		"an exact read that takes the rows labelled with no project from one that does not", nil, func(tb testing.TB) {
+			if !slices.Equal(ids, []string{"early", "earlier"}) {
+				tb.Errorf("the arm whose walk came back short keeps %v, want early then earlier, read exactly", ids)
+			}
+		})
+}
+
+// TestAnExactReadBeforeTheFillReadsEachUnlabelledRowOnce holds an arm at a cut before the
+// project_key fill is done (meaningVectorParams.labelled false), whose exact read also takes the
+// rows labelled with no project, to reading each such row once: the row of VLKB, which the arm
+// reads exactly, is the exact read's; the row of VLKA, whose walk hands up its copy and its whole
+// limit, stays the walk's; and the row of no project stays the read of no project's. The item each
+// row stands for, and that item's project at the cut, are a table of the test's, which the arm reads
+// (meaningVectorArmKind.projectAtCut). The control drops that test of the item's project: the walk's
+// row and the row of no project are then read twice.
+func TestAnExactReadBeforeTheFillReadsEachUnlabelledRowOnce(t *testing.T) {
+	// Not parallel: it replaces the package variable meaningVectorArmKinds.
+	db := vectorPartsDatabase(t)
+	ctx := t.Context()
+	if _, err := db.Pool.Exec(ctx, `create table vector_parts_items (id text primary key, project text);
+		insert into vector_parts_items values ('walked', 'VLKA'), ('exact', 'VLKB'), ('ownerless', null)`); err != nil {
+		t.Fatal(err)
+	}
+	for axis, window := range []struct {
+		id     string
+		cosine float64
+	}{{"walked", 0.9}, {"exact", 0.8}, {"ownerless", 0.7}} {
+		if _, err := db.Pool.Exec(ctx, `insert into public.embeddings
+			(kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
+			values ('issue', $1, $1, 'same', 'same', 'test', $2::vector, '2025-01-01T00:00:00Z')`,
+			window.id, embed.Literal(angledVector(window.cosine, 2+axis))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Pool.Exec(ctx, `insert into public.meaning_vectors (project_key, kind, id, owner_id, model, embedding)
+		select 'VLKA', kind, id, id, model, embedding::halfvec(1536) from public.embeddings where kind = 'issue' and id = 'walked'`); err != nil {
+		t.Fatal(err)
+	}
+	var unlabelled int
+	if err := db.Pool.QueryRow(ctx, `select count(*) from public.embeddings where kind = 'issue' and project_key is null`).Scan(&unlabelled); err != nil || unlabelled != 3 {
+		t.Fatalf("the fixture holds %d rows labelled with no project (%v), want 3", unlabelled, err)
+	}
+	project := "(select i.project from vector_parts_items i where i.id = e.id)"
+	params := meaningVectorParams{first: 12, cut: `'2026-01-01T00:00:00Z'::timestamptz`, perProject: 1}
+	read := func(projectAtCut string) []string {
+		t.Helper()
+		arm := &meaningVectorArmKind{
+			name: "probe", kind: "issue", selection: "e.id", exactWhenShort: true,
+			live: func(string) string { return "true" }, readable: "true",
+			filters:      func(searchWindow) string { return "" },
+			atCut:        func(string, string) string { return "true" },
+			none:         &meaningVectorNoProjectRead{where: func(string) string { return project + " is null" }},
+			projection:   "probe_rows as (select id, distance from probe_candidates)\n",
+			projectAtCut: projectAtCut,
+		}
+		saved := meaningVectorArmKinds
+		meaningVectorArmKinds = []*meaningVectorArmKind{arm}
+		defer func() { meaningVectorArmKinds = saved }()
+		statement := `with q as materialized (select $1::text, $2::text, $3::text, $4::text,
+	  $5::text, $6::text, $7::text, $8::text, $10::text),
+` + meaningVectorGraphs(params) + searchMeaningVectorArm(arm, searchSince, 1, params) +
+			`select coalesce(array_agg(id order by id), '{}') from probe_rows`
+		var ids []string
+		if err := vectorPartsTx(t, db).QueryRow(ctx, statement, "", "", "", "", "", "", "", "", embed.Literal(queryVector()), "", "test",
+			[]string{"VLKA"}, []string{"VLKB"}, true).Scan(&ids); err != nil {
+			t.Fatalf("run the arm: %v\n%s", err, statement)
+		}
+		return ids
+	}
+	want := []string{"exact", "ownerless", "walked"}
+	check := func(tb testing.TB, ids []string) {
+		if !slices.Equal(ids, want) {
+			tb.Errorf("the arm reads %v, want each row labelled with no project once: %v", ids, want)
+		}
+	}
+	check(t, read(project))
+	dropped := read("")
+	explaintest.RequireControlFails(t, "the arm before the project_key fill", "with no test of its item's project on a row labelled with none",
+		"an exact read that leaves the walk's and the no-project read's rows to them from one that reads them again", nil, func(tb testing.TB) {
+			check(tb, dropped)
+		})
+}
+
 // TestAFullWalkTakesNoCountAndNoExactRead holds the full branch of the walk-or-exact choice
 // (meaningVectorArmKind.exactWhenShort): a walk that hands up its whole limit is used as it is, so
 // the completeness test's count never runs (probe_walk_full) and the exact read of the walked

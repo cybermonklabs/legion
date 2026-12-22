@@ -20,8 +20,9 @@ const fillRecordReread = time.Second
 // after it read it not done. The server keeps one for the fill of priority_members
 // (priorityMembersFilled), one for the fill of the fields it stores (priorityMembersFieldsFilled),
 // one for the fill of the order it stores (priorityMembersOrderFilled), one for the fill of
-// issue_resolved (issueResolvedFilled) and one for the fill of meaning_vectors
-// (meaningVectorsFilled).
+// issue_resolved (issueResolvedFilled), one for the fill of meaning_vectors (meaningVectorsFilled)
+// and one for the fill of embeddings.project_key that a search at a cut reads
+// (embeddingProjectKeysFilledAtACut).
 type fillRecordRead struct {
 	filled   atomic.Bool
 	rereadAt atomic.Int64

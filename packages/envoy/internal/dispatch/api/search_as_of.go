@@ -654,11 +654,12 @@ func searchAsOfKeywordQuery(versions store.TextVersions, ranksFirst bool, kinds 
 // filters inside its candidate limit, as the joined shape does (meaningOneProjectJoined), which
 // answers for every row whether or not the fill of embeddings.project_key labelled it, and walks
 // the projects the reach gives it. ranksFirst chooses its keyword legs' reading of the posts, as it
-// does searchAsOfQuery's, and beforeFill the vector arms' exact read (meaningVectorParams). It is
-// the statement of a search at a cut that names no project, or that names one before the fill is
-// done (meaningStatementAtACut).
-func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds, beforeFill bool) string {
-	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningEveryProject, kinds, beforeFill)
+// does searchAsOfQuery's, beforeFill the vector arms' exact read (meaningVectorParams), and
+// labelled whether that read takes the rows labelled with a project alone, once the project_key
+// fill has recorded itself done. It is the statement of a search at a cut that names no project,
+// or that names one before the fill is done (meaningStatementAtACut).
+func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds, beforeFill, labelled bool) string {
+	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningEveryProject, kinds, beforeFill, labelled)
 }
 
 // searchAsOfMeaningScopedQuery is searchAsOfMeaningQuery for a search of the one project $2 names,
@@ -669,15 +670,15 @@ func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds 
 // same windows in the same order but those of one shape of ask, which searchAsOfMeaningQuery keeps
 // and this one does not (searchAsOfAskWindowProject).
 func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds, beforeFill bool) string {
-	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningOneProject, kinds, beforeFill)
+	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningOneProject, kinds, beforeFill, true)
 }
 
 // searchAsOfMeaningQueryWalking is searchAsOfMeaningQuery with each arm's tests of scope:
 // meaningEveryProject for every project's posts, meaningOneProject for those of the project $2
 // names.
-func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds searchKinds, beforeFill bool) string {
+func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds searchKinds, beforeFill, labelled bool) string {
 	return searchQOpener(12, true) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
-		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds(), beforeFill)
+		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds(), beforeFill, labelled)
 }
 
 // searchAsOfVectorsFirst is where a statement at a cut binds the vector arms' reach
@@ -689,12 +690,14 @@ const searchAsOfVectorsFirst = searchMeaningSeenParam + 4
 // ask and message meaning arms alone: documents and comments have no meaning arm at a cut, and
 // their keyword arms alone find them (searchMeaningUnindexedKinds). Each arm walks meaning_vectors
 // as the present's arm of its kind does, each walked project alone (searchMeaningVectorArmAt,
-// meaningVectorParams.cut and perProject), and keeps a window only when its source row was
-// embedded at or before the cut with the query's model identity ($11), since a window embedded
-// later was pending at the cut (D1), and only when its item did not change after the cut. The
-// item's version at the cut (text_versions) is compared with its present row, as text and version
-// and never as vectors: an edit of case or punctuation alone keeps the vector, and the fill lags,
-// so the time a version ended is no evidence.
+// meaningVectorParams.cut and perProject), reads every other project of its reach exactly from
+// embeddings, and measures each window it keeps by its full vector, as main does, so the search
+// answers what it answered then. It keeps a window only when its source row was embedded at or
+// before the cut with the query's model identity ($11), since a window embedded later was pending
+// at the cut (D1), and only when its item did not change after the cut. The item's version at the
+// cut (text_versions) is compared with its present row, as text and version and never as vectors:
+// an edit of case or punctuation alone keeps the vector, and the fill lags, so the time a version
+// ended is no evidence.
 //
 //   - An issue: its title, and its primary document and that document's version, equal the
 //     present title, the present primary document and its newest version.
@@ -726,9 +729,9 @@ const searchAsOfVectorsFirst = searchMeaningSeenParam + 4
 // each window it tests (searchAsOfVisibleItem says why), so a node the acting person may not see
 // takes no place in the cut. exclude is the kinds the search leaves out
 // (searchKinds.exclusion), applied where the arms meet as searchQueryMeaningBody applies it.
-func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds searchKinds, beforeFill bool) string {
+func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds searchKinds, beforeFill, labelled bool) string {
 	// Each project is walked to the arm's limit, and no further than the walk's depth.
-	vectors := meaningVectorParams{first: searchAsOfVectorsFirst, beforeFill: beforeFill, cut: cut, perProject: min(searchWindowCandidates, meaningVectorWalkDepth)}
+	vectors := meaningVectorParams{first: searchAsOfVectorsFirst, beforeFill: beforeFill, cut: cut, perProject: min(searchWindowCandidates, meaningVectorWalkDepth), labelled: labelled}
 	project := meaningOneProjectJoined.candidateProject
 	issueThen := searchAsOfIssueThen(cut, "key", "project_key", "title", "status", "created_by", "updated_at")
 	// The test applies every row filter before it reads the issue's version at the cut, its
@@ -762,7 +765,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 		`meaning_issue_candidates as (
   select * from meaning_issue_cut_candidates order by distance limit $7
 ),
-`+searchMeaningIssueProjection, "", vectors)
+`+searchMeaningIssueProjection, "", searchAsOfIssueProject("t.item"), vectors)
 	askProject := " and " + searchAsOfAsksOfEveryProject
 	messageProject := project(searchAsOfIssueProject("m.issue_key"))
 	if scope == meaningOneProject {
@@ -780,7 +783,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 			searchAsOfKeptIssues("ask", cut, `w.kept->>'issue_key' as issue_key, null::uuid as artifact_id, null::uuid as block_artifact_id,
          null::jsonb as anchor, w.item as id, null::text as block_id, w.window_id, w.covers,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name`)+`,
-`+searchMeaningAskProjection, `(t.kept->>'project_key') is null`, vectors)
+`+searchMeaningAskProjection, `(t.kept->>'project_key') is null`, `(t.kept->>'project_key')`, vectors)
 	message := searchAsOfHiddenItems("meaning_message_hidden", "message", seen) + searchAsOfItemMap("meaning_message_items", "m.id",
 		`jsonb_build_object('issue_key', m.issue_key, 'created_at', m.created_at)`, `
     from public.messages m
@@ -790,7 +793,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 		searchAsOfArm(meaningVectorMessageArm, "meaning_message_cut", postSelection,
 			searchAsOfPostTest("meaning_message_items", "meaning_message_hidden", searchAsOfEntryIssueAtCut(cut)+searchAsOfPostFilters("messages", cut)),
 			searchAsOfKeptIssues("message", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers`)+`,
-`+searchMeaningMessageProjection, "", vectors)
+`+searchMeaningMessageProjection, "", searchAsOfIssueProject(`(t.kept->>'issue_key')`), vectors)
 	arms := kinds | searchMeaningUnindexedKinds
 	graphs := ""
 	if arms.hasVectorArm() {
@@ -804,16 +807,17 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 // visibility, project and filter tests are all its window test (cutReads, which atCut reads),
 // walking and reading exactly where the reach places present's arm, with present's walk-or-exact
 // choice (exactWhenShort), and where none is not empty, reading the windows of no project that
-// none tests. selection is over the window's source row e and its test t, and projection follows
-// the arm's candidates, <name>_candidates.
-func searchAsOfArm(present *meaningVectorArmKind, name, selection, cutReads, projection, none string, p meaningVectorParams) string {
+// none tests. selection is over the window's source row e and its test t, projectAtCut the
+// project of the window's item at the cut over the same (meaningVectorArmKind.projectAtCut), and
+// projection follows the arm's candidates, <name>_candidates.
+func searchAsOfArm(present *meaningVectorArmKind, name, selection, cutReads, projection, none, projectAtCut string, p meaningVectorParams) string {
 	k := &meaningVectorArmKind{
 		name: name, kind: present.kind, search: present.search, exactWhenShort: present.exactWhenShort,
 		selection: selection, readable: "true",
 		live:     func(string) string { return "true" },
 		filters:  func(searchWindow) string { return "" },
 		atCut:    func(string, string) string { return "t.kept is not null" },
-		cutReads: cutReads, projection: projection,
+		cutReads: cutReads, projection: projection, projectAtCut: projectAtCut,
 	}
 	if none != "" {
 		k.none = &meaningVectorNoProjectRead{where: func(string) string { return none }}

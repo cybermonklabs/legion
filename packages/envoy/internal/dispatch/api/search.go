@@ -3069,9 +3069,11 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	started := time.Now()
 	bound, _ := s.searchBounds(ctx)
-	// The fill's record is read on a pooled connection of its own (meaningVectorsFilled), which a
-	// caller already holding the search's would be refused (poolguard), so it is read first.
+	// The fills' records are read on pooled connections of their own (meaningVectorsFilled,
+	// embeddingProjectKeysFilledAtACut), which a caller already holding the search's would be
+	// refused (poolguard), so they are read first.
 	vectorsFilled := s.meaningVectorsFilled(ctx)
+	labelsFilled := parameters.versions != nil && s.embeddingProjectKeysFilledAtACut(ctx)
 	tx, err := s.beginMeaningRead(ctx, parameters, bound)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
@@ -3083,16 +3085,11 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	parameters.meaningVectorsBeforeFill = !vectorsFilled
 	reached := parameters
 	if parameters.versions != nil {
-		// The flag is read only where it can change the statement, a search naming one project,
-		// filtered or not (meaningStatementAtACut says why a filter changes nothing at a cut).
-		filled := false
-		if parameters.project != "" {
-			if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
-				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
-			}
-		}
-		statement, shape = meaningStatementAtACut(parameters, filled)
-		reached = parameters.meaningVectorReachAtACut(filled)
+		// Every search at a cut reads the flag: it chooses the statement of a search naming one
+		// project, filtered or not (meaningStatementAtACut says why a filter changes nothing at a
+		// cut), and whether any statement's exact reads also take the rows labelled with no project.
+		statement, shape = meaningStatementAtACut(parameters, labelsFilled)
+		reached = parameters.meaningVectorReachAtACut(labelsFilled)
 	} else {
 		// Each flag is read only where it can change the statement: a filtered search runs the
 		// joined one whatever the fill has reached, and a search naming no project runs the
@@ -3278,9 +3275,9 @@ func meaningStatementForSeveral(statements *searchStatements, filled, filtered b
 
 // meaningStatementAtACut is the meaning statement a search at the cut of parameters.versions runs,
 // and the shape that names it on the search's request line (noteShape), filled being what
-// embeddingProjectKeysFilled answered in that search's own transaction. A search naming one
-// project once the fill has labelled every window takes searchAsOfMeaningScopedQuery, whose ask and
-// message item maps hold that project's posts alone (searchAsOfAsksOfProject,
+// embeddingProjectKeysFilledAtACut answered before that search's transaction opened. A search
+// naming one project once the fill has labelled every window takes searchAsOfMeaningScopedQuery,
+// whose ask and message item maps hold that project's posts alone (searchAsOfAsksOfProject,
 // searchAsOfMessagesOfProject), as meaningStatementFor gives an unfiltered search of the present
 // meaningScoped. A search naming no project, and one naming a project while the fill runs, take
 // searchAsOfMeaningQuery, whose maps test each post's project through its owners
@@ -3288,7 +3285,9 @@ func meaningStatementForSeveral(statements *searchStatements, filled, filtered b
 // meaning_vectors the reach gives them (meaningVectorReachOf), for the projects their statement's
 // scope reads (meaningVectorReachAtACut): a copy's partition is its owner's project
 // (meaning_vectors_owner), not its window's embeddings.project_key. Until meaning_vectors_fill has
-// recorded itself done, they read embeddings exactly (meaningVectorParams.beforeFill).
+// recorded itself done, they read embeddings exactly (meaningVectorParams.beforeFill), and until
+// the project_key fill has, their exact reads also take the rows labelled with no project whose
+// item is of a project they read (meaningVectorParams.labelled).
 //
 // A filtered search takes the scoped statement as an unfiltered one does, where at the present it
 // takes the joined statement whatever the fill has reached. The present takes the joined one
@@ -3308,7 +3307,7 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 	if parameters.project != "" && filled {
 		return searchAsOfMeaningScopedQuery(versions, ranksFirst, parameters.kinds, beforeFill), searchShapeMeaningAsOfScoped
 	}
-	return searchAsOfMeaningQuery(versions, ranksFirst, parameters.kinds, beforeFill), searchShapeMeaningAsOf
+	return searchAsOfMeaningQuery(versions, ranksFirst, parameters.kinds, beforeFill, filled), searchShapeMeaningAsOf
 }
 
 // meaningVectorReachAtACut is the search whose reach (meaningVectorReachOf,
@@ -3326,6 +3325,20 @@ func (p searchParameters) meaningVectorReachAtACut(filled bool) searchParameters
 		p.project = ""
 	}
 	return p
+}
+
+// embeddingProjectKeysFilledAtACut is embeddingProjectKeysFilled for a search at a cut, read as the
+// server reads its other fills' records (fillRecordRead, store.EmbeddingProjectKeyFillDone): on a
+// pooled connection of its own before the search's transaction opens, a true answer kept for the
+// life of the process and a false one read again at most once a fillRecordReread, so a deployment
+// whose fill is done pays no read of the record for a search at a cut, and a process that skipped
+// the pass learns within a second that another finished it. It reads the record past
+// fillRecordRead.done's answer of not done at a cut, since the record holds no history. A read that
+// fails answers false: the statement of every project, whose exact reads also take the rows
+// labelled with no project, which of the two drops no row.
+func (s *server) embeddingProjectKeysFilledAtACut(ctx context.Context) bool {
+	return s.embeddingProjectKeysFill.done(asof.WithoutCut(ctx), s.clock(), s.deps.Store.EmbeddingProjectKeyFillDone,
+		"dispatch search: read whether the embeddings project_key fill is finished; a search at a cut reads every project and the rows labelled with no project until a read answers")
 }
 
 // embeddingProjectKeysFilled answers whether store.FillEmbeddingProjectKeys has labelled every
@@ -3388,17 +3401,17 @@ func (p searchParameters) meaningVectorReachAtACut(filled bool) searchParameters
 // the transaction the meaning statement then runs on.
 //
 // What it costs is three round trips on a connection the caller already holds - the savepoint,
-// the lock bound, and the rollback to the savepoint sent together with its release, which go
-// apart at a cut for a fourth (endEmbeddingProjectKeysFilledRead) - for every search that reads
-// it: a project-scoped meaning search narrowing by none of q's filters, a project-scoped meaning
-// search at a cut, filtered or not (meaningStatementAtACut), and the related-item check of one
-// project, which narrows by none of them ever (relatedMeaningSearch). The other way out was to
-// read the row before beginSearchScan opens the transaction at all, which costs no savepoint
-// but a second acquisition from the pool per search, and the pool is the resource a deployment
-// under meaning-search load runs out of first (searchMeaningScan's own measurement of 219
-// backends holding it full). This way also keeps the read where both callers already make it,
-// on the transaction they pass in (runMeaningSearch, relatedMeaningSearch), rather than in two
-// places that could drift apart.
+// the lock bound, and the rollback to the savepoint sent together with its release
+// (endEmbeddingProjectKeysFilledRead) - for every search that reads it: a project-scoped meaning
+// search of the present narrowing by none of q's filters, and the related-item check of one
+// project, which narrows by none of them ever (relatedMeaningSearch). A search at a cut reads the
+// record before its transaction opens, as the server reads its other fills' records
+// (embeddingProjectKeysFilledAtACut). The other way out for these two was to read the row before
+// beginSearchScan opens the transaction at all, which costs no savepoint but a second acquisition
+// from the pool per search, and the pool is the resource a deployment under meaning-search load
+// runs out of first (searchMeaningScan's own measurement of 219 backends holding it full). This
+// way also keeps the read where both callers already make it, on the transaction they pass in
+// (runMeaningSearch, relatedMeaningSearch), rather than in two places that could drift apart.
 func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) (bool, error) {
 	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledSavepoint); err != nil {
 		return false, err
@@ -3438,24 +3451,11 @@ func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) (boo
 // refuses once the read has failed (SQLSTATE 25P02). So the savepoint is one this read names.
 //
 // It sends the two in one Exec: they carry no argument, so pgx sends them as one list over the
-// simple protocol, as beginSearchScan sends its settings. A transaction at a cut runs through
-// the store's cutTx, which binds each statement to the cut and refuses a list (asof.Bind, a
-// *asof.RefusedError) before it sends anything, so there the two go in an Exec each. The refusal
-// is the transaction's own answer, not ctx's: whether the end runs one Exec or two follows the
-// transaction the read ran in, so a caller that opened the transaction under one context and
-// passed another here cannot send a cutTx a list it refuses. It answers any other error, from the
-// list or from either statement sent alone, and sends nothing after it: the savepoint did not
-// end, and embeddingProjectKeysFilled hands that error to its caller, which ends its search with
-// it.
+// simple protocol, as beginSearchScan sends its settings. It answers the list's error and sends
+// nothing after it: the savepoint did not end, and embeddingProjectKeysFilled hands that error to
+// its caller, which ends its search with it.
 func endEmbeddingProjectKeysFilledRead(ctx context.Context, tx pgx.Tx) error {
-	var refused *asof.RefusedError
-	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo+"; "+embeddingProjectKeysFilledRelease); !errors.As(err, &refused) {
-		return err
-	}
-	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo); err != nil {
-		return err
-	}
-	_, err := tx.Exec(ctx, embeddingProjectKeysFilledRelease)
+	_, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo+"; "+embeddingProjectKeysFilledRelease)
 	return err
 }
 

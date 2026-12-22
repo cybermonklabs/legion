@@ -23,16 +23,22 @@ const meaningVectorPrefixDistance = `v.embedding_prefix <=> subvector($9::vector
 
 // meaningVectorParams locates each arm's walked and exact project arrays and the shared no-project
 // flag in a statement. Arms register in meaningVectorArmKinds in their binding order. beforeFill
-// writes each arm's exact read over embeddings rather than meaning_vectors: until
+// writes each arm's exact read of the present over embeddings rather than meaning_vectors: until
 // meaning_vectors_fill has recorded itself done (meaningVectorsFilled), meaning_vectors lacks every
-// vector written before its migration (20261212052520). cut, a timestamptz literal, writes each arm
-// as a search at that past time reads it, and perProject walks each walked project alone to that
-// many windows (searchMeaningVectorArmAt); a statement of the present leaves both zero.
+// vector written before its migration (20261212052520); an exact read at a cut reads embeddings
+// either way. cut, a timestamptz literal, writes each arm as a search at that past time reads it,
+// and perProject walks each walked project alone to that many windows (searchMeaningVectorArmAt);
+// a statement of the present leaves both zero. labelled records that the embeddings project_key
+// fill has recorded itself done (embeddingProjectKeysFilledAtACut), so that an exact read at a cut
+// takes only the rows labelled with a project it reads; until then it also takes the rows labelled
+// with none, as a row stored before migration 20261109120000 may still be
+// (searchMeaningVectorArmAt).
 type meaningVectorParams struct {
 	first      int
 	beforeFill bool
 	cut        string
 	perProject int
+	labelled   bool
 }
 
 func (p meaningVectorParams) walked(arm *meaningVectorArmKind) int {
@@ -79,6 +85,12 @@ type meaningVectorArmKind struct {
 	// exact read and the read of no project, where the window's source row is e: the laterals that
 	// test the window's item at the cut once for each window, which atCut and selection read.
 	cutReads string
+	// projectAtCut is the project of a window's item at a cut, an expression over the window's
+	// source row e and its test (cutReads), which an exact read at a cut takes before the project_key
+	// fill is done (meaningVectorParams.labelled): a row labelled with no project is kept only where
+	// its item is of a project the read reads exactly. An arm that tests no item at a cut, as the
+	// parts' tests' arms do, leaves it empty and keeps each such row.
+	projectAtCut string
 }
 
 // meaningVectorNoProjectRead describes an exact read of windows that have no project partition.
@@ -122,6 +134,14 @@ func searchMeaningVectorArm(k *meaningVectorArmKind, window searchWindow, seen i
 // (walk_project). Without them the arm is the present's: one walk of every walked project under one
 // limit of meaningVectorWalkDepth.
 //
+// A search at a cut answers what it answered then, so every distance an arm at a cut keeps is its
+// window's full vector's, as main measures it. The walk and its halfvec rerank (walk_distance)
+// still choose what the walk hands up, and each window it hands up takes its distance from the
+// source row its probe already reads; the floor, the order and the limits read that distance. The
+// projects it reads exactly it reads from embeddings, each row its own source row, so no copy is
+// scanned and no row probed again; until the project_key fill is done (meaningVectorParams.labelled)
+// it also reads the rows labelled with no project whose item is of one of those projects.
+//
 // With exactWhenShort, a walk that hands up its whole limit is used as it is. A shorter one is
 // counted against the rows that qualify, at most one more than it handed up, which reads no vector:
 // where that count equals the walk's, the walk holds every qualifying row and is used; where it does
@@ -139,15 +159,23 @@ func searchMeaningVectorArmAt(k *meaningVectorArmKind, window searchWindow, seen
 		tests += `
      and ` + k.atCut(p.cut, credential)
 	}
-	source := meaningVectorSourceRead(k.kind, "$11", p.cut)
+	source := meaningVectorSourceRead(k.kind, "$11", p.cut, false)
+	walkSource, walkDistance, walkRank, rerank := source, `v.embedding <=> $9::vector::halfvec(1536) as distance`, "", "distance"
+	exactSource, cutRank := source, ""
+	if p.cut != "" {
+		walkSource, walkDistance, walkRank, rerank = meaningVectorSourceRead(k.kind, "$11", p.cut, true), `e.distance`,
+			`, v.embedding <=> $9::vector::halfvec(1536) as walk_distance`, "walk_distance"
+		exactSource, cutRank = `
+    cross join lateral (select v.id, v.covers) e`, ", null::float8 as walk_distance"
+	}
 	walkedProjects := searchParam(walked) + "::text[]"
 	exactProjects := "v.project_key = any(" + searchParam(exact) + "::text[])"
 	beforeFillProjects := "w.project_key = any(" + searchParam(exact) + "::text[])"
 	exactProject, noneProject := "", ""
 	walk := k.name + `_walk as materialized (
   select ` + k.selection + `,
-         v.embedding <=> $9::vector::halfvec(1536) as distance
-    from meaning_vectors v` + k.reads + source + `, q` + k.cutReads + `
+         ` + walkDistance + walkRank + `
+    from meaning_vectors v` + k.reads + walkSource + `, q` + k.cutReads + `
    where ` + meaningVectorGraphsGate + ` and v.project_key = any(` + walkedProjects + `) and v.kind = '` + k.kind + `' and v.model = $11` + tests + `
    order by ` + meaningVectorPrefixDistance + `
    limit ` + strconv.Itoa(meaningVectorWalkDepth) + `
@@ -167,7 +195,7 @@ func searchMeaningVectorArmAt(k *meaningVectorArmKind, window searchWindow, seen
   select ` + k.selection + `,
          v.distance` + project + `
     from (` + copies + `
-           order by distance) v` + k.reads + source + `, q` + k.cutReads + `
+           order by distance) v` + k.reads + exactSource + `, q` + k.cutReads + `
    where ` + where + tests + `
    order by v.distance
    ` + searchWindowLimit + `
@@ -175,12 +203,20 @@ func searchMeaningVectorArmAt(k *meaningVectorArmKind, window searchWindow, seen
 `
 	}
 	copiesOf := func(projects string) string {
+		if p.cut != "" {
+			return `select v.project_key, v.kind, v.id, v.model, v.covers, (v.embedding <=> $9::vector) + 0 as distance
+            from embeddings v
+           where ` + projects + ` and v.kind = '` + k.kind + `' and v.model = $11 and v.embedding is not null
+             and v.embedded_at <= ` + p.cut + ` and ` + meaningVectorTestNeutral("v.embedded_hash = v.content_hash")
+		}
 		return `select v.project_key, v.kind, v.id, v.owner_id, v.model, v.embedding <=> $9::vector::halfvec(1536) as distance
             from meaning_vectors v
            where ` + projects + ` and v.kind = '` + k.kind + `' and v.model = $11`
 	}
 	walkRows := k.name + "_walk"
 	walkedExactly := ""
+	// readExactly is the test that project, an expression, is one the exact read reads.
+	readExactly := func(project string) string { return project + " = any(" + searchParam(exact) + "::text[])" }
 	if p.perProject > 0 {
 		limit := strconv.Itoa(p.perProject)
 		short := k.name + "_short"
@@ -191,8 +227,8 @@ func searchMeaningVectorArmAt(k *meaningVectorArmKind, window searchWindow, seen
   select w.* from unnest(` + walkedProjects + `) walk_projects(project)
   cross join lateral (
     select ` + k.selection + `,
-           v.embedding <=> $9::vector::halfvec(1536) as distance, v.project_key as walk_project
-      from meaning_vectors v` + k.reads + source + `, q` + k.cutReads + `
+           ` + walkDistance + `, v.project_key as walk_project` + walkRank + `
+      from meaning_vectors v` + k.reads + walkSource + `, q` + k.cutReads + `
      where ` + meaningVectorGraphsGate + ` and v.project_key = walk_projects.project and v.project_key = any(` + walkedProjects + `)
        and v.kind = '` + k.kind + `' and v.model = $11` + tests + `
      order by ` + meaningVectorPrefixDistance + `
@@ -210,12 +246,13 @@ func searchMeaningVectorArmAt(k *meaningVectorArmKind, window searchWindow, seen
 ),
 `
 			walkRows = "(select * from " + k.name + "_walk where walk_project not in (select project from " + short + ")) walked"
-			// The projects a short walk leaves to the exact read are known only as it runs; naming the
-			// exact and walked projects too prunes meaning_vectors to their partitions as the
-			// statement is planned, so the exact read scans no other project's partition.
-			exactProjects = "(v.project_key = any(" + searchParam(exact) + "::text[] || " + walkedProjects + ") and (" + exactProjects +
-				" or v.project_key in (select project from " + short + ")))"
-			beforeFillProjects = "(" + beforeFillProjects + " or w.project_key in (select project from " + short + "))"
+			// The projects a short walk leaves to the exact read are known only as it runs. The exact
+			// read binds them with the exact projects as one array, computed once before it reads, so
+			// its index condition takes that array alone: a walked project whose walk was whole is not
+			// read again, and a project in no array is not read at all.
+			readProjects := "(" + searchParam(exact) + "::text[] || (select coalesce(array_agg(project), '{}') from " + short + "))"
+			exactProjects = "v.project_key = any(" + readProjects + ")"
+			readExactly = func(project string) string { return project + " = any(" + readProjects + ")" }
 		}
 		exactProject, noneProject = ", v.project_key as walk_project", ", null::text as walk_project"
 	} else if k.exactWhenShort {
@@ -226,25 +263,40 @@ func searchMeaningVectorArmAt(k *meaningVectorArmKind, window searchWindow, seen
      limit walked.n + 1) exact_scope) end as complete
     from (select count(*) as n from ` + k.name + `_walk) walked
 ),
-` + exactFrom(k.name+"_walk_exact", copiesOf("v.project_key = any("+walkedProjects+")"), "not (select complete from "+full+")", "")
+` + exactFrom(k.name+"_walk_exact", copiesOf("v.project_key = any("+walkedProjects+")"), "not (select complete from "+full+")", cutRank)
 		walkRows = "(select * from " + k.name + "_walk where (select complete from " + full + ")) walked"
 		walkedExactly = "\n   union all select * from " + k.name + "_walk_exact"
 	}
 	// The exact read orders the copies of the kind in the projects it reads by their full vector's
 	// distance: meaning_vectors' copies, or before the fill, the embeddings rows they are copied
-	// from, each with the owner and project meaning_vectors_sync would copy it under. The latter's
-	// distance is written with + 0, an expression no index serves, as the no-project read writes
-	// it: ordered by the bare distance, the planner may serve it with the kind's HNSW graph of
-	// embeddings, an approximate walk.
+	// from, each with the owner and project meaning_vectors_sync would copy it under, or at a cut
+	// the embeddings rows themselves (copiesOf). The embeddings rows' distance is written with + 0,
+	// an expression no index serves, as the no-project read writes it: ordered by the bare
+	// distance, the planner may serve it with the kind's HNSW graph of embeddings, an approximate
+	// walk.
 	copies := copiesOf(exactProjects)
-	if p.beforeFill {
+	if p.beforeFill && p.cut == "" {
 		copies = `select o.project_key, w.kind, w.id, o.owner_id, w.model, (w.embedding <=> $9::vector) + 0 as distance
             from embeddings w cross join lateral public.meaning_vectors_owner(w.kind, w.id) o
            where ` + beforeFillProjects + ` and w.kind = '` + k.kind + `' and w.model = $11
              and w.embedding is not null`
 	}
-	exactRead := exactFrom(k.name+"_exact", copies, "true", exactProject)
-	reads := "select * from (select * from " + walkRows + " order by distance " + searchWindowLimit + ") w\n   union all select * from " + k.name + "_exact" + walkedExactly
+	exactWhere := "true"
+	if p.cut != "" && !p.labelled {
+		// Until the project_key fill records itself done, a row stored before migration
+		// 20261109120000 may be labelled with no project, and only its item says which project it
+		// is of. The exact read takes those rows too, in a scan of their own beside the scan of its
+		// projects' rows, so each scan's index condition binds the kind and its labels, and the two
+		// read no row twice. It keeps a row labelled with none only where its item is of a project
+		// the read reads exactly, so a row of a walked project stays the walk's and a row of no
+		// project stays the read of no project's: each window is read by one read.
+		copies = copiesOf(exactProjects) + "\n           union all\n" + copiesOf("v.project_key is null")
+		if k.projectAtCut != "" {
+			exactWhere = "(v.project_key is not null or " + readExactly(k.projectAtCut) + ")"
+		}
+	}
+	exactRead := exactFrom(k.name+"_exact", copies, exactWhere, exactProject+cutRank)
+	reads := "select * from (select * from " + walkRows + " order by " + rerank + " " + searchWindowLimit + ") w\n   union all select * from " + k.name + "_exact" + walkedExactly
 	none := ""
 	noneAtCut := ""
 	if p.cut != "" {
@@ -253,7 +305,7 @@ func searchMeaningVectorArmAt(k *meaningVectorArmKind, window searchWindow, seen
 	if k.none != nil {
 		none = k.name + `_none as materialized (
   select ` + k.selection + `,
-         e.embedding <=> $9::vector as distance` + noneProject + `
+         e.embedding <=> $9::vector as distance` + noneProject + cutRank + `
     from embeddings e` + k.none.reads + `, q` + k.cutReads + `
    where ` + searchParam(noProject) + `::boolean and e.kind = '` + k.kind + `' and e.project_key is null
      and e.embedding is not null and e.model = $11
@@ -280,14 +332,20 @@ func meaningVectorTestNeutral(test string) string {
 }
 
 // meaningVectorSourceRead joins the current source row for the copy's kind, id and model, and at a
-// cut, a timestamptz literal, only a row embedded at or before it.
-func meaningVectorSourceRead(kind, model, cut string) string {
+// cut, a timestamptz literal, only a row embedded at or before it. distance adds that row's full
+// vector's distance from the query's, which an arm at a cut keeps for each window its walk hands up
+// (searchMeaningVectorArmAt).
+func meaningVectorSourceRead(kind, model, cut string, distance bool) string {
 	atCut := ""
 	if cut != "" {
 		atCut = " and e.embedded_at <= " + cut
 	}
+	columns := "e.id, e.covers"
+	if distance {
+		columns += ", e.embedding <=> $9::vector as distance"
+	}
 	return `
-    join lateral (select e.id, e.covers from embeddings e
+    join lateral (select ` + columns + ` from embeddings e
                    where e.kind = '` + kind + `' and e.id = v.id and e.embedding is not null and e.model = ` + model + atCut + `
                      and ` + meaningVectorTestNeutral("e.embedded_hash = e.content_hash") + `
                    limit 1) e on true`

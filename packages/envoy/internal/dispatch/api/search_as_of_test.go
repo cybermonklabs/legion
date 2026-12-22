@@ -616,6 +616,72 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 	}
 }
 
+// An issue search at a cut that names one project finds that project's issue and not a nearer one
+// of another project its reader may also read, which the search of every project finds. A set
+// that ranks issues but neither asks nor messages runs one meaning text for a search of every
+// project and of one (TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction counts it
+// so): its issue arm reads the projects each arm's arrays name, the walked and the exact ones
+// (meaningVectorParams), so the statement the scoped search sends names the project alone in
+// them.
+//
+// Control: that statement run with the project dropped from every arm's arrays no longer finds
+// the project's issue, so the arrays bound what the scoped read reads.
+func TestAnIssueSearchAtACutOfOneProjectReadsThatProjectAlone(t *testing.T) {
+	t.Parallel()
+	const project, other = "ISCA", "ISCB"
+	statements := &statementCounter{}
+	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: statements, cutStatementBound: pastTheRun}, project, "Rig the schooner", "The rigging plan.")
+	near := createInteractionIssue(t, w.handler, other, "Caulk the hull", "The caulking plan.").Key
+	w.settle(t)
+	windowOwedOwners(t, w.served.deps)
+	embedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds["issue"], w.issue, angledVector(0.7, 3))
+	embedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds["issue"], near, angledVector(0.9, 4))
+	processAllPending(t, w.database, w.embedder)
+	recordEmbeddingProjectKeyFill(t, w.database, true)
+	cut := w.cut(t)
+	w.fill(t, cut)
+
+	issues := func(scope url.Values) url.Values {
+		scope["q"], scope["kind"] = []string{searchAtCutQuery}, []string{"issue"}
+		return scope
+	}
+	if every := w.searchAt(t, issues(url.Values{}), cut); every.hit("issue", w.issue) == nil || every.hit("issue", near) == nil {
+		t.Fatalf("the issue search of every project at the cut misses %s or %s: %+v", w.issue, near, every.Results)
+	}
+	if scoped := w.searchAt(t, issues(url.Values{"project": {project}}), cut); scoped.hit("issue", w.issue) == nil || scoped.hit("issue", near) != nil {
+		t.Errorf("the issue search of %s at the cut answers %+v, want %s and not %s of %s", project, scoped.Results, w.issue, near, other)
+	}
+	sent := searchStatementSent(t, statements, w.handler,
+		withAsOf(t, "/api/v1/search/results?"+issues(url.Values{"project": {project}}).Encode(), cut), cut.String(), "meaning statements",
+		func(sql string) bool { return strings.Contains(sql, "meaning_issue_candidates") }, cutRoutedPageCheck(0))
+	reach := len(sent.Args) - (2*len(meaningVectorArmKinds) + 1)
+	var named []string
+	for at := reach; at < len(sent.Args)-1; at++ {
+		projects, ok := sent.Args[at].([]string)
+		if !ok {
+			t.Fatalf("the statement's argument $%d is %#v, want an arm's array of projects", at+1, sent.Args[at])
+		}
+		named = append(named, projects...)
+	}
+	if slices.Sort(named); !slices.Equal(slices.Compact(named), []string{project}) {
+		t.Fatalf("the arms' arrays of the issue search of %s at the cut name %v, want %s alone", project, named, project)
+	}
+	run := func(args []any) searchAnswer {
+		return searchAnswer{SearchResponse: cutReadResponse(t, w.database, explaintest.Statement{SQL: sent.SQL, Args: args}, 0)}
+	}
+	if read := run(sent.Args); read.hit("issue", w.issue) == nil || read.hit("issue", near) != nil {
+		t.Errorf("the statement the issue search of %s at the cut sent answers %+v, want %s and not %s", project, read.Results, w.issue, near)
+	}
+	dropped := slices.Clone(sent.Args)
+	for at := reach; at < len(dropped)-1; at++ {
+		dropped[at] = slices.DeleteFunc(slices.Clone(dropped[at].([]string)), func(name string) bool { return name == project })
+	}
+	if read := run(dropped); read.hit("issue", w.issue) != nil {
+		t.Errorf("the statement with %s dropped from every arm's arrays still finds %s: %+v, so the arrays do not bound the scoped read",
+			project, w.issue, read.Results)
+	}
+}
+
 // hiddenNodesIndex is the partial index of the graph_nodes rows refs.VisibleKind can refuse
 // (migration 20261207023303), which each set of hidden nodes of a meaning arm at a cut reads
 // (searchAsOfHiddenNode).

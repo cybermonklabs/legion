@@ -1333,13 +1333,9 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 // keyword statement at a cut, whose page read names it (searchPageAndTailReading) as the present
 // one's does (holdKeywordStatements), and embeddings for the meaning one (holdMeaningStatements).
 // Nothing a search at a cut reads before its statement reads either: the reach of the keyword
-// table (store.TextVersionsAt), the key lookup and the numnode check read neither.
-//
-// A meaning search naming the issue's project also reads the embeddings project_key fill's
-// progress first, inside a savepoint of the statement's own transaction and under the same bound
-// (embeddingProjectKeysFilled). The bound can end that read's SAVEPOINT, its ROLLBACK TO or its
-// RELEASE as well as the statement, which leaves the transaction aborted; the search still answers
-// the 503 that names the bound, not the aborted transaction's error.
+// table (store.TextVersionsAt), the key lookup, the numnode check and the record of the embeddings
+// project_key fill, which a meaning search at a cut reads before its transaction opens
+// (embeddingProjectKeysFilledAtACut), read neither.
 func TestSearchReportsAStatementAtACutTheServerEnded(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Quillmotor gearbox maintenance", "Routine upkeep notes."
@@ -1623,12 +1619,18 @@ func holdWaitingKeywordStatement(t *testing.T, answer *httptest.ResponseRecorder
 // meaning, and meaning naming the project, each with no filter, which ranks first, and narrowed by
 // its author, which reads whole. searchNoKind's six run through runSearch with that set and the
 // cut in their parameters and on their context, since no request names that set. Each search is
-// held to the one text it names, run once, and the test ends by requiring that each of the 184
+// held to the one text it names, run once, and the test ends by requiring that each of the 176
 // texts ran inside its bounded transaction. A set that names documents, comments or both and no
 // other kind, and searchNoKind, has no meaning arm at a cut, so its meaning searches run its
 // keyword statement with the query inlined, under the keyword bound: those four sets build four
-// texts each, the keyword statement and its inlined form, each ranking first and reading whole,
-// and the other 28 sets six each (28 × 6 + 4 × 4).
+// texts each, the keyword statement and its inlined form, each ranking first and reading whole. A
+// set that ranks issues but neither asks nor messages builds one meaning text for both scopes: the
+// issue arm at a cut is written the same for a search of every project and of one, which narrows
+// it by the reach's bound arrays and its test of $2 (searchAsOfMeaningBody), and only the ask and
+// message arms' item maps differ by scope (searchAsOfAsksOfProject, searchAsOfMessagesOfProject).
+// Those four sets build four texts each too, the meaning searches of both scopes running the same
+// text, and the other 24 sets six each (24 × 6 + 8 × 4). Every search of every set still runs, the
+// scoped ones included, and each text is held to its bounded transaction.
 func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
@@ -1669,7 +1671,7 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 			meaning := of.meaning && set|searchMeaningUnindexedKinds != searchNoKind
 			statement := searchAsOfKeywordQuery(versions, of.ranksFirst, set, of.meaning)
 			if meaning {
-				statement = searchAsOfMeaningQuery(versions, of.ranksFirst, set, false)
+				statement = searchAsOfMeaningQuery(versions, of.ranksFirst, set, false, true)
 			}
 			if meaning && of.scoped {
 				statement = searchAsOfMeaningScopedQuery(versions, of.ranksFirst, set, false)
@@ -1685,10 +1687,15 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 	// statement_timeout setting of its own.
 	texts := map[string]struct{ name, bound string }{}
 	want := 0
+	postArms := searchKinds(1<<searchAskKind | 1<<searchMessageKind)
 	for set := range searchKinds(sets) {
-		if set|searchMeaningUnindexedKinds == searchNoKind {
+		switch {
+		case set|searchMeaningUnindexedKinds == searchNoKind:
 			want += 4
-		} else {
+		case set&postArms == postArms:
+			// Issues alone of the vector arms' kinds: one meaning text serves both scopes.
+			want += 4
+		default:
 			want += len(readings)
 		}
 		for index, of := range readings {
@@ -2365,7 +2372,7 @@ func TestASearchAtACutKeepsItsSplitOnAServerThatHedges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bind the keyword statement to the cut: %v", err)
 	}
-	meaningAtTheCut, err := asof.Bind(searchAsOfMeaningQuery(versions, true, searchKinds(0), false), cut)
+	meaningAtTheCut, err := asof.Bind(searchAsOfMeaningQuery(versions, true, searchKinds(0), false, false), cut)
 	if err != nil {
 		t.Fatalf("bind the meaning statement to the cut: %v", err)
 	}
