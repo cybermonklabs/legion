@@ -521,7 +521,7 @@ with_tools_test(
 # Job test-x86_64: "Vet envoy for darwin, its tagged tests included", as the step runs it
 # (bazel/go/defs.bzl, go_vet_darwin). Its GOCACHE is LEGION_DARWIN_VET_GOCACHE, which the leg sets
 # after restoring go-envoy-darwin-vet, else the unit's own (--test_env=GOCACHE).
-# exclusive: its go vet compiles the module's packages for darwin several at once, the dispatch
+# exclusive-if-local: its go vet compiles the module's packages for darwin several at once, the dispatch
 # API's among them, and held 11.5 GB in two compiles in a test-x86_64 leg, so it runs alone, as
 # //packages/envoy/infra:go_vet_darwin does.
 # deadline: over a line below internal/dispatch/api, the two tag sets took 243.3 s and 251.5 s on
@@ -537,7 +537,8 @@ go_vet_darwin(
     name = "go_vet_darwin",
     deadline = 1800,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
 )
@@ -561,8 +562,8 @@ sh_binary(
 
 # resources and cpu, as go_vet_modellive_agentloop's: its go vet's compiles held 6,421 MB at once
 # (run 50592398535's test-arm64 (2), 06:54:48Z; 5,506 MB in one compile in run 50601219288's
-# test-arm64 (11), where the leg's load reached 30 on 4 CPUs), with margin. Not exclusive: Bazel
-# runs exclusive tests after all the others, so its 9.5 minutes would be its leg's serial tail.
+# test-arm64 (11), where the leg's load reached 30 on 4 CPUs), with margin. Not exclusive-if-local:
+# Bazel runs those tests after all the others, so its 9.5 minutes would be its leg's serial tail.
 # keep
 with_tools_test(
     name = "go_vet_linux",
@@ -591,14 +592,17 @@ with_tools_test(
 # linux, once for each tag set .github/scripts/go_build_tags.py prints, in one test that loops over
 # them with one build cache, so the packages the sets share compile once. bazel/go/defs.bzl
 # (go_code_rules_vet) says how it runs and why from an empty build cache.
-# exclusive: its go vet compiles the module's packages several at once, the dispatch API's among
+# exclusive-if-local: its go vet compiles the module's packages several at once, the dispatch API's among
 # them, as go_vet_darwin's does, whose compiles held 11.5 GB at once in a leg (its comment above),
 # so it runs alone.
 # keep
 go_code_rules_vet(
     name = "code_rules_vet",
     command = ":go_vet_command",
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # The module's Go files for gofmt: every *.go file of :tree, test files and testdata among them,
@@ -695,6 +699,25 @@ step_test(
     ],
 )
 
+# keep
+harness_test(
+    name = "github_verdict_probe_test",
+    timeout = "moderate",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/testdata/merge-verdict",
+        "github-probe_test",
+    ],
+    data = [
+        "testdata/merge-verdict/github-probe.py",
+        "testdata/merge-verdict/github-probe.sh",
+        "testdata/merge-verdict/github-probe_test.py",
+        "testdata/merge-verdict/github_probe_fixture.py",
+        "testdata/merge-verdict/github_probe_http_fixture.py",
+        "testdata/merge-verdict/github_probe_live.py",
+    ],
+)
+
 # Job test-x86_64: the check that envoy-dispatch links every package that declares an operating
 # limit, run from the root: .github/scripts/check-operating-limits-linked.sh, which lists
 # the tracked operating_limits.go files with git and the packages ./cmd/dispatch links with the host
@@ -722,7 +745,9 @@ step_test(
 # (scripts/squawk-migrations-check.sh): .github/scripts/squawk-migrations.sh over the migrations
 # added since the base, the commit the change lands onto (LEGION_BASE_SHA), with Squawk's image of
 # .github/ci-images.yaml run through Docker, within a 3-minute deadline. x86_64: the image is
-# published for linux/amd64 alone.
+# published for linux/amd64 alone. It lists the added files with git over every migrations/
+# directory of packages/envoy outside testdata/; its data are the two there, Dispatch's and the
+# broker's, so a store with a migrations/ directory of its own adds that directory here.
 # keep
 step_test(
     name = "squawk_migrations",
@@ -732,10 +757,11 @@ step_test(
         "$${LEGION_BASE_SHA}",
     ],
     data = [
-        ":tree",
         "//:.github/ci-images.yaml",
         "//:.squawk.toml",
         "//.github/scripts:squawk-migrations.sh",
+        "//packages/envoy/internal/cipher/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//packages/envoy/scripts:squawk-migrations-check.sh",
     ],
     deadline = 180,
@@ -749,8 +775,10 @@ step_test(
 
 # Job test-x86_64: the check that no migration a database may have run is edited without its
 # replaces line, run from the root: the edited-migrations command with `--base`, the commit
-# the change lands onto (LEGION_BASE_SHA), which reads the migrations at that commit and in the tree
-# through git. `env` runs the command by its runfiles path, which checkout.sh expands.
+# the change lands onto (LEGION_BASE_SHA), which reads the migrations at that commit through git
+# and the tree's from the checkout. `env` runs the command by its runfiles path, which checkout.sh
+# expands. Its data are the three directories it compares (the stores of its main.go): Dispatch's
+# and the broker's migrations and the event store's schema.
 # keep
 step_test(
     name = "edited_migrations",
@@ -761,7 +789,9 @@ step_test(
         "$${LEGION_BASE_SHA}",
     ],
     data = [
-        ":tree",
+        "//packages/envoy/internal/cipher/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/telemetry:files_schema_all",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
     ],
     env_inherit = ["LEGION_BASE_SHA"],
@@ -802,7 +832,7 @@ static_binaries(
     binaries = {
         "//packages/envoy/cmd/cipherd": "broker",
         "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
-        "//packages/envoy/cmd/dispatch": "dispatch",
+        "//packages/envoy/cmd/dispatch:dispatch_test_plain": "dispatch",
         "//packages/envoy/internal/cipher/ciphertest/requestseed": "requestseed",
         "//packages/envoy/internal/dispatch/store/cmd/connections": "connections",
         "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
@@ -829,7 +859,7 @@ static_binaries(
         "//packages/envoy/cmd/cipherd": "cipherd",
         "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
         "//packages/envoy/cmd/dev-proxy-stands": "dev-proxy-stands",
-        "//packages/envoy/cmd/dispatch": "dispatch",
+        "//packages/envoy/cmd/dispatch:dispatch_test_plain": "dispatch",
         "//packages/envoy/cmd/listener": "listener",
         "//packages/envoy/cmd/spec-check": "spec-check",
         "//packages/envoy/internal/testnats/cmd/calloutd": "calloutd",
@@ -885,12 +915,16 @@ filegroup(
 )
 
 # The compose files of the deploy, which the harnesses of deploy/scripts copy and resolve
-# (//packages/envoy/deploy/scripts:autodeploy_test, :up_dispatch_test).
+# (//packages/envoy/deploy/scripts:autodeploy_test, :up_dispatch_test), and the listener's tests
+# read the single-node file of (cmd/listener's single_node_compose_test.go).
 # keep
 filegroup(
     name = "deploy_compose",
     srcs = glob(["deploy/compose/**"]),
-    visibility = ["//packages/envoy/deploy/scripts:__pkg__"],
+    visibility = [
+        "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/deploy/scripts:__pkg__",
+    ],
 )
 
 # The Go sources a test of another package builds with the host go in this module
