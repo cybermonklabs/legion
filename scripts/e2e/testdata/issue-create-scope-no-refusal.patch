@@ -1,6 +1,7 @@
 --- a/packages/envoy/internal/dispatch/api/issue_create.go
 +++ b/packages/envoy/internal/dispatch/api/issue_create.go
-@@ -114,8 +114,3 @@
+@@ -113,11 +113,6 @@
+ 		writeError(w, r, apicode.RoleHolderForbidden, "only the proven project daemon can create an outage")
  		return
  	}
 -	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project,
@@ -9,3 +10,5 @@
 -		return
 -	}
  	actor := caller.actor
+ 	waits, err := resolveIssueWaits(input.waits)
+ 	if err != nil {

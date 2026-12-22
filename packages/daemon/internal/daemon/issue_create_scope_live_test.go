@@ -330,8 +330,10 @@ func (f *issueCreateLive) scopeSelect(t *testing.T, control bool) {
 		var count int
 		if err := f.r.st.Pool().QueryRow(ctx, `select count(*) from sub_workflows s join plan_tasks p
 			on p.issue=s.issue and p.generation=s.generation and p.task=s.task
-			where s.issue=$1 and s.child=$2 and s.view and s.task=$3 and s.version=1
-			and s.revision>0 and p.owner='architect'`, f.issue, child, task).Scan(&count); err != nil {
+			join issue_plans v on v.issue=p.issue and v.generation=p.generation and v.version=p.plan_version
+			where s.issue=$1 and s.child=$2 and s.view and s.task=$3 and s.revision>0
+			and s.owner='architect' and p.owner=s.owner and p.block_id<>''
+			and v.version=1 and v.artifact_id=$4 and v.given_by=$5`, f.issue, child, task, made.Artifact.ID, f.architect).Scan(&count); err != nil {
 			t.Fatal(err)
 		}
 		return count == 1
