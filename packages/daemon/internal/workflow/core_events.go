@@ -79,6 +79,8 @@ type CoreEvents interface {
 	// one done task no other done task needs. It writes nothing where a task is named, outside
 	// verifying, for a run with no plan rows, and where more than one task fits.
 	NameVerifyingTask(ctx context.Context, tx pgx.Tx, issue string) error
+	// SelectMergeEntry selects and saves the consume for an engine-written move into merging.
+	SelectMergeEntry(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, startsMerger bool) (coreworkflow.SignOffCredit, coreworkflow.RetroBesideMerge, error)
 }
 
 // OwedStartFinished tells the workflow core that the fact finished unrun start, an outbox row that

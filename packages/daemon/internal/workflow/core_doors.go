@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -119,8 +120,8 @@ func agentWaitEffectOf(owed record.ObligationRef) int64 {
 // made of that wait once the agent was free (its agent_available), and its opening generation. Only
 // a step waits for its agent, so the role is the role of a step place. fresh, the held start's Fresh
 // (a retry's fresh session kept through the wait), starts the claim in a session of its own. A
-// merger's start the owner's sign-off was owed carries that mark as the wait kept it
-// (record.WaitedStart.AfterSignOff), read once from the row and taken nowhere else.
+// merger's start carries the credit kept by its original wait. The actual start logs an unproved
+// reason from the saved payload, without reading the sign-off again.
 func (e *Engine) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, role claim.Role, owed record.ObligationRef,
 	obligationGeneration uint64, fresh bool,
 ) error {
@@ -198,8 +199,8 @@ func (e *Engine) MergeCannotLand(ctx context.Context, tx pgx.Tx, issue record.Is
 }
 
 // CloseHeld says whether a merge of issue GitHub already made waits in merging rather than closing
-// at the move into merging, as startMove reads it: a link of the issue's set holds its close
-// (setHolds), or this process's boot has not yet taken the links of the running issues (awaitsBoot).
+// at the move into merging: a link of the issue's set holds its close (setHolds), or this process's
+// boot has not yet taken the links of the running issues (awaitsBoot).
 func (e *Engine) CloseHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
 	if err != nil || len(holds) > 0 {
@@ -219,20 +220,12 @@ func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return e.tellHolds(ctx, tx, issue, holds)
 }
 
-// EnterStep moves task id of issue into place, the place the workflow core chose, whose phase is
-// to, through the engine's own move (arrive, then startMove), which every mover shares: the task's
-// move, the Dispatch status, the issue's write and its marks; the waits the move ends, the clear of
-// the starting role's handoff, the start of the step with the sign-off mark and owed, the core's
-// owe_task effect it carries out; the retro beside the merge, the news, the merge forward and the
-// take of a merge already made. It enters place and no other: the move's own place is the core's.
-// The end of the run the task left is the core's too (its end_step): arrive's naming of that end
-// is put back as the core left it. handoff is the report of the step that ended, movedBack whether
-// the move went back and reason its reason; agentWaitSince is StartStep's. The core tells the move's
-// notices itself, so the move tells none. It answers whether it started the step: where the
-// deployment no longer defines the role or model of the step at place, the move stands and nothing
-// of the step's start runs (refuseLostStart), so its obligation stays open.
+// EnterStep writes a move the core chose and carries its selected start and entry work. The core's
+// end_step names the run that ended, so this door writes the move without replacing that end.
+// Where the deployment no longer defines the role or model, the move stands but the start does not.
 func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, place record.TaskPlace, to phase.Phase,
 	handoff record.PhaseRow, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time,
+	credit coreworkflow.SignOffCredit, retro coreworkflow.RetroBesideMerge, clear record.SignOff,
 ) (bool, error) {
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
@@ -247,18 +240,9 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	if err != nil {
 		return false, err
 	}
-	left, standing := standingStep(s)
-	at := runAt{issue: issue.Key, generation: issue.Generation, place: left.place}
-	named, wasNamed := runs.ends[at]
-	from, _, err := e.arrive(ctx, tx, &s, coreTrigger(s.at(), handoff, movedBack), to, place, nil, handoff, pr, reason)
+	from, _, err := e.writeArrival(ctx, tx, &s, coreTrigger(s.at(), handoff, movedBack), to, place, nil, reason)
 	if err != nil {
 		return false, err
-	}
-	switch {
-	case standing && wasNamed:
-		runs.ends[at] = named
-	case standing:
-		delete(runs.ends, at)
 	}
 	if s.walk.Place != place {
 		return false, fmt.Errorf("enter task %s of %s at %v: the engine's move left it at %v", id, issue.Key, place, s.walk.Place)
@@ -267,11 +251,12 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 		return false, e.refuseLostStart(ctx, tx, issue, id, s, why, lost, owed, obligationGeneration)
 	}
 	m := owedStartMarks(owed, obligationGeneration)
-	move := moveStart{into: to, role: s.walk.endingRole(to), pull: pull, owedEffect: m.owedEffect, obligation: m.obligation,
+	move := entryStart{into: to, role: s.walk.endingRole(to), pull: pull, owedEffect: m.owedEffect, obligation: m.obligation,
+		entry:                mergeEntryWrites{credit: credit, retro: retro, clear: clear},
 		obligationGeneration: m.obligationGeneration,
 		start: record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: withCarried(reason, runs.carried[issue.Key+"/"+id]),
 			StepWaitFrom: from, StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}}
-	return true, e.startMove(ctx, tx, s, pr, move)
+	return true, e.writeEntryStart(ctx, tx, s, pr, move)
 }
 
 // coreTrigger is the trigger of the engine's table a move the core chose names in the engine's

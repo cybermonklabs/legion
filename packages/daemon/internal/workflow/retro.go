@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -138,7 +139,7 @@ const (
 // (giveRetroBesideMerge), whose task says so (retroBesideMergeTask). linkHolds marks a retro beside
 // the merge whose move into merging found its merge made while a link of the issue's set holds its
 // close, or while this process's boot has not yet taken the running issues' links (AwaitBoot), so
-// the move started the merger (startMove). retroRun is the latest run of the retro's step, read
+// the move started the merger. retroRun is the latest run of the retro's step, read
 // once by retroAtClose, where it is of the plan's run: the run whose pull request a queued
 // retro's task names (taskPullRequest), the zero ref for none.
 type retroClosePlan struct {
@@ -457,33 +458,34 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return e.enqueue(ctx, tx, issue.Key, start)
 }
 
-// giveRetroBesideMerge gives the implementer the retro of the run of s's issue as a task of no
-// phase, in the move that put s's task, the task that merges, into merging on a run of the retro
-// beside the merge (Walk.RetroBesideMerge), where that move is the pass of its task's last step,
-// after the merger's start, or the release of a parent held before its merge and its retro
-// (StartHeldRetro). linkHolds is that the move found its merge made while a link of the issue's
-// set holds its close, or before this process's boot has taken the links of the running issues
-// (AwaitBoot), and so started the merger (startMove). It runs as the retro after a close
-// runs (openRetroOn), on the run's record (record.RunRetro), with the issue still in the workflow,
-// and moves no work back and holds neither the merge nor the close: the close keeps an open
-// retro's agent and its session (retroAtClose, keptRetroAgents, beginLinger), and its report ends
-// it (retroReported).
-//
-// A run has one retro (record.RunRetro): its first pass of the last step opens it, owed, with its
-// step row and its bound. A retro that already opened on the run — ended by its report, its bound
-// or the merger's return, or still open — gets nothing: the next pass of the last step starts the
-// merger alone and opens no second retro.
-func (e *Engine) giveRetroBesideMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, linkHolds bool) error {
-	issue := s.issue
-	key := retroKeyOf(s)
-	run, err := e.store.RetroOfTask(ctx, tx, key)
+// WriteEntryRetro writes a core-selected retro that did not accompany a move writer.
+func (e *Engine) WriteEntryRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, retro coreworkflow.RetroBesideMerge) error {
+	s, err := e.scopeOf(ctx, tx, issue, retro.Task)
 	if err != nil {
 		return err
 	}
-	if run != nil && run.AfterClose() {
-		e.logOnCommit(ctx, "workflow: the retro beside the merge of the run already opened; the move into merging gives it nothing", "issue", issue.Key,
-			"run", run.Generation, "outcome", run.Outcome, "endedBy", run.EndedBy)
-		return nil
+	pull, err := e.startPull(ctx, tx, s, taskPull{})
+	if err != nil {
+		return err
+	}
+	linkHolds := false
+	if mergeClosesAtMove(pull.row, phase.Merging) {
+		linkHolds, err = e.CloseHeld(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+	}
+	return e.giveRetroBesideMerge(ctx, tx, s, retro, pull.row, linkHolds)
+}
+
+// giveRetroBesideMerge writes the retro the core selected. OpenTaskRetro rejects a second opening
+// of the same task's retro, including an ended one.
+func (e *Engine) giveRetroBesideMerge(ctx context.Context, tx pgx.Tx, s TaskScope, retro coreworkflow.RetroBesideMerge, pr *record.PullRequest, linkHolds bool) error {
+	issue := s.issue
+	key := retroKeyOf(s)
+	if retro.Task != s.walk.Task || retro.Generation != int64(issue.Generation) ||
+		retro.Place < 1 || retro.Place > int64(len(s.walk.Line)) || s.walk.Line[retro.Place-1] != phase.Merging {
+		return fmt.Errorf("write retro beside the merge of task %s of %s: the selected entry does not match: %+v", s.walk.Task, issue.Key, retro)
 	}
 	role, agent, err := e.retroAgent(ctx, tx, s)
 	if err != nil {

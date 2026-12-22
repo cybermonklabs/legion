@@ -195,7 +195,7 @@ func TestEachMergingTaskKeepsOneRetroThroughMergeRetry(t *testing.T) {
 
 	// Supply the merge decisions directly so the old singleton merge gate cannot mask the
 	// retro regression. B's merge was already made; it owes no merger run.
-	openRetro := func(task string, pr *record.PullRequest) {
+	openRetro := func(task string) {
 		t.Helper()
 		factTx(t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
 			issue, err := r.engine.store.Issue(ctx, tx, key)
@@ -205,19 +205,19 @@ func TestEachMergingTaskKeepsOneRetroThroughMergeRetry(t *testing.T) {
 			if issue == nil {
 				return fmt.Errorf("the retro fixture holds no issue %s", key)
 			}
-			s, err := r.engine.scopeOf(ctx, tx, *issue, task)
+			_, retro, err := r.engine.coreEvents.SelectMergeEntry(ctx, tx, *issue, task, false)
 			if err != nil {
 				return err
 			}
-			return r.engine.giveRetroBesideMerge(ctx, tx, s, pr, false)
+			return r.engine.WriteEntryRetro(ctx, tx, *issue, retro)
 		})
 	}
 	mark := lastOutboxID(t, r.pool)
 	startA := r.engine.now()
-	openRetro("a", &prA)
+	openRetro("a")
 	r.at(time.Minute)
 	startB := r.engine.now()
-	openRetro("b", &prB)
+	openRetro("b")
 	starts := supervisesSince(t, r.pool, key, mark)
 	retros := retroStartsOf(starts)
 	if len(retros) != 2 || retros[0].PlanTask != "a" || retros[1].PlanTask != "b" {
@@ -239,7 +239,7 @@ func TestEachMergingTaskKeepsOneRetroThroughMergeRetry(t *testing.T) {
 	}
 	mergerMark := lastOutboxID(t, r.pool)
 	onTask(t, r.pool, r.engine, key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		return r.engine.startMove(ctx, tx, s, &prA, moveStart{into: phase.Merging, role: claim.RoleMerger, pull: decidedPull(&prA)})
+		return r.engine.writeEntryStart(ctx, tx, s, &prA, entryStart{into: phase.Merging, role: claim.RoleMerger, pull: decidedPull(&prA)})
 	})
 	first := supervisesSince(t, r.pool, key, mergerMark)
 	if mergers := phaseStartsOf(first, phase.Merging); len(mergers) != 1 || mergers[0].PlanTask != "a" || mergers[0].Role != claim.RoleMerger {
@@ -326,4 +326,107 @@ func TestEachMergingTaskKeepsOneRetroThroughMergeRetry(t *testing.T) {
 	if got := retroFacts(generation); !slices.Equal(got, want) {
 		t.Errorf("carrying the run changed the original retros to %+v, want %+v", got, want)
 	}
+}
+
+// A busy merger's entry consumes the input mark and opens the entering task's retro now, but
+// logs unproved credit only when a new engine actually starts the saved work.
+func TestABusyMergeEntryKeepsItsUnprovedReasonUntilTheSavedStart(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine, logged := loggedEngine()
+	root := stepRoot(t, pool, phase.Accepting)
+	key, generation := root.Key, root.Generation
+	merge := record.TaskPlace{Kind: record.PlaceMerge}
+	steps := []string{"implementer", "acceptance:owner"}
+	seedTasks(t, pool, key, generation,
+		planTask{id: "a", needs: []string{"b"}, steps: steps, agents: []claim.Agent{"implementer", ""}, state: record.TaskRunning, place: merge},
+		planTask{id: "b", steps: steps, agents: []claim.Agent{"implementer-2", ""}, state: record.TaskRunning, place: stepPlace(2)})
+	const reason = "the earlier records do not prove this sign-off"
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `update plan_tasks set merges = true where issue = $1 and generation = $2 and task = 'b'`, key, int64(generation)); err != nil {
+			return err
+		}
+		return engine.store.MarkRunStarted(t.Context(), tx, key, generation, root.Tree, engine.now(), true)
+	})
+	branchA, branchB := claim.IssueBranch(key), claim.IssueBranch(key)+".b"
+	seedTaskBranch(t, pool, key, "a", branchA)
+	seedTaskBranch(t, pool, key, "b", branchB)
+	seedPR(t, pool, record.PullRequest{Issue: key, Repo: root.GitHubRepo, Number: 42, Branch: branchA, HeadSHA: "head-a", Base: "main", State: record.PullRequestOpen})
+	seedPR(t, pool, record.PullRequest{Issue: key, Repo: root.GitHubRepo, Number: 45, Branch: branchB, HeadSHA: "head-b", Base: "main", State: record.PullRequestOpen})
+	onTask(t, pool, engine, key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		return engine.writeEntryStart(ctx, tx, s, nil, entryStart{into: phase.Merging, role: claim.RoleMerger, entry: mergeEntryWrites{selectEntry: true}})
+	})
+	if got := phaseStartsOf(supervisesSince(t, pool, key, 0), phase.Merging); len(got) != 1 || got[0].PlanTask != "a" || got[0].AfterSignOff {
+		t.Fatalf("before b's entry, starts = %+v; want only a's merger with no credit", got)
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		// PostgreSQL keeps this microsecond, which the core's projected time does not.
+		_, err := tx.Exec(t.Context(), `insert into step_sign_offs (issue, generation, task, kind, place, signed_at, unproved)
+			values ($1, $2, 'b', 'step', 2, $3, $4)`, key, int64(generation), engine.now().Truncate(time.Millisecond).Add(time.Microsecond), reason)
+		return err
+	})
+	mark := lastOutboxID(t, pool)
+	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.coreEvents.Settle(ctx, tx, key, "busy-merge-entry")
+	})
+	readB := func(e *Engine, check func(record.PlanTask, []record.SignOff)) {
+		t.Helper()
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			stored, err := e.store.Plan(t.Context(), tx, key, generation)
+			if err != nil {
+				return err
+			}
+			b, ok := stored.TaskOf("b")
+			if !ok {
+				t.Fatal("task b disappeared")
+			}
+			marks, err := record.SignOffsOf(t.Context(), tx, key)
+			if err != nil {
+				return err
+			}
+			check(b, marks)
+			return nil
+		})
+	}
+	readB(engine, func(b record.PlanTask, marks []record.SignOff) {
+		if b.Place != merge || b.StepWait != record.StepWaitAgent || b.StartPull.Number != 45 ||
+			b.SignOffUnproved != reason || b.AfterSignOff || len(marks) != 0 {
+			t.Fatalf("entry left b at %v waiting %q with start %+v and marks %+v; want the original saved start and no mark", b.Place, b.StepWait, b.WaitedStart, marks)
+		}
+	})
+	starts := supervisesSince(t, pool, key, mark)
+	if mergers, retros := phaseStartsOf(starts, phase.Merging), retroStartsOf(starts); len(mergers) != 0 ||
+		len(retros) != 1 || retros[0].PlanTask != "b" || !strings.Contains(retros[0].Task, "#45") {
+		t.Fatalf("while a occupies the merger: mergers %+v, retros %+v; want only b's retro on #45", mergers, retros)
+	}
+	if strings.Contains(logged.String(), UnprovedStartLine) {
+		t.Fatal("the busy entry logged credit before the saved start")
+	}
+
+	reloaded, afterBoot := loggedEngine()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		id := storedTaskID(t, tx, reloaded.store, key, generation, "a")
+		return reloaded.store.MoveTask(t.Context(), tx, id, merge, record.TaskDone)
+	})
+	wake := func() {
+		factTx(t, pool, reloaded, func(ctx context.Context, tx pgx.Tx) error {
+			return reloaded.coreEvents.AgentAvailable(ctx, tx, key, "release-b")
+		})
+	}
+	releaseMark := lastOutboxID(t, pool)
+	wake()
+	wake()
+	starts = supervisesSince(t, pool, key, releaseMark)
+	if mergers, retros := phaseStartsOf(starts, phase.Merging), retroStartsOf(starts); len(mergers) != 1 ||
+		mergers[0].PlanTask != "b" || mergers[0].AfterSignOff || !strings.Contains(mergers[0].Task, "#45") || len(retros) != 0 {
+		t.Fatalf("release: mergers %+v, retros %+v; want b's saved start once without proved credit or a second retro", mergers, retros)
+	}
+	if logs := afterBoot.String(); strings.Count(logs, UnprovedStartLine) != 1 || !strings.Contains(logs, reason) {
+		t.Fatalf("release log = %q; want the saved reason once", logs)
+	}
+	readB(reloaded, func(b record.PlanTask, marks []record.SignOff) {
+		if b.StepWait != record.StepWaitNone || b.SignOffUnproved != "" || len(marks) != 0 {
+			t.Fatalf("after release b kept %+v, wait %q, and marks %+v; want the original start spent", b.WaitedStart, b.StepWait, marks)
+		}
+	})
 }

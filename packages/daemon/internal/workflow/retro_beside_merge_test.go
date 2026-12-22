@@ -63,8 +63,7 @@ func readOnlyWalk(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) 
 // that the retro holds neither the merge nor the close, and the merger's task names the retro beside
 // the merge and no wait for it (waitForTheRetro). It answers the merger's start and the retro's.
 // The two rows come in the order the fact makes them: a merger's start the workflow core owes at
-// the move is written there, before the retro's, and one the engine hands the core (a sign-off's
-// move, startMove) is written at the fact's settle, after it, so no order is read.
+// the move is written before the retro, including when the core decides a handed start at settle.
 func assertMergerBesideTheRetro(t *testing.T, pool *pgxpool.Pool, key string, run uint64, mark int64) (merger, retro record.SuperviseRequest) {
 	t.Helper()
 	supervises := supervisesSince(t, pool, key, mark)

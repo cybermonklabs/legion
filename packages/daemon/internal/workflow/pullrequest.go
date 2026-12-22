@@ -926,9 +926,9 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // or the upgrade's data move, since the merge is the one fact GitHub never sends again. A merge
 // before merging is the architect's to act on, as the shipped daemon routes it: it is told, and
 // the merge is taken once the issue reaches merging
-// (transition, through startMove). So is a merge while a parent is held from merging for its
+// through the entry writer. So is a merge while a parent is held from merging for its
 // children, which awaits no merge (it stands at its retro): the release of that hold moves it into
-// merging, which takes the merge (StartHeldRetro, through startMove). A merge into another Legion
+// merging, which takes the merge (StartHeldRetro). A merge into another Legion
 // issue's branch (OtherIssueBase) is no merge of the issue: it records the pull
 // request merged with that decision (record.PullRequest.MergedIntoIssueBase), writes no merge
 // snapshot, and tells the owning architect once (otherIssueBaseReason). The merge there of a pull
@@ -1179,6 +1179,7 @@ func markMerged(pr *record.PullRequest, fact intake.PullRequestMerged) {
 	pr.State, pr.MergeSHA, pr.MergedAt = record.PullRequestMerged, fact.MergeSHA, fact.MergedAt
 	pr.ConflictingHead, pr.ConflictRead = "", nil
 }
+
 // basePullRequestRow is the own pull request of issue key on its branch under repo, open, merged
 // or closed.
 func (e *Engine) basePullRequestRow(ctx context.Context, tx pgx.Tx, repo, key, branch string) (*record.PullRequest, error) {
@@ -1867,6 +1868,7 @@ func (e *Engine) reopenLeftRow(ctx context.Context, tx pgx.Tx, fact intake.PullR
 		"issue", left.Issue, "issueRepo", issue.Repo, "pullRequest", prName(left.Repo, left.Number))
 	return nil
 }
+
 // earlierRunChange applies to pr, a pull request whose merge or close (what: "merged" or "closed")
 // GitHub made at made, the rule of a pull request that GitHub merged or closed before the run of
 // its issue began, which is no part of that run (dispatch://INFRA-5910 D6, decision

@@ -332,8 +332,9 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		if err != nil {
 			return err
 		}
-		// pr judges the input's ended work. startMove chooses the new run's pull request.
-		if err := e.startMove(ctx, tx, back, pr, moveStart{into: to, role: claim.Role(step.Role),
+		// pr judges the input's ended work. The entry writer selects the new run's pull request.
+		if err := e.writeEntryStart(ctx, tx, back, pr, entryStart{into: to, role: claim.Role(step.Role),
+			entry: mergeEntryWrites{selectEntry: from != to},
 			start: record.WaitedStart{StepWaitFrom: from, StartMovedBack: true, StartReport: startReport(s.issue, report.row, priorReportsOf(back.walk)), StartReason: why}}); err != nil {
 			return err
 		}

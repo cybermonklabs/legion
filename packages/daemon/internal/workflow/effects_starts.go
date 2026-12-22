@@ -33,7 +33,7 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 
 // startWith starts what a move of issue into the phase it now stands in starts, from being the
 // phase the move left, with marks, its caller's beside the round's sentences every start of a step
-// carries (startMarks.roundNamed). Its callers are startMove, for the transition and the release of
+// carries (startMarks.roundNamed). Its callers include the entry writer for a move or the release of
 // a retro held for children (StartHeldRetro), and, through start with no mark, the return out of
 // awaiting_children (ReturnFromChildren), the start of each ready task at its first step
 // (startReady), the start again of a stopped task there (startAtFirstStep) and the start the
@@ -46,8 +46,8 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 // was given for that entry and answers the text the worker is sent: work with the daemon's
 // decorations of a send, the base-merge sentence of a testing task of a parent and the reviewer's
 // round sentences. Its start carries the mark that what it sends, the task enter stored, holds
-// the round's sentences already (startMarks.roundNamed), and, from startMove alone, the mark of
-// the owner's sign-off; no other, a fresh session among them: the operator's
+// the round's sentences already (startMarks.roundNamed), and the owner's sign-off only on the
+// original merger start. A fresh session is independent of that credit: the operator's
 // `legion claims retry --fresh-session` reaches a retry of a held phase (restart) and never a
 // transition's start.
 // begun says how the entry is raised, from the phase the move into that phase left
@@ -86,7 +86,7 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 // start the core owed (its owe_task's obligation, startMarks.owedEffect) is not judged again: it
 // ends the wait its row records and any start of it this fact still holds for the core, and starts.
 // A start waiting for its join queues that join first.
-// The merge never waits for an agent, so its sign-off mark is never lost in this queue.
+// A merger that waits keeps its sign-off credit with its saved start.
 //
 // The start names the person's re-admission that produced it (startMarks.readmission), which
 // resets each claim it reaches once: the one begun keeps
@@ -200,7 +200,13 @@ func (e *Engine) startOne(ctx context.Context, tx pgx.Tx, s TaskScope, role clai
 	if marks.readmission == nil && begun.StepWaitFrom == phase.Admitted {
 		marks.readmission = s.issue.Readmitted()
 	}
-	return e.started(ctx, tx, s, role, sent, entry, marks)
+	if err := e.started(ctx, tx, s, role, sent, entry, marks); err != nil {
+		return err
+	}
+	if role == claim.RoleMerger && begun.SignOffUnproved != "" {
+		return e.logUnprovedStart(ctx, s, begun.SignOffUnproved)
+	}
+	return nil
 }
 
 // waitForJoin queues the join of the needs of s's task, the task_branch row of the attempt its step
@@ -258,7 +264,7 @@ func placeWords(place record.TaskPlace) string {
 // startStandingStep starts the step s's task stands in on s's walk (standingStep), under the agent
 // that step names (startNamedStep), and nothing where it stands in no step: the start of a step no
 // phase worker's start begins, accepting's (start) and a merge GitHub has already made
-// (startMove).
+// (writeEntryStart).
 func (e *Engine) startStandingStep(ctx context.Context, tx pgx.Tx, s TaskScope, pull taskPull) error {
 	step, ok := standingStep(s)
 	if !ok {

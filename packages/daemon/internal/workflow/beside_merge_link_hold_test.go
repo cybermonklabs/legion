@@ -9,7 +9,7 @@ import (
 )
 
 // On the line of the retro beside the merge, the pass of a task's last step moves its issue into
-// merging (startMove). Where the task's own #42 merged before that pass while the issue links
+// merging. Where the task's own #42 merged before that pass while the issue links
 // acme/deploy#6990, open, the link holds the close (dispatch://INFRA-5910 D4, setHolds).
 // The pass starts one merger and one retro, leaves the issue in merging, and opens no production
 // check. Its control: the same pass with no link takes the merge, starts no merger and one retro,

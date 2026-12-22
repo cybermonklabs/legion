@@ -294,12 +294,12 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// turn, its jobs, its process and its session, and the start waits for none of them.
 	//
 	// The rest of the move is the part a move into a phase shares with the release of a parent held
-	// before its retro (startMove): the end of the waits on an issue the move accepts, the clear of
+	// before its retro (writeEntryStart): the end of the waits on an issue the move accepts, the clear of
 	// the starting role's handoff, the start of the phase's step, the retro beside the merge, the
 	// news, the move's notice, which the release has none of, the merge forward and the take of a
 	// merge already made.
 	//
-	// starting is the role the move starts and whose handoff startMove clears, read after arrive, on
+	// starting is the role the move starts and whose handoff the entry writer clears, read after arrive, on
 	// the walk moveTask moved: the role the step at the task's new place names (Walk.endingRole, the
 	// role whose step a later move of the task out of that phase ends), so a step of the task is
 	// never read as another task's step at the same phase, as startAgent reads the role whose token
@@ -329,7 +329,8 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		}
 		notice.Reason = strings.TrimSpace(notice.Reason + pulls)
 	}
-	if err := e.startMove(ctx, tx, s, pr, moveStart{into: row.To, role: starting, pull: pull,
+	if err := e.writeEntryStart(ctx, tx, s, pr, entryStart{into: row.To, role: starting, pull: pull,
+		entry: mergeEntryWrites{selectEntry: from != row.To},
 		start: record.WaitedStart{StartReport: moveReport(issue, handoff, reports, priorReportsOf(w)),
 			StartReason: withChangeReasons(withCarried(reason, carried), changing), StepWaitFrom: from, StartMovedBack: movedBack},
 		notices: endNotices(notice, w, from, reports)}); err != nil {
@@ -341,7 +342,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// runs, and the issue goes on: each task whose needs that move made done starts, on the plan the
 	// move's write read (startReady). The merge's move to done, where the close waits for nothing,
 	// is the first: the task that merges is the last task of its plan to be done. A merge already
-	// made enters merging, never done, so the move that takes it (startMove, closeMerged) is the end
+	// made enters merging, never done, so the move that takes it (closeMerged) is the end
 	// of its move.
 	if written.Phase == phase.Done {
 		return e.leave(ctx, tx, written, "done", "Legion (at its merge)")
@@ -379,6 +380,16 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 // status.
 func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
 	hold *record.Hold, handoff record.PhaseRow, pr *record.PullRequest, reason string) (phase.Phase, record.Issue, error) {
+	if err := e.nameMoveEnd(ctx, *s, trigger, placeNamed(place, to), handoff); err != nil {
+		return "", record.Issue{}, err
+	}
+	return e.writeArrival(ctx, tx, s, trigger, to, place, hold, reason)
+}
+
+// writeArrival writes the move without naming the end of the run it left. The core's end_step
+// carrier has already named that end for an EnterStep.
+func (e *Engine) writeArrival(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
+	hold *record.Hold, reason string) (phase.Phase, record.Issue, error) {
 	issue, w := &s.issue, &s.walk
 	// The task of a merged issue is done at its merge, whether the issue closes there or waits in
 	// verifying for its close.
@@ -391,9 +402,6 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	}
 	from := s.at()
 	said := moveReason(trigger, from, to, w.endingRole(from), reason)
-	if err := e.nameMoveEnd(ctx, *s, trigger, placeNamed(place, to), handoff); err != nil {
-		return "", record.Issue{}, err
-	}
 	if err := e.moveTask(ctx, tx, s, to, place, state); err != nil {
 		return "", record.Issue{}, err
 	}

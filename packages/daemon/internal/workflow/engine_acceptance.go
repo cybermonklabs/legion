@@ -258,7 +258,7 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	}
 	// The core's sign_off event writes the acceptance's sign-off (the adapter's Save, through
 	// MarkSignedOff, keeping a generation's first moment), which the move into merging this sign-off
-	// owes takes (followsSignOff), wherever it comes: the next move, one past later steps, or a held
+	// owes consumes in the core, wherever it comes: the next move, one past later steps, or a held
 	// parent's release. The core moves the task on with its sign-off pass, on every plan.
 	refusal, err = e.coreEvents.SignOff(ctx, tx, s.issue.Key, "sign_off:"+s.issue.Key, fact.Task)
 	return intake.Result{Refusal: refusal}, err

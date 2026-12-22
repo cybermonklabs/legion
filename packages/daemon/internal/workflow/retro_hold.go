@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/childwait"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -252,7 +253,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if held.code != "" {
 		return false, e.tellRetroHeld(ctx, tx, parent, s.walk, held, "")
 	}
-	return true, e.releaseHeld(ctx, tx, s, startMarks{}, 0, time.Time{})
+	return true, e.releaseHeld(ctx, tx, s, startMarks{}, 0, time.Time{}, mergeEntryWrites{selectEntry: true})
 }
 
 // ReleaseHeldStep makes the release of task id of issue, held before its retro for its children,
@@ -262,13 +263,14 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 // agent, and its opening generation; a zero owed names none. agentWaitSince is the moment that
 // wait's await_agent holds the start from, zero for any other owed (StartStep).
 func (e *Engine) ReleaseHeldStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, owed record.ObligationRef, obligationGeneration uint64,
-	agentWaitSince time.Time,
+	agentWaitSince time.Time, credit coreworkflow.SignOffCredit, retro coreworkflow.RetroBesideMerge, clear record.SignOff,
 ) error {
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
 		return err
 	}
-	return e.releaseHeld(ctx, tx, s, owedStartMarks(owed, obligationGeneration), agentWaitEffectOf(owed), agentWaitSince)
+	return e.releaseHeld(ctx, tx, s, owedStartMarks(owed, obligationGeneration), agentWaitEffectOf(owed), agentWaitSince,
+		mergeEntryWrites{credit: credit, retro: retro, clear: clear})
 }
 
 // releaseHeld releases s's task, held before its retro, and its issue, with marks on its start and
@@ -284,8 +286,8 @@ func (e *Engine) ReleaseHeldStep(ctx context.Context, tx pgx.Tx, issue record.Is
 // and the task's selected pull request. Its start raises
 // its entry and start count rather than restarting an act that never ran. Beside the merge, the
 // release starts the merger or takes its already merged pull request, and gives the implementation
-// worker the retro as a task of no phase (startMove).
-func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks startMarks, agentWait int64, agentWaitSince time.Time) error {
+// worker the selected retro as a task of no phase.
+func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks startMarks, agentWait int64, agentWaitSince time.Time, entry mergeEntryWrites) error {
 	parent, w := s.issue, s.walk
 	into := w.afterSteps()
 	steps := w.steps()
@@ -360,30 +362,17 @@ func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks 
 		return err
 	}
 	started := "its retro starts"
-	if w.RetroBesideMerge {
+	if into == phase.Merging {
 		started = "its merge and its retro start"
 	}
 	e.logOnCommit(ctx, "workflow: nothing holds a parent held before its retro any longer, and "+started, "issue", parent.Key, "tree", parent.Tree,
 		"task", w.Task, "act", "children_done", "from", from, "to", into, "status", parent.Status)
-	// The rest is the part of a move the release shares with the pass of the last step (startMove,
-	// as transition calls it), whose end of the waits on an accepted issue ends every wait of a step
-	// of another root on the parent as an ancestor: the parent now stands in its retro or its merge,
-	// with no hold, so it is accepted (record.Accepted) as the pass of its last step makes it.
-	// The role it starts, and whose handoff it clears, is read as
-	// transition reads it, on the task's walk (Walk.endingRole): the implementer of the retro, or
-	// the merger of the merge. It differs in two ways, each for its own reason. The release sends no
-	// notice of its move: the notice of the hold told the owner what its release starts
-	// (retroHeldNotice, intake.HeldParentRetroStarts), and the log line above names the release. And
-	// a release into the retro, on the line of a run whose row holds retro_beside_merge false, asks
-	// nothing of the merge forward, as the hold before it asked nothing (holdBeforeRetro): the retro
-	// is where the merge comes next (classify.MergeComesNext), an ask made in implementing stays on
-	// the record for the move into merging, which asks the merger, and the merge policy of the retro
-	// (mergeForwardOnEntry) writes, so the release does not apply it: it withdraws an implementer's
-	// ask the retro does not owe, holds a worker an open ask holds there, and tells a confirmed
-	// conflict. The start carries each report of the final step or join and the selected pull request.
-	return e.startMove(ctx, tx, s, pr, moveStart{into: into, role: w.endingRole(into), pull: pull, owedEffect: marks.owedEffect,
+	// The hold's notice already told the owner what its release starts. A serial retro release
+	// leaves merge-forward work for the later move into merging.
+	return e.writeEntryStart(ctx, tx, s, pr, entryStart{into: into, role: w.endingRole(into), pull: pull, owedEffect: marks.owedEffect,
+		entry:      entry,
 		obligation: marks.obligation, obligationGeneration: marks.obligationGeneration,
 		start: record.WaitedStart{StartReport: moveReport(parent, last, reports, priorReportsOf(s.walk)), StepWaitFrom: from, AgentWaitEffect: agentWait,
 			AgentWaitSince: agentWaitSince, Readmission: readmission},
-		skipsMergeForward: !w.RetroBesideMerge})
+		skipsMergeForward: into != phase.Merging})
 }
