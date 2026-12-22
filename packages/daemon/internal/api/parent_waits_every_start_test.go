@@ -59,7 +59,19 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 		Report: implementer.report("implement", 1)}))
 	assertIssuePhase(t, h, phase.Testing)
 	tester := newLiveClaim(t, h, parent, claim.RoleTester)
+	_, delivered := queuedStart(t, h, parent, claim.RoleTester)
 	stopped := takeStart(t, h, tester.token, parent, claim.RoleTester)
+	// The outbox that hands a start to its claim tells the workflow core that the start it owed is
+	// delivered, which closes that owe (the daemon's Delivered); takeStart hands the start as the
+	// outbox does and tells the core nothing. So the owe is closed here, as that delivery closes it:
+	// left open, it would answer the return's start of the tester "already owed" (the core's
+	// awaitAgent), and the return would raise no entry.
+	if delivered.OwedEffect == 0 {
+		t.Fatalf("premise: the tester's start %+v carries no owed effect of the workflow core", delivered)
+	}
+	inEngineFact(t, h, engine, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.OwedStartFinished(ctx, tx, record.OwedStart{Issue: parent, OwedEffect: delivered.OwedEffect})
+	})
 
 	// Seed a wait saved by the old daemon after it ended the tester's run.
 	old := entryRunOf(t, h, parent, claim.RoleTester)
