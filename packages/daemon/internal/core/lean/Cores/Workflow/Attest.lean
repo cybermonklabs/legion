@@ -133,6 +133,26 @@ def lastImplementation (t : Task) : Int64 := Id.run do
     p := p - 1
   return 0
 
+def attestationWindow (t : Task) : Int64 × Int64 := Id.run do
+  let last := lastImplementation t
+  let mut p : Int64 := 1
+  let mut first : Int64 := 0
+  for step in t.line do
+    if step.attests then
+      if p >= last then
+        return (p, last)
+      if first == 0 then
+        first := p
+    p := p + 1
+  return (first, last)
+
+def firstAttestingPlace (first last : Int64) : Int64 :=
+  if first == 0 && last == 0 then 1 else first
+
+def firstAttesting (t : Task) : Int64 :=
+  let (first, last) := attestationWindow t
+  firstAttestingPlace first last
+
 def integrationAttestationTargets (tasks : List Task) (t : Task) : List String :=
   (t.attestationTargets.getD []).foldl (fun targets id =>
     let (input, known) := taskOf tasks id
@@ -146,9 +166,10 @@ def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
   if !s.attests then []
   else
     let (step, ok) := stepAt t place
-    if !ok || !step.attests then []
-    else if implements t && place < lastImplementation t then integrationAttestationTargets s.tasks t
-    else attestationTargets s.tasks t
+    let (first, last) := attestationWindow t
+    if !ok || !step.attests || place < first then []
+    else if last != 0 && place >= last then attestationTargets s.tasks t
+    else integrationAttestationTargets s.tasks t
 
 def putInput (inputs : List Input) («in» : Input) : List Input :=
   put inputs «in» fun x y => compare x.key y.key
@@ -211,14 +232,53 @@ def retriesListedInput (s : State) (t : Task) (role : String) : Bool :=
   !(t.attestationTargets.getD []).isEmpty && implements t && !onMain t &&
     (failedInputs s t t.«at» entry.entry).any (fun id => id != t.id)
 
+def merges (t : Task) : Bool :=
+  t.line.any fun step => step.phase == Merging
+
+def completedFallbackAttester (s : State) (t : Task) (first last : Int64) : Bool :=
+  if first == 0 || first >= last then false
+  else if t.state == TaskPassed || t.state == TaskDone then true
+  else
+    let (step, ok) := stepAt t t.«at»
+    ok && t.state == TaskRunning && t.wait == WaitAttestation && merges t &&
+      isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1) &&
+      (rowAt s.rows t.id t.«at» step.role).completed != 0
+
 def staleListedJoin (s : State) (t : Task) : Bool :=
-  implements t && !onMain t && !t.joinBlocked && t.wait == "" &&
-    ((stepAt t t.«at»).2 && (stepAt t t.«at»).1.attests) &&
+  let (first, last) := attestationWindow t
+  let (step, ok) := stepAt t t.«at»
+  first != 0 && last != 0 && !onMain t && !t.joinBlocked &&
+    (completedFallbackAttester s t first last || ok && step.attests && t.«at» >= first &&
+       t.state == TaskRunning && t.wait == "") &&
     (t.attestationTargets.getD []).any (fun id =>
       let (input, found) := taskOf s.tasks id
       let joined := headOf t.joinedInputs id
       id != t.id && found && implements input && stepsPassed input && joined != "" &&
         input.passedHead != "" && input.passedHead != joined)
+
+def attestationReplayKey (task : String) : String := "read:" ++ task ++ ".attestation-replay"
+
+def clearAttestationReplay (t : Task) : Task :=
+  let key := attestationReplayKey t.id
+  let (i, found) := binarySearchFunc t.joinedInputs key (fun x key => compare x.key key)
+  if found then { t with joinedInputs := t.joinedInputs.take i ++ t.joinedInputs.drop (i + 1) } else t
+
+def fallbackReplayNext (s : State) (t : Task) : Int64 × Bool × Task := Id.run do
+  let raw := headOf t.joinedInputs (attestationReplayKey t.id)
+  if raw == "" then
+    return (t.«at» + 1, false, t)
+  let n := raw.toNat?.getD 0
+  let resume := Int64.ofNat n
+  if n >= 9223372036854775808 || resume <= t.«at» || !isStepPlace t resume then
+    return (t.«at» + 1, false, clearAttestationReplay t)
+  for i in [(firstAttesting t).toInt.toNat:n] do
+    let p := Int64.ofNat i
+    if (attestedInputs s t p).any (fun id =>
+      let (a, found) := evidenceOf s.evidence id t.id p
+      !found || a.attempt != t.joinAttempt || a.verdict != VerdictPass ||
+        a.sourceHead != headOf t.joinedInputs id) then
+      return (p, false, t)
+  return (resume, true, clearAttestationReplay t)
 
 def putAttestation (evidence : List Attestation) (a : Attestation) : List Attestation :=
   let (old, ok) := evidenceOf evidence a.task a.attester a.position
@@ -591,10 +651,14 @@ def keepAttestations (st : Stepping) (ti : Nat) (r : Report) (kept : List Attest
   if r.read.head == "" then
     return st
   let mut t := st.s.tasks.getD ti default
+  let key := attestationReplayKey t.id
+  let replay := headOf t.joinedInputs key
   t := { t with joinedHead := r.commit, joinedInputs := [] }
   for «in» in r.read.inputs do
     if «in».key != t.id then
       t := { t with joinedInputs := t.joinedInputs ++ [«in»] }
+  if replay != "" then
+    t := { t with joinedInputs := putInput t.joinedInputs { key, head := replay } }
   st := { st with s.tasks := putTask st.s.tasks ti t }
   return st
 
@@ -743,9 +807,7 @@ def attestedPass (s : State) (required : List String) : Option (List String × B
   let mut required := required
   let mut grew := false
   for attester in s.tasks do
-    if !attester.line.any (fun step => step.attests) then
-      continue
-    let inputs := attestationTargets s.tasks attester
+    let inputs := attestedInputs s attester (firstAttesting attester)
     if !inputs.any (fun id => required.contains id) then
       continue
     if !attesterCovered s attester then
@@ -961,9 +1023,6 @@ def finishRounds : Nat → Stepping → Stepping
 def finishAttested (st : Stepping) : Stepping :=
   finishRounds (st.s.tasks.length + 1) st
 
-def merges (t : Task) : Bool :=
-  t.line.any fun step => step.phase == Merging
-
 /-- Go's `WaitsAtMergeGate`: `t` waits for attestation at its merge's gate: its line merges, its place is its last step
 with a place of its line after it, and its step waits for attestation. -/
 def waitsAtMergeGate (t : Task) : Bool :=
@@ -1074,13 +1133,5 @@ def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
     t := { t with wait := "" }
     st := { st with s.tasks := putTask st.s.tasks ti t }
   return (false, st)
-
-def firstAttesting (t : Task) : Int64 := Id.run do
-  let mut p : Int64 := 1
-  for step in t.line do
-    if step.attests then
-      return p
-    p := p + 1
-  return 1
 
 end Workflow

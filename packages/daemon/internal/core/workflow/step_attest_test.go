@@ -90,7 +90,7 @@ func TestIntegrationWithoutAttestsDoesNotAttestItsNeeds(t *testing.T) {
 	}
 }
 
-func TestAnEarlyCriticAttestsListedWorkButNotItsOwn(t *testing.T) {
+func TestAnEarlyCriticAttestsNoWork(t *testing.T) {
 	t.Parallel()
 	s := attesting()
 	s.Tasks = s.Tasks[:3]
@@ -103,8 +103,8 @@ func TestAnEarlyCriticAttestsListedWorkButNotItsOwn(t *testing.T) {
 	c.JoinedHead, c.JoinedInputs = "c1", []Input{{Key: "b", Head: "b1"}}
 	s.Runs = append(s.Runs[:2], Run{Task: "c", Place: 1, Role: trCritic, Claim: trClaim, Entry: 1, Given: true, ReviewType: true})
 
-	if got := attestedInputs(s, *c, 1); !slices.Equal(got, []string{"b"}) {
-		t.Errorf("critic before implementation attests %q, want [b]", got)
+	if got := attestedInputs(s, *c, 1); len(got) != 0 {
+		t.Errorf("critic before implementation attests %q, want nothing", got)
 	}
 	if got := attestedInputs(s, *c, 3); !slices.Equal(got, []string{"c", "b"}) {
 		t.Errorf("tester after implementation attests %q, want [c b]", got)
@@ -113,12 +113,99 @@ func TestAnEarlyCriticAttestsListedWorkButNotItsOwn(t *testing.T) {
 	report := trCriticReport("c1")
 	report.Task = "c"
 	got, effects := Step(s, NewReport(200, report))
-	want := []Attestation{{Task: "b", Attester: "c", Position: 1, Entry: 1, Attempt: 1,
-		SourceHead: "b1", ReadHead: "c1", Verdict: VerdictPass}}
-	if !slices.Equal(got.Evidence, want) || got.Tasks[2].At != 2 {
-		t.Errorf("critic's pass recorded %+v and moved c to %d, want %+v and place 2; effects %+v",
-			got.Evidence, got.Tasks[2].At, want, effects)
+	if len(got.Evidence) != 0 || got.Tasks[2].At != 2 {
+		t.Errorf("critic's pass recorded %+v and moved c to %d, want no evidence and place 2; effects %+v",
+			got.Evidence, got.Tasks[2].At, effects)
 	}
+}
+
+func TestListedInputRejoinsAfterImplementation(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"settle sees the moved head", "a stale report sees the moved head"} {
+		t.Run(name, func(t *testing.T) {
+			s := attesting()
+			s.PlanRoles = []string{trCritic}
+			c := &s.Tasks[2]
+			c.Line = []LineStep{
+				{Phase: StepPhase, Role: trCritic, Claim: trClaim, Type: TypeReview, Attests: true},
+				{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},
+				c.Line[0],
+			}
+			c.At, c.PassedHead, c.JoinedHead = 3, "c1", "c1"
+			c.Needs, c.AttestationTargets = []string{"a"}, []string{"a"}
+			c.JoinedInputs = []Input{{Key: "a", Head: "a1"}}
+			s.Tasks[0].PassedHead, s.Tasks[0].JoinedHead = "a2", "a2"
+			s.Runs[2].Place = 3
+			event := NewSettle(200)
+			if name == "a stale report sees the moved head" {
+				event = NewReport(200, cReport(func(r *Report) {
+					r.Read.Position = 3
+					r.Read.Inputs = []Input{{Key: "a", Head: "a1"}, {Key: "c", Head: "c1"}}
+				}))
+			}
+			got, effects := Step(s, event)
+			if task := got.Tasks[2]; task.At != 3 || task.PassedHead != "c1" || task.Wait != WaitJoin ||
+				!slices.ContainsFunc(effects, func(e Effect) bool {
+					return e.Kind == EffectJoin && e.Join.Task == "c" && e.Join.Place == 3 && e.Join.Role == Tester && e.Join.Attempt == 2
+				}) || len(owedTasks(effects)) != 0 {
+				t.Fatalf("C should rejoin at its tester, preserving implementation c1 and starting no steps yet; got place %d, wait %q and effects %+v",
+					task.At, task.Wait, effects)
+			}
+		})
+	}
+}
+
+func TestStoredEarlyTesterGatesListedWorkWithoutReplayingImplementation(t *testing.T) {
+	t.Parallel()
+	start := func() State {
+		s := attesting()
+		c := &s.Tasks[2]
+		c.Line = append(c.Line, LineStep{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true})
+		c.Needs, c.AttestationTargets = []string{"a"}, []string{"a"}
+		c.JoinedHead, c.JoinedInputs = "a1", []Input{{Key: "a", Head: "a1"}}
+		return s
+	}
+	t.Run("A waits for the only tester", func(t *testing.T) {
+		s, _ := Step(start(), NewSettle(150))
+		if a := s.Tasks[0]; a.State != TaskPassed {
+			t.Errorf("A was %s before C's first pass, want passed", a.State)
+		}
+		r := cReport(func(r *Report) { r.Commit, r.Read = "a1", AttestationRead{} })
+		got, _ := Step(s, NewReport(200, r))
+		if a, ok := evidenceOf(got.Evidence, "a", "c", 1); !ok || a.SourceHead != "a1" || a.Verdict != VerdictPass ||
+			got.Tasks[0].State != TaskDone || got.Tasks[2].At != 2 {
+			t.Fatalf("C's test did not pass A at a1 before continuing to implementation: A %s, C at %d, evidence %+v", got.Tasks[0].State, got.Tasks[2].At, a)
+		}
+	})
+	t.Run("A moves after C implemented", func(t *testing.T) {
+		s := start()
+		s.Tasks[2].At, s.Tasks[2].State, s.Tasks[2].PassedHead, s.Tasks[2].JoinedHead = 2, TaskPassed, "c1", "c1"
+		s.Tasks[0].PassedHead, s.Tasks[0].JoinedHead = "a2", "a2"
+		s.Evidence = []Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1,
+			SourceHead: "a1", ReadHead: "a1", Verdict: VerdictPass}}
+		s.Runs = append(s.Runs, Run{Task: "c", Place: 2, Role: Implementer, Claim: cImplementer, Entry: 3, Given: true})
+		s, effects := Step(s, NewSettle(200))
+		if c := s.Tasks[2]; c.At != 1 || c.Wait != WaitJoin || !slices.ContainsFunc(effects, func(e Effect) bool {
+			return e.Kind == EffectJoin && e.Join.Task == "c" && e.Join.Place == 1 && e.Join.Role == Tester
+		}) {
+			t.Fatalf("C did not rejoin at its early tester after implementation: %s at %d waiting for %q", c.State, c.At, c.Wait)
+		}
+		s.Tasks[2].Wait, s.Tasks[2].JoinedHead, s.Tasks[2].PullHead = "", "c2", "c2"
+		s.Tasks[2].JoinedInputs = putInput(s.Tasks[2].JoinedInputs, Input{Key: "a", Head: "a2"})
+		s.PullRequest.Head = "c2"
+		s.Runs = append(s.Runs, Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, Given: true, MovedBack: true})
+		r := cReport(func(r *Report) {
+			r.Entry, r.Commit = 2, "c2"
+			r.Read = AttestationRead{Task: "c", Position: 1, Entry: 2, Attempt: 2, Head: "c2", Inputs: []Input{{Key: "a", Head: "a2"}}}
+		})
+		got, effects := Step(s, NewReport(300, r))
+		if c := got.Tasks[2]; c.At != 2 || c.State != TaskPassed || c.PassedHead != "c1" || slices.Contains(owedTasks(effects), "c") {
+			t.Fatalf("C should still be passed at its preserved implementation after only the tester reruns: %+v, effects %+v", c, effects)
+		}
+		if a, ok := evidenceOf(got.Evidence, "a", "c", 1); !ok || a.SourceHead != "a2" || a.Verdict != VerdictPass {
+			t.Fatalf("C's tester did not pass A at a2: %+v", a)
+		}
+	})
 }
 
 func TestAnImplementingTestAttestsItsOwnAndListedWork(t *testing.T) {

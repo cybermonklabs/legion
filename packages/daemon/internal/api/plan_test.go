@@ -725,8 +725,7 @@ func TestARegisteredPlanStoresItsNeedsAsTaskIds(t *testing.T) {
 
 // An integration task's steps attest the needed implementing tasks its attests list names; with
 // no list, or an empty one, they attest none (R24). A task that implements attests its own work
-// and then the tasks its list names. The order of the list selects nothing beyond the order of the
-// targets.
+// and its listed inputs only at or after its last implementation step.
 func TestRegisterPlanStoresAndUsesOnlySelectedAttestationTargets(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -741,6 +740,8 @@ func TestRegisterPlanStoresAndUsesOnlySelectedAttestationTargets(t *testing.T) {
 		{name: "empty", attribute: new(""), targets: [][]string{{}, {}}, explicit: []string{}},
 		{name: "both, reordered", attribute: new("b a"), targets: [][]string{{"b", "a"}, {"b", "a"}}, explicit: []string{"b", "a"}},
 		{name: "implements", steps: "implementer tester", attribute: new("a"), targets: [][]string{nil, {"integration", "a"}}, explicit: []string{"a"}},
+		{name: "critic before implementation", steps: "critic implementer tester", attribute: new("a"),
+			targets: [][]string{nil, nil, {"integration", "a"}}, explicit: []string{"a"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newPlanWorld(t, true)
@@ -753,8 +754,13 @@ func TestRegisterPlanStoresAndUsesOnlySelectedAttestationTargets(t *testing.T) {
 			if tc.attribute != nil {
 				integration.Attributes["attests"] = *tc.attribute
 			}
-			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer reviewer"),
-				needing(taskBlock("b", "implementer reviewer"), "c"), taskBlock("c", "implementer reviewer"), integration)
+			blocks := []dispatch.DocumentBlock{taskBlock("a", "implementer reviewer"),
+				needing(taskBlock("b", "implementer reviewer"), "c"), taskBlock("c", "implementer reviewer"), integration}
+			if steps == "critic implementer tester" {
+				blocks = append(blocks, dispatch.DocumentBlock{ID: "critic", Type: plan.RoleBlockType,
+					Attributes: map[string]string{"type": "review"}, Text: "Review the proposed work."})
+			}
+			w.h.handoffs.givePlan(childDoc, 1, blocks...)
 			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
 			if answer.Code != http.StatusOK {
 				t.Fatalf("register plan = %d: %s", answer.Code, answer.Body)

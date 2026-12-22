@@ -3285,6 +3285,7 @@ func stepCases() []stepCase {
 	early.Line = []workflow.LineStep{
 		{Phase: workflow.StepPhase, Role: genCritic, Claim: genClaim(genCritic), Type: workflow.TypeReview, Attests: true},
 		{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Implements: true},
+		early.Line[0],
 	}
 	early.Needs, early.AttestationTargets = []string{"b"}, []string{"b"}
 	early.JoinedHead, early.JoinedInputs = "c1", []workflow.Input{{Key: "b", Head: "b1"}}
@@ -3292,6 +3293,30 @@ func stepCases() []stepCase {
 	earlyCritic.Runs[2].ReviewType = true
 	passCritic := caseReport("critic-pass", genCritic, 1, workflow.VerdictPass, "review passed", "")
 	passCritic.Task, passCritic.Commit = "c", "c1"
+
+	rejoinLateTester := listedRejoin("")
+	rejoinLateTester.PlanRoles = []string{genCritic}
+	rejoinLateTester.Tasks[2].Line = slices.Clone(early.Line)
+	rejoinLateTester.Evidence = nil
+
+	storedEarlyTester := func() workflow.State {
+		s := caseAttesting()
+		s.Tasks = s.Tasks[:3]
+		s.Tasks[0].PassedHead, s.Tasks[0].JoinedHead = "a2", "a2"
+		c := &s.Tasks[2]
+		c.Line = []workflow.LineStep{c.Line[0], s.Tasks[1].Line[0]}
+		c.At, c.State, c.PassedHead, c.JoinedHead = 2, workflow.TaskPassed, "c1", "c1"
+		c.Needs, c.AttestationTargets = []string{"a"}, []string{"a"}
+		c.JoinedInputs = []workflow.Input{{Key: "a", Head: "a1"}}
+		s.Runs = append(s.Runs[:3], caseRun("c", 2, workflow.Implementer, 2))
+		s.Evidence = []workflow.Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1,
+			SourceHead: "a1", ReadHead: "a1", Verdict: workflow.VerdictPass}}
+		return s
+	}
+	passFallback := passC
+	passFallback.Entry, passFallback.Commit = 2, "c2"
+	passFallback.Read = workflow.AttestationRead{Task: "c", Position: 1, Entry: 2, Attempt: 2, Head: "c2",
+		Inputs: []workflow.Input{{Key: "a", Head: "a2"}}}
 
 	refusesFailedTask := func(start workflow.State, code string) func(*testing.T, []workflow.State, [][]workflow.Effect) {
 		return func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
@@ -3554,14 +3579,12 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			name:   "early_critic_attests_listed_work",
+			name:   "early_critic_attests_no_work",
 			start:  earlyCritic,
 			events: []workflow.Event{workflow.NewReport(200, passCritic)},
 			check: func(t *testing.T, states []workflow.State, _ [][]workflow.Effect) {
-				want := []workflow.Attestation{{Task: "b", Attester: "c", Position: 1, Entry: 1, Attempt: 1,
-					SourceHead: "b1", ReadHead: "c1", Verdict: workflow.VerdictPass}}
-				if got := states[0]; !slices.Equal(got.Evidence, want) || got.Tasks[2].At != 2 {
-					t.Fatalf("critic's pass recorded %+v and moved c to %d, want %+v and place 2", got.Evidence, got.Tasks[2].At, want)
+				if got := states[0]; len(got.Evidence) != 0 || got.Tasks[2].At != 2 {
+					t.Fatalf("critic's pass recorded %+v and moved c to %d, want no evidence and place 2", got.Evidence, got.Tasks[2].At)
 				}
 			},
 		},
@@ -3627,6 +3650,57 @@ func stepCases() []stepCase {
 			}(),
 			events: []workflow.Event{workflow.NewReport(300, staleListedReport)},
 			check:  checkListedRejoin,
+		},
+		{
+			name:   "moved_listed_head_rejoins_tester_not_early_critic",
+			start:  rejoinLateTester,
+			events: []workflow.Event{workflow.NewReport(300, staleListedReport)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				c := states[0].Tasks[2]
+				if c.At != 3 || c.Wait != workflow.WaitJoin || c.PassedHead != "c1" ||
+					!slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
+						return e.Kind == workflow.EffectJoin && e.Join.Task == "c" && e.Join.Place == 3 && e.Join.Role == workflow.Tester
+					}) || slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
+						return e.Kind == workflow.EffectOweTask && e.Owe.Task == "c"
+					}) {
+					t.Fatalf("C should rejoin at its tester without restarting an earlier step: %+v, effects %+v", c, effects[0])
+				}
+			},
+		},
+		{
+			name:   "stored_early_tester_rejoins_after_implementation",
+			start:  storedEarlyTester(),
+			events: []workflow.Event{workflow.NewSettle(200)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				c := states[0].Tasks[2]
+				if c.At != 1 || c.Wait != workflow.WaitJoin || !slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
+					return e.Kind == workflow.EffectJoin && e.Join.Task == "c" && e.Join.Role == workflow.Tester
+				}) {
+					t.Fatalf("C did not rejoin at its only tester: %+v, effects %+v", c, effects[0])
+				}
+			},
+		},
+		{
+			name: "stored_early_tester_pass_preserves_completed_implementation",
+			start: func() workflow.State {
+				s := storedEarlyTester()
+				c := &s.Tasks[2]
+				c.At, c.State, c.JoinAttempt, c.JoinedHead, c.PullHead = 1, workflow.TaskRunning, 2, "c2", "c2"
+				c.JoinedInputs = []workflow.Input{{Key: "a", Head: "a2"}, {Key: "read:c.attestation-replay", Head: "2"}}
+				s.PullRequest.Head = "c2"
+				s.Runs = append(s.Runs, caseRun("c", 1, workflow.Tester, 2))
+				return s
+			}(),
+			events: []workflow.Event{workflow.NewReport(300, passFallback)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				c := states[0].Tasks[2]
+				if c.At != 2 || c.State != workflow.TaskPassed || c.PassedHead != "c1" ||
+					slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
+						return e.Kind == workflow.EffectOweTask && e.Owe.Task == "c"
+					}) {
+					t.Fatalf("C did not preserve its already passed implementation: %+v, effects %+v", c, effects[0])
+				}
+			},
 		},
 		{
 			name:   "attest_explicit_target_refuses_unselected_need",

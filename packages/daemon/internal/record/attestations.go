@@ -62,9 +62,31 @@ func (p *StoredPlan) implementationInputs(needs []string) []string {
 	return result
 }
 
-// AttestationTargets is the work the task's attesting steps read (attesttarget.Direct).
+// AttestationTargets is the work read by at least one eligible attesting step of the task.
 func (p *StoredPlan) AttestationTargets(task PlanTask) []string {
-	return p.attestationTargets(task, p.Implements(task.Task))
+	first, own := attestationWindow(p.Steps[task.Task])
+	if first == 0 {
+		return nil
+	}
+	return p.attestationTargets(task, own)
+}
+
+// Prefer attesters after implementation. Without one, the earlier steps can attest listed
+// work, but not the task's own implementation.
+func attestationWindow(steps []PlanStep) (first int, own bool) {
+	last, implementing := StepOfPlace(steps, TaskPlace{Kind: PlaceRetro})
+	for _, step := range steps {
+		if !AttestingStep(step) {
+			continue
+		}
+		if !implementing || step.Position >= last.Position {
+			return step.Position, implementing
+		}
+		if first == 0 {
+			first = step.Position
+		}
+	}
+	return first, false
 }
 
 func (p *StoredPlan) attestationTargets(task PlanTask, implementing bool) []string {
@@ -74,8 +96,7 @@ func (p *StoredPlan) attestationTargets(task PlanTask, implementing bool) []stri
 	})
 }
 
-// AttestedInputs is the work this step reads: its own implementation at or after its last
-// implementation step, followed by the other implementation tasks listed in attests.
+// AttestedInputs is the work this step attests, as selected by attestationWindow.
 // The immutable run flag is the only mode selector.
 func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
@@ -85,12 +106,15 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if !ok || !AttestingStep(step) {
 		return nil
 	}
-	last, implementing := StepOfPlace(p.Steps[task], TaskPlace{Kind: PlaceRetro})
+	first, own := attestationWindow(p.Steps[task])
+	if position < first {
+		return nil
+	}
 	row, ok := p.TaskOf(task)
 	if !ok {
 		return nil
 	}
-	return p.attestationTargets(row, implementing && position >= last.Position)
+	return p.attestationTargets(row, own)
 }
 
 // PlanAttesters is, for each task of p, the steps whose attested inputs hold it (AttestedInputs,

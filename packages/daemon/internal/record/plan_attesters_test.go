@@ -28,8 +28,8 @@ func attestersPlan(attestations bool) *StoredPlan {
 // Each task's attesters are the steps the engine's own rule (AttestedInputs) says attest it, and
 // no other: asked of every step of every task, a step attests a task exactly where the task's
 // attesters name that step. On the plan with attesting steps, c's tester and reviewer attest a and b,
-// d's reviewer attests d and a, f's critic attests b, and f's reviewer attests f and b. None attest
-// c or e or are the acceptance.
+// d's reviewer attests d and a, and f's reviewer attests f and b. F's early critic and the owner's
+// acceptance attest nothing. No step attests c or e.
 // With the run's task attestations off the engine attests nothing, and
 // every task's attesters are [], none required, never nil.
 func TestPlanAttestersAgreeWithTheEnginesAttestedInputs(t *testing.T) {
@@ -53,13 +53,19 @@ func TestPlanAttestersAgreeWithTheEnginesAttestedInputs(t *testing.T) {
 	got := on.PlanAttesters()
 	want := map[string][]PlanAttester{
 		"a": {{Task: "c", Place: 1}, {Task: "c", Place: 2}, {Task: "d", Place: 2}},
-		"b": {{Task: "c", Place: 1}, {Task: "c", Place: 2}, {Task: "f", Place: 1}, {Task: "f", Place: 3}},
+		"b": {{Task: "c", Place: 1}, {Task: "c", Place: 2}, {Task: "f", Place: 3}},
 		"c": {}, "d": {{Task: "d", Place: 2}}, "e": {}, "f": {{Task: "f", Place: 3}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the attesters of the plan with attesting steps = %v, want %v", got, want)
 	}
 	agree(t, on, got)
+
+	on.Steps["f"] = on.Steps["f"][:2]
+	f, _ := on.TaskOf("f")
+	if got := on.AttestationTargets(f); !slices.Equal(got, []string{"b"}) {
+		t.Fatalf("F without its later reviewer has attestation targets %v, want [b]", got)
+	}
 
 	off := attestersPlan(false)
 	none := off.PlanAttesters()

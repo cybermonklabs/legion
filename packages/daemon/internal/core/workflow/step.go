@@ -304,13 +304,24 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 	}
 	t := st.s.Tasks[ti]
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At }, core.NoLongerWanted)
-	if t.At+1 > int64(len(t.Line)) {
+	next, restoring := fallbackReplayNext(st.s, &t)
+	if restoring {
+		t.At = next
+		if Merges(t) {
+			t.Wait = WaitAttestation
+		} else {
+			t.State = TaskPassed
+		}
+		st.forgetRunningAgent(t.ID)
+		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		st.tellEnded(ended)
+	} else if next > int64(len(t.Line)) {
 		t.State = doneState(st.s, t)
 		st.forgetRunningAgent(t.ID)
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		st.tellEnded(ended)
 	} else {
-		t.At++
+		t.At = next
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		if retriesListedInput(st.s, t, t.Line[t.At-1].Role) {
 			st.waitAttestation(ti)
@@ -354,6 +365,7 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 	// settle pass would see WaitAttestation still set and move the returned task on a second time,
 	// owing it at the place it just left.
 	t.Wait = ""
+	clearAttestationReplay(&t)
 	worked.Result, worked.ReturnedTo = ResultFailed, target
 	t.At, t.Pass = target, t.Pass+1
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)

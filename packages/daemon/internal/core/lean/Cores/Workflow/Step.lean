@@ -296,13 +296,21 @@ def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (work
   let mut st := st
   let mut t := st.s.tasks.getD ti default
   st := mootOwed st (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted
-  if t.«at» + 1 > Int64.ofNat t.line.length then
+  let (next, restoring, replayed) := fallbackReplayNext st.s t
+  t := replayed
+  if restoring then
+    t := { t with «at» := next }
+    t := if merges t then { t with wait := WaitAttestation } else { t with state := TaskPassed }
+    st := forgetRunningAgent st t.id
+    st := { st with s.tasks := putTask st.s.tasks ti t }
+    st := tellEnded st ended
+  else if next > Int64.ofNat t.line.length then
     t := { t with state := doneState st.s t }
     st := forgetRunningAgent st t.id
     st := { st with s.tasks := putTask st.s.tasks ti t }
     st := tellEnded st ended
   else
-    t := { t with «at» := t.«at» + 1 }
+    t := { t with «at» := next }
     st := { st with s.tasks := putTask st.s.tasks ti t }
     if retriesListedInput st.s t (stepAt t t.«at»).1.role then
       st := tellEnded (waitAttestation st ti) ended
@@ -346,6 +354,7 @@ def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput
   let (ii, _) := taskIndex st.s.tasks id
   let mut input := st.s.tasks.getD ii default
   st := leftFrom st input place
+  input := clearAttestationReplay input
   input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1 }
   st := { st with s.tasks := putTask st.s.tasks ii input }
   let owed := st.effects.length
@@ -437,6 +446,7 @@ def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff)
     return st
   st := leftFrom st t target
   t := { t with wait := "" }
+  t := clearAttestationReplay t
   let worked := { worked with result := ResultFailed, returnedTo := target }
   t := { t with «at» := target, pass := t.pass + 1 }
   st := { st with s.tasks := putTask st.s.tasks ti t }
@@ -521,8 +531,9 @@ def releasedTask (t : Task) : Task :=
   if (t.wait != WaitVerifying) = true then t
   else { t with wait := if (t.state == TaskPassed) = true then "" else WaitAttestation }
 
-/-- Go's `rejoinAttester`: the task joins its corrected inputs and runs the attesting step again,
-at its current step if it implements or its first attesting step otherwise. The rejoin withdraws its owed tasks,
+/-- Go's `rejoinAttester`: a task at or before its last implementation step rejoins at its
+current step unless only earlier attesters can read listed work and implementation already passed.
+Otherwise it rejoins at its first attester. The rejoin withdraws its owed tasks,
 raises the pass and join attempt, and clears the round as an entry does (`clearRejoinedRound`: as `enteredRow`
 does, and at the reviewer's step every linked pull
 request's decision), but its row keeps of the report it held the completion's time and verdict, which the settle's
@@ -537,13 +548,18 @@ calls into
 def rejoinAttester (st : Stepping) (ti : Nat) (carried : Bool := false) : Stepping := Id.run do
   let mut st := st
   let mut t := st.s.tasks.getD ti default
-  let place := firstAttesting t
+  let (first, last) := attestationWindow t
+  let restore := completedFallbackAttester st.s t first last
+  let place := if last != 0 && t.«at» <= last && !restore then t.«at» else firstAttestingPlace first last
   let (step, ok) := stepAt t place
   if !ok then
     return st
   if aTaskVerifies st.s.tasks then
     return waitVerifying st ti
   let «from» := standing t
+  if restore then
+    let key := attestationReplayKey t.id
+    t := { t with joinedInputs := putInput t.joinedInputs { key, head := toString t.«at» } }
   st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
   t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1 }
   st := { st with s.tasks := putTask st.s.tasks ti t }
@@ -582,7 +598,7 @@ def settlePass (st : Stepping) : Stepping := Id.run do
         !joinedCurrent settled.tasks t && t.«at» != 0 then
       st := rejoinAttester st ti
       continue
-    if ready && t.state == TaskRunning && staleListedJoin settled t then
+    if ready && staleListedJoin settled t then
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»

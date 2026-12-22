@@ -575,8 +575,8 @@
 //     JoinedInputs but the keys of what was read of them, attestation:, head: and read:, as
 //     record.StoredPlan.CompletionInputs leaves them out) and ATTESTATION_OLD_HEAD (r.Commit is not
 //     an input's head, is not T's join holding it, and no read proves it).
-//     If either refusal finds that an implementing task's joined head of a listed input is
-//     stale and its inputs are ready, T rejoins at its first attesting step. The report is not taken.
+//     If either refusal finds a listed input's pass moved since T joined, and T's inputs are
+//     ready, T rejoins. The report is not taken.
 //     Else the evidence is one attestation of each input at entry's Entry and T's join attempt,
 //     from the input's passed head to r.Commit: fail where failed names it, read where r.Role is
 //     the reviewer and does not fail, else pass.
@@ -687,8 +687,12 @@
 // its own pull request stays where it is; a failure that names only such inputs is refused before
 // it is taken (14c). If T returned to repair its own work, its failed attestation step waits
 // when T next reaches it, so the step can read the repaired inputs.
-// Once the inputs are ready, T rejoins at its first attesting step so every attesting step reads
-// the repaired work.
+// Once the inputs are ready, T rejoins at its current step at or before its last implementation
+// step, otherwise at the first eligible attester. Attesters at or after the last implementation
+// step take precedence. If there are none, earlier attesters read listed work, not T's own work.
+// Once T's own work passed, a rejoin of those earlier attesters preserves the completed work and
+// restores the place it left after its listed work is attested. A task with no implementation step
+// starts its rejoin at its first attesting step.
 // A move on and a return each end the run of the step T left; so do a pass the
 // merge's gate holds and a return of the inputs, where T did not already wait for attestation (the
 // engine's waitAttestation). end_step names the run (Task, Place, Role, row's Claim, entry's Entry,
