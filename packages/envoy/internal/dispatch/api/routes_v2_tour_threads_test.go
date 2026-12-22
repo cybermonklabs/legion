@@ -302,6 +302,24 @@ func threadsTourSteps() []tourStep {
 			},
 		},
 		{
+			Method: http.MethodPost, Pattern: "/messages/{id}/deliveries/{attempt}/handoff-clears", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				id := tour.acceptedDirectMessage(t)
+				if recorded := sessionRequest(t, tour.handler, http.MethodPost, "/api/v2/messages/"+id+"/deliveries/1/handoffs",
+					map[string]any{"actor": asRecipient}); recorded.Code != http.StatusOK {
+					t.Fatalf("record the handoff: %d %s", recorded.Code, recorded.Body.String())
+				}
+				return tourRequest{
+					Path: map[string]string{"id": id, "attempt": "1"},
+					Body: map[string]any{"actor": asRecipient}, As: recipient,
+				}
+			},
+			Missing: []tourMissing{
+				{Param: "id", Value: uuid.NewString(), Code: apicode.MessageNotFound},
+				{Param: "attempt", Value: "9", Code: apicode.MessageNotFound},
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/broadcasts", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				tour.broadcast(t)

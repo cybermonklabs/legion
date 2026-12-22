@@ -3558,6 +3558,25 @@ export class DispatchClient {
     );
   }
 
+  /** `POST /api/v2/messages/{id}/deliveries/{attempt}/handoff-clears`: the accepting session clears
+   *  its handoff record of a Send its host refused having written nothing, so a gone session's
+   *  attempt reads "Not delivered" again rather than handed over. A written or taken receipt, a
+   *  stored reply, a host failure or a withdrawal answers the attempt as it stands, its record
+   *  kept; so do a repeat and an attempt with no record. A Dispatch older than the route answers
+   *  `404 NO_ROUTE`, which throws as a refusal. */
+  async clearMessageDeliveryHandoff(
+    id: string,
+    attempt: number,
+    input: { readonly actor: Actor }
+  ): Promise<AcceptedDeliveryAnswer> {
+    return this.#write(
+      "POST",
+      ["api", "v2", "messages", id, "deliveries", String(attempt), "handoff-clears"],
+      WRITE_ROWS.clearMessageDeliveryHandoff,
+      input
+    );
+  }
+
   async setMessageDeliveryHeld(
     id: string,
     attempt: number,

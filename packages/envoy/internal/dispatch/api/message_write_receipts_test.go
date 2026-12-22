@@ -80,6 +80,8 @@ func (world *writeReceiptWorld) accept(t *testing.T, receipt string) acceptedDel
 		path += "?write_receipt=required&handoff=required"
 	case "handoffs":
 		path = fmt.Sprintf("/api/v2/messages/%s/deliveries/1/handoffs", world.message.ID)
+	case "handoff-clears":
+		path = fmt.Sprintf("/api/v2/messages/%s/deliveries/1/handoff-clears", world.message.ID)
 	}
 	response := bearerRequest(t, world.handler, http.MethodPost, path, map[string]any{
 		"actor": map[string]any{"kind": "session", "id": world.message.Deliveries[0].SessionID},
@@ -104,6 +106,17 @@ func (world *writeReceiptWorld) due(t *testing.T) dueWriteReceipt {
 func (world *writeReceiptWorld) read(t *testing.T) model.MessageDelivery {
 	t.Helper()
 	return readMessageDelivery(t, world.database, world.message.ID, 1)
+}
+
+// deadline is attempt 1's write_receipt_due_at, nil where it has none.
+func (world *writeReceiptWorld) deadline(t *testing.T) *time.Time {
+	t.Helper()
+	var due *time.Time
+	if err := world.database.Pool.QueryRow(t.Context(), `select write_receipt_due_at from message_deliveries
+		where message_id = $1 and attempt = 1`, world.message.ID).Scan(&due); err != nil {
+		t.Fatal(err)
+	}
+	return due
 }
 
 func TestWriteReceiptDeadlineFindsAGoneSessionWithoutAnyHostOrSendSweep(t *testing.T) {
@@ -1668,6 +1681,210 @@ func TestTheHandoffRouteRecordsTheAcceptingSessionsHandoffOnce(t *testing.T) {
 	if got := world.read(t); deref(got.Handoff) != model.HandoffRecorded || got.HandedOverAt == nil || !got.HandedOverAt.Equal(*first.HandedOverAt) {
 		t.Fatalf("stored handoff = %+v", got)
 	}
+}
+
+// A handoff clear puts a recorded attempt back to a handoff not recorded, so the deadline fails it
+// unconfirmed once its session is gone. A clear before the deadline keeps the due time the accept
+// set; a clear after a gone session's deadline left the recorded attempt with none sets one at
+// once, which the next pass reads.
+func TestTheHandoffClearLetsTheDeadlineFailAGoneSessionsAttempt(t *testing.T) {
+	t.Parallel()
+	for _, lapsed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "before the deadline", true: "after the deadline passed"}[lapsed], func(t *testing.T) {
+			world := newWriteReceiptWorld(t)
+			world.accept(t, "handoff")
+			world.accept(t, "handoffs")
+			// age moves a due time a day back, as the clock would, and leaves none as none.
+			age := func() {
+				t.Helper()
+				if _, err := world.database.Pool.Exec(t.Context(), `update message_deliveries
+					set write_receipt_due_at = write_receipt_due_at - interval '1 day'
+					where message_id = $1 and attempt = 1`, world.message.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pass := func() {
+				t.Helper()
+				if _, err := world.server.writeReceiptPass(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if lapsed {
+				world.listener.Store(0)
+				age()
+				pass()
+				if got, due := world.read(t), world.deadline(t); deref(got.Handoff) != model.HandoffRecorded ||
+					got.State == model.DeliveryStateFailed || due != nil {
+					t.Fatalf("the recorded attempt past its gone session's deadline = %+v, deadline %v; want it recorded, unfailed and with no deadline", got, due)
+				}
+				world.listener.Store(1)
+			}
+			before := world.deadline(t)
+			if !lapsed && before == nil {
+				t.Fatal("the accept set no deadline")
+			}
+			cleared := world.accept(t, "handoff-clears")
+			if deref(cleared.Handoff) != model.HandoffPending || cleared.HandedOverAt != nil || cleared.Answered {
+				t.Fatalf("the clear answered %+v, want handoff pending with no handed_over_at, unanswered", cleared)
+			}
+			switch after := world.deadline(t); {
+			case after == nil:
+				t.Errorf("the clear left the attempt with no deadline (before it: %v)", before)
+			case before != nil && !after.Equal(*before):
+				t.Errorf("the clear moved the deadline from %v to %v", before, after)
+			}
+			world.listener.Store(0)
+			if !lapsed {
+				age()
+			}
+			pass()
+			if got := world.read(t); deref(got.WriteReceipt) != model.WriteReceiptUnconfirmed || got.State != model.DeliveryStateFailed ||
+				got.WriteReceiptExpiredAt == nil || deref(got.Error) != unconfirmedWriteError || deref(got.Handoff) != model.HandoffPending {
+				t.Fatalf("the cleared attempt past its gone session's deadline = %+v, want it failed unconfirmed", got)
+			}
+		})
+	}
+}
+
+// Dispatch refuses a clear where it knows the attempt is past its handoff: a written or taken
+// receipt, a stored reply, a withdrawal or a host failure. The clear then answers the attempt as it
+// stands, with its record and its deadline kept.
+func TestTheHandoffClearAnswersAnAttemptPastItsHandoffAsItStands(t *testing.T) {
+	t.Parallel()
+	session := map[string]any{"kind": "session", "id": "s1"}
+	for _, test := range []struct {
+		name     string
+		answered bool
+		settle   func(t *testing.T, world *writeReceiptWorld)
+	}{
+		{name: "a written receipt", settle: func(t *testing.T, world *writeReceiptWorld) { world.accept(t, "written") }},
+		{name: "a taken receipt", settle: func(t *testing.T, world *writeReceiptWorld) {
+			path := fmt.Sprintf("/api/v2/messages/%s/deliveries/1/write-receipts", world.message.ID)
+			response := bearerRequest(t, world.handler, http.MethodPost, path, map[string]any{
+				"actor": session, "taken": map[string]any{"reason": "row_unsaved"},
+			})
+			if response.Code != http.StatusOK {
+				t.Fatalf("taken report: %d %s", response.Code, response.Body.String())
+			}
+		}},
+		{name: "a stored reply", answered: true, settle: func(t *testing.T, world *writeReceiptWorld) {
+			if response := replyTo(t, world.handler, world.message.ID, "Done."); response.Code != http.StatusCreated {
+				t.Fatalf("reply: %d %s", response.Code, response.Body.String())
+			}
+		}},
+		{name: "a withdrawal", answered: true, settle: func(t *testing.T, world *writeReceiptWorld) {
+			// The columns a Stop's withdrawal writes (recordWithdrawals).
+			if _, err := world.database.Pool.Exec(t.Context(), `update message_deliveries
+				set withdrawn_at = now(), write_receipt_due_at = null, held_reason = null, held_at = null
+				where message_id = $1 and attempt = 1`, world.message.ID); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "a host failure", answered: true, settle: func(t *testing.T, world *writeReceiptWorld) {
+			response := bearerRequest(t, world.handler, http.MethodPost, "/api/v1/messages/"+world.message.ID+"/reply", map[string]any{
+				"actor": session, "attempt": 1, "error": "The host refused this input.",
+			})
+			if response.Code != http.StatusOK {
+				t.Fatalf("host refusal: %d %s", response.Code, response.Body.String())
+			}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			world := newWriteReceiptWorld(t)
+			world.accept(t, "handoff")
+			recorded := world.accept(t, "handoffs")
+			test.settle(t, world)
+			before, due := world.read(t), world.deadline(t)
+			cleared := world.accept(t, "handoff-clears")
+			if deref(cleared.Handoff) != model.HandoffRecorded || cleared.HandedOverAt == nil ||
+				!cleared.HandedOverAt.Equal(*recorded.HandedOverAt) || cleared.Answered != test.answered ||
+				cleared.State != before.State || deref(cleared.WriteReceipt) != deref(before.WriteReceipt) {
+				t.Fatalf("the clear after %s answered %+v, want the attempt as it stands, %+v, with its record and answered=%t",
+					test.name, cleared, before, test.answered)
+			}
+			if after := world.read(t); !reflect.DeepEqual(after, before) {
+				t.Fatalf("the clear after %s changed the attempt: before %+v, after %+v", test.name, before, after)
+			}
+			if after := world.deadline(t); (after == nil) != (due == nil) || after != nil && !after.Equal(*due) {
+				t.Fatalf("the clear after %s moved the deadline from %v to %v", test.name, due, after)
+			}
+		})
+	}
+}
+
+// The clear route takes only the accepting session's clear: an attempt nobody accepted, another
+// session and a cookie caller are 403 ACCEPT_FORBIDDEN and change nothing. A clear of an attempt
+// with no record, a session's that records no handoffs among them, and a repeat answer the attempt
+// as it stands. A clear appends the attempt's receipt, so an open view reads it, and the next
+// record records again.
+func TestTheHandoffClearRouteTakesOnlyTheAcceptingSessionsClear(t *testing.T) {
+	t.Parallel()
+	t.Run("a session that records its handoffs", func(t *testing.T) {
+		t.Parallel()
+		world := newWriteReceiptWorld(t)
+		path := fmt.Sprintf("/api/v2/messages/%s/deliveries/1/handoff-clears", world.message.ID)
+		forbidden := func(what string, response *httptest.ResponseRecorder) {
+			t.Helper()
+			if response.Code != http.StatusForbidden || responseCode(t, response) != "ACCEPT_FORBIDDEN" {
+				t.Fatalf("%s: %d %s, want 403 ACCEPT_FORBIDDEN", what, response.Code, response.Body.String())
+			}
+		}
+		forbidden("a clear of an attempt nobody accepted", bearerRequest(t, world.handler, http.MethodPost, path, map[string]any{
+			"actor": map[string]any{"kind": "session", "id": "s1"},
+		}))
+		world.accept(t, "handoff")
+		due := world.deadline(t)
+		if unrecorded := world.accept(t, "handoff-clears"); deref(unrecorded.Handoff) != model.HandoffPending ||
+			unrecorded.HandedOverAt != nil || unrecorded.Answered {
+			t.Fatalf("a clear of an attempt with no record answered %+v, want it as it stands", unrecorded)
+		}
+		if after := world.deadline(t); due == nil || after == nil || !after.Equal(*due) {
+			t.Fatalf("a clear of an attempt with no record moved its deadline from %v to %v", due, after)
+		}
+		recorded := world.accept(t, "handoffs")
+		forbidden("another session's clear", bearerRequest(t, world.handler, http.MethodPost, path, map[string]any{
+			"actor": map[string]any{"kind": "session", "id": "another-session"},
+		}))
+		forbidden("a cookie caller's clear", dispatchRequest(t, world.handler, http.MethodPost, path, map[string]any{
+			"actor": map[string]any{"kind": "session", "id": "s1"},
+		}, "alice"))
+		if got := world.read(t); deref(got.Handoff) != model.HandoffRecorded || got.HandedOverAt == nil ||
+			!got.HandedOverAt.Equal(*recorded.HandedOverAt) {
+			t.Fatalf("a refused clear changed the record: %+v", got)
+		}
+		world.accept(t, "handoff-clears")
+		var handoff, handedOverAt *string
+		if err := world.database.Pool.QueryRow(t.Context(), `select payload ->> 'handoff', payload ->> 'handed_over_at'
+			from events where type = 'message.delivery' and payload ->> 'message_id' = $1
+			order by id desc limit 1`, world.message.ID).Scan(&handoff, &handedOverAt); err != nil {
+			t.Fatal(err)
+		}
+		if deref(handoff) != model.HandoffPending || handedOverAt != nil {
+			t.Fatalf("the clear's receipt carries handoff %v at %v, want pending with no time", handoff, handedOverAt)
+		}
+		cleared := world.read(t)
+		if again := world.accept(t, "handoff-clears"); deref(again.Handoff) != model.HandoffPending || again.HandedOverAt != nil {
+			t.Fatalf("a repeated clear answered %+v", again)
+		}
+		if got := world.read(t); !reflect.DeepEqual(got, cleared) {
+			t.Fatalf("a repeated clear changed the attempt: first %+v, after %+v", cleared, got)
+		}
+		if again := world.accept(t, "handoffs"); deref(again.Handoff) != model.HandoffRecorded || again.HandedOverAt == nil ||
+			again.HandedOverAt.Before(*recorded.HandedOverAt) {
+			t.Fatalf("the record after a clear answered %+v, want it recorded again", again)
+		}
+	})
+	t.Run("a session that records no handoffs", func(t *testing.T) {
+		t.Parallel()
+		world := newWriteReceiptWorld(t)
+		world.accept(t, "required")
+		if cleared := world.accept(t, "handoff-clears"); cleared.Handoff != nil || cleared.HandedOverAt != nil {
+			t.Fatalf("a clear of an attempt whose session records no handoffs answered %+v, want no handoff", cleared)
+		}
+		if got := world.read(t); got.Handoff != nil {
+			t.Fatalf("a clear gave an attempt whose session records no handoffs the handoff %q", *got.Handoff)
+		}
+	})
 }
 
 // A taken report stores write_receipt taken with what the session knows of its take; a malformed

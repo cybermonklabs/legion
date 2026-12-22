@@ -2602,6 +2602,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   recoverMessageDelivery: "",
   confirmMessageDeliveryWritten: "",
   recordMessageDeliveryHandoff: "",
+  clearMessageDeliveryHandoff: "",
 };
 
 /** The methods whose request is the one write that the proxy sends with its key, a comment

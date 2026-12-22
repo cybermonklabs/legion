@@ -193,6 +193,8 @@ var v2CreateCalls = map[string]v2CreateCall{
 	"POST /api/v2/messages/{id}/deliveries/{attempt}/write-receipts": {postCall: noObject},
 	// A handoff record sets an existing attempt's handoff, no row of a project-owned kind.
 	"POST /api/v2/messages/{id}/deliveries/{attempt}/handoffs": {postCall: noObject},
+	// A handoff clear sets an existing attempt's handoff back, no row of a project-owned kind.
+	"POST /api/v2/messages/{id}/deliveries/{attempt}/handoff-clears": {postCall: noObject},
 	// An opened hit is a row of search_opened_hits under a search's record, no node of the graph
 	// and no row of a project-owned kind. One row serves both versions (declareRow), so neither
 	// path is a route postCalls holds, and no /api/v1 row there answers for it: it is called with

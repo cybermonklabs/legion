@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  A session that records its handoffs clears its record of an attempt whose host refused the Send
+  having written nothing, with POST /api/v2/messages/{id}/deliveries/{attempt}/handoff-clears:
+  handoff goes back to pending and handed_over_at to null, and a pending receipt with no deadline,
+  which the gone deadline drops from a recorded attempt, gets one at once. Once the session is gone,
+  the attempt then fails unconfirmed, "Not delivered", as one never handed over does. A written or
+  taken receipt, a stored reply, a host failure or a withdrawal keeps the record, and the clear
+  answers the attempt as it stands, as it answers a repeat and an attempt with no record. Only the
+  accepting session may clear its record: a cookie caller, another session and an attempt the
+  session did not accept are 403 ACCEPT_FORBIDDEN.
+time: 2026-12-22T21:51:59Z
+custom:
+  Issue: pr7226

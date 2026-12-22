@@ -75,6 +75,8 @@ A later host failure, stored reply or positive receipt clears it, so a failed at
 `taken` records a take whose transcript record is missing, with the session's report in `taken`: `row_unsaved`, or `turn_incomplete` with the tool requests it recorded (`tools`, `tool_record`), whether its turn reached its own result (`turn_ended`) and whether the restarted session's history lacks it (`history_lost`); a later `written` receipt replaces it.
 `handoff` is `pending` where the accepting session records its handoffs and has not recorded this one, and `recorded`, at `handed_over_at`, once it has, before it hands the Send to its host.
 Once the session is gone, an attempt whose handoff is recorded is never failed for want of a receipt; one whose handoff is pending holds no record that it was handed over, and fails `unconfirmed`.
+Where its host refused the Send having written nothing, the accepting session clears its record with `POST /api/v2/messages/{id}/deliveries/{attempt}/handoff-clears`: `handoff` goes back to `pending` and `handed_over_at` to null, and a pending receipt with no deadline gets one at once, so the attempt fails `unconfirmed` once the session is gone.
+A written or taken receipt, a stored reply, a host failure or a withdrawal keeps the record, and the clear answers the attempt as it stands, as it answers a repeat and an attempt with no record.
 Legacy deliveries omit these fields and never expire for lack of a receipt.
 Message-delivery events carry the same optional receipt fields.
 Receipt evidence is independent of outcome: a later reply, host failure or withdrawal changes `reply_id`, `state`, `error` or `withdrawn_at` without resetting that evidence to pending.

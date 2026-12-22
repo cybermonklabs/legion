@@ -3770,10 +3770,10 @@ test("held writes carry the undecided input on an attempt and output with messag
   ]);
 });
 
-// A held reason a later Dispatch adds leaves the accept, recover, written, handoff and held-report
-// answers readable, and each answer hands the caller the reason as `readReason` reads it,
-// UNKNOWN_REASON, as the delivery event does. Controls: the closed enums answer each with the
-// lost-answer error, and the answer as it came hands the caller the later Dispatch's word.
+// A held reason a later Dispatch adds leaves the accept, recover, written, handoff, handoff clear
+// and held-report answers readable, and each answer hands the caller the reason as `readReason`
+// reads it, UNKNOWN_REASON, as the delivery event does. Controls: the closed enums answer each with
+// the lost-answer error, and the answer as it came hands the caller the later Dispatch's word.
 test("delivery answers carrying a held reason the client does not know read it as unknown", async () => {
   const later = {
     message_id: "message",
@@ -3784,6 +3784,7 @@ test("delivery answers carrying a held reason the client does not know read it a
     answered: false,
   };
   const { fetchImpl } = fakeFetch([
+    jsonResponse(later),
     jsonResponse(later),
     jsonResponse(later),
     jsonResponse(later),
@@ -3801,6 +3802,7 @@ test("delivery answers carrying a held reason the client does not know read it a
     await client.recoverMessageDelivery("message", 1, { actor }),
     await client.confirmMessageDeliveryWritten("message", 1, { actor }),
     await client.recordMessageDeliveryHandoff("message", 1, { actor }),
+    await client.clearMessageDeliveryHandoff("message", 1, { actor }),
     await client.setMessageDeliveryHeld("message", 1, {
       actor,
       held: true,
