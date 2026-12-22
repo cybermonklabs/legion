@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -56,7 +55,9 @@ func TestClickHousePermissionsReadTheirDurablesOnARealServer(t *testing.T) {
 	require.NoError(t, err)
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 
-	_, js, _ := connectGranted(t, uri, adminSeed, 10*time.Second)
+	// Each request waits as long as testnats measures for the test: the test proves a grant, not
+	// how fast the server answers.
+	_, js, _ := connectGrantedWith(t, uri, adminSeed, testnats.MaxWait(t))
 	// The notification stream takes ClickHouse's filters alone as its subjects, so it shares none
 	// with the CI events stream, which captures notifications.ci.>.
 	_, err = js.AddStream(&natsgo.StreamConfig{
@@ -80,7 +81,7 @@ func TestClickHousePermissionsReadTheirDurablesOnARealServer(t *testing.T) {
 		require.NoError(t, err, "store a message on %s", d.subject)
 	}
 
-	reader, readerJS, refusals := connectGranted(t, uri, readerSeed, 5*time.Second)
+	reader, readerJS, refusals := connectGrantedWith(t, uri, readerSeed, testnats.MaxWait(t))
 	for _, d := range durables {
 		info, err := readerJS.ConsumerInfo(d.stream, d.durable)
 		require.NoError(t, err, "%s: read the info of %s", d.stream, d.durable)
@@ -89,7 +90,8 @@ func TestClickHousePermissionsReadTheirDurablesOnARealServer(t *testing.T) {
 		// notification durable has several (FilterSubjects), so its FilterSubject is empty.
 		sub, err := readerJS.PullSubscribe(info.Config.FilterSubject, d.durable, natsgo.Bind(d.stream, d.durable))
 		require.NoError(t, err, "%s: bind %s", d.stream, d.durable)
-		msgs, err := sub.Fetch(1, natsgo.MaxWait(5*time.Second))
+		// A fetch with no wait of its own expires at the JetStream context's (testnats.MaxWait).
+		msgs, err := sub.Fetch(1)
 		require.NoError(t, err, "%s: pull %s", d.stream, d.durable)
 		require.Len(t, msgs, 1)
 		require.Equal(t, d.body, string(msgs[0].Data))
@@ -102,7 +104,7 @@ func TestClickHousePermissionsReadTheirDurablesOnARealServer(t *testing.T) {
 
 	refused := bus.DispatchTopicPrefix + "forged"
 	require.NoError(t, reader.Publish(refused, []byte(`{"from":"clickhouse"}`)))
-	require.NoError(t, reader.Flush())
+	require.NoError(t, reader.FlushWithContext(testnats.Context(t)))
 	requirePublishRefused(t, refusals, refused)
 	stream, err := js.StreamInfo(bus.Stream)
 	require.NoError(t, err)
