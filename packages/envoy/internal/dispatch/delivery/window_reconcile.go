@@ -106,6 +106,7 @@ type WindowReconcile struct {
 	// (WithEveryPullRequest), each as repos names it.
 	every  []string
 	logger *slog.Logger
+	tick   time.Duration
 	// attributor and broker write the head row of a pull request no event reached (headRow), and
 	// read a pull request an issue link changed (readLinkedHeads): the process's own, which
 	// WithHeads hands over, else an attributor of its own and no broker.
@@ -142,6 +143,12 @@ type WindowReconcile struct {
 	mergeableReadSince  time.Time
 	mergeableLiveWindow time.Duration
 	mergeableMore       bool
+}
+
+// TickEvery shortens the complete-pass period for the live rank proof. The
+// duty lease must use the same period as the timer, including across restarts.
+func (r *WindowReconcile) TickEvery(period time.Duration) {
+	r.tick = period
 }
 
 // NewWindowReconcile builds the reconcile of repos. A nil logger is the default logger. Its
@@ -356,6 +363,10 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 	if r == nil || len(r.repos) == 0 {
 		return
 	}
+	period := r.tick
+	if period <= 0 {
+		period = WindowReconcileInterval
+	}
 	var passFailed bool
 	pass := func(ctx context.Context) {
 		err := r.Pass(ctx)
@@ -392,18 +403,18 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 			if now := r.clock.Now(); !now.Before(due) {
 				owed = due
 				for !due.After(now) {
-					due = due.Add(WindowReconcileInterval)
+					due = due.Add(period)
 				}
 			}
 			if !owed.IsZero() {
-				if duty.Exclusive(ctx, r.logger, leases, windowReconcileLease, owed, WindowReconcileInterval, pass) {
+				if duty.Exclusive(ctx, r.logger, leases, windowReconcileLease, owed, period, pass) {
 					owed = time.Time{}
 					if passFailed {
 						return retry()
 					}
 					return next()
 				}
-				if served, err := duty.PeriodServed(ctx, r.pool, windowReconcileLease, owed, WindowReconcileInterval); err != nil || !served {
+				if served, err := duty.PeriodServed(ctx, r.pool, windowReconcileLease, owed, period); err != nil || !served {
 					if err != nil && ctx.Err() == nil {
 						r.logger.Error("dispatch: merge window reconcile: read whether the period was served", "error", err)
 					}

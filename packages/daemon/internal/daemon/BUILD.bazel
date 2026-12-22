@@ -165,6 +165,7 @@ go_test(
     # Every _test.go file of the directory: a test file added later is in daemon_test with no edit
     # here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
+    embedsrcs = ["testdata/delivery-rank-hold.go.txt"],
     # The race targets' last group, and every test no group names (test_groups.bzl); the plugin-pack
     # tests are daemon_plugin_pack_test's, the kept-decision property test
     # daemon_kept_property_test's, and the real-server grant rows daemon_nats_grant_servers_test's.
@@ -372,6 +373,11 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+exports_files(
+    ["testdata/delivery-rank-hold.go.txt"],
+    visibility = ["//scripts:__pkg__"],
 )
 
 # The skill-scenario rig runs this executable with its own -test.run selection, and the live

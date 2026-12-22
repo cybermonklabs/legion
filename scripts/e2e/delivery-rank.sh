@@ -16,12 +16,15 @@ if [ "$#" -ne 0 ]; then
 fi
 export GOMAXPROCS=2
 export GOFLAGS="${GOFLAGS:+$GOFLAGS }-p=1"
-# The driver's 45m deadline includes the selected release builds and reconcile waits.
-# A cold Go cache adds compilation work.
-# The earlier Dispatch also builds its web app and command.
-# Stack-lending steps wait for the next five-minute reconcile period.
-# The two c-no-setting-window steps wait for a reconcile period that no process has served.
-# CI keeps a separate 60-minute job bound. See the README's delivery-rank.sh section.
+# A manual run can build the release archives. The Bazel driver receives
+# those binaries and the checkout server stamped as dispatch_test_current.
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+if [[ -n ${LEGION_E2E_DRIVER:-} ]]; then
+  export RANK_CURRENT_COMMIT=1111111111111111111111111111111111111111
+  for key in RANK_PRE_READER RANK_NO_REVISIONS RANK_READER RANK_HELD RANK_STANDIN RANK_STAMPED DELIVERY_RANK_EARLIER_DISPATCH_BUILD; do
+    binary=$(runfile "${!key}")
+    export "$key=$binary"
+  done
+fi
 live_daemon_proof 'delivery rank' delivery-rank TestDeliveryRankLive "${DELIVERY_RANK_EVIDENCE_DIR:-}" 45m

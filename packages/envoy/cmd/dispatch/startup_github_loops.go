@@ -138,6 +138,9 @@ func (startup *startupState) startGitHubLoops() {
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), startup.windowReconcileRecords, mergeWindow, slog.Default()).
 			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
 			WithEveryPullRequest(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
+		if boot.TestHooksEnabled && boot.DeliveryReconcileInterval > 0 {
+			window.TickEvery(boot.DeliveryReconcileInterval)
+		}
 		// The reconcile's runner alone takes the refresh wake (delivery.MergeWindowRefreshChannel),
 		// which asks for reads of GitHub; the evaluator below is woken by the facts those reads write
 		// (mergewindow.MergeWindowChannel) and by Dispatch's events, never by a request for a read.

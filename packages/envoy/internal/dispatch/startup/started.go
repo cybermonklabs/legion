@@ -146,6 +146,10 @@ type Deps struct {
 	// it appended to the broker. cmd/dispatch sets it to the delivery-rank cutover
 	// (api.DeliveryRankCutover), so this package imports no part of the API server.
 	Agreed func(ctx context.Context, tx pgx.Tx) (committed func(), err error)
+
+	// BeforeCommit holds a fresh agreement open for the delivery-rank
+	// transaction visibility test. It is nil for every normal announcement.
+	BeforeCommit func(context.Context) error
 }
 
 // Announcer announces the fleet's build (Run) and remembers the latest announcement's commit
@@ -220,7 +224,11 @@ func (a *Announcer) pass(ctx context.Context) {
 // reports whether an announcement awaits publishing: one this pass inserted, or one its read found
 // unpublished, which a pass that missed the lock learns as well.
 func (a *Announcer) announce(ctx context.Context) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, statementTimeout)
+	timeout := statementTimeout
+	if a.deps.BeforeCommit != nil {
+		timeout = 2 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	tx, err := a.deps.Pool.Begin(ctx)
 	if err != nil {
@@ -246,6 +254,11 @@ func (a *Announcer) announce(ctx context.Context) (bool, error) {
 			if a.deps.Agreed != nil {
 				if committed, err = a.deps.Agreed(ctx, tx); err != nil {
 					return false, fmt.Errorf("act on every live server process serving %s: %w", commit, err)
+				}
+				if committed != nil && a.deps.BeforeCommit != nil {
+					if err := a.deps.BeforeCommit(ctx); err != nil {
+						return false, err
+					}
 				}
 			}
 			if latest == nil || *latest != commit {

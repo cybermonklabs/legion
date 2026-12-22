@@ -1,0 +1,26 @@
+
+// deliveryRankWindowHold is the delivery-rank proof's hold of one pass (delivery_rank_fleet_live_test.go).
+func deliveryRankWindowHold(verdicts []HeadVerdict) {
+	dir := os.Getenv("DELIVERY_RANK_WINDOW_HOLD")
+	if dir == "" || len(verdicts) < 2 {
+		return
+	}
+	for _, v := range verdicts {
+		if v.Conclusion != "success" && !strings.HasPrefix(v.Title, "Held by ") {
+			return
+		}
+	}
+	arrived := filepath.Join(dir, "arrived")
+	if _, err := os.Stat(arrived); err == nil {
+		return
+	}
+	prepared, err := json.Marshal(verdicts)
+	if err != nil || os.WriteFile(arrived, prepared, 0o600) != nil {
+		return
+	}
+	for deadline := time.Now().Add(3 * time.Minute); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(dir, "release")); err == nil {
+			return
+		}
+	}
+}

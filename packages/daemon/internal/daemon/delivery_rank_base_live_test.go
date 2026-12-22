@@ -87,6 +87,15 @@ func (p *deliveryRankProof) buildBase() {
 // beside the current build's; an empty rev is main's first commit before the delivery-rank reader.
 func (p *deliveryRankProof) buildBaseAt(rev string) {
 	t := p.t
+	if dir := os.Getenv("RANK_PRE_READER"); dir != "" {
+		if rev == dispatchWithoutRankRevisions {
+			dir = os.Getenv("RANK_NO_REVISIONS")
+		}
+		p.baseRoot = p.root
+		p.baseDispatch = filepath.Join(dir, "dispatch")
+		p.base = rankSuppliedDaemon(t, p.root, dir)
+		return
+	}
 	started := time.Now()
 	if rev == "" {
 		main := "refs/remotes/origin/main"
@@ -136,8 +145,11 @@ func (p *deliveryRankProof) buildBaseAt(rev string) {
 // commit made in work without relying on objects in the proof checkout.
 func rankStandinAndSeed(t *testing.T, root, work string) (standin, seedRepo, seedSHA string) {
 	t.Helper()
-	standin = filepath.Join(work, "omp-standin")
-	rankRunLong(t, filepath.Join(root, "packages/daemon"), "go", "build", "-o", standin, "./internal/runtime/tmux/testdata/omp-standin.go")
+	standin = os.Getenv("RANK_STANDIN")
+	if standin == "" {
+		standin = filepath.Join(work, "omp-standin")
+		rankRunLong(t, filepath.Join(root, "packages/daemon"), "go", "build", "-o", standin, "./internal/runtime/tmux/testdata/omp-standin.go")
+	}
 	seedRepo = filepath.Join(work, "seed")
 	git := fixturegit.Isolated(t, work).With("GIT_ALLOW_PROTOCOL=file")
 	git.Run(work, fixturegit.InitWorkTree(seedRepo, "main")...)
@@ -157,6 +169,19 @@ func rankStandinAndSeed(t *testing.T, root, work string) (standin, seedRepo, see
 // repository fetches.
 type rankDaemonBuild struct {
 	legion, contract, standin, seedRepo, seedSHA string
+}
+
+func rankSuppliedDaemon(t *testing.T, root, dir string) rankDaemonBuild {
+	t.Helper()
+	contract, err := os.ReadFile(filepath.Join(dir, "contract"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	standin, repo, sha := rankStandinAndSeed(t, root, t.TempDir())
+	return rankDaemonBuild{
+		legion: filepath.Join(dir, "legion"), contract: strings.TrimSpace(string(contract)),
+		standin: standin, seedRepo: repo, seedSHA: sha,
+	}
 }
 
 func (p *deliveryRankProof) oldBoard() *rankBoardRig {

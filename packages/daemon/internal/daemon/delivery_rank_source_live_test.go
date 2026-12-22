@@ -205,9 +205,9 @@ func (p *deliveryRankProof) sourceStack() {
 
 	prV.ChangesRequestedAt = time.Now().UTC()
 	win.github.put(prV)
-	// A restart in the same five-minute duty period can skip the full GitHub reconcile.
+	// A restart in the same duty period can skip the full GitHub reconcile.
 	// Wait for the next period before restarting; no facts, pass records or lending are edited.
-	nextPeriod := time.Now().UTC().Truncate(5 * time.Minute).Add(5*time.Minute + time.Second)
+	nextPeriod := time.Now().UTC().Truncate(rankReconcilePeriod).Add(rankReconcilePeriod + time.Second)
 	p.note("V4 now has alice's later request for changes; restart for a full reconcile after %s", nextPeriod)
 	select {
 	case <-time.After(time.Until(nextPeriod)):
@@ -470,7 +470,7 @@ func (p *deliveryRankProof) sourceHiddenStackLending() {
 	// single-stack persistence check does. The held evaluator cannot replace lending early.
 	privateMixedPull.Stack, privateMixedPull.BaseRef = nil, "main"
 	win.github.put(privateMixedPull)
-	nextPeriod := time.Now().UTC().Truncate(5 * time.Minute).Add(5*time.Minute + time.Second)
+	nextPeriod := time.Now().UTC().Truncate(rankReconcilePeriod).Add(rankReconcilePeriod + time.Second)
 	select {
 	case <-time.After(time.Until(nextPeriod)):
 	case <-p.t.Context().Done():

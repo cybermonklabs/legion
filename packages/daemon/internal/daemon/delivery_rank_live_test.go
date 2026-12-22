@@ -154,6 +154,10 @@ func TestDeliveryRankLive(t *testing.T) {
 		{"c-release-read-clear", false, true, func(p *deliveryRankProof) { p.releaseRead("clear") }},
 		{"c-release-read-no-list", false, true, func(p *deliveryRankProof) { p.releaseRead("no-list") }},
 	}
+	if os.Getenv("LEGION_TEST_BUILD_BAZEL") != "" {
+		// The two-build tests use their own Dispatch harness in Bazel.
+		steps = slices.DeleteFunc(steps, func(s rankStep) bool { return s.name == "c-no-setting-two-builds" })
+	}
 	if filter := os.Getenv("DELIVERY_RANK_STEPS"); filter != "" {
 		picks := strings.Split(filter, ",")
 		matches := func(name, pick string) bool { return name == pick || strings.HasPrefix(name, pick+"-") }
@@ -167,8 +171,12 @@ func TestDeliveryRankLive(t *testing.T) {
 		})
 	}
 	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.cli }) {
-		p.legion = filepath.Join(t.TempDir(), "legion")
-		rankRunLong(t, filepath.Join(root, "packages/daemon"), "env", "GOFLAGS=", "go", "build", "-p=1", "-o", p.legion, "./cmd/legion")
+		if supplied := os.Getenv("LEGION_E2E_LEGION_BINARY"); supplied != "" {
+			p.legion = supplied
+		} else {
+			p.legion = filepath.Join(t.TempDir(), "legion")
+			rankRunLong(t, filepath.Join(root, "packages/daemon"), "env", "GOFLAGS=", "go", "build", "-p=1", "-o", p.legion, "./cmd/legion")
+		}
 	}
 	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.base }) {
 		p.buildBase()

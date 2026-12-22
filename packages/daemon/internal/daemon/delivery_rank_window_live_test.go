@@ -56,7 +56,7 @@ const (
 	// the row duty.passKey names, <name>/<period in nanoseconds>, and duty.readPeriod skips a
 	// period either row records as served.
 	rankReconcileLease  = "merge-window-reconcile"
-	rankReconcilePeriod = 5 * time.Minute
+	rankReconcilePeriod = 5 * time.Second
 )
 
 // rankWindow is one step's merge window: its git origin, the conflict worker over it, the fake
@@ -136,6 +136,7 @@ func (w *rankWindow) turnOn(server *scratchDispatch, env ...string) []string {
 	}
 	w.github.mu.Unlock()
 	server.env = append(append(server.env, "DISPATCH_MERGE_WINDOW_REPOS="+strings.Join(repos, ","), "DISPATCH_MERGE_WINDOW_WORKER_URL="+w.worker), env...)
+	server.env = append(server.env, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL="+rankReconcilePeriod.String())
 	server.start()
 	w.board.note("started Dispatch at %s again on the step's database with its merge window on over %v", server.base, repos)
 	return repos

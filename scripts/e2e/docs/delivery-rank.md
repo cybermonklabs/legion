@@ -1,5 +1,7 @@
 # delivery-rank.sh
 
+Run `bazel test //scripts:delivery_rank_test //packages/envoy/cmd/dispatch:delivery_rank_cutover_test` for the live rank and previous-release cutover checks. The current migration controls are already part of `dispatch_twobuild_previous_test`, and `//packages/claude-envoy:bun_test` owns the Codex tool tests. For manual runs:
+
 ```sh
 LEGION_TEST_PG_DSN='<loopback PostgreSQL with pgvector>' bash scripts/e2e/delivery-rank.sh [--base-commit <rev>]
 ```
@@ -52,7 +54,7 @@ The `c-no-setting` steps run the releases before this change beside the branch (
 Every Dispatch process of a step shares one `DISPATCH_SIGNING_KEY`, as two processes of one database must, and the earlier release migrates the step's database first, as production's is.
 Where a step needs the earlier process to serve once the fleet agrees on the branch, the proof holds it out of the registry: a trigger of the step's database refuses every write of its `server_processes` row, and the proof deletes the row, as the registry's prune loop deletes a row its process left; its heartbeat then fails for good while its routes answer.
 Two steps need a hold inside a process, each built only for that step and never a switch of a release:
-`c-no-setting-commit-read` builds the branch with `go build -overlay` over a copy of `internal/dispatch/startup/started.go` that holds the announcing transaction after the cutover's hook has recorded its events and before the commit, until the proof writes `<DELIVERY_RANK_CUTOVER_HOLD>/release` (the transaction's bound becomes two minutes in that build);
+`c-no-setting-commit-read` uses the test server's `startup.Deps.BeforeCommit` to hold the transaction between the cutover and commit until the test writes `<DELIVERY_RANK_CUTOVER_HOLD>/release`. Only this held announcement gets the two-minute transaction bound.
 `c-no-setting-window-in-flight` builds the earlier release from an archive whose `mergewindow/evaluator.go` holds the first pass whose every verdict is a pass or a hold after it judged and before it posts, writing the prepared verdicts to `<DELIVERY_RANK_WINDOW_HOLD>/arrived`; the hook lets the pass go after three minutes at most, so the step builds the branch's Dispatch before the hold, and fails if the held pass posted before the step let it go.
 `c-no-setting-window-stand-down` holds the `merge-window` lease (duty's advisory lock) on a connection of the proof's own until the cutover, so the earlier process's first pass comes after it.
 
@@ -83,7 +85,7 @@ The merge bot's step needs that line: in a repository whose bot is on, the bot a
 The fake answers the App's installation and token mint, the reconcile's merge queue (empty), open pull request list and direct reads, the branch rules (required checks `ci-ok` and the exact `merge-window`), the pull request reads Dispatch's attribution makes, and the evaluator's reads, creates and patches of its own check runs; every other path answers 404.
 The window's evaluator asks the conflict worker the branch builds (`cmd/merge-window`), which fetches the step's commits from a git origin of the step's own, a bare repository served as a `file://` origin with partial clones and fetches by SHA allowed, so two pull requests conflict when their commits edit one line.
 The step writes the listener's CI record of each head (`ci-ok` passed) into the `envoy_ci_state` bucket on the proof's broker, which the window's reconcile reads.
-The window's reconcile reads GitHub whole when the window starts and once in each five minutes after, a period it records, so the step starts its Dispatch with the window off, places its issues, puts its pull requests on the fake GitHub, and then starts its Dispatch again on the same database with `DISPATCH_MERGE_WINDOW_REPOS=acme/widgets` and `DISPATCH_MERGE_WINDOW_WORKER_URL`, whose first reconcile reads them all.
+The window reconcile reads GitHub when it starts. The driver populates the fake GitHub with the window off, then restarts Dispatch with `DISPATCH_MERGE_WINDOW_REPOS=acme/widgets` and `DISPATCH_MERGE_WINDOW_WORKER_URL`, whose first reconcile reads them all. The test server uses a five-second period for the timer and duty lease. Production keeps its five-minute period.
 Dispatch's intake, reconcile, attribution, rank read and evaluator are the branch's own; nothing of Dispatch is stood in for.
 
 The six `c-rank-readers` steps use public projects and non-P0 numeric levels.
@@ -123,7 +125,7 @@ The private-boundary step compares each unauthorized answer whole before and aft
 The stack step waits for a completed evaluator pass, holds its lease, and changes V4's actual GitHub review to a later request for changes.
 Its exact `stack_lending` entry is `{issue, pull_request, lender, lender_pull_request, stack, pass_at}`: L4, its `{repository, number}`, V4, its `{repository, number}`, the stack's `{repository, number, trunk}`, and the completed pass's time.
 It compares `pass_at` with the completion timestamp stored by the window, and also bounds it by the latest completed check-run timestamp and the held-lease read time, not by when polling saw the verdicts.
-It waits for the next five-minute reconcile period before restarting Dispatch, so the real reconcile reads that review even when the previous period was already served.
+It waits for the next reconcile period before restarting Dispatch, so the real reconcile reads the review even when the previous period was already served.
 With the new review recorded and the evaluator still held, L4 must retain exactly the stored lending and its original pass time.
 Only after a new completed evaluator pass may L4's separate `stack_lending` become empty; its `order` entry never inherits from the stack.
 The two-repository step links L5's second pull request through the issue API, reads completed passes of `acme/widgets` and `acme/gadgets` through the same App and real conflict worker, and requires two exact entries for L5.
@@ -196,8 +198,7 @@ and `c-release-read-mixed`, `c-release-read-omitted`, `c-release-read-stale`, `c
 The driver's deadline is 45 minutes, and the CI job's limit is 60 minutes (`.github/e2e-scripts.json`).
 The deadline includes the selected release builds and the two-build test.
 A cold Go cache adds compilation work, and the earlier Dispatch build also installs dependencies and builds its web app and command.
-The `c-rank-source-stack` and `c-rank-source-hidden-stack-lending` steps each wait for the next five-minute reconcile period.
-The two `c-no-setting-window` steps each wait, once the earlier process stops, for a five-minute reconcile period that no process has served, so that the branch window's first complete read is not skipped.
+The two stack-lending cases wait for the next five-second period. The two `c-no-setting-window` cases each stop the earlier process, then check that no process has served the branch's new period before starting its window.
 The rank-source waits are configured limits, the window steps' wait ends when no process has served the period, and neither is a measurement of the current proof's duration.
 
 Set `DELIVERY_RANK_STEPS` to a comma-separated list of check IDs or exact step names.

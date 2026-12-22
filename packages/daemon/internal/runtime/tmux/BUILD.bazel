@@ -168,6 +168,7 @@ go_binary(
     srcs = ["testdata/omp-standin.go"],
     basename = "omp",
     race = "off",
+    visibility = ["//scripts:__pkg__"],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/shimwire",

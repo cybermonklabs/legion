@@ -896,6 +896,10 @@ go_binary(
     embed = [":dispatch_lib"],
     gotags = [_SERVER_TAG],
     race = "off",
+    visibility = [
+        "//packages/envoy:__subpackages__",
+        "//scripts:__pkg__",
+    ],
     x_defs = {"main.buildCommit": _CURRENT_COMMIT},
 )
 
@@ -1034,6 +1038,23 @@ dispatch_build_test(
     services = ["postgres"],
     tag = "twobuild",
     tags = ["x86_64"],
+)
+
+# The reader-era release used by delivery-rank.sh still reads project settings.
+# The three migration controls stay in dispatch_twobuild_previous_test.
+# keep
+dispatch_build_test(
+    name = "delivery_rank_cutover_test",
+    size = "large",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//scripts:rank_previous_dispatch"},
+    data = _CURRENT_DATA,
+    deadline = 720,
+    declare = _CURRENT_DECLARE,
+    env = dict(_CURRENT_ENV, DISPATCH_TEST_LAZY_TEMPLATES = "1"),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = "TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone",
 )
 
 # The newest release: every test the twobuild tag adds, this tree beside the newest

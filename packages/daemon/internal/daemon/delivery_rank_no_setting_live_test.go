@@ -448,7 +448,7 @@ func (b *rankBoardRig) lockedRead() {
 
 // noSettingCommitRead is c-no-setting's "Cutover, read during the commit": a test hook of the
 // branch's build holds the cutover after it recorded A's event and before its transaction commits
-// (branchHooked). While it holds, the daemon's rank read reaches the earlier process, whose read
+// (startup.Deps.BeforeCommit). While it holds, the daemon's rank read reaches the earlier process, whose read
 // waits on the cutover's lock of project_rank_orders. The hook lets the cutover commit, and the
 // daemon applies A's event: the answer of the read during the hold carries a sequence of A below
 // the event's, so the daemon discards it, reads again, and `legion state` shows N2 first and says
@@ -464,7 +464,7 @@ func (p *deliveryRankProof) noSettingCommitRead() {
 	roots := a.newRoots()
 	a.priorityLine(roots.n1, roots.n2)
 	hold := p.t.TempDir()
-	branch := board.beside(p.branchHooked(), "DELIVERY_RANK_CUTOVER_HOLD="+hold)
+	branch := board.beside(p.branchStamped(), "DELIVERY_RANK_CUTOVER_HOLD="+hold)
 	a.baseURL = branch.base
 	board.lapse(p.builds.earlierCommit(p.t))
 	testwait.WithinPolling(p.t, 60*time.Second, 20*time.Millisecond, "the branch's cutover to reach the proof's hold", func() bool {

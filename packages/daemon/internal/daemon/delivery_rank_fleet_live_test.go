@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,13 +77,15 @@ type rankBuilds struct {
 	held       string
 	stamp      string
 	branch     string
-	hooked     string
 }
 
 // earlierCommit is the earlier Dispatch release's commit, DELIVERY_RANK_EARLIER_DISPATCH_COMMIT or
 // rankEarlierDispatchDefault, resolved to its full id.
 func (b *rankBuilds) earlierCommit(t *testing.T) string {
 	t.Helper()
+	if os.Getenv("RANK_READER") != "" {
+		return rankEarlierDispatchDefault
+	}
 	if b.commit == "" {
 		rev := os.Getenv("DELIVERY_RANK_EARLIER_DISPATCH_COMMIT")
 		if rev == "" {
@@ -130,6 +133,10 @@ func (b *rankBuilds) archive(t *testing.T, commit, dir string) string {
 func (p *deliveryRankProof) earlierDaemon() rankDaemonBuild {
 	b, t := p.builds, p.t
 	t.Helper()
+	if dir := os.Getenv("RANK_READER"); dir != "" && b.daemon == nil {
+		daemon := rankSuppliedDaemon(t, p.root, dir)
+		b.daemon = &daemon
+	}
 	if b.daemon == nil {
 		started := time.Now()
 		b.fullHistory(t)
@@ -163,7 +170,9 @@ func (p *deliveryRankProof) earlierBuild() string {
 		if dir == "" {
 			dir = filepath.Join(b.work, "dispatch-earlier")
 		}
-		rankRunLong(t, b.root, "env", "GIT_ALLOW_PROTOCOL=https:file", "bash", "packages/envoy/scripts/build-dispatch-build.sh", "--commit", commit, "--out", dir)
+		if os.Getenv("RANK_READER") == "" {
+			rankRunLong(t, b.root, "env", "GIT_ALLOW_PROTOCOL=https:file", "bash", "packages/envoy/scripts/build-dispatch-build.sh", "--commit", commit, "--out", dir)
+		}
 		if built, err := os.ReadFile(filepath.Join(dir, "COMMIT")); err != nil || strings.TrimSpace(string(built)) != commit {
 			t.Fatalf("%s holds no complete build of %s: COMMIT %q (%v)", dir, commit, built, err)
 		}
@@ -190,40 +199,19 @@ func (p *deliveryRankProof) earlierServer() (string, []string) {
 const (
 	rankWindowHoldAnchor = "\tverdicts := evaluation.Heads\n"
 	rankWindowHoldCall   = rankWindowHoldAnchor + "\tdeliveryRankWindowHold(verdicts)\n"
-	rankWindowHoldFunc   = `
-// deliveryRankWindowHold is the delivery-rank proof's hold of one pass (delivery_rank_fleet_live_test.go).
-func deliveryRankWindowHold(verdicts []HeadVerdict) {
-	dir := os.Getenv("DELIVERY_RANK_WINDOW_HOLD")
-	if dir == "" || len(verdicts) < 2 {
-		return
-	}
-	for _, v := range verdicts {
-		if v.Conclusion != "success" && !strings.HasPrefix(v.Title, "Held by ") {
-			return
-		}
-	}
-	arrived := filepath.Join(dir, "arrived")
-	if _, err := os.Stat(arrived); err == nil {
-		return
-	}
-	prepared, err := json.Marshal(verdicts)
-	if err != nil || os.WriteFile(arrived, prepared, 0o600) != nil {
-		return
-	}
-	for deadline := time.Now().Add(3 * time.Minute); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		if _, err := os.Stat(filepath.Join(dir, "release")); err == nil {
-			return
-		}
-	}
-}
-`
 )
+
+//go:embed testdata/delivery-rank-hold.go.txt
+var rankWindowHoldFunc string
 
 // earlierHeld is the earlier release's envoy-dispatch with the window hold, stamped with its
 // commit, built from an archive of its own.
 func (p *deliveryRankProof) earlierHeld() string {
 	b, t := p.builds, p.t
 	t.Helper()
+	if dir := os.Getenv("RANK_HELD"); dir != "" {
+		return filepath.Join(dir, "dispatch")
+	}
 	if b.held == "" {
 		started := time.Now()
 		commit := b.earlierCommit(t)
@@ -267,6 +255,9 @@ func rankPatch(t *testing.T, path, out, tail string, edits ...string) {
 func (p *deliveryRankProof) branchStamp() string {
 	b, t := p.builds, p.t
 	t.Helper()
+	if os.Getenv("RANK_STAMPED") != "" {
+		return os.Getenv("RANK_CURRENT_COMMIT")
+	}
 	if b.stamp == "" {
 		b.stamp = rankRun(t, b.root, "git", "rev-parse", "HEAD")
 		if b.stamp == b.earlierCommit(t) {
@@ -281,6 +272,9 @@ func (p *deliveryRankProof) branchStamp() string {
 func (p *deliveryRankProof) branchStamped() string {
 	b, t := p.builds, p.t
 	t.Helper()
+	if binary := os.Getenv("RANK_STAMPED"); binary != "" {
+		return binary
+	}
 	if b.branch == "" {
 		started := time.Now()
 		b.branch = filepath.Join(b.work, "dispatch-branch")
@@ -288,57 +282,6 @@ func (p *deliveryRankProof) branchStamped() string {
 		p.note("built the branch's Dispatch stamped %s in %s", b.stamp, time.Since(started).Round(time.Millisecond))
 	}
 	return b.branch
-}
-
-// The cutover hold of the branch (branchHooked): a test hook in the startup announcer that holds
-// its transaction after the cutover's hook (Deps.Agreed) has made the cutover and recorded its
-// events, and before the transaction commits, until the proof lets it go. It writes
-// <DELIVERY_RANK_CUTOVER_HOLD>/arrived and waits for <DELIVERY_RANK_CUTOVER_HOLD>/release, for a
-// minute at most, and the announcing transaction's bound becomes two minutes, so the hold does
-// not end it. The branch's source is not changed: the hooked build reads a copy of started.go
-// through go build's -overlay.
-const (
-	rankCutoverHoldTimeout = "const statementTimeout = 3 * time.Second\n"
-	rankCutoverHoldAnchor  = "\t\t\t\tif committed, err = a.deps.Agreed(ctx, tx); err != nil {\n\t\t\t\t\treturn false, fmt.Errorf(\"act on every live server process serving %s: %w\", commit, err)\n\t\t\t\t}\n"
-	rankCutoverHoldFunc    = `
-// deliveryRankCutoverHold is the delivery-rank proof's hold of the cutover's transaction
-// (delivery_rank_fleet_live_test.go).
-func deliveryRankCutoverHold() {
-	dir := os.Getenv("DELIVERY_RANK_CUTOVER_HOLD")
-	if dir == "" || os.WriteFile(filepath.Join(dir, "arrived"), nil, 0o600) != nil {
-		return
-	}
-	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		if _, err := os.Stat(filepath.Join(dir, "release")); err == nil {
-			return
-		}
-	}
-}
-`
-)
-
-// branchHooked is branchStamped with the cutover hold.
-func (p *deliveryRankProof) branchHooked() string {
-	b, t := p.builds, p.t
-	t.Helper()
-	if b.hooked == "" {
-		started := time.Now()
-		original := filepath.Join(b.root, "packages/envoy/internal/dispatch/startup/started.go")
-		copied := filepath.Join(b.work, "started.go")
-		rankPatch(t, original, copied, rankCutoverHoldFunc,
-			"import (\n", "import (\n\t\"os\"\n\t\"path/filepath\"\n",
-			rankCutoverHoldTimeout, "const statementTimeout = 2 * time.Minute\n",
-			rankCutoverHoldAnchor, rankCutoverHoldAnchor+"\t\t\t\tif committed != nil {\n\t\t\t\t\tdeliveryRankCutoverHold()\n\t\t\t\t}\n")
-		overlay, err := json.Marshal(map[string]map[string]string{"Replace": {original: copied}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := rankWriteFile(t, "overlay.json", string(overlay))
-		b.hooked = filepath.Join(b.work, "dispatch-branch-hooked")
-		rankRunLong(t, filepath.Join(b.root, "packages/envoy"), "go", "build", "-tags", "testhooks", "-overlay", path, "-ldflags", "-X main.buildCommit="+p.branchStamp(), "-o", b.hooked, "./cmd/dispatch")
-		p.note("built the branch's Dispatch stamped %s with the proof's cutover hold in %s", b.stamp, time.Since(started).Round(time.Millisecond))
-	}
-	return b.hooked
 }
 
 // stampedBoard starts the step's Dispatch from binary on a database of its own, with env.

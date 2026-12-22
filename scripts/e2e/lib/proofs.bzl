@@ -26,6 +26,7 @@ fixture_proof_test makes one entry script that judges committed fixtures a test:
 """
 
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
+load(":delivery-rank.bzl", "rank_binaries")
 
 _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
 _NATS_SERVER = "//bazel/tools:nats_server_2_15_4"
@@ -34,6 +35,7 @@ _LOOPBACKHOST = "//packages/envoy/internal/testnats/cmd/loopbackhost"
 # testbuild's variable for each Envoy command a driver starts (packages/daemon/internal/testbuild).
 _ENVOY_COMMANDS = {
     "LEGION_TEST_BUILD_DISPATCH": "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+    "LEGION_TEST_BUILD_MERGE_WINDOW": "//packages/envoy/cmd/merge-window",
     "LEGION_TEST_BUILD_FIXTUREBUCKETS": "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
     "LEGION_TEST_BUILD_LISTENER": "//packages/envoy/cmd/listener:listener_test_plain",
 }
@@ -227,6 +229,21 @@ def live_proofs():
             legion = getattr(proof, "legion", False),
             data = getattr(proof, "data", []),
         )
+    releases = rank_binaries()
+    daemon_proof_test(
+        script = "delivery-rank.sh",
+        size = "large",
+        deadline = _DEADLINES["large"],
+        envoy = _CLI_ENVOY + ["LEGION_TEST_BUILD_MERGE_WINDOW"],
+        cli = True,
+        legion = True,
+        tools = ["gh", "git", "jq", "tmux"],
+        data = releases.values() + [
+            "//packages/claude-envoy:delivery_rank_clients",
+            "//packages/envoy/internal/dispatch/store:migrations/20261207062052_project_rank_orders_one_board_order.down.sql",
+        ],
+        env = {key: _runfile(label) for key, label in releases.items()},
+    )
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",
         judges = ["consumer-lag-judge.sh", "consumer-lag-sample.sh"],
