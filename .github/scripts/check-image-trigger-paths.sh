@@ -90,9 +90,8 @@
 #     every file each COPY, ADD and RUN bind mount source brings in), and nothing more: each source
 #     file of the data is a file the build reads, a BUILD file, or a file under a directory a COPY
 #     reads, which the data may declare whole by its tree although the .dockerignore drops some of
-#     its files. The Bazel pins every test holds count as data for a build that reads them, and
-#     are no extra where it does not; the runner step_test runs the build with is no input
-#     (bazel/sh/checkout.sh, which deadline_test puts in the data of a step with a
+#     its files. The Bazel pins every test holds are no input, nor is the runner step_test runs the
+#     build with (bazel/sh/checkout.sh, which deadline_test puts in the data of a step with a
 #     deadline), nor the downloader and the check that the action making a declared module tree
 #     runs (bazel/go/module_proxy.bzl), a tree a build reads as a named context of its own,
 #     and neither is the data of another image target in its data: that is a build on
@@ -233,13 +232,12 @@ from workflow_paths import (
 )
 
 WORKFLOWS = Path(".github/workflows")
-# What the reverse check omits from a test target's data: every test target holds the Bazel pins
-# (bazel/sh/defs.bzl), whether or not its image build reads them, and a step_test with a deadline
-# holds its runner, checkout.sh (deadline_test puts its src in its data); the image target is a
-# test of the build, not its context. A declared module tree in its data
-# (//packages/envoy:merge_window_image's @go_module_proxy_go_licenses), which the build reads as a
-# named context, brings the downloader and the check the action that makes the tree runs: inputs
-# of that action, not of the build.
+# What a test target's data hold that is no input of an image build: every test target holds the
+# Bazel pins (bazel/sh/defs.bzl), and a step_test with a deadline holds its runner, checkout.sh
+# (deadline_test puts its src in its data); the image target is a test of the build, not its
+# context. A declared module tree in its data (//packages/envoy:merge_window_image's
+# @go_module_proxy_go_licenses), which the build reads as a named context, brings the downloader
+# and the check the action that makes the tree runs: inputs of that action, not of the build.
 PINS = "//:bazel_pins"
 RUNNER = "//bazel/sh:checkout.sh"
 MODULE_TREE_TOOLS = "//bazel/go:module-proxy.sh //bazel/tools:go-module-pinned.sh"
@@ -330,11 +328,11 @@ def named_context_refusal(args: list[str]) -> str | None:
     return None
 
 
-def image_targets() -> tuple[list[tuple[str, str, str, set[str], set[str]]], list[str]]:
-    """(label, Dockerfile, context, the source files of its data, the same with the Bazel pins,
-    the step's runner and a module tree's tools) for each image target, and the refusals of the
-    targets and the queries this check could not read. Both sets leave out the data of each other
-    image target, and the first also the Bazel pins, the step's runner and a module tree's tools."""
+def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
+    """(label, Dockerfile, context, the source files of its data) for each image target, and the
+    refusals of the targets and the queries this check could not read. The data are read but the
+    Bazel pins, the step's runner, a module tree's tools and the data of each other image target
+    among them."""
     lines, error = bazel_query(IMAGE_TARGETS_QUERY, output="streamed_jsonproto")
     if lines is None:
         return [], [f"::error::`bazel query` of the image targets fails: {error}"]
@@ -374,17 +372,7 @@ def image_targets() -> tuple[list[tuple[str, str, str, set[str], set[str]]], lis
         if sources is None:
             refusals.append(f"::error::`bazel query` of the data of {label} fails: {error}")
             continue
-        # Forward coverage counts the pins: step_test in bazel/sh/defs.bzl and go_test in
-        # bazel/go/defs.bzl hold //:bazel_pins in data, so a change to a pin reaches the image
-        # target. It counts the step's runner too: a build that copies bazel/ (worker.Dockerfile's
-        # carry-native-inputs) reads bazel/sh/checkout.sh, and data that hold it start the target
-        # on its change. The query above still omits the automatic pins and the runner for reverse
-        # coverage: a pin or a runner no Dockerfile reads must not make that check fail.
-        covered, error = bazel_query(f'kind("source file", deps({data}))')
-        if covered is None:
-            refusals.append(f"::error::`bazel query` of the data of {label} fails: {error}")
-            continue
-        found.append((label, build[0], build[1], source_paths(sources), source_paths(covered)))
+        found.append((label, build[0], build[1], source_paths(sources)))
     return found, refusals
 
 
@@ -1953,7 +1941,7 @@ if not images and not image_refusals:
         "targets, so it proves nothing of them; give each image build a step_test of `docker "
         "buildx build --file <Dockerfile> ...` (bazel/sh/defs.bzl)"
     )
-for label, dockerfile, context, declared, covered in images:
+for label, dockerfile, context, declared in images:
     if not Path(dockerfile).is_file():
         problems.append(f"::error::{label} builds {dockerfile}, which is missing; add the Dockerfile, or "
                         f"correct the target's --file")
@@ -1962,7 +1950,7 @@ for label, dockerfile, context, declared, covered in images:
     read = {path for _, files in inputs for path in files}
     missed = False
     for name, files in inputs:
-        missing = [path for path in files if path not in covered]
+        missing = [path for path in files if path not in declared]
         if missing:
             missed = True
             more = f" and {len(missing) - 1} more are" if len(missing) > 1 else " is"

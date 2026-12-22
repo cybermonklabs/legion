@@ -34,9 +34,6 @@ UNDECLARED = {
     "cipher_test_time_unit": ("packages/envoy/cmd",),
     # Files `go run` executes by their paths, which no package compiles.
     "ignore": ("scripts/e2e/lib", "tools/moves/gosplit"),
-    # The native clock scenario, which .github/scripts/prove-carry-native-clock.sh builds with the
-    # host go; no Bazel target compiles it.
-    "nativeclock": ("tools/moves/cmd/legion-carry",),
 }
 # Go's ports (go tool dist list), the names Go matches beside them, and the tags Gazelle ignores.
 NOT_GENERIC = {

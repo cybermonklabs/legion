@@ -77,10 +77,8 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      workflow_dispatch starts it (a manual dispatch of main or main-bypass-check.yaml's), leave out
      the tests tagged merge-group-excluded; full keeps every other test; release keeps only the tests tagged
      release-comparison, which must all be x86_64, since the route starts test-x86_64 alone; named
-     keeps only the named job's class, and leaves out the tests tagged named-opt-in unless the
-     dispatch sets ci.yaml's named-opt-in input (CI_NAMED_OPT_IN=true), naming each one it leaves
-     out in a notice. A ci-step test is kept or left out by the same rules, by its own tags and
-     attributes.
+     keeps only the named job's class. A ci-step test is kept or left out by the same rules, by its
+     own tags and attributes.
   4. The legs of each class and its partition across them, which decide only where a test runs,
      never whether. The table's uncached_seconds estimates each test: .github/ci/test-times.json,
      with each row of --times, the live test times (live-times.sh fetch), that a later run measured
@@ -181,7 +179,7 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
 
 Run from the repository's root. BAZEL names the Bazel command (default: bazel). select reads
 GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA and GITHUB_EVENT_NAME from the environment, as
-Actions sets them, plus CI_DAILY_PAIR, CI_LEG_FRESH and CI_NAMED_OPT_IN. A refusal prints an
+Actions sets them, plus CI_DAILY_PAIR and CI_LEG_FRESH. A refusal prints an
 ::error:: line and exits 1.
 """
 
@@ -265,9 +263,6 @@ SHARED_IMAGE_TAG = "ci-shared-image"
 # server built without an extension): it runs only by hand, so no route selects it, and no CI run
 # reports its skip as a pass. Such a target is tagged manual too, so //... does not build it.
 CI_EXCLUDED_TAG = "ci-excluded"
-# A test whose run costs a named dispatch more than its class's other tests: the group and full
-# routes keep it, and a named dispatch runs it only when it asks (ci.yaml's named-opt-in input).
-NAMED_OPT_IN_TAG = "named-opt-in"
 # The test that holds such a test runs it, so no route selects it.
 HELD_TAGS = ("ci-inner", "ci-service-inner")
 # The skill-scenario rig runs these executables with its own selection.
@@ -503,7 +498,7 @@ def population(universe):
                      f'except labels(binaries, kind("^{RIG_RULE} rule$", //...))')
 
 
-def left_out(tags, route, job="", event=None, opt_in=False):
+def left_out(tags, route, job="", event=None):
     """Why the route leaves out a test with these tags, or None where it selects it."""
     for tag in (AUDIT_TAG, SHARED_IMAGE_TAG, CI_EXCLUDED_TAG):
         if tag in tags:
@@ -514,8 +509,6 @@ def left_out(tags, route, job="", event=None, opt_in=False):
         return "no release-comparison tag"
     if route == "named" and class_job(class_of(tags)) != job:
         return f"the {class_of(tags)} class, not {job}'s"
-    if route == "named" and NAMED_OPT_IN_TAG in tags and not opt_in:
-        return NAMED_OPT_IN_TAG
     return None
 
 
@@ -1158,8 +1151,7 @@ def select(args):
         raise Refusal(f"the named route names job {args.job!r}, which is no job a dispatch can name")
     daily_pair = os.environ.get("CI_DAILY_PAIR", "")
     fresh = os.environ.get("CI_LEG_FRESH", "")
-    named_opt_in = os.environ.get("CI_NAMED_OPT_IN", "")
-    for name, value in (("CI_DAILY_PAIR", daily_pair), ("CI_LEG_FRESH", fresh), ("CI_NAMED_OPT_IN", named_opt_in)):
+    for name, value in (("CI_DAILY_PAIR", daily_pair), ("CI_LEG_FRESH", fresh)):
         if value not in ("", "true", "false"):
             raise Refusal(f"{name} is {value!r}; want true, false or empty")
     listed = read_property_sets()
@@ -1218,8 +1210,6 @@ def select(args):
     stepped = {job: [] for job in JOBS}
     readers = []
     expected = []
-    asked_for = []
-    opt_in = named_opt_in == "true"
     pr_left_out = {}
     rules = {**tests, **steps}
     # Each (architecture, set) pair by the tests that ask for it: of every test read, and of the
@@ -1249,10 +1239,7 @@ def select(args):
                           f"test-browser leg runs in a container image with no dockerd, and its job has no canary "
                           f"step), so its leg would run it with no Docker: take the browser tag off, or the "
                           f"{DOCKER_TAG} tag")
-        why = left_out(tags, args.route, args.job, os.environ.get("GITHUB_EVENT_NAME"), opt_in)
-        if why == NAMED_OPT_IN_TAG:
-            asked_for.append(label)
-        if why:
+        if left_out(tags, args.route, args.job, os.environ.get("GITHUB_EVENT_NAME")):
             continue
         asked.setdefault(asks, []).append(label)
         if args.route == "pull_request":
@@ -1279,10 +1266,6 @@ def select(args):
         if klass == "browser":
             expected.append(browser_identity(label, tags))
 
-    if asked_for:
-        print(f"::notice::{args.job}: {len(asked_for)} test{'' if len(asked_for) == 1 else 's'} tagged "
-              f"{NAMED_OPT_IN_TAG} {'runs' if len(asked_for) == 1 else 'run'} on a named dispatch only when it sets "
-              f"named-opt-in: {', '.join(asked_for)}", file=sys.stderr)
     if client:
         raise Refusal("; ".join(f"{label} sets {' and '.join(reasons)}" for label, reasons in sorted(client.items())[:10])
                       + (f" and {len(client) - 10} more" if len(client) > 10 else "")

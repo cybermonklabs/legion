@@ -28,8 +28,7 @@
 #   release       a workflow_dispatch off main naming two-builds-previous and no job (the dispatch
 #                 release-envoy-listener.yaml makes): the targets tagged release-comparison, all
 #                 of them x86_64, so `targets` and test-x86_64 start.
-#   named         a workflow_dispatch naming one work job of ci.yaml: that job's whole class, less
-#                 the tests tagged named-opt-in unless the dispatch sets its named-opt-in input.
+#   named         a workflow_dispatch naming one work job of ci.yaml: that job's whole class.
 #                 `targets` and that job start.
 # Refused, with an ::error:: naming why, and exit 1:
 #   * an event ci.yaml does not run on, and a push of any branch but the merge bot's;

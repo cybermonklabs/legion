@@ -6,8 +6,7 @@
 # targets.py select over all three, into $RUNNER_TEMP/ci-targets.
 #
 # Env: $RUNNER_TEMP/route (the route ci-route.sh wrote), CI_JOB and CI_LEG_FRESH (the dispatch's
-# inputs), GH_TOKEN and GITHUB_REPOSITORY (live-times.sh), and GITHUB_WORKSPACE. targets.py reads
-# CI_DAILY_PAIR, CI_LEG_FRESH and CI_NAMED_OPT_IN from the environment.
+# inputs), GH_TOKEN and GITHUB_REPOSITORY (live-times.sh), and GITHUB_WORKSPACE.
 set -euo pipefail
 
 out=$RUNNER_TEMP/ci-targets

@@ -73,9 +73,8 @@ exports_files(
 )
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), and go.mod
-# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, bus_test of
-# //packages/envoy/internal/bus, whose give-up census reads the module path from it, and the
-# carry's native clock test, whose tools module replaces Envoy with this directory.
+# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, and bus_test of
+# //packages/envoy/internal/bus, whose give-up census reads the module path from it.
 # keep
 exports_files(
     ["go.mod"],
@@ -84,7 +83,6 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//packages/envoy/internal/bus:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
-        "//tools/moves/cmd/legion-carry:__pkg__",
     ],
 )
 

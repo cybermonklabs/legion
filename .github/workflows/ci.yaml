@@ -31,18 +31,11 @@ on:
       job:
         description: >-
           The way to measure one lane: run that job alone, over its machine class's whole
-          population (test-arm64, test-x86_64 or test-browser) less the tests tagged named-opt-in
-          unless named-opt-in is set, and no other test job. Leave it empty only on a dispatch of
-          main, which runs every job; a dispatch of any other ref must name a job or
-          two-builds-previous.
+          population (test-arm64, test-x86_64 or test-browser), and no other test job. Leave it
+          empty only on a dispatch of main, which runs every job; a dispatch of any other ref must
+          name a job or two-builds-previous.
         type: string
         required: false
-      named-opt-in:
-        description: >-
-          With job: also run that class's tests tagged named-opt-in, which a dispatch that names a
-          job otherwise leaves out.
-        type: boolean
-        default: false
       fresh:
         description: Execute every selected test again (each leg's bazel test adds --nocache_test_results).
         type: boolean
@@ -208,7 +201,6 @@ jobs:
       - name: Select each leg's tests from the graph
         id: select
         env:
-          CI_NAMED_OPT_IN: ${{ inputs.named-opt-in }}
           CI_JOB: ${{ inputs.job }}
           CI_LEG_FRESH: ${{ inputs.fresh }}
           GH_TOKEN: ${{ github.token }}

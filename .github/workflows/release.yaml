@@ -107,15 +107,6 @@ on:
       - ".bun-version"
       - ".dockerignore"
       - ".github/workflows/worker-image.yaml"
-      # The native carry check's inputs that no line above matches. ".bazel*" and "*.bazel*" stand
-      # for the six root Bazel files, which keeps this file under the 64,000 bytes that
-      # check-workflow-files.sh holds. LEGION_VERSION_ARGS leaves them out, so a change to them
-      # alone builds and checks the image without cutting a Legion version.
-      - ".bazel*"
-      - "*.bazel*"
-      - "bazel/**"
-      - "tools/BUILD.bazel"
-      - ".github/ci-tools.yaml"
   workflow_dispatch:
 
 permissions: {}

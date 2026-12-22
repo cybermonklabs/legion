@@ -90,25 +90,6 @@ step_test(
         # packages/daemon, its docker/ directory among it.
         ":context_tree",
         "//:.dockerignore",
-        # The native carry check's complete Bazel configuration.
-        "//:.bazelrc",
-        "//:.bazelversion",
-        "//:.github/ci-tools.yaml",
-        "//:BUILD.bazel",
-        "//:MODULE.bazel",
-        "//:MODULE.bazel.lock",
-        "//:REPO.bazel",
-        "//bazel:all_files",
-        "//bazel/bun:all_files",
-        "//bazel/deb:all_files",
-        "//bazel/go:all_files",
-        "//bazel/images:all_files",
-        "//bazel/nats:all_files",
-        "//bazel/patches:all_files",
-        "//bazel/postgres:all_files",
-        "//bazel/seaweedfs:all_files",
-        "//bazel/sh:all_files",
-        "//bazel/tools:all_files",
         "//:.omp-pin",
         # package.json, bun.lock, patches/, .bun-version, the proof SDK's tarball and every
         # workspace manifest the install stage copies.
@@ -130,7 +111,6 @@ step_test(
         "//scripts:pi-plugin-prepack.sh",
         "//scripts:third-party-notices.ts",
         "//skills:tree",
-        "//tools:BUILD.bazel",
         "//tools:go.mod",
         "//tools:go.sum",
         # go-licenses' and gopls's modules, which the go-licenses, go-notices and gopls stages copy.

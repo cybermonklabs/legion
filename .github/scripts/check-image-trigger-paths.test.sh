@@ -95,12 +95,7 @@ case $expression in
   *'deps(labels(data, '*)
     label=${expression#*labels(data, }
     label=${label%%[ )]*}
-    # The query that leaves the pins out answers without //:bazel_pins's one file.
-    if [[ $expression == *'deps(set(//:bazel_pins '* ]]; then
-      grep -vxF -e '//:.bazelversion' "$STANDIN/data/${label//[\/:]/_}" || true
-    else
-      cat "$STANDIN/data/${label//[\/:]/_}"
-    fi ;;
+    cat "$STANDIN/data/${label//[\/:]/_}" ;;
   *) echo "ERROR: the stand-in does not answer $expression" >&2; exit 2 ;;
 esac
 SH
@@ -2584,25 +2579,6 @@ run_check "$root"
 check "passes" "$(is "$status" 0)"
 check "  the query leaves the pins, the runner and the module tree's tools out of the data" \
   "$(contains "$(cat "$root/.standin/queries")" 'except kind("source file", deps(set(//:bazel_pins //bazel/sh:checkout.sh //bazel/go:module-proxy.sh //bazel/tools:go-module-pinned.sh)))')"
-
-echo "case: a Bazel pin the build reads is data, and one it does not read is no extra"
-# Every test target holds //:bazel_pins (.bazelversion) in its data: a build that copies it is
-# covered by the data, and a build that does not is not refused for holding it.
-root=$(fixture image-target-pin-read)
-printf 'fixture-bazel-version\n' > "$root/.bazelversion"
-printf 'FROM debian:trixie-slim\nCOPY .bazelversion /\n' > "$root/image/Dockerfile"
-image_rule //image:image image/Dockerfile . > "$root/.standin/rules.jsonl"
-image_data "$root" //image:image image/Dockerfile .dockerignore .bazelversion
-run_check "$root"
-check "a .bazelversion the Dockerfile copies passes" "$(is "$status" 0)"
-check "  named as a file its build reads" "$(contains "$out" '^//image:image: its data hold the 3 files its build of image/Dockerfile reads')"
-
-root=$(fixture image-target-pin-unread)
-printf 'fixture-bazel-version\n' > "$root/.bazelversion"
-image_data "$root" //image:image image/Dockerfile image/tool.sh .bazelversion
-run_check "$root"
-check "a .bazelversion no Dockerfile reads passes" "$(is "$status" 0)"
-check "  and is not named as an extra" "$(is "$(contains "$out" 'holds .bazelversion in its data')" false)"
 
 echo "case: an image target under another directory reads its paths from there"
 root=$(fixture image-target-in)

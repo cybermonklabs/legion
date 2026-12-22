@@ -115,7 +115,6 @@ REPO.bazel     quality-class=config
 tests/models/**/faults/*.patch                     quality-class=test-data
 packages/pi-legion/scripts/**/*.go                 quality-class=go-script
 scripts/e2e/lib/*.go                               quality-class=go-script
-packages/daemon/docker/legion-carry-check/expected.BUILD.bazel quality-class=test-data
 .github/actions/setup-bazel/sandbox.bazelrc         quality-class=config
 .github/changelog-packages                         quality-class=config
 docs/site/media/broker/agent/bashrc                quality-class=shell
