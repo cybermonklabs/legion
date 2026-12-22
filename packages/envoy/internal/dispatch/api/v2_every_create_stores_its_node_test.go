@@ -151,7 +151,6 @@ func (r *storeWriterRig) asProjectDaemon(t *testing.T, method, path, project str
 // postCalls calls and can create no row of a project-owned kind, called as noObject is, each with
 // its reason, and each create that /api/v2 alone serves, with the request that makes its objects.
 var v2CreateCalls = map[string]v2CreateCall{
-	"POST /api/v2/going-runs":                      {postCall: noObject}, // A person's run belongs to the deployment, not a project.
 	"POST /api/v2/members/{email}/passkey-links":    {postCall: noObject},
 	"POST /api/v2/issues":                           {postCall: postCalls["POST /api/v1/issues"]},
 	"POST /api/v2/issues/{key}/artifacts":           {postCall: postCalls["POST /api/v1/issues/{key}/artifacts"]},
