@@ -135,10 +135,7 @@ func captureWithDeadline(ctx context.Context, command Command, withDeadline func
 	if timeout == 0 {
 		timeout = Timeout
 	}
-	end := command.Deadline
-	if end.IsZero() {
-		end = time.Now().Add(timeout)
-	}
+	end := time.Now().Add(timeout)
 	deadline, cancel := withDeadline(ctx, end)
 	defer cancel()
 	cmd := exec.CommandContext(deadline, path, command.Args[1:]...)
