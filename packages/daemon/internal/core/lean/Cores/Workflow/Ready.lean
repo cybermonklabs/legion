@@ -166,10 +166,11 @@ example :
 
 /-- A merge-gate pass starts the attester, but the ordinary dependent still needs the merge. -/
 example :
+    let impl : LineStep := { (default : LineStep) with phase := Implementing, role := Implementer, implements := true }
     let testing : LineStep := { (default : LineStep) with phase := Testing, role := Tester }
     let merging : LineStep := { (default : LineStep) with phase := Merging, role := Merger }
     let input : Task := { (default : Task) with
-      id := "m", «at» := 1, state := TaskRunning, pullState := PullRequestOpen, line := [testing, merging] }
+      id := "m", «at» := 2, state := TaskRunning, pullState := PullRequestOpen, line := [impl, testing, merging] }
     let consumer : Task := { (default : Task) with
       id := "c", waitingForNeeds := true, state := TaskRunning, needs := ["m"], line := [testing] }
     let attester := { consumer with
