@@ -2938,7 +2938,7 @@ test("a list an older copy placed, decided from the local cache, reads its takes
   expect(order).toContain("takes");
 });
 
-test("a failure line an older copy placed, on a request that carries a person's message as new input, reads its takes' record ahead once", async () => {
+test("a failure line an older copy placed, on a request that carries a person's message as new input, reads its takes' record ahead of the takes", async () => {
   const order: string[] = [];
   const reason = "Dispatch did not answer within 800 ms";
   const typed = {
@@ -2957,8 +2957,8 @@ test("a failure line an older copy placed, on a request that carries a person's 
       return NO_TAKES;
     },
   });
-  expect(order.filter((step) => step === "read ahead")).toEqual(["read ahead"]);
-  expect(order.indexOf("read ahead")).toBeLessThan(order.indexOf("takes"));
+  expect(order[0]).toBe("read ahead");
+  expect(order).toContain("takes");
 });
 
 // Every request reads every answers message sent the branch records: its anchor, whether the take

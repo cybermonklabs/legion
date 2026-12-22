@@ -127,11 +127,13 @@ import envelopeWithoutRole from "../../contracts/fixtures/envelope-without-role.
 };
 import { version as packageVersion } from "../package.json" with { type: "json" };
 import { COMMAND_RECEIPT_ENTRY, readLateCommandReceipt } from "../src/dispatch-command-receipts";
-import { REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
+import { REPLAY_DELIVERED_ENTRY, writtenCardIdentity } from "../src/missed-messages";
 import { HOST_SHUTDOWN_HANDLER_MS, SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
-import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
+import { STOP_WITHDRAWN_ENTRY, withdrawnMessages } from "../src/stop-withdrawn";
 import { RUNTIME_CONTEXT_ENTRY, transcriptEntryId } from "../src/transcript-messages";
 import { SHELL_COMMAND_LATE_REPLY } from "../src/typed-shell";
+import { sessionTakes } from "../src/untaken-messages";
+import { IDENTITY_FIELDS, type Reads, readsSince, storedSession } from "../test/cold-session";
 import { contextTimeout } from "../test/context-timer";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
@@ -22561,7 +22563,9 @@ describe("envoy OMP extension", () => {
           .filter((item) => item.subject === framesSubject)
           .map((item) => JSON.parse(new TextDecoder().decode(item.data)) as AgentStreamFrame);
       await attachViewer();
-      // The read of the whole branch is under way: the ring stays unarmed, so nothing went out.
+      // The watch was handled, and the read of the whole branch is under way: the ring stays
+      // unarmed, so a replay carries nothing and nothing went out.
+      expect(await replayedFrames("inbox-during-walk")).toEqual([]);
       expect(liveFrames()).toEqual([]);
 
       branch.splice(0, branch.length, moved);
@@ -22571,6 +22575,93 @@ describe("envoy OMP extension", () => {
       expect(
         liveFrames().flatMap((frame) => (frame.kind === "message" ? [frame.message.id] : []))
       ).toEqual(["a50"]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    // pi-envoy's readers and pi-shared's agent stream walk a long session's whole branch on paths
+    // that run per model request, per watch, per history page and per branch move. Each reads
+    // what names an entry (a typed turn's tag, a card's details, an event's data) once per
+    // process, and a body only for a row that goes on the wire. The stored session is the only
+    // stand-in: its cold fields count their reads, as the pinned Oh My Pi parses an older entry's
+    // record on each access.
+    test("each path that walks a long session reads an entry's name at most once per process, and bodies only for the rows it sends", async () => {
+      const session = "ses_delivery";
+      const reads: Reads = new Map();
+      const branch = storedSession(400, reads, "e", session);
+      const named = (key: string) => IDENTITY_FIELDS.has(key.split(" ")[1] ?? "");
+
+      // Two model requests: the takes, the Stop's withdrawals and each card's identity.
+      for (let request = 0; request < 2; request++) {
+        expect(sessionTakes(branch, session).taken.has("msg-6")).toBe(true);
+        expect([...withdrawnMessages(branch)]).toEqual(["typed-e400", "msg-x"]);
+        for (const entry of branch) writtenCardIdentity(entry);
+      }
+
+      // The session is taken up: the extension restores its live context after the last cut.
+      const { context, fixture } = await bootDirectSession("reads-through-extension", {
+        branch,
+        entries: [...branch],
+      });
+      const control = natsState.controls.get("agentstream.ses_delivery.control");
+      if (control === undefined) throw new Error("the agent stream's control was not subscribed");
+      const answer = async (request: unknown, inbox: string) => {
+        const answered = Promise.withResolvers<void>();
+        natsState.onPublish = (subject) => {
+          if (subject === inbox) answered.resolve();
+        };
+        control.push(JSON.stringify(request), inbox);
+        await answered.promise;
+        const published = natsState.published.findLast((each) => each.subject === inbox);
+        return JSON.parse(new TextDecoder().decode(published?.data)) as {
+          readonly frames: readonly AgentStreamFrame[];
+          readonly earlier?: string;
+        };
+      };
+      let asks = 0;
+      const armedReplay = async () => {
+        await attachViewer();
+        let replay = await answer({ type: "replay", v: 1 }, `inbox-reads-${asks++}`);
+        await until("the watch arms the ring", async () => {
+          replay = await answer({ type: "replay", v: 1 }, `inbox-reads-${asks++}`);
+          return replay.frames.length > 0;
+        });
+        return replay;
+      };
+      // Up to two pages, while the history holds older rows.
+      const twoPages = async (earlier: string | undefined) => {
+        let cursor = earlier;
+        for (let page = 0; page < 2 && cursor !== undefined; page++) {
+          const before = new Map(reads);
+          const read = await answer(
+            { type: "history", v: 1, before: cursor },
+            `inbox-page-${asks++}`
+          );
+          expect(read.frames.length).toBeGreaterThan(0);
+          const added = readsSince(before, reads);
+          expect([...added.keys()].filter(named)).toEqual([]);
+          expect(added.size).toBeLessThanOrEqual(read.frames.length);
+          cursor = read.earlier;
+        }
+      };
+
+      // The first watch reads the whole branch: the names the requests did not read, once, and
+      // no body, since it sends the ring the restore kept.
+      const beforeArm = new Map(reads);
+      const replay = await armedReplay();
+      const armed = [...readsSince(beforeArm, reads).keys()];
+      expect(armed.filter((key) => !named(key) || beforeArm.has(key))).toEqual([]);
+      await twoPages(replay.earlier);
+
+      // A branch move (`/tree`): the older entries are the same objects, the newest few are new.
+      const moved = [...branch.slice(0, -6), ...storedSession(2, reads, "n", session).slice(-4)];
+      branch.splice(0, branch.length, ...moved);
+      await fixture.handlers.get("session_tree")?.(
+        { newLeafId: (moved.at(-1) as { id: string }).id },
+        context
+      );
+      await twoPages((await armedReplay()).earlier);
+
+      expect([...reads].filter(([key, count]) => named(key) && count > 1)).toEqual([]);
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 

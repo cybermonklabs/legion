@@ -47,14 +47,17 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 
 - A module claude-envoy bundles imports Oh My Pi as types only: that host has none.
 
-- No path that runs per model request, per watch or per history page reads a field Oh My Pi keeps behind an accessor, such as an older message's tag or content, a card's details or a custom entry's data, more than once per entry per process (`src/read-once.ts`: `readOnce`, and `storedFacts` for a message's tag and a card's identity, which a projection that wraps an entry reaches through `STORED_SOURCE`).
-  Oh My Pi parses an entry's stored record again on each such access, so a walk of a long session's branch that read them each time would block the loop for seconds; pi-envoy's `src/stream-entry-reads.test.ts` drives each such path over entries that count those reads.
+- No path that runs per model request, per watch or per history page reads a field Oh My Pi keeps behind an accessor, such as an older message's tag or content, a card's details or a custom entry's data, more than once per entry per process (`src/read-once.ts`); a projection that wraps an entry names the entry it wraps, so its readers share the entry's read.
+  Oh My Pi parses an entry's stored record again on each such access, so a walk of a long session's branch that read them each time would block the loop for seconds; pi-envoy's extension test drives each such path over a stored session whose entries count those reads.
+
+- A reader that walks a session's entries on every model request walks only the entries the session gained since its last walk of that array (`src/custom-entry.ts`): it keeps its walks of the last few arrays it was handed, each known by the array's first entry and the entry the walk ended at, which in a tree of entries fixes every entry before it.
+  A model request of a long session otherwise walks hundreds of thousands of entries for each such reader, and together they block the loop for most of a second.
 
 - A history page does work in proportion to its page, not to the history: the agent stream places the transcript's rows once, keeps them in place order while the source hands the same array of messages, and walks only the rows that array gains (`AgentStreamPublisher`'s page index).
 
-- The walk that arms the agent stream after a restore of part of the transcript, at the first watch or at a branch move a viewer watches, reads the whole transcript in slices of the event loop, and so does the history page index (`src/agent-stream.ts`); a transcript of a thousand messages or fewer is placed in the call.
+- The walk that arms the agent stream after a restore of part of the transcript, at the first watch or at a branch move a viewer watches, reads the whole transcript in slices of the event loop, and so does the history page index (`src/agent-stream.ts`).
   The stream arms, and puts anything on the wire, only once that read has placed every entry, so no frame, replay or cursor carries a place it would change; a record or a watch that comes meanwhile waits for it.
-  An arm made after the watch that asked for it returned publishes the state and the replacement itself, so the restore's caller publishes the replacement only for a ring that stayed watched through it.
+  Each arm puts the state and the replacement on the wire once, and nothing before it: a watch announces an arm its own call makes, the stream announces any later arm, and a restore that arms the stream says so, so its caller adds no replacement.
 
 - The session and role commit trailers come from a jj config overlay, never from the role, and a failure gives no trailer rather than a wrong one.
 

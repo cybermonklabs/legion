@@ -30,6 +30,7 @@ import {
   sideTurnStart,
   userTextMessage,
 } from "@legion/pi-shared/context-request";
+import { grownWalk } from "@legion/pi-shared/custom-entry";
 import { readOnce } from "@legion/pi-shared/read-once";
 import { answersDelta, emptyAnswersUpdate, wasReadCut } from "./session-answers-delta";
 import { withdrawnMessages } from "./stop-withdrawn";
@@ -227,13 +228,38 @@ interface SentRecord {
   readonly targeted: readonly TargetedItem[];
 }
 
-/** An `ANSWERS_SENT_ENTRY` entry's record, read once per process: each request reads every record
- *  a long session holds, and Oh My Pi parses an older entry's data again on each access. The whole
- *  record is kept too, among the newest read (`wholeRecords`). */
+/** How many whole records `wholeRecord` keeps: more than a conversation holds the anchors of
+ *  between two compactions. */
+const WHOLE_RECORDS_KEPT = 64;
+
+/** The whole records read last (`wholeRecord`), the newest used last. */
+const wholeKept = new Map<object, AnswersSent>();
+
+/** An `ANSWERS_SENT_ENTRY` entry's whole record, the one reader of its data: kept among the newest
+ *  `WHOLE_RECORDS_KEPT` read, so a record read again is one that fell out of them, which a
+ *  conversation that holds its anchor still uses only after a branch move back to it. */
+function wholeRecord(entry: object): AnswersSent | undefined {
+  let sent = wholeKept.get(entry);
+  if (sent === undefined) {
+    const data: unknown = Reflect.get(entry, "data");
+    if (!isAnswersSent(data)) return undefined;
+    sent = data;
+  }
+  wholeKept.delete(entry);
+  wholeKept.set(entry, sent);
+  for (const kept of wholeKept.keys()) {
+    if (wholeKept.size <= WHOLE_RECORDS_KEPT) break;
+    wholeKept.delete(kept);
+  }
+  return sent;
+}
+
+/** What every request reads of an `ANSWERS_SENT_ENTRY` entry's record, once per process: each
+ *  request reads every record a long session holds, and Oh My Pi parses an older entry's data
+ *  again on each access. */
 const sentRecordOnce = readOnce((entry: object): SentRecord | undefined => {
-  const data: unknown = "data" in entry ? entry.data : undefined;
-  if (!isAnswersSent(data)) return undefined;
-  keepWhole(entry, data);
+  const data = wholeRecord(entry);
+  if (data === undefined) return undefined;
   const targeted = (data.snapshot?.items ?? []).flatMap((item): TargetedItem[] =>
     item.kind === "message" && item.targeted === true
       ? [
@@ -262,37 +288,32 @@ function isAnswersSentEntry(entry: unknown): entry is object {
   );
 }
 
+/** Whether `entry` records an answers message sent, read once per process (`sentRecordOnce`). */
+export function isAnswersSentRecord(entry: unknown): boolean {
+  return isAnswersSentEntry(entry) && sentRecordOnce(entry) !== undefined;
+}
+
+/** The whole record of an answers message sent, for the one copy of it a reader sends
+ *  (`wholeRecord`). */
+export function answersSentRecord(entry: unknown): AnswersSent | undefined {
+  return isAnswersSentEntry(entry) ? wholeRecord(entry) : undefined;
+}
+
+/** The answers records a session's branch holds, walked once as it grows. */
+const answersEntries = grownWalk((entry) => (isAnswersSentEntry(entry) ? entry : undefined));
+
 /** The answers messages `entries` record sent, in their order (`sentRecordOnce`). */
 function sentRecords(entries: readonly unknown[]): SentRecord[] {
   const records: SentRecord[] = [];
-  for (const entry of entries) {
-    if (!isAnswersSentEntry(entry)) continue;
+  for (const entry of answersEntries(entries)) {
     const record = sentRecordOnce(entry);
     if (record !== undefined) records.push(record);
   }
   return records;
 }
 
-/** How many whole records `wholeRecords` keeps: more than a conversation holds the anchors of
- *  between two compactions. */
-const WHOLE_RECORDS_KEPT = 64;
-
-/** The whole records read last (`wholeRecords`), the newest used last. */
-const wholeKept = new Map<object, AnswersSent>();
-
-function keepWhole(entry: object, sent: AnswersSent): void {
-  wholeKept.delete(entry);
-  wholeKept.set(entry, sent);
-  for (const kept of wholeKept.keys()) {
-    if (wholeKept.size <= WHOLE_RECORDS_KEPT) break;
-    wholeKept.delete(kept);
-  }
-}
-
 /** The whole records of those of `records` whose anchor `held` names: the records a request
- *  rebuilds where they went. One read again is one that fell out of the newest kept
- *  (`WHOLE_RECORDS_KEPT`), which a conversation that holds its anchor still uses only after a
- *  branch move back to it. */
+ *  rebuilds where they went. */
 function wholeRecords(
   records: readonly SentRecord[],
   held: (after: string) => boolean
@@ -300,25 +321,17 @@ function wholeRecords(
   const whole: AnswersSent[] = [];
   for (const { after, entry } of records) {
     if (!held(after)) continue;
-    let sent = wholeKept.get(entry);
-    if (sent === undefined) {
-      const data: unknown = Reflect.get(entry, "data");
-      if (!isAnswersSent(data)) continue;
-      sent = data;
-    }
-    keepWhole(entry, sent);
-    whole.push(sent);
+    const sent = wholeRecord(entry);
+    if (sent !== undefined) whole.push(sent);
   }
   return whole;
 }
 
-/** `entries` without the answers messages sent (`ANSWERS_SENT_ENTRY`) that a copy applying the
- *  take rule did not record (`AnswersSent.taken_rule`): the branch as this copy would hold it had
- *  no older copy run beside it. */
-function ownRecords(entries: readonly unknown[]): unknown[] {
-  return entries.filter(
-    (entry) => !isAnswersSentEntry(entry) || sentRecordOnce(entry)?.takenRule === true
-  );
+/** `records` without the answers messages sent that a copy applying the take rule did not record
+ *  (`AnswersSent.taken_rule`): the branch's records as this copy would hold them had no older copy
+ *  run beside it. */
+function ownRecords(records: readonly SentRecord[]): SentRecord[] {
+  return records.filter((sent) => sent.takenRule);
 }
 
 /** The sentence a full list or no-item list carries after its first block. */
@@ -457,12 +470,10 @@ export function isAnswersSent(data: unknown): data is AnswersSent {
  *  text is split or matched, and conversation messages retain their objects and order. */
 function withoutPlacedLists(
   messages: readonly unknown[],
-  entries: readonly unknown[],
+  records: readonly SentRecord[],
   privateRequest = false
 ): unknown[] | undefined {
-  const anchors = privateRequest
-    ? undefined
-    : new Set(sentRecords(entries).map((sent) => sent.after));
+  const anchors = privateRequest ? undefined : new Set(records.map((sent) => sent.after));
   if (anchors?.size === 0) return undefined;
   let anchor: string | undefined;
   let clean: unknown[] | undefined;
@@ -491,7 +502,7 @@ export function withoutSessionAnswers(
   messages: readonly unknown[],
   entries: readonly unknown[]
 ): unknown[] | undefined {
-  let clean = withoutPlacedLists(messages, entries);
+  let clean = withoutPlacedLists(messages, sentRecords(entries));
   const current = clean ?? messages;
   if (endsWithSessionAnswers(current) && isPerRequestMessage(current.at(-1))) {
     clean = current.slice(0, -1);
@@ -696,13 +707,13 @@ function rememberDecided(messages: readonly unknown[], request: SessionAnswersRe
 function takeGate(
   messages: readonly unknown[],
   carried: CarriedAnswers | undefined,
-  entries: readonly unknown[],
+  records: readonly SentRecord[],
   request: SessionAnswersRequest
 ): TakeGate {
   const known: TargetedItem[] = (carried?.snapshot?.items ?? []).filter(
     (item) => item.kind === "message" && item.targeted === true
   );
-  for (const sent of sentRecords(entries)) known.push(...sent.targeted);
+  for (const sent of records) known.push(...sent.targeted);
   let takes: SessionAnswersTakes | undefined;
   return {
     targeted: new Map(known.map((item) => [item.id, item])),
@@ -870,7 +881,7 @@ export const LEGACY_OMISSIONS: Readonly<
  */
 function rebuilt(
   messages: readonly unknown[],
-  entries: readonly unknown[],
+  branchRecords: readonly SentRecord[],
   withdrawn: ReadonlySet<string>,
   carried: CarriedAnswers | undefined,
   gate: TakeGate | undefined,
@@ -888,7 +899,7 @@ function rebuilt(
   for (const [index, message] of messages.entries()) lastAt.set(messageKey(message), index);
   // Every record but those whose anchor the request holds is passed over below: only those are read
   // whole.
-  const recorded = given ?? wholeRecords(sentRecords(entries), (anchor) => lastAt.has(anchor));
+  const recorded = given ?? wholeRecords(branchRecords, (anchor) => lastAt.has(anchor));
   if (recorded.length === 0) return undefined;
   let lastOpaqueListToReplace = -1;
   if (gate !== undefined) {
@@ -1098,7 +1109,7 @@ function extendsReadCoverage(
  */
 function withAnswersSent(
   messages: readonly unknown[],
-  entries: readonly unknown[],
+  records: readonly SentRecord[],
   read: CarriedAnswers | undefined,
   request: SessionAnswersRequest,
   withdrawn: ReadonlySet<string>,
@@ -1106,7 +1117,7 @@ function withAnswersSent(
   omittedLegacy: LegacyOmission | undefined
 ): unknown[] | undefined {
   const carried = takenOnly(withoutWithdrawn(read, withdrawn), gate);
-  const sent = rebuilt(messages, entries, withdrawn, carried, gate);
+  const sent = rebuilt(messages, records, withdrawn, carried, gate);
   const omitted =
     omittedLegacy === "stop" || sent?.omitted === "stop"
       ? "stop"
@@ -1193,9 +1204,6 @@ function withAnswersSent(
 interface OlderCopies {
   readonly unsafeLegacy: boolean;
   readonly alongOlder: boolean;
-  /** Whether the record the request's takes come from was read ahead already
-   *  (`SessionAnswersRequest.readTakes`), so its decision does not read it ahead again. */
-  readonly takesRead?: boolean;
 }
 
 /** A request no older copy of this extension took part in. */
@@ -1228,9 +1236,10 @@ function decide(
   older: OlderCopies
 ): unknown[] | undefined {
   const all = entries();
-  const stripped = withoutPlacedLists(messages, all);
+  const records = sentRecords(all);
+  const stripped = withoutPlacedLists(messages, records);
   const conversation = stripped ?? messages;
-  const branch = older.alongOlder || stripped !== undefined ? ownRecords(all) : all;
+  const branch = older.alongOlder || stripped !== undefined ? ownRecords(records) : records;
   const withdrawn = withdrawnMessages(all);
   let current = carried;
   if (
@@ -1298,7 +1307,9 @@ export interface SessionAnswersRequest {
    *  the request (`placedLegacy`). A record that cannot be read proves no take. */
   readonly takes: () => SessionTakes;
   /** Reads that record ahead of `takes`, a slice at a time, so that `takes` reads nothing back
-   *  from the session store while the request decides (`readWrittenMessages`). */
+   *  from the session store while the request decides (`readWrittenMessages`). A request can ask
+   *  for it on more than one path, so it reads once per request and answers each ask with that
+   *  read. */
   readonly readTakes?: () => Promise<void>;
   /** Records in the session the answers message this request appends after its last message
    *  (`ANSWERS_SENT_ENTRY`), so every later request of the session, in this process or in one
@@ -1428,9 +1439,9 @@ export function withSessionAnswers(
 /** Whether `entries` record an answers message an older copy sent (no `taken_rule`) right after a
  *  message `messages` holds: one that copy rebuilds there on every request, and this one takes
  *  off without rebuilding (`decide`). */
-function holdsOlderRecord(messages: readonly unknown[], entries: readonly unknown[]): boolean {
+function holdsOlderRecord(messages: readonly unknown[], records: readonly SentRecord[]): boolean {
   const keys = new Set(messages.map(messageKey));
-  return sentRecords(entries).some((sent) => !sent.takenRule && keys.has(sent.after));
+  return records.some((sent) => !sent.takenRule && keys.has(sent.after));
 }
 
 /**
@@ -1452,7 +1463,7 @@ function withSentAnswersOnly(
   const own = sideTurnStart(messages) ?? messages.length - 1;
   const original = messages.slice(0, own);
   const entries = request.branch() ?? [];
-  const stripped = withoutPlacedLists(original, entries, true);
+  const stripped = withoutPlacedLists(original, [], true);
   const conversation = stripped ?? original;
   const last = projections.get(request.session);
   const projection = last?.id === request.id ? last : undefined;
@@ -1461,7 +1472,7 @@ function withSentAnswersOnly(
   // The main loop's last request is what the provider cached: a compaction that started after it
   // changed nothing it sent, and one it was made under is in its projection already.
   const records = projection?.records ?? [];
-  const sent = rebuilt(conversation, entries, changed, undefined, undefined, records);
+  const sent = rebuilt(conversation, [], changed, undefined, undefined, records);
   if (sent === undefined && stripped === undefined) return undefined;
   const output = [...(sent?.messages ?? conversation), ...messages.slice(own)];
   markDecided(output);
@@ -1509,11 +1520,12 @@ async function withAnswersContext(
   markDecided(messages);
   if (endsWithSessionAnswers(messages)) return placedLegacy(messages, request, older.unsafeLegacy);
   const entries = request.branch() ?? [];
-  const stripped = withoutPlacedLists(messages, entries);
+  const records = sentRecords(entries);
+  const stripped = withoutPlacedLists(messages, records);
   if (stripped !== undefined) {
     // A list the older copy rebuilt from a record of its own goes with no list of this copy's in
     // its place, so a read with no structured source tells the session (`legacyOmitted`).
-    const theirs = holdsOlderRecord(stripped, entries);
+    const theirs = holdsOlderRecord(stripped, records);
     const along = { unsafeLegacy: older.unsafeLegacy || theirs, alongOlder: true };
     return (await withAnswersContext(stripped, request, along)) ?? stripped;
   }
@@ -1570,7 +1582,7 @@ async function decidedInTurn(
 ): Promise<unknown[] | undefined> {
   const [read] = await Promise.allSettled([request.read(), earlier]);
   if (read.status === "rejected") throw read.reason;
-  if (older.takesRead !== true) await request.readTakes?.();
+  await request.readTakes?.();
   const compacting = previous === "cut" || request.compacting();
   const branch = () => request.branch() ?? entries;
   return decide(messages, branch, read.value, request, compacting, older);
@@ -1624,8 +1636,9 @@ async function placedLegacy(
     await request.readTakes?.();
     const withdrawn = withdrawnMessages(request.branch() ?? []);
     if (withdrawn.size > 0 || newInputMessages(clean, request.takes()).size > 0) {
-      const along = { unsafeLegacy, alongOlder: true, takesRead: true };
-      return (await withAnswersContext(clean, request, along)) ?? clean;
+      return (
+        (await withAnswersContext(clean, request, { unsafeLegacy, alongOlder: true })) ?? clean
+      );
     }
   }
   // Each path here has read the record its takes come from ahead: a list's once its snapshot was

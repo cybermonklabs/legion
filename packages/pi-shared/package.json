@@ -21,6 +21,10 @@
       "types": "./src/injected-user-turns.ts",
       "bun": "./src/injected-user-turns.ts"
     },
+    "./card-content": {
+      "types": "./src/card-content.ts",
+      "bun": "./src/card-content.ts"
+    },
     "./read-once": {
       "types": "./src/read-once.ts",
       "bun": "./src/read-once.ts"

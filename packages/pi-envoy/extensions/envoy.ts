@@ -243,6 +243,7 @@ import type {
   SideTurn,
   ToolResult,
 } from "@legion/pi-shared/pi-types";
+import { storedFacts } from "@legion/pi-shared/read-once";
 import {
   type LegionNoticeSubscription,
   type LegionRoleClaim,
@@ -4300,17 +4301,24 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       : legionRoleClaimBridge().managedSessions.has(session) ||
         readBranch().some(isLegionManagedEntry);
 
+  /** A user or custom message's tag, read once per process (`storedFacts`). */
+  const storedTag = (message: unknown): string | undefined => {
+    if (typeof message !== "object" || message === null) return undefined;
+    const { tag } = storedFacts(message);
+    return typeof tag === "string" ? tag : undefined;
+  };
+
   // Neither an untagged daemon RPC prompt nor a tagged controller start may use the legacy
   // text matcher, even if a pending Send contains the same words.
   const matchStreamTurn = (session: string, message: unknown, daemonRpc: boolean) => {
-    const tag = messageTag(message);
+    const tag = storedTag(message);
     if (tag === CONTROLLER_START_TAG) return undefined;
     if (daemonRpc && tag === undefined && nativeUserTurn(message)) return undefined;
     return matchInjectedUserTurn(session, message);
   };
 
   const recordedDispatchTurn = (handled: ReadonlySet<string>, message: unknown) => {
-    const tag = messageTag(message);
+    const tag = storedTag(message);
     return tag !== undefined && tag !== CONTROLLER_START_TAG && handled.has(tag) ? tag : undefined;
   };
 
@@ -4524,15 +4532,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const tip = transcriptEntryId(branch.at(-1));
     if (tip !== undefined) agentStreamTip.set(ring, tip);
     else agentStreamTip.delete(ring);
-    // A restore that arms the ring for a viewer whose watch it kept waiting publishes the
-    // replacement itself; a ring watched through the move gets it here.
-    const watched = ring.watched;
-    ring.restore(
+    const announced = ring.restore(
       projectStreamBranch(ring, branch, branch.slice(liveStart), context, session, dispatchIdOf),
       dispatchIdOf,
       whole
     );
-    if (replace && watched) ring.publishReplacement(subject);
+    if (replace && !announced) ring.publishReplacement(subject);
   };
 
   const refreshAgentStreamBranch = (
@@ -4610,7 +4615,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
       const dispatchIdOf = (message: unknown) => {
         const live = matchStreamTurn(session, message, daemonRpc);
-        const tag = messageTag(message);
+        const tag = storedTag(message);
         if (live !== undefined || tag === undefined || tag === CONTROLLER_START_TAG) return live;
         handled ??= handledMessages(context.sessionManager.getEntries());
         return recordedDispatchTurn(handled, message);
@@ -7731,6 +7736,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         const result = clean ?? withSkill ?? aged;
         return result === undefined ? undefined : { messages: result };
       }
+      let takesRead: Promise<void> | undefined;
       const messages = await withSessionAnswers(withSkill ?? aged ?? event.messages, {
         // The session's branch, read before the read and again after it: undefined once the host
         // is on another session than `id`, whose branch is not this request's, and the request
@@ -7748,7 +7754,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         compacting: () => liveSessionCompacting(id),
         read: async () => sessionAnswersText(id),
         takes: () => answersTakes(id, context.sessionManager),
-        readTakes: () => readAnswersTakes(id, context.sessionManager),
+        readTakes: () => {
+          takesRead ??= readAnswersTakes(id, context.sessionManager);
+          return takesRead;
+        },
         legacySnapshot: async (text, reason) => {
           const url = await sessionDispatchUrl(CONFIG_FILE, process.env, { cwd: process.cwd() });
           if (url === undefined || id === "") return undefined;

@@ -1,5 +1,5 @@
 import { messageKey } from "@legion/pi-shared/context-request";
-import { customEntries } from "@legion/pi-shared/custom-entry";
+import { grownWalk } from "@legion/pi-shared/custom-entry";
 import { messageTag } from "@legion/pi-shared/injected-user-turns";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import { storedFacts } from "@legion/pi-shared/read-once";
@@ -123,10 +123,7 @@ function writtenCandidate(entry: unknown): object | undefined {
 function writtenMessageOf(message: object): string | undefined {
   const { details, tag } = storedFacts(message);
   if (typeof tag === "string") return tag;
-  const custom =
-    ("type" in message && message.type === "custom_message") ||
-    ("role" in message && message.role === "custom");
-  if (!custom || details?.localNotice === LOCAL_ENVOY_NOTICE.localNotice) return undefined;
+  if (details?.localNotice === LOCAL_ENVOY_NOTICE.localNotice) return undefined;
   return cardMessage(details);
 }
 
@@ -163,15 +160,24 @@ export async function readWrittenMessages(entries: readonly unknown[]): Promise<
 
 /** What `entries`, a session's every entry, prove `session` took: each Dispatch message a message
  *  the host wrote names, and each take entry (`MESSAGE_TAKEN_ENTRY`) recorded for `session`. */
+/** The Dispatch messages the host wrote, of each entry that names one (`writtenMessage`), walked
+ *  once as the session's entries grow. */
+const writtenMessages = grownWalk(writtenMessage);
+
+/** The take records the session's entries hold, walked once as they grow. */
+const takeRecords = grownWalk((entry) => {
+  if (typeof entry !== "object" || entry === null) return undefined;
+  if (!("type" in entry) || entry.type !== "custom") return undefined;
+  if (!("customType" in entry) || entry.customType !== MESSAGE_TAKEN_ENTRY) return undefined;
+  const data: unknown = "data" in entry ? entry.data : undefined;
+  return isMessageTaken(data) ? data : undefined;
+});
+
 export function sessionTakes(entries: readonly unknown[], session: string): SessionTakes {
-  const taken = new Set<string>();
+  const taken = new Set<string>(writtenMessages(entries));
   const byMessage = new Map<string, Set<string>>();
-  for (const entry of entries) {
-    const id = writtenMessage(entry);
-    if (id !== undefined) taken.add(id);
-  }
-  for (const data of customEntries(entries, MESSAGE_TAKEN_ENTRY)) {
-    if (!isMessageTaken(data) || data.session_id !== session) continue;
+  for (const data of takeRecords(entries)) {
+    if (data.session_id !== session) continue;
     taken.add(data.message_id);
     if (data.message_key !== undefined) {
       const ids = byMessage.get(data.message_key) ?? new Set<string>();

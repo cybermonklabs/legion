@@ -6,6 +6,7 @@
  * read it this one way.
  */
 
+import { grownWalk } from "./custom-entry";
 import { readOnce } from "./read-once";
 
 /** The first line of Oh My Pi's side-turn notice (`side-channel-no-tools.md`): the `developer`
@@ -225,6 +226,14 @@ const replyCallsOnce = readOnce((message: object) => {
  * aborted reply, and the results the host wrote for its tool calls, which a retry drops from the
  * context but not from the branch (`turn-recovery`), do not count as later.
  */
+/** The tool calls of each failed reply a session's branch holds, walked once as it grows. */
+const failedCallsOf = grownWalk((entry) => {
+  const message = entryMessage(entry);
+  if (message === undefined) return undefined;
+  const calls = failedCalls(message);
+  return calls.length === 0 ? undefined : calls;
+});
+
 export function branchPosition(
   messages: readonly unknown[],
   entries: readonly unknown[]
@@ -233,12 +242,7 @@ export function branchPosition(
   if (typeof last !== "object" || last === null || !("timestamp" in last) || !("role" in last)) {
     return { at: "absent" };
   }
-  const dropped = new Set(
-    entries.flatMap((entry) => {
-      const message = entryMessage(entry);
-      return message === undefined ? [] : failedCalls(message);
-    })
-  );
+  const dropped = new Set(failedCallsOf(entries).flat());
   let later = false;
   let tip: string | undefined;
   for (let index = entries.length - 1; index >= 0; index -= 1) {
