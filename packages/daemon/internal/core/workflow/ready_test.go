@@ -144,6 +144,53 @@ func TestReadySelectionUsesStoredNeedsAndTrigger(t *testing.T) {
 	})
 }
 
+// A task that needs a task that merges by itself starts after that merge, unless it attests that
+// task, which starts once the task's last step passed, also while the task waits at its merge's
+// gate for that attestation (NeedsDone; #11861's B8 rule, which the engine's needsDone held until
+// the core took the ready decision). A merges by itself; T, a tester alone, needs A and attests it;
+// B, an implementer, needs A. While A's last step is open, neither starts. At A's merge gate, and
+// with A past its last step and its work not on main, T starts and B does not. Once A's own pull
+// request merged to main, both start.
+//
+// The fault it catches is B started on A's pass, before the merge it needs, or T held until a merge
+// that waits for it (its control: needLets reading a passed need as done whatever it merges, under
+// which B starts when A passed and T never starts at the gate).
+func TestATaskStartsAfterItsNeedsMergeUnlessItAttestsIt(t *testing.T) {
+	t.Parallel()
+	line := []LineStep{{Phase: Implementing, Role: Implementer, Claim: Implementer, Implements: true},
+		{Phase: Reviewing, Role: Reviewer, Claim: Reviewer}, {Phase: Retro, Role: Implementer}, {Phase: Merging, Role: Merger}}
+	for _, tc := range []struct {
+		name      string
+		a         Task
+		attester  bool
+		dependent bool
+	}{
+		{name: "last step still open", a: Task{At: 2, State: TaskRunning}},
+		{name: "last step passed at the merge gate", a: Task{At: 2, State: TaskRunning, Wait: WaitAttestation}, attester: true},
+		{name: "past its last step, its work not on main", a: Task{At: 3, State: TaskRunning, PullState: PullRequestOpen}, attester: true},
+		{name: "its merge on main", a: Task{At: 4, State: TaskDone, PullState: PullRequestMerged}, attester: true, dependent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := tc.a
+			a.ID, a.Line, a.PassedHead = "a", line, "a1"
+			s := State{Issue: "L-9", Generation: 1, Attests: true, Tasks: []Task{a,
+				{ID: "b", State: TaskRunning, WaitingForNeeds: true, Needs: []string{"a"}, Line: readyLine(Implementing, Implementer, true, false, false)},
+				{ID: "t", State: TaskRunning, WaitingForNeeds: true, Needs: []string{"a"}, Line: readyLine(Testing, Tester, false, true, false)},
+			}}
+			for _, task := range []struct {
+				id    string
+				start bool
+			}{{"t", tc.attester}, {"b", tc.dependent}} {
+				waiting, _ := taskOf(s.Tasks, task.id)
+				if got := NeedsDone(s, waiting); got != task.start {
+					t.Errorf("NeedsDone(%s) with %s = %t, want %t", task.id, tc.name, got, task.start)
+				}
+			}
+		})
+	}
+}
+
 // The first start of a selected task keeps its sequence: a task whose first step's role or model is
 // lost is stopped before it gets a branch, and every other is prepared (its branch, then its first
 // start); the gate's opening marks its first prepared task alone. The first start acts only on a

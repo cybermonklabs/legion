@@ -3,56 +3,8 @@ package workflow
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
-
-// A task that needs a task that merges by itself starts after that merge, unless it attests that
-// task, which starts once the task's last step passed, also while the task waits at its merge's
-// gate for that attestation (needsDone). A merges by itself; T, a tester alone, needs A and attests
-// it; B, an implementer, needs A. While A's last step is open, neither starts. At A's merge gate and
-// with A passed and not merged, T starts and B does not. Once A's merge was taken, both start.
-//
-// The fault it catches is B started on A's pass, before the merge it needs, or T held until a merge
-// that waits for it (its control: needsDone reading a passed need as done whatever it merges, under
-// which B starts when A passed and T never starts at the gate).
-func TestATaskStartsAfterItsNeedsMergeUnlessItAttestsIt(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name      string
-		state     record.TaskState
-		wait      record.StepWait
-		attester  bool
-		dependent bool
-	}{
-		{name: "last step still open", state: record.TaskRunning},
-		{name: "last step passed at the merge gate", state: record.TaskRunning, wait: record.StepWaitAttestation, attester: true},
-		{name: "passed steps but not yet merged", state: record.TaskPassed, attester: true},
-		{name: "merge is done", state: record.TaskDone, attester: true, dependent: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			stored := &record.StoredPlan{TaskAttestations: true, Steps: map[string][]record.PlanStep{
-				"a": {{Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation}, {Task: "a", Position: 2, Role: "reviewer", Type: plan.TypeReview}},
-				"b": {{Task: "b", Position: 1, Role: "implementer", Type: plan.TypeImplementation}},
-				"t": {{Task: "t", Position: 1, Role: "tester", Type: plan.TypeTesting}},
-			}, Tasks: []record.PlanTask{
-				{Task: "a", Merges: true, State: tc.state, StepWait: tc.wait, PassedHead: "a1", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
-				{Task: "b", Needs: []string{"a"}, State: record.TaskWaiting},
-				{Task: "t", Needs: []string{"a"}, State: record.TaskWaiting},
-			}}
-			for _, task := range []struct {
-				id    string
-				start bool
-			}{{"t", tc.attester}, {"b", tc.dependent}} {
-				row, _ := stored.TaskOf(task.id)
-				if got := needsDone(stored, row); got != task.start {
-					t.Errorf("needsDone(%s) with a %s = %t, want %t", task.id, tc.name, got, task.start)
-				}
-			}
-		})
-	}
-}
 
 // The first step of a task that needs a task that merged by itself is told that it starts from the
 // default branch, which holds that merge, and each need it still joins by its branch: of a, which

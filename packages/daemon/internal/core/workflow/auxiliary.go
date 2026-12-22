@@ -31,7 +31,8 @@ func (st *stepping) requestAuxiliary(t Task, place int64, read *AuxiliaryRead) {
 	}
 	a := agentOfStep(step, o.Claim)
 	if !agentHeld(st.s, "", step, a) && !slices.ContainsFunc(st.s.AgentWaiters, func(w AgentWaiter) bool {
-		return !w.ChildrenHeld && invalidAgentWait(st.s, w) == "" && agentsMatch(a, agentIdentity{planned: w.Agent, claim: w.ClaimAgent})
+		return st.s.ChildrenWait.Owner != w.Task && invalidAgentWait(st.s, w) == "" &&
+			agentsMatch(a, agentIdentity{planned: w.Agent, claim: w.ClaimAgent})
 	}) {
 		st.giveAuxiliary(o)
 		return
