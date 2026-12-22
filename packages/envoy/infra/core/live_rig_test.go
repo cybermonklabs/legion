@@ -500,7 +500,7 @@ const noAnswer = 750 * time.Millisecond
 // noAnswer has passed, a no-responders status counting as none.
 func answers(t *testing.T, conn *natsgo.Conn, subject string, body []byte) []*natsgo.Msg {
 	t.Helper()
-	inbox := conn.NewRespInbox()
+	inbox := conn.NewInbox() // not NewRespInbox, for jsRequest's reason
 	sub, err := conn.SubscribeSync(inbox)
 	require.NoError(t, err)
 	defer func() { _ = sub.Unsubscribe() }()

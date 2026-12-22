@@ -81,7 +81,10 @@ func requireAuthorizationViolation(t *testing.T, err error, what string) {
 // nowhere; or JetStream's API error (*jetstream.APIError), beside the answer that carries it.
 func jsRequest(t *testing.T, conn *natsgo.Conn, subject string, body []byte) (*natsgo.Msg, error) {
 	t.Helper()
-	inbox := conn.NewRespInbox()
+	// Not conn.NewRespInbox: a pull's delivery, whose subject the server rewrites to the stream's,
+	// would also reach conn's response handler under that prefix, which hands a message with no
+	// token to whichever request conn waits on.
+	inbox := conn.NewInbox()
 	sub, err := conn.SubscribeSync(inbox)
 	require.NoError(t, err)
 	defer func() { _ = sub.Unsubscribe() }()
