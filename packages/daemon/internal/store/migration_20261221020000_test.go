@@ -39,7 +39,7 @@ func TestTheRetroEndCausesAdmitTheRestartAndTheMoveOfTheMergeAndGoBackToAReturn(
 		t.Fatal("run_retros took a row ended by moved, a cause no release writes: the check reads no cause, so it proves nothing of the two it admits")
 	}
 
-	runTheWaysBack(t, openWayBackConn(t, st), retroEndCausesVersion-1, retroEndCausesVersion)
+	runTheWaysBack(t, openWayBackConn(t, st), retroEndCausesVersion-1, retroEndCausesVersion, "LEGION")
 	if got, want := rowsAsText(t, st, `select issue || ' ' || ended_by from run_retros order by issue`), []string{
 		"LEGION-1 return", "LEGION-2 return", "LEGION-3 return", "LEGION-4 bound",
 	}; !reflect.DeepEqual(got, want) {

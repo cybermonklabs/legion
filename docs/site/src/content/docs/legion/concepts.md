@@ -263,9 +263,19 @@ Otherwise it uses the step role's own claim.
 The shared key records identity, but does not implement arbitrary cross-role session reuse.
 This release refuses every join written with `+`, through the same plan check used by the
 project loader for `default_steps`. The grammar and stored plans retain their join marks.
-A plan can name several tasks and their `needs`. A task starts after the tasks it needs pass their
-steps. Each task has its own branch; a later task can join the work of its needed tasks for testing
-and review, and its attestation of their joined work gates the merge.
+A plan can name several tasks and their `needs`.
+A task starts after the tasks it needs pass their steps.
+Each task has its own branch; a later task can join the work of its needed tasks for testing and review.
+
+An integration task has testing or review steps and no implementation step.
+To attest only some of the implementation tasks it directly needs, list those task references in `attests`, in the same form as `needs`.
+For example, a test task that needs `api` and `ui` can list only `api` in `attests`: the test still runs against the joined work of both tasks, but its result attests only `api`.
+An empty `attests` (for example, `attests=""`) selects no attestation targets.
+Without `attests`, Legion resolves attestation targets from `needs`, including implementation tasks reached through integration tasks.
+Legion ignores references that name no task in the plan or name tasks the integration task does not directly need.
+A selected task must have an implementation step that can take the work back after a failure.
+A task with an implementation step attests its own work and ignores its `attests` list.
+A run that started before task attestations keeps its original completion rules and does not use `attests`.
 
 The owner writes the plan as the issue's `plan.md` document, with a `plan_task` block for each task,
 such as `:::plan_task{#a steps="implementer reviewer"}`, whose text says what the task must deliver, and
@@ -298,7 +308,16 @@ first reasons of each kind of cause, and one more reason for each kind with more
 rest of it. Each reason quotes the plan's words and lists its task ids within a bound of bytes,
 and a task id outside the form Dispatch records a step's task under (lowercase letters, digits and
 hyphens, starting with a letter or a digit, at most 64 bytes) is refused, so the answer has a bound in bytes
-whatever the plan holds. An issue whose owner gives it no plan, or a task with
+whatever the plan holds.
+Each task with a step of the type implementation needs a step that attests its work: a step of the type testing or review after its last step of the type implementation, such as `tester` or `reviewer` but never `acceptance:owner`, or such a step of a task that needs it and has no step of the type implementation, directly or through tasks with none.
+Legion refuses a new plan that leaves a task with neither, and a later version that adds such a task, changes one (its steps, text, needs or merges, or a role its steps name), or takes away the step or task that attested an existing task, naming the task and how to attest it (`task <id> has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, …`); the daemon logs one line of each such refusal, event `plan_refused_unattested`, naming the issue, the version, each such task and its reason.
+Legion judges this rule when it records the version, against the plan in force then, after the checks above: a plan that both breaks one of those checks and leaves a task unattested is refused for the first, and for the second when it is given again.
+A step the version keeps as Legion stored it is judged at the type its role had when it was stored, as the work is judged when it runs, so a role whose type the deployment changed since attests only where its stored type does; a step the version writes takes its role's type now.
+For an issue whose experiment group runs the project's default steps, the version is refused `PLAN_NOT_TAKEN`, as any version that changes more than the text of the task `default` is.
+A plan given before the issue's work starts, over a plan in force that only earlier owners gave, is a new plan, since the issue's first step passes that plan over.
+A give again of the version in force, and a later version that leaves such a task of the plan in force as it was (a task the version does not change, unattested there too), are taken, and the daemon logs one warning, event `plan_would_refuse`, naming the issue, the version, the task and the same reason; a later release refuses them too.
+A project's `default_steps` that leave the task `default` with neither load, and boot and `legion config check` warn of them; Legion's own default steps pass the rule.
+An issue whose owner gives it no plan, or a task with
 no steps, runs the project's default steps, `projects.<KEY>.default_steps` in `legion.yaml`,
 which are `planner implementer tester reviewer acceptance:owner` unless the project sets others;
 so does an issue whose work started before its owner gave it a plan, until the owner stops that
@@ -860,7 +879,10 @@ reviewer for that approval in `approve` mode. In `comment` mode, or if no review
 GitHub cannot count the reviewer's approval, the architect arranges an eligible approval
 separately. A forward merge of `main` keeps the tester's pass, the reviewer's verdict, and the owner's acceptance, even if it resolves conflicts. Satisfy any separate GitHub rule at the new head.
 
-A new commit that is not a forward merge of `main` makes those passes stale. The stale steps run at the new head while the task stays at its merge. The merger waits for them before merging that head. This starts no second retro.
+A new commit that is not a forward merge of `main` makes the plan's attesting steps and the
+owner's acceptance stale. At its merge, the task reruns only those steps. An ordinary `needs`
+does not make an attestation rerun. The merger waits for the new passes before merging the new
+head. Legion starts no second retrospective.
 
 When a merge fails, the decision is the merger's, on GitHub's own answer: wait for what GitHub
 waits for, merge again at the head it re-reads, or tell the architect what no worker can do — a

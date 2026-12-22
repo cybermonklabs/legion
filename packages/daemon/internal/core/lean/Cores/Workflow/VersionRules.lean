@@ -206,8 +206,7 @@ def joinInputsUnfiltered (tasks : List Task) (t : Task) : List Input × Bool := 
       inputs := putInput inputs { key := "work:" ++ id, head := need.joinedHead }
   return (inputs, true)
 
-/-- The unfiltered attested inputs: every implementation input of a task that implements nothing, a carried need among
-them. -/
+/-- The attested inputs without checking the carried mark: the task's integration targets if it implements nothing. -/
 def attestedInputsUnfiltered (s : State) (t : Task) (place : Int64) : List String :=
   if !s.attests then []
   else
@@ -215,7 +214,7 @@ def attestedInputsUnfiltered (s : State) (t : Task) (place : Int64) : List Strin
     if !ok || !step.attests then []
     else if implements t then
       if place < lastImplementation t then [] else [t.id]
-    else implementationInputs s.tasks t
+    else integrationAttestationTargets s.tasks t
 
 /-! ## The routes into verifying -/
 
@@ -766,9 +765,8 @@ theorem attested_not_carried (s : State) (t : Task) (p : Int64) (id : String) (h
     · simp only [hi, Bool.false_eq_true, ↓reduceIte, List.mem_filter, Bool.not_eq_true'] at h
       exact h.2
 
-/-- **The attesters agree with the join on carried needs**: where the join of `t` is ready, the implementation inputs
-its attesting steps attest (those not carried unmerged, `attestedInputs`) are exactly those its join reads (those not
-skipped as carried unmerged needs, `joinIds`). So a tester a version adds attests what it joined. -/
+/-- On the legacy needs fallback, where the join is ready, the attesting steps and the join exclude the same carried
+implementation inputs. Explicit target lists can select fewer inputs than the join. -/
 theorem attested_agrees_join (s : State) (t : Task) (hr : (joinInputs s.tasks t).2 = true) :
     (implementationInputs s.tasks t).filter (fun id => !(taskOf s.tasks id).1.endedUnmerged) =
       (implementationInputs s.tasks t).filter (fun id => !carriedUnmerged (taskOf s.tasks id).1) := by

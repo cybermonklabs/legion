@@ -8,7 +8,6 @@ import "testing"
 func TestTheMergersHoldWordsNameWhyTheApprovalReset(t *testing.T) {
 	t.Parallel()
 	pr := PullRequest{State: PullRequestOpen, Head: "h2", Base: "main", Repo: "acme/app", Number: 7}
-	task := Task{Line: []LineStep{{Phase: Reviewing, Role: Reviewer}, {Phase: Merging, Role: Merger}}, At: 2, State: TaskRunning}
 	for _, tc := range []struct {
 		name     string
 		resetWhy string
@@ -25,7 +24,7 @@ func TestTheMergersHoldWordsNameWhyTheApprovalReset(t *testing.T) {
 			t.Parallel()
 			held := pr
 			held.ResetWhy = tc.resetWhy
-			if got := mergeHoldWords(held, holdWhy(held, task)); got != tc.want {
+			if got := mergeHoldWords(held, holdWhy(held, true)); got != tc.want {
 				t.Fatalf("the merger's hold words = %q, want %q\nthis case catches: %s", got, tc.want, tc.catches)
 			}
 		})

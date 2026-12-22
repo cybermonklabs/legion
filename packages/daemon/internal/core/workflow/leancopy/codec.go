@@ -677,6 +677,10 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.String(t.PullRepo)
 	w.Int64(t.PullNumber)
 	PutForward(w, t.Forward)
+	w.Bool(t.AttestationTargets != nil)
+	if t.AttestationTargets != nil {
+		leancodec.List(w, t.AttestationTargets, (*leancodec.Writer).String)
+	}
 	leancodec.List(w, t.Reruns, (*leancodec.Writer).Int64)
 	w.Int64(t.Round)
 	w.Bool(t.EndedUnmerged)
@@ -692,12 +696,24 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
 		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool(), RetroHeldMovedBack: r.Bool(),
 		PassedHeadOnMain: r.Bool(), ReadCompared: leancodec.ReadList(r, GetInput), ReadComparedKnown: r.Bool(),
-		PullRepo: r.String(), PullNumber: r.Int64(), Forward: GetForward(r),
-		Reruns: leancodec.ReadList(r, (*leancodec.Reader).Int64), Round: r.Int64(), EndedUnmerged: r.Bool()}
+		PullRepo: r.String(), PullNumber: r.Int64(), Forward: GetForward(r)}
+	if r.Bool() {
+		t.AttestationTargets = leancodec.ReadList(r, (*leancodec.Reader).String)
+		if t.AttestationTargets == nil {
+			t.AttestationTargets = []string{}
+		}
+	}
+	t.Reruns = leancodec.ReadList(r, (*leancodec.Reader).Int64)
+	t.Round = r.Int64()
+	t.EndedUnmerged = r.Bool()
 	return t
 }
 
 func MarkTask(at int64, t workflow.Task) workflow.Task {
+	targets := leancodec.MarkList(at+31, t.AttestationTargets, leancodec.MarkString)
+	if t.AttestationTargets != nil && targets == nil {
+		targets = []string{}
+	}
 	return workflow.Task{ID: leancodec.MarkString(at+1, t.ID), Line: leancodec.MarkList(at+2, t.Line, MarkLineStep),
 		At: leancodec.MarkInt64(at+3, t.At), State: workflow.TaskState(leancodec.MarkString(at+4, string(t.State))),
 		Pass:          leancodec.MarkInt64(at+5, t.Pass),
@@ -719,6 +735,7 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		PullRepo:                leancodec.MarkString(at+25, t.PullRepo),
 		PullNumber:              leancodec.MarkInt64(at+26, t.PullNumber),
 		Forward:                 MarkForward(at+27, t.Forward),
+		AttestationTargets:      targets,
 		Reruns:                  leancodec.MarkList(at+28, t.Reruns, leancodec.MarkInt64),
 		Round:                   leancodec.MarkInt64(at+29, t.Round),
 		EndedUnmerged:           leancodec.MarkBool(at+30, t.EndedUnmerged)}

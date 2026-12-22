@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 )
 
 // A parent's Legion standing places every issue beneath it, and it moves both ways. The
@@ -67,15 +66,12 @@ func trackingParentOverAClosedChild(t *testing.T, run *consumer) (parent, child 
 }
 
 // issuesBeneath is every issue that stands beneath the key through the project's tree links,
-// sorted. It reads the links (metrics.TreeLinks) and descends them here rather than calling
+// sorted. It reads the links (projectLinks) and descends them here rather than calling
 // rowsTouchedBy, because rowsTouchedBy is what these checks examine: a check that read it would
 // answer the same keys as the code under test and could state nothing about it.
 func issuesBeneath(t *testing.T, run *consumer, key string) []string {
 	t.Helper()
-	above, err := metrics.TreeLinks(t.Context(), run.database.Pool, run.fixture.Project)
-	if err != nil {
-		t.Fatalf("read the tree links of %s: %v", run.fixture.Project, err)
-	}
+	above := projectLinks(t, run.database.Pool, run.fixture.Project)
 	children := map[string][]string{}
 	for below, up := range above {
 		if up != "" {

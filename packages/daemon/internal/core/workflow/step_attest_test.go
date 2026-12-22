@@ -39,6 +39,17 @@ func TestStepAttest(t *testing.T) {
 	}
 }
 
+func TestExplicitAttestationTargetsKeepOnlyKnownNeedsInSelectionOrder(t *testing.T) {
+	t.Parallel()
+	s := attesting()
+	s.Tasks = append(s.Tasks, Task{ID: "outside"})
+	s.Tasks[2].Needs = []string{"a", "b", "missing"}
+	s.Tasks[2].AttestationTargets = []string{"b", "outside", "missing", "a"}
+	if got := attestedInputs(s, s.Tasks[2], 1); !slices.Equal(got, []string{"b", "a"}) {
+		t.Errorf("attested inputs = %q, want [b a]", got)
+	}
+}
+
 // A failure's names are refused with these codes and words, which the worker reads.
 func TestTheAttestationRefusalsWords(t *testing.T) {
 	t.Parallel()
@@ -196,6 +207,8 @@ func attestSequences() []sequence {
 		return seq
 	}
 	none := func(*State) {}
+	selectA := func(s *State) { s.Tasks[2].AttestationTargets = []string{"a"} }
+	selectedC := with(attesting(), selectA)
 
 	reviewing := with(attesting(), func(s *State) {
 		s.PullRequest = PullRequest{State: PullRequestOpen, Head: "c1", Repo: "o/r", Number: 12, Task: "c",
@@ -329,6 +342,10 @@ func attestSequences() []sequence {
 	leftH1 := reviewerCompletion(VerdictPass)
 	leftH1.Commit = "h1"
 
+	// mergedLanded is fenced(landed) once the pull request merged with its task still at testing, a
+	// merge outside merging: the record keeps the landed merge forward, so rule 14a still fences.
+	mergedLanded := with(fenced(landed), func(s *State) { s.PullRequest.State = PullRequestMerged })
+
 	// needsUnimplemented is attesting with task c also needing d, a running step of no implementation:
 	// d is a direct need c's join reads, and no input c attests.
 	needsUnimplemented := func(s *State) {
@@ -369,6 +386,10 @@ func attestSequences() []sequence {
 			[]Effect{refuse(1, 409, "HANDOFF_HEAD_MERGED_FORWARD", defaultWords)}}}},
 			"a completion at the head a landed merge forward replaced is refused and spent",
 			"rule 14a removed: the fence passes every completion"),
+		named(sequence{start: mergedLanded, steps: []step{{NewReport(200, atH1), spent(mergedLanded, 1, atH1),
+			[]Effect{refuse(1, 409, "HANDOFF_HEAD_MERGED_FORWARD", defaultWords)}}}},
+			"a completion at the head a landed merge forward replaced is refused once the pull request merged",
+			"rule 14a reads the merge forward of an open pull request alone"),
 		named(sequence{start: fenced(landed), steps: []step{{NewReport(200, noHead), spent(fenced(landed), 1, noHead),
 			[]Effect{refuse(1, 409, "HANDOFF_HEAD_MERGED_FORWARD", "the tester's completion of phase testing of LEG-7 names no head, so it says nothing about which head its work judged, and a merge of main forward landed at head h2. "+
 				"Pull request #12 stands at head h2 now. Read what the merge changed with `git show --remerge-diff h2`, do the phase's work at head h2, "+
@@ -426,6 +447,10 @@ func attestSequences() []sequence {
 			none, cReport(func(r *Report) { cFail(r); r.FailedTasks = []string{"z"} })),
 			"an attester's failure that names no input of its step is refused unspent",
 			"a failed task need not be an input"),
+		named(refusedC("FAILED_TASK_INVALID", `failedTasks names "b", which is not a distinct implementation input of task c. Nothing was recorded.`,
+			selectA, cReport(func(r *Report) { cFail(r); r.FailedTasks = []string{"b"} })),
+			"an explicit attester cannot fail an unselected need",
+			"a failed task may be any join input, even when the attesting step does not attest it"),
 		named(refusedC("FAILED_TASKS_NEED_REJECTION", "an approval cannot report failed implementation inputs; nothing was recorded",
 			func(s *State) { *s = reviewing },
 			func() Report { r := review; r.FailedTasks = []string{"a"}; return r }()),
@@ -447,6 +472,10 @@ func attestSequences() []sequence {
 			none, cReport(func(r *Report) { r.Read.Attempt = 0 })),
 			"a completion whose ancestry read is of another join attempt is refused unspent",
 			"an ancestry read of another attempt proves the head"),
+		named(refusedC("ATTESTATION_STALE_READ", staleReadRemedy,
+			selectA, cReport(func(r *Report) { r.Read.Inputs = []Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b0"}} })),
+			"an explicit attester cannot pass on a stale head of an unselected need",
+			"the ancestry read does not check the current head of an unselected join input"),
 		named(refusedC("ATTESTATION_OLD_HEAD", "read head c1 has no proof that it contains task a at a1; nothing was recorded",
 			none, cReport(func(r *Report) { r.Read = AttestationRead{} })),
 			"a completion at a head with no proof that it holds its inputs is refused unspent",
@@ -474,6 +503,23 @@ func attestSequences() []sequence {
 				s.Evidence = []Attestation{evidenceOfC("a", "a1", VerdictPass), evidenceOfC("b", "b1", VerdictPass)}
 				s.Tasks[0].State, s.Tasks[1].State = TaskDone, TaskDone
 				s.Tasks[2].State, s.Tasks[2].PassedHead, s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = TaskPassed, "c1", "c1", bothInputs
+				s.LastEffect = 3
+			}), []Effect{finished(1, "c", 1, Tester, Testing, "tests pass", VerdictPass),
+				stepEnd(2, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Result: ResultPassed, Record: "rec-c", Commit: "c1"}),
+				{ID: 3, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "c", Attempt: 1, Position: 1, Entry: 1}}}}},
+		},
+		{
+			name:    "an explicit attester joins both needs and records pass evidence only for its selected need",
+			control: "the selector is ignored when recording evidence, or it narrows the joined inputs",
+			start:   selectedC,
+			steps: []step{{NewReport(200, cReport(nil)), with(selectedC, func(s *State) {
+				s.Applied = []Applied{{Key: "c-pass", Report: testBody}}
+				s.Rows = []Row{cRow(cReport(nil), 200)}
+				s.MovedAt = 200
+				s.Evidence = []Attestation{evidenceOfC("a", "a1", VerdictPass)}
+				s.Tasks[0].State, s.Tasks[1].State = TaskDone, TaskDone
+				s.Tasks[2].State, s.Tasks[2].PassedHead, s.Tasks[2].JoinedHead = TaskPassed, "c1", "c1"
+				s.Tasks[2].JoinedInputs = []Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b1"}}
 				s.LastEffect = 3
 			}), []Effect{finished(1, "c", 1, Tester, Testing, "tests pass", VerdictPass),
 				stepEnd(2, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Result: ResultPassed, Record: "rec-c", Commit: "c1"}),

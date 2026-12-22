@@ -45,3 +45,61 @@ func TestStaleTesterRunsWithoutReturningPassedTask(t *testing.T) {
 		})
 	}
 }
+
+func TestAnOrdinaryNeedDoesNotGiveATesterAStaleAttestation(t *testing.T) {
+	t.Parallel()
+	state := State{Issue: "LEG-12", Generation: 1, Attests: true,
+		Tasks: []Task{
+			{ID: "prerequisite", At: 1, State: TaskDone, PassedHead: "base", JoinedHead: "base",
+				Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "implementer", Implements: true}}},
+			{ID: "use", At: 1, State: TaskPassed, Needs: []string{"prerequisite"},
+				PassedHead: "current", JoinedHead: "current", PullHead: "current", PullState: PullRequestOpen,
+				JoinedInputs: []Input{{Key: "prerequisite", Head: "base"}},
+				Line:         []LineStep{{Phase: Testing, Role: Tester, Claim: "tester", Type: TypeTesting, Attests: true}}},
+		},
+		Rows: []Row{{Task: "use", Place: 1, Role: Tester, Claim: "tester", Completed: 1, Commit: "old", Verdict: VerdictPass}},
+		Runs: []Run{{Task: "use", Place: 1, Role: Tester, Claim: "tester", Entry: 1, Given: true}},
+	}
+	got, effects := Step(state, NewSettle(2))
+	for _, e := range effects {
+		if e.Kind == EffectOweTask && e.Owe.Task == "use" {
+			t.Fatalf("tester with only an ordinary need got a stale attestation run: %+v", e.Owe)
+		}
+	}
+	if reruns := got.Tasks[1].Reruns; len(reruns) > 0 {
+		t.Fatalf("tester with only an ordinary need owes reruns %v, want none", reruns)
+	}
+}
+
+func TestANonAttestingReviewDoesNotHoldAnOpenMerge(t *testing.T) {
+	t.Parallel()
+	open := PullRequest{Task: "use", Repo: "acme/widgets", Number: 12, State: PullRequestOpen, Head: "old",
+		Approval: Approval{Yes: true, Head: "old"}}
+	s := State{Issue: "LEG-12", Generation: 1, Attests: true, PullRequest: open,
+		Tasks: []Task{
+			{ID: "prerequisite", At: 1, State: TaskDone, PassedHead: "base", JoinedHead: "base",
+				Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "implementer", Implements: true}}},
+			{ID: "use", At: 2, State: TaskRunning, Needs: []string{"prerequisite"},
+				PullRepo: "acme/widgets", PullNumber: 12, PullHead: "old", PullState: PullRequestOpen,
+				Line: []LineStep{
+					{Phase: Reviewing, Role: Reviewer, Claim: "reviewer", Type: TypeReview, Attests: true},
+					{Phase: Merging, Role: Merger, Claim: "merger"},
+				}},
+		},
+		Rows: []Row{{Task: "use", Place: 1, Role: Reviewer, Claim: "reviewer", Completed: 1,
+			Commit: "old", Verdict: VerdictPass, Decision: ReviewDecision{State: DecisionApproved, Head: "old", Entry: 1}}},
+	}
+	open.Head = "new"
+	got, effects := Step(s, NewPullRequest(2, PullRequestEvent{Task: "use", PullRequest: open, NewWork: true, Cause: byPush}))
+	if reruns := got.Tasks[1].Reruns; len(reruns) != 0 {
+		t.Fatalf("a review with no named attestation holds the merge for stale steps %v, want none", reruns)
+	}
+	if got.PullRequest.MergerTold != "merge@new" {
+		t.Fatalf("merger status = %q, want to proceed at new without a stale review", got.PullRequest.MergerTold)
+	}
+	for _, e := range effects {
+		if e.Kind == EffectOweTask && e.Owe.Role == Reviewer {
+			t.Fatalf("a review with no named attestation was started again: %+v", e.Owe)
+		}
+	}
+}

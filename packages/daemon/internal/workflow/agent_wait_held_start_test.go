@@ -30,6 +30,7 @@ var seedReadColumns = map[int]bool{
 	20261221042130: true, // ended_unmerged
 	20261221042131: true, // verifying_over
 	20261221053235: true, // pull_request_approval
+	20261221101726: true, // plan_task_attests
 	20261221103934: true, // attestation_pulls
 	20261221105704: true, // attestation_block_identity
 	20261221181800: true, // carried_task_attestations

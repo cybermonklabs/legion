@@ -141,6 +141,7 @@ const (
 	needsItself
 	waitsAttester
 	waitsCycle
+	unattested
 	causes // how many kinds there are
 )
 
@@ -180,6 +181,7 @@ var causeWords = [causes]string{
 	needsItself:            "sets of tasks that need each other",
 	waitsAttester:          "attesting steps that need a waiter on the merge they attest",
 	waitsCycle:             "cycles of plan waits",
+	unattested:             "tasks with a step of the type implementation that no step attests",
 }
 
 // reasons is the reasons of one refusal of a plan, as Supported and Validate find them: of each
@@ -359,6 +361,27 @@ func validate(p Plan, d Deployment, checkWaits bool) []Refusal {
 			}
 			return resolved
 		}, &found)
+	}
+	return found.refusals()
+}
+
+// Unattested is each task of p with a step of the type implementation whose work no step attests
+// (unattestedTasks), in task order, bounded as reasons bounds each kind, since each implementation
+// task has at least one attesting step. Each step has the type its role has among the roles of p
+// and d (RolesOf), as for a plan whose steps are all written anew: the configuration loader warns
+// of each in a project's default steps, and the workflow refuses each in a first plan.
+// UnattestedKept judges a plan whose stored steps the workflow keeps, and UnattestedSince a later
+// version against the plan in force.
+func Unattested(p Plan, d Deployment) []Refusal { return UnattestedKept(p, d, nil) }
+
+// UnattestedKept is Unattested where each step of a task kept holds has the type kept gives it, the
+// type stored with the step, which the engine judges it at (record.AttestingStep), and every other
+// step the type its role has. The workflow warns of each in the version in force given again, all
+// of whose stored steps it keeps.
+func UnattestedKept(p Plan, d Deployment, kept StepTypes) []Refusal {
+	var found reasons
+	for _, task := range unattestedTasks(p, RolesOf(p, d), kept) {
+		task.add(p, &found)
 	}
 	return found.refusals()
 }

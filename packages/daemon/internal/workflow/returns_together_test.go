@@ -198,7 +198,8 @@ func openReturnPlan(t *testing.T, sameHead, checkFirst bool) (*returnWalk, recor
 	// The engine fixture takes the model's stored plan, independently of plan registration's
 	// restriction on a role at two places. Task 0's acceptance is the merge gate's owner step.
 	w := newReturnWalk(t,
-		planTask{id: returnsSink, steps: []string{"tester", "acceptance:owner"}, agents: []claim.Agent{"test-0", "architect"}, needs: []string{returnsInput, returnsOwner}, state: record.TaskWaiting},
+		planTask{id: returnsSink, steps: []string{"tester", "acceptance:owner"}, agents: []claim.Agent{"test-0", "architect"},
+			needs: []string{returnsInput, returnsOwner}, attests: []string{returnsInput}, state: record.TaskWaiting},
 		planTask{id: returnsInput, steps: []string{"implementer", "tester", "implementer"}, agents: []claim.Agent{"impl-first", "test-1", "impl-last"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: returnsOwner, steps: []string{"acceptance:owner"}, agents: []claim.Agent{"architect"}, state: record.TaskDone, place: stepPlace(1)},
 	)
@@ -392,8 +393,8 @@ func returnsShareRework(t *testing.T, reportFirst bool) {
 	w := newReturnWalk(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "t", steps: []string{"tester"}, agents: []claim.Agent{"test-t"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "r", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-r"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "t", steps: []string{"tester"}, agents: []claim.Agent{"test-t"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "r", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-r"}, needs: []string{"a", "b"}, attests: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1)},
 	)
 	for _, task := range []string{"a", "b", "t", "r"} {
 		w.check(w.pulls[task].HeadSHA)

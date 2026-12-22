@@ -179,12 +179,11 @@ func publishAt(t *testing.T, js jetstream.JetStream, subject string, data []byte
 
 // waitAcknowledged waits until consumer has acknowledged every message up to the stream sequence
 // last, with nothing pending or waiting for its acknowledgement: a nak'd message would still be
-// waiting, so this is every message handled for good. Its bound is what is left of the test
-// binary's deadline less 30 s (testwait.Remaining), so a handling whose store read is slow is
-// waited out, and one that never ends fails the row here, by name, before the binary's own
-// timeout. Its reads of the consumer end there too, in place of the five seconds nats.go gives a
-// request whose context has no deadline, though a read that fails only makes the next poll read
-// again.
+// waiting, so this is every message handled for good. Its bound is testwait.Remaining, so a
+// handling whose store read is slow is waited out, and one that never ends fails the row here, by
+// name, before the binary's own timeout. Its reads of the consumer end there too, in place of the
+// five seconds nats.go gives a request whose context has no deadline, though a read that fails
+// only makes the next poll read again.
 func waitAcknowledged(t *testing.T, stream jetstream.Stream, consumer string, last uint64) {
 	t.Helper()
 	bound := testwait.Remaining(t)

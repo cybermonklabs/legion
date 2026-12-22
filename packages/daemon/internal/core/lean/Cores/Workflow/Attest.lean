@@ -132,10 +132,16 @@ def lastImplementation (t : Task) : Int64 := Id.run do
     p := p - 1
   return 0
 
-/-- Go's `attestedInputs` (`attest.go`): what an attesting step at `place` attests. An implementing task attests its own
-work from its last implementation on; any other task attests its implementation inputs, but a task carried from an ended
-change whose work did not merge (`endedUnmerged`): it attests what it joined, and its join reads no such task once its
-steps passed (`joinIds`), so a tester a version adds is covered without a pass on a head no evidence can give. -/
+def integrationAttestationTargets (tasks : List Task) (t : Task) : List String :=
+  match t.attestationTargets with
+  | none => implementationInputs tasks t
+  | some explicit => explicit.filter (fun id => t.needs.contains id && (taskOf tasks id).2)
+
+def attestationTargets (tasks : List Task) (t : Task) : List String :=
+  if implements t then [t.id] else integrationAttestationTargets tasks t
+
+/-- An attesting step reads its own work from the last implementation on, or the integration targets that were not
+carried unmerged from an ended change (`endedUnmerged`). -/
 def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
   if !s.attests then []
   else
@@ -143,7 +149,7 @@ def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
     if !ok || !step.attests then []
     else if implements t then
       if place < lastImplementation t then [] else [t.id]
-    else (implementationInputs s.tasks t).filter fun id => !(taskOf s.tasks id).1.endedUnmerged
+    else (integrationAttestationTargets s.tasks t).filter fun id => !(taskOf s.tasks id).1.endedUnmerged
 
 def putInput (inputs : List Input) («in» : Input) : List Input :=
   put inputs «in» fun x y => compare x.key y.key
@@ -748,9 +754,7 @@ def attestedPass (s : State) (required : List String) : Option (List String × B
   for attester in s.tasks do
     if !attester.line.any (fun step => step.attests) then
       continue
-    let mut inputs := [attester.id]
-    if !implements attester then
-      inputs := implementationInputs s.tasks attester
+    let inputs := attestationTargets s.tasks attester
     if !inputs.any (fun id => required.contains id) then
       continue
     if !attesterCovered s attester then

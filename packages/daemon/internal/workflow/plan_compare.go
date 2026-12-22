@@ -26,6 +26,10 @@ import (
 // from at or before the held version: Legion already took that run (plan.Task.Replaces). A later
 // occurrence also keeps the held ID if record.PlanTask.CanRemoveFromPlan is false: a refused
 // removal never took effect. givenRows writes the resulting IDs.
+//
+// A first plan is refused for each implementation task no step attests; a repeat of the
+// version in force only warns. A later version uses the stored types for the steps it
+// keeps and refuses newly unattested or changed unattested tasks (plan.UnattestedSince).
 func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.PlanGiven, given *givenVersion) (*intake.Refusal, error) {
 	var err error
 	if given.stored, err = e.store.Plan(ctx, tx, fact.Issue, fact.Generation); err != nil {
@@ -48,9 +52,13 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		if given.recorded && !beforeItsWork(*given.issue) {
 			return intake.PlanRefused([]plan.Refusal{intake.StartedBeforePlans(given.issue.Key)}), nil
 		}
+		if given.unattested = plan.Unattested(fact.Plan, e.cfg.Deployment); len(given.unattested) > 0 {
+			return intake.PlanRefused(given.unattested), nil
+		}
 		return nil, nil
 	}
 	if given.taken = sameVersion(given.stored.Version, fact.Plan); given.taken {
+		given.warned = plan.UnattestedKept(fact.Plan, e.cfg.Deployment, given.stored.StepTypes())
 		return nil, nil
 	}
 	if refusal := laterVersionRefusal(fact.Issue, given.stored.Version, fact.Plan); refusal != nil {
@@ -59,11 +67,15 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 	if given.unread = !fact.Held.Reads(given.stored.Version); given.unread {
 		return intake.PlanRefused([]plan.Refusal{intake.HeldPlanChanged(fact.Issue, fact.Held, given.stored.Version)}), nil
 	}
-	held := heldPlan(given.stored, fact.Held)
-	fact.Plan, given.taskDiff = plan.CompareTasks(held, fact.Plan, func(id string) bool {
+	held := attestsForComparison(heldPlan(given.stored, fact.Held), given.stored)
+	selected := attestsForComparison(fact.Plan, given.stored)
+	next, changes := plan.CompareTasks(held, selected, func(id string) bool {
 		task, ok := given.stored.TaskOf(id)
 		return ok && !task.CanRemoveFromPlan()
 	})
+	given.taskDiff = changes
+	compared := *fact
+	compared.Plan = next
 	var running []plan.Refusal
 	for _, id := range given.taskDiff.Changed {
 		task, ok := given.stored.TaskOf(id)
@@ -86,12 +98,21 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 			given.changed = append(given.changed, id)
 			continue
 		}
-		if refusal := plan.RunningChange(held, fact.Plan, id); refusal != nil && !e.definesRefusedRole(*fact, given.stored, task, held) {
+		if refusal := plan.RunningChange(held, next, id); refusal != nil && !e.definesRefusedRole(compared, given.stored, task, held) {
 			running = append(running, *refusal)
 			continue
 		}
 		given.textOnly = append(given.textOnly, id)
 	}
+	storedTypes := given.stored.StepTypes()
+	keptTypes := plan.StepTypes{}
+	for id, types := range storedTypes {
+		if _, changed := slices.BinarySearch(changes.Changed, id); !changed || slices.Contains(given.textOnly, id) {
+			keptTypes[id] = types
+		}
+	}
+	unattested, warned := plan.UnattestedSince(next, held, e.cfg.Deployment, storedTypes, keptTypes)
+	given.warned = warned
 	running = append(running, mergeMovedFromRunning(given.stored, fact.Plan, running)...)
 	running = append(running, mergeMovedToPassed(given.stored, fact.Plan, running)...)
 	if given.issue != nil {
@@ -101,8 +122,17 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		}
 		running = append(running, moved...)
 	}
-	if len(running) > 0 {
+	if running = append(running, unattested...); len(running) > 0 {
+		given.unattested = unattested
 		return intake.PlanRefused(running), nil
+	}
+	// CompareTasks copies the task slice only to retain a held block ID. Restore the authored
+	// lists in that private copy so an ignored list is still available to a future run.
+	if len(next.Tasks) > 0 && &next.Tasks[0] != &selected.Tasks[0] {
+		for i := range next.Tasks {
+			next.Tasks[i].Attests = fact.Plan.Tasks[i].Attests
+		}
+		fact.Plan = next
 	}
 	return nil, nil
 }

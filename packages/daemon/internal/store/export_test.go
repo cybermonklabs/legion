@@ -20,6 +20,7 @@ const (
 	PullRequestApprovalVersion     = pullRequestApprovalVersion
 	CarriedTaskAttestationsVersion = carriedTaskAttestationsVersion
 	StartFreshVersion              = startFreshVersion
+	PlanTaskAttestsVersion         = planTaskAttestsVersion
 )
 
 const PullRequestDraftVersion = 20261212225005

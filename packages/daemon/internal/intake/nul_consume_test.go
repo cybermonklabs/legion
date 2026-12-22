@@ -191,10 +191,9 @@ func runNULConsumers(t *testing.T, pool *pgxpool.Pool, observers ...intake.Handl
 // sequence seq, the only one its filter takes here, or to deliver it a second time, and fails the
 // test unless it delivered that message once and acknowledged it, with what the consumer logged.
 // A fact PostgreSQL refuses is naked and delivered again every NakDelay for as long as the
-// consumer runs, so the second delivery ends the wait with the redelivery counted, and the wait
-// has no bound of its own but what is left of the test binary's deadline less 30 s
-// (testwait.Remaining): a fixed one let a slow store read fail the row. Its reads of the consumer
-// end there too (testwait.Context).
+// consumer runs, so the second delivery ends the wait with the redelivery counted, and the wait's
+// bound is testwait.Remaining: a fixed one of its own lets a slow store read fail the row. Its
+// reads of the consumer end there too (testwait.Context).
 func acknowledgedOnce(t *testing.T, stream jetstream.Stream, consumer string, seq uint64, logs *testlog.Buffer) {
 	t.Helper()
 	requests := testwait.Context(t)

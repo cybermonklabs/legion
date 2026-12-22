@@ -31,9 +31,13 @@ func CompletionReadOverride(issue record.Issue, stored *record.StoredPlan, task 
 	var reporting workflow.Task
 	for _, l := range linesOf(stored) {
 		t := l.inputTask(issue, false)
-		t.Line = make([]workflow.LineStep, len(l.steps))
-		for i, step := range l.steps {
-			t.Line[i] = workflow.LineStep{Implements: step.Type == plan.TypeImplementation, Attests: record.AttestingStep(step)}
+		t.Line = make([]workflow.LineStep, len(l.phases))
+		for i, at := range l.phases {
+			t.Line[i].Phase = workflow.Phase(at)
+			if i < len(l.steps) {
+				t.Line[i].Implements = l.steps[i].Type == plan.TypeImplementation
+				t.Line[i].Attests = record.AttestingStep(l.steps[i])
+			}
 		}
 		state.Tasks = append(state.Tasks, t)
 		if t.ID == task {
@@ -60,6 +64,7 @@ func (l line) inputTask(issue record.Issue, merged bool) workflow.Task {
 	t := workflow.Task{ID: l.task.Task, At: l.at(issue), State: l.state(issue, merged), Pass: int64(l.task.Counts.Pass)}
 	if l.planned {
 		t.Needs = slices.Clone(l.task.Needs)
+		t.AttestationTargets = l.task.Attests
 		t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
 		t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
 		t.Reruns = slices.Clone(l.task.Reruns)

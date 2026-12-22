@@ -146,3 +146,27 @@ func TestLoadedReviewingStepBelongsToReviewer(t *testing.T) {
 		}
 	})
 }
+
+func TestCompletionReadUsesTheOpenMergeRerun(t *testing.T) {
+	t.Parallel()
+	stored := &record.StoredPlan{
+		TaskAttestations: true,
+		RetroBesideMerge: true,
+		Tasks: []record.PlanTask{{
+			Task: "b", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceMerge},
+			PassedHead: "old", JoinedHead: "old", Reruns: []int64{2},
+		}},
+		Steps: map[string][]record.PlanStep{"b": {
+			{Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+			{Position: 2, Role: "tester", Type: "testing", Agent: "tester"},
+		}},
+	}
+	got, ready := CompletionReadOverride(record.Issue{Key: "LEGION-208"}, stored, "b", 2, record.PhaseRow{}, "tester", "pass", nil)
+	if !ready || len(got) != 1 || got["b"] != "old" {
+		t.Fatalf("ancestry inputs = %v, ready = %t; want the active merge rerun to cover b at old", got, ready)
+	}
+	stored.Tasks[0].Reruns = nil
+	if got, ready := CompletionReadOverride(record.Issue{Key: "LEGION-208"}, stored, "b", 2, record.PhaseRow{}, "tester", "pass", nil); got != nil || ready {
+		t.Fatalf("ancestry inputs for a finished step = %v, ready = %t; want no override", got, ready)
+	}
+}

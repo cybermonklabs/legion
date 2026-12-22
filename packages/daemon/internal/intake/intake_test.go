@@ -1775,9 +1775,9 @@ func TestAnExistingConsumerKeepsItsPosition(t *testing.T) {
 }
 
 // consumerInfo reads the named consumer's info. A failed read fails the row, so the read waits
-// for the server until the row's hang guards end, the test binary's deadline less 30 s
-// (testwait.Remaining), in place of the five seconds nats.go gives a request whose context has no
-// deadline (its defaultAPITimeout), which would let a NATS server the machine holds decide it.
+// for the server until its testwait.Context ends, in place of the five seconds nats.go gives a
+// request whose context has no deadline (its defaultAPITimeout), which would let a NATS server the
+// machine holds decide it.
 func consumerInfo(t *testing.T, stream jetstream.Stream, name string) *jetstream.ConsumerInfo {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -1941,9 +1941,9 @@ func testJetStream(t *testing.T) (jetstream.JetStream, jetstream.Stream) {
 }
 
 // publish publishes data on subject and returns its acknowledgement. The publish waits for the
-// server's answer until the row's hang guards end, the test binary's deadline less 30 s
-// (testwait.Remaining), in place of the five seconds nats.go gives a request whose context has no
-// deadline (its defaultAPITimeout), so a NATS server the machine holds is waited out.
+// server's answer until its testwait.Context ends, in place of the five seconds nats.go gives a
+// request whose context has no deadline (its defaultAPITimeout), so a NATS server the machine
+// holds is waited out.
 func publish(t *testing.T, js jetstream.JetStream, subject string, data []byte) *jetstream.PubAck {
 	t.Helper()
 	ack, err := js.Publish(testwait.Context(t), subject, data)
@@ -2479,6 +2479,67 @@ func TestPrepareArtifactReadiesAReviewEventBeforeItIsApplied(t *testing.T) {
 	}
 	if len(asked) != 0 {
 		t.Fatalf("the preparer was asked %#v for facts that are not reviews, want nothing", asked)
+	}
+}
+
+// The intake waits for a commit read's requested delay or uses the normal delay if the error
+// names none. The broker delivers the same event again, and only the successful read applies it.
+func TestACommitReadWaitsForItsReportedRetryDelay(t *testing.T) {
+	t.Parallel()
+	const rateLimitWait = 2 * time.Second
+	for _, tc := range []struct {
+		name    string
+		failure error
+		limited bool
+	}{
+		{name: "a rate limit", failure: &RetryLater{After: rateLimitWait, Err: errors.New("GitHub answered 403: API rate limit exceeded")}, limited: true},
+		{name: "a 502", failure: errors.New("GitHub answered 502")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			createWrites(t, pool)
+			recordPullRequest(t, pool, "LEGION-208", 42)
+			js, stream := testJetStream(t)
+			logs := &lockedBuffer{}
+			spec := consumerSpec(logs)
+			spec.AckWait = testwait.Remaining(t)
+			var mu sync.Mutex
+			var reads []time.Time
+			spec.ReadHeadCommits = func(context.Context, string, int, string) (*HeadCommits, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				reads = append(reads, time.Now())
+				if len(reads) == 1 {
+					return nil, &HeadComparisonError{Err: tc.failure}
+				}
+				return nil, nil
+			}
+			stop := startConsume(t, js, spec, pool, writeHandler("applied", nil))
+			defer stop()
+
+			seq := publishAt(t, js, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-synchronized.json"))
+			waitAcknowledged(t, stream, githubConsumerName(spec.Project), seq)
+			if got := writeCount(t, pool); got != 1 {
+				t.Fatalf("the handler wrote %d rows, want one after the read succeeds", got)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(reads) != 2 {
+				t.Fatalf("the commits were read %d times, want twice", len(reads))
+			}
+			want := spec.NakDelay
+			if tc.limited {
+				want = rateLimitWait
+			}
+			const failed = `msg="read the commits of the moved head"`
+			written := logs.String()
+			if naks, line := strings.Count(written, failed), logLine(written, "level=WARN", failed); naks != 1 || !strings.Contains(line, " retry_in="+want.String()+" ") {
+				t.Fatalf("the intake logged %d naks of the failed commit read, the first %q, want one asking a delay of %s:\n%s", naks, line, want, written)
+			}
+			if gap := reads[1].Sub(reads[0]); gap < want {
+				t.Fatalf("the failed read was made again after %s, sooner than the %s its nak asked", gap, want)
+			}
+		})
 	}
 }
 

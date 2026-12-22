@@ -247,7 +247,8 @@ type Task struct {
 	// Forward is the loader's answer, of the task's own pull request, to whether only merges of main
 	// lead from one head to another (record.PullRequest.ForwardRead): the answer to the read a pass
 	// of the task asked (EffectReadForward), From "" where none is.
-	Forward Forward
+	Forward            Forward
+	AttestationTargets []string // nil resolves the default from Needs outside a stale rerun
 }
 
 type LineStep struct {

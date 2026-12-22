@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/core/workflow/attesttarget"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
@@ -25,9 +26,14 @@ func AttestingStep(step PlanStep) bool {
 // task occurs once, in plan order. An implementing task's own review reads its own diff, not its
 // upstream tasks' diffs.
 func (p *StoredPlan) ImplementationInputs(task string) []string {
-	if p == nil {
+	row, ok := p.TaskOf(task)
+	if !ok {
 		return nil
 	}
+	return p.implementationInputs(row.Needs)
+}
+
+func (p *StoredPlan) implementationInputs(needs []string) []string {
 	seen := map[string]bool{}
 	inputs := map[string]bool{}
 	var visit func(string)
@@ -46,10 +52,8 @@ func (p *StoredPlan) ImplementationInputs(task string) []string {
 			}
 		}
 	}
-	if row, ok := p.TaskOf(task); ok {
-		for _, need := range row.Needs {
-			visit(need)
-		}
+	for _, need := range needs {
+		visit(need)
 	}
 	var result []string
 	for _, row := range p.Tasks {
@@ -58,6 +62,24 @@ func (p *StoredPlan) ImplementationInputs(task string) []string {
 		}
 	}
 	return result
+}
+
+// AttestationTargets is the work the task's attesting steps read.
+func (p *StoredPlan) AttestationTargets(task PlanTask) []string {
+	return p.attestationTargets(task, p.Implements(task.Task))
+}
+
+func (p *StoredPlan) attestationTargets(task PlanTask, implementing bool) []string {
+	if targets := attesttarget.Direct(task.Task, implementing, task.Attests, task.Needs, func(yield func(string) bool) {
+		for i := range p.Tasks {
+			if !yield(p.Tasks[i].Task) {
+				return
+			}
+		}
+	}); targets != nil {
+		return targets
+	}
+	return p.implementationInputs(task.Needs)
 }
 
 // AttestedInputs is the work this step reads: its own implementation, once the task's last step
@@ -76,18 +98,32 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if !ok || !AttestingStep(step) {
 		return nil
 	}
-	if p.Implements(task) {
-		if last, _ := StepOfPlace(p.Steps[task], TaskPlace{Kind: PlaceRetro}); position < last.Position {
-			return nil
-		}
-		return []string{task}
+	last, implementing := StepOfPlace(p.Steps[task], TaskPlace{Kind: PlaceRetro})
+	if implementing && position < last.Position {
+		return nil
 	}
-	var inputs []string
-	for _, id := range p.ImplementationInputs(task) {
-		if input, ok := p.TaskOf(id); ok && input.EndedUnmerged {
-			continue
+	row, ok := p.TaskOf(task)
+	if !ok {
+		return nil
+	}
+	targets := p.attestationTargets(row, implementing)
+	if implementing {
+		return targets
+	}
+	endedUnmerged := func(id string) bool {
+		input, ok := p.TaskOf(id)
+		return ok && input.EndedUnmerged
+	}
+	first := slices.IndexFunc(targets, endedUnmerged)
+	if first < 0 {
+		return targets
+	}
+	// Explicit targets may share the plan task's slice. Filter into a new slice.
+	inputs := append(make([]string, 0, len(targets)-1), targets[:first]...)
+	for _, id := range targets[first+1:] {
+		if !endedUnmerged(id) {
+			inputs = append(inputs, id)
 		}
-		inputs = append(inputs, id)
 	}
 	return inputs
 }

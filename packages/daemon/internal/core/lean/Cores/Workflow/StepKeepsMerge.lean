@@ -330,12 +330,12 @@ elab "ms_step" : tactic => withMainContext do
       evalTactic (← `(tactic| refine Stays.getD ?_ _))
       return
     if hd == some ``Workflow.Task.mk then
-      -- The written task's state (field 3) and reruns (field 21): a live state constant (running, held for its
-      -- children, awaiting them) is read by its lemma, and the reruns `[]` free; anything else is read from the task it
-      -- was written from, by rfl at reducible.
+      -- The written task's state (field 3) and reruns (field 29): a live state constant (running, held for its
+      -- children, awaiting them) is read by its lemma, and the reruns `[]` are free; anything else is read from the task
+      -- it was written from, by rfl at reducible.
       let args := T.getAppArgs
-      let stateLit := args.size > 21 && (args[3]!).isConst
-      let rerunsNil := args.size > 21 && (args[21]!).isAppOf ``List.nil
+      let stateLit := args.size > 3 && (args[3]!).isConst
+      let rerunsNil := args.size > 29 && (args[29]!).isAppOf ``List.nil
       let lives : Array (TSyntax `term) := #[← `(live_running), ← `(live_held), ← `(live_awaiting)]
       let mut tacs : Array (TSyntax `tactic) := #[]
       if rerunsNil then

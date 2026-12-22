@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/workflow/attesttarget"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -47,6 +48,7 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 	}
 	if given.taken {
+		e.warnUnattested(ctx, fact, given.warned)
 		return intake.Result{}, e.addGiver(ctx, tx, fact, given.stored.Version)
 	}
 	if earlier := given.passedOver; earlier != nil {
@@ -65,8 +67,12 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 		}
 	}
 	written, err := e.writeVersion(ctx, tx, fact, given)
-	if err != nil || !given.recorded {
+	if err != nil {
 		return intake.Result{}, err
+	}
+	e.warnUnattested(ctx, fact, given.warned)
+	if !given.recorded {
+		return intake.Result{}, nil
 	}
 	if err := e.endSinksHold(ctx, tx, *given.issue, fact.Plan.Version); err != nil {
 		return intake.Result{}, err
@@ -230,6 +236,9 @@ func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 // released says the version waits at generation 0 for a release by the giver's tree
 // (intake.PlanGiven.Adopting, releasedToFirstStep), whose first step judges its givers in that
 // tree (compareVersion).
+// unattested is each task compareVersion refuses because no step attests its work, and warned each
+// such task the version in force holds unchanged, which planGiven logs once the version is taken
+// (warnUnattested).
 type givenVersion struct {
 	issue      *record.Issue
 	recorded   bool
@@ -245,6 +254,8 @@ type givenVersion struct {
 	version    record.PlanVersion
 	tasks      []record.PlanTask
 	steps      []record.PlanStep
+	unattested []plan.Refusal
+	warned     []plan.Refusal
 }
 
 // retextsAlone says whether the version changes nothing of the plan in force but the text of its
@@ -319,7 +330,7 @@ func (g givenVersion) writesAnew(task string) bool {
 // own instead (`<role>-2`, the first free number), which runs on a claim and in a session of its
 // own. The effective slots are then checked for pod-volume and tmux GitHub-directory collisions.
 // A task the version keeps keeps its stored steps with the names they hold, so a version that
-// changes only the text of a running task is taken; and the
+// changes only the text of a running task is taken, unless no step attests that task; and the
 // version in force given again (taken) is named and refused nothing, since nothing of it is written
 // but its giver.
 //
@@ -382,6 +393,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		}
 	}
 	if refusal != nil {
+		e.refusedUnattested(ctx, fact, given.unattested)
 		return givenVersion{}, refusal, nil
 	}
 	if issue != nil {
@@ -408,6 +420,17 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	}
 	if refused := plan.SelectedWaitRefusals(fact.Plan.Tasks, func(task plan.Task) []plan.WaitStep { return waitSteps[task.ID] }); len(refused) != 0 {
 		return givenVersion{}, intake.PlanRefused(refused), nil
+	}
+	if slices.ContainsFunc(given.tasks, func(task record.PlanTask) bool { return len(task.Attests) != 0 }) {
+		active, err := e.usesTaskAttestations(ctx, tx, fact, given)
+		if err != nil {
+			return givenVersion{}, nil, err
+		}
+		if active {
+			if refused := unreturnableAttestationTargets(given); len(refused) != 0 {
+				return givenVersion{}, intake.PlanRefused(refused), nil
+			}
+		}
 	}
 	earlier, err := e.store.PlanStepsOf(ctx, tx, fact.Issue)
 	if err != nil {
@@ -440,6 +463,97 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return givenVersion{}, intake.PlanRefused(refused), nil
 	}
 	return given, nil, nil
+}
+
+func (e *Engine) usesTaskAttestations(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion) (bool, error) {
+	if !given.recorded || given.stored == nil || given.stored.TaskAttestations {
+		return true, nil
+	}
+	run, err := e.store.RunRetro(ctx, tx, fact.Issue, fact.Generation)
+	if err != nil {
+		return false, err
+	}
+	if run != nil {
+		return run.TaskAttestations, nil
+	}
+	// A stored plan might still be waiting to start. A run with an entered task and no run
+	// row predates task attestations.
+	return !slices.ContainsFunc(given.stored.Tasks, func(task record.PlanTask) bool { return task.Place.Started() }), nil
+}
+
+// A failed attestation must be able to return its input to an implementation step.
+func unreturnableAttestationTargets(given givenVersion) []plan.Refusal {
+	const implementation, attesting = 1, 2
+	steps := make(map[string]uint8, len(given.tasks))
+	for _, step := range given.steps {
+		if step.Type == plan.TypeImplementation {
+			steps[step.Task] |= implementation
+		} else if record.AttestingStep(step) {
+			steps[step.Task] |= attesting
+		}
+	}
+	var refused []plan.Refusal
+	omitted := 0
+	for _, task := range given.tasks {
+		if len(task.Attests) == 0 || steps[task.Task] != attesting {
+			continue
+		}
+		for _, target := range explicitNeeds(task.Task, task.Attests, task.Needs) {
+			if steps[target]&implementation != 0 {
+				continue
+			}
+			if len(refused) == plan.MostReasons {
+				omitted++
+				continue
+			}
+			if old, ok := given.stored.TaskOf(task.Task); ok &&
+				(old.State.RunningOrHeld() || old.State == record.TaskPassed) && given.stored.Implements(target) {
+				refused = append(refused, plan.Refusal{Task: target, Reason: fmt.Sprintf(
+					"task %s would have no implementation step, but task %s still attests it. Keep an implementation step in task %s.",
+					target, task.Task, target)})
+			} else {
+				refused = append(refused, plan.Refusal{Task: task.Task, Reason: fmt.Sprintf(
+					"task %s cannot attest task %s, which has no implementation step. Remove %s from attests.",
+					task.Task, target, target)})
+			}
+		}
+	}
+	if omitted != 0 {
+		refused = append(refused, plan.Refusal{Reason: fmt.Sprintf(
+			"Legion leaves out %d more attests references to tasks with no implementation step.", omitted)})
+	}
+	return refused
+}
+
+func explicitNeeds(task string, targets, needs []string) []string {
+	// FromBlocks and the stored plan contain only resolved task IDs.
+	return attesttarget.Direct(task, false, targets, needs, slices.Values(targets))
+}
+
+// Only selections the run uses can change the work of an existing step. The original list is
+// still written to the plan so a fresh run can read it.
+func attestsForComparison(p plan.Plan, stored *record.StoredPlan) plan.Plan {
+	var tasks []plan.Task
+	for i, task := range p.Tasks {
+		if task.Attests == nil {
+			continue
+		}
+		var targets []string
+		if stored.TaskAttestations && !stored.Implements(task.ID) && slices.ContainsFunc(stored.Steps[task.ID], record.AttestingStep) {
+			targets = explicitNeeds(task.ID, task.Attests, task.Needs)
+		}
+		if targets != nil && len(targets) == len(task.Attests) {
+			continue
+		}
+		if tasks == nil {
+			tasks = slices.Clone(p.Tasks)
+		}
+		tasks[i].Attests = targets
+	}
+	if tasks != nil {
+		p.Tasks = tasks
+	}
+	return p
 }
 
 // nameClaims is issue's stored claims by name, each with its role and the key whose agent's
@@ -849,7 +963,7 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 			}
 		}
 		tasks = append(tasks, record.PlanTask{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, PlanVersion: fact.Plan.Version,
-			BlockID: blockID, BlockText: task.Text, Needs: task.Needs, Merges: task.Merges,
+			BlockID: blockID, BlockText: task.Text, Needs: task.Needs, Attests: task.Attests, Merges: task.Merges,
 			StepsByDefault: !task.NamesSteps() && task.Owner == "", State: record.TaskWaiting})
 		if !given.writesAnew(task.ID) {
 			steps = append(steps, given.stored.Steps[task.ID]...)

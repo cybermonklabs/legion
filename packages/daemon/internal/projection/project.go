@@ -733,6 +733,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		default:
 			view.WaitingLine.Reason = waitingLineReason(entry, view.WaitingLine.PartLength, parts[returned])
 		}
+		// A root whose tree the operator holds is passed over until the operator's close, whatever
+		// its place says, so its sentence names that hold (operatorHeldReason).
+		view.WaitingLine.Reason = operatorHeldReason(view.WaitingLine.Reason, entry, facts.Lifecycles)
 		projected.Issues[key] = view
 	}
 	// What the slots in use are spent on: each holder counted by what it is doing, the two
@@ -1535,6 +1538,9 @@ func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep
 		ID: task.Task, State: string(task.State), Needs: task.Needs,
 		Kind: task.Place.Kind, Position: task.Place.Position, StoppedReason: task.StoppedReason,
 		Counts: api.TaskCountsView{Pass: task.Counts.Pass},
+	}
+	if attests := task.Attests; attests != nil {
+		view.Attests = &attests
 	}
 	if view.Needs == nil {
 		view.Needs = []string{}

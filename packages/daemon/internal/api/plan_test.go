@@ -13,12 +13,16 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -118,7 +122,8 @@ func TestRegisterPlanRefusesToMakeTheTesterAnImplementationRole(t *testing.T) {
 		t.Fatalf("the refused plan recorded versions %+v and tasks %v", versions, tasks)
 	}
 
-	w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", "implementer"))
+	// A reviewer attests the implementer's work: the workflow refuses a lone implementer.
+	w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", "implementer reviewer"))
 	answer = registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 2)
 	if answer.Code != http.StatusOK {
 		t.Fatalf("the implementer's plan returned %d: %s", answer.Code, answer.Body)
@@ -128,13 +133,14 @@ func TestRegisterPlanRefusesToMakeTheTesterAnImplementationRole(t *testing.T) {
 	}
 	var count int
 	var role, typ string
-	err := w.h.store.Pool().QueryRow(t.Context(), `select count(*), coalesce(min(role), ''), coalesce(min(type), '')
+	err := w.h.store.Pool().QueryRow(t.Context(), `select count(*), coalesce(min(role) filter (where position = 1), ''),
+		coalesce(min(type) filter (where position = 1), '')
 		from plan_steps where issue = 'LEGION-209' and generation = 1 and task = 'a'`).Scan(&count, &role, &typ)
 	if err != nil {
 		t.Fatalf("read the recorded steps: %v", err)
 	}
-	if count != 1 || role != "implementer" || typ != "implementation" {
-		t.Fatalf("recorded steps: count %d, role %q, type %q; want one implementing step of the implementer", count, role, typ)
+	if count != 2 || role != "implementer" || typ != "implementation" {
+		t.Fatalf("recorded steps: count %d, step 1 role %q, type %q; want two steps, the first the implementer's, of the type implementation", count, role, typ)
 	}
 }
 
@@ -165,8 +171,8 @@ func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
 		architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 		worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 		statuses.givePlan(planDoc, 1, taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer reviewer"))
-		statuses.givePlan(planDoc, 2, taskBlock("a", "implementer prober"))
-		statuses.givePlan(planDoc, 3, taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer prober"))
+		statuses.givePlan(planDoc, 2, taskBlock("a", "implementer prober reviewer"))
+		statuses.givePlan(planDoc, 3, taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer prober reviewer"))
 		statuses.givePlan(planDoc, 4, taskBlock("a", "implementer reviewer"))
 		statuses.givePlan(planDoc, 5, taskBlock("a", ""))
 		statuses.givePlan(planDoc, 6, taskBlock(plan.DefaultTask, ""), taskBlock("a", "implementer reviewer"))
@@ -251,12 +257,12 @@ func deploymentWith(name string, typ plan.Type) plan.Deployment {
 
 // register_plan judges a plan against the deployment the server is given (Options.Deployment):
 // with checker in it, `implementer checker` is taken; without it, the plan is refused naming
-// checker; and `reviewer implementer` is refused with the reason of a step that reads a pull
-// request before the implementer, whatever the deployment. A server given no deployment judges
-// against Legion's own roles alone, and answers as a server given them does: checker refused,
-// `reviewer implementer` refused, `implementer reviewer` taken. A role of the deployment of the
-// type implementation after the implementer is refused, since Legion's retro is done by the
-// implementer.
+// checker; and `reviewer implementer tester` is refused with the reason of a step that reads a
+// pull request before the implementer, whatever the deployment. A server given no deployment
+// judges against Legion's own roles alone, and answers as a server given them does: checker
+// refused, `reviewer implementer tester` refused, `implementer reviewer` taken. A role of the
+// deployment of the type implementation after the implementer is refused, since Legion's retro is
+// done by the implementer.
 func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
 	readsBeforeTheImplementer := PlanReason{Task: "a", Reason: "step 1 of task a names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet."}
 	checkerUndefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither the deployment nor the plan defines."}
@@ -269,11 +275,11 @@ func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
 	}{
 		{"checker in the deployment", checker, "implementer checker", nil},
 		{"checker not in the deployment", plan.Deployment{Roles: plan.BuiltinRoles()}, "implementer checker", []PlanReason{checkerUndefined}},
-		{"a review before the implementer", checker, "reviewer implementer", []PlanReason{readsBeforeTheImplementer}},
+		{"a review before the implementer", checker, "reviewer implementer tester", []PlanReason{readsBeforeTheImplementer}},
 		{"checker with no deployment given", plan.Deployment{}, "implementer checker", []PlanReason{checkerUndefined}},
-		{"a review before the implementer with no deployment given", plan.Deployment{}, "reviewer implementer", []PlanReason{readsBeforeTheImplementer}},
+		{"a review before the implementer with no deployment given", plan.Deployment{}, "reviewer implementer tester", []PlanReason{readsBeforeTheImplementer}},
 		{"implementer reviewer with no deployment given", plan.Deployment{}, "implementer reviewer", nil},
-		{"a coder after the implementer", deploymentWith("coder", plan.TypeImplementation), "implementer coder",
+		{"a coder after the implementer", deploymentWith("coder", plan.TypeImplementation), "implementer coder reviewer",
 			[]PlanReason{{Task: "a", Reason: "task a names coder at step 2, a step of the type implementation after the step implementer at step 1, and Legion's retro is done by the implementer in this release. This release of Legion does not carry it out yet."}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -715,6 +721,260 @@ func TestARegisteredPlanStoresItsNeedsAsTaskIds(t *testing.T) {
 	}
 	if !slices.Equal(needs, []string{"a", "c"}) {
 		t.Fatalf("plan_tasks.needs of d = %q, want {a,c}: each need stored as the id of the task it names", needs)
+	}
+}
+
+func TestRegisterPlanStoresAndUsesOnlySelectedAttestationTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		steps     string
+		attribute *string
+		targets   [][]string
+		explicit  []string
+	}{
+		{name: "explicit", attribute: new(childRef("a") + "@v2 a"), targets: [][]string{{"a"}, {"a"}}, explicit: []string{"a"}},
+		{name: "absent", targets: [][]string{{"a", "b"}, {"a", "b"}}},
+		{name: "empty", attribute: new(""), targets: [][]string{{}, {}}, explicit: []string{}},
+		{name: "missing entry", attribute: new("missing a"), targets: [][]string{{"a"}, {"a"}}, explicit: []string{"a"}},
+		{name: "foreign document", attribute: new("dispatch://LEGION-209/spec#b-a"), targets: [][]string{{}, {}}, explicit: []string{}},
+		{name: "not a need", attribute: new("c a"), targets: [][]string{{"a"}, {"a"}}, explicit: []string{"c", "a"}},
+		{name: "implements", steps: "implementer tester", attribute: new("a"), targets: [][]string{nil, {"integration"}}, explicit: []string{"a"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newPlanWorld(t, true)
+			w.givesWithSlug()
+			steps := tc.steps
+			if steps == "" {
+				steps = "tester reviewer"
+			}
+			integration := needing(taskBlock("integration", steps), childRef("a")+" "+childRef("b"))
+			if tc.attribute != nil {
+				integration.Attributes["attests"] = *tc.attribute
+			}
+			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer reviewer"),
+				needing(taskBlock("b", "implementer reviewer"), "c"), taskBlock("c", "implementer reviewer"), integration)
+			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
+			if answer.Code != http.StatusOK {
+				t.Fatalf("register plan = %d: %s", answer.Code, answer.Body)
+			}
+			var p *record.StoredPlan
+			var coreState coreworkflow.State
+			err := store.Transact(t.Context(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				const issue = "LEGION-209"
+				records := record.NewStore()
+				if err := records.MarkRunStarted(ctx, tx, issue, 1, "LEGION-208", time.Now(), true); err != nil {
+					return err
+				}
+				var err error
+				p, err = records.Plan(ctx, tx, issue, 1)
+				if err != nil {
+					return err
+				}
+				coreState, err = workflowcore.New(records, w.engine).Load(ctx, tx, issue, coreworkflow.Event{}, corerun.Kept[coreworkflow.Effect]{})
+				return err
+			})
+			if err != nil || p == nil {
+				t.Fatalf("read registered plan: %v, err %v", p, err)
+			}
+			if !p.TaskAttestations || !coreState.Attests {
+				t.Fatal("the stored run did not enable attestation")
+			}
+			at := slices.IndexFunc(coreState.Tasks, func(task coreworkflow.Task) bool { return task.ID == "integration" })
+			if at < 0 || !reflect.DeepEqual(coreState.Tasks[at].AttestationTargets, tc.explicit) {
+				t.Errorf("workflow core did not load %q as explicit targets: %+v", tc.explicit, coreState.Tasks)
+			}
+			for i, want := range tc.targets {
+				if got := p.AttestedInputs("integration", i+1); !slices.Equal(got, want) {
+					t.Errorf("step %d attests %q, want %q", i+1, got, want)
+				}
+			}
+			var response PlanRegisterResponse
+			decodeInto(t, answer, &response)
+			i := slices.IndexFunc(response.Plan.Tasks, func(task RegisteredTask) bool { return task.ID == "integration" })
+			wantNeeds := []string{"a", "b"}
+			var wantTargets *[]string
+			if tc.explicit != nil {
+				wantTargets = &tc.explicit
+			}
+			if i < 0 || !reflect.DeepEqual(response.Plan.Tasks[i].Needs, &wantNeeds) || !reflect.DeepEqual(response.Plan.Tasks[i].Attests, wantTargets) {
+				t.Errorf("expected integration to need %q and explicitly attest %q, got %+v", wantNeeds, tc.explicit, response)
+			}
+		})
+	}
+}
+
+func TestRegisterPlanRefusesToAttestANonImplementingDependency(t *testing.T) {
+	w := newPlanWorld(t, true)
+	w.givesWithSlug()
+	a := taskBlock("a", "implementer reviewer")
+	b := needing(taskBlock("b", "tester"), "a")
+	review := needing(taskBlock("review", "reviewer"), "b")
+	review.Attributes["attests"] = "b"
+	w.h.handoffs.givePlan(childDoc, 1, a, b, review)
+	answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
+	requireAttestationRefusal(t, answer, "review", "task b", "has no implementation step", "Remove b from attests")
+	if versions := w.versionsOf(t, 1); len(versions) != 0 {
+		t.Errorf("the refused plan recorded versions %+v", versions)
+	}
+}
+
+func TestRegisterPlanChecksOnlyTargetsTheTaskWouldAttest(t *testing.T) {
+	for _, tc := range []struct{ name, steps, needs string }{
+		{"not a direct need", "reviewer", "through"},
+		{"no attesting step", "planner", "b through"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newPlanWorld(t, true)
+			w.givesWithSlug()
+			a := taskBlock("a", "implementer reviewer")
+			b := needing(taskBlock("b", "tester"), "a")
+			through := needing(taskBlock("through", "planner"), "b")
+			last := needing(taskBlock("last", tc.steps), tc.needs)
+			last.Attributes["attests"] = "b"
+			w.h.handoffs.givePlan(childDoc, 1, a, b, through, last)
+			if answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1); answer.Code != http.StatusOK {
+				t.Fatalf("register plan = %d: %s", answer.Code, answer.Body)
+			}
+		})
+	}
+}
+
+func TestRegisterPlanRefusesToRemoveTheImplementationAnOngoingStepAttests(t *testing.T) {
+	w := newPlanWorld(t, true)
+	w.givesWithSlug()
+	work := taskBlock("work", "implementer reviewer")
+	input := needing(taskBlock("input", "implementer reviewer"), "work")
+	review := needing(taskBlock("review", "tester"), "input")
+	review.Attributes["attests"] = "input"
+	w.h.handoffs.givePlan(childDoc, 1, work, input, review)
+	grant := w.root.grant(t)
+	if answer := registerPlan(w.h, grant, "LEGION-209", childDoc, 1); answer.Code != http.StatusOK {
+		t.Fatalf("register first plan = %d: %s", answer.Code, answer.Body)
+	}
+	w.firstStep(t)
+	if err := store.Transact(t.Context(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		stored, err := records.Plan(ctx, tx, "LEGION-209", 1)
+		if err != nil {
+			return err
+		}
+		for _, state := range []struct {
+			id       string
+			position int
+			state    record.TaskState
+		}{{"work", 2, record.TaskDone}, {"input", 2, record.TaskPassed}, {"review", 1, record.TaskRunning}} {
+			task, _ := stored.TaskOf(state.id)
+			if err := records.MoveTask(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: state.position}, state.state); err != nil {
+				return err
+			}
+		}
+		task, _ := stored.TaskOf("input")
+		return records.StopTask(ctx, tx, task.ID, "Change task input.")
+	}); err != nil {
+		t.Fatalf("move the plan to the stopped input and running attester: %v", err)
+	}
+	input.Attributes["steps"] = "planner"
+	w.h.handoffs.givePlan(childDoc, 2, work, input, review)
+	answer := registerPlan(w.h, grant, "LEGION-209", childDoc, 2)
+	requireAttestationRefusal(t, answer, "input", "task review", "no implementation step", "Keep an implementation step")
+	if versions := w.versionsOf(t, 1); len(versions) != 1 || versions[0].Version != 1 {
+		t.Errorf("the refused plan changed the recorded versions: %+v", versions)
+	}
+}
+
+func TestRegisterPlanStoresAttestsWithoutChangingItsStartedRunMode(t *testing.T) {
+	for _, mode := range []string{"legacy", "legacy without a run row", "current"} {
+		t.Run(mode, func(t *testing.T) {
+			legacy := mode != "current"
+			w := newPlanWorld(t, true)
+			w.givesWithSlug()
+			a, b := taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer reviewer")
+			precheck := needing(taskBlock("precheck", "reviewer"), "a b")
+			integration := needing(taskBlock("integration", "tester"), "a b precheck")
+			w.h.handoffs.givePlan(childDoc, 1, a, b, precheck, integration)
+			grant := w.root.grant(t)
+			if answer := registerPlan(w.h, grant, "LEGION-209", childDoc, 1); answer.Code != http.StatusOK {
+				t.Fatalf("register first plan = %d: %s", answer.Code, answer.Body)
+			}
+			if legacy {
+				if _, err := w.h.store.Pool().Exec(t.Context(), "alter table run_retros alter column task_attestations set default false"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w.firstStep(t)
+			if mode == "legacy without a run row" {
+				result, err := w.h.store.Pool().Exec(t.Context(), "delete from run_retros where issue = 'LEGION-209' and generation = 1")
+				if err != nil || result.RowsAffected() != 1 {
+					t.Fatalf("remove only the fixture's run row: %v, %v", result, err)
+				}
+			}
+			read := func() *record.StoredPlan {
+				t.Helper()
+				var stored *record.StoredPlan
+				if err := store.Transact(t.Context(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					stored, err = record.NewStore().Plan(ctx, tx, "LEGION-209", 1)
+					return err
+				}); err != nil || stored == nil {
+					t.Fatalf("read plan after the run started: %v", err)
+				}
+				return stored
+			}
+			before := read()
+			target, _ := before.TaskOf("a")
+			attester, _ := before.TaskOf("integration")
+			if before.TaskAttestations == legacy || target.State != record.TaskRunning || attester.State != record.TaskWaiting {
+				t.Fatalf("wrong run for the control: mode=%t, a=%s, integration=%s", before.TaskAttestations, target.State, attester.State)
+			}
+			precheck.Attributes["attests"] = "b"
+			integration.Attributes["attests"] = "a"
+			a.Attributes["attests"] = "b"
+			w.h.handoffs.givePlan(childDoc, 2, a, b, precheck, integration)
+			answer := registerPlan(w.h, grant, "LEGION-209", childDoc, 2)
+			if answer.Code != http.StatusOK {
+				t.Fatalf("register later plan = %d: %s", answer.Code, answer.Body)
+			}
+			after := read()
+			if after.TaskAttestations != before.TaskAttestations {
+				t.Fatal("giving a plan version changed the run's attestation mode")
+			}
+			for _, tc := range []struct{ task, target string }{{"precheck", "b"}, {"integration", "a"}} {
+				row, ok := after.TaskOf(tc.task)
+				want := []string{tc.target}
+				if !ok || !slices.Equal(row.Attests, want) {
+					t.Errorf("later plan's %s stored %q, want %q", tc.task, row.Attests, want)
+				}
+				if legacy {
+					want = nil
+				}
+				if got := after.AttestedInputs(tc.task, 1); !slices.Equal(got, want) {
+					t.Errorf("later plan's %s attests %q, want %q", tc.task, got, want)
+				}
+			}
+			implementing, _ := after.TaskOf("a")
+			if !slices.Equal(implementing.Attests, []string{"b"}) {
+				t.Errorf("the running implementer's plan row stored %q, want [b]", implementing.Attests)
+			}
+		})
+	}
+}
+
+func requireAttestationRefusal(t *testing.T, answer *httptest.ResponseRecorder, task string, fragments ...string) {
+	t.Helper()
+	if answer.Code != http.StatusConflict {
+		t.Fatalf("register plan = %d, want 409: %s", answer.Code, answer.Body)
+	}
+	var refusal PlanRefusal
+	decodeInto(t, answer, &refusal)
+	if refusal.Code != "PLAN_REFUSED" || !slices.ContainsFunc(refusal.Reasons, func(reason PlanReason) bool {
+		for _, fragment := range fragments {
+			if !strings.Contains(reason.Reason, fragment) {
+				return false
+			}
+		}
+		return reason.Task == task
+	}) {
+		t.Fatalf("want PLAN_REFUSED naming task %s and %q in the same reason: %s", task, fragments, answer.Body)
 	}
 }
 
@@ -1228,13 +1488,19 @@ func TestStopTaskRecordsTheOwnersStop(t *testing.T) {
 }
 
 // ownerKeyedSteps is a plan's steps that name role with the key owner, which this release does
-// not carry out for any role but acceptance: implementer role:owner, or role:owner reviewer for an
-// implementation role, so the key is the plan's cause.
+// not carry out for any role but acceptance: implementer role:owner and a step after it that
+// attests the implementer's work (the tester, or the reviewer where role is the tester), since a
+// step of the key owner attests nothing, or role:owner reviewer for an implementation role, so the
+// key is the plan's cause.
 func ownerKeyedSteps(role string, typ plan.Type) string {
 	if typ == plan.TypeImplementation {
 		return role + ":owner reviewer"
 	}
-	return "implementer " + role + ":owner"
+	attester := "tester"
+	if role == attester {
+		attester = "reviewer"
+	}
+	return "implementer " + role + ":owner " + attester
 }
 
 // Each plan this release does not carry out yet is refused through register_plan with 409
@@ -1270,7 +1536,7 @@ func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
 		family{name: "acceptance with no key", steps: "implementer reviewer acceptance"},
 		family{name: "acceptance with another key", steps: "implementer reviewer acceptance:x"},
 		family{name: "no step implementer", steps: "tester"},
-		family{name: "a review step before any implementer", steps: "reviewer implementer"},
+		family{name: "a review step before any implementer", steps: "reviewer implementer tester"},
 		family{name: "an acceptance with no step before it", steps: "acceptance"},
 	)
 	for i, family := range families {

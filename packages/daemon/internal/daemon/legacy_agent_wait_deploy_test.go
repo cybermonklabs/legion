@@ -65,6 +65,7 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 }
 
 const (
+	planTaskAttestsMigration      = 20261221101726
 	attestationPullsStamp         = 20261221103934
 	attestationBlockIdentityStamp = 20261221105704
 )
@@ -75,6 +76,7 @@ var planColumnMigrations = map[int]bool{
 	20261221042130:                true, // ended_unmerged
 	20261221042131:                true, // verifying_over
 	20261221053235:                true, // pull_request_approval
+	planTaskAttestsMigration:      true,
 	attestationPullsStamp:         true,
 	attestationBlockIdentityStamp: true,
 	20261221181800:                true, // carried_task_attestations
