@@ -61,11 +61,11 @@ type approveRoute struct {
 // file whose declaration states ApproveOnly, in the order declared walks them, with what it takes
 // of the /api/v2 route that answers for it (ApproveState, ApproveApprovalAsks). Every other route
 // of the table but a caller-introspection route (routeRow.CallerIntrospection), and GET /ws/live
-// beside them, answers the token 403 APPROVE_ONLY_TOKEN (refuseLimitedToken), so a route added
-// later stays closed to it until its file states ApproveOnly or its row states
-// CallerIntrospection. The token may call, on /api/v2, the route each entry has as its Successor
-// and no other but the caller-introspection routes, whole or for the state its entry names, so
-// the two versions cannot drift.
+// and GET /ws/doc/{room} beside them, answers the token 403 APPROVE_ONLY_TOKEN
+// (refuseLimitedToken), so a route added later stays closed to it until its file states
+// ApproveOnly or its row states CallerIntrospection. The token may call, on /api/v2, the route
+// each entry has as its Successor and no other but the caller-introspection routes, whole or for
+// the state its entry names, so the two versions cannot drift.
 //
 // The list is the routes whose OAuthScopes name approve, the routes that settle what a person
 // settles, less two: the mint and the change of a personal token, since a token they made or
@@ -338,7 +338,8 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 
 // askKind reads the kind of the ask id names, and pgx.ErrNoRows where no ask has that id: the kind
 // alone, so a check that needs no more loads neither the ask's answer nor its content. An id that
-// is no uuid names no ask and is not read.
+// is no uuid names no ask and is not read, and an ask its request's caller does not read (hidesID)
+// answers as one no ask has, once the pool a missing ask is read on is ready.
 func (s *server) askKind(ctx context.Context, id string) (string, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return "", pgx.ErrNoRows
@@ -346,6 +347,9 @@ func (s *server) askKind(ctx context.Context, id string) (string, error) {
 	pool, err := s.readyPool()
 	if err != nil {
 		return "", err
+	}
+	if hidesID(ctx, id) {
+		return "", pgx.ErrNoRows
 	}
 	var kind string
 	switch err := pool.QueryRow(ctx, `select kind from asks where id = $1`, id).Scan(&kind); {

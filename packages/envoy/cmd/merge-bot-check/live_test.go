@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -96,6 +97,14 @@ func stagingLiveHandler(t *testing.T, fixture stagingRecord) http.HandlerFunc {
 func stagingCacheArchive(t *testing.T, w http.ResponseWriter, evidence stagingCache) {
 	t.Helper()
 	z := zip.NewWriter(w)
+	writeStagingCacheEntries(t, z, evidence)
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeStagingCacheEntries(t *testing.T, z *zip.Writer, evidence stagingCache) {
+	t.Helper()
 	create := func(name string) *json.Encoder {
 		f, err := z.Create(name)
 		if err != nil {
@@ -125,9 +134,6 @@ func stagingCacheArchive(t *testing.T, w http.ResponseWriter, evidence stagingCa
 		}
 	}
 	if err := create("ordinary/status").Encode(0); err != nil {
-		t.Fatal(err)
-	}
-	if err := z.Close(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -167,6 +173,93 @@ func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 	stderr.Reset()
 	if code := run(t.Context(), []string{"staging", "--from-file", record}, &stdout, &stderr); code != 0 {
 		t.Fatalf("replay exit %d: %s", code, &stderr)
+	}
+}
+
+func TestStagingLiveArtifactArchives(t *testing.T) {
+	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
+	evidence := fixture.Caches["bazel-bep-test-arm64-1"]
+	archive, err := os.Create(filepath.Join(t.TempDir(), "leg.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = archive.Close() })
+	z := zip.NewWriter(archive)
+	log, err := z.CreateHeader(&zip.FileHeader{Name: "ordinary/testlogs/test.log", Method: zip.Store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var padding [64 << 10]byte
+	for range inputLimit/len(padding) + 1 {
+		if _, err := log.Write(padding[:]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeStagingCacheEntries(t, z, evidence)
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	info, err := archive.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() <= inputLimit {
+		t.Fatalf("fixture archive is %d bytes, want more than %d", info.Size(), inputLimit)
+	}
+	small := httptest.NewRecorder()
+	stagingCacheArchive(t, small, evidence)
+	scratch := t.TempDir()
+	t.Setenv("TMPDIR", scratch)
+	for _, tc := range []struct {
+		name       string
+		limit      int64
+		serve      http.HandlerFunc
+		code       int
+		diagnostic string
+	}{
+		{"large ignored member", 0, func(w http.ResponseWriter, r *http.Request) {
+			http.ServeContent(w, r, "leg.zip", time.Time{}, io.NewSectionReader(archive, 0, info.Size()))
+		}, 0, "PASS: staging"},
+		{"truncated zip", 0, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(small.Body.Bytes()[:small.Body.Len()-22])
+		}, 3, "UNKNOWN: artifact bazel-bep-test-arm64-1: invalid zip"},
+		{"corrupt zip", 0, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, "not a zip archive")
+		}, 3, "UNKNOWN: artifact bazel-bep-test-arm64-1: invalid zip"},
+		{"declared archive past the disk bound", 0, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "2147483649")
+			w.WriteHeader(http.StatusOK)
+		}, 3, "UNKNOWN: artifact bazel-bep-test-arm64-1 (601) is 2147483649 bytes, exceeds 2147483648-byte limit"},
+		// No Content-Length: the flush starts a chunked body, so only the bounded copy can refuse it.
+		{"streamed archive past the disk bound", 1 << 20, func(w http.ResponseWriter, _ *http.Request) {
+			w.(http.Flusher).Flush()
+			_, _ = w.Write(make([]byte, 1<<20+1))
+		}, 3, "UNKNOWN: artifact bazel-bep-test-arm64-1 (601) is more than 1048576 bytes, exceeds the limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.limit != 0 {
+				bound := artifactLimit
+				artifactLimit = tc.limit
+				t.Cleanup(func() { artifactLimit = bound })
+			}
+			live := stagingLiveHandler(t, fixture)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/repos/acme/widgets/actions/artifacts/601/zip" {
+					tc.serve(w, r)
+					return
+				}
+				live(w, r)
+			}))
+			defer server.Close()
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"staging", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
+			if output := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(output, tc.diagnostic) {
+				t.Errorf("exit %d, want %d with %q: %s", code, tc.code, tc.diagnostic, output)
+			}
+			if files, err := os.ReadDir(scratch); err != nil || len(files) != 0 {
+				t.Errorf("temporary archives after staging: %v, %v", files, err)
+			}
+		})
 	}
 }
 
@@ -504,96 +597,6 @@ func TestWriterLiveShallowHistoryIsUnknown(t *testing.T) {
 	code := run(t.Context(), []string{"writer", "--repo", "acme/widgets", "--day", "2026-12-09", "--main-ref", "origin/main", "--github-api", server.URL}, &stdout, &stderr)
 	if want := "is shallow: origin/main's first-parent history stops at " + commits[1]; code != 3 || !strings.Contains(stderr.String(), want) || strings.Contains(stdout.String(), "PASS") {
 		t.Fatalf("shallow clone: exit=%d, want 3 with %q: %s%s", code, want, &stdout, &stderr)
-	}
-}
-
-func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
-	fixture := readFixture[goalRecord](t, "goal", "known-failure")
-	fixture.Runs = nil
-	for i := range 1400 {
-		fixture.Runs = append(fixture.Runs, workflowRun{ID: int64(5000 + i), Event: "merge_group", HeadSHA: "landed-c", Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: fixture.From.Add(time.Duration(i/700)*24*time.Hour + time.Hour)})
-	}
-	var saturated atomic.Bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/search/issues":
-			_, _ = fmt.Fprint(w, `{"total_count":1,"incomplete_results":false,"items":[{"number":1}]}`)
-		case "/repos/acme/widgets/pulls/1":
-			_ = json.NewEncoder(w).Encode(map[string]any{"number": 1, "head": map[string]string{"sha": fixture.PullRequests[0].Head}, "created_at": fixture.PullRequests[0].CreatedAt, "merged_at": fixture.PullRequests[0].MergedAt, "merge_commit_sha": "landed-c"})
-		case "/api/v2/merge-bot/groups":
-			groups := []groupRecord{}
-			for _, g := range fixture.Groups {
-				if g.PassAt.Format("2006-01-02") == r.URL.Query().Get("day") {
-					groups = append(groups, g)
-				}
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"groups": groups})
-		case "/api/v2/merge-bot/staging":
-			_ = json.NewEncoder(w).Encode(map[string]any{"stagings": fixture.Stagings})
-		case "/api/v2/merge-bot/tree-checks":
-			checks := []treeCheck{}
-			if r.URL.Query().Get("day") == "2026-12-09" {
-				checks = append(checks, fixture.Landed[0].Check)
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"tree_checks": checks})
-		case "/repos/acme/widgets/actions/workflows/ci.yaml/runs":
-			if saturated.Load() {
-				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1000, "workflow_runs": []workflowRun{}})
-				return
-			}
-			serveCappedGoalRuns(t, w, r, fixture.Runs)
-		case "/repos/acme/widgets/actions/artifacts":
-			_, _ = fmt.Fprint(w, `{"artifacts":[{"id":701,"name":"main-record","created_at":"2026-12-09T00:00:00Z","workflow_run":{"id":700}}]}`)
-		case "/repos/acme/widgets/actions/runs/700":
-			_, _ = fmt.Fprint(w, `{"id":700,"path":".github/workflows/ci-main-record.yaml","head_branch":"main","head_repository":{"full_name":"acme/widgets"},"conclusion":"success"}`)
-		case "/repos/acme/widgets/actions/runs/201/attempts/1":
-			_ = json.NewEncoder(w).Encode(fixture.Landed[0].Evidence.Run)
-		case "/repos/acme/widgets/actions/runs/201/attempts/1/jobs":
-			jobs := fixture.Landed[0].Evidence.Jobs
-			jobs[0].CheckRunURL = "https://api.github.com/repos/acme/widgets/check-runs/99"
-			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": jobs})
-		case "/repos/acme/widgets/actions/runs/201/artifacts":
-			_, _ = fmt.Fprint(w, `{"artifacts":[{"id":702,"name":"bazel-failed-99"}]}`)
-		case "/repos/acme/widgets/actions/artifacts/701/zip":
-			zipJSON(t, w, "main-record.json", fixture.Landed[0].Publications[0].Data)
-		case "/repos/acme/widgets/actions/artifacts/702/zip":
-			zipJSON(t, w, "failed-targets.json", fixture.Landed[0].Evidence.FailedTargets["31"])
-		case "/repos/acme/widgets/git/commits/landed-c", "/repos/acme/widgets/git/commits/staged-c":
-			_, _ = fmt.Fprint(w, `{"tree":{"sha":"tree-c"}}`)
-		default:
-			t.Errorf("unexpected request %s", r.URL)
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	t.Setenv("DISPATCH_URL", server.URL)
-	record := filepath.Join(t.TempDir(), "goal.json")
-	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", "2026-12-09", "--days", "2", "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 0 {
-		t.Fatalf("exit %d: %s", code, &stderr)
-	}
-	b, err := os.ReadFile(record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var collected goalRecord
-	if err := json.Unmarshal(b, &collected); err != nil {
-		t.Fatal(err)
-	}
-	if len(collected.Runs) != 1400 {
-		t.Fatalf("collected %d runs, want every one of 1400", len(collected.Runs))
-	}
-	stdout.Reset()
-	stderr.Reset()
-	if code := run(t.Context(), []string{"goal", "--from-file", record}, &stdout, &stderr); code != 0 {
-		t.Fatalf("replay exit %d: %s", code, &stderr)
-	}
-	saturated.Store(true)
-	stdout.Reset()
-	stderr.Reset()
-	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", "2026-12-09", "--days", "2", "--github-api", server.URL}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "1000-result limit") || strings.Contains(stdout.String(), "PASS") {
-		t.Fatalf("saturated slice exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
 }
 

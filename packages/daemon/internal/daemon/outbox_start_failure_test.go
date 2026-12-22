@@ -52,7 +52,7 @@ func TestOwedStartFailureIsVisibleDuringItsRealRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
+	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
 		t.Fatal(err)
 	}
 	ref := &record.ObligationRef{Kind: "step", Subject: "LEGION-208/a/1/implementer/1", Episode: 107}

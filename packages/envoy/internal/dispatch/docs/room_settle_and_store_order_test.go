@@ -282,15 +282,18 @@ func requireStoreNeverTorn(t *testing.T, database *store.Store, artifactID, afte
 // the store held the agent's row ahead of the updates it edits, which every reader of the store - a
 // cold fork, a read, the other process's catch-up - took for the document.
 //
-// Peers on both processes and agent writes on both interleave, 200 rounds: each round a peer on one
-// process rewrites a paragraph, the other process catches up, and there a peer rewrites another
-// paragraph, whose appends are held while an agent edits it. The paragraphs are rewritten rather
-// than added, and the history is compacted every few rounds as rooms' persistence compacts it, so a
-// round costs the same at the end as at the start.
+// Peers on both processes and agent writes on both interleave: each round a peer on one process
+// rewrites a paragraph, the other process catches up, and there a peer rewrites another paragraph,
+// whose appends are held while an agent edits it. The history is compacted every second round as
+// rooms' persistence compacts it, so the four rounds run every step on each process before a
+// compaction and after one, and compact a history already compacted. The history starts past
+// 2^32 (startHistoryPastInt32), so a version any of these paths holds in a narrower integer fails
+// in round 0, which no count of rounds from version 1 reaches.
 func TestStoredHistoryIsNeverTorn(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
+	startHistoryPastInt32(t, database, artifactID)
 	taskA, gateA := newGatedServiceInstance(t, database)
 	taskB, gateB := newGatedServiceInstance(t, storetest.SecondProcess(t, database))
 	seedServiceText(t, taskA, artifactID, "First.\n\nOther-start.\n\nTyped-start.\n")
@@ -321,7 +324,7 @@ func TestStoredHistoryIsNeverTorn(t *testing.T) {
 		}
 	}
 
-	const rounds, compactEvery = 200, 10
+	const rounds, compactEvery = 4, 2
 	otherText, typedText := "Other-start.", "Typed-start."
 	for round := range rounds {
 		writer, other := processes[round%2], processes[(round+1)%2]
@@ -393,6 +396,19 @@ func TestStoredHistoryIsNeverTorn(t *testing.T) {
 		if live := liveMarkdownOf(t, on.service, artifactID); live != stored {
 			t.Fatalf("%s's room renders %q, the store %q", on.name, live, stored)
 		}
+	}
+}
+
+// startHistoryPastInt32 stores an empty update at version 2^32 + 1 of artifactID, before any room
+// holds it, so every version stored after it, each the head plus one, needs more than 32 bits: a
+// path that narrows a version fails at the document's first write, where versions counted from 1
+// would reach that width only after billions of writes.
+func startHistoryPastInt32(t *testing.T, database *store.Store, artifactID string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into doc_updates (artifact_id, version, update, content_changed) values ($1, $2, $3, false)
+	`, artifactID, int64(1)<<32+1, crdt.EncodeStateAsUpdateV1(crdt.New(), nil)); err != nil {
+		t.Fatalf("store the update that starts the history past 2^32: %v", err)
 	}
 }
 

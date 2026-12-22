@@ -85,6 +85,8 @@ func (pastItsHour) Is(target error) bool { return target == errKeptRoleMessagePa
 // of this attempt (claimWakeOf). publishKeptToRole runs it at the top of every attempt, before
 // anything wakes the role or publishes. Two ends:
 //   - A role whose claim has failed or was retired gets no session that holds the role again.
+//     Where the supervisor holds no machine of token, as for a retired claim whose machine it
+//     evicted, the stored claim is read (heldClaim), so the row ends as the held machine ends it.
 //   - A message whose hour has passed: keptRoleMessageHoldBound from the later of the row's making
 //     and the role's last ready (supervise.Claim.LastReady). So the hour a woken session has is its
 //     own, as the kept copy's was counted from its publish. While a wake of the role is coming
@@ -93,13 +95,21 @@ func (pastItsHour) Is(target error) bool { return target == errKeptRoleMessagePa
 //
 // So a session that held the role all along is not handed a message past its hour, and a failed
 // or retired role is never published to.
-func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow, wake claimWake, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
+func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow, token claim.Token, wake claimWake, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
 	start := row.CreatedAt
-	if wake.machine != nil {
-		if supervise.FailedOrRetired(wake.view.State) {
-			return &keptRoleMessageUndelivered{what: m.what, cause: errKeptRoleMessageRoleNotComing,
-				why: fmt.Sprintf("%s's claim is %s, so no session of it will hold the role again", m.who, wake.view.State)}, nil
+	state := wake.view.State
+	if wake.machine == nil {
+		stored, err := r.heldClaim(ctx, nil, token)
+		if err != nil {
+			return nil, err
 		}
+		state = stored.State
+	}
+	if supervise.FailedOrRetired(state) {
+		return &keptRoleMessageUndelivered{what: m.what, cause: errKeptRoleMessageRoleNotComing,
+			why: fmt.Sprintf("%s's claim is %s, so no session of it will hold the role again", m.who, state)}, nil
+	}
+	if wake.machine != nil {
 		coming, err := r.wakeComing(ctx, row.Issue, wake)
 		if err != nil || coming {
 			return nil, err
@@ -202,7 +212,7 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 	if err != nil {
 		return nil, err
 	}
-	if ended, err := r.keptRoleMessageEnded(ctx, row, wake, m); err != nil || ended != nil {
+	if ended, err := r.keptRoleMessageEnded(ctx, row, token, wake, m); err != nil || ended != nil {
 		return ended, err
 	}
 	if waits, turn, err := r.deliveryWake(ctx, token, wake, m.subject, row.HeldByPause); err != nil {

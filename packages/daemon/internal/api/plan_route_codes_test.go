@@ -103,11 +103,14 @@ type censusFunc struct {
 // loadCodeCensus type-checks this package, the workflow and intake from their non-test source. The
 // go command it runs works in the checkout's directory of this package (testcheckout): under
 // Bazel the working directory is the runfiles tree, which holds no module and whose links go:embed
-// refuses.
+// refuses. NeedImports lists each package's imports, which is how PrintErrors reaches them:
+// go/packages type-checks an import that has no export data from its source and keeps that
+// import's errors on the import, so without it a type error in a package these import is never
+// counted.
 func loadCodeCensus(t *testing.T) codeCensus {
 	t.Helper()
 	config := &packages.Config{
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
+		Mode: packages.NeedName | packages.NeedFiles | packages.NeedImports | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
 		Dir:  testcheckout.Dir(t),
 	}
 	pkgs, err := packages.Load(config, ".", planRouteWorkflow, planRouteIntake)

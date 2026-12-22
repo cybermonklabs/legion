@@ -313,7 +313,7 @@ const PROC = existsSync("/proc/self/stat")
 /** Process `pid`'s state and when it started, the 3rd and 22nd fields of `/proc/<pid>/stat`
  *  (each counted after the command in parentheses, which may itself hold spaces), as
  *  `procStarted` reads the start; undefined once no process has that pid. One process's file,
- *  never a scan (docs/testing.md, "A test that looks for a process it started"). */
+ *  never a scan (docs/testing/a-test-that-looks-for-a-process-it-started.md, "A test that looks for a process it started"). */
 function procState(pid: number): { state: string; started: string } | undefined {
   let stat: string
   try {
@@ -517,7 +517,7 @@ function runHook(
   owner.timings.push(timingFile)
   const preload = options.preload === undefined ? [] : ["--preload", options.preload]
   const run = Bun.spawn(
-    ["bun", ...preload, bundle, "answers", "--host", options.host ?? "claude"],
+    [process.execPath, ...preload, bundle, "answers", "--host", options.host ?? "claude"],
     {
       env: {
         PATH: process.env["PATH"] ?? "",
@@ -1144,20 +1144,23 @@ test("a reader whose outcome cannot be written still keeps the refreshed login a
     recursive: true,
   })
   rowGoesOn()
-  const reader = Bun.spawn(["bun", bundle, "answers-refresh", SESSION, home, "--host", "claude"], {
-    env: {
-      PATH: process.env["PATH"] ?? "",
-      ...NO_TRANSPILER_CACHE,
-      HOME: home,
-      DISPATCH_STATE_DIR: state,
-      CLAUDE_CONFIG_DIR: config,
-      TMPDIR: tmp,
-      ...env,
+  const reader = Bun.spawn(
+    [process.execPath, bundle, "answers-refresh", SESSION, home, "--host", "claude"],
+    {
+      env: {
+        PATH: process.env["PATH"] ?? "",
+        ...NO_TRANSPILER_CACHE,
+        HOME: home,
+        DISPATCH_STATE_DIR: state,
+        CLAUDE_CONFIG_DIR: config,
+        TMPDIR: tmp,
+        ...env,
+      },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
     },
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  })
+  )
   const ran = Promise.all([
     reader.exited,
     new Response(reader.stdout).text(),

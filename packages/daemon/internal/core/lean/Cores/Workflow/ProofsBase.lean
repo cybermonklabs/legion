@@ -1,4 +1,5 @@
 import Cores.Workflow.Step
+import Cores.Workflow.StepVerifying
 import Cores.Workflow.AttestRules
 import Lean.Meta.Tactic.Simp.Simproc
 import Lean.Elab.Tactic.ElabTerm

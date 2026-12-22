@@ -242,17 +242,16 @@ func TestTheProfilesCheckHoldsTheLimitsAtTheMint(t *testing.T) {
 	})
 }
 
-// everyField is a profiles file that sets every field a kind and a profile have: one kind that
-// sets each of its fields, and three profiles, since a profile holds a github block or a google
-// block and never both, and a dpop block alone: GITHUB_READ sets every field but google and the
-// dpop block, GOOGLE_READ sets google, and RESULTS_TOKEN sets the dpop block.
+// everyField sets each kind field and separates incompatible profile fields.
+// GITHUB_READ sets repositories and a token.
+// GOOGLE_READ sets google and RESULTS_TOKEN sets the dpop block.
 const everyField = `{"kinds": [
   {"name": "github", "hosts": ["api.github.com"], "headers": ["authorization", "x-github-token"], "variables": ["GH_TOKEN"], "ways": ["swap", "mint"],
-   "allow": [{"method": "GET", "pathPrefix": "/repos/"}], "placeholder_prefix": "tml-", "max_grant": "12h"}
+   "allow": [{"method": "GET", "pathPrefix": "/repos/"}, {"method": "POST", "pathPrefix": "/graphql", "operation": "query"}], "placeholder_prefix": "tml-", "max_grant": "12h"}
 ], "profiles": [
   {"name": "GITHUB_READ", "source": "LEGION_IMPLEMENT_APP", "tier": "agent", "requesters": ["legion-daemon", "ada@example.com"], "maxGrant": "1h30m",
    "github": {"accounts": ["example-org"], "repositories": ["example-org/legion"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"},
-   "proxy": "github", "allow": [{"method": "GET", "pathPrefix": "/repos/example-org/", "host": "api.github.com"}]},
+   "proxy": "github", "allow": [{"method": "GET", "pathPrefix": "/repos/example-org/", "host": "api.github.com"}, {"method": "POST", "pathPrefix": "/graphql", "host": "api.github.com", "operation": "query"}]},
   {"name": "GOOGLE_READ", "source": "GCS_READER", "google": {"scopes": ["devstorage.read_only"]}},
   {"name": "RESULTS_TOKEN", "proxy": {"hosts": ["dispatch.test"], "headers": ["Authorization"], "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop"}}
 ]}`
@@ -267,7 +266,7 @@ var everyFieldLines = map[string][]string{
 	"requesters":          {`profile "GITHUB_READ": requesters ada@example.com`, `profile "GITHUB_READ": requesters legion-daemon`},
 	"maxGrant":            {`profile "GITHUB_READ": maxGrant 1h30m0s`},
 	"proxy":               {`profile "GITHUB_READ": proxy github`},
-	"allow":               {`profile "GITHUB_READ": allow GET /repos/example-org/ on api.github.com`},
+	"allow":               {`profile "GITHUB_READ": allow GET /repos/example-org/ on api.github.com`, `profile "GITHUB_READ": allow POST /graphql on api.github.com of a GraphQL query`},
 	"github.accounts":     {`profile "GITHUB_READ": github.accounts example-org`},
 	"github.repositories": {`profile "GITHUB_READ": github.repositories example-org/legion`},
 	"github.permissions":  {`profile "GITHUB_READ": github.permissions contents read`, `profile "GITHUB_READ": github.permissions metadata read`},
@@ -287,7 +286,7 @@ var everyKindLines = map[string][]string{
 	"headers":            {`kind "github": headers authorization`, `kind "github": headers x-github-token`},
 	"variables":          {`kind "github": variables GH_TOKEN`},
 	"ways":               {`kind "github": ways swap`, `kind "github": ways mint`},
-	"allow":              {`kind "github": allow GET /repos/`},
+	"allow":              {`kind "github": allow GET /repos/`, `kind "github": allow POST /graphql of a GraphQL query`},
 	"placeholder_prefix": {`kind "github": placeholder_prefix tml-`},
 	"max_grant":          {`kind "github": max_grant 12h`},
 }
@@ -353,12 +352,12 @@ func jsonNames(t *testing.T, typ reflect.Type) []string {
 // file that removes the kind and one profile, the report prints each field of the removed kind
 // and profile, a field of a block it does not have as that block's "none". So no field of a kind
 // or a profile, today's or one added later, changes in a pull request without a line a reviewer
-// reads. An allow row is written as its method, its path prefix and its host, so a field added to
-// a row fails here until the report writes it.
+// reads. An allow row is written as its method, its path prefix, its host and its operation, so a
+// field added to a row fails here until the report writes it.
 func TestProfilesCheckReportsEveryField(t *testing.T) {
 	t.Parallel()
-	if got, want := jsonNames(t, reflect.TypeFor[proxyrules.Allow]()), []string{"method", "pathPrefix", "host"}; !slices.Equal(got, want) {
-		t.Fatalf("an allow row's fields are %v, and the report writes %v of each row (rowText): write each field", got, want)
+	if got, want := jsonNames(t, reflect.TypeFor[proxyrules.Allow]()), []string{"method", "pathPrefix", "host", "operation"}; !slices.Equal(got, want) {
+		t.Fatalf("an allow row's fields are %v, and the report writes %v of each row (policy.RowWords): write each field", got, want)
 	}
 	paths := profileFieldPaths(t)
 	if got, want := slices.Sorted(slices.Values(paths)), slices.Sorted(maps.Keys(everyFieldLines)); !slices.Equal(got, want) {

@@ -1,6 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
-load("//bazel/sh:defs.bzl", "step_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
 go_library(
@@ -28,8 +27,7 @@ go_test(
 )
 
 # The airlock model's comparison rows over the Lean model's binary, which AIRLOCK_MODEL names;
-# without it they skip, as proxyrules_test's run of them does. They hold the model's build in their
-# data, so a change to the Lean sources reaches them.
+# without it they skip, as proxyrules_test's run of them does.
 # keep
 go_test_part(
     name = "proxyrules_airlock_test",
@@ -43,7 +41,7 @@ go_test_part(
         ]),
         "-test.v",
     ],
-    data = glob(["testdata/**"]) + [":airlock_model"],
+    data = glob(["testdata/**"]),
 )
 
 # The airlock model's 120 s fuzz of the model. go test names the fuzz cache itself; a test binary
@@ -62,33 +60,10 @@ go_test_part(
         "-test.fuzzcachedir",
         "/tmp/proxyrules-fuzzcache",
     ],
-    data = glob(["testdata/**"]) + [":airlock_model"],
-    tags = ["exclusive"],
-)
-
-# The airlock model's Lean build (`lake build`, then `test -x .lake/build/bin/airlock-model`, in
-# lean/), as a target, which the two Go targets above hold: it runs from the checkout, outside the
-# sandbox, with the elan and the toolchain install-elan put on PATH (lake downloads the toolchain
-# lean-toolchain names when the cache missed it), and leaves the binary in lean/.lake, which
-# REPO.bazel keeps out of this package. Its data are the Lean project: the sources, lakefile.toml,
-# lean-toolchain, and Axioms.lean.
-# keep
-step_test(
-    name = "airlock_model",
-    timeout = "long",
-    command = [
-        "bash",
-        "-c",
-        "lake build && test -x .lake/build/bin/airlock-model",
-    ],
-    data = glob(
-        ["lean/**"],
-        exclude = ["lean/lake-manifest.json"],
-    ),
-    directory = "packages/envoy/internal/cipher/proxyrules/lean",
+    data = glob(["testdata/**"]),
     tags = [
-        "no-sandbox",
-        "requires-network",
+        "cpu:16",
+        "exclusive-if-local",
     ],
 )
 
@@ -103,9 +78,12 @@ go_srcs(
 # Job test-arm64: the airlock model's build, proofs and axioms, Go comparison rows, 120 s fuzz,
 # and each mutant patch, run by the models command. The tool wrapper supplies the pinned Lean and
 # Go toolchains and a writable copy of the declared sources; the runner makes its own scratch trees.
+# Of this directory it reads this package's files alone (all_files: airlock.go, the Lean project,
+# testdata and its mutant patches), never proxyrulestest's, which proxyrules_test does not import.
 # The models command validates the whole manifest, so the copy also holds every other model's code
 # paths: the stall-notice-envoy model's packages (internal/mergestate, internal/webhook,
-# internal/dispatch/githubapp, cmd/listener and cmd/dispatch).
+# internal/dispatch/githubapp, cmd/listener and cmd/dispatch) and the delivery-promise models'
+# listenerwire/native with its replay package, modelreplay/deliverypromise.
 # keep
 with_tools_test(
     name = "formal_model_airlock",
@@ -118,8 +96,8 @@ with_tools_test(
         "airlock",
     ],
     data = [
+        ":all_files",
         ":formal_model_go_srcs",
-        ":tree",
         "//:.github/ci-tools.yaml",
         "//.github/actions/install-model-tools:all_files",
         "//.github/scripts:ci-tools.sh",
@@ -129,6 +107,8 @@ with_tools_test(
         "//packages/envoy/internal/dispatch/githubapp:all_files",
         "//packages/envoy/internal/mergestate:all_files",
         "//packages/envoy/internal/webhook:all_files",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//packages/envoy/modelreplay/deliverypromise:all_files",
         "//packages/envoy/modelreplay/fixturelock:tree",
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
         "//tests/models:tree",
@@ -136,7 +116,10 @@ with_tools_test(
         "//tools/models/cmd/models",
     ],
     deadline = 1500,
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
     test = "//bazel/sh:checkout.sh",
     tools = [
         "go",
@@ -146,15 +129,15 @@ with_tools_test(
     ],
 )
 
-# The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
-# under this directory.
+# The nested models command validates the airlock model's directory, fault patches,
+# patch targets and fuzz corpus before it selects the fixture model.
 # keep
 filegroup(
-    name = "tree",
-    srcs = [
-        ":all_files",
-        "//packages/envoy/internal/cipher/proxyrules/proxyrulestest:all_files",
-    ],
-    visibility = ["//visibility:public"],
+    name = "manifest_paths",
+    srcs = ["airlock.go"] + glob([
+        "lean/**",
+        "testdata/fuzz/FuzzAirlock/**",
+        "testdata/mutants/*.patch",
+    ]),
+    visibility = ["//tools/models/internal/runner:__pkg__"],
 )

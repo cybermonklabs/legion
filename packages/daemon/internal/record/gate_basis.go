@@ -23,6 +23,16 @@ func (g DesignGate) PendingOnBasis() bool {
 	return g.Basis != nil && g.Basis.Pending != nil
 }
 
+// WaitsOnSeed says whether the step still waits on the request seed reads for: pending on the
+// same version of the same ancestor's document through the same request, registered on the same
+// document of the issue's own at the same moment. A seed of a wait that has opened or ended
+// since, or of a registration a later one replaced, reads a request the step no longer waits on.
+// The caller finds the gate by the seed's step and holds the seed's generation to the root's.
+func (g DesignGate) WaitsOnSeed(seed PendingBasisSeed) bool {
+	return g.PendingOnBasis() && g.ArtifactID == seed.ArtifactID && g.Basis.ArtifactID == seed.BasisArtifactID &&
+		g.Basis.Version == seed.BasisVersion && g.Basis.Pending.Ask == seed.Ask && g.Basis.RegisteredAt.Equal(seed.RegisteredAt)
+}
+
 // ApprovedByPerson is the person's approval of the issue's own document the step records, nil for
 // none: KeptPerson while a basis stands, otherwise the approval ApprovedVersion and ApprovedMark
 // record. A basis sets ApprovedVersion to a version no person approved, so every reader that names

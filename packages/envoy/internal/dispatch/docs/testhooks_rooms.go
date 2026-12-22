@@ -13,6 +13,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -213,6 +214,14 @@ func (s *Service) ResidentRooms() []string {
 	rooms := s.srv.Rooms()
 	slices.Sort(rooms)
 	return rooms
+}
+
+// ConnectedActors is each distinct actor this process's room of artifactID registered a connection
+// as (connectedActors), in actor-key order: the actor authorize registered for each document
+// socket (SocketCaller.Actor), as the room's readers of its connections read it. None where the
+// process holds no state of the room.
+func (s *Service) ConnectedActors(artifactID string) []model.Actor {
+	return s.connectedActors(artifactID)
 }
 
 // AskBlockAttributes is, for each ask block of the live document artifactID, by block id, every

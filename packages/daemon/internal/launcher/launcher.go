@@ -1222,7 +1222,10 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d already exited", command.Generation)}
 	}
 	m.mu.Unlock()
-	env := mergeEnv(os.Environ(), command.Env)
+	env, err := workspace.RoleGitEnvironment(os.Environ(), command.Env)
+	if err != nil {
+		return refuse(err)
+	}
 	// The generation's own directory comes first, since everything else of the generation lives in
 	// it: the session database's connection file and the socket its proxy binds, which the resume
 	// lookup reaches the table through and which the child must find already bound.

@@ -152,7 +152,7 @@ func (e *Engine) cutoverStoppedMerger(ctx context.Context, tx pgx.Tx, owner susp
 	if owner.scope.at() != phase.Merging || owner.run.Claim.SuspendedBy != supervise.SuspendedByReleased {
 		return false, nil
 	}
-	pr, ran, err := runPullRequestRow(ctx, e.store, tx, owner.scope)
+	pr, ran, err := e.runPullRequestRow(ctx, tx, owner.scope)
 	if err == nil && !ran {
 		pr, err = e.store.MergePullRequestRow(ctx, tx, issue.Key)
 	}

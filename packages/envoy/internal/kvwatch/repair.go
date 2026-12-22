@@ -14,7 +14,7 @@ import (
 
 // rereadDelay is how long a watcher waits before it reads its bucket again after the current
 // read's scan timed out, or a re-read failed to start, unless it has a re-read backoff
-// (WithRereadBackoff, armReread).
+// (WithRereadBackoff, armReread) or a test set another wait (WithRereadDelay).
 const rereadDelay = 5 * time.Second
 
 // The causes a re-read names in the line it logs when it fails to start (reread). A timed-out
@@ -42,12 +42,12 @@ const (
 const unrepairedDelay = bus.RepairGrace
 
 // readAgainLater ends generation's read without completing it -- its scan timed out, or the stream
-// it read could not be confirmed, or its newest record not read or not delivered (completeRead,
-// consume) -- so the cache removes nothing, and the watcher
-// reads the bucket again after rereadDelay, or its re-read backoff's wait (armReread, reread),
-// rather than wait for a Rewatch that nothing would start: the watcher has not ended, so Err stays
-// nil and the listener's self-health rebuild has nothing to rebuild. cause names the re-read in the
-// line a failed one logs.
+// it read could not be confirmed, or its newest record was not read or delivered (completeRead,
+// consume) -- so the cache removes nothing. The watcher reads the bucket again after rereadDelay
+// (or the wait WithRereadDelay set), or its re-read backoff's wait (armReread, reread). It does not
+// wait for a Rewatch that nothing would start: the watcher has not ended, so Err stays nil and the
+// listener's self-health rebuild has nothing to rebuild. cause names the re-read in the line a failed
+// one logs.
 func (w *Watcher) readAgainLater(generation uint64, cause string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -55,7 +55,7 @@ func (w *Watcher) readAgainLater(generation uint64, cause string) {
 		return
 	}
 	w.reading = false
-	w.armReread(generation, rereadDelay, cause)
+	w.armReread(generation, w.rereadWait, cause)
 }
 
 // armReread arms the re-read of generation's bucket (reread) after delay, under mu, in place of
@@ -179,7 +179,7 @@ func (w *Watcher) reread(generation uint64, cause string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if generation == w.generation && !w.stopped {
-		w.armReread(generation, rereadDelay, cause)
+		w.armReread(generation, w.rereadWait, cause)
 	}
 }
 

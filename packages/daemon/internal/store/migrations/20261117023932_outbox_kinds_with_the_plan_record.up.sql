@@ -13,7 +13,7 @@
 -- version is the last word on any database, and a list that left out a kind below it would refuse
 -- every row of that kind and fail the upgrade of a database that holds one pending. A rollback
 -- leaves this list in the check, and the way back below restores none: the list names every kind
--- an earlier release writes, so it refuses nothing that release writes (docs/kubernetes.md,
+-- an earlier release writes, so it refuses nothing that release writes (docs/rollbacks/20261117023932_outbox_kinds_with_the_plan_record.md,
 -- "Rolling back the release that rates each plan").
 --
 -- A rollback of one project to an earlier image first deletes two kinds of that project's row,

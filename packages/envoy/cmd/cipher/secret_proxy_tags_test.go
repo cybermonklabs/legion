@@ -20,8 +20,9 @@ import (
 // either proxy tag remains; --proxy none and --proxy-narrowed none each remove their own tag and
 // leave the rest, the last of them the guard too, and a removal beside another change is refused
 // before anything is written, since it is a retag of its own.
+//
+//nolint:paralleltest // t.Setenv through onEachStore (startSecretBrokerWith, awstest.Use, gcptest.UseIdentity); swaps secretStdin (useStdin); its creates change the process's signal handling and set onSignalDeath and onSecondSignal (runCreate, (*pendingCreate).watch, watchCreateSignals, signal.Notify)
 func TestCreateAndRetagWriteTheProxyTags(t *testing.T) {
-	// Not parallel: t.Setenv through onEachStore (startSecretBrokerWith, awstest.Use, gcptest.UseIdentity); swaps secretStdin (useStdin); its creates change the process's signal handling and set onSignalDeath and onSecondSignal (runCreate, (*pendingCreate).watch, watchCreateSignals, signal.Notify)
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		useStdin(t, "probe-value")
 		if _, stderr, code := runSecretOn(t, store.stores(), "create", "PROXIED_KEY", "--owner", "ada@example.com", "--tier", "agent", "--proxy", "github"); code != 0 {
@@ -115,8 +116,9 @@ func TestCreateAndRetagWriteTheProxyTags(t *testing.T) {
 // a usage error before the sign-in is read, the store is called or the broker is asked anything,
 // and none of them prints the value it refused. The usage line of a retag that names no flag names
 // both flags.
+//
+//nolint:paralleltest // t.Setenv through onEachStore (startSecretBrokerWith, awstest.Use, gcptest.UseIdentity); swaps secretStdin (useStdin)
 func TestTheProxyFlagsRefuseEveryOtherForm(t *testing.T) {
-	// Not parallel: t.Setenv through onEachStore (startSecretBrokerWith, awstest.Use, gcptest.UseIdentity); swaps secretStdin (useStdin)
 	onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
 		store.put(t, "API_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent}, "v1")
 		before := store.calls()
@@ -185,8 +187,9 @@ func TestTheProxyFlagsRefuseEveryOtherForm(t *testing.T) {
 // it, on each store; show --json and list --json carry the two as proxy and proxy_narrowed, "" for
 // a secret without them, so a reader of either sees which secrets the broker serves behind its
 // proxy.
+//
+//nolint:paralleltest // t.Setenv through onEachStore (startSecretBrokerWith, awstest.Use, gcptest.UseIdentity)
 func TestSecretShowAndJSONPrintTheProxyTags(t *testing.T) {
-	// Not parallel: t.Setenv through onEachStore (startSecretBrokerWith, awstest.Use, gcptest.UseIdentity)
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		store.put(t, "PROXIED_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierHuman, policy.TagProxy: "anthropic", policy.TagProxyNarrowed: policy.ProxyNarrowedTrue}, "v1")
 		store.put(t, "PLAIN_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent}, "v1")

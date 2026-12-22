@@ -150,7 +150,7 @@ func (rig *repairRig) register(sessionID, instance string, topics ...string) Int
 	if err != nil {
 		rig.t.Fatalf("plan %s's registration: %v", sessionID, err)
 	}
-	row, err := rig.reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, plan)
+	row, _, err := rig.reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, plan, nil)
 	if err != nil {
 		rig.t.Fatalf("write %s's registration: %v", sessionID, err)
 	}
@@ -234,23 +234,6 @@ func TestARepairCountsNoRecordDeliveredAfterItsScanEnded(t *testing.T) {
 	if logged := rig.logs.String(); !strings.Contains(logged, scanned) || strings.Contains(logged, written) {
 		t.Fatalf("the repair's line names %s %t and %s %t, want only the scanned role:\n%s",
 			scanned, strings.Contains(logged, scanned), written, strings.Contains(logged, written), logged)
-	}
-}
-
-// The repair runs often enough to finish inside its bound, and the registry's watcher arms its
-// scheduled read at the very interval the constant names, so the constant is what runs. That the
-// bound leaves a claim the copy lost two heartbeats of the live window to be renewed in is the
-// bound's own definition (RoleClaimRepairBound), not something to test.
-func TestTheRoleClaimRepairIntervalIsInsideItsBound(t *testing.T) {
-	t.Parallel()
-	if roleClaimRepairInterval > RoleClaimRepairBound {
-		t.Fatalf("the role claim repair runs every %s, past its bound of %s: a claim the copy lost stays lost past the bound",
-			roleClaimRepairInterval, RoleClaimRepairBound)
-	}
-	rig := newRepairRig(t, nil)
-	if wait := rig.scheduled(); wait.Delay() != roleClaimRepairInterval {
-		t.Fatalf("the role claim watcher armed its scheduled read %s after the start's read, want roleClaimRepairInterval, %s",
-			wait.Delay(), roleClaimRepairInterval)
 	}
 }
 

@@ -405,6 +405,14 @@ export type AgentStreamFrame =
       /** The latest conversation-cleared seq, so a replacement can arrive before its marker. */
       readonly conversationSeq?: number;
       readonly message: AgentStreamMessage;
+      /**
+       * The ids of messages this one takes the place of: a copy a restore drew under a transcript
+       * key before the session knew whose it was, such as a response it later reports as a step.
+       * A viewer removes them in the update that applies this frame, unless it holds one at a
+       * higher `seq`; a replay sends the field again and no longer holds them. An older viewer
+       * ignores the field and shows both, as it did before the field.
+       */
+      readonly supersedes?: readonly string[];
       readonly publishedAt?: number;
       readonly relayedAt?: number;
     }
