@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/blang/semver"
@@ -279,6 +280,38 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	// component's outputs by the whole pulumi tag, so an output takes no optional tag.
 	require.ElementsMatch(t, []string{"serviceUrl", "podSelector", "statefulSetName", "tailnetNatsUrl", "tailnetEnvoyUrl"},
 		hub.Required)
+}
+
+func TestSchemaServesTheEventStoreComponent(t *testing.T) {
+	store, ok := servedSchema(t).Resources["envoy-infra:gcp:EventStore"]
+	require.True(t, ok, "the schema lists envoy-infra:gcp:EventStore")
+	require.True(t, store.IsComponent)
+	require.ElementsMatch(t, []string{
+		"kubeconfig", "namespace", "name", "image", "readerImage", "diskSizeGb", "storageClassName", "cpu", "memory",
+		"natsUrls", "natsSeedSecretName", "natsSeedSecretKey", "clientNamespaces",
+	}, slices.Collect(maps.Keys(store.InputProperties)))
+	require.ElementsMatch(t, []string{
+		"kubeconfig", "namespace", "image", "readerImage", "natsUrls", "natsSeedSecretName", "natsSeedSecretKey", "clientNamespaces",
+	}, store.RequiredInputs)
+	// The reader's seed is a Secret's name and key, never a value, so kubeconfig is the one secret
+	// input.
+	for name, in := range store.InputProperties {
+		require.Equal(t, name == "kubeconfig", in.Secret, "only kubeconfig is a secret input, not %s", name)
+	}
+	require.Equal(t, "integer", store.InputProperties["diskSizeGb"].Type)
+	require.Equal(t, "array", store.InputProperties["natsUrls"].Type)
+	require.Equal(t, "string", store.InputProperties["natsUrls"].Items.Type)
+	require.True(t, store.InputProperties["image"].Plain)
+
+	outputs := []string{
+		"namespace", "httpUrl", "nativeAddress", "schemaUser", "schemaPassword", "readerUser", "readerPassword",
+		"dispatchReaderUser", "dispatchReaderPassword",
+	}
+	require.ElementsMatch(t, outputs, slices.Collect(maps.Keys(store.Properties)))
+	require.ElementsMatch(t, outputs, store.Required)
+	for name, out := range store.Properties {
+		require.Equal(t, strings.HasSuffix(name, "Password"), out.Secret, "only the passwords are secret outputs, not %s", name)
+	}
 }
 
 func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
@@ -632,6 +665,6 @@ func TestConstructRefusesAFractionInEveryIntegerInput(t *testing.T) {
 	// senderMessagesPerMinute and senderMessageBurst; gcp:Dispatch replicas, pprofPort,
 	// azureEmbedTokensPerMinute, senderMessagesPerMinute and senderMessageBurst; gcp:NatsHub
 	// diskSizeGb; gcp:ClusteredNatsHub natsReplicas, streamMaxBytes, maxFileStoreGb and diskSizeGb;
-	// host:Listener port, senderMessagesPerMinute and senderMessageBurst.
-	require.GreaterOrEqual(t, covered, 18)
+	// gcp:EventStore diskSizeGb; host:Listener port, senderMessagesPerMinute and senderMessageBurst.
+	require.GreaterOrEqual(t, covered, 19)
 }
