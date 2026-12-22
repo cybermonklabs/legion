@@ -1,0 +1,1 @@
+github.com/sjawhar/legion/daemon/internal/intake bindDurable nats.JetStream.Subscribe the bind's own consumer read, whose answer nats.go handles inside Subscribe

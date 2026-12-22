@@ -1,0 +1,120 @@
+// Package intake holds one case of each line the census's -jsapi mode prints, and the calls it
+// leaves out.
+package intake
+
+import (
+	"context"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/eventline"
+)
+
+func Run(reader leaderReader) {
+	_ = claimFromLeader(context.Background(), reader, "key")
+}
+
+type Durable struct {
+	js   nats.JetStreamContext
+	name string
+}
+
+// Info is a site that writes its line: its request is in a function literal, which belongs to
+// Info.
+func (d *Durable) Info() error {
+	read := func() error {
+		_, err := d.js.ConsumerInfo("STREAM", d.name)
+		return err
+	}
+	err := read()
+	eventline.APIError("Durable.Info", "CONSUMER.INFO", err)
+	return err
+}
+
+// streamExists is a site that writes no line.
+func streamExists(ctx context.Context, js jetstream.JetStream) error {
+	_, err := js.Stream(ctx, "STREAM")
+	return err
+}
+
+// bindDurable is a site the exceptions name: the bind's consumer read is nats.go's own.
+func bindDurable(js nats.JetStreamContext) error {
+	_, err := js.Subscribe("subject", func(*nats.Msg) {})
+	return err
+}
+
+// Requester sends one request and answers its reply, as consumernames' Requester does.
+type Requester interface {
+	Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error)
+}
+
+type connRequester struct {
+	conn *nats.Conn
+}
+
+func (r connRequester) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+	return r.conn.RequestMsgWithContext(ctx, msg)
+}
+
+// lastMessage is a raw request through the module's own interface, a site since its subject
+// starts with $JS.API.; it writes the code it decoded.
+func lastMessage(ctx context.Context, request Requester, stream string) error {
+	reply, err := request.Request(ctx, &nats.Msg{Subject: "$JS.API.STREAM.MSG.GET." + stream})
+	if err != nil {
+		return err
+	}
+	eventline.APIErrorCode("lastMessage", "STREAM.MSG.GET", len(reply.Data))
+	return nil
+}
+
+// putRecord sends the same interface's request to a bucket's subject, a publish: no site.
+func putRecord(ctx context.Context, request Requester, bucket, key string) error {
+	_, err := request.Request(ctx, &nats.Msg{Subject: "$KV." + bucket + "." + key})
+	return err
+}
+
+func apiSubject(kind, stream string) string {
+	subject := "$JS.API." + kind
+	return subject + "." + stream
+}
+
+// purge is a raw request of nats.go's Conn on a subject a function of the module builds: a site.
+func purge(ctx context.Context, conn *nats.Conn, stream string) error {
+	subject := apiSubject("STREAM.PURGE", stream)
+	_, err := conn.RequestWithContext(ctx, subject, nil)
+	eventline.APIError("purge", "STREAM.PURGE", err)
+	return err
+}
+
+// publishAndPull calls a publish and a pull, which are no site.
+func publishAndPull(js nats.JetStreamContext, consumer jetstream.Consumer) error {
+	if _, err := js.Publish("subject", nil); err != nil {
+		return err
+	}
+	_, err := consumer.Fetch(1)
+	return err
+}
+
+// leaderReader reads a key from its stream's leader, as internal/store's leaderReader does: an
+// interface of the module whose implementation (kv.Bucket) reaches an API request.
+type leaderReader interface {
+	GetFromLeader(ctx context.Context, key string) error
+}
+
+// claimFromLeader takes the interface's method as a value, where the site is.
+func claimFromLeader(ctx context.Context, reader leaderReader, key string) error {
+	read := reader.GetFromLeader
+	err := read(ctx, key)
+	eventline.APIError("claimFromLeader", "STREAM.INFO", err)
+	return err
+}
+
+// lookupLine writes a line in a function with no site.
+func lookupLine(err error) {
+	eventline.APIError("lookupLine", "STREAM.INFO", err)
+}
+
+// namedByItsCaller writes a line whose caller is no constant.
+func namedByItsCaller(caller string, err error) {
+	eventline.APIError(caller, "STREAM.INFO", err)
+}

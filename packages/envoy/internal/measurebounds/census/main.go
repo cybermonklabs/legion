@@ -4,6 +4,7 @@
 // writes, so it adds no module to the one it lives in.
 //
 //	census [-callers | -requests] [-left-out] [-tests [-base-tags <list>]] <absolute module root>
+//	census -jsapi [-exceptions <file>] <absolute module root> [package patterns]
 //
 // It runs `go list -e -deps -export -json ./...` in the root, -json naming the fields it reads,
 // and reads the packages of the root's own module (its go.mod's module path, neither standard nor
@@ -33,9 +34,9 @@
 // `UNKNOWN: scanned no non-test file` when it type-checks none, and `UNKNOWN: <import path>:
 // <error>` for each error go list reports for a package or one of its dependencies, and each
 // error of a package it type-checks; then it exits 2. It exits 2 on a usage error too, 1 when
-// -callers prints an UNWATCHED line, and 0 otherwise. On Linux it ends by writing `census: peak
-// RSS <n> MiB` to its standard error (rssWatch): its own process's peak, not that of the go
-// commands it starts.
+// -callers prints an UNWATCHED line or -jsapi a MISSING or a STRAY line, and 0 otherwise. On Linux
+// it ends by writing `census: peak RSS <n> MiB` to its standard error (rssWatch): its own
+// process's peak, not that of the go commands it starts.
 //
 // The flags:
 //
@@ -77,6 +78,50 @@
 //     drop, so -callers exits 1 when it prints one. callers.json, beside this file, gives each
 //     caller its recovery, keyed by its package directory, function and helper, for a reader to
 //     hold against the CALL lines; the census does not read it.
+//   - -jsapi prints only the sites that handle a JetStream API answer, and the calls of the API
+//     error line helpers, in the non-test files of the packages of the module that its programs
+//     build (programs): for github.com/sjawhar/envoy the packages ./cmd/listener, ./cmd/dispatch
+//     and ./cmd/intake-receiver depend on, for github.com/sjawhar/legion/daemon those
+//     ./cmd/legion depends on; it reads no other module. It runs `go list -e -deps -export -json`
+//     over those programs and type-checks every package of the module among them from source,
+//     each over the sources of those it imports. Package patterns after the root, which go list
+//     matches, narrow the packages it prints lines for, not those it reads. A site is a call of a
+//     function or a method, or one taken as a value, outside a request helper's or a wrapper's own
+//     body (as -callers reads them), of a method of nats.go in the JS set, of a request helper
+//     whose body makes an API request, of a method of an interface of the module that reaches
+//     one, or of a request handed a JetStream API subject. The JS set grows as the REQ set does,
+//     from the two methods every JetStream API request of nats.go is sent through (jsapiSeeds),
+//     less the pulls and a subscription's Unsubscribe (jsapiLeftOut); a publish waits on no API
+//     request, and is in neither. A function or a method of the module reaches an API request
+//     when its body calls and waits on a member of the JS set, a function of the module that
+//     reaches one, or a request handed a JetStream API subject, or takes as a value such a method
+//     of nats.go, request helper or method of an interface of the module; a call the exceptions
+//     name reaches none, and neither does a value of another function, which is handed over to be
+//     called later. A request helper's body makes one when it reaches one that way through the
+//     bodies of helpers and wrappers alone, since any other function of the module holds its own
+//     requests' sites. A method of an interface of the module reaches one when a type of the
+//     module or of nats.go implements the interface with a method that reaches one. A request is
+//     a member of the REQ set, or a function or a method of an interface of the module that
+//     reaches one in the same way; it is handed a JetStream API subject when an argument, or the
+//     Subject of a nats.Msg that its literal or nats.NewMsg builds, starts with $JS.API. as far as
+//     its function's source shows it: through constants, concatenations, fmt.Sprintf's format, the
+//     values that each assignment in the function gives a variable it declares, and the functions
+//     of the module whose every return is such a subject. Each site prints `SITE <file>:<line>
+//     <function> <callee>`, <file>, <line> and <callee> as REQ lines print them and <function> as
+//     -callers prints it: Recv.Method for a method, the base type of its receiver without pointer
+//     or type parameters, the function's name for a function, init for a package-level
+//     initializer, a function literal being its enclosing function's. A line helper call is a call
+//     of APIError or APIErrorCode of github.com/sjawhar/envoy/eventline, whose first argument
+//     names its caller; a site's function writes its line when it makes a line helper call whose
+//     caller is a constant spelled as <function>. A site whose function writes none prints
+//     `EXCEPTED <file>:<line> <function> <callee> <reason>` when jsapi-exceptions.txt, which the
+//     census embeds, or the file -exceptions names, holds the line `<import path> <function>
+//     <callee> <reason>` for its package, function and callee, and `MISSING <file>:<line>
+//     <function> <callee>` otherwise. A line helper call whose caller is no function of a site in
+//     its own function prints `STRAY <file>:<line> <function> <helper> <caller>`, <helper> as
+//     eventline.APIError or eventline.APIErrorCode and <caller> the constant quoted, or
+//     nonconstant for an argument that is no constant. The SITE lines come first, then the
+//     EXCEPTED, the MISSING and the STRAY lines, each sorted by file, then line.
 package main
 
 import (
@@ -99,9 +144,13 @@ func main() {
 
 // options are the flags of one run.
 type options struct {
-	callers, requests, leftOut, tests bool
+	callers, requests, leftOut, tests, jsapi bool
 	// baseTags are the module's base tags (-base-tags), which each -tests run but one joins.
 	baseTags []string
+	// exceptions is the file -jsapi reads its exceptions from (-exceptions), "" for
+	// jsapi-exceptions.txt, and patterns are the package patterns that narrow its lines.
+	exceptions string
+	patterns   []string
 }
 
 // diagnosticWriter forwards stderr unchanged and keeps its first write error, including a short
@@ -136,20 +185,34 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.BoolVar(&o.requests, "requests", false, "print only the REQ set: each function or method of nats.go the census classes REQ")
 	flags.BoolVar(&o.leftOut, "left-out", false, "also type-check the non-test files of the packages left out, and print their lines after LEFTOUT")
 	flags.BoolVar(&o.tests, "tests", false, "also type-check the _test.go files of every package under each build of them, and print their lines after TEST")
+	flags.BoolVar(&o.jsapi, "jsapi", false, "print only the JetStream API sites of the packages the module's programs build, and the API error line helper calls that name none")
+	flags.StringVar(&o.exceptions, "exceptions", "", "with -jsapi: read the exceptions from this file in place of jsapi-exceptions.txt")
 	baseTags := flags.String("base-tags", "", "with -tests: the module's base tags, comma-separated, which its CI joins to every go test")
 	flags.Usage = func() {
 		_, _ = fmt.Fprintln(stderr, "usage: census [-callers | -requests] [-left-out] [-tests [-base-tags <list>]] <absolute module root>")
+		_, _ = fmt.Fprintln(stderr, "       census -jsapi [-exceptions <file>] <absolute module root> [package patterns]")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if flags.NArg() != 1 {
+	if flags.NArg() == 0 || flags.NArg() > 1 && !o.jsapi {
 		flags.Usage()
 		return 2
 	}
-	if o.callers && (o.requests || o.leftOut || o.tests) || o.requests && (o.leftOut || o.tests) {
-		_, _ = fmt.Fprintln(stderr, "census: -callers and -requests each print a list of their own, and take no other flag")
+	lists := 0
+	for _, list := range []bool{o.callers, o.requests, o.jsapi} {
+		if list {
+			lists++
+		}
+	}
+	if lists > 1 || lists == 1 && (o.leftOut || o.tests) {
+		_, _ = fmt.Fprintln(stderr, "census: -callers, -requests and -jsapi each print a list of their own, and take no other flag")
+		flags.Usage()
+		return 2
+	}
+	if o.exceptions != "" && !o.jsapi {
+		_, _ = fmt.Fprintln(stderr, "census: -exceptions gives the exceptions of -jsapi, and takes -jsapi")
 		flags.Usage()
 		return 2
 	}
@@ -164,6 +227,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	root := flags.Arg(0)
+	o.patterns = flags.Args()[1:]
 	if !filepath.IsAbs(root) {
 		_, _ = fmt.Fprintf(stderr, "census: %s is not an absolute path: the census names each file relative to the module root\n", root)
 		flags.Usage()
@@ -202,6 +266,9 @@ type census struct {
 	exports  map[string]string
 	packages []*listedPackage
 	nats     []*listedPackage
+	// dependencies keeps among packages those go list names only as dependencies of what it
+	// lists: -jsapi lists the programs, and reads each package of the module they build.
+	dependencies bool
 	// variants are the packages go list -test builds for each package's test binary, by the
 	// package under test.
 	variants map[string][]*listedPackage
@@ -225,10 +292,13 @@ type site struct {
 // -tests the listing is the first of the test runs, CI's own build (firstTestRun), whose plain
 // packages are the same as go list's without -test.
 func (c *census) report(o options, stdout, stderr io.Writer) int {
-	if o.tests {
+	switch {
+	case o.tests:
 		c.goarch = firstTestRun.goarch
 		c.load(firstTestRun.listArgs(), firstTestRun.environ())
-	} else {
+	case o.jsapi:
+		c.loadPrograms()
+	default:
 		c.load([]string{"list", "-e", "-deps", "-export", "-json=" + listFields, "./..."}, nil)
 	}
 	if len(c.packages) == 0 {
@@ -250,11 +320,13 @@ func (c *census) report(o options, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintln(stdout, name)
 		}
 		_, _ = fmt.Fprintf(stderr, "census: %d functions and methods of %s in the REQ set\n", len(names), natsModule)
+	case o.jsapi:
+		code = c.jsapi(o, stdout, stderr)
 	default:
 		c.sites(o, stdout, stderr)
 	}
 	// An UNKNOWN line says the census could not read all it lists, so its 2 outranks the 1 of an
-	// UNWATCHED line.
+	// UNWATCHED, a MISSING or a STRAY line.
 	return max(c.finish(stdout), code)
 }
 

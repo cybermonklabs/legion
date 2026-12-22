@@ -1,9 +1,10 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "census_lib",
     srcs = [
         "callers.go",
+        "jsapi.go",
         "load.go",
         "main.go",
         "peakrss_linux.go",
@@ -11,6 +12,7 @@ go_library(
         "requests.go",
         "testbuilds.go",
     ],
+    embedsrcs = ["jsapi-exceptions.txt"],
     importpath = "github.com/sjawhar/envoy/internal/measurebounds/census",
     visibility = ["//visibility:private"],
 )
@@ -19,4 +21,15 @@ go_binary(
     name = "census",
     embed = [":census_lib"],
     visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "census_test",
+    srcs = ["jsapi_test.go"],
+    # The test runs the declared go (go mod edit and go list -export) over the module under
+    # testdata/jsapi, whose nats.go and eventline are stub modules beside it, so it needs no
+    # network and no module cache.
+    data = glob(["testdata/**"]),
+    embed = [":census_lib"],
+    tools = ["go"],  # keep
 )

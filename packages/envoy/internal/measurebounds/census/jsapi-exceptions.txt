@@ -1,0 +1,4 @@
+# The sites census -jsapi leaves without a line, one a line: the import path of the site's
+# package, its function and its callee as SITE lines print them, and why the answer gets no line
+# there.
+github.com/sjawhar/envoy/internal/bus bind nats.JetStream.Subscribe the durable bind's own consumer read, which nats.go makes inside Subscribe and whose answer it handles itself
