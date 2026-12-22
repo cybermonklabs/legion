@@ -186,7 +186,7 @@ export function ReasoningBody({
   const near = useCardNear(
     turns,
     turn,
-    newest || running,
+    newest,
     () => {
       if (holding.current !== undefined || holdLine === null || !drawnHeld.current) return;
       holding.current = holdLine();

@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, setSystemTime, test } from "bun:test";
+import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import {
   AssistantRuntimeProvider,
   type ThreadMessageLike,
@@ -16,8 +16,11 @@ import {
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { FIRST_CARDS } from "../../lib/near-cards";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
+import * as readersPlace from "../doc/readers-place";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { markdownWorkerThreshold } from "../refs/markdown-worker-threshold";
+import { installFakeParseWorker, restoreParseWorker } from "../refs/parse-worker-fixture";
 import { AgentThread, TOOL_TEXT_NAMES } from "./AgentThread";
 import { applyFrames, EMPTY_CONVERSATION, toThreadMessages } from "./conversation";
 import { type KeyedMessage, turnKey } from "./dispatch-marks";
@@ -698,6 +701,36 @@ function reasoningHeld(): boolean {
   return screen.getByTestId("agent-reasoning").querySelector("[data-markdown-held]") !== null;
 }
 
+test("a held part whose turn comes near takes the view's own hold on the reader's line across its body's formatted paint, so the body keeps no place of its own", async () => {
+  const viewport = installIntersectionObserver();
+  const worker = installFakeParseWorker();
+  const keeper = spyOn(readersPlace, "keepTheReadersPlace");
+  // Long enough for the parse worker, so the body paints after the commit that swaps it in.
+  const words = `Weighing **both** paths.\n${"- a step of the reasoning\n".repeat(Math.ceil(markdownWorkerThreshold / 26) + 20)}`;
+  try {
+    render(
+      <Harness messages={[reasoningTurn(false, "Take the left path.", words), ...laterTurns()]} />
+    );
+    const turn = await watchedTurn(viewport);
+    expect(reasoningHeld()).toBe(true);
+
+    act(() => viewport.show(turn));
+    await act(() => worker.waitForRequests(1));
+    await act(() => worker.answer(0));
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("agent-reasoning").querySelector("[data-markdown-pending]")
+      ).toBeNull()
+    );
+    expect(keeper).not.toHaveBeenCalled();
+  } finally {
+    keeper.mockRestore();
+    restoreParseWorker();
+    cleanup();
+    viewport.restore();
+  }
+});
+
 test("a part whose body holds the keyboard's focus is held again only once the focus leaves it", async () => {
   const viewport = installIntersectionObserver();
   try {
@@ -723,6 +756,33 @@ test("a part whose body holds the keyboard's focus is held again only once the f
     act(() => link.blur());
     await waitFor(() => expect(reasoningHeld()).toBe(true));
   } finally {
+    cleanup();
+    viewport.restore();
+  }
+});
+
+test("a part whose body holds one end of a selection that runs on into the answer is not held while it does", async () => {
+  const viewport = installIntersectionObserver();
+  const selection = document.getSelection();
+  if (selection === null) throw new Error("the document has no selection");
+  try {
+    render(<Harness messages={[reasoningTurn(false, "Take the left path."), ...laterTurns()]} />);
+    const turn = await watchedTurn(viewport);
+    act(() => viewport.show(turn));
+    const both = await within(screen.getByTestId("agent-reasoning")).findByText("both", {
+      selector: "strong",
+    });
+    const answer = await screen.findByText("Take the left path.");
+    const range = document.createRange();
+    range.setStart(both.firstChild ?? both, 0);
+    range.setEnd(answer.firstChild ?? answer, 4);
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    act(() => viewport.hide(turn));
+    expect(reasoningHeld()).toBe(false);
+  } finally {
+    selection.removeAllRanges();
     cleanup();
     viewport.restore();
   }

@@ -112,19 +112,21 @@ function Thread({
   cards,
   column = null,
   holdLine,
+  messages = MESSAGES,
   open = true,
   running = false,
 }: {
   cards: NearCards;
   column?: HTMLElement | null;
   holdLine: () => () => void;
+  messages?: ThreadMessageLike[];
   open?: boolean;
   running?: boolean;
 }): ReactNode {
   const runtime = useExternalStoreRuntime({
     convertMessage: (message: ThreadMessageLike) => message,
     isRunning: false,
-    messages: MESSAGES,
+    messages,
     onNew: async () => undefined,
   });
   return (
@@ -498,7 +500,11 @@ test("a held block's estimate counts one line for an empty text and each line, a
   expect(heldLines("one\n\n", DESKTOP_COLUMN)).toBe(2);
 });
 
-test("a held block's estimate wraps each line at as many characters as its column's width holds", () => {
+test("a held block's estimate wraps each line at as many characters of Inter's average width at 12 px as its column's width holds: 97 in a desktop pane's, 63 in a phone's", () => {
+  expect(heldLines("x".repeat(97), DESKTOP_COLUMN)).toBe(1);
+  expect(heldLines("x".repeat(98), DESKTOP_COLUMN)).toBe(2);
+  expect(heldLines("x".repeat(63), PHONE_COLUMN)).toBe(1);
+  expect(heldLines("x".repeat(64), PHONE_COLUMN)).toBe(2);
   const line = "x".repeat(70);
   expect(heldLines(line, DESKTOP_COLUMN)).toBe(1);
   expect(heldLines(line, PHONE_COLUMN)).toBe(2);
@@ -529,6 +535,46 @@ test("a held block's estimate wraps at the width of the column the thread measur
     width = DESKTOP_COLUMN;
     sizes.resize(column);
     expect(height()).toBe(`${desktop}lh`);
+  } finally {
+    view.unmount();
+    sizes.restore();
+  }
+});
+
+test("a part whose words changed after its body drew is held again at the estimate of its words, not the height it drew", async () => {
+  const sizes = installResizeObserver();
+  const worker = installFakeParseWorker();
+  const { cards, comeNear, goFar } = nearCards();
+  const column = document.createElement("div");
+  Object.defineProperty(column, "clientWidth", { get: () => DESKTOP_COLUMN });
+  const view = render(<Thread cards={cards} column={column} holdLine={() => () => {}} />);
+  const height = () =>
+    view.container
+      .querySelector<HTMLElement>("[data-markdown-held]")
+      ?.style.getPropertyValue("--held-height");
+  const grown = `${HELD}\n\nThen a second paragraph the session wrote after the body drew.`;
+  try {
+    await act(() => worker.waitForRequests(1));
+    const block = view.container.querySelector("[data-markdown-held]");
+    if (block === null) throw new Error("the far part is not held");
+    act(() => comeNear("held"));
+    // The body drew 240 px tall in the desktop column.
+    block.getBoundingClientRect = () => new DOMRect(0, 0, DESKTOP_COLUMN, 240);
+    act(() => goFar("held"));
+    expect(height()).toBe("240px");
+
+    view.rerender(
+      <Thread
+        cards={cards}
+        column={column}
+        holdLine={() => () => {}}
+        messages={[
+          { content: [{ text: grown, type: "reasoning" }], id: "held", role: "assistant" },
+          ...MESSAGES.slice(1),
+        ]}
+      />
+    );
+    expect(height()).toBe(`${heldLines(grown, DESKTOP_COLUMN)}lh`);
   } finally {
     view.unmount();
     sizes.restore();
