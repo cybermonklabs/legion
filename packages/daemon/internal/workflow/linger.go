@@ -1229,8 +1229,16 @@ func awaitsMerge(issue record.Issue) bool {
 	return record.StandsIn(issue, phase.Merging)
 }
 
-// awaitsMerge reads the same merge wait for one task, rather than the aggregate issue.
+// awaitsMerge reads the same merge wait for one task, rather than the aggregate issue. A run with
+// no plan rows has no task row, so its one task, "", stands at its merge where the issue's own
+// phase puts it there, a hold from merging included (record.PlacedAt): the place the workflow
+// core's loader reads for that task (corerun/workflowcore's line.at), so the engine waits on the
+// merge the core decides. Its derived standing (TaskScope.standing) is admitted, which no merge
+// ends: read there, the merge of such a run is never taken and the run stays in merging.
 func (s TaskScope) awaitsMerge() bool {
+	if !s.walk.Stored {
+		return record.PlacedAt(s.issue) == phase.Merging
+	}
 	return s.standsAt() == phase.Merging
 }
 

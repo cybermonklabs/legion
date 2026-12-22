@@ -190,13 +190,13 @@ func TestALinkedMergeOfAnEarlierRunOpensNoCheckInTheNextRun(t *testing.T) {
 // The faults it catches: an upgrade whose fill passes over a run that stands in a working phase
 // with no plan rows (its control: step_runs_unplanned's
 // `or i.phase not in ('admitted', 'awaiting_person', 'verifying', 'done'))` read as `or false)`),
-// under which the root holds no plan rows after the upgrade and stands at admitted, so #42's
-// merge does not close it; a run whose own pull request is chosen among each unlinked pull request
-// of its repository, whatever its branch, beside those on its own branch (record's
-// ownPullRequest), under which #41 is the run's own, #42's merge is handled as the merge of a
-// linked pull request that is not the run's own, and the root waits in merging for #41; and a run
-// that takes only unlinked pull requests as its own, under which #42 is the run's own in neither
-// row.
+// under which the root holds no plan task after the upgrade (a run with no plan rows awaits its
+// merge where its issue stands, TaskScope.awaitsMerge, so #42's merge would still close it); a run
+// whose own pull request is chosen among each unlinked pull request of its repository, whatever its
+// branch, beside those on its own branch (record's ownPullRequest), under which #41 is the run's
+// own, #42's merge is handled as the merge of a linked pull request that is not the run's own, and
+// the root waits in merging for #41; and a run that takes only unlinked pull requests as its own,
+// under which #42 is the run's own in neither row.
 func TestARunWithNoPlanRowsTakesItsLinkedOwnPullRequestAsItsOwn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -232,6 +232,9 @@ func TestARunWithNoPlanRowsTakesItsLinkedOwnPullRequestAsItsOwn(t *testing.T) {
 			}
 			if applied, err := st.Migrate(t.Context()); err != nil || applied != pending {
 				t.Fatalf("the deploy's migrate over the release before = %d migrations, %v; want the %d from the step runs on", applied, err, pending)
+			}
+			if got := textRows(t, pool, `select task from plan_tasks where issue = $1 order by task`, key); !slices.Equal(got, []string{"default"}) {
+				t.Fatalf("after the upgrade %s holds the plan tasks %q, want one, default: the fill gives a run in merging with no plan rows its plan", key, got)
 			}
 			root := storedIssue(t, pool, key)
 			apply := applyFacts(t, pool, noCheckEngine())
