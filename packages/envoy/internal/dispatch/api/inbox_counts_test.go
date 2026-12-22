@@ -121,9 +121,10 @@ func makeInboxFixtureProjectPrivate(t *testing.T, database *store.Store, deps De
 //
 // For alice and for bob: the waiting count's body is the bytes `{"count":N}` and a newline, N
 // asksWaitingOn over their Inbox's rows; each project's count, at /api/v1 and at /api/v2, answers
-// the status their read of that project's issues (GET /api/v2/projects/{key}/issues) answers, and
-// where that is 200, the same bytes with N asksWaitingOn over their Inbox's rows of that project;
-// the per-session read answers sessionAskCounts over their Inbox's rows; and the unread count of
+// the status their read of that project's issues (GET /api/v2/projects/{key}/issues) answers, which
+// for bob's read of the private project is 404, and where that is 200, the same bytes with N
+// asksWaitingOn over their Inbox's rows of that project; the per-session read answers
+// sessionAskCounts over their Inbox's rows; and the unread count of
 // GET /api/v1/me/replies at limit 1, the read the Inbox number adds, is the total its whole read
 // answers. The answered ask, the closed issue's ask and the dismissed thread are in no answer: no
 // Inbox row, no session entry or issue key, and no thread of the replies.
@@ -357,6 +358,10 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 					if count.Code != issues.Code {
 						t.Errorf("GET %s as %s answered %d %s, want the %d GET /api/v2/projects/%s/issues answers %s",
 							target, login, count.Code, count.Body.String(), issues.Code, project, login)
+						continue
+					}
+					if login == "bob" && project == countsPrivateProject && count.Code != http.StatusNotFound {
+						t.Errorf("GET %s as bob, who may not see %s, answered %d %s, want 404", target, project, count.Code, count.Body.String())
 						continue
 					}
 					if issues.Code != http.StatusOK {

@@ -178,7 +178,7 @@ So every read at the present time asks GitHub what a writer's read at that momen
 For each result commit whose plan finds no stored head, claim, settlement or hold, the request makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`).
 It follows each next page GitHub names, up to 10 pages of 30 results (`delivery.commitPullPages`), each page read within 16 MiB (`githubapp.CommitPullRequestsResponseLimit`).
 A page past that bound fails the pulls read, so its commit reads as unknown, never as a commit no pull request heads.
-For each pull request that read names, it reads commit messages when the head is in the pull request's own repository and no link, eligible cited GitHub issue, branch or body `Dispatch:` trailer names an issue Dispatch holds, whatever its title or body mentions (`delivery.attributeHead`).
+For each pull request that read names, it reads commit messages when the head is in the pull request's own repository, no link names an issue, no body `Dispatch:` trailer names a key, and no eligible cited GitHub issue or branch names an issue of the pull request's repository, whatever its title or body mentions (`delivery.attributeHead`).
 It reads those messages once within the results read, however many of that read's pulls reads name the same pull request (`delivery.CommitMessageReads`).
 [`fetchCommitMessagesWithToken`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/intake.go) defines the paging bounds.
 A pulls read planned before an earlier application of the same read learns a head at that commit is discarded when applied and still counts.
@@ -473,7 +473,7 @@ A deployment that holds no private project and no restricted member answers ever
   A check result is also held to the project of the issue its check belongs to.
   A route that admits a bearer alone answers a browser its own refusal, whatever row its path names.
 
-- `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage and the answerer; or each member of a batch read runs its own route's gate.
+- `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage, the answerer and `GET /api/v2/issues`; or each member of a batch read runs its own route's gate.
 
 - `sightUntilPrivate`: no statement holds the route's rows to the viewer yet.
   The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`, so the class refuses no caller this deployment serves today and the route answers a full member as it did before the gate; what the route's own reads hold they still hold, such as the prefix layer's document clause.

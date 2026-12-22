@@ -63,7 +63,8 @@ type issueLastEventIDFill struct {
 // FillIssueLastEventIDs writes the row of issue_last_event (migration 20261203094524) of every
 // issue whose events were written before 20261203094525's triggers went live, and returns the
 // number of rows it wrote. Boot runs it after migrations and before the server listens
-// (cmd/dispatch/main.go), so no process of this build serves changed_after over an unfilled table.
+// (startupState.openDatabase, cmd/dispatch/startup_database.go), so no process of this build
+// serves changed_after over an unfilled table.
 //
 // Each batch runs in a short transaction that locks up to IssueLastEventIDFillBatch issues that
 // have an event and no row, `for no key update skip locked`, and upserts each one's

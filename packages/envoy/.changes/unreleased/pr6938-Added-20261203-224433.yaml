@@ -18,7 +18,9 @@ body: |-
   `issues`, so an event's update of its issue changes no indexed column and can stay a heap-only
   update: statement triggers on `events` keep the table for every writer, a process of the release
   before included, and the boot fills it for the events stored before them. The
-  `/api/v2` issue list now lists and counts only the issues of projects its reader may see. No row
+  `/api/v2` issue list now lists and counts only the issues of projects its reader may see, and
+  `GET /api/v2/issues` serves a restricted member the rows of the projects that member sees, where
+  it refused one `403 RESTRICTED_MEMBER`. No row
   of the `/api/v2` issue list names or counts
   an issue its reader may not see: a row whose parent the reader may not see answers no `parent`,
   `parent=` and `ancestor=` of such an issue answer what a

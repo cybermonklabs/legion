@@ -288,6 +288,7 @@ var silentRefusals = []string{
 	"record Postgres.RetractJoinedReport",
 	"record Postgres.RoleRun",
 	"record Postgres.Run",
+	"record Postgres.RunOfClaimWait",
 	"record Postgres.RunOfWait",
 	"record Postgres.SetPassedHead",
 	"record Postgres.SetSubmittedReviewAttempt",
