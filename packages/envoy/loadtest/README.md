@@ -18,7 +18,7 @@ same step before and after its change, and compares the two rows.
 
 | File | What it is |
 | --- | --- |
-| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `seed-polls`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `server-latency`, `codepaths`, `backlog`, `restart-report`, `series-sessions`, `open-docs-day`, `open-docs`, `open-docs-series`, `open-docs-judge`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
+| `main.go` | The `loadgen` binary: `main` runs the subcommand its first argument names, and its `usage` text lists every subcommand with what it does (`loadgen` with no argument prints it) |
 | `api.go` | The Dispatch HTTP client, with the request trace that gives the arrival time; the refusal code of a failed answer, whether an answer is an attachment (a stored file's bytes, `isAttachment`), and the class of a connection-level failure; `callRaw` sends a body of any type (a multipart upload), and `callKeyed` and `callRetryKeyed` send a write under an idempotency key |
 | `seed.go` | The seed: 4 projects, 1,000 issues and 8,000 comments through Dispatch's API, and `seed.json` |
 | `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the wait for the outbox, the wait for the block-index backfill, `vacuum analyze`, the commit-time trigger), which `stack.sh seed` and `cluster.sh seed` both run |
@@ -42,10 +42,10 @@ same step before and after its change, and compares the two rows.
 | `copymeta.go` | `loadgen run -copy-meta`: the cluster copy's description, which `meta.json` records under `copy` |
 | `sessions.go` | The simulated sessions: their NATS subscriptions and receipts, their listener registrations and heartbeats |
 | `relay.go` | Consumer delivery of the simulated sessions, the only way a session is delivered to: relay frames, their replies and receipts, `relay-frames.csv`, and the pull-request spy |
-| `loopsessions.go` | The spec loop's own sessions (`loadgen run -unit-starts`): the short-lived unit sessions, one per proposal, and the one driver session, their registrations, heartbeats, exit messages and the four times the delivery join reads a session's life from (Sessions, below) |
+| `loopsessions.go` | The spec loop's own sessions (`loadgen run -unit-starts`): the short-lived unit sessions, each of which follows one proposal's issue topic (one proposal holds at most `unitCapPerProposal` of them at once), and the one driver session; their registrations, heartbeats, exit messages and the four times the delivery join reads a session's life from (Sessions, below) |
 | `backlog.go` | `loadgen backlog`: the publisher of a session backlog, for the listener restart (The listener restart, below) |
 | `restartreport.go` | `loadgen restart-report`: one restart run's backlog times and duplicate verdicts |
-| `events.go` | The five write kinds, the event mix and each write's plan |
+| `events.go` | The write kinds (`eventKinds`: the five of a `seed.json` step, and the spec loop's three, which only a `-loop-seed` step sends), the event mix and each write's plan |
 | `marker.go` | The write marker `lgm<nonce><counter>x`: its format, the run's nonce and the parse that keeps one run's markers |
 | `routes.go` | The route-mix file parser and the request paths |
 | `delivery.go` | The join of writes, database commits and receipts into delivery latencies, and `lost-pairs.json` (Sessions, below) |
@@ -121,7 +121,7 @@ same step before and after its change, and compares the two rows.
 | `restart-step.sh` | One step whose listener is killed in the middle of the window, and its report (The listener restart, below) |
 | `common.sh` | What the step scripts share, sourced by each: the `LOADTEST_ROOT`, `LOADTEST_SRC` and `LOADTEST_DISPATCH_SRC` paths, the run lock (One run at a time, below), and the setup, start, seed and migration check before a step. The CPU lists' checks (`check_cpu_lists`, which settles the generator's list against the pod's CPU quota with `generator_cpus`, `quota_cpus` and `cpu_quota`, and `check_cpu_affinity`, whose verdict that the pin binds is kept in `$LOADTEST_ROOT/affinity.json` for the rest of the boot; Environment, below), the server list's CPU count (`server_cpu_count`), Dispatch's `GOMAXPROCS` and its refusal (`gomaxprocs`), the refusal a step's `meta.json` gives (`gomaxprocs_refusal`), the wait for a step's window, which a step that ends without one ends at once with its not-run record (`wait_for_window`, `not_run_record`, `window_start`; Acting at a moment of the window, below), and the quiet-box gate before a step (`wait_for_quiet_box`, which reads the box with `box_busy_reading`; A quiet box before each step, Environment, below). Also the replay's download and verify of the manifest's parts, file artifacts of `LOADTEST_REPLAY_ISSUE` (`replay_fetch_parts`, `replay_get_bundle`), which `stack.sh replay-get` and `cluster/cluster.sh replay-prepare` both call |
 | `cmd/webhook-corpus/` | The signed webhook input generator and its `mix` subcommand. It writes 10,000 mixed GitHub/Slack deliveries plus check-run minute templates and a 604,604,194-byte CI-lane volume. Its [README](cmd/webhook-corpus/README.md) gives fixture paths, flags, phase selection and 61-minute replay rules, schema inventory and exclusions, named tests, staging and read-back verification. The committed mix is provisional. An action-labelled session-listener capture is committed, and the production reading remains to be taken. |
-| `*_test.go` | Credential and private-name protection tests. They need no Postgres and no NATS: `cd packages/envoy && go test ./loadtest/` |
+| `*_test.go` | The package's tests: credential and private-name protection tests, beside tests of the harness itself such as the pull spy's (`pullspy_test.go`) and the committed reading file's (`opendocs_mix_test.go`). They need no Postgres and no NATS: `cd packages/envoy && go test ./loadtest/` |
 | `testdata/opendocs/` | Captured, scrubbed fixtures used by credential and private-name protection checks: Cloud Logging and Cloud Monitoring pages and an artifact answer. Its `README.md` gives the capture commands and what the scrub replaced. |
 | `cluster/cluster.sh` | The load test on a full-size copy in a Kubernetes namespace (Running on a cluster copy, below) |
 | `cluster/manifests/` | The copy's templates: `postgres.yaml`, `dispatch.yaml`, `listener.yaml`, `oidc-issuer.yaml` (the copy's own token issuer, Dispatch's identity at the copy's listener, below), `runner.yaml`, `secrets.yaml.tmpl`, and `nats.yaml`, the committed render of chart `nats/nats` 2.15.1 |
@@ -1773,9 +1773,11 @@ document websocket, as the dashboard's editor does
   `lge<n>x`, with n in 12 digits: 16 bytes, unique in the step, inserted as one string, so the
   update's bytes hold it whole.
 - The room answers every sync step 2 and update an editor sends with one SyncStatus frame, in
-  order: 1 when it applied the update, 0 when it did not (a read-only connection, or an update it
-  refused). `acknowledged` and `refused` count these answers for the updates scheduled in the
-  window.
+  order. It answers an update 1 once it has applied the update and its persistence has reported
+  stored every commit the room had made by then. It answers 0 otherwise: an update from a
+  read-only connection, an update it could not fully apply, or any update once a commit of the
+  room was reported not stored. `acknowledged` and `refused` count these answers for the updates
+  scheduled in the window.
 
 The two latencies:
 
@@ -2405,8 +2407,9 @@ mapped to its local one in `public.loadtest_replay_ids` as it goes, so a killed 
   document's run.
   Largest in the 2026-10-26 bundle: a padding edit of 623,266 bytes (a 623,138-byte
   version change), a restore of 637,584 bytes, a replay upload of 665,020 bytes.
-- **Comments.** Every open thread in creation order, and every resolved thread a window event
-  refers to (created, then resolved). The other resolved threads are not recreated. A comment
+- **Comments.** Every open thread and every resolved thread a window event refers to (created,
+  then resolved), in creation order. A thread on an ask is recreated only when the ask was not
+  resolved at 22:55, and it is posted with the ask. No other comment is recreated. A comment
   its author deleted since is served by every event without its body, so it is written with a
   placeholder body (`deletedPostBody`) and keeps its place; one deleted before 22:55 stays live
   in the seed, since 35efd326 has no delete route (`comments_deleted` in `bundle.meta.json`).
@@ -2597,9 +2600,11 @@ between senders: the issue sample (`keepIssue`), the upload split, each write's 
 read's kind, document, comment and search words, substitute quotes (`fallbackOrder`), substitute
 edits, synthetic specs and documents, file bytes and their multipart boundary. The plan is built
 in log order before the window, and so is the client's copy of each document, so every edit,
-upload and quote is fixed before anything is sent. At send time only the ids of the objects the
-run creates, the events cursor (`last_seq`) and an ask's `edited_at` come from responses, and the
-roster is the bundle's session ids then `ses-replay-<n>`. Two runs of one bundle, flags and rng seed
+upload and quote is fixed before anything is sent. At send time only these come from responses:
+the ids of the objects the run creates, the events cursor (`last_seq`), an ask's `edited_at` and a
+document's token (the base an upload names). The roster is the bundle's session ids that the
+listener accepts as a session key, then `ses-replay-<n>` (`-replay-roster`, above). Two runs of
+one bundle, flags and rng seed
 against one build send the same requests, action by action, whatever the timing. Another rng
 seed sends other content. They end with the same anchors and versions when Dispatch takes the
 writes to each document in log order and none fails, so each document's writes are sent in plan

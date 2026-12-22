@@ -50,9 +50,9 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   so a stack's unit, which takes a group to N plus half of N, fits the most members a staging
   request to the worker carries. An oversized stage, drain or land setting refuses
   startup without echoing its value. A blank setting is valid only when every repository is off.
-  The bot takes ready units in delivery-rank order, except that in land mode in
-  `cybermonklabs/legion` a person's answered order can move a pull request ahead
-  (`placePersonOrders`); N is the only cap. A unit is one pull
+  The bot takes ready units in delivery-rank order
+  ([`Order`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/order.go));
+  N is the only cap. A unit is one pull
   request, or a GitHub stack's layers from the lowest unmerged one up to the highest layer that is
   ready with every layer below it ready, bottom first; each layer counts one place, and no group
   boundary splits a unit. A plain pull request goes in while the group then holds at most N, a unit
@@ -427,8 +427,7 @@ uses the bot's latest judged window evaluation. If this process has no judged ev
 or the window's recorded input has moved past that evaluation, the verdict waits; the stall
 bounds still apply. Outside-cancel recovery runs before this read and can restart the same
 staging without waiting for a judgement. Once the evaluation matches the recorded input, a
-failed read of a member's issue facts, or a fact that is read and fails, is not ready. A failed
-read of a person's order leaves the verdict waiting, unless an earlier member was read not ready.
+failed read of a member's issue facts, or a fact that is read and fails, is not ready.
 
 A moved head keeps the staging's existing run-verdict rule: the landing rereads each head before
 its merge. In stage mode, where GitHub's queue may still take and land members, a member queued at

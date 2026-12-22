@@ -153,7 +153,7 @@ Production uses `envoy-infra topology apply`, which reads the canonical intake r
 `go run ./internal/intake/stores/testdata/provision -url nats://127.0.0.1:4222 -creds provision.seed -copies 3`.
 Startup reads and checks their configuration, logs differences at ERROR and counts them, and refuses missing stores or durables.
 It never creates or updates topology.
-POST requests to `/webhook/github` and `/webhook/slack` return 2xx only after storage acknowledges them.
+POST requests to `/webhook/github` and `/webhook/slack` return 2xx only after storage acknowledges them, except a signed Slack `url_verification`, which is answered 200 with its challenge and stored nowhere.
 Requests are bounded by 7 seconds/25 MiB for GitHub and 2 seconds/1 MiB for Slack.
 No-room refusals return 503 with `Retry-After: 1`; full, failed or timed-out storage returns 503 too.
 Signed Slack bodies that are malformed JSON or not top-level objects return 400 `bad_request` and store nothing.

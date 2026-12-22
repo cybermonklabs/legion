@@ -63,7 +63,8 @@ The [package documentation of `internal/pgmigrate`](../../pgmigrate/doc.go) desc
 The two-build rollout harness (`cmd/dispatch/twobuild_harness_test.go`) and the browser harness (`packages/dispatch/e2e/harness-listeners.ts`) use a starting schema the earlier executable migrated from empty.
 Before the later executable migrates forward, the two-build harness seeds through the earlier executable's own API (`seedThroughTheEarlierBuild`).
 The seed logs growth in logical tables as `seeded rows: <table> <count>` and requires growth in each of the twelve tables its writes must fill.
-`TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration` checks that order for an intentional edit with a replaces line, and its control checks that the earlier build refuses the applied edit on a database the newer build migrated from empty.
+`TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration` checks that order for an intentional edit with a replaces line, and checks that the earlier build also boots over a database the newer build migrated from empty, which records for each edited version the text the earlier build records.
+Its control writes the edit's own text into each edited version's row of that database and checks that the earlier build refuses it, exiting 1 and naming each refused version.
 A migration that cannot run over the rows production holds, such as a `not null` column with no default on a table the seed fills, fails the lane.
 
 **Migrations require the public schema.**

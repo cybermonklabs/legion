@@ -535,7 +535,7 @@ The result, under `advice.suggestions` (for an ask block, in `advice.decision_bl
 `missing` is the reason exactly when it was not made (the text holds no word to search for, the search behind it did not answer within 5s, the request that ran it ended before the check finished, the search behind it failed, …), so a client built before `outcome` still says so;
 and `search_query` is at most three of the words it used, each spelled as the title spells it where one word of the title yields it and as its lexeme otherwise, for a reader's own `dispatch search`.
 `related` holds the three items most like what was filed, one per issue or document, each ask item carrying `ask`, its state alone (`open`, `answered` or `resolved`); its answer stays on the ask.
-`other_projects` rides beside `related`, never inside it, on a write that asks a person a question: an ask, a new ask block, and `POST /api/v1/projects/{key}/related`.
+`other_projects` rides beside `related`, never inside it, on a check that asks a person a question (`relatedInput.question`): an ask create, a new ask block, `POST /api/v1/projects/{key}/related`, and `POST /api/v2/projects/{key}/related-searches` with `include=other_projects`.
 It holds at most two answered question asks of projects other than the one asked for, found by meaning alone and offered with no claim that they answer the question.
 Each carries its `ask` state, `answered`, and the project it stands in (`owner.project`), and no answer content.
 An ask is offered only when it is a question, somebody answered it, the answer carries text, and it scores at or above the meaning floor the meaning search already uses.
@@ -550,9 +550,10 @@ The search leaves out everything the write's owner holds
 — so nothing is ever suggested that the writer already has.
 Up to three open issues take the places before any item of another kind, and everything a `done` issue owns comes last, since an issue is what a filer can act on and keyword search otherwise puts an issue already closed as a duplicate above the open issue it was closed into.
 `GET` and `POST /api/v1/projects/{key}/related` (`dispatch related`) both run the check on a title and a text and write nothing; the `POST` form answers `other_projects` and the `GET` form does not.
-The check offers only items of the projects its caller may read now, every statement of it binding that caller's viewer as search's statements do (A search answers only items of the projects its caller may read, above):
-the writer's for a write's check, read as the check's first read under its allowance and inside its time (`relatedCheckOf`, `relatedInput.viewer`; once for all of an edit's blocks), and the reader's for the related routes.
-So `other_projects` offers no answered question of a project the caller may not read, and, as the check's other statements, none reserved for its author (`refs.VisibleKind`, bound as a credential that proves no author).
+The check offers only items of the projects its caller may read now: each statement that reads the items it offers binds that caller's viewer, as search's statements do (A search answers only items of the projects its caller may read, above).
+That viewer is the writer's for a write's check, read as the check's first read under its allowance and inside its time (`relatedCheckOf`, `relatedInput.viewer`; once for all of an edit's blocks), and the reader's for the related routes.
+So `other_projects` offers no answered question of a project the caller may not read, and, like the check's search statements, none reserved for its author (`refs.VisibleKind`, bound as a credential that proves no author).
+The statements that pick and probe the check's words (`pickRelatedTerms`, `probeRelatedCandidates`) bind no viewer: they weigh the text's words against the asking project's items and offer no item.
 `GET` and `POST /api/v1/projects/{key}/related` and `POST /api/v2/projects/{key}/related-searches` answer a private project the caller may not read `404 PROJECT_NOT_FOUND`, with the body a project nobody holds answers.
 The `/api/v1` routes answer it before they read anything of the project; the `/api/v2` route first reads the project's row, which answers a key no project holds with the same 404 (`requireProjectV2`).
 A write's check whose caller's access cannot be read is not made: it says the search behind it failed, or, where the read did not answer within the allowance, that the read of the caller's access did not answer within it.

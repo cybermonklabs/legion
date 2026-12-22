@@ -309,7 +309,7 @@ Each write of a step record or of a run's plan that sets a field appends one `st
 The event is a row of Dispatch's event log that no issue owns, so it never moves the issue's `last_seq`: no `expected_sequence` fence, no unread mark and no list of the issue's events sees it, and no Legion daemon receives it.
 It carries `id`, `issue_key` and `project` (the issue the record is about), `type`, `seq` 0, `quiet: true` and the payload: the record as its route answers it (`GET /api/v2/issues/<KEY>/steps` for a step, but with `plan_document` null, since a write does not read the plan), with `id` the workflow node's id and `changed` the fields of the record that write set.
 `changed` names each field the write stored, a field it stored as null among them: a default plan's first write names `artifact_id` and `version`, which it stores empty.
-So a reader learns each run's plan, when each run of a step started and ended, its result, and the step a failed or stopped run sent the issue back to (`returned_to`).
+So a reader learns each run's plan, when each run of a step started and ended, its result, and the step a failed or stopped run returned its task to (`returned_to`).
 A run's `attempt` is its place among the issue's runs of its task, step and kind as that write left them: a later write of another run of the same step can move it with no event of its own, so a reader that needs it current orders those runs by `generation`, then `started_at` (a run with none first), then `id`.
 The records wake no session, and a session's Envoy plugin shows them only to a Legion controller; a controller that wants them subscribes to `notifications.dispatch.record.<PROJECT>.<KEY>.>`.
 A session receives the records of a project it holds and no other, as it receives an issue's events.
@@ -322,7 +322,8 @@ Each build says whether it publishes the records: its `notifications.dispatch.se
 A row without the lists is a build that publishes neither event and adds no field.
 While a release rolls, a process of the release before that holds the outbox reads a record row as a row with no owner and settles it unpublished, so the writes it settles reach no message; after a rollback it settles so every record row the newer build wrote and had not yet published.
 A build is announced only once every process serves it, so the writes of a roll forward come before the newer build's `announced_at`, and those of a rollback after the `announced_at` of the build rolled back from.
-A reader that needs every write therefore reads from `server_build_announcements`, which outlives any bus message, which builds publish the records, and takes the writes around each change of build from the step and plan tables.
+A reader that needs every write therefore learns which builds publish the records from `server_build_announcements`, whose rows outlive any bus message.
+It reads the writes made around each change of build from Dispatch's own record of the runs and the plans: the tables `workflow_nodes` and `workflow_tuples`, whose tuples say when each field was written.
 
 All of them are kept in the stream. Some are also delivered straight to an agent:
 
@@ -605,8 +606,10 @@ the role live before then is handed the message, and a session that takes the ro
 it read the message is handed it in turn, with the same keep time. When the time ends with no
 session taking it, the listener stores an expiry notice for Dispatch with the send's own dedupe
 key and the keep time (below), and sends no dead letter. A daemon's message is the daemon's own:
-when its time ends untaken, the listener sends the daemon's session a dead letter, and Dispatch
-hears nothing. A repeat of the send's key while its
+when its time ends untaken, Dispatch hears nothing, and the listener stores a dead letter for the
+daemon. The letter of a role publish goes on the daemon's report subject,
+`notifications.legion.<project>.reports`, and the letter of a marked send on the agent subject of
+the daemon's session. A repeat of the send's key while its
 message is kept stores nothing new and names the first `kept_until`. A request with no `keep_for`
 keeps the message for one hour on the role's default lane.
 A role publish can also set `connected_only: true`, as a send can: when no live session takes the

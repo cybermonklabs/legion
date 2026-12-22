@@ -2871,9 +2871,12 @@ When the new Secret value is known at preview (for example, a new `signInClientS
 `tailnetAuthKey`, or `databasePassword`), the preview shows the Secret update but not the rollout
 of the Deployments that read it; applying the update still rolls those Deployments.
 The listener's bearer, `ENVOY_API_TOKEN` in `<hostname>-listener`, is on both templates,
-since the listener serves with it and `envoy-dispatch` sends it as `ENVOY_TOKEN`:
-the two Deployments roll in the same update, and until both have, a call from the app to a
-listener pod on the other token is refused. `DISPATCH_AGENT_TOKEN` is also the `agentToken`
+since the listener serves with it and `envoy-dispatch` sends it as `ENVOY_TOKEN`: the two
+Deployments roll in the same update. The app presents its own ServiceAccount token on every
+listener call, which a listener pod admits whatever `ENVOY_API_TOKEN` it holds. The app sends
+`ENVOY_TOKEN` only on a read or an unsubscribe whose account token the listener did not take
+on two tries, and until both Deployments have rolled, such a call to a listener pod on the
+other bearer is refused. `DISPATCH_AGENT_TOKEN` is also the `agentToken`
 output, so a consumer that hands it to its agents passes them the new value too. With
 `sharedAgentToken: false` there is no such value: no Secret and no container carries
 `DISPATCH_AGENT_TOKEN`, and `agentToken` is the empty string.

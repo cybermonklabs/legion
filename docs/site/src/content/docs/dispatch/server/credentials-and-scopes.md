@@ -66,7 +66,8 @@ A request whose sign-in resolves is admitted as that person, whatever bearer it 
 A request that presents no broker token and whose sign-in does not resolve is `401 DOC_SOCKET_CREDENTIAL_REFUSED` when it carries an `Authorization` header that is not blank.
 With no such header, it is answered as the API answers a request whose sign-in does not resolve; the comment on `refuseDocumentSocketCredential` in `document_socket.go` names each code.
 Each refusal is JSON, names nothing of the credential, and carries `X-Dispatch-Process` ([Which process served a socket](/legion/dispatch/server/processes/#running-more-than-one-process)).
-A broker token's socket reads the room's project as `GET /api/v1/artifacts/{id}` reads it for the same token, with the token's own list and never as the browser of the token's person, so a room of a project the token does not see answers `404` as a room no document has (`404 ARTIFACT_NOT_FOUND`, [API errors](/legion/dispatch/server/api-errors/)).
+A broker token's socket reads the room's project as `GET /api/v1/artifacts/{id}` reads it for the same token, with the token's own list and never as the browser of the token's person.
+So a room of a project the token does not see answers as a room no document has: a `404` with the plain-text body `document not found` and the same `X-Dispatch-Process` header (`docs.Service.RefuseHiddenDocument`).
 A broker token's socket is read-only for its whole life, whatever the token may write: the room registers it as the session the token names, answers its token message `readonly`, and takes no update it sends (`docs.SocketCaller`).
 Its presence and cursors (awareness) still reach the document's other readers, as a writable socket's do, and theirs reach it.
 A read-only socket, a token's or a browser's, is never credited with an edit, since the room takes no update it sends.
@@ -414,7 +415,10 @@ and *none* — a route that writes nothing and reads no row, whose answer it com
 The sign-in check holds every such route, the project check the routes classed *a project's* and *the deployment's*, and the session check the routes classed *the calling session's* whose path names a session.
 A project or a session that a request's body names is checked further in, by the handler or by the `/api/v2` authority gate (`gateV2Authorities`), and a route classed *none* has no write to check.
 
-The project check resolves, by one read, the project of the object that the request's path names (`resolverOf` holds the resolver of each kind of object), and lets through a target of every project that `access.CredentialCovers` covers, except an ask that the path names by its id, or the issue of a comment's create, where its caller does not see it (`withinSeenTarget`).
+The project check resolves, by one read, the project of the object that the request's path names (`resolverOf` holds the resolver of each kind of object), and lets through a target of every project that `access.CredentialCovers` covers, except in the cases that follow.
+It refuses an ask that the path names by its id, and the issue of a comment's create, where its caller does not see it (`withinSeenTarget`).
+It refuses a document that the path names by its id where its caller does not read the document's private project (below).
+For a retraction of a result, it reads, in a second read, the project of the result's check's issue, and refuses the retraction where the credential does not cover that project (`secondProjectResolverFor`, below).
 It fails closed, so a target that resolves to no project at all (an object belonging to none) or to nothing at all (no such row, or an id Postgres will not read as a uuid) is still refused: `403 PROJECT_SCOPE`, or, for a [delegated token](#delegated-tokens)'s write on a route not marked `DelegationRead`, `403 DELEGATION_ONLY_TOKEN` (`projectScopeRefusal` in `internal/dispatch/api/delegation_policy.go`).
 The project check's `403 PROJECT_SCOPE` names the project the credential names, and nothing of the credential.
 An object of a private project that the credential does not name gets the same refusal, with the same message.

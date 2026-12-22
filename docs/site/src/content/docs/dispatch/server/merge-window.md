@@ -366,7 +366,10 @@ A pull request in the merge queue stays ready by its place there in both modes.
 
 The conflict worker returns both `forward_merge_only` and `base_merges_only`.
 The merge window reads this answer for delivery priority, and the merge bot reads it for an owner's acceptance.
-The former accepts only clean base merges with their clean trees; the latter accepts every two-parent base merge whatever tree it records: a clean merge, a conflict resolution, or a merge that adds another edit.
+`forward_merge_only` accepts only base merges that record the tree a clean re-merge writes.
+`base_merges_only` accepts every two-parent base merge whatever tree it records: a clean merge, a conflict resolution, or a merge that adds another edit.
+The window carries an approval, and the bot an owner's acceptance, from an earlier commit to the head where `base_merges_only` accepts the commits between them.
+Where an answer carries no `base_merges_only`, each reads `forward_merge_only` in its place.
 A two-parent commit beside a base commit the branch already holds brings nothing in, and both fields accept it only where it records the branch's own tree, so it hides no edit.
 
 An unchanged completed input repeats no worker work.
