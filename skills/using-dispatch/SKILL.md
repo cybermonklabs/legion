@@ -42,13 +42,17 @@ Ask again only when the facts that decided the answer change.
 | Result | The observed outcome of a check at the revision you examined. |
 
 Record accepted work in its plan before you start.
+Create a new plan with `dispatch artifact --issue KEY --name plan.md --path FILE`.
+To edit it, use `dispatch doc-edit` with `--artifact plan-md`.
+A phase handoff does not change the issue's plan.
 Attach architectural work to its components with `--components-json`.
 Attach the root issue before splitting the work.
 Follow the issue's workflow for claims and status changes.
 Answer a status question with progress toward the goal, work left and blockers.
 Keep results on the issue that owns the work.
+Use `dispatch result` for the requested check, not for completed prerequisites.
 Record a pass only after the named check finishes and passes at the revision you tested.
-If a check still waits on something, record the wait, not a pass for a prerequisite that finished.
+When that check is still waiting, record the wait on its issue without calling `dispatch result`.
 
 Before ending a turn, check the plan, your issues and open asks.
 
