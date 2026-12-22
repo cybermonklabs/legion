@@ -8,6 +8,7 @@ import { CappedGroup } from "../../components/CappedGroup";
 import { pressOfWrite } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { useHoldUntilDrawn } from "../../components/useHoldUntilDrawn";
 import { compareTimestamps } from "../../lib/timestamps";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -28,7 +29,6 @@ import { refusedNote, useKeyedWrite, useRefusalOfSubject } from "../writes/useKe
 import { applyDelta } from "./lib/applyDelta";
 import { prCount } from "./lib/facets";
 import { storedSessionTitle } from "./lib/sessionTitles";
-import { useHoldUntilDrawn } from "./useHoldUntilDrawn";
 
 /** One change to the groups: what it is, as the editor's sentences name it (`the rename of the
  *  group Crew`), the group it changes, the method of its request and one attempt of it. A delete

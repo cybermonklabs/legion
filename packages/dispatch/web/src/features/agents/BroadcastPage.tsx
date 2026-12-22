@@ -16,6 +16,7 @@ import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill } from "../../components/Pill";
+import { useHoldUntilDrawn } from "../../components/useHoldUntilDrawn";
 import { useNavigationState } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -40,7 +41,6 @@ import {
   DeliveryRetry,
   DeliveryStatus,
 } from "../conversation/TargetedMessageCard";
-import { useHoldUntilDrawn } from "../delivery/useHoldUntilDrawn";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";

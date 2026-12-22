@@ -14,6 +14,7 @@ import { pressOfWrite } from "../../components/focus-place";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
+import { useHoldUntilDrawn } from "../../components/useHoldUntilDrawn";
 import { useFootInset } from "../../hooks/useFootInset";
 import {
   connectionDotConnecting,
@@ -34,7 +35,6 @@ import { useMarkRepliesRead } from "../agents/unread";
 import { deliveryModesOf, MODE_LABELS, noDeliveryLine } from "../conversation/delivery";
 import { useSessionSendLandings } from "../conversation/held-sends";
 import { useSessionSends } from "../conversation/useSessionSends";
-import { useHoldUntilDrawn } from "../delivery/useHoldUntilDrawn";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
 import { useAgentStates } from "../refs/agent-registry";
 import { sessionMachineAndHost } from "../refs/session-machine";

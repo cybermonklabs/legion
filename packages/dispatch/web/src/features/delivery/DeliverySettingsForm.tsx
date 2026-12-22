@@ -9,6 +9,7 @@ import type { DeliverySettings, DeliverySettingsInput } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldField, heldOrDisabled } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { useHoldUntilDrawn } from "../../components/useHoldUntilDrawn";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -18,7 +19,6 @@ import { settingsFieldLabel, settingsMonoInput, settingsSubmitButton } from "../
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 import { DELIVERY_TIMELINE_NOT_LOADED } from "./delivery-words";
-import { useHoldUntilDrawn } from "./useHoldUntilDrawn";
 
 /** The characters that separate the entries of a list field, as a character class's body: line
  *  breaks, and commas or spaces too, since neither a GitHub login nor an `owner/repo` can hold
