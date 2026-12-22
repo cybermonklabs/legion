@@ -4,9 +4,9 @@
 // trees it does not hold. Each such read answers treelock.ProjectRead's refusal before it is sent,
 // and the runner runs the fact again exclusive. A Tracer on a pool classes each statement sent
 // under a context where treelock.ProjectRead refuses (a context treelock.AllowProjectRead marked
-// passes): a statement whose top-level command is a SELECT, that reads a table of tree state and
-// that no key binds (isProjectRead) is a read the fence let through. Only what the daemon's own
-// code sends counts: a statement a test's own function sends is not the product's.
+// passes): a statement that reads a table of tree state that no key binds (isProjectRead) is a read
+// the fence let through, even if its outer statement writes. Only what the daemon's own code sends
+// counts: a statement a test's own function sends is not the product's.
 //
 // The tables of tree state are those the write fence's triggers hold with the tree, issue, claim
 // or pull_request class (Load). testpg puts Process on every pool it opens, testpg.Main loads the
