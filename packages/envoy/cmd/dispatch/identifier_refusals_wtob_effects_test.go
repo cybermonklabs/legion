@@ -4372,7 +4372,7 @@ func wtobFxPullRequestHead(image string) func(left, right any) (any, any, bool, 
 
 // wtobWB20Answer permits B's handoffs.check_states_serial only as the null list v2 permits at this
 // B, on handoffs of every phase but test (D071): list v2 marks a test-phase handoff's serial as a
-// gap, though B 9021eea7 stores none on a handoff of any phase (recordHandoff,
+// gap, though B da72fb0f stores none on a handoff of any phase (recordHandoff,
 // api/handoffs.go:164-194 at B). It takes out the harness's own process-change row of a stopped B
 // process releasing its CI record watch (delivery/ci_record_marks.go:36,345-353 at B), and permits
 // B's pull_request_heads columns in the prclose window of

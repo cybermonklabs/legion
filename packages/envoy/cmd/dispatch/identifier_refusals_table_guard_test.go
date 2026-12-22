@@ -736,7 +736,7 @@ func readIdentifierDocRows(ctx context.Context, pool *pgxpool.Pool) (*identifier
 type identifierCompactionLanding struct{ Table, Line string }
 
 // identifierCompactionLandings is each document compaction that wrote between before and after, by
-// the writes only a compaction makes, the same at W 6cece6d2, B 9021eea7 and H: a fold
+// the writes only a compaction makes, the same at W 6cece6d2, B da72fb0f and H: a fold
 // (writeCompaction, compaction.go:290-297), which rewrites one row of a document in place, its xmin
 // changed, and deletes every row below it; and doc_compaction_owed letting go of a document one of
 // whose rows stands in both snapshots (writeCompaction at compaction.go:303, the sweep's
@@ -839,7 +839,7 @@ func identifierUnlistedTableChanges(before, after identifierEffectSnapshot) []id
 
 // identifierProjectPartition is one project's meaning vector partition as a snapshot reads it: the
 // table the project's key names (meaning_vectors_partition_name, migration 20261212052520:29-32 at
-// B 9021eea7 and H), whether the catalog holds that table attached to meaning_vectors, and how many
+// B da72fb0f and H), whether the catalog holds that table attached to meaning_vectors, and how many
 // rows of the project meaning_vectors_default holds, which the partition step moves into the table
 // it creates (store/meaning_vectors_partitions.go:110-115 at B and H).
 type identifierProjectPartition struct {
@@ -976,7 +976,7 @@ func identifierAwaitPartitions(ctx context.Context, read func(context.Context) (
 // vector partition of the one project the window created on its side. The settle before the
 // window leaves no other project without one (identifierAwaitPartitions), but the index build
 // loop's pass creates and attaches that project's in one transaction at whatever moment its minute
-// brings (store/meaning_vectors_partitions.go:65-120 at B e8e1d26b and H), the window's own
+// brings (store/meaning_vectors_partitions.go:65-120 at B da72fb0f and H), the window's own
 // included. It is "" where either snapshot read no project partitions, the window created no
 // project or more than one, the partition is not attached to meaning_vectors, or the window
 // created any table or partition but that one: each such window's new partitions then fail as every
@@ -1046,7 +1046,7 @@ var identifierOwnRowTables = map[string]bool{"duty_holds": true, "duty_passes": 
 // identifierOwnRequestTables are the tables a request's own credential writes outside any case's
 // compared set, by the credential's own value: the proof a DPoP request spends (dpop_proofs,
 // CheckAndSetDPoPProofUsed, the one writer, in store/dpop_proofs.go at W 6cece6d2 and
-// store/dpopreplay/dpop_proofs.go at B 9021eea7 and H), the last use a personal token
+// store/dpopreplay/dpop_proofs.go at B da72fb0f and H), the last use a personal token
 // stamps (agent_tokens and agent_read_tokens, api/agent_tokens.go agentTokenUse) and the
 // confirmation a session cookie's sign-in renews once it has lapsed (people,
 // identifierSignInRefreshColumns).
@@ -1392,7 +1392,7 @@ const (
 // use decides whether it must, may or must not move (identifierTokenUseOwed); where none did, the
 // build never authenticated the token and it must not move. Where the case's compared set holds the
 // token table (caseCompares), only last_used_at is judged here, the one column a token's use writes
-// (agentTokenUse, api/agent_tokens.go:45-48 at W 6cece6d2, B e8e1d26b and H): the comparison
+// (agentTokenUse, api/agent_tokens.go:45-48 at W 6cece6d2, B da72fb0f and H): the comparison
 // judges every other column and every row the case's request added or deleted. A people row may
 // only take a sign-in refresh (identifierSignInRefreshProblems). Any other insert, delete or column
 // fails.
@@ -1574,7 +1574,7 @@ func identifierSignInRefreshesOf(before, after map[string]map[string]any, span i
 }
 
 // identifierTokenUseGap is how old a token's last use must be before a request's use of it stamps
-// it again (api/agent_tokens.go agentTokenUse, :45-48 at W 6cece6d2, B e8e1d26b and H).
+// it again (api/agent_tokens.go agentTokenUse, :45-48 at W 6cece6d2, B da72fb0f and H).
 const identifierTokenUseGap = time.Minute
 
 // identifierTokenUseOwed is whether a presented token's last_used_at must, may or must not move:
@@ -2245,7 +2245,7 @@ var identifierCursorColumns = map[string][]string{
 
 // identifierFillRulesVersion is the rules version every build writes into the fill's cursor row:
 // textversions.RulesVersion, store.TextVersionsRules (store/text_versions.go:33,
-// textversions/rules.go:34), 2 at W 6cece6d2, B 9021eea7 and H. A batch keeps the lower of the
+// textversions/rules.go:34), 2 at W 6cece6d2, B da72fb0f and H. A batch keeps the lower of the
 // stored version and its own (advanceCursorQuery) and a re-read raises it to its own
 // (raiseRulesQuery), so a row's rules either stays or becomes this.
 const identifierFillRulesVersion = 2
@@ -2459,7 +2459,7 @@ func identifierCursorStamp(old, next map[string]any, had bool, position string, 
 // outcome pass judges it, and identifierSuggestionPassGrace how long past that a pass can still
 // come: the loop runs a pass when the oldest held-back row settles, but never sooner than a
 // minimum gap after its last pass (api/suggestion_outcomes.go suggestionOutcomeSchedule, settle
-// and minGap a minute each at W 6cece6d2, B 9021eea7 and H), plus 5 s for the pass itself.
+// and minGap a minute each at W 6cece6d2, B da72fb0f and H), plus 5 s for the pass itself.
 const (
 	identifierSuggestionSettle    = time.Minute
 	identifierSuggestionPassGrace = time.Minute + 5*time.Second
@@ -3824,7 +3824,7 @@ func TestIdentifierSnapshotKeysLegionReadsByTheirColumns(t *testing.T) {
 // The compaction schedule of Dispatch's documents, by which a settle reads when a document falls
 // due a compaction: compactMinRows (internal/dispatch/docs/compaction_queue.go:22),
 // compactMaxTailAge (:27) and compactTail (compaction.go:23). compaction.go, compaction_queue.go and
-// compaction_sweep.go hold the same code at W 6cece6d2, B 9021eea7 and H.
+// compaction_sweep.go hold the same code at W 6cece6d2, B da72fb0f and H.
 const (
 	identifierCompactMinRows    = 16
 	identifierCompactMaxTailAge = 15 * time.Minute

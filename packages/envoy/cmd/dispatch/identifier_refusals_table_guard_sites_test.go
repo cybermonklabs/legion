@@ -3550,7 +3550,7 @@ func identifierOwnGraphTuple(row identifierChangedRow, rows []identifierChangedR
 
 // identifierOwnDecisionBlocks is the block address of each own decision keep of rows, as B forms a
 // keep's block node from its document's ref key and its block id (refs.BlockAddress,
-// block_nodes.go:27 at W 6cece6d2, B 9021eea7 and H; its keep tuples, decisions.go:407-430 at B):
+// block_nodes.go:27 at W 6cece6d2, B da72fb0f and H; its keep tuples, decisions.go:407-430 at B):
 // a keep of a document the request named, by its id or its issue's key, at a block id the request
 // sent, where the read beside the window's snapshots (identifierRequestEffectDelta.DecisionBlocks)
 // found that document holding the block. A window that changed artifacts or document_blocks gives
@@ -3846,7 +3846,7 @@ func identifierWindowOwnerHeld(kind, owner string, held map[string]bool) bool {
 // added for a post an own row holds: meaning_vectors_owner_changed inserts one in the post's own
 // transaction as a delete takes the post out of its project, under the post's window kind and the
 // owner the window names, `comment/<uuid>` or `message/<uuid>` (meaning_vectors_owner_changed,
-// migration 20261215213326:69-103 at B 9021eea7 and H). Its key is an identity of its own, which no
+// migration 20261215213326:69-103 at B da72fb0f and H). Its key is an identity of its own, which no
 // own row holds.
 func identifierOwnOwnerRepair(row identifierChangedRow, named []map[string]bool) bool {
 	if row.table != "meaning_vectors_owner_repairs" || row.before != nil || row.after == nil {
@@ -3889,7 +3889,7 @@ const identifierDeliveryChangesTable = "delivery_changes"
 
 // identifierDeliveryChangesOwn marks the delivery_changes rows the request's own rows logged. The
 // table holds no id of the row a change names (0100_delivery_changes.up.sql:19-28, the same at W
-// 6cece6d2, B 9021eea7 and H), so its rows are judged on their own table, kind by kind: an insert
+// 6cece6d2, B da72fb0f and H), so its rows are judged on their own table, kind by kind: an insert
 // of the one row delivery_change_log writes, of its kind and every other column null (0100:31-37),
 // with a seq past seqBefore, the highest the snapshot before the window held, for each own change
 // its trigger logs (identifierDeliveryChangeKinds). Where a kind's inserts are not exactly one for
