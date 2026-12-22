@@ -45,15 +45,10 @@ func TestVerdictReadsEachCheckInTheOneOrder(t *testing.T) {
 			http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", cannot("Dispatch's answer that they are not held has passed its deadline, or Dispatch has never confirmed them")},
 		{"Dispatch refusing the broker's own account", fmt.Errorf("%w: %s: %w", errUncheckable, ada, fmt.Errorf("%w: dispatch answered 403", dispatchread.ErrBrokerRefused)), BrokerRefused,
 			http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", cannot("Dispatch refused the broker's own account")},
-		{"a not-held answer naming no deadline where the broker requires one", fmt.Errorf("%w: %s: %w", errUncheckable, ada, errNoDeadline), Uncheckable,
-			http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", cannot("Dispatch's answer that they are not held names no deadline, which this broker requires")},
-		{"no answer kept where the broker requires one", fmt.Errorf("%w: %s: %w", errUncheckable, ada, errNoAnswer), Uncheckable,
-			http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", cannot("the broker could not ask Dispatch, and keeps no answer Dispatch gave for them")},
 		{"an error matching no sentinel", errors.New("hold: a person's hold is checked, and none was named"), Uncheckable,
 			http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", cannot("the broker could not ask Dispatch, nor read the last answer Dispatch gave")},
 	} {
-		kind, words := decode(c.err)
-		v := Verdict{Kind: kind, Person: ada, Err: c.err, words: words}
+		v := Verdict{Kind: decode(c.err), Person: ada, Err: c.err}
 		if v.Kind != c.kind {
 			t.Errorf("the Kind of %s = %d, want %d", c.name, v.Kind, c.kind)
 		}

@@ -232,10 +232,8 @@ type rigConfig struct {
 	// projects is WithProjectAccess: the token exchange's own check of projects and member kinds,
 	// for a test that gives it a reader of its own.
 	projects projectaccess.Access
-	// holdRequiresDeadline is WithHoldRequiresDeadline: the gate's RequireDeadline.
-	holdRequiresDeadline bool
-	profiles             string
-	edge                 bool
+	profiles string
+	edge     bool
 	// secondPodIssuer is WithSecondPodIssuer.
 	secondPodIssuer bool
 	// edgeDeviceLimit is the edge's bucket every caller of a device authorization shares
@@ -417,18 +415,6 @@ func WithProjectAccess(access projectaccess.Access) Option {
 	return func(c *rigConfig) { c.projects = access }
 }
 
-// WithHoldRequiresDeadline sets the hold gate's deadline rule (hold.Config.RequireDeadline), as
-// cmd/cipherd sets it where BROKER_HOLD_REQUIRES_DEADLINE is true, which an IAP deployment's broker
-// sets: Dispatch's answer that a person is not held then serves only with the deadline such a
-// Dispatch puts on it (not_held_until), a person of whom the broker keeps no answer is not served
-// while Dispatch cannot be asked, and every refusal of a held person says the Workspace Directory
-// ends the hold (hold.Verdict.HeldWords). NewRig fails t when it is given without
-// WithDispatchAccess, as the broker's boot refuses the setting without BROKER_PROJECT_ACCESS_URL:
-// that broker builds no gate, so the rule would rule nothing and hold nobody.
-func WithHoldRequiresDeadline() Option {
-	return func(c *rigConfig) { c.holdRequiresDeadline = true }
-}
-
 // WithAccessLifetime makes every access token the broker issues live d, a machine login's and an
 // exchanged one's alike, as BROKER_ACCESS_TOKEN_SECONDS sets it; fifteen minutes by default.
 func WithAccessLifetime(d time.Duration) Option {
@@ -550,9 +536,6 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	config := rigConfig{lease: time.Hour, accessLifetime: 15 * time.Minute}
 	for _, option := range options {
 		option(&config)
-	}
-	if config.holdRequiresDeadline && config.projectAccess == nil {
-		t.Fatal("ciphertest: WithHoldRequiresDeadline needs WithDispatchAccess: the deadline rules the hold of refused people, which a broker builds only when it has a Dispatch to ask, as the broker's boot refuses BROKER_HOLD_REQUIRES_DEADLINE without BROKER_PROJECT_ACCESS_URL")
 	}
 	if config.projectAccess != nil && config.projects != nil {
 		t.Fatal("ciphertest: WithDispatchAccess and WithProjectAccess each give the token exchange its reader of Dispatch; give one")
@@ -733,13 +716,11 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		c.identities, c.personSignIns = identities, config.personSignIn != nil
 	}}
 	// The hold gate, as main builds it where BROKER_PROJECT_ACCESS_URL is set: on the exchange's
-	// own Dispatch client, which keeps its answers in this rig's store, and on its registry, with
-	// the deadline rule where WithHoldRequiresDeadline sets it, as BROKER_HOLD_REQUIRES_DEADLINE
-	// does. Without WithDispatchAccess there is none, and every field that takes one is nil, which
-	// holds nobody.
+	// own Dispatch client, which keeps its answers in this rig's store. Without WithDispatchAccess
+	// there is none, and every field that takes one is nil, which holds nobody.
 	var gate *hold.Gate
 	if config.projectAccess != nil {
-		gate = hold.New(hold.Config{Access: config.projectAccess, Log: slog.Default(), Metrics: registry, Now: config.projectAccessNow, RequireDeadline: config.holdRequiresDeadline})
+		gate = hold.New(hold.Config{Access: config.projectAccess, Log: slog.Default(), Metrics: registry, Now: config.projectAccessNow})
 		providerOptions = append(providerOptions, func(c *providerConfig) {
 			c.projectAccess = config.projectAccess
 			c.hold = gate

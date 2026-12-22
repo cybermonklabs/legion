@@ -642,13 +642,11 @@ func main() {
 	// The hold of refused people (internal/cipher/hold) asks Dispatch through the exchange's own
 	// client, so the two share one cache of person answers and one call per person, and answers
 	// from what that client keeps in person_standing (projectClient.Keep, above) for when Dispatch
-	// cannot be asked. With no Dispatch to ask the broker builds no gate and holds nobody, as
-	// before the hold. An IAP deployment's broker sets BROKER_HOLD_REQUIRES_DEADLINE, so the gate
-	// serves a person only on an answer with a deadline (hold.Config.RequireDeadline).
+	// cannot be asked. With no Dispatch to ask the broker builds no gate and holds nobody.
 	var holdGate *hold.Gate
 	if projectAccess != nil {
 		exchangeConfig.Projects = projectAccess
-		holdGate = hold.New(hold.Config{Access: projectClient, Log: slog.Default(), Metrics: registry, RequireDeadline: cfg.HoldRequiresDeadline})
+		holdGate = hold.New(hold.Config{Access: projectClient, Log: slog.Default(), Metrics: registry})
 		exchangeConfig.Hold = holdGate
 		slog.Info("project access check", "state", "on", "url", redact.URL(cfg.ProjectAccessURL))
 	} else {

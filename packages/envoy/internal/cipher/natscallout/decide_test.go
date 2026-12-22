@@ -799,7 +799,7 @@ func TestRefusals(t *testing.T) {
 
 // A session whose person Dispatch does not hold is admitted, and its user expires no later than
 // the deadline of Dispatch's answer that the person is not held (the introspection's
-// not_held_until), which an IAP deployment's Dispatch puts on every such answer: a connection
+// not_held_until): a connection
 // admitted before the deadline must not outlive it, as the airlock cuts a call it carries then. A
 // deadline after the token's expiry changes nothing, and an answer naming none expires with the
 // token. In the first three rows the token lives 8 minutes, inside the ten minutes a session's user
@@ -819,9 +819,7 @@ func TestANotHeldSessionIsAdmittedNoLongerThanItsDeadline(t *testing.T) {
 		"a deadline before the token's expiry": {8 * time.Minute, now.Add(5 * time.Minute).Unix(), func(*session) time.Time {
 			return time.Unix(now.Add(5*time.Minute).Unix(), 0)
 		}},
-		"a deadline after the token's expiry": {8 * time.Minute, now.Add(24 * time.Hour).Unix(), func(s *session) time.Time { return time.Unix(s.answer.ExpiresAt, 0) }},
-		// An IAP deployment's answer: a deadline a day out (the last Directory answer plus 24
-		// hours) beside a token of an hour, so ten minutes from the decision decide.
+		"a deadline after the token's expiry":          {8 * time.Minute, now.Add(24 * time.Hour).Unix(), func(s *session) time.Time { return time.Unix(s.answer.ExpiresAt, 0) }},
 		"a deadline and a token both past ten minutes": {time.Hour, now.Add(24 * time.Hour).Unix(), func(*session) time.Time { return now.Add(10 * time.Minute) }},
 	} {
 		t.Run(name, func(t *testing.T) {

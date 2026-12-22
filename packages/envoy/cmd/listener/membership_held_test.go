@@ -50,8 +50,7 @@ func listenerHeldText(person string) string {
 }
 
 // TestAPIAuthRefusesAHeldBrokerToken (K2, K3): a broker token whose introspection answers its
-// person held is refused 401 MEMBERSHIP_HELD, naming the person in words true under any rule that
-// signs people in to Dispatch (a sign-in under a Google rule, the Workspace Directory under IAP),
+// person held is refused 401 MEMBERSHIP_HELD, naming the person,
 // and never reaches the route; only after the listener's own checks, so the same token under a
 // stranger's proof is the 401 every refused credential gets here, with no code. Once the broker
 // answers the person not held, the same token is served at the first request after the answer the
@@ -151,7 +150,7 @@ func TestAPIAuthRefusesAHeldBoxTokenNamingNoName(t *testing.T) {
 // answers its person not held only until a deadline that has passed.
 const brokerUnavailableText = "whether this token's person may still act could not be read; try again in a minute"
 
-// TestAPIAuthRefusesAnExpiredStanding (K11, c-iap-deadline): a broker token whose introspection
+// TestAPIAuthRefusesAnExpiredStanding: a broker token whose introspection
 // answers its person not held until a deadline (not_held_until) is served until the verifier's
 // clock reaches it, a millisecond before it from the answer the check kept. At the deadline the
 // check asks the broker again, and an answer whose deadline is not after the verifier's clock is

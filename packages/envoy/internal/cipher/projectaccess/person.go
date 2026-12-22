@@ -153,10 +153,8 @@ type PersonAnswer struct {
 	// AsOf is the database time of the read Dispatch's answer rests on (as_of): the clock by
 	// which a later answer is told from an earlier one, whichever broker process asked.
 	AsOf time.Time
-	// NotHeldUntil is the deadline an IAP deployment's Dispatch puts on an answer that is not held
-	// (not_held_until): the last active Workspace Directory answer plus 24 hours, or AsOf itself
-	// once that passed. Past it the answer is no longer served (hold.Gate.Decide). It is the
-	// zero time for an answer naming none, as every answer outside IAP and every held one.
+	// NotHeldUntil is the optional deadline on a not-held answer. Past it the answer is no longer
+	// served (hold.Gate.Decide). The zero time means the answer named no deadline.
 	NotHeldUntil time.Time
 	// AskedAt is when the question this answers was asked, by the client's clock, read before it
 	// was sent. Every read of one cached answer carries the same AskedAt.
@@ -169,8 +167,7 @@ type PersonAnswer struct {
 }
 
 // Person is Dispatch's answer for person: their member kind, whether Dispatch holds them, the
-// time its answer rests on, and the deadline an IAP deployment's Dispatch puts on a not-held
-// answer, as Dispatch spelled it. It reads the cached person answer MemberKind reads, while it is
+// time its answer rests on, and its optional deadline. It reads the cached person answer MemberKind reads, while it is
 // younger than CacheTTL, whatever its deadline: the gate judges that at each use
 // (hold.Gate.Decide). ErrNoHeldField covers both an older Dispatch without member_kind_as_of and
 // a Dispatch that read the member kind but could not read held. These answers are cached for

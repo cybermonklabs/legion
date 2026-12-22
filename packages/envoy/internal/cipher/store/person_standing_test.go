@@ -56,11 +56,11 @@ func TestPersonStandingKeepsTheLaterAnswerOfACanonicalLogin(t *testing.T) {
 	}
 }
 
-// TestPersonStandingKeepsTheDeadlineWithItsAnswer: an answer's not_held_until, the deadline an IAP
-// deployment's Dispatch gives a not-held answer, is written with that answer under the same rule,
+// TestPersonStandingKeepsTheDeadlineWithItsAnswer: a not-held answer's deadline is written with
+// that answer under the same rule,
 // so the row's deadline is always the latest answer's: a later held answer, which names none,
 // clears it; an older not-held answer written after it changes nothing; and a later not-held one
-// writes its own. An answer naming no deadline, as outside IAP, reads back as none.
+// writes its own. An answer naming no deadline reads back as none.
 //
 // Control: KeepPersonAnswer's update of person_standing leaving not_held_until out of its set
 // list; the held answer as of t2 reads back with the deadline of the not-held answer before it,

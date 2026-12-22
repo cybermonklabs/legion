@@ -99,10 +99,8 @@ func TestPersonAnswersHeldAndAsOf(t *testing.T) {
 	}
 }
 
-// TestPersonAnswersNotHeldUntil: Person reads the person route's not_held_until, the deadline an
-// IAP deployment's Dispatch puts on every answer that is not held, and passes it on as Dispatch
-// spelled it; an answer naming none, as every answer outside IAP and every held one, answers the
-// zero time. Every read of one cached answer carries the same deadline, never one moved from the
+// TestPersonAnswersNotHeldUntil: Person reads the optional deadline on a not-held answer.
+// An answer with no deadline returns the zero time. Every read of one cached answer carries the same deadline, never one moved from the
 // moment it was read, and the stand-in answers the deadline its test sets on a not-held answer
 // alone, as Dispatch does.
 //

@@ -766,7 +766,7 @@
     },
     {
       "name": "Dispatch holds the person a sign-in names, behind Identity-Aware Proxy",
-      "about": "An Identity-Aware Proxy deployment's broker (BROKER_HOLD_REQUIRES_DEADLINE) answers membership_held in the Workspace Directory's words: Dispatch holds the person because the Directory no longer confirms their account, and its next active answer, not a sign-in, ends the hold. It is the same refusal as the row before, so it is not one a client stops on either (expect.permanent is false), and each client prints its words whole for the person the trade names.",
+      "about": "Older brokers can still return this wording. A client keeps the credential (expect.permanent is false) and prints the refusal whole, just as it does with the current wording.",
       "subject": {
         "kind": "person-device-sign-in",
         "token": "person.google.identity.token",

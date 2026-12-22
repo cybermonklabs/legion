@@ -789,15 +789,14 @@ type Introspection struct {
 	// hold ends. It is false for every other token naming no person.
 	Held bool `json:"held,omitempty"`
 	// NotHeldUntil is when the broker's answer that the person this token names is not held stops
-	// being good, in seconds since the epoch, rounded down: the deadline an IAP deployment's
-	// Dispatch put on that answer (its not_held_until), which the broker's hold gate serves until
+	// being good, in seconds since the epoch, rounded down. The hold gate serves until the deadline
 	// and not at (hold.Gate.Decide). The broker's introspection writes it beside a not-held
 	// answer that has one. The Envoy listener keeps the answer no later than it
 	// (ciphertoken.Caller.NotHeldUntil), and refuses the token as unavailable once it has passed;
 	// Dispatch will do the same once it reads it, and does not yet. A
 	// not-held answer the gate judged past its deadline is written NotHeldUntilPassed, 1, a moment
 	// every reader's clock is past. It is 0, and absent, for a held answer, a token naming no
-	// person, and every answer outside IAP.
+	// person, or a not-held answer that names no deadline.
 	NotHeldUntil int64 `json:"not_held_until,omitempty"`
 	// CredentialCreatedAt is when the credential behind a token naming a person was made, as Unix
 	// seconds from the broker database's own clock: the person's sign-in on a machine, or the

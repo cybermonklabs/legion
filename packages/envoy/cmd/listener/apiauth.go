@@ -885,11 +885,9 @@ func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Re
 
 // refuseHeldBrokerToken answers a broker token that passed every check of this listener, the
 // proof and the key among them, whose broker answered its person held (ciphertoken.Caller.Held):
-// Dispatch holds that person's credentials until it confirms them again, by their next sign-in
-// under a Google rule or the Workspace Directory's next active answer under Identity-Aware Proxy.
-// The answer carries no rule and the listener knows none, so it is 401 MEMBERSHIP_HELD in words
-// true under both, naming the person; the token is still live, so a client keeps it and the same
-// token is served once the broker answers otherwise. A token that names no person and is held
+// Dispatch holds that person's credentials until they sign in again or Dispatch confirms them
+// again. This is 401 MEMBERSHIP_HELD, not a revocation, so the client keeps the token and can use it
+// once the broker answers otherwise. A token that names no person and is held
 // all the same is an agent box's, traded under its person's session name, which the broker holds
 // to that person's hold without naming them (oauth.ClaimHeldFor); its refusal names the session's
 // person by that role, not by a name the answer does not carry. It logs the rejection line every
@@ -908,8 +906,7 @@ func refuseHeldBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *htt
 
 // refuseLapsedBrokerToken answers a broker token that passed every check of this listener whose
 // broker answered its person not held only until a deadline that has passed
-// (ciphertoken.Verifier.Lapsed): an IAP deployment's Dispatch has had no active Workspace Directory
-// answer for that person in 24 hours, so whether they may still act cannot be read. It is 503
+// (ciphertoken.Verifier.Lapsed). It is 503
 // BROKER_UNAVAILABLE with Retry-After 60, as its words ask, and never a refusal of the token, which
 // is served again once the broker answers a later deadline (Dispatch reads no deadline yet, and
 // serves such a token). It logs the rejection line every refused presentation writes, under the

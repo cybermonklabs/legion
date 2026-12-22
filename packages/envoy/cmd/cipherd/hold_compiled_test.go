@@ -41,14 +41,11 @@ const bob = "bob@example.com"
 // holdUpstreamBody is what the service behind the airlock answers every request it is carried.
 const holdUpstreamBody = "the service behind the airlock answered"
 
-// The ways a place can answer one person's credential: serve it; refuse it as held, which for
-// introspection is reporting the token held; refuse it as a person whose hold the gate cannot
-// decide; or none of these, which no row of this test wants.
+// The probe distinguishes a served credential, a held person's credential, and other answers.
 const (
-	answeredServed      = "served"
-	answeredHeld        = "held"
-	answeredUncheckable = "uncheckable"
-	answeredNeither     = "neither"
+	answeredServed  = "served"
+	answeredHeld    = "held"
+	answeredNeither = "neither"
 )
 
 // holdAnswer is what one place did with one person's credential, and the broker's answer as a
@@ -60,34 +57,24 @@ type holdAnswer struct {
 
 // holdPlace is one place of the broker a wiring line of the hold in cmd/cipherd/main.go reaches, as
 // a person's credential, or Dispatch asking about a person, reaches it through the compiled broker:
-// what a failure names it, the line of main.go that wires it, which is what the place's control
-// deletes, whether that line hands the place the hold gate, whether it is the gate's deadline rule
-// (BROKER_HOLD_REQUIRES_DEADLINE), and the probe that drives it once for a person and answers what
-// it did. A place the line hands the gate refuses a person the broker holds; the deadline rule
-// refuses, at a boot that sets it, a person Dispatch answers with no deadline; every other place
-// serves them as it serves anyone.
+// what a failure names it, the line of main.go its control deletes, and the probe through the
+// binary.
 type holdPlace struct {
-	name     string
-	wiring   string
-	gated    bool
-	deadline bool
-	probe    func(r *holdRig, t *testing.T, p *holdPerson) holdAnswer
+	name   string
+	wiring string
+	probe  func(r *holdRig, t *testing.T, p *holdPerson) holdAnswer
 }
 
-// holdPlaces is every place a wiring line of the hold in main reaches: each place main hands the
-// gate to. A wiring line of the hold that
-// main gains is one more row: the place, the line, whether it hands the place the gate, and a
-// probe that reads the place through the binary; a setting that line reads goes in holdRig.env.
+// holdPlaces lists every place main hands the gate to.
 func holdPlaces() []holdPlace {
 	return []holdPlace{
-		{name: "a session route (POST /v1/grants/{id}/values)", wiring: "api.Deps's Hold: holdGate", gated: true, probe: (*holdRig).readGrantValues},
-		{name: "a launcher route (POST /v1/enrollments)", wiring: "api.Deps's Hold: holdGate", gated: true, probe: (*holdRig).enrolUnderTheLogin},
-		{name: "a token exchange (the machine login's token traded for a session's)", wiring: "exchangeConfig.Hold = holdGate", gated: true, probe: (*holdRig).tradeTheMachineToken},
-		{name: "a device-code redemption", wiring: "exchangeConfig.Hold = holdGate", gated: true, probe: (*holdRig).redeemADeviceCode},
-		{name: "introspection (POST /v1/oauth/introspect as Dispatch)", wiring: "exchangeConfig.Hold = holdGate", gated: true, probe: (*holdRig).introspectTheSessionToken},
-		{name: "an approval-page decision", wiring: "approval.Config's Hold: holdGate", gated: true, probe: (*holdRig).decideOnThePage},
-		{name: "an airlock request", wiring: "proxy.Options's Hold: holdGate", gated: true, probe: (*holdRig).askThroughTheAirlock},
-		{name: "a device-code redemption of a person Dispatch answers with no deadline", wiring: "hold.Config's RequireDeadline: cfg.HoldRequiresDeadline", deadline: true, probe: (*holdRig).redeemWithNoDeadline},
+		{name: "a session route (POST /v1/grants/{id}/values)", wiring: "api.Deps's Hold: holdGate", probe: (*holdRig).readGrantValues},
+		{name: "a launcher route (POST /v1/enrollments)", wiring: "api.Deps's Hold: holdGate", probe: (*holdRig).enrolUnderTheLogin},
+		{name: "a token exchange (the machine login's token traded for a session's)", wiring: "exchangeConfig.Hold = holdGate", probe: (*holdRig).tradeTheMachineToken},
+		{name: "a device-code redemption", wiring: "exchangeConfig.Hold = holdGate", probe: (*holdRig).redeemADeviceCode},
+		{name: "introspection (POST /v1/oauth/introspect as Dispatch)", wiring: "exchangeConfig.Hold = holdGate", probe: (*holdRig).introspectTheSessionToken},
+		{name: "an approval-page decision", wiring: "approval.Config's Hold: holdGate", probe: (*holdRig).decideOnThePage},
+		{name: "an airlock request", wiring: "proxy.Options's Hold: holdGate", probe: (*holdRig).askThroughTheAirlock},
 	}
 }
 
@@ -138,28 +125,25 @@ type holdUpstream struct {
 
 // holdRig is the broker binary on one database behind one public URL, booted again whenever a row
 // needs another setting, with a Dispatch stand-in, a sign-in provider, the service behind the
-// airlock, and the clients every probe reaches it through. requireDeadline is whether the boots
-// with the hold on set BROKER_HOLD_REQUIRES_DEADLINE, as an IAP deployment's broker does. profiles
-// is the profiles file every boot serves, at generation; booted is the last boot's other settings.
+// airlock, and the clients every probe reaches it through. Each boot serves profiles at generation.
 type holdRig struct {
-	f               approvalFixture
-	databaseURL     string
-	public          *front
-	frontAddr       string
-	dispatch        *projectaccesstest.Server
-	accessFile      string
-	airlock         []string
-	profiles        string
-	generation      int64
-	booted          []string
-	upstream        *holdUpstream
-	client          *ciphertest.Client
-	pods            podclient.Pods
-	launcher        podclient.Launcher
-	broker          *brokerProcess
-	proxyAddr       string
-	made            int
-	requireDeadline bool
+	f           approvalFixture
+	databaseURL string
+	public      *front
+	frontAddr   string
+	dispatch    *projectaccesstest.Server
+	accessFile  string
+	airlock     []string
+	profiles    string
+	generation  int64
+	booted      []string
+	upstream    *holdUpstream
+	client      *ciphertest.Client
+	pods        podclient.Pods
+	launcher    podclient.Launcher
+	broker      *brokerProcess
+	proxyAddr   string
+	made        int
 }
 
 // newHoldRig writes the four secrets the two people own and the profiles that serve the two behind
@@ -216,7 +200,7 @@ func newHoldRig(t *testing.T) *holdRig {
 // machine-login page that turns the device grant on, the airlock, a lease and an access token
 // that outlive the whole run, a token exchange whose entries name each person once, and, for a
 // boot with the hold on, the Dispatch stand-in as BROKER_PROJECT_ACCESS_URL and the file holding
-// the one bearer it takes, beside BROKER_HOLD_REQUIRES_DEADLINE where the rig requires a deadline.
+// the one bearer it takes.
 func (r *holdRig) env(holdOn bool) []string {
 	env := append(r.f.baseEnv(r.databaseURL, r.public.URL), r.f.signInEnv()...)
 	env = append(env, r.airlock...)
@@ -230,16 +214,13 @@ func (r *holdRig) env(holdOn bool) []string {
 	if holdOn {
 		env = append(env, "BROKER_PROJECT_ACCESS_URL="+r.dispatch.URL, "BROKER_PROJECT_ACCESS_TOKEN_FILE="+r.accessFile)
 	}
-	if holdOn && r.requireDeadline {
-		env = append(env, "BROKER_HOLD_REQUIRES_DEADLINE=true")
-	}
 	return env
 }
 
 // boot stops the broker serving now, if there is one, and starts the binary again on the same
 // database behind the same public URL, so every credential, record and sign-in an earlier boot
 // made is one this boot reads. A boot whose settings differ from the last one's, the hold turned
-// on or off or its deadline rule set, changes the policy configuration the committed head holds, so
+// on or off, changes the policy configuration the committed head holds, so
 // it serves the rig's profiles at the next profile generation, as a deployment's must; a boot of the
 // same settings serves them at the last one's. It fails t unless the boot log says whether the hold
 // is on: with BROKER_PROJECT_ACCESS_URL unset, the line saying the hold is off and why; with it set,
@@ -331,12 +312,8 @@ func (r *holdRig) pendingRecord(t *testing.T, p *holdPerson) string {
 
 // heldText is the broker's refusal of a held person's credential, naming person: the text of the
 // API's 403 MEMBERSHIP_HELD, of the token endpoint's membership_held, of the airlock's 403 and of
-// the approval page's refusal, which ends it with a full stop. A broker that requires a deadline
-// is an IAP deployment's, where the Workspace Directory, not a sign-in, ends a hold, and says so.
+// the approval page's refusal, which ends it with a full stop.
 func (r *holdRig) heldText(person string) string {
-	if r.requireDeadline {
-		return "Google's Workspace Directory no longer confirms " + person + "; their credentials work again once it does"
-	}
 	return person + "'s credentials are held by Dispatch; they work again when " + person +
 		" signs in to Dispatch, or when Dispatch can confirm " + person + " with Google again"
 }
@@ -414,33 +391,6 @@ func (r *holdRig) redeemADeviceCode(t *testing.T, p *holdPerson) holdAnswer {
 	return holdAnswer{answeredNeither, said}
 }
 
-// redeemWithNoDeadline is a new machine login of a colleague of p's whom Dispatch answers not
-// held and with no deadline (not_held_until), as a Dispatch outside IAP answers everyone: its
-// device authorization, the colleague's approval as Dispatch relays it, and the redemption of its
-// device code, which asks the hold. A broker that requires a deadline refuses the redemption
-// server_error, saying Dispatch's answer names none; every other broker serves it.
-func (r *holdRig) redeemWithNoDeadline(t *testing.T, p *holdPerson) holdAnswer {
-	t.Helper()
-	colleague := p.local() + "-unconfirmed@example.com"
-	key := ciphertest.NewSigningKey(t)
-	authorization := r.client.DeviceLogin(t, key, colleague, r.name(p, "box"))
-	r.client.ApproveMachineLogin(t, colleague, authorization.UserCode)
-	token, err := r.client.DeviceToken(t, key, authorization)
-	if err == nil && token.AccessToken != "" {
-		return holdAnswer{answeredServed, "the redemption of " + colleague + "'s machine login answered a token pair"}
-	}
-	var refused *oauth2.RetrieveError
-	if !errors.As(err, &refused) {
-		return holdAnswer{answeredNeither, fmt.Sprintf("the redemption of %s's machine login answered %v", colleague, err)}
-	}
-	said := fmt.Sprintf("the redemption of %s's machine login answered %d %s %q", colleague, refused.Response.StatusCode, refused.ErrorCode, refused.ErrorDescription)
-	if refused.Response.StatusCode == http.StatusInternalServerError && refused.ErrorCode == "server_error" &&
-		strings.Contains(refused.ErrorDescription, "whether Dispatch holds "+colleague+" cannot be read: Dispatch's answer that they are not held names no deadline, which this broker requires") {
-		return holdAnswer{answeredUncheckable, said}
-	}
-	return holdAnswer{answeredNeither, said}
-}
-
 // introspectTheSessionToken is Dispatch reading back the token the first boot's trade minted for
 // p: held when the answer is active and held, served when it is active and not held.
 func (r *holdRig) introspectTheSessionToken(t *testing.T, p *holdPerson) holdAnswer {
@@ -508,18 +458,12 @@ func (r *holdRig) askThroughTheAirlock(t *testing.T, p *holdPerson) holdAnswer {
 }
 
 // expectAtEachPlace drives every place for p through the broker booted now and fails t, naming the
-// place and the line of main that wires it, at each that does not answer as it should: held where
-// the line hands the place the gate and the broker holds p, refused as uncheckable at the deadline
-// rule's place where the broker requires a deadline, served everywhere else. holdsThem says whether
-// the broker booted now holds p, and while what is true of this boot.
+// place and its wiring line, if it serves the person while held or refuses them while not held.
 func (r *holdRig) expectAtEachPlace(t *testing.T, while string, p *holdPerson, holdsThem bool) {
 	t.Helper()
 	for _, place := range holdPlaces() {
 		want := answeredServed
-		switch {
-		case place.deadline && r.requireDeadline:
-			want = answeredUncheckable
-		case holdsThem && place.gated:
+		if holdsThem {
 			want = answeredHeld
 		}
 		got := place.probe(r, t, p)
@@ -538,8 +482,6 @@ func verbOf(outcome string) string {
 		return "served"
 	case answeredHeld:
 		return "held"
-	case answeredUncheckable:
-		return "refused as uncheckable"
 	}
 	return "neither served nor held"
 }
@@ -550,26 +492,17 @@ func verbOf(outcome string) string {
 // approval-page decision and an airlock request, and its introspection reports her token held,
 // while bob is served at each and his token is not held. With BROKER_PROJECT_ACCESS_URL unset, the
 // same broker serves her at each, and its boot log says the hold is off.
-// With BROKER_HOLD_REQUIRES_DEADLINE set, as an IAP deployment's broker sets it, the broker refuses
-// a person Dispatch answers with no deadline as one whose hold it cannot decide, and each refusal of
-// a held person says the Workspace Directory ends the hold.
 //
-// Four boots of the binary on one database behind one public URL. The first, with the hold on and
+// Three boots of the binary on one database behind one public URL. The first, with the hold on and
 // Dispatch holding nobody, makes what ada and bob hold and finds each place serving both, which is
 // what makes the second boot's refusals the hold's. Dispatch then holds ada, and the second boot,
 // the hold on, reads every place again: ada refused, bob served. The hold is set between boots
 // because the broker keeps each person's answer for 30 seconds (projectaccess.CacheTTL), which no
 // clock of this test moves in another process; a new process asks Dispatch afresh. The third boot
 // has no BROKER_PROJECT_ACCESS_URL: Dispatch still holds ada, and the broker's database keeps the
-// held answer the second boot read, yet the broker asks nobody and serves her at each place. The
-// fourth has the hold on with BROKER_HOLD_REQUIRES_DEADLINE, and Dispatch answers bob with a
-// deadline a day ahead, as an IAP deployment's Dispatch does: ada is refused in the Directory's
-// words, bob is served, and a colleague Dispatch answers with no deadline is refused.
+// held answer the second boot read, yet the broker asks nobody and serves her at each place.
 //
-// Each place's control deletes the line of main.go that wires it (holdPlaces' wiring): a gated
-// place then serves ada at the second boot, the deadline
-// rule's place serves the colleague at the fourth, and this test fails naming that place and that
-// line.
+// If a wiring line is missing, that place serves ada at the second boot and the test names it.
 func TestTheCompiledBrokerHoldsAHeldPerson(t *testing.T) {
 	t.Parallel()
 	r := newHoldRig(t)
@@ -599,11 +532,4 @@ func TestTheCompiledBrokerHoldsAHeldPerson(t *testing.T) {
 	if calls := r.dispatch.Calls() - asked; calls != 0 {
 		t.Errorf("the broker with BROKER_PROJECT_ACCESS_URL unset asked the Dispatch stand-in %d times, want none", calls)
 	}
-
-	r.requireDeadline = true
-	r.dispatch.SetNotHeldUntil(bob, time.Now().Add(24*time.Hour))
-	r.boot(t, true)
-	const deadlineBoot = "with BROKER_HOLD_REQUIRES_DEADLINE=true and Dispatch holding ada"
-	r.expectAtEachPlace(t, deadlineBoot, heldAda, true)
-	r.expectAtEachPlace(t, deadlineBoot, servedBob, false)
 }

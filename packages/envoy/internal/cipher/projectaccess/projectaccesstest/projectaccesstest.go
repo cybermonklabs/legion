@@ -88,7 +88,7 @@ type Server struct {
 	held         map[string]bool
 	answerForms  map[string]AnswerForm
 	// until is the not_held_until the person route answers each person with while it answers them
-	// not held, as an IAP deployment's Dispatch does; a person with none is answered with none.
+	// not held. A person with none is answered with none.
 	until map[string]time.Time
 	// asOf is the as_of of the person route's last answer: each answer's is the wall clock at
 	// Postgres's microsecond, moved past the last one's when the clock has not moved, as the times
@@ -227,11 +227,8 @@ func (s *Server) AnswerAs(person string, form AnswerForm) {
 	s.answerForms[person] = form
 }
 
-// SetNotHeldUntil makes the person route answer person (a lowercase login), while it answers them
-// not held, with not_held_until, as an IAP deployment's Dispatch answers every not-held person
-// with the last active Workspace Directory answer plus 24 hours, or with as_of itself once that
-// passed; the zero time answers none again, as Dispatch does outside IAP. A held answer names no
-// deadline whatever this says, as Dispatch's names none.
+// SetNotHeldUntil sets the deadline the person route includes in a not-held answer for person.
+// Zero clears it; a held answer never names a deadline.
 func (s *Server) SetNotHeldUntil(person string, until time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -86,7 +86,7 @@ type rig struct {
 	registry *metrics.Registry
 }
 
-// rigOption is what a rig's client and gate are built with beyond newRigWith's own settings.
+// rigOption configures the rig's clocks before it builds its Dispatch client and gate.
 type rigOption func(r *rig, cfg *hold.Config)
 
 // askingOn is the rig option whose gate bounds each ask of Dispatch on ask (hold.Config.Clock), a
@@ -108,17 +108,11 @@ func callingOn(calls *clocktest.Fake) rigOption {
 }
 
 func newRig(dispatchURL string, account ciphertoken.Account, st *store.Store, options ...rigOption) *rig {
-	return newRigWith(dispatchURL, account, st, false, options...)
-}
-
-// newRigWith is newRig with the gate's RequireDeadline set as requireDeadline says, as
-// BROKER_HOLD_REQUIRES_DEADLINE sets it on an IAP deployment's broker.
-func newRigWith(dispatchURL string, account ciphertoken.Account, st *store.Store, requireDeadline bool, options ...rigOption) *rig {
 	clock := clocktest.New(rigStart)
 	logged := &logs{}
 	registry := metrics.New()
 	r := &rig{clock: clock, logs: logged, registry: registry}
-	cfg := hold.Config{Log: slog.New(logged), Metrics: registry, Now: clock.Now, RequireDeadline: requireDeadline}
+	cfg := hold.Config{Log: slog.New(logged), Metrics: registry, Now: clock.Now}
 	for _, option := range options {
 		option(r, &cfg)
 	}

@@ -13,7 +13,7 @@ var (
 	ErrDeadlinePassed = errDeadlinePassed
 )
 
-func Reason(err error) string { _, words := decode(err); return words }
+func Reason(err error) string { return kindWords(decode(err)) }
 
 // AskTimeout is the ask's own bound and ReadReserve what the ask leaves of a caller's deadline, for
 // the tests that move the gate's Config.Clock to the moment the ask's timer is armed for.
@@ -32,9 +32,4 @@ func (g *Gate) Check(ctx context.Context, person string) error {
 // CheckUntil is Check with the deadline of the not-held answer a served person was served on.
 func (g *Gate) CheckUntil(ctx context.Context, person string) (time.Time, error) {
 	return g.checkUntil(ctx, person)
-}
-
-// HeldWords is what Decide's Verdict says of person when it holds them (Verdict.HeldWords).
-func (g *Gate) HeldWords(person string) string {
-	return Verdict{Person: person, requireDeadline: g != nil && g.requireDeadline}.HeldWords()
 }

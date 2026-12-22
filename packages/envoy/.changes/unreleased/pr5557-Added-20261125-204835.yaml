@@ -10,10 +10,7 @@ body: |-
   a person it last answered held stays held and everyone else is served, with one WARN line a
   minute per person and `broker_hold_unchecked_total{last_answer}`. A Dispatch that answers with no
   `held` field, as one older than the hold does, is answered the same way, with one WARN line a
-  minute for everyone and no count. A broker that cannot tell is `503 HOLD_UNCHECKABLE`, naming one
-  of six fixed reasons. Where `BROKER_HOLD_REQUIRES_DEADLINE` is true, as on an IAP deployment's
-  broker, it serves a not-held answer only until the deadline Dispatch put on it, and refuses a
-  person of whom it keeps no answer while Dispatch cannot be asked. With
+  minute for everyone and no count. A broker that cannot tell is `503 HOLD_UNCHECKABLE`. With
   `BROKER_PROJECT_ACCESS_URL` unset the broker holds nobody and logs
   `hold of refused people state=off` at boot.
 time: 2026-11-25T20:48:35Z

@@ -255,8 +255,8 @@ type Caller struct {
 	Held bool
 	// NotHeldUntil is the broker's introspection answer's `not_held_until`
 	// (Introspection.NotHeldUntil): when its answer that Person is not held stops being good, the
-	// deadline an IAP deployment's Dispatch put on it. The zero time for an answer naming none, a
-	// held one and every answer outside IAP. The Verifier keeps a not-held answer no later than
+	// optional deadline Dispatch put on it. The zero time means there is no deadline. The Verifier
+	// keeps a not-held answer no later than
 	// it, and the Envoy listener refuses a not-held caller as unavailable once it is not after the
 	// Verifier's clock (Verifier.Lapsed); Dispatch does not read it yet.
 	NotHeldUntil time.Time
@@ -520,8 +520,8 @@ func (v *Verifier) Live(ctx context.Context, r *http.Request) (Caller, error) {
 }
 
 // Lapsed reports whether caller, a Caller this verifier answered, is not held and its NotHeldUntil
-// is set and not after this verifier's clock: the deadline an IAP deployment's Dispatch put on its
-// answer that the person is not held has passed, so whether they may still act cannot be read,
+// is set and not after this verifier's clock: the deadline on the not-held answer has passed,
+// so whether the person may still act cannot be read,
 // and each reader refuses the caller as unavailable rather than serving it. A held caller is never
 // lapsed: it is refused as held. The verifier's clock is the one its cache keeps the answer by, so
 // a kept answer and a fresh one are judged alike.
