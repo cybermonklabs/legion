@@ -13,9 +13,16 @@
 -- converted. A claim a release stopped is left a plain suspension by the daemon: nothing else would
 -- ever start it, and a person's or the controller's status change, or the resume of a pause that
 -- stopped it, is what brings it back. The outbox rows of the release's role stop and of a release's
--- resume are deleted, and so is the mark of every idle release in flight, since no executor of
--- this release runs them. A waiting workspace check loses its all-heads member, which this release
--- neither makes nor decodes, and runs as the ordinary read.
+-- resume are deleted, since no executor of this release runs them. The mark of an idle release in
+-- flight is deleted where its teardown neither committed (issue_releases.committed) nor recorded
+-- the release (no pod_releases row names it): that release took no pod, its workspace check and
+-- its teardown then finish without acting (store.ReleaseOver), and the pod stands. A mark whose
+-- teardown committed or recorded the release is kept, with its queued teardown row: the runtime
+-- may have taken the pod already, and this release's teardown (internal/daemon's releaseIssue),
+-- which acts on such a mark whatever rule wrote it, finishes the release, records it once and
+-- clears the mark, while every start of the issue waits for it (record's outboxInOrder). A waiting
+-- workspace check loses its all-heads member, which this release neither makes nor decodes, and
+-- runs as the ordinary read.
 --
 -- The release before reads and writes every table and column this drops, and the ways back of the
 -- migrations under this one read some of them (20261208231848_step_run_waits rewrites pod_resumes'
@@ -28,7 +35,9 @@
 -- the dropped columns back with their defaults, and deletes this migration's version row, so a roll
 -- forward runs this file again. pod_wake_marks stays gone: 20261105183200 dropped it, and nothing
 -- since reads it. The rows this deleted, and the claims it moved to the daemon's suspension, do not
--- come back: that release resumes a claim the daemon suspended by its own rule. Each statement runs
+-- come back: that release resumes a claim the daemon suspended by its own rule. A mark this kept
+-- stands with no wake row and no suspended claims, the columns' defaults, and that release's
+-- teardown, which acts on a committed or recorded mark first, finishes it. Each statement runs
 -- again with no error.
 --
 -- begin;
@@ -133,7 +142,8 @@ alter table claims add constraint claims_suspended_by_check
 delete from outbox where kind = 'supervise' and payload->>'op' = 'release';
 delete from outbox where kind = 'supervise' and (payload ? 'releaseResume');
 update outbox set payload = payload - 'allHeads' where kind = 'issue_bundle' and (payload ? 'allHeads');
-delete from issue_releases where kind <> 'unowned';
+delete from issue_releases m where m.kind <> 'unowned' and not m.committed
+  and not exists (select 1 from pod_releases p where p.issue_release_id = m.id);
 
 alter table issue_releases drop column if exists wake_row, drop column if exists suspended;
 alter table pod_replacements drop column if exists pause_hold_id;
