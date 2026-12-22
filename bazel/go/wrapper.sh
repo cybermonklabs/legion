@@ -110,7 +110,7 @@ if [ -n "$shards" ]; then
 fi
 
 if [ -n "${LEGION_DEADLINE_END:-}" ]; then
-  left=$((LEGION_DEADLINE_END - $(date +%s) - 1))
+  left=$((LEGION_DEADLINE_END - $(date +%s) - 2))
   export TEST_TIMEOUT=$((left > 0 ? left : 1))
 fi
 

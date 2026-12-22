@@ -52,7 +52,7 @@ fi
 lead=5
 budget=$((seconds > lead ? seconds - lead : 1))
 export TEST_TIMEOUT=$budget
-LEGION_DEADLINE_END=$(($(date +%s) + budget))
+LEGION_DEADLINE_END=$(($(date +%s) + budget + 1))
 export LEGION_DEADLINE_END
 
 start=$SECONDS
