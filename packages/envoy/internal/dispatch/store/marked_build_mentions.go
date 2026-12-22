@@ -3,6 +3,7 @@ package store
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -39,24 +40,26 @@ const releaseFirst = "the previous release does not list the index as no longer 
 
 // MarkedBuildRefusals is the rule that keeps later migrations off a marked build's index. It reads
 // each marked build of set with libpg_query (pgmigrate.ParseTree): its index, its table, whether it
-// is unique, and each column its key, include list and predicate name. For each migration after a
-// build but the four landed drops (laterMigrationExceptions) it refuses, whatever the lists hold:
-// a name token equal to the build's index (pgmigrate.ScanSQL, so neither a string nor a comment) in
-// the migration's text, in each do body, function body, execute literal and execute format template
-// in it, and in the body of each function it calls that an earlier migration defines
-// (pgmigrate.DefinedBelow, followed by pgmigrate.FollowCalls); a statement the statement reader
-// cannot read, a call it cannot follow, and an execute template's placeholder where an index or a
-// table is named or where the column of a drop or rename of a column of the build's table is; and,
-// for a unique build, an insert … on conflict on its table that names no target, and one whose
-// target is its key or a foreign key that references its key where no primary key or unique
-// constraint has that key at that statement, nor a unique index of a migration that is not marked
-// whose key no marked build declares (uniqueKeys.holds), since PostgreSQL takes no index that is
-// not valid as an arbiter or a foreign key's target. It refuses, unless noLongerOwed holds the
-// index, each rename or schema move of the build's table whatever the statement calls the
-// relation, each rename or drop of a column the build names, and a table made under the table's
-// name, created or renamed to it, after a statement that dropped it. It also refuses each entry of
-// retired that a marked build declares, unless noLongerOwed holds it. Each refusal names the
-// migration and its line, or the retired list, and the index.
+// is unique, and each column its key, include list and predicate name. A relation's name is
+// public's, since the guard and CheckAdded refuse a relation of another schema, a temporary one and
+// a change of search_path at any size. For each migration after a build but the four landed drops
+// (laterMigrationExceptions) it refuses, whatever the lists hold: a name token equal to the build's
+// index (pgmigrate.ScanSQL, so neither a string nor a comment) in the migration's text, in each do
+// body, function body, execute literal and execute format template in it, and in the body of each
+// function it calls that an earlier migration defines (pgmigrate.DefinedBelow, followed by
+// pgmigrate.FollowCalls); a statement the statement reader cannot read, a call it cannot follow,
+// and an execute template's placeholder where an index or a table is named or where the column of a
+// drop or rename of a column of the build's table is; and, for a unique build, an insert … on
+// conflict on its table, or on a view the set defines that may reach it (views.reached), that names
+// no target, and one whose target is its key, or a foreign key that references its key, unless a
+// unique key that PostgreSQL takes while the build is owed holds that key at that statement
+// (uniqueKeys.holds), since PostgreSQL takes no index that is not valid as an arbiter or a foreign
+// key's target. It refuses, unless noLongerOwed holds the index, each rename or schema move of the
+// build's table whatever the statement calls the relation, each rename or drop of a column the
+// build names, and a table made under the table's name, created or renamed to it, after a statement
+// that dropped it. It also refuses each entry of retired that a marked build declares, unless
+// noLongerOwed holds it. Each refusal names the migration and its line, or the retired list, and
+// the index.
 func MarkedBuildRefusals(set []pgmigrate.Migration, retired, noLongerOwed []string) []string {
 	builds, findings, refusals := readLaterMigrations(set)
 	for _, f := range findings {
@@ -147,15 +150,16 @@ func readLaterMigrations(set []pgmigrate.Migration) (builds []*markedBuild, find
 	}
 	dropped := map[*markedBuild]bool{}
 	var keys uniqueKeys
+	defined := views{}
 	for i, m := range ordered {
 		reading := readings[i]
+		j := judge{migration: m, builds: builds, dropped: dropped, calls: &calls, keys: &keys, views: defined}
 		if len(builds) > 0 && !laterMigrationExceptions[m.Version] {
-			j := judge{migration: m, builds: builds, dropped: dropped, calls: &calls, keys: &keys}
 			j.read(reading)
 			findings = append(findings, j.findings...)
 		} else {
 			for _, s := range reading.statements {
-				keys.apply(s.keys, m.NonTransactional)
+				j.past(s)
 			}
 		}
 		if !m.NonTransactional {
@@ -215,6 +219,7 @@ type judge struct {
 	dropped   map[*markedBuild]bool // the builds whose table a statement since the build dropped
 	calls     *callLookup
 	keys      *uniqueKeys // the keys a foreign key may reference, as the statements so far leave them
+	views     views       // the views the statements so far leave
 	findings  []laterFinding
 }
 
@@ -253,8 +258,14 @@ func (j *judge) read(reading *migrationReading) {
 		for _, problem := range problems {
 			j.cannotTell(s.line, problem)
 		}
-		j.keys.apply(s.keys, j.migration.NonTransactional)
+		j.past(s)
 	}
+}
+
+// past moves the keys and the views past s.
+func (j *judge) past(s statementReading) {
+	j.keys.apply(s.keys, j.migration.NonTransactional)
+	j.views.apply(s.views)
 }
 
 // follow reads the body of each function calls names that a migration before this one defines,
@@ -314,13 +325,13 @@ func (j *judge) part(scan textScan, base int, fixed bool) {
 // form judges f against b: what it does to b's index, and whether a list of indexes no longer owed
 // admits it; ok is false for a form that leaves b's index alone.
 func (j *judge) form(f form, b *markedBuild) (text string, listed, ok bool) {
-	on := sameTable(f.relation, b.table)
+	on := f.relation.Same(b.table)
 	switch f.kind {
 	case moveForm:
 		switch {
 		case on:
 			return fmt.Sprintf("it renames or moves %s, the table of the index %s", relationText(f.relation), b.described()), true, true
-		case j.dropped[b] && sameTable(f.to, b.table):
+		case j.dropped[b] && f.to.Same(b.table):
 			return remade(f.to, b), true, true
 		}
 	case renameColumnForm, dropColumnForm:
@@ -343,12 +354,24 @@ func (j *judge) form(f form, b *markedBuild) (text string, listed, ok bool) {
 			return remade(f.relation, b), true, true
 		}
 	case upsertForm:
-		switch {
-		case on && b.unique && f.anyTarget:
-			return "its insert … on conflict relies on the unique index " + b.described() + reliesOnValid, false, true
-		case on && b.unique && covers(f.columns, b.key) && !j.keys.holds(f.relation, f.columns, j.builds):
-			return fmt.Sprintf("its insert … on conflict (%s) on %s has a target only the unique index %s covers: PostgreSQL infers no arbiter from an index that is not valid, so the statement fails (SQLSTATE 42P10) while the index is owed, and a store task runs it once the index is valid, never a migration",
-				strings.Join(f.columns, ", "), relationText(f.relation), b.described()), false, true
+		if !b.unique {
+			break
+		}
+		for _, r := range j.views.reached(reach{table: f.relation, columns: f.columns, anyTarget: f.anyTarget}, map[pgmigrate.RelationName]bool{}) {
+			if !r.table.Same(b.table) {
+				continue
+			}
+			into := relationText(f.relation)
+			if r.table != f.relation {
+				into = fmt.Sprintf("the view %s, which may reach %s,", into, relationText(r.table))
+			}
+			switch {
+			case r.anyTarget:
+				return fmt.Sprintf("its insert … on conflict on %s relies on the unique index %s%s", into, b.described(), reliesOnValid), false, true
+			case covers(r.columns, b.key) && !j.keys.holds(r.table, r.columns, j.builds):
+				return fmt.Sprintf("its insert … on conflict (%s) on %s has a target only the unique index %s covers: PostgreSQL infers no arbiter from an index that is not valid, so the statement fails (SQLSTATE 42P10) while the index is owed, and a store task runs it once the index is valid, never a migration",
+					strings.Join(f.columns, ", "), into, b.described()), false, true
+			}
 		}
 	case referenceForm:
 		if on && b.unique && covers(f.columns, b.key) && !j.keys.holds(f.relation, f.columns, j.builds) {
@@ -366,10 +389,104 @@ func remade(table pgmigrate.RelationName, b *markedBuild) string {
 	return fmt.Sprintf("it makes a table %s again after a statement dropped it, and the index %s would then be owed on a table no build declared it for", relationText(table), b.described())
 }
 
-// sameTable says whether name, as a migration writes it, may be table: the same name, and the same
-// schema where both name one, since the search path decides an unqualified name.
-func sameTable(name, table pgmigrate.RelationName) bool {
-	return name.Name != "" && name.Name == table.Name && (name.Schema == "" || table.Schema == "" || name.Schema == table.Schema)
+// views is the views a set's statements have defined so far, by name.
+type views map[pgmigrate.RelationName]view
+
+// view is a view as an insert into it reaches a table. A view whose query selects from one
+// relation, with no set operation and no with, reaches that relation (table): each of its own
+// columns reads the columns of table its expression names (columns, nil where the rule cannot tell),
+// and, where rest says so, a column it does not list is table's own of that name. Any other view
+// may reach each relation its query names (others).
+type view struct {
+	table   pgmigrate.RelationName
+	columns map[string][]string
+	rest    bool
+	others  []pgmigrate.RelationName
+}
+
+// reach is a relation an insert … on conflict may write, with its conflict target's columns there,
+// or anyTarget where it names none or the rule cannot tell which columns of the relation it names.
+type reach struct {
+	table     pgmigrate.RelationName
+	columns   []string
+	anyTarget bool
+}
+
+// reached is each relation an insert … on conflict into r.table may write: r itself where no view
+// of vs bears its name, else each relation the view reaches, through each view it reaches in turn,
+// since PostgreSQL infers an updatable view's arbiter on the view's table. path holds the views the
+// walk stands in, so a cycle of names ends.
+func (vs views) reached(r reach, path map[pgmigrate.RelationName]bool) []reach {
+	v, ok := vs[r.table]
+	if !ok || path[r.table] {
+		return []reach{r}
+	}
+	path[r.table] = true
+	defer delete(path, r.table)
+	if !v.table.Known() {
+		var all []reach
+		for _, other := range v.others {
+			all = append(all, vs.reached(reach{table: other, anyTarget: true}, path)...)
+		}
+		return all
+	}
+	next := reach{table: v.table, anyTarget: r.anyTarget}
+	if !r.anyTarget {
+		next.columns, ok = v.read(r.columns)
+		next.anyTarget = !ok
+	}
+	return vs.reached(next, path)
+}
+
+// read is the columns of v's table that v's columns names read, or false where the rule cannot tell
+// for one of them.
+func (v view) read(names []string) ([]string, bool) {
+	if v.columns == nil {
+		return nil, false
+	}
+	var read []string
+	for _, name := range names {
+		switch columns, ok := v.columns[name]; {
+		case ok:
+			read = append(read, columns...)
+		case v.rest:
+			read = append(read, name)
+		default:
+			return nil, false
+		}
+	}
+	return read, true
+}
+
+// viewChange is what a statement does to a name that may be a view's: it defines or replaces a
+// view under name (defined), drops the view (gone), renames the relation (to), or renames a column
+// of it (column).
+type viewChange struct {
+	name    pgmigrate.RelationName
+	defined *view
+	gone    bool
+	to      pgmigrate.RelationName
+	column  bool
+}
+
+// apply moves vs past a statement whose changes are changes.
+func (vs views) apply(changes []viewChange) {
+	for _, c := range changes {
+		v, known := vs[c.name]
+		switch {
+		case c.defined != nil:
+			vs[c.name] = *c.defined
+		case !known:
+		case c.gone:
+			delete(vs, c.name)
+		case c.to.Known():
+			delete(vs, c.name)
+			vs[c.to] = v
+		case c.column:
+			v.columns = nil
+			vs[c.name] = v
+		}
+	}
 }
 
 // covers says whether names holds every column of a non-empty key.
@@ -503,6 +620,7 @@ type statementReading struct {
 	problems []string // why the statement reader leaves the rule unable to tell what it changes
 	calls    []pgmigrate.RelationName
 	keys     keyChange
+	views    []viewChange
 }
 
 // uniqueKey is a key PostgreSQL takes as a foreign key's target once its statement has run: a
@@ -512,6 +630,7 @@ type uniqueKey struct {
 	table   pgmigrate.RelationName
 	columns []string // sorted
 	index   string   // the index's name, for a unique index
+	created bool     // written in its table's own create table
 }
 
 // keyChange is what one statement does to the unique keys: the keys its own text adds, and each
@@ -537,24 +656,25 @@ func (k *uniqueKeys) apply(c keyChange, marked bool) {
 		return
 	}
 	*k = slices.DeleteFunc(*k, func(key uniqueKey) bool {
-		return slices.ContainsFunc(c.tables, func(table pgmigrate.RelationName) bool { return sameTable(table, key.table) }) ||
+		return slices.ContainsFunc(c.tables, func(table pgmigrate.RelationName) bool { return table.Same(key.table) }) ||
 			key.index != "" && slices.Contains(c.indexes, key.index)
 	})
 }
 
-// holds says whether a key of table is columns, in any order, that no build of builds declares: a
-// marked unique build's key stays that build's whatever plain unique build of the set holds it,
-// before or after the build, since the guard can refuse the plain build and a superseded entry
-// then leaves only the marked one. A primary key or a unique constraint of the key still counts.
+// holds says whether a unique key of table is columns, in any order, that PostgreSQL takes as an
+// arbiter or a foreign key's target while each build of builds is owed. A key that a marked unique
+// build declares stays that build's whatever other unique key of the set also holds it, before or
+// after the build, a waived plain unique build, unique constraint or primary key included: the
+// guard can refuse that other key on a large table, and a superseded entry then leaves only the
+// marked build. Only a primary key or unique constraint written in its table's own create table
+// holds such a key, since the guard refuses no create table.
 func (k uniqueKeys) holds(table pgmigrate.RelationName, columns []string, builds []*markedBuild) bool {
 	sorted := slices.Sorted(slices.Values(columns))
-	declared := func(key uniqueKey) bool {
-		return key.index != "" && slices.ContainsFunc(builds, func(b *markedBuild) bool {
-			return b.unique && sameTable(b.table, key.table) && slices.Equal(slices.Sorted(slices.Values(b.key)), key.columns)
-		})
-	}
+	declared := slices.ContainsFunc(builds, func(b *markedBuild) bool {
+		return b.unique && b.table.Same(table) && slices.Equal(slices.Sorted(slices.Values(b.key)), sorted)
+	})
 	return slices.ContainsFunc(k, func(key uniqueKey) bool {
-		return key.table == table && slices.Equal(key.columns, sorted) && !declared(key)
+		return key.table == table && slices.Equal(key.columns, sorted) && (key.created || !declared)
 	})
 }
 
@@ -601,6 +721,9 @@ func keyChangeOf(stmt *pg_query.Node, statements []pgmigrate.Statement) keyChang
 				} else {
 					constraint(rv, elt, "")
 				}
+			}
+			for i := range c.added {
+				c.added[i].created = true
 			}
 		}
 	case *pg_query.Node_AlterTableStmt:
@@ -702,6 +825,7 @@ func readMigration(sql string) *migrationReading {
 			}
 		}
 		s.keys = keyChangeOf(raw.GetStmt(), statements)
+		s.views = viewChangesOf(raw.GetStmt())
 		if err == nil {
 			if s.calls, err = pgmigrate.CalledNames(text); err != nil {
 				s.problems = append(s.problems, fmt.Sprintf("the statement reader cannot read its calls (%v)", err))
@@ -754,11 +878,7 @@ func buildOf(stmt *pg_query.IndexStmt) *markedBuild {
 
 // columnsOf adds to into the column each ColumnRef within node names.
 func columnsOf(node *pg_query.Node, into map[string]bool) {
-	if node == nil {
-		return
-	}
-	var visit func(protoreflect.Message)
-	visit = func(m protoreflect.Message) {
+	walk(node, func(m protoreflect.Message) {
 		if ref, ok := m.Interface().(*pg_query.ColumnRef); ok {
 			if fields := ref.GetFields(); len(fields) > 0 {
 				if name := fields[len(fields)-1].GetString_().GetSval(); name != "" {
@@ -766,6 +886,28 @@ func columnsOf(node *pg_query.Node, into map[string]bool) {
 				}
 			}
 		}
+	})
+}
+
+// relationsWithin is each relation a RangeVar within node names.
+func relationsWithin(node *pg_query.Node) []pgmigrate.RelationName {
+	var names []pgmigrate.RelationName
+	walk(node, func(m protoreflect.Message) {
+		if rv, ok := m.Interface().(*pg_query.RangeVar); ok {
+			names = append(names, rangeRelation(rv))
+		}
+	})
+	return names
+}
+
+// walk calls each with node's message and with every message within it.
+func walk(node *pg_query.Node, each func(protoreflect.Message)) {
+	if node == nil {
+		return
+	}
+	var visit func(protoreflect.Message)
+	visit = func(m protoreflect.Message) {
+		each(m)
 		m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
 			switch {
 			case fd.IsList() && fd.Message() != nil:
@@ -779,6 +921,99 @@ func columnsOf(node *pg_query.Node, into map[string]bool) {
 		})
 	}
 	visit(node.ProtoReflect())
+}
+
+// viewChangesOf reads what stmt does to the views a set defines: a create view, a drop view, and a
+// rename of a relation or of a column of one, which PostgreSQL makes whatever the statement calls
+// the relation. The guard and CheckAdded refuse a view's definition, drop or rename in a body or an
+// execute at any size, so only a top-level statement changes a view.
+func viewChangesOf(stmt *pg_query.Node) []viewChange {
+	switch n := stmt.GetNode().(type) {
+	case *pg_query.Node_ViewStmt:
+		v := viewOf(n.ViewStmt)
+		return []viewChange{{name: rangeRelation(n.ViewStmt.GetView()), defined: &v}}
+	case *pg_query.Node_DropStmt:
+		if n.DropStmt.GetRemoveType() != pg_query.ObjectType_OBJECT_VIEW {
+			return nil
+		}
+		var changes []viewChange
+		for _, object := range n.DropStmt.GetObjects() {
+			changes = append(changes, viewChange{name: listRelation(object), gone: true})
+		}
+		return changes
+	case *pg_query.Node_RenameStmt:
+		s := n.RenameStmt
+		if s.GetRelation() == nil {
+			return nil
+		}
+		name := rangeRelation(s.GetRelation())
+		switch s.GetRenameType() {
+		case pg_query.ObjectType_OBJECT_COLUMN:
+			return []viewChange{{name: name, column: true}}
+		case pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_VIEW, pg_query.ObjectType_OBJECT_MATVIEW,
+			pg_query.ObjectType_OBJECT_FOREIGN_TABLE, pg_query.ObjectType_OBJECT_INDEX, pg_query.ObjectType_OBJECT_SEQUENCE:
+			return []viewChange{{name: name, to: pgmigrate.RelationName{Schema: name.Schema, Name: s.GetNewname()}}}
+		}
+	}
+	return nil
+}
+
+// viewOf reads a view's query as an insert into the view reaches a table (view). A view that lists
+// its own column names and selects * leaves its columns unknown: which of the table's columns each
+// name takes depends on the table's column order.
+func viewOf(stmt *pg_query.ViewStmt) view {
+	sel := stmt.GetQuery().GetSelectStmt()
+	from := sel.GetFromClause()
+	if sel.GetOp() != pg_query.SetOperation_SETOP_NONE || sel.GetWithClause() != nil || len(from) != 1 || from[0].GetRangeVar() == nil {
+		return view{others: relationsWithin(stmt.GetQuery())}
+	}
+	v := view{table: rangeRelation(from[0].GetRangeVar()), columns: map[string][]string{}}
+	aliases := stmt.GetAliases()
+	star, unnamed := false, false
+	for k, target := range sel.GetTargetList() {
+		value := target.GetResTarget().GetVal()
+		fields := value.GetColumnRef().GetFields()
+		name := target.GetResTarget().GetName()
+		switch {
+		case len(fields) > 0 && fields[len(fields)-1].GetAStar() != nil:
+			if len(aliases) > 0 {
+				return view{table: v.table}
+			}
+			star = true
+			continue
+		case k < len(aliases):
+			name = aliases[k].GetString_().GetSval()
+		case name == "" && len(fields) > 0:
+			name = fields[len(fields)-1].GetString_().GetSval()
+		}
+		if name == "" {
+			unnamed = true
+			continue
+		}
+		read := map[string]bool{}
+		columnsOf(value, read)
+		v.columns[name] = slices.Sorted(maps.Keys(read))
+	}
+	// PostgreSQL names an expression with no alias by rules of its own, so a name the view does not
+	// list may be such an expression's rather than the table's.
+	v.rest = star && !unnamed
+	return v
+}
+
+// listRelation is the relation a drop statement's object names, as rangeRelation reads one.
+func listRelation(object *pg_query.Node) pgmigrate.RelationName {
+	var parts []string
+	for _, item := range object.GetList().GetItems() {
+		parts = append(parts, item.GetString_().GetSval())
+	}
+	var name pgmigrate.RelationName
+	if len(parts) > 0 {
+		name.Name = parts[len(parts)-1]
+	}
+	if len(parts) > 1 && parts[len(parts)-2] != "public" {
+		name.Schema = parts[len(parts)-2]
+	}
+	return name
 }
 
 // textScan is what the rules read of a text with PostgreSQL's scanner (pgmigrate.ScanSQL), each
