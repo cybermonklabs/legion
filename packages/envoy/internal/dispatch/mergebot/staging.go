@@ -277,20 +277,6 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 	return false, ErrStagingHalfSelectionBudget
 }
 
-// freshHeadDrop is the drop a fresh read of m's pull request, current or err, makes of a half's
-// beyond-size member it does not keep: a failed read, or one that found no head, with that
-// failure, and a new head with the old and new heads. One that closed or merged makes none.
-func freshHeadDrop(m Member, current StagingPullFact, err error) (StagingDrop, bool) {
-	switch {
-	case err != nil:
-		return StagingDrop{Member: m, Cause: fmt.Sprintf("the merge bot could not read #%d: %v", m.Number, err)}, true
-	case !current.Known:
-		return StagingDrop{Member: m, Cause: fmt.Sprintf("the merge bot's read of #%d found no head", m.Number)}, true
-	case current.State.Closed || current.State.Merged:
-		return StagingDrop{}, false
-	}
-	return StagingDrop{Member: m, Cause: movedCause(m.Head, current.State.Head)}, true
-}
 func memberNumber(members []Member, number int) (Member, bool) {
 	for _, m := range members {
 		if m.Number == number {

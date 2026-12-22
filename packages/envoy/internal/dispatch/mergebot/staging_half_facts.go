@@ -34,23 +34,6 @@ func StagingHalfObsolete(members []Member, facts []StagingPullFact) bool {
 	return true
 }
 
-// RetiredStagingHalfDrops is the drop of each member of an obsolete half (StagingHalfObsolete)
-// whose fact shows a new head, with its old and new heads. A member that closed or merged left no
-// staging of the bot's to tell of (OpenStagingDrops).
-func RetiredStagingHalfDrops(members []Member, facts []StagingPullFact) []StagingDrop {
-	var drops []StagingDrop
-	for _, m := range members {
-		i := slices.IndexFunc(facts, func(f StagingPullFact) bool { return f.Number == m.Number })
-		if i < 0 {
-			continue
-		}
-		if f := facts[i]; f.Known && !f.State.Closed && !f.State.Merged && f.State.Head != "" && f.State.Head != m.Head {
-			drops = append(drops, StagingDrop{Member: m, Cause: movedCause(m.Head, f.State.Head)})
-		}
-	}
-	return drops
-}
-
 // The retirement and beyond-size paths share fresh answers within this step,
 // without treating a cached recorded row as the mandatory beyond-size read.
 func (b *Bot) stagingHalfPullReaders(repo string, budget *outcomeState) (StagingPullReader, StagingPullReader) {
