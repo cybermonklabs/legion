@@ -207,13 +207,16 @@ func Until[T any](t testing.TB, what string, read func() (T, bool)) T {
 // without taking it, so the test still reads an answer that came after the fact. Where an answer is
 // queued and the fact is not read, read is asked once more, since the fact may have come just
 // before the answer; the failure is made after the wait, so it names the caller's line, and it
-// prints the answer with %v.
+// prints the answer with %v. An answer first seen once the give-up has passed fails nothing here:
+// a call on a context that ends at the give-up answers then because the waits gave up, so the wait
+// names its own give-up, as every failure at or after it does.
 func UntilBeforeAnswer[T, A any](t testing.TB, fact, call string, answered <-chan A, read func() (T, bool)) T {
 	t.Helper()
+	end, bounded := GiveUpAt(t)
 	early := false
 	value := Until(t, fact, func() (T, bool) {
 		value, holds := read()
-		if !holds && len(answered) > 0 {
+		if !holds && len(answered) > 0 && (!bounded || currentClock().Now().Before(end)) {
 			value, holds = read()
 			early = !holds
 		}
