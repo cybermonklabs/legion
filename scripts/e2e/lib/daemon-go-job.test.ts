@@ -2224,7 +2224,20 @@ test.each([
   const replay = scenario === "" || scenario === "template-change" || moduleRecovery;
   const unavailable = scenario === "snapshot" || scenario === "modules" ? scenario : "";
   const dir = scratch();
-  const repo = checkout(dir);
+  const jjContents = "fixture jj\n";
+  const jjSHA = new Bun.CryptoHasher("sha256").update(jjContents).digest("hex");
+  const manifest = readFileSync(join(root, ".github/ci-tools.yaml"), "utf8");
+  const repo = checkout(
+    dir,
+    moduleRecovery
+      ? {
+          ".github/ci-tools.yaml": manifest.replace(
+            `    digest: ${jjDigest(manifest)}\n`,
+            `    digest: ${jjSHA}\n`
+          ),
+        }
+      : {}
+  );
   const bin = join(dir, "bin");
   const out = join(dir, "out");
   let snapshotSHA: string | undefined;
@@ -2264,6 +2277,7 @@ daemon_go_snapshot "$2" "$3"`,
       .digest("hex");
     const recorder = "fixture recorder\n";
     writeFileSync(join(dir, "prepush-strace"), recorder);
+    writeFileSync(join(dir, "jj"), jjContents);
     recorderSHA = new Bun.CryptoHasher("sha256").update(recorder).digest("hex");
   }
   const initial = {
@@ -2470,6 +2484,7 @@ if [ "\${IN_POD:-}" = 1 ]; then
     "storage cp "*/config.json#11" "*) cp "$TRACE/config.json" "$4";;
     "storage cp --if-generation-match=0 "*) cp "$4" "$TRACE/\${5##*/}";;
     "storage cp "*/prepush-strace#7" "*) cp "$TRACE/prepush-strace" "$4";;
+    "storage cp "*/jj/*/jj#7" "*) cp "$TRACE/jj" "$4";;
     "storage cp "*/legion-snapshot/*) exit 44;;
     "storage cp "*)
       [[ "$#" = 4 && $last == gs://example/out/builds/* ]] || exit 11
