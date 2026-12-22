@@ -1,9 +1,9 @@
--- 20261222114409_task_progress_owed_seed.up.sql
+-- 20261222175309_task_progress_owed_seed.up.sql
 --
 -- Owes every issue whose stored task count is drift now (docs.TaskProgressDrift, with the rule of
 -- the build that ships this, 'paragraph-task-markers-v1'): the drift the release before leaves to
 -- the round its processes run at their boot, which no trigger owes, since the triggers
--- (20261222114407, 20261222114408) owe only what is written after them. It runs after both triggers
+-- (20261222175307, 20261222175308) owe only what is written after them. It runs after both triggers
 -- have committed, and their creation waited for every transaction that had written a version or an
 -- issue, so a count written behind its version before the triggers stood is in the snapshot this
 -- reads, and one written after them was owed by them. It appends a row for each such issue beside

@@ -13,5 +13,5 @@ set local lock_timeout = '2s';
 drop trigger if exists server_processes_left on server_processes;
 drop trigger if exists server_processes_joined on server_processes;
 drop function if exists server_processes_membership_notify();
-delete from schema_migrations where version = 20261222114400;
+delete from schema_migrations where version = 20261222175300;
 commit;
