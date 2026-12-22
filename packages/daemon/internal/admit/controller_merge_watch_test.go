@@ -88,7 +88,7 @@ func putPullRequests(t *testing.T, pool *pgxpool.Pool, prs ...record.PullRequest
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
 		for _, pr := range prs {
-			if err := record.NewStore().PutPullRequest(context.Background(), tx, pr); err != nil {
+			if err := record.NewStore().PutPullRequest(context.Background(), tx, pr, record.PullRequestWritePut); err != nil {
 				t.Fatalf("record pull request %s#%d of %s: %v", pr.Repo, pr.Number, pr.Issue, err)
 			}
 		}

@@ -63,6 +63,32 @@ var listedFencedReads = []string{
 	"record Postgres.PendingStatusWrites", "record Postgres.Assignments",
 }
 
+// These readers call Transact or ReadOnly themselves. An isolated call opens an
+// unfenced transaction; a call from a fact can join its already scoped transaction.
+var joinedProjectReads = map[string]pgx.TxAccessMode{
+	"CapabilityReports":             pgx.ReadOnly,
+	"DuePodBackstops":               pgx.ReadOnly,
+	"FleetAlertLines":               pgx.ReadOnly,
+	"HasLegacySandboxClaims":        pgx.ReadOnly,
+	"HoldRecordedSessions":          pgx.ReadWrite,
+	"IdlePods":                      pgx.ReadOnly,
+	"LeftPods":                      pgx.ReadOnly,
+	"LiveClaims":                    pgx.ReadOnly,
+	"OpenPausePodHolds":             pgx.ReadOnly,
+	"OwedLaunchesWithNoIssueRecord": pgx.ReadOnly,
+	"PausePodHoldsSince":            pgx.ReadOnly,
+	"PodReleaseRecords":             pgx.ReadOnly,
+	"PodReplacements":               pgx.ReadWrite,
+	"ProjectReleaseStopSet":         pgx.ReadOnly,
+	"ReleasedOwnersWithNoBackstop":  pgx.ReadOnly,
+	"SessionConflicts":              pgx.ReadOnly,
+	"ShownClaims":                   pgx.ReadOnly,
+	"ShownClaimsPage":               pgx.ReadOnly,
+	"StuckPodResumes":               pgx.ReadOnly,
+	"UnownedPods":                   pgx.ReadOnly,
+	"WorkspaceReleaseRecords":       pgx.ReadOnly,
+}
+
 const waitingRunsInScopeCall = "record Postgres.WaitingRunsInScope"
 
 // argumentCalls calls each function that is no exported method, or whose SQL a zero argument does
@@ -592,6 +618,32 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 			t.Errorf("the trace saw %s read no tree state across the project under Exclusive(), and the plan names it as such a read: the check cannot see it", name)
 		}
 	}
+	for _, method := range slices.Sorted(maps.Keys(joinedProjectReads)) {
+		name := "store Store." + method
+		read, ok := calls[name]
+		if !ok {
+			t.Errorf("%s is in the joined read inventory but has no call", name)
+			continue
+		}
+		t.Run(method, func(t *testing.T) {
+			mode := joinedProjectReads[method]
+			mark := trace.Mark()
+			if err := readInJoinedTransaction(t.Context(), st, mode, exclusive, read); err != nil {
+				t.Fatalf("%s under joined Exclusive(): %v", name, err)
+			}
+			if !slices.ContainsFunc(trace.Since(mark), func(read sqlcheck.Read) bool { return read.Taken && read.Err == nil }) {
+				t.Errorf("%s sent no project read in the joined exclusive transaction", name)
+			}
+			mark = trace.Mark()
+			err := readInJoinedTransaction(t.Context(), st, mode, trees, read)
+			if !errors.Is(err, treelock.ErrNeedsExclusive) {
+				t.Errorf("%s under joined ForTrees(A): %v, want ErrNeedsExclusive", name, err)
+			}
+			if reads := trace.Since(mark); len(reads) != 0 {
+				t.Errorf("%s sent a project read or an unclassifiable statement under joined ForTrees(A): %v", name, reads)
+			}
+		})
+	}
 	for name, guard := range scopeGuarded {
 		if _, ok := calls[name]; !ok {
 			t.Errorf("%s reads under %s, and the test has no call of it", name, guard)
@@ -705,6 +757,29 @@ func readUnder(st *store.Store, trace *sqlcheck.Tracer, scope *treelock.Scope, r
 		}
 	}()
 	return 0, read(scoped, tx)
+}
+
+// Run through the production join path. A raw BeginTx does not register a
+// transaction on the context, so a wrapper called by it can start a new one.
+func readInJoinedTransaction(ctx context.Context, st *store.Store, mode pgx.TxAccessMode, scope treelock.Scope, read readCall) error {
+	ctx, cancel := context.WithTimeout(ctx, readBound)
+	defer cancel()
+	rollback := errors.New("roll back the joined read fixture")
+	err := store.TransactWith(pg.InClass(ctx, pg.ClassFacts), st.Pool(), pgx.TxOptions{AccessMode: mode},
+		func(ctx context.Context, tx pgx.Tx) error {
+			treelock.HeldOf(ctx).MarkRunner()
+			if err := treelock.Take(ctx, tx, scope); err != nil {
+				return err
+			}
+			if err := read(ctx, tx); err != nil {
+				return err
+			}
+			return rollback
+		})
+	if errors.Is(err, rollback) {
+		return nil
+	}
+	return err
 }
 
 // readBound is how long one call of readUnder may run. Eight store methods (AdmitClaim and the tree

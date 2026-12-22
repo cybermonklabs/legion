@@ -1483,3 +1483,48 @@ func TestStackedCarryOverANeededBranchKeepsTheSharedScope(t *testing.T) {
 		t.Fatalf("production check = %+v, want open on pull request 45", check)
 	}
 }
+
+func TestStackedBranchReadsRequireCoveringScope(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := seedAdmittedTree(t, pool, 1)
+	e := testEngine(config.DesignGateRootIssues, nil)
+	const repo, recordedBranch, owner = "sjawhar/legion", "feature-linked", "LEGION-9"
+	seedIssue(t, pool, record.Issue{Key: owner, Tree: owner, Project: root.Project, Repo: repo, GitHubRepo: repo,
+		DefaultBranch: "main", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "W"})
+	seedPR(t, pool, record.PullRequest{Issue: owner, Repo: repo, Number: 19, Branch: recordedBranch,
+		Base: "main", State: record.PullRequestMerged, Linked: true, MergedAt: time.Unix(1, 0)})
+	cases := []struct {
+		name, branch, held string
+		wantShared         []bool
+		wantNumber         int
+	}{
+		{"unnamed without rows", "feature-x", root.Key, []bool{true, false}, 0},
+		{"named without rows", claim.IssueBranch(root.Key), root.Key, []bool{true}, 0},
+		{"recorded outside the held tree", recordedBranch, root.Key, []bool{true, false}, 19},
+		{"recorded inside the held tree", recordedBranch, owner, []bool{true}, 19},
+	}
+	for _, read := range []struct {
+		name string
+		find func(context.Context, pgx.Tx, string, string, time.Time) (*record.PullRequest, error)
+	}{
+		{"stacked base", e.stackedBaseRow},
+		{"later merge", e.laterMergeOf},
+	} {
+		for _, tc := range cases {
+			t.Run(read.name+"/"+tc.name, func(t *testing.T) {
+				checkRestingScope(t, pool, treelock.ForIssues(tc.held), tc.wantShared, func(ctx context.Context, tx pgx.Tx) error {
+					pr, err := read.find(ctx, tx, repo, tc.branch, time.Time{})
+					if err != nil || tc.wantNumber == 0 {
+						if pr != nil {
+							t.Errorf("branch read returned %+v, want no row with error %v", pr, err)
+						}
+					} else if pr == nil || pr.Number != tc.wantNumber || pr.Issue != owner {
+						t.Errorf("branch read returned %+v, want pull request %d of %s", pr, tc.wantNumber, owner)
+					}
+					return err
+				})
+			})
+		}
+	}
+}

@@ -1335,16 +1335,35 @@ func (e *Engine) basePullRequestRow(ctx context.Context, tx pgx.Tx, repo, key, b
 	return e.ownPullRequest(ctx, tx, pr, repo)
 }
 
+// stackedBranchRows reads the rows of a branch and the issue named by the branch, if any.
+// The row reader checks each row's tree before returning it. Check the named issue as well:
+// the walk may rely on its having no row. With neither a row nor a named issue, no tree
+// key can protect that absence.
+func (e *Engine) stackedBranchRows(ctx context.Context, tx pgx.Tx, repo, branch string) ([]record.PullRequest, string, error) {
+	rows, err := e.pullRequestRowsOnBranchInEveryState(ctx, tx, repo, branch)
+	if err != nil {
+		return nil, "", err
+	}
+	key, named := claim.BranchIssue(branch)
+	switch {
+	case named:
+		err = treelock.ProjectReadOfIssues(ctx, tx, key)
+	case len(rows) == 0:
+		err = treelock.ProjectReadOfIssues(ctx, tx)
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	return rows, key, nil
+}
+
 // stackedBaseRow reads the earliest merge of branch after mergedAt. Where none is recorded, it reads
 // the issue's own pull request on an issue branch, else the first row in every state. Each read
 // passes over a merged row with no base, which no live merge carries from (openStackedChecks), so
 // a walk waits on branch rather than end there.
 func (e *Engine) stackedBaseRow(ctx context.Context, tx pgx.Tx, repo, branch string, mergedAt time.Time) (*record.PullRequest, error) {
-	recorded, err := e.pullRequestRowsOnBranchInEveryState(ctx, tx, repo, branch)
+	recorded, key, err := e.stackedBranchRows(ctx, tx, repo, branch)
 	if err != nil {
-		return nil, err
-	}
-	if err := coverPullRequestRows(ctx, tx, recorded); err != nil {
 		return nil, err
 	}
 	var carrier *record.PullRequest
@@ -1360,10 +1379,7 @@ func (e *Engine) stackedBaseRow(ctx context.Context, tx pgx.Tx, repo, branch str
 	if carrier != nil {
 		return carrier, nil
 	}
-	if key, named := claim.BranchIssue(branch); named {
-		if err := treelock.ProjectReadOfIssues(ctx, tx, key); err != nil {
-			return nil, err
-		}
+	if key != "" {
 		own, err := e.basePullRequestRow(ctx, tx, repo, key, branch)
 		if err != nil {
 			return nil, err
@@ -1389,11 +1405,8 @@ func mergedWithNoBase(pr *record.PullRequest) bool {
 // carries nothing on, however its time orders against branch's other merges. It passes over a
 // merged row with no base too, which no live merge carries from (openStackedChecks).
 func (e *Engine) laterMergeOf(ctx context.Context, tx pgx.Tx, repo, branch string, after time.Time) (*record.PullRequest, error) {
-	recorded, err := e.pullRequestRowsOnBranchInEveryState(ctx, tx, repo, branch)
+	recorded, _, err := e.stackedBranchRows(ctx, tx, repo, branch)
 	if err != nil {
-		return nil, err
-	}
-	if err := coverPullRequestRows(ctx, tx, recorded); err != nil {
 		return nil, err
 	}
 	var next *record.PullRequest
