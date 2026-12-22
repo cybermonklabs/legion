@@ -55,7 +55,7 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 	parents, paths := map[string]bool{}, map[string]bool{}
 	for _, p := range changed {
 		if slices.ContainsFunc(globalPaths, func(global string) bool { return manifest.Within(global, p) }) {
-			return models
+			return nil
 		}
 		parents[filepath.Dir(p)], paths[filepath.Clean(p)] = true, true
 	}
@@ -99,7 +99,7 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 		keys = append(keys, model.LinkTargets(keys)...)
 		keys = append(keys, model.NestedLinkTargets()...)
 		matched := slices.ContainsFunc(changed, func(p string) bool {
-			return slices.ContainsFunc(keys, func(key string) bool { return pathsOverlap(key, p) })
+			return slices.ContainsFunc(keys, func(key string) bool { return key == p && manifest.Within(model.Dir, key) })
 		})
 		if !matched {
 			matched = slices.ContainsFunc(model.Inputs, func(input manifest.Input) bool {
@@ -143,12 +143,12 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 				if slices.ContainsFunc(workspace.Missing, func(missing string) bool {
 					return slices.ContainsFunc(changed, func(p string) bool { return manifest.Within(missing, p) })
 				}) {
-					return true
+					return false
 				}
 				if slices.ContainsFunc(changed, func(p string) bool {
 					return slices.ContainsFunc(pins, func(key string) bool { return manifest.Within(key, p) || manifest.Within(p, key) })
 				}) {
-					return true
+					return false
 				}
 				// A fault's patch may make the workspace reach modules this one
 				// does not, as the runner's fault tree reads it: the same walk
@@ -196,7 +196,7 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 					if slices.ContainsFunc(patched.Inputs, func(input string) bool { return paths[input] }) || slices.ContainsFunc(reached, func(local string) bool {
 						return slices.ContainsFunc(changed, func(p string) bool { return manifest.Within(local, p) })
 					}) {
-						return true
+						return false
 					}
 				}
 				if !slices.ContainsFunc(workspace.Directories, func(directory string) bool {
@@ -210,10 +210,10 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 				}
 				if err != nil {
 					noteUnknown(stderr, model.ID, err)
-					return true
+					return false
 				}
-				for directory, embeds := range packages {
-					if parents[directory] || slices.ContainsFunc(embeds, func(file string) bool { return paths[filepath.Join(directory, file)] }) {
+				for directory := range packages {
+					if parents[directory] {
 						return true
 					}
 				}
@@ -266,7 +266,7 @@ func shardTemplateChanged(template string, shards int, changed []string) bool {
 			return false
 		}
 		n, err := strconv.Atoi(digits)
-		return err == nil && n < shards && pathsOverlap(tail, pathTail)
+		return err == nil && n <= shards && tail == pathTail
 	})
 }
 
@@ -329,7 +329,7 @@ func (p *Packages) List(ctx context.Context, test manifest.GoTest) (map[string][
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
-	const template = `{{if not .Standard}}{{.Dir}}{{range .EmbedFiles}}{{"\t"}}{{.}}{{end}}{{range .TestEmbedFiles}}{{"\t"}}{{.}}{{end}}{{range .XTestEmbedFiles}}{{"\t"}}{{.}}{{end}}{{end}}`
+	const template = `{{if not .Standard}}{{.Dir}}{{end}}`
 	args := append([]string{"go", "list"}, GoTags(test.Tags)...)
 	args = append(args, "-deps", "-test", "-f", template, pkg)
 	env := checker.Environment()

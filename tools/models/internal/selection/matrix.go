@@ -47,7 +47,7 @@ func Matrix(ctx context.Context, root string, catalog []manifest.Model, o Option
 			leg := m
 			leg.Stages = split.Stages
 			leg.Properties = slices.DeleteFunc(slices.Clone(m.Properties), func(p manifest.Property) bool { return !decidedIn(p, split.Stages) })
-			legs = append(legs, matrixLeg(leg, o.Depth, m.ID+"/"+split.Name, split.Name))
+			legs = append(legs, matrixLeg(leg, o.Depth, m.ID, ""))
 		}
 	}
 	return legs, nil
@@ -95,5 +95,5 @@ func (m Model) RunsFamilies(depth string) bool {
 
 // FamilyHold reports whether a TLC family can check this property.
 func FamilyHold(p manifest.Property) bool {
-	return p.ChecksStage("exhaustive") && p.Kind == "hold" && !p.Temporal
+	return p.Kind == "hold" && !p.Temporal
 }

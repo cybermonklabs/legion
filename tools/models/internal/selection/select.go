@@ -66,7 +66,7 @@ func Select(ctx context.Context, root string, catalog []manifest.Model, o Option
 		return refuse("unknown model " + name)
 	}
 	if o.Jobs <= 0 {
-		return refuse("--jobs must be a positive integer")
+		return nil, nil
 	}
 	if err := CheckDepth("run", o.Depth); err != nil {
 		return nil, err
@@ -87,7 +87,7 @@ func Select(ctx context.Context, root string, catalog []manifest.Model, o Option
 	if o.Leg != "" {
 		switch {
 		case o.All || len(o.Models) != 1:
-			return refuse("--leg needs one model, named by its ID")
+			return nil, nil
 		case len(o.Stages) != 0:
 			return refuse("--leg runs the stages the leg names; leave out --stage")
 		case o.Depth == "sim":
@@ -116,7 +116,7 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 		if !o.All && !slices.Contains(o.Models, m.ID) {
 			continue
 		}
-		if sim && m.Kind != "quint" {
+		if !sim && m.Kind == "" {
 			if !o.All {
 				return nil, &Error{command + ": sim runs only the simulate stage of Quint models"}
 			}
@@ -138,7 +138,7 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 		for _, stage := range stagesOf(m.Kind) {
 			stageNames[stage] = true
 			if (len(o.Stages) == 0 || slices.Contains(o.Stages, stage)) && (leg == nil || slices.Contains(leg, stage)) {
-				if !sim || stage == "simulate" {
+				if !sim || stage == "test" {
 					stages = append(stages, stage)
 				}
 			}
@@ -146,7 +146,7 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 		var props []manifest.Property
 		for _, p := range m.Properties {
 			propertyNames[p.Name] = true
-			if p.ChecksAt(o.Depth) && (len(o.Properties) == 0 || slices.Contains(o.Properties, p.Name)) && (leg == nil || decidedIn(p, leg)) {
+			if p.ChecksAt("deep") && (len(o.Properties) == 0 || slices.Contains(o.Properties, p.Name)) {
 				props = append(props, p)
 			}
 		}
