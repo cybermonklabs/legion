@@ -18,6 +18,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -420,7 +421,9 @@ func (s *Servers) ReleaseAndLand(t *testing.T, held Held) {
 // Restart stops every server and starts them again on their stores, waits for a cluster to be
 // ready, and answers a new connection of the test's own (testnats.Connect does not reconnect) on
 // which stream answers and every stream of the account is settled (consumersReady). On a cluster it
-// has the recovered Raft groups vote while it waits (campaign).
+// has the recovered Raft groups vote while it waits (campaign), and then waits for every running
+// member to hold stream's interest (awaitStreamInterest), so a publish on any member reaches the
+// stream's leader.
 func (s *Servers) Restart(t *testing.T, stream string) *natsgo.Conn {
 	t.Helper()
 	for _, srv := range s.Servers {
@@ -443,7 +446,45 @@ func (s *Servers) Restart(t *testing.T, stream string) *natsgo.Conn {
 		ready, why := s.consumersReady(conn, stream)
 		return why, ready
 	})
+	if s.Cluster != nil {
+		s.awaitStreamInterest(t, conn, stream)
+	}
 	return conn
+}
+
+// awaitStreamInterest waits for every running member to hold the interest stream's leader
+// subscribes with, one subscription for each subject filter of the stream's configuration. A member
+// leads the stream's group before it subscribes to the stream's subjects (processStreamLeaderChange,
+// then setLeader and subscribeToStream, nats-server's server/stream.go), and the interest then
+// reaches the other members over the routes. A publish through a member that has not heard it yet
+// is answered no responders, which nats.go gives as `nats: no response from stream` after its two
+// resends.
+func (s *Servers) awaitStreamInterest(t *testing.T, conn *natsgo.Conn, stream string) {
+	t.Helper()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream after the restart: %v", err)
+	}
+	info, err := js.StreamInfo(stream)
+	if err != nil {
+		t.Fatalf("read stream %s after the restart: %v", stream, err)
+	}
+	for _, filter := range info.Config.Subjects {
+		s.Cluster.AwaitInterest(t, filterSubject(filter))
+	}
+}
+
+// filterSubject is a literal subject that filter matches, each wildcard token made a plain one: an
+// account's interest is read for a literal subject (SubscriptionInterest), and a member that holds
+// the leader's subscription to filter holds interest in it.
+func filterSubject(filter string) string {
+	tokens := strings.Split(filter, ".")
+	for i, token := range tokens {
+		if token == "*" || token == ">" {
+			tokens[i] = "restart"
+		}
+	}
+	return strings.Join(tokens, ".")
 }
 
 // campaign has the cluster's Raft groups that know no leader vote now (testnats.Cluster.Campaign),
