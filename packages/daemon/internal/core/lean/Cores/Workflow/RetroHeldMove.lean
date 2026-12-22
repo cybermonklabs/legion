@@ -69,8 +69,8 @@ theorem holdsStart_sets_move (st : Stepping) (t : Task) (mb : Bool) (c : Handoff
     (holdsStart st t mb c n reason).1 = true ∧
     (if (retroHoldOf st.s t).1.code == signOffRestingRoot then
       u.state = TaskHeldForChildren ∧ u.retroHeldMovedBack = mb
-    else u.state = TaskAwaitingChildren ∧ ∃ f ∈ q.effects,
-      f.kind = EffectAwaitChildren ∧ f.owe.movedBack = mb ∧ f.owe.reason = reason ∧
+    else u.state = TaskAwaitingChildren ∧ ∃ added, q.effects = st.effects ++ added ∧
+      ∃ f ∈ added, f.kind = EffectAwaitChildren ∧ f.owe.movedBack = mb ∧ f.owe.reason = reason ∧
         f.children = completionChildren st.s) := by
   dsimp only
   by_cases hc : ((retroHoldOf st.s t).1.code == signOffRestingRoot) = true
@@ -78,6 +78,11 @@ theorem holdsStart_sets_move (st : Stepping) (t : Task) (mb : Bool) (c : Handoff
     have ht := holdRetro_task st _ { t with retroHeldMovedBack := mb } (retroHoldOf st.s t).1 n h
     exact ⟨ht.1, ht.2.1⟩
   · have ht : (tellEnded st n).s.tasks = st.s.tasks := by unfold tellEnded; split <;> rfl
+    obtain ⟨before, he⟩ : ∃ before, (tellEnded st n).effects = st.effects ++ before := by
+      unfold tellEnded
+      split
+      · exact ⟨[_], rfl⟩
+      · exact ⟨[], by simp⟩
     have hc' := Bool.eq_false_iff.mpr hc
     simp only [holdsStart, hr, hc', Bool.false_eq_true, ↓reduceIte, Id.run_pure, true_and]
     unfold awaitChildren
@@ -85,8 +90,8 @@ theorem holdsStart_sets_move (st : Stepping) (t : Task) (mb : Bool) (c : Handoff
     repeat' split
     all_goals
       simp only [emit, putTask, ht, List.getD_eq_getElem?_getD, List.getElem?_set_self h, Option.getD_some,
-        List.mem_append, List.mem_singleton]
-      exact ⟨True.intro, _, Or.inl (Or.inr rfl), rfl, rfl, rfl, rfl⟩
+        he, List.append_assoc]
+      exact ⟨True.intro, _, rfl, _, List.mem_append_right _ List.mem_cons_self, rfl, rfl, rfl, rfl⟩
 
 /-- The hold's own notice is in the words of its move. -/
 theorem holdsStart_words (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) {reason : String}

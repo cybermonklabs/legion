@@ -459,6 +459,7 @@ def mergeLine : List LineStep :=
   [stepOf Implementing Implementer "i" true, stepOf Reviewing Reviewer "v", stepOf Retro Implementer "i",
    stepOf Merging Merger "m"]
 
+/-- Task `a` at its merge, place 4, each place before it entered once; `L-9` rests on its approval. -/
 def mergingParent : State :=
   { at_ 4 with
     tasks := [{ (default : Task) with id := "a", line := mergeLine, «at» := 4, state := TaskRunning }],
@@ -469,12 +470,14 @@ def mergingParent : State :=
 def mergerBack : Backward :=
   { (default : Backward) with role := Merger, to := Retro, reason := "the retro missed a finding" }
 
+/-- The move back, which holds the parent before its retro for `L-9`. -/
 def movedBackHeld : State × List Effect := step mergingParent (NewBackward 200 mergerBack)
 
-/-- An existing retro hold can outlast its first cause; a new reason must not change the recorded direction. -/
+/-- `L-9` left, and `L-11`, a Dispatch child never released, holds the parent. -/
 def childLeft : State :=
   { movedBackHeld.1 with resting := [], openChildren := [{ key := "L-11", status := "backlog", cycle := "" }] }
 
+/-- The settle after the root's leave, which tells the hold of `L-11` again for the same run. -/
 def retold : State × List Effect := step childLeft (NewSettle 300)
 
 /-- The settle once no child holds the parent: the release. -/
@@ -484,6 +487,7 @@ def releasedAfterMove : State × List Effect := step { retold.1 with openChildre
 def heldNoticeWords (effs : List Effect) : List String :=
   (effs.filter (·.notice.kind == NoticeRetroHeld)).map (·.notice.why)
 
+/-- The engine's first notice, on `L-7` and `L-9`. -/
 def movedBackRestingWords : String :=
   "L-7 moved back from merging, and Legion holds it before its retro while these roots that rest on its approval " ++
     "are still in the workflow: L-9 (in implementing). The design-gate step of each rests on an approval of L-7, " ++
@@ -499,6 +503,9 @@ def movedBackOpenWords : String :=
     "architect or a person moves it. A child that runs as a tree of its own is moved by its own architect or a person. " ++
     heldParentRetroStarts ++ " " ++ endChildWords
 
+/-- The merger's move back holds the parent before its retro, the task carrying the move (`retroHeldMovedBack`),
+and its owner's notice names the move back out of merging; the settle after the root's leave tells the hold of the
+open child for the same run in the words of the same move; the release, once nothing holds the parent, clears the move. -/
 theorem moved_back_hold_told :
     movedBackHeld.1.tasks.map (fun t => (t.«at», t.state, t.retroHeldMovedBack)) = [(3, TaskHeldForChildren, true)] ∧
     heldNoticeWords movedBackHeld.2 = [movedBackRestingWords] ∧

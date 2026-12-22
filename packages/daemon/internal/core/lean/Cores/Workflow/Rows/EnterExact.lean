@@ -163,6 +163,9 @@ for one entry, `0 ≤ LastEffect` and LastEffect plus the owed tasks plus the he
 the returns of a list of inputs, room for every return (`ReturnsBound`). -/
 def IdsBelow (st : Stepping) : Prop := ∀ w ∈ st.s.agentWaiters, w.episode ≤ st.s.lastEffect
 
+/-- The reason of the wait on open children: the reason of the notice the move would have told
+(`replaced`) where it has one, else the review's approval or request for changes where the move left reviewing, else
+the completion of `from` by the role it left, and the open children, each with its status where present. -/
 def childrenReason (issue : String) («from» : Phase) (role : String) (movedBack : Bool) («open» : List OpenChild)
     (replaced : String := "") : String :=
   (if replaced ≠ "" then replaced

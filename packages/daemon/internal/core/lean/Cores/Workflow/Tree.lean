@@ -250,7 +250,10 @@ def childrenHold (st : Stepping) (t : Task) («from» : Phase) : Bool :=
   s.openChildren.length > 0 && openChildHolds «from» && openChildHolds (stepAt t t.«at»).1.phase &&
     childrenAreTaskInputs s && s.childrenWait.start == ""
 
-/-- The saved move reason travels in the start; the hold cause explains the child wait itself. -/
+/-- Go's `awaitChildren`: `t`'s start held at its place on the issue's wait on the selected children. The wait's reason
+names what the held start was for (`heldCause`, the move's notice words first); the await_children effect carries the
+move's own `reason` (`Owe.reason`), which the held task names, and that cause (`Notice.why`), which names the record's
+wait. -/
 def awaitChildren (st : Stepping) (ti : Nat) (t : Task) (movedBack : Bool) (carried : Handoff) (ended : Notice)
     («open» : List OpenChild := st.s.openChildren) (reason : String := "") : Stepping := Id.run do
   let s := st.s
@@ -291,6 +294,8 @@ def completionChildren (s : State) : List OpenChild :=
     if kids.any (fun child => child.key == key) then kids
     else kids ++ [{ (default : OpenChild) with key }]) s.openChildren
 
+/-- Go's `holdsStart`: whether the move that put `t` at its place holds the start there rather than entering it, and
+that hold; `reason` is the move's reason and `ended` its notice of the step it ended. -/
 def holdsStart (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (ended : Notice)
     (reason : String := "") : Bool × Stepping := Id.run do
   let (ti, _) := taskIndex st.s.tasks t.id

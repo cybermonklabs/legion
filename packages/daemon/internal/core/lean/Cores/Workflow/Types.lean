@@ -229,7 +229,9 @@ structure Task where
   pullHead : String
   pullMergeForward : MergeForward
   pullMergedIntoIssueBase : Bool := false
-  /-- The hold carries its move's direction so later notices use the same words. -/
+  /-- The task, held for its children before its retro, was held by a move back out of merging: the hold sets it from
+  its move's `movedBack` (`holdsStart`), each later tell of the same hold reads it (`retroHeldWords`), and the release
+  clears it. The engine keeps it as its mark `retro-held-moved-back` of the run (`workflow/retro_hold.go:100-124`). -/
   retroHeldMovedBack : Bool := false
   /-- The task's work is on main without its own pull request: its last passed head is an ancestor of the head of the
   issue's base branch, from the ancestry read the engine makes, so a task whose work is already on main does not

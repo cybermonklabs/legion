@@ -30,9 +30,9 @@ func TestChildStopMigrationKeepsHeldStartsAndFinishesOnlyObsoleteEffects(t *test
 	if len(before) != 2 {
 		t.Fatalf("seeded %d issues with held starts, want 2", len(before))
 	}
-	if _, err := st.Migrate(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	// Later migrations may add issue columns, which would change every row's JSON whatever this
+	// migration does.
+	migrateThrough(t, st, 20261221075152)
 	if got := rowsAsText(t, st, waits); !reflect.DeepEqual(got, before) {
 		t.Fatalf("migration changed held starts before the daemon could return them: %v", got)
 	}
