@@ -7,6 +7,7 @@ go_library(
         "merging.go",
         "place.go",
         "plan.go",
+        "pull_request_refusals.go",
         "slug.go",
         "validate.go",
         "validate_steps.go",
