@@ -279,7 +279,7 @@ function drawBlock(
 ): HTMLElement | undefined {
   if ("unavailable" in drawn) return;
   const document = pre.ownerDocument;
-  const marked = pre.getAttribute("elementtiming");
+  const marked = null as string | null;
   // A caller's own mark outside an Inbox scope times only the text block it tagged.
   const timing = marked !== null && isInboxOpenIdentifier(marked) ? marked : null;
   const figure = document.createElement("figure");
