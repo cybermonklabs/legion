@@ -1,23 +1,25 @@
 -- The deployment owns these code measurement tables and the job's grants. The repository list
 -- and GitHub deliveries come from Legion's migrations, not this fixture.
-CREATE TABLE IF NOT EXISTS events.code_lines (
+--
+-- A run writes its removals, then its lines, then its tip, all of one stamp. The tip row commits
+-- the run, and the job reads a committed run's rows alone. The stamp is in each table's key, so
+-- no newer row, committed or not, replaces an older one at a merge.
+CREATE TABLE IF NOT EXISTS events.code_line_versions (
     project LowCardinality(String),
     repository String,
     pull_request UInt64,
     merged_at DateTime64(3, 'UTC'),
     counted_at DateTime64(3, 'UTC'),
     lines_added UInt64,
-    lines_survived UInt64
-) ENGINE = ReplicatedReplacingMergeTree(counted_at)
-ORDER BY (project, repository, pull_request);
-
-ALTER TABLE events.code_lines
-    ADD COLUMN IF NOT EXISTS merge_commit String,
-    ADD COLUMN IF NOT EXISTS head_branch String,
-    ADD COLUMN IF NOT EXISTS login String,
-    ADD COLUMN IF NOT EXISTS issue_keys Array(String),
-    ADD COLUMN IF NOT EXISTS trailer_keys Array(String),
-    ADD COLUMN IF NOT EXISTS gone UInt8;
+    lines_survived UInt64,
+    merge_commit String,
+    head_branch String,
+    login String,
+    issue_keys Array(String),
+    trailer_keys Array(String),
+    gone UInt8
+) ENGINE = ReplicatedReplacingMergeTree
+ORDER BY (project, repository, pull_request, counted_at);
 
 CREATE TABLE IF NOT EXISTS events.code_removals (
     repository String,
@@ -54,6 +56,21 @@ CREATE TABLE IF NOT EXISTS events.code_commit_pulls (
 ) ENGINE = ReplicatedReplacingMergeTree(read_at)
 ORDER BY (repository, commit);
 
+CREATE OR REPLACE VIEW events.code_run_stamps
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT repository,
+       maxIf(stamp, source = 'lines') AS lines_at,
+       maxIf(stamp, source = 'removals') AS removals_at,
+       maxIf(stamp, source = 'tips') AS tips_at
+FROM (
+    SELECT repository, counted_at AS stamp, 'lines' AS source FROM events.code_line_versions
+    UNION ALL
+    SELECT repository, counted_at, 'removals' FROM events.code_removals
+    UNION ALL
+    SELECT repository, read_at, 'tips' FROM events.code_tips
+)
+GROUP BY repository;
+
 CREATE OR REPLACE VIEW events.code_repository_list
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT project, lower(repository) AS repository,
@@ -82,9 +99,15 @@ WHERE kind = 'pr' AND repository IN (SELECT name FROM events.code_repository_nam
 
 CREATE USER IF NOT EXISTS events_code_survival IDENTIFIED WITH sha256_password BY 'code-survival-test';
 GRANT SELECT ON system.columns TO events_code_survival;
-GRANT SELECT, INSERT ON events.code_lines TO events_code_survival;
+GRANT SELECT ON system.processes TO events_code_survival;
+GRANT SELECT ON system.replicas TO events_code_survival;
+GRANT SELECT, INSERT ON events.code_line_versions TO events_code_survival;
 GRANT INSERT ON events.code_removals TO events_code_survival;
 GRANT SELECT, INSERT ON events.code_tips TO events_code_survival;
 GRANT SELECT, INSERT ON events.code_commit_pulls TO events_code_survival;
+GRANT SELECT ON events.code_run_stamps TO events_code_survival;
 GRANT SELECT ON events.code_repository_list TO events_code_survival;
 GRANT SELECT ON events.github_pull_messages TO events_code_survival;
+GRANT SYSTEM SYNC REPLICA ON events.code_line_versions TO events_code_survival;
+GRANT SYSTEM SYNC REPLICA ON events.code_removals TO events_code_survival;
+GRANT SYSTEM SYNC REPLICA ON events.code_tips TO events_code_survival;

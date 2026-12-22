@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,8 +23,11 @@ func TestCodeSurvivalLive(t *testing.T) {
 	const user = "events_code_survival"
 	const password = "code-survival-test"
 	login := telemetry.Login{User: user, Password: password}
-	admin := &clickhouseCodeStore{live.Client(telemetrytest.Admin)}
-	store := &clickhouseCodeStore{live.Client(login)}
+	admin := &clickhouseCodeStore{client: live.Client(telemetrytest.Admin)}
+	store, err := newClickhouseCodeStore(ctx, live.URL, login)
+	if err != nil {
+		t.Fatal(err)
+	}
 	exec := func(t *testing.T, sql string) {
 		t.Helper()
 		if err := admin.client.Exec(ctx, sql); err != nil {
@@ -88,7 +93,7 @@ VALUES (1, 'ALPHA', 'example-org/retired', [], '2026-01-01 00:00:00.000'),
 	read := func(t *testing.T) (survivalView, []string, [4]int) {
 		t.Helper()
 		where := " WHERE repository = " + quote(survivalRepo)
-		lines, err := queryRows[linesRecord](ctx, admin, "SELECT * FROM events.code_lines"+where+jsonRows)
+		lines, err := queryRows[linesRecord](ctx, admin, "SELECT * FROM events.code_line_versions"+where+jsonRows)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -108,7 +113,7 @@ VALUES (1, 'ALPHA', 'example-org/retired', [], '2026-01-01 00:00:00.000'),
 		for _, tip := range tips {
 			tipList = append(tipList, tip.Tip)
 		}
-		return viewOf(lines, removals, survivalRepo), tipList, [4]int{len(lines), len(removals), len(tips), len(answers)}
+		return viewOf(lines, removals, tips, survivalRepo), tipList, [4]int{len(lines), len(removals), len(tips), len(answers)}
 	}
 	check := func(t *testing.T, want survivalView, tips []string) {
 		t.Helper()
@@ -119,8 +124,9 @@ VALUES (1, 'ALPHA', 'example-org/retired', [], '2026-01-01 00:00:00.000'),
 		}
 	}
 
-	// Hold physical rows so replacement merges cannot hide a repeated insert.
-	for _, table := range []string{"code_lines", "code_removals", "code_tips", "code_commit_pulls"} {
+	// Hold physical rows so merges cannot hide a repeated insert; CommittedVersionsSurviveAMerge
+	// starts them again.
+	for _, table := range []string{"code_line_versions", "code_removals", "code_tips", "code_commit_pulls"} {
 		exec(t, "SYSTEM STOP MERGES events."+table)
 	}
 	full := h.historyView()
@@ -248,7 +254,7 @@ VALUES (1, 'ALPHA', 'example-org/retired', [], '2026-01-01 00:00:00.000'),
 	}) {
 		return
 	}
-	t.Run("SecondRunAsksAndWritesNothing", func(t *testing.T) {
+	if !t.Run("SecondRunAsksAndWritesNothing", func(t *testing.T) {
 		before, _, rows := read(t)
 		if slices.Contains(rows[:], 0) || github.requests == 0 {
 			t.Fatalf("control: first runs did not write every table and ask GitHub: rows %v, requests %d", rows, github.requests)
@@ -270,6 +276,84 @@ VALUES (1, 'ALPHA', 'example-org/retired', [], '2026-01-01 00:00:00.000'),
 		}
 		if left, err := os.ReadDir(work); err != nil || len(left) != 0 {
 			t.Fatalf("files left in work directory: %v, %v", left, err)
+		}
+	}) {
+		return
+	}
+	// A stopped run's newer row of #1, stamped after every stored row, with no tip, and then a
+	// merge: the stamp is in the key, so the merge keeps both rows, and the job and the readers
+	// read the committed run's row. The control: the newer row is the newest #1 holds.
+	if !t.Run("CommittedVersionsSurviveAMerge", func(t *testing.T) {
+		before, _, _ := read(t)
+		stored, err := store.storedPulls(ctx, survivalRepo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		newest, err := store.newestStamp(ctx, survivalRepo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stamp := time.UnixMilli(newest + 1000).UTC().Format(millisLayout)
+		row := before.lines[1]
+		row.CountedAt, row.LinesSurvived = stamp, 0
+		body, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec(t, "INSERT INTO events.code_line_versions FORMAT JSONEachRow\n"+string(body))
+		exec(t, "SYSTEM START MERGES events.code_line_versions")
+		exec(t, "OPTIMIZE TABLE events.code_line_versions FINAL")
+		if got := live.Query(t, telemetrytest.Admin, "SELECT count() > 1, toString(max(counted_at)) FROM events.code_line_versions WHERE repository = "+
+			quote(survivalRepo)+" AND pull_request = 1"); got != "1\t"+stamp {
+			t.Fatalf("control: #1's rows after the merge read %q, want several, the newest the stopped run's %s", got, stamp)
+		}
+		after, _, _ := read(t)
+		requireView(t, "committed rows after the merge", after, before)
+		again, err := store.storedPulls(ctx, survivalRepo)
+		if err != nil || !slices.EqualFunc(again, stored, func(a, b storedPull) bool { return reflect.DeepEqual(a, b) }) {
+			t.Fatalf("the job's stored pull requests after the merge = %+v, %v; want %+v", again, err, stored)
+		}
+	}) {
+		return
+	}
+	// An insert of the job's login that its client left: it reads a row a second, and the store
+	// keeps running it after the client goes. A sync leaves it running (the control), and the next
+	// run's settle ends it before the run stamps, so nothing of it lands.
+	t.Run("AStatementLeftRunningEndsBeforeTheRunStamps", func(t *testing.T) {
+		newest, err := store.newestStamp(ctx, survivalRepo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stamp := time.UnixMilli(newest + 1000).UTC().Format(millisLayout)
+		running := func() string {
+			return live.Query(t, telemetrytest.Admin, "SELECT count() FROM system.processes WHERE user = "+quote(user)+
+				" AND query LIKE 'INSERT INTO events.code_line_versions%'")
+		}
+		left, leave := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		go func() {
+			done <- store.client.Exec(left, "INSERT INTO events.code_line_versions (repository, pull_request, counted_at) SELECT "+
+				quote(survivalRepo)+", 900 + number, toDateTime64("+quote(stamp)+", 3, 'UTC') FROM numbers(60) WHERE sleepEachRow(1) = 0 SETTINGS max_block_size = 1")
+		}()
+		for deadline := time.Now().Add(30 * time.Second); running() != "1"; time.Sleep(100 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the slow insert never ran")
+			}
+		}
+		leave()
+		<-done
+		time.Sleep(time.Second)
+		exec(t, "SYSTEM SYNC REPLICA events.code_line_versions")
+		if got := running(); got != "1" {
+			t.Fatalf("control: after its client left and a sync, the insert runs %s times, want once", got)
+		}
+		runJob(t, jobAt(t, 142))
+		if got := running(); got != "0" {
+			t.Fatalf("after the run the left insert still runs %s times", got)
+		}
+		if got := live.Query(t, telemetrytest.Admin, "SELECT count() FROM events.code_line_versions WHERE counted_at = toDateTime64("+
+			quote(stamp)+", 3, 'UTC')"); got != "0" {
+			t.Fatalf("the left insert landed %s rows", got)
 		}
 	})
 }

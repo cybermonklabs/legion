@@ -343,10 +343,11 @@ func (g *fakeGitHub) client() githubClient {
 	return newGitHubClient(g.server.URL, g.token, g.server.Client().Transport)
 }
 
-// codeSchema holds the fixture's table and view columns and the job's grants.
+// codeSchema holds the fixture's table and view columns and the job's grants: the tables it may
+// read, insert into and sync.
 type codeSchema struct {
-	columns       map[string][]string
-	reads, writes []string
+	columns              map[string][]string
+	reads, writes, syncs []string
 }
 
 var (
@@ -378,7 +379,9 @@ var testSchema = sync.OnceValues(func() (codeSchema, error) {
 			alter, grant := alterTable.FindStringSubmatch(statement), grantTable.FindStringSubmatch(statement)
 			switch {
 			case statement == "" || strings.HasPrefix(statement, "CREATE USER "):
-			case statement == "GRANT SELECT ON system.columns TO events_code_survival":
+			case statement == "GRANT SELECT ON system.columns TO events_code_survival",
+				statement == "GRANT SELECT ON system.processes TO events_code_survival",
+				statement == "GRANT SELECT ON system.replicas TO events_code_survival":
 			case create != nil:
 				for _, column := range topLevel(create[2]) {
 					schema.columns[create[1]] = append(schema.columns[create[1]], strings.Fields(column)[0])
@@ -403,6 +406,8 @@ var testSchema = sync.OnceValues(func() (codeSchema, error) {
 						schema.reads = append(schema.reads, grant[2])
 					case "INSERT":
 						schema.writes = append(schema.writes, grant[2])
+					case "SYSTEM SYNC REPLICA":
+						schema.syncs = append(schema.syncs, grant[2])
 					default:
 						return codeSchema{}, fmt.Errorf("%s: %q grants %q", file, statement, privilege)
 					}
@@ -472,27 +477,41 @@ type tipRecord struct {
 	StartAt    string `json:"start_at"`
 }
 
-// survivalView is what a reader takes of one repository's rows: each pull request's newest
-// code_lines row, and the code_removals rows of that row's measurement, by remover, each with its
-// counted_at left out so two runs at different times compare.
+// survivalView is what a reader takes of one repository's committed rows: each pull request's
+// newest code_line_versions row of a committed run, and the code_removals rows of that row's
+// measurement, by remover, each with its counted_at left out so two runs at different times
+// compare.
 type survivalView struct {
 	lines    map[uint64]linesRecord
 	removals map[uint64][]removalRecord
 }
 
-// newestLines is each pull request's newest code_lines row of the repository.
-func newestLines(lines []linesRecord, repository string) map[uint64]linesRecord {
+// committedStamps is the stamps of the repository's committed runs: those its code_tips rows read.
+func committedStamps(tips []tipRecord, repository string) map[string]bool {
+	committed := map[string]bool{}
+	for _, tip := range tips {
+		if tip.Repository == repository {
+			committed[tip.ReadAt] = true
+		}
+	}
+	return committed
+}
+
+// newestLines is each pull request's newest code_line_versions row of a committed run of the
+// repository: a stopped run's rows are left out before the newest is chosen.
+func newestLines(lines []linesRecord, tips []tipRecord, repository string) map[uint64]linesRecord {
+	committed := committedStamps(tips, repository)
 	newest := map[uint64]linesRecord{}
 	for _, row := range lines {
-		if old, ok := newest[row.PullRequest]; row.Repository == repository && (!ok || row.CountedAt >= old.CountedAt) {
+		if old, ok := newest[row.PullRequest]; row.Repository == repository && committed[row.CountedAt] && (!ok || row.CountedAt >= old.CountedAt) {
 			newest[row.PullRequest] = row
 		}
 	}
 	return newest
 }
 
-func viewOf(lines []linesRecord, removals []removalRecord, repository string) survivalView {
-	view := survivalView{lines: newestLines(lines, repository), removals: map[uint64][]removalRecord{}}
+func viewOf(lines []linesRecord, removals []removalRecord, tips []tipRecord, repository string) survivalView {
+	view := survivalView{lines: newestLines(lines, tips, repository), removals: map[uint64][]removalRecord{}}
 	for number, row := range view.lines {
 		for _, removal := range removals {
 			if removal.Repository == repository && removal.PullRequest == number && removal.CountedAt == row.CountedAt {
@@ -584,17 +603,30 @@ func gone(row linesRecord) linesRecord {
 // fakeCodeStore holds the events tables as the job reads and writes them. Each insert is read as
 // ClickHouse reads JSONEachRow: a row whose columns are not exactly those the job's test schema
 // gives its table fails the test, as does an insert into a table the schema does not let the job's
-// user insert into.
+// user insert into, and an insert of a run's result before the run settled the store.
 type fakeCodeStore struct {
 	t        *testing.T
 	listed   []listedRepository
 	messages []fakeBusMessage
 	// refuse is a table whose every insert fails, as it does when the store cannot take it.
 	refuse string
+	// lose is a table whose every insert the store takes and whose answer is lost: the run reads
+	// an error.
+	lose string
+	// settleErr fails settle, as a sync that fails or times out does, or a statement of the job's
+	// login that survives its kill.
+	settleErr error
+	// late is inserts of an earlier run that land after the run stopped: a part that waited for its
+	// quorum, or an insert that was still running. settle takes them in, as its sync and its kill
+	// do. With lateAfterStamp, the control, they land just after the run read its newest stamp,
+	// as they would with no sync and no kill.
+	late           []fakeInsert
+	lateAfterStamp bool
 	// lacks is what the store's columns read does not see: a table, or a table's column as
 	// "table.column".
 	lacks []string
 
+	settled  bool
 	inserts  []fakeInsert
 	lines    []linesRecord
 	removals []removalRecord
@@ -604,6 +636,49 @@ type fakeCodeStore struct {
 
 type fakeInsert struct {
 	table, body string
+}
+
+func (f *fakeCodeStore) settle(context.Context) error {
+	if f.settleErr != nil {
+		return f.settleErr
+	}
+	f.settled = true
+	if !f.lateAfterStamp {
+		f.land()
+	}
+	return nil
+}
+
+// land stores the late inserts.
+func (f *fakeCodeStore) land() {
+	for _, late := range f.late {
+		f.store(late.table, late.body)
+	}
+	f.late = nil
+}
+
+// newestStamp is the newest stamp of the repository's rows in any table a run writes, committed
+// or not.
+func (f *fakeCodeStore) newestStamp(_ context.Context, repository string) (int64, error) {
+	var newest int64
+	stamp := func(repo, at string) {
+		if repo == repository {
+			newest = max(newest, f.millis(at))
+		}
+	}
+	for _, row := range f.lines {
+		stamp(row.Repository, row.CountedAt)
+	}
+	for _, row := range f.removals {
+		stamp(row.Repository, row.CountedAt)
+	}
+	for _, row := range f.tips {
+		stamp(row.Repository, row.ReadAt)
+	}
+	if f.lateAfterStamp {
+		f.land()
+	}
+	return newest, nil
 }
 
 // columns answers, as system.columns does for the job's login, the columns of each of tables the
@@ -638,16 +713,16 @@ func (f *fakeCodeStore) keptTip(_ context.Context, repository string) (keptTip, 
 	if newest.Tip == "" {
 		return keptTip{}, nil
 	}
-	return keptTip{Tip: newest.Tip, StartMillis: f.millis(newest.StartAt), ReadMillis: f.millis(newest.ReadAt)}, nil
+	return keptTip{Tip: newest.Tip, StartMillis: f.millis(newest.StartAt)}, nil
 }
 
 func (f *fakeCodeStore) storedPulls(_ context.Context, repository string) ([]storedPull, error) {
-	newest := newestLines(f.lines, repository)
+	newest := newestLines(f.lines, f.tips, repository)
 	var stored []storedPull
 	for _, number := range slices.Sorted(maps.Keys(newest)) {
 		row := newest[number]
 		stored = append(stored, storedPull{PullRequest: row.PullRequest, MergeCommit: row.MergeCommit,
-			MergedMillis: f.millis(row.MergedAt), CountedMillis: f.millis(row.CountedAt), HeadBranch: row.HeadBranch, Login: row.Login,
+			MergedMillis: f.millis(row.MergedAt), HeadBranch: row.HeadBranch, Login: row.Login,
 			IssueKeys: row.IssueKeys, TrailerKeys: row.TrailerKeys, Gone: row.Gone})
 	}
 	return stored, nil
@@ -701,9 +776,22 @@ func (f *fakeCodeStore) commitPulls(_ context.Context, repository string) ([]com
 
 func (f *fakeCodeStore) insert(_ context.Context, table string, body []byte) error {
 	f.t.Helper()
+	if slices.Contains(runTables, table) && !f.settled {
+		f.t.Fatalf("insert into events.%s before the run settled the store", table)
+	}
 	if table == f.refuse {
 		return fmt.Errorf("clickhouse insert %s: Code: 999. DB::Exception: refused", table)
 	}
+	f.store(table, string(body))
+	if table == f.lose {
+		return fmt.Errorf("insert into events.%s: send a statement to clickhouse: connection reset", table)
+	}
+	return nil
+}
+
+// store takes one insert's rows into its table.
+func (f *fakeCodeStore) store(table, body string) {
+	f.t.Helper()
 	schema, schemaErr := testSchema()
 	if schemaErr != nil {
 		f.t.Fatal(schemaErr)
@@ -712,8 +800,8 @@ func (f *fakeCodeStore) insert(_ context.Context, table string, body []byte) err
 	if !ok || !slices.Contains(schema.writes, table) {
 		f.t.Fatalf("insert into events.%s, which the job's test schema does not let events_code_survival insert into", table)
 	}
-	f.inserts = append(f.inserts, fakeInsert{table: table, body: string(body)})
-	for line := range strings.Lines(string(body)) {
+	f.inserts = append(f.inserts, fakeInsert{table: table, body: body})
+	for line := range strings.Lines(body) {
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(line), &fields); err != nil {
 			f.t.Fatalf("events.%s row %q: %v", table, line, err)
@@ -723,7 +811,7 @@ func (f *fakeCodeStore) insert(_ context.Context, table string, body []byte) err
 		}
 		var err error
 		switch table {
-		case "code_lines":
+		case "code_line_versions":
 			var row linesRecord
 			err = json.Unmarshal([]byte(line), &row)
 			f.lines = append(f.lines, row)
@@ -746,10 +834,37 @@ func (f *fakeCodeStore) insert(_ context.Context, table string, body []byte) err
 			f.t.Fatalf("events.%s row %q: %v", table, line, err)
 		}
 	}
-	return nil
 }
 
-func (f *fakeCodeStore) view() survivalView { return viewOf(f.lines, f.removals, survivalRepo) }
+func (f *fakeCodeStore) view() survivalView { return viewOf(f.lines, f.removals, f.tips, survivalRepo) }
+
+// stampsOf is every stamp of the repository's rows in table, committed or not, in insert order.
+func (f *fakeCodeStore) stampsOf(table, repository string) []string {
+	var stamps []string
+	switch table {
+	case "code_line_versions":
+		for _, row := range f.lines {
+			if row.Repository == repository {
+				stamps = append(stamps, row.CountedAt)
+			}
+		}
+	case "code_removals":
+		for _, row := range f.removals {
+			if row.Repository == repository {
+				stamps = append(stamps, row.CountedAt)
+			}
+		}
+	case "code_tips":
+		for _, row := range f.tips {
+			if row.Repository == repository {
+				stamps = append(stamps, row.ReadAt)
+			}
+		}
+	default:
+		f.t.Fatalf("stamps of events.%s, a table a run does not write", table)
+	}
+	return stamps
+}
 
 func (f *fakeCodeStore) tipsOf(repository string) []string {
 	var tips []string

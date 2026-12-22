@@ -320,13 +320,17 @@ For older commits with no stored message, it reads GitHub's pull request list.
 For a missing message at or after the oldest stored one, it asks GitHub about the commit and saves the answer in `events.code_commit_pulls`, including when the commit merged no pull request.
 The job also fetches a body marked truncated when it needs it.
 The deployment installs the job's views and result tables before the first run.
-The job checks the columns it uses at startup and writes the measured tip after the rows it covers, after every run that writes a row.
-A run stamps its rows and its tip with one time, after every stored row and kept tip of the repository: its clock, or a millisecond after the newest stored one where its clock is not past it.
-So a row stamped after the newest kept tip was written by a run that stopped before it kept its tip, and the next run measures every stored pull request again.
+The job checks the columns it uses at startup.
+A run's result is its rows of `events.code_removals`, then of `events.code_line_versions`, then its `events.code_tips` row, all of one stamp; the tip row is written last and marks the run committed.
+Each of the three inserts goes with `insert_quorum` set to every replica of `events.code_tips` and `insert_quorum_parallel = 0`, and a run stops at the first insert whose outcome it does not know.
+Every read of the result, the job's own and the deployment's saved queries, counts the rows of committed runs alone, chosen before the newest row of a pull request is: a stopped run's rows are left in the store and read by nobody.
+A run sends every statement to one replica, the first address the store's host resolves to.
+Before it stamps, it kills every statement of its login still running on any address the host resolves to and refuses to go on while one survives, then runs `SYSTEM SYNC REPLICA` on the three tables there, and then stamps its run a millisecond after the newest stamp the three tables hold of the repository, a stopped run's included, where its clock is not past it.
+So no run's rows share a stamp with an earlier run's, whether the clock went back, two runs read one millisecond, or an earlier insert landed after its client gave up.
 
 | Required setting | Value |
 | --- | --- |
-| `EVENT_JOBS_CLICKHOUSE_URL` | ClickHouse's HTTP or HTTPS endpoint. |
+| `EVENT_JOBS_CLICKHOUSE_URL` | ClickHouse's HTTP or HTTPS endpoint, by a name that resolves to every replica's address, such as the store's headless Service. |
 | `EVENT_JOBS_CLICKHOUSE_USER` | The job's scoped ClickHouse login. |
 | `EVENT_JOBS_CLICKHOUSE_PASSWORD` | That login's password. |
 | `GITHUB_TOKEN` | A read-only GitHub installation token with contents and pull request access to the listed repositories. |

@@ -45,15 +45,27 @@ type codeSurvivalJob struct {
 	now     func() time.Time
 }
 
-// codeStore is what the job reads from and writes to the store.
+// codeStore is what the job reads from and writes to the store. A run's result is its rows of
+// code_removals, then of code_line_versions, then its code_tips row, all of one stamp; the tip
+// row is written last, once the others are on every replica, and marks the run committed. Every
+// read of the run's result reads committed runs alone.
 type codeStore interface {
 	// columns answers the columns of each table or view of tables that the store's login may use.
 	columns(ctx context.Context, tables []string) (map[string][]string, error)
+	// settle ends every statement of the job's login an earlier run left running on a replica,
+	// syncs the replica the run uses, and reads the quorum of the run's inserts. A run stamps
+	// nothing and inserts nothing unless it succeeds.
+	settle(ctx context.Context) error
+	// newestStamp answers the newest stamp, in Unix milliseconds, of the repository's rows in any
+	// table a run writes, a stopped run's rows included; 0 where it has none.
+	newestStamp(ctx context.Context, repository string) (int64, error)
 	// listedRepositories answers the rows of the repository list's highest version.
 	listedRepositories(ctx context.Context) ([]listedRepository, error)
-	// keptTip answers the repository's newest code_tips row, a zero keptTip where it has none.
+	// keptTip answers the repository's newest code_tips row, its newest committed run, a zero
+	// keptTip where it has none.
 	keptTip(ctx context.Context, repository string) (keptTip, error)
-	// storedPulls answers each pull request's newest code_lines row of the repository.
+	// storedPulls answers each pull request's newest code_line_versions row of a committed run of
+	// the repository: a stopped run's rows are left out before the newest is chosen.
 	storedPulls(ctx context.Context, repository string) ([]storedPull, error)
 	// mergedPulls answers, per pull request number, the newest stored merged pr message of a
 	// repository named by one of names.
@@ -62,7 +74,7 @@ type codeStore interface {
 	// named by one of names.
 	githubCoverage(ctx context.Context, names []string) (githubCoverage, error)
 	// commitPulls answers, per commit, the newest of GitHub's answers the store holds for the
-	// repository.
+	// repository, whether the run that asked committed or not: an answer stays true.
 	commitPulls(ctx context.Context, repository string) ([]commitPullRow, error)
 	insert(ctx context.Context, table string, body []byte) error
 }
@@ -70,13 +82,14 @@ type codeStore interface {
 // readTables are what a run reads, and writtenRows each table a run inserts into, with the row it
 // marshals there.
 var (
-	// The read columns of code_commit_pulls, code_lines and code_tips are all in their write rows.
+	// The read columns of code_commit_pulls, code_line_versions and code_tips are all in their write rows.
 	readOnlyColumns = map[string][]string{
 		"code_repository_list": {"project", "repository", "former_names", "start_at"},
+		"code_run_stamps":      {"repository", "lines_at", "removals_at", "tips_at"},
 		"github_pull_messages": {"repository", "number", "merged", "merge_commit_sha", "head_ref", "author", "title", "body", "body_truncated", "received_at"},
 	}
-	readTables  = []string{"code_commit_pulls", "code_lines", "code_repository_list", "code_tips", "github_pull_messages"}
-	writtenRows = map[string]any{"code_commit_pulls": commitPullRow{}, "code_lines": codeLinesRow{}, "code_removals": removalRow{}, "code_tips": codeTipRow{}}
+	readTables  = []string{"code_commit_pulls", "code_line_versions", "code_repository_list", "code_run_stamps", "code_tips", "github_pull_messages"}
+	writtenRows = map[string]any{"code_commit_pulls": commitPullRow{}, "code_line_versions": codeLinesRow{}, "code_removals": removalRow{}, "code_tips": codeTipRow{}}
 )
 
 type listedRepository struct {
@@ -87,26 +100,21 @@ type listedRepository struct {
 }
 
 type storedPull struct {
-	PullRequest   uint64   `json:"pull_request"`
-	MergeCommit   string   `json:"merge_commit"`
-	MergedMillis  int64    `json:"merged_ms"`
-	CountedMillis int64    `json:"counted_ms"`
-	HeadBranch    string   `json:"head_branch"`
-	Login         string   `json:"login"`
-	IssueKeys     []string `json:"issue_keys"`
-	TrailerKeys   []string `json:"trailer_keys"`
-	Gone          uint8    `json:"gone"`
+	PullRequest  uint64   `json:"pull_request"`
+	MergeCommit  string   `json:"merge_commit"`
+	MergedMillis int64    `json:"merged_ms"`
+	HeadBranch   string   `json:"head_branch"`
+	Login        string   `json:"login"`
+	IssueKeys    []string `json:"issue_keys"`
+	TrailerKeys  []string `json:"trailer_keys"`
+	Gone         uint8    `json:"gone"`
 }
 
-// keptTip is the tip a run read, the start it measured from and when it read them. A run writes it
-// last, after every row it writes, and stamps its rows and its tip alike (runStamp), each run of a
-// repository after every earlier one. So the stored rows counted at or before ReadMillis hold for
-// that tip under that start, and a row counted after it is a run's that stopped before it kept its
-// tip.
+// keptTip is the tip the newest committed run read and the start it measured from: the stored
+// committed rows hold for that tip under that start.
 type keptTip struct {
 	Tip         string `json:"tip"`
 	StartMillis int64  `json:"start_ms"`
-	ReadMillis  int64  `json:"read_ms"`
 }
 
 // githubCoverage records how many pull request messages the store received and when it
@@ -174,8 +182,12 @@ func runCodeSurvival(ctx context.Context) error {
 		return err
 	}
 	defer os.RemoveAll(home)
+	store, err := newClickhouseCodeStore(ctx, endpoint, telemetry.Login{User: user, Password: password})
+	if err != nil {
+		return err
+	}
 	job := codeSurvivalJob{
-		store:   &clickhouseCodeStore{telemetry.NewClient(endpoint, telemetry.Login{User: user, Password: password})},
+		store:   store,
 		github:  newGitHubClient(envOr("GITHUB_API_URL", "https://api.github.com"), token, nil),
 		gitBase: envOr("CODE_SURVIVAL_GIT_BASE", "https://github.com"),
 		git:     "git",
@@ -211,6 +223,9 @@ func gitEnvironment(home, token string) []string {
 func (j *codeSurvivalJob) run(ctx context.Context) error {
 	if err := j.checkStore(ctx); err != nil {
 		return err
+	}
+	if err := j.store.settle(ctx); err != nil {
+		return fmt.Errorf("settle the store before the run stamps: %w", err)
 	}
 	listed, err := j.store.listedRepositories(ctx)
 	if err != nil {
@@ -335,7 +350,11 @@ func (j *codeSurvivalJob) measureRepository(ctx context.Context, repo codeReposi
 	}
 	changed := historyChanged(chain, index, kept, repo.start, stored)
 	candidates, needed := commitsToRead(chain, index, stored, answers, repo.start, now, changed)
-	countedAt := runStamp(now, kept, stored).Format(millisLayout)
+	newest, err := j.store.newestStamp(ctx, repo.name)
+	if err != nil {
+		return fmt.Errorf("read the newest stamp of the repository's rows: %w", err)
+	}
+	countedAt := runStamp(now, newest).Format(millisLayout)
 	facts, asked, err := j.pullFacts(ctx, repo, chain, needed, stored, answers, countedAt)
 	if err != nil {
 		return err
@@ -352,19 +371,19 @@ func (j *codeSurvivalJob) measureRepository(ctx context.Context, repo codeReposi
 	if err != nil {
 		return err
 	}
+	// Removals, then lines, then the tip, each on every replica before the next is sent; an insert
+	// whose outcome is unknown ends the run. The tip row is the run's commit marker, so a run that
+	// wrote a row writes one even under the same tip: without it no reader counts the run's rows.
 	if len(removals) > 0 {
 		if err := j.store.insert(ctx, "code_removals", removals); err != nil {
 			return err
 		}
 	}
 	if len(lines) > 0 {
-		if err := j.store.insert(ctx, "code_lines", lines); err != nil {
+		if err := j.store.insert(ctx, "code_line_versions", lines); err != nil {
 			return err
 		}
 	}
-	// The tip goes last, and after every run that wrote a row, even under the same tip: a stored row
-	// counted after the kept tip's read is one a run wrote before it stopped, and the next run
-	// measures again (historyChanged).
 	if tip != kept.Tip || repo.start.UnixMilli() != kept.StartMillis || len(lines) > 0 {
 		body, err := json.Marshal(codeTipRow{Repository: repo.name, ReadAt: countedAt, Tip: tip, StartAt: repo.start.Format(millisLayout)})
 		if err != nil {
@@ -392,10 +411,10 @@ type measurement struct {
 	stored                []storedPull
 }
 
-// rows answers the JSONEachRow bodies of a run's code_lines and code_removals rows, and how many
-// gone rows it holds: a row for each measured pull request, a removal row for each pull request
-// that removed some of its lines by its mark, and a gone row for each stored pull request the
-// chain no longer holds.
+// rows answers the JSONEachRow bodies of a run's code_line_versions and code_removals rows, and
+// how many gone rows it holds: a row for each measured pull request, a removal row for each pull
+// request that removed some of its lines by its mark, and a gone row for each stored pull request
+// the chain no longer holds.
 func (j *codeSurvivalJob) rows(ctx context.Context, m measurement) (lines, removals []byte, gone int, err error) {
 	var linesBody, removalsBody bytes.Buffer
 	linesOut, removalsOut := json.NewEncoder(&linesBody), json.NewEncoder(&removalsBody)
@@ -443,13 +462,13 @@ func (j *codeSurvivalJob) rows(ctx context.Context, m measurement) (lines, remov
 // commitsToRead answers, in chain order, the candidates, the commits the run measures where they
 // merged a pull request, and the needed commits, whose pull requests it must know. The candidates
 // are the due commits and, when the history changed, every stored pull request still on the chain.
-// A commit is due once it is after the start and two days past its mark, unless it has a
-// code_lines row of its own, and the history did not change, or an answer that it merged no pull
-// request. An answer that names a pull request does not settle the commit alone: the run that
-// stored it can have failed before it wrote that pull request's row. The needed commits are those
-// of the replay range, from the first candidate to the last commit that can remove one of the
-// candidates' lines by their latest mark, wherever the start lies, less those dated after that
-// mark, which remove nothing that counts.
+// A commit is due once it is after the start and two days past its mark, unless it has a committed
+// code_line_versions row of its own, and the history did not change, or an answer that it merged
+// no pull request. An answer that names a pull request does not settle the commit alone: the run
+// that stored it can have failed before it committed that pull request's row. The needed commits
+// are those of the replay range, from the first candidate to the last commit that can remove one
+// of the candidates' lines by their latest mark, wherever the start lies, less those dated after
+// that mark, which remove nothing that counts.
 func commitsToRead(chain []codesurvival.Commit, index map[string]int, stored []storedPull, answers []commitPullRow, start, now time.Time, changed bool) (candidates, needed []int) {
 	settled := make(map[string]bool, len(stored)+len(answers))
 	if !changed {
@@ -523,36 +542,26 @@ func pullsToMeasure(chain []codesurvival.Commit, facts map[string]*pull, candida
 	return track, measured
 }
 
-// runStamp is the time a run of a repository counts its rows and reads its tip at: now, to the
-// millisecond, where that is after the newest stored row and the kept tip, and else a millisecond
-// after the newer of them, as where the clock went back or an earlier run stamped the same
-// millisecond. So the stamps of a repository's runs only grow, and a run's rows and its tip share
-// one: a row stamped after the kept tip is a later run's, not that tip's.
-func runStamp(now time.Time, kept keptTip, stored []storedPull) time.Time {
-	newest := kept.ReadMillis
-	for _, row := range stored {
-		newest = max(newest, row.CountedMillis)
-	}
+// runStamp is the stamp of a run's rows and of its tip: now, to the millisecond, where that is after
+// newest, the newest stamp any row of the repository holds in a table a run writes (a stopped run's
+// and a part still waiting for its quorum included, since settle synced the replica first), and
+// else a millisecond after newest. So no run's rows share a stamp with an earlier run's, whether
+// the clock went back or two runs read one millisecond.
+func runStamp(now time.Time, newest int64) time.Time {
 	if now.UnixMilli() > newest {
 		return now.Truncate(time.Millisecond)
 	}
 	return time.UnixMilli(newest + 1).UTC()
 }
 
-// historyChanged reports whether the stored rows may no longer hold for chain and start: they have
-// no kept tip, a stored row was counted after the kept tip was read, by a run that stopped before
-// it kept its tip and that may have read another chain, the kept tip was read under another start,
-// which chose other pull requests to measure, the kept tip left the first-parent chain, a commit the
-// chain gained since the kept tip could still count against a stored pull request, or a pull
-// request stored as gone is back on the chain.
+// historyChanged reports whether the committed rows may no longer hold for chain and start: the
+// kept tip was read under another start, which chose other pull requests to measure, the kept tip
+// left the first-parent chain, a commit the chain gained since the kept tip could still count
+// against a stored pull request, or a pull request stored as gone is back on the chain. With no
+// kept tip no run committed, and nothing is stored.
 func historyChanged(chain []codesurvival.Commit, index map[string]int, kept keptTip, start time.Time, stored []storedPull) bool {
 	if kept.Tip == "" {
-		return len(stored) > 0
-	}
-	for _, row := range stored {
-		if row.CountedMillis > kept.ReadMillis {
-			return true
-		}
+		return false
 	}
 	if kept.StartMillis != start.UnixMilli() {
 		return true
@@ -583,10 +592,10 @@ func historyChanged(chain []codesurvival.Commit, index map[string]int, kept kept
 
 // pullFacts answers the merged pull request of each needed commit that merged one, by merge
 // commit, and how many commits it asked GitHub about. Each comes from the stored message that
-// names the commit, else from the commit's own code_lines row, else from GitHub's answer the store
-// holds, else from GitHub. Each needed commit is dated at or before the mark of a commit that came
-// due, so none is younger than dueWait, and no answer of GitHub's stands for a message that can
-// still arrive.
+// names the commit, else from the commit's own committed code_line_versions row, else from
+// GitHub's answer the store holds, else from GitHub. Each needed commit is dated at or before the
+// mark of a commit that came due, so none is younger than dueWait, and no answer of GitHub's
+// stands for a message that can still arrive.
 func (j *codeSurvivalJob) pullFacts(ctx context.Context, repo codeRepository, chain []codesurvival.Commit, needed []int, stored []storedPull,
 	answers []commitPullRow, readAt string) (map[string]*pull, int, error) {
 	facts := map[string]*pull{}
