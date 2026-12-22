@@ -1589,6 +1589,7 @@ MODULES = {
         "Cores.Workflow.Rows.StartsExact",
     ],
     "Cores.Workflow.Rows.Return": [
+        "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.Rows.Frame",
     ],
     "Cores.Workflow.Rows.ReturnRule": [
