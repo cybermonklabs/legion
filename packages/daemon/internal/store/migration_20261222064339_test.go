@@ -12,7 +12,7 @@ import (
 // commitIDFormatsVersion is the version of the migration this file tests, which replaces the head
 // checks 20261213104702_review_assignments writes on review_assignments and
 // 20261217084901_submitted_reviews on submitted_reviews.
-const commitIDFormatsVersion = 20261222010532
+const commitIDFormatsVersion = 20261222064339
 
 // commitIDFormatsRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
@@ -43,11 +43,11 @@ func commitIDFormatsSubmission(request, head string) string {
 		values ('` + request + `', 'ACME-1', 'acme/widgets', 42, '` + head + `', 'approve', 'acme-acme-1-reviewer', 'ses-reviewer', 1, now())`
 }
 
-// 20261222010532 lets a review assignment and a submitted review name a head of a SHA-256 repository, 64
+// 20261222064339 lets a review assignment and a submitted review name a head of a SHA-256 repository, 64
 // lower-case hex digits, beside a SHA-1 repository's 40. On a store migrated to just below it,
 // each 64-digit head is refused by its table's check (review_assignments_head_check,
 // submitted_reviews_head_check; SQLSTATE 23514); once the migration applies, each table takes both.
-func TestMigration20261222010532TakesASHA256Head(t *testing.T) {
+func TestMigration20261222064339TakesASHA256Head(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
@@ -81,7 +81,7 @@ func TestMigration20261222010532TakesASHA256Head(t *testing.T) {
 	}
 }
 
-// Each head check of the daemon's store, the two 20261222010532 writes, which spell commitid.Pattern out,
+// Each head check of the daemon's store, the two 20261222064339 writes, which spell commitid.Pattern out,
 // and 20261221053340's defects_check, must take exactly the heads commitid.Valid takes. Each check, as the store holds it (pg_get_constraintdef), is copied
 // onto a temporary table of the columns it reads, and a row of each probe head is inserted there:
 // lower-case hex of every length from 0 to headProbeDigits, and for each of the two empty trees,
@@ -89,7 +89,7 @@ func TestMigration20261222010532TakesASHA256Head(t *testing.T) {
 // with a trailing newline. No probe is read from commitid's table, so a length the table drops or
 // gains is probed all the same. A row is taken exactly where commitid.Valid takes its head, so a
 // check that drifts from the Go value, in either direction, fails.
-func TestMigration20261222010532HoldsEachHeadCheckToCommitIDPattern(t *testing.T) {
+func TestMigration20261222064339HoldsEachHeadCheckToCommitIDPattern(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
@@ -138,7 +138,7 @@ func TestMigration20261222010532HoldsEachHeadCheckToCommitIDPattern(t *testing.T
 	}
 }
 
-// The way back of 20261222010532, the last paragraph of its header (migrations.WayBack), deletes
+// The way back of 20261222064339, the last paragraph of its header (migrations.WayBack), deletes
 // its version row alone and leaves the wider checks standing: the release before reads and writes
 // 40-digit heads, which they take, and a row of a 64-digit head written before the rollback stays.
 // Run twice, as a second rollback before any roll forward runs it, it runs with no error. The roll
@@ -149,7 +149,7 @@ func TestMigration20261222010532HoldsEachHeadCheckToCommitIDPattern(t *testing.T
 // header's prose as SQL; a way back that writes the narrow checks again, which fails on the 64-digit
 // row; and a migration that adds a check without dropping the one standing, which the roll forward
 // refuses for a constraint that already exists.
-func TestMigration20261222010532WayBackLeavesTheWideChecksAndRollsForward(t *testing.T) {
+func TestMigration20261222064339WayBackLeavesTheWideChecksAndRollsForward(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
@@ -162,7 +162,7 @@ func TestMigration20261222010532WayBackLeavesTheWideChecksAndRollsForward(t *tes
 		}
 	}
 	extra, missing := shapeDiff(schemaShape(t, store), shape)
-	if len(extra) != 0 || !reflect.DeepEqual(missing, []string{"version 20261222010532"}) {
+	if len(extra) != 0 || !reflect.DeepEqual(missing, []string{"version 20261222064339"}) {
 		t.Fatalf("the schema after the way back holds %q besides and lacks %q; want it to lack this migration's version alone", extra, missing)
 	}
 	if applied, err := store.Migrate(ctx); err != nil || applied != 1 {
