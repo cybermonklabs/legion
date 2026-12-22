@@ -139,7 +139,6 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/envoy/commitid",
         "//packages/envoy/testexec",
-        "//packages/envoy/testparallel",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@org_golang_x_sys//unix",

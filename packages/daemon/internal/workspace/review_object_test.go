@@ -112,8 +112,8 @@ func setReviewLimits(t *testing.T, change func(*reviewBounds)) {
 	t.Cleanup(func() { reviewLimits = previous })
 }
 
+//nolint:paralleltest // sets the package's object limit.
 func TestReviewObjectReadAllowsCatFileResponseAtItsObjectBound(t *testing.T) {
-	// Not parallel: sets the package's object limit.
 	f := newReviewFixture(t)
 	const body = "read\n"
 	head := f.commit("head", map[string]string{"notes.txt": body})
@@ -406,8 +406,8 @@ func TestReviewReadIgnoresTMPDIRAndTrustsOnlyItsStagingRoot(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // lowers the package's tree-entry limit.
 func TestReviewDiffWalksARepeatedTreeOnce(t *testing.T) {
-	// Not parallel: lowers the package's tree-entry limit.
 	f := newReviewFixture(t)
 	base := f.commit("base", map[string]string{"README": "readme\n"})
 	files := make(map[string]string)
@@ -435,8 +435,8 @@ func TestReviewDiffWalksARepeatedTreeOnce(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // the cases lower the package's review limits.
 func TestReviewReadsRefuseAtTheirBounds(t *testing.T) {
-	// Not parallel: the cases lower the package's review limits.
 	f := newReviewFixture(t)
 	const fileBody = "one\ntwo three four\n"
 	base := f.commit("base", map[string]string{"notes.txt": "one\n"})
@@ -518,8 +518,8 @@ func (r *reviewCommandLog) Run(ctx context.Context, command Command) (Result, er
 	return r.Runner.Run(ctx, command)
 }
 
+//nolint:paralleltest // changes the package's review staging root.
 func TestPodReviewPreparationRunsEveryGitThroughItsRunner(t *testing.T) {
-	// Not parallel: changes the package's review staging root.
 	f := newReviewFixture(t)
 	base := f.commit("base", map[string]string{"notes.txt": "one\n"})
 	head := f.commit("head", map[string]string{"notes.txt": "one\ntwo\n"})
@@ -581,8 +581,9 @@ func configPair(env []string, key string) (string, bool) {
 // on GitHub, or, under the git base the daemon tells it (GitBaseURLVariable), that repository under
 // the base, trusting the copy of the origin's CA bundle the shared clone keeps for that base alone.
 // A base that is no https URL is refused, naming the variable, and nothing is fetched.
+//
+//nolint:paralleltest // changes the package's review staging root.
 func TestAPodReviewersFetchReachesTheRecordedRepositoryUnderItsBase(t *testing.T) {
-	// Not parallel: changes the package's review staging root.
 	f := newReviewFixture(t)
 	base := f.commit("base", map[string]string{"notes.txt": "one\n"})
 	f.checkout(base)

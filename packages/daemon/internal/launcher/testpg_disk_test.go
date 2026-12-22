@@ -325,8 +325,9 @@ func (r *pgDiskRig) assertReset(t *testing.T) string {
 // answers: the databases a harness made and never dropped are gone, the DSN serves a new empty
 // cluster, and the reset's line names the databases the old cluster held, largest first, each
 // with its owner and its size, so a role reads which harness filled the disk.
+//
+//nolint:paralleltest // it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 func TestPGDiskUnderTheFloorResetsAServerThatAnswersAndNamesWhatItHeld(t *testing.T) {
-	// Not parallel: it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
 	r.check(pgDiskUnder)
@@ -409,8 +410,9 @@ func TestPGDiskAResetWhoseListIsCutByItsTimeLimitStillResetsAndSaysTheListFailed
 
 // A server that does not answer is reset all the same, since waiting on it would let a full disk
 // crash it again and again, and the line says it read no databases.
+//
+//nolint:paralleltest // it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 func TestPGDiskUnderTheFloorResetsAServerThatDoesNotAnswer(t *testing.T) {
-	// Not parallel: it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
 	r.script(t, "stop")
@@ -424,8 +426,9 @@ func TestPGDiskUnderTheFloorResetsAServerThatDoesNotAnswer(t *testing.T) {
 // At 2 GiB free or more the check is the plain `ensure` of today: it resets nothing, whether the
 // server answers, is down (and is started again) or refuses the DSN's login for want of
 // connections, which the check may log.
+//
+//nolint:paralleltest // it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 func TestPGDiskAtOrOverTheFloorChangesNothing(t *testing.T) {
-	// Not parallel: it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
 	want := []string{"tpg_one", "tpg_two"}
@@ -487,8 +490,9 @@ func pgDiskHolder(t *testing.T, cmd *exec.Cmd) (release func()) {
 // A reset takes the lock a start takes, so it never runs beside one: while a start holds the
 // lock, the reset waits and the databases made before it are still there, served through the DSN,
 // and once the lock is released the reset runs.
+//
+//nolint:paralleltest // it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 func TestPGDiskAResetWaitsForTheStartLock(t *testing.T) {
-	// Not parallel: it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
 	lock := filepath.Join(r.dir, ".lock")
@@ -533,8 +537,9 @@ func TestPGDiskAResetWaitsForTheStartLock(t *testing.T) {
 // A reset moves nothing a process still holds: with a process whose working directory is the
 // data directory, as a backend's is, the reset stops the server and then waits, and the cluster
 // stays where it is, whole, until that process is gone; then the reset runs.
+//
+//nolint:paralleltest // it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 func TestPGDiskAResetMovesNothingAProcessStillHolds(t *testing.T) {
-	// Not parallel: it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
 	data := filepath.Join(r.dir, "data")
@@ -580,8 +585,9 @@ func TestPGDiskAResetMovesNothingAProcessStillHolds(t *testing.T) {
 // working directory. Every backend runs in the script's own namespace, so the reset counts that
 // namespace's processes alone: with such a process there, it resets at once and names no process
 // still running in the data directory.
+//
+//nolint:paralleltest // it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 func TestPGDiskAResetWaitsForNoProcessOfAnotherMountNamespace(t *testing.T) {
-	// Not parallel: it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 	requireUserNamespaces(t)
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
@@ -601,8 +607,9 @@ func TestPGDiskAResetWaitsForNoProcessOfAnotherMountNamespace(t *testing.T) {
 // namespace, where every backend runs, so that process is sent neither pg_ctl's fast stop nor its
 // immediate one: it still runs once the reset is done, and the reset serves a new empty cluster
 // at once, saying the server did not answer.
+//
+//nolint:paralleltest // it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 func TestPGDiskAResetSendsNoStopToAProcessOfAnotherMountNamespace(t *testing.T) {
-	// Not parallel: it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 	requireUserNamespaces(t)
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
@@ -946,8 +953,9 @@ func callLines(calls string) []string {
 // `ensure` its roles wait on, and the loop then runs the disk check at once and at every tick:
 // under the floor each one resets, told the free bytes, the disk's size and the floor, and the
 // first deletes a cluster a cut reset set aside.
+//
+//nolint:paralleltest // it sets PATH (stubPGDisk) and writes testPGInterval and testPGDiskSpace.
 func TestPGDiskTheLoopChecksTheDiskAtOnceAndAtEveryTick(t *testing.T) {
-	// Not parallel: it sets PATH (stubPGDisk) and writes testPGInterval and testPGDiskSpace.
 	calls := stubPGDisk(t)
 	testPGInterval = 20 * time.Millisecond
 	t.Cleanup(func() { testPGInterval = 15 * time.Second })
@@ -983,8 +991,9 @@ func TestPGDiskTheLoopChecksTheDiskAtOnceAndAtEveryTick(t *testing.T) {
 
 // A disk the check cannot read is logged, and that check runs the plain `ensure`: a reading that
 // fails never resets a cluster, and never leaves a dead server unstarted.
+//
+//nolint:paralleltest // it sets the environment variable PATH (stubPGDisk).
 func TestPGDiskACheckThatCannotReadTheDiskLogsAndEnsures(t *testing.T) {
-	// Not parallel: it sets the environment variable PATH (stubPGDisk).
 	calls := stubPGDisk(t)
 	rolesDir := t.TempDir()
 	if err := makeTestPGLog(rolesDir); err != nil {
