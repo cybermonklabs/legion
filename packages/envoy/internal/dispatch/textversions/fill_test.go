@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -407,7 +408,7 @@ func TestAFillStopsAtAnEventItsRulesCannotRead(t *testing.T) {
 	})
 	after := textversionstest.WriteIssue(t, database, broker, 2)
 
-	err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool))
+	err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm)
 	if !errors.Is(err, errUnreadablePayload) || !strings.Contains(err.Error(), fmt.Sprintf("event %d", unreadable.ID)) {
 		t.Fatalf("the fill answered %v; want the rules' unreadable payload, naming event %d", err, unreadable.ID)
 	}
@@ -438,7 +439,7 @@ func TestAnIssueWithAnEmptyPrimaryDocumentIDHasVersionsThatNameNone(t *testing.T
 	ids := textversionstest.CommitEvents(t, database, broker,
 		event("issue.created", "Rotate the signing keys"), event("issue.updated", "Rotate the signing keys, then audit"))
 
-	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("the fill answered %v; want the issue's two versions written", err)
 	}
 	textversionstest.RequireOnlyRowsOf(t, database, textversionstest.OneEach(ids...))
@@ -547,7 +548,7 @@ func TestOnlyAnIDTheFillCastsMustBeAUUID(t *testing.T) {
 			id := textversionstest.CommitEvents(t, database, broker, event)[0]
 			after := textversionstest.WriteIssue(t, database, broker, 3)
 
-			err := FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool))
+			err := FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm)
 			if !test.stops {
 				if err != nil {
 					t.Fatalf("the fill answered %v; want every event's rows written", err)
@@ -891,7 +892,7 @@ var fakeStart = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 // waits run on the wall clock, and its batches compute the reach with database's margin
 // (store.Store.TextVersionsReachMargin), so the reach it stores and the one database reads agree.
 func testFiller(database *store.Store, horizon *events.Horizon, logs io.Writer) *filler {
-	fill := newFiller(database.Pool, horizon, clock.Real(), database.TextVersionsReachMargin)
+	fill := newFiller(database.Pool, horizon, clock.Real(), database.TextVersionsReachMargin, versions.HeadForm)
 	fill.logger = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	fill.rest = func(context.Context, time.Duration) error { return nil }
 	return fill
@@ -992,11 +993,10 @@ func readCursorRow(t *testing.T, database *store.Store) cursorRow {
 
 // logLine is what the tests read of one line a fill logged.
 type logLine struct {
-	Msg     string
-	First   int64
-	Cursor  int64
-	Events  int
-	Entries int64
+	Msg    string
+	First  int64
+	Cursor int64
+	Events int
 }
 
 // logLines reads every line of logs, a JSON handler's output, in order (logLineOf).
@@ -1009,52 +1009,43 @@ func logLines(t *testing.T, logs *logtest.Buffer) []logLine {
 	return lines
 }
 
-// batchLines is the batch lines of logs, in order (messageLines).
+// batchLines is the batch lines of logs, in order. Each must hold a JSON number at events,
+// first_event and cursor, and one that does not fails t, naming its line, the keys it lacks and
+// the line itself: logLineOf reads a number a line lacks as 0, and fillWithinTheBound skips a
+// batch of fewer than 2 events, so a batch line that dropped or renamed its count would pass the
+// bound with no batch checked.
 func batchLines(t *testing.T, logs *logtest.Buffer) []logLine {
 	t.Helper()
-	return messageLines(t, logs, batchMessage)
-}
-
-// messageLines is the lines of logs whose message is message, in order. Each must hold a JSON
-// number at events, first_event and cursor and at each of keys, and one that does not fails t,
-// naming its line, the keys it lacks and the line itself: logLineOf reads a number a line lacks
-// as 0, and fillWithinTheBound skips a batch of fewer than 2 events, so a batch line that
-// dropped or renamed its count would pass the bound with no batch checked, and one that lacked
-// its entries would pass every bound on entries.
-func messageLines(t *testing.T, logs *logtest.Buffer, message string, keys ...string) []logLine {
-	t.Helper()
 	written := logs.String()
-	required := append([]string{"events", "first_event", "cursor"}, keys...)
-	var lines []logLine
+	var batches []logLine
 	for i, record := range logtest.JSONLines(t, written) {
 		line := logLineOf(record)
-		if line.Msg != message {
+		if line.Msg != batchMessage {
 			continue
 		}
 		var missing []string
-		for _, key := range required {
+		for _, key := range []string{"events", "first_event", "cursor"} {
 			if _, ok := record[key].(float64); !ok {
 				missing = append(missing, key)
 			}
 		}
 		if len(missing) > 0 {
 			// JSONLines answers one record for each line of written, so record i is line i.
-			t.Fatalf("line %d of the log, whose message is %q, holds no number at %s:\n%s",
-				i+1, message, strings.Join(missing, ", "), strings.TrimSuffix(slices.Collect(strings.Lines(written))[i], "\n"))
+			t.Fatalf("line %d of the log, a batch line, holds no number at %s:\n%s",
+				i+1, strings.Join(missing, ", "), strings.TrimSuffix(slices.Collect(strings.Lines(written))[i], "\n"))
 		}
-		lines = append(lines, line)
+		batches = append(batches, line)
 	}
-	return lines
+	return batches
 }
 
 // logLineOf is what the tests read of record, one line of a fill's log as JSONLines decodes it:
-// its msg, first_event, cursor, events and entries, each zero where the line holds no string or
-// no JSON number there. JSONLines decodes a number to a float64, which holds an event id exactly.
+// its msg, first_event, cursor and events, each zero where the line holds no string or no JSON
+// number there. JSONLines decodes a number to a float64, which holds an event id exactly.
 func logLineOf(record map[string]any) logLine {
 	msg, _ := record["msg"].(string)
 	first, _ := record["first_event"].(float64)
 	cursor, _ := record["cursor"].(float64)
 	batched, _ := record["events"].(float64)
-	entries, _ := record["entries"].(float64)
-	return logLine{Msg: msg, First: int64(first), Cursor: int64(cursor), Events: int(batched), Entries: int64(entries)}
+	return logLine{Msg: msg, First: int64(first), Cursor: int64(cursor), Events: int(batched)}
 }

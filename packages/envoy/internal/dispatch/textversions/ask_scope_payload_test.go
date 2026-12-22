@@ -110,7 +110,7 @@ func TestAnAskPayloadWithItsScopeGivesTheSameVersion(t *testing.T) {
 		runFill := func(database *store.Store) ([]logLine, []storedVersionRow) {
 			var logs logtest.Buffer
 			fill := testFiller(database, events.NewHorizon(database.Pool), &logs)
-			fill.bound.bytes = budget
+			fill.maxBytes = budget
 			if err := fill.toHorizon(t.Context()); err != nil {
 				t.Fatalf("fill under byte budget %d: %v", budget, err)
 			}
