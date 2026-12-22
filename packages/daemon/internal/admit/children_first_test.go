@@ -12,6 +12,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -355,6 +358,67 @@ func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
 	tick(t, pool, admission, "tick-6")
 	if told := childrenFirstNotices(t, pool, cfFirst); len(told) != 3 {
 		t.Fatalf("the children-first notices of the handed-over sub-parent = %+v, want a third: the run of its own tree is one no architect has been told of", told)
+	}
+}
+
+func TestChildrenFirstNoticeBelongsToTheReceivingTreesRun(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := quiet(t, 3)
+	const old, receiver, parent, child = cfRoot, cfSecond, cfFirst, "LEGION-4"
+	seedSlotted(t, pool, old, "A")
+	seedSlotted(t, pool, receiver, "B")
+	putIssue(t, pool, record.Issue{Key: parent, Tree: old, Parent: new(old), Project: testProject,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Title: "waiting parent",
+		Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "C"})
+	facts := record.LineFacts{ChildWaits: map[string]record.ChildWait{
+		parent: {Parent: parent, Open: []record.OpenChild{{Key: child, Status: "backlog"}}},
+	}}
+	ctx := t.Context()
+	tell := func() {
+		t.Helper()
+		if err := store.TransactScoped(ctx, testpg.ForProject(pool), "tell the waiting parent", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			issues, err := record.NewStore().Issues(ctx, tx)
+			if err != nil {
+				return err
+			}
+			return admission.tellChildrenFirst(ctx, tx, issues, facts)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertTold := func(want int) {
+		t.Helper()
+		if got := len(childrenFirstNotices(t, pool, parent)); got != want {
+			t.Errorf("children-first notices for %s = %d, want %d: each governing tree run is told once", parent, got, want)
+		}
+	}
+	tell()
+	assertTold(1)
+
+	inTx(t, pool, func(tx pgx.Tx) {
+		if _, err := tx.Exec(ctx, `update issues set parent = $2 where key = $1`, parent, receiver); err != nil {
+			t.Fatal(err)
+		}
+		if err := record.NewStore().PutIssueManager(ctx, tx, parent, record.Manager{
+			Tree: receiver, ManagedAway: true, Operation: "3ae6dd72-0c24-4408-b826-fc10ba2f3d93",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	tell()
+	assertTold(2)
+
+	for _, root := range []string{old, receiver} {
+		if _, err := pool.Exec(ctx, `update issues set generation = 2, tree_generation = 2 where key = $1`, root); err != nil {
+			t.Fatal(err)
+		}
+		tell()
+		if root == old {
+			assertTold(2)
+		} else {
+			assertTold(3)
+		}
 	}
 }
 

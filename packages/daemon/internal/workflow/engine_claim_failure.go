@@ -100,12 +100,16 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	}
 	// An owner that failed at its acceptance is told the acceptance again at the ready of the
 	// launch that follows, whatever session that launch resumes (forgetOwnerTold).
+	// A former architect's failure says nothing about a receipt the current owner has taken.
 	if fact.Role == claim.RoleArchitect {
+		if issue.ManagingTree() != issue.Tree {
+			return intake.Result{}, nil
+		}
 		if err := e.forgetOwnerTold(ctx, tx, *issue); err != nil {
 			return intake.Result{}, err
 		}
 	}
-	if claim.IsTreeArchitect(fact.Role, issue.Key, issue.Tree) {
+	if fact.Role == claim.RoleArchitect && issue.IsManagingRoot() {
 		// The two rows differ, so this writes them itself rather than through noticeWithController:
 		// the failure record goes to the controller alone, and each row's reason leaves out what
 		// its failure record already says (deathReason's failureCarried). A done root's architect

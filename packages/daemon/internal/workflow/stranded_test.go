@@ -142,6 +142,28 @@ func strandedIssue(key, tree string, p phase.Phase) record.Issue {
 	return issue
 }
 
+func TestStrandedSeparatesAMovedFormerRootsWorkerFromItsFormerArchitect(t *testing.T) {
+	t.Parallel()
+	const former, receiver = "LEGION-1", "LEGION-2"
+	moved := strandedIssue(former, former, phase.Implementing)
+	moved.Parent, moved.Managing, moved.ManagedAway = new(receiver), receiver, true
+	worker := strandedClaim(t, former, former, claim.RoleImplementer, supervise.StateFailed)
+	architect := strandedClaim(t, former, former, claim.RoleArchitect, supervise.StateRetired)
+	st := &strandedStore{
+		issues: []record.Issue{moved, strandedIssue(receiver, receiver, phase.Implementing)},
+		slots:  slotsOf(former, receiver),
+		claims: map[claim.Token]supervise.Claim{worker.Token: worker, architect.Token: architect},
+	}
+	got, err := Stranded(t.Context(), nil, st, "LEGION", nil, []supervise.Claim{worker, architect}, nil, strandedNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names := tokensOf(got); !slices.Equal(names, []claim.Token{worker.Token}) {
+		t.Fatalf("stranded claims = %v, want only %s: the failed worker serves %s, but the retired architect is no longer a tree architect",
+			names, worker.Token, receiver)
+	}
+}
+
 // strandedNow is the moment every Stranded test judges a released claim's wake at. It is far
 // past the rule's bound, so a test that hands Stranded no resume records sees the same answer it
 // saw before R6.

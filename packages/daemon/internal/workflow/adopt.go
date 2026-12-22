@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	core "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -17,27 +18,26 @@ import (
 // recorded root that never ran as a tree of its own (RanAsRoot), whose tree's live root is tree's,
 // is a member of that tree: whether tree is live is the caller's to read, once for every issue it
 // asks about, and a release of children refuses a tree that is not live by name
-// (intake.ChildNotAdoptable). A child already recorded in tree needs nothing; one recorded in any
-// other tree is that tree's, not tree's to adopt (intake.ChildInOtherTree), unless that tree runs
-// nothing and will not run it again where it stands: a tree closed by the words of C4
-// (closedTreesMember), or a parked tree (parkedTreesMember). The tree that takes such a member
-// adopts it. Every refusal is a 409 whose message names the issue and why.
+// (intake.ChildNotAdoptable). A child already governed by tree needs nothing. A child governed
+// by another tree, including one whose environment has not joined after takeover, is not tree's
+// to adopt (intake.ChildInOtherTree) unless its governing tree will not run it again where it
+// stands: a tree closed by the words of C4 (closedTreesMember), or a parked tree (parkedTreesMember).
+// A live manager from a takeover must still acknowledge a handover. Each refusal is a 409 that
+// names the issue and why.
 //
 // Two routes take a member rather than a root, each into the tree whose architect releases it
 // (AdoptMember). C4 of dispatch://INFRA-3107 takes a member of a closed tree that never started a
-// phase, alone. A member of a parked tree is taken in any phase, with every record of its tree
-// beneath it (Moving): Dispatch writes an issue's parent, and the daemon's tree is a copy of that
-// parent, which must not keep in a parked tree the work a person moved under a live one. A member
-// of a tree that is live is another architect's work and keeps its refusal, as do one of a tree
-// still in its linger, which a reopen of its root resumes where it stands, and one of a closed
-// tree in any phase past admitted.
+// phase, alone. A parked tree's member is taken in any phase with its descendants that the
+// parked tree still governs (Moving). Members of a live or lingering tree stay where they
+// stand, as do members of a closed tree in any phase past admitted.
 //
 // Admission's sweep of its queue (adoptQueuedRoots) leaves a refused root queueing as a root of
 // its own; a release of children answers the refusal. That sweep asks only about issues that are
 // their own tree's root, so no member reaches it and nothing moves because a pass ran: only an
 // architect's release adopts a member. Callers check it before Adopt or AdoptMember.
 func (e *Engine) AdoptionRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, tree string) (*intake.Refusal, error) {
-	if issue.Tree == tree {
+	governing := issue.LifecycleTree()
+	if governing == tree {
 		return nil, nil
 	}
 	taking, err := treelifecycle.TakingIn(ctx, tx, []string{issue.Key})
@@ -47,16 +47,21 @@ func (e *Engine) AdoptionRefusal(ctx context.Context, tx pgx.Tx, issue record.Is
 	if taking != "" {
 		return intake.TakeInRefused(issue.Key, tree, "TAKE_IN_PENDING", "a take-in by the tree of "+taking+" is pending"), nil
 	}
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if !claim.IsTreeRoot(issue.Key, governing) {
 		closed, err := e.closedTreesMember(ctx, tx, issue)
-		if err != nil || closed {
+		if err != nil {
 			return nil, err
 		}
-		parked, err := e.parkedTreesMember(ctx, tx, issue)
-		if err != nil || parked {
-			return nil, err
+		if !closed {
+			parked, err := e.parkedTreesMember(ctx, tx, issue)
+			if err != nil {
+				return nil, err
+			}
+			if !parked {
+				return intake.ChildInOtherTree(issue.Key, governing, tree), nil
+			}
 		}
-		return intake.ChildInOtherTree(issue.Key, issue.Tree, tree), nil
+		return e.AdoptionManagerRefusal(ctx, tx, tree, issue)
 	}
 	ran, err := e.RanAsRoot(ctx, tx, issue)
 	if err != nil {
@@ -64,6 +69,34 @@ func (e *Engine) AdoptionRefusal(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	if ran != "" {
 		return intake.ChildNotAdoptable(issue.Key, tree, ran), nil
+	}
+	members, err := e.treeMembers(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	return e.AdoptionManagerRefusal(ctx, tx, tree, members...)
+}
+
+// AdoptionManagerRefusal protects each issue an ordinary release would move. A takeover may
+// keep the parent, so its live manager can be elsewhere even after the lifecycle tree parked.
+// Use the acquisition rule for that claim: a release carries no takeover acknowledgement.
+func (e *Engine) AdoptionManagerRefusal(ctx context.Context, tx pgx.Tx, tree string, issues ...record.Issue) (*intake.Refusal, error) {
+	var census takeInCensus
+	for _, issue := range issues {
+		if issue.Managing == "" || issue.Managing == tree {
+			continue
+		}
+		project, err := claim.ProjectToken(issue.Project)
+		if err != nil {
+			return nil, err
+		}
+		request := core.AcquireRequest{Issue: issue.Key, Tree: tree}
+		if err := e.takeInManager(ctx, tx, project, issue, &census, &request); err != nil {
+			return nil, err
+		}
+		if core.Acquire(request).Outcome == core.AcquireUnacknowledged {
+			return intake.ChildInOtherTree(issue.Key, issue.ManagingTree(), tree), nil
+		}
 	}
 	return nil, nil
 }
@@ -81,9 +114,9 @@ func (e *Engine) AdoptionRefusal(ctx context.Context, tx pgx.Tx, issue record.Is
 // runs it again at a first step (ReenterChild) only where that request runs as today
 // (record.RequestRunsToday), and starts a next change, whose first step takes no earlier generation's
 // plan (ownersPlanForFirstStep), or waits for the read of its merge otherwise. It is false for
-// tree "" and for an issue the record holds in tree already.
+// tree "" and for an issue that tree already governs.
 func (e *Engine) releasedToFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue, tree string) (bool, error) {
-	if tree == "" || issue.Tree == tree || record.OnNextChange(issue) {
+	if tree == "" || issue.LifecycleTree() == tree || record.OnNextChange(issue) {
 		return false, nil
 	}
 	refusal, err := e.AdoptionRefusal(ctx, tx, issue, tree)
@@ -132,7 +165,7 @@ func (e *Engine) closedTreesMember(ctx context.Context, tx pgx.Tx, member record
 	if record.OnNextChange(member) {
 		return false, nil
 	}
-	root, err := e.store.Issue(ctx, tx, member.Tree)
+	root, err := e.store.Issue(ctx, tx, member.LifecycleTree())
 	if err != nil || root == nil {
 		return false, err
 	}
@@ -151,7 +184,7 @@ func (e *Engine) closedTreesMember(ctx context.Context, tx pgx.Tx, member record
 // not todo at done (moveIntoTree), and the todo of the release that takes it runs it again in the
 // tree that takes it, a run that carries every open request of the issue (ReenterChild).
 func (e *Engine) parkedTreesMember(ctx context.Context, tx pgx.Tx, member record.Issue) (bool, error) {
-	root, err := e.store.Issue(ctx, tx, member.Tree)
+	root, err := e.store.Issue(ctx, tx, member.LifecycleTree())
 	if err != nil || root == nil {
 		return false, err
 	}
@@ -169,7 +202,7 @@ func (e *Engine) Moving(ctx context.Context, tx pgx.Tx, member record.Issue) (mo
 	if parked, err = e.parkedTreesMember(ctx, tx, member); err != nil || !parked {
 		return []record.Issue{member}, false, err
 	}
-	members, err := e.store.TreeIssues(ctx, tx, member.Tree)
+	members, err := e.treeMembers(ctx, tx, member)
 	if err != nil {
 		return nil, false, err
 	}
@@ -182,7 +215,7 @@ func (e *Engine) Moving(ctx context.Context, tx pgx.Tx, member record.Issue) (mo
 func subtreeOf(member record.Issue, members []record.Issue) []record.Issue {
 	children := make(map[string][]record.Issue, len(members))
 	for _, other := range members {
-		if other.Parent != nil && !claim.IsTreeRoot(other.Key, other.Tree) {
+		if other.Parent != nil && !claim.IsTreeRoot(other.Key, other.LifecycleTree()) {
 			children[*other.Parent] = append(children[*other.Parent], other)
 		}
 	}
@@ -280,7 +313,7 @@ func (e *Engine) Ancestry(ctx context.Context, tx pgx.Tx, issue record.Issue, ch
 // the re-parent seed (record.ReparentSeed), whose read of the parent comes back as a fact
 // (intake.ReparentRead) that posts the message and the notice (reparentRead).
 func (e *Engine) tellReparented(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact intake.DispatchIssue) error {
-	if fact.Parent == "" || fact.Parent == issue.ToldParent || !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if fact.Parent == "" || fact.Parent == issue.ToldParent || !issue.IsManagingRoot() {
 		return nil
 	}
 	ran, err := e.RanAsRoot(ctx, tx, *issue)
@@ -320,13 +353,13 @@ func (e *Engine) tellReparented(ctx context.Context, tx pgx.Tx, issue *record.Is
 
 // reparentRead tells what the re-parent seed read of a re-parented root's new parent
 // (intake.ReparentRead): one message on the root and the same words to the architect of the
-// parent's tree, as a child-status notice. Only a root still told under that parent is told: a
-// move under another parent since queued a seed of its own. The words name R1's path where the
+// parent's tree, as a child-status notice. The issue must still manage itself and still be told
+// under that parent. The words name R1's path where the
 // read found it open on the parent and the record does not show the parent accepted
 // (record.Accepted), and are today's words otherwise (reparentedWords).
 func (e *Engine) reparentRead(ctx context.Context, tx pgx.Tx, fact intake.ReparentRead) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || issue == nil || issue.ToldParent != fact.Parent {
+	if err != nil || issue == nil || issue.ToldParent != fact.Parent || !issue.IsManagingRoot() {
 		return intake.Result{}, err
 	}
 	version := fact.BasisVersion
@@ -385,7 +418,7 @@ func reparentedWords(issue, parent, tree, ran string, version int) string {
 // done, which a todo runs again (ReenterChild). The architect that owns its parent is told with a
 // child-status notice. Everything is written in the caller's transaction.
 func (e *Engine) Adopt(ctx context.Context, tx pgx.Tx, issue, root record.Issue, child intake.AdoptedChild) error {
-	members, err := e.store.TreeIssues(ctx, tx, issue.Key)
+	members, err := e.treeMembers(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
@@ -479,6 +512,15 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 	}
 	if err := e.ClearGeneration(ctx, tx, member, e.now()); err != nil {
 		return 0, err
+	}
+	// A release starts a new generation only after the eligibility and live-manager checks.
+	// The superseded manager must not own the new generation. A take-in clears its managers
+	// when it settles the full move.
+	if member.Managing != "" && !child.TakenIn {
+		if err := e.store.DeleteIssueManagers(ctx, tx, []string{member.Key}); err != nil {
+			return 0, err
+		}
+		member.Managing, member.ManagedAway = "", false
 	}
 	if member.Status == "todo" || child.TakenIn && !record.OutOfWorkflow(member.Status) {
 		if err := e.enterChild(ctx, tx, root.Tree, root.Project, fact, next, false, recordedResolution(member)); err != nil {
@@ -582,14 +624,15 @@ func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member, root record
 	if err := e.catchUpOnWhatTheTreeIsOwed(ctx, tx, root); err != nil {
 		return err
 	}
-	from, logged := "the closed tree of "+member.Tree, "workflow: a closed tree's member joined a live tree"
+	source := member.LifecycleTree()
+	from, logged := "the closed tree of "+source, "workflow: a closed tree's member joined a live tree"
 	if parked {
-		from, logged = "the parked tree of "+member.Tree, "workflow: a parked tree's member joined a live tree with the records beneath it"
+		from, logged = "the parked tree of "+source, "workflow: a parked tree's member joined a live tree with the records beneath it"
 	}
 	if err := e.notice(ctx, tx, member.Key, joinedTheTree(member.Key, root.Key, from)); err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, logged, "issue", member.Key, "tree", root.Tree, "from", member.Tree, "moved", len(moving),
+	e.logOnCommit(ctx, logged, "issue", member.Key, "tree", root.Tree, "from", source, "moved", len(moving),
 		"generation", generation)
 	return nil
 }

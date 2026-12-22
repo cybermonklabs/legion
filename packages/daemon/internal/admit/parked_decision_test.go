@@ -217,7 +217,7 @@ func TestARootReadmittedAfterARelayedDecisionStartsItsArchitectNamingIt(t *testi
 	readmitRoot(t, pool, admission)
 	starts := architectStartRows(t, pool)
 	if len(starts) != 1 || starts[0].Task != architectStart(t, pool, admission, "LEGION-ROOT",
-		"While nobody in LEGION-ROOT's tree could hear it, a person decided on the tree: "+
+		"Decisions on the tree of LEGION-ROOT: "+
 			"dispatch://LEGION-ROOT/ask/ask-1 (ask-answered by user:alice). Read each before you continue.") {
 		t.Fatalf("architect starts %#v, want one naming dispatch://LEGION-ROOT/ask/ask-1", starts)
 	}
@@ -266,7 +266,7 @@ func TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart(t *testing.T) {
 		Status: "backlog", Title: "LEGION-751", Rank: "A", HandedOver: true}, admission.engine)
 	tasks := architectStartTasks(t, pool)
 	if len(tasks) != 1 || tasks[0] != architectStart(t, pool, admission, "LEGION-ROOT",
-		"While nobody in LEGION-ROOT's tree could hear it, a person decided on the tree: "+
+		"Decisions on the tree of LEGION-ROOT: "+
 			"dispatch://LEGION-ROOT/comment/c-1 (ask-reply by user:alice). Read each before you continue.") {
 		t.Fatalf("architect starts' tasks %q, want one naming dispatch://LEGION-ROOT/comment/c-1", tasks)
 	}
@@ -354,7 +354,7 @@ func TestAFirstAdmissionStartsItsArchitectWithItsOwnTaskAlone(t *testing.T) {
 // the entry its promotion raised (workflow.NarrowRootTask).
 func TestAKeptDecisionLeadsTheArchitectTaskOfARootAdmissionStarts(t *testing.T) {
 	t.Parallel()
-	const decided = "While nobody in LEGION-ROOT's tree could hear it, a person decided on the tree: " +
+	const decided = "Decisions on the tree of LEGION-ROOT: " +
 		"dispatch://LEGION-ROOT/ask/ask-1 (ask-answered by user:alice). Read each before you continue."
 	for _, tc := range []struct {
 		name  string

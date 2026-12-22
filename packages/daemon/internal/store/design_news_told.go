@@ -94,13 +94,13 @@ func settleDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, d super
 // another agent's.
 func foldInheritedNews(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery, mark int64) error {
 	if _, err := tx.Exec(ctx, `select design_news_folded(credit.issue, credit.audience, credit.agent, '', jsonb_agg(credit.link),
-			$2::timestamptz)
+			$2::timestamptz, credit.lifecycle_tree)
 		from design_news_inherited inherited cross join design_news_credits(inherited.carried) credit
 		where inherited.claim_token = $1 and inherited.confirmed_at = $2::timestamptz
-		group by credit.issue, credit.audience, credit.agent`, string(token), d.ConfirmedAt); err != nil {
+		group by credit.issue, credit.audience, credit.agent, credit.lifecycle_tree`, string(token), d.ConfirmedAt); err != nil {
 		return fmt.Errorf("fold what the records that inherited the delivery %s on %s took of the approved design: %w", d.ID, token, err)
 	}
-	if _, err := tx.Exec(ctx, `select design_news_opening_told(opened.issue, opened.audience, opened.agent, opened.seq, $3::bigint)
+	if _, err := tx.Exec(ctx, `select design_news_opening_told(opened.issue, opened.audience, opened.agent, opened.seq, $3::bigint, opened.lifecycle_tree)
 		from design_news_inherited inherited cross join design_news_openings(inherited.carried) opened
 		where inherited.claim_token = $1 and inherited.confirmed_at = $2::timestamptz`, string(token), d.ConfirmedAt, mark); err != nil {
 		return fmt.Errorf("clear the opening the records that inherited the delivery %s on %s took: %w", d.ID, token, err)
@@ -123,12 +123,12 @@ func foldInheritedNews(ctx context.Context, tx pgx.Tx, token claim.Token, d supe
 // carried no news folds nothing.
 func foldDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, carried []byte, at time.Time, mark int64) error {
 	if _, err := tx.Exec(ctx, `select design_news_folded(credit.issue, credit.audience, credit.agent,
-			coalesce((select held.session from claims held where held.token = $3), ''), jsonb_agg(credit.link), $2::timestamptz)
+			coalesce((select held.session from claims held where held.token = $3), ''), jsonb_agg(credit.link), $2::timestamptz, credit.lifecycle_tree)
 		from design_news_credits($1::jsonb) credit
-		group by credit.issue, credit.audience, credit.agent`, carried, at, string(token)); err != nil {
+		group by credit.issue, credit.audience, credit.agent, credit.lifecycle_tree`, carried, at, string(token)); err != nil {
 		return fmt.Errorf("fold what the delivery %s on %s told of the approved design: %w", delivery, token, err)
 	}
-	if _, err := tx.Exec(ctx, `select design_news_opening_told(opened.issue, opened.audience, opened.agent, opened.seq, $2::bigint)
+	if _, err := tx.Exec(ctx, `select design_news_opening_told(opened.issue, opened.audience, opened.agent, opened.seq, $2::bigint, opened.lifecycle_tree)
 		from design_news_openings($1::jsonb) opened`, carried, mark); err != nil {
 		return fmt.Errorf("clear the opening the delivery %s on %s carried: %w", delivery, token, err)
 	}

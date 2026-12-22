@@ -54,8 +54,9 @@ func (r *toldRig) tell(issue string, audience record.DesignAudience, versions ma
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	r.exec(`insert into design_news_told (issue, audience, versions, opening_owed, told_at) values ($1, $2, $3, $4, $5)
-		on conflict (issue, audience, agent) do update set versions = excluded.versions, opening_owed = excluded.opening_owed`,
+	r.exec(`insert into design_news_told (issue, audience, lifecycle_tree, versions, opening_owed, told_at)
+		values ($1, $2, design_news_scope($1), $3, $4, $5)
+		on conflict (issue, audience, agent, lifecycle_tree) do update set versions = excluded.versions, opening_owed = excluded.opening_owed`,
 		issue, string(audience), encoded, openingOwed, r.at)
 }
 
@@ -304,9 +305,9 @@ func TestAFoldKeepsAWriteOfTheSameRowThatCommitsWhileItWaits(t *testing.T) {
 	if err := fill.QueryRow(r.ctx, `select pg_backend_pid()`).Scan(&fillPID); err != nil {
 		t.Fatalf("read the fill's backend: %v", err)
 	}
-	if _, err := fill.Exec(r.ctx, `insert into design_news_told (issue, audience, versions, opening_owed, told_at)
-		values ($1, 'holder', '{"criteria": 2}', false, $2)
-		on conflict (issue, audience, agent) do update set versions = excluded.versions || design_news_told.versions`, toldChild, r.at); err != nil {
+	if _, err := fill.Exec(r.ctx, `insert into design_news_told (issue, audience, lifecycle_tree, versions, opening_owed, told_at)
+		values ($1, 'holder', design_news_scope($1), '{"criteria": 2}', false, $2)
+		on conflict (issue, audience, agent, lifecycle_tree) do update set versions = excluded.versions || design_news_told.versions`, toldChild, r.at); err != nil {
 		t.Fatalf("fill the child's holder row: %v", err)
 	}
 
@@ -581,7 +582,8 @@ func TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent(t *testing.T) {
 		if err := r.store.PutClaim(r.ctx, claims[agent]); err != nil {
 			t.Fatalf("put the claim of %s: %v", agent, err)
 		}
-		r.exec(`insert into design_news_told (issue, audience, agent, session, versions, told_at) values ($1, 'holder', $2, $3, '{"spec": 3}', $4)`,
+		r.exec(`insert into design_news_told (issue, audience, agent, lifecycle_tree, session, versions, told_at)
+			values ($1, 'holder', $2, design_news_scope($1), $3, '{"spec": 3}', $4)`,
 			toldChild, string(agent), "ses-"+string(agent), r.at)
 	}
 	task := func(agent claim.Agent, to int) supervise.Delivery {
@@ -725,7 +727,7 @@ func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
 			[]record.NewsItem{{Step: record.DesignStepSpec, ArtifactID: "artifact-spec", To: 3}}, r.at); err != nil {
 			return err
 		}
-		return records.FillTold(ctx, tx, toldChild, record.AudienceHolder, reviewer, map[record.DesignStep]int{record.DesignStepCriteria: 1}, r.at)
+		return records.FillTold(ctx, tx, toldChild, toldRoot, record.AudienceHolder, reviewer, map[record.DesignStep]int{record.DesignStepCriteria: 1}, r.at)
 	})
 	if got := read(reviewer); got.OpeningMark != last {
 		t.Fatalf("a raise and a fill moved the reviewer's mark to %d, want %d", got.OpeningMark, last)

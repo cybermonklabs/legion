@@ -3,7 +3,9 @@ package workflow
 import (
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -11,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -94,6 +97,100 @@ func TestTheBootsResumeRunsPastAReviewAndWaitsWhereTheIssueHoldsNoRow(t *testing
 	}
 	if after[0].task != waiting[0].task {
 		t.Fatalf("the runnable row of %s carries task %q, want the %q the boot wrote it with", unslotted, after[0].task, waiting[0].task)
+	}
+}
+
+const bootTakenOldRoot, bootTakenRoot, bootTakenMember = "LEGION-208", "LEGION-209", "LEGION-210"
+
+// The member's run survives takeover in the old environment. Either root can be in linger
+// while that run is open, but only the receiving root decides if the worker resumes.
+func seedBootTakeover(t *testing.T, pool *pgxpool.Pool, parked string) {
+	t.Helper()
+	for i, root := range []string{bootTakenOldRoot, bootTakenRoot} {
+		issue := record.Issue{Key: root, Tree: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Project: "LEGION", Title: root, Status: "in_progress", Rank: root, Generation: uint64(i + 2)}
+		at := phase.Implementing
+		if root == parked {
+			at, issue.Status = phase.Done, "backlog"
+			until := time.Now().Add(time.Hour)
+			issue.LingerUntil = &until
+		}
+		seedAt(t, pool, issue, at)
+		seedTreeLifecycle(t, pool, root)
+	}
+	seedAt(t, pool, record.Issue{Key: bootTakenMember, Tree: bootTakenOldRoot, Parent: new(bootTakenRoot),
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Title: "worker with an open run at takeover", Status: "in_progress", Rank: "C", Generation: 1}, phase.Implementing)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutIssueManager(t.Context(), tx, bootTakenMember, record.Manager{
+			Tree: bootTakenRoot, ManagedAway: true, Operation: "53d3c7f4-fce4-45e6-8e68-9700f4aeb03d",
+		})
+	})
+	seedRuleSuspendedOwner(t, pool, "legion", bootTakenMember, claim.RoleImplementer)
+	if _, err := pool.Exec(t.Context(), `update claims set tree = $1 where issue = $2`, bootTakenOldRoot, bootTakenMember); err != nil {
+		t.Fatalf("keep the worker's claim in the old environment: %v", err)
+	}
+}
+
+func TestBootResumeFollowsLifecycleWithoutMovingTheWorker(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		parked string
+		name   string
+		want   int
+	}{
+		{bootTakenOldRoot, "old_tree_parked", 1},
+		{bootTakenRoot, "receiving_tree_parked", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedBootTakeover(t, pool, tc.parked)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+				t.Fatalf("apply the boot: %v", err)
+			}
+			starts := superviseRowsOf(t, pool, bootTakenMember, "start")
+			if len(starts) != tc.want {
+				t.Fatalf("with %s parked, boot queued %d worker starts, want %d: the receiving tree governs the resume", tc.parked, len(starts), tc.want)
+			}
+			for _, start := range starts {
+				if start.Tree != bootTakenOldRoot || start.Generation != 1 || start.Role != claim.RoleImplementer || !start.RuleResume {
+					t.Fatalf("worker start = %+v, want a rule resume of the original implementer in %s at generation 1", start, bootTakenOldRoot)
+				}
+			}
+		})
+	}
+}
+
+func TestStrandedFollowsLifecycleBeforeEnvironmentJoin(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		parked string
+		name   string
+		want   int
+	}{
+		{bootTakenOldRoot, "old_tree_parked", 1},
+		{bootTakenRoot, "receiving_tree_parked", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedBootTakeover(t, pool, tc.parked)
+			failed := strandedClaim(t, bootTakenOldRoot, bootTakenMember, claim.RoleImplementer, supervise.StateFailed)
+			if _, err := pool.Exec(t.Context(), `update claims set state = 'failed', suspended_by = '' where token = $1`, failed.Token); err != nil {
+				t.Fatalf("record the failed worker: %v", err)
+			}
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				named, err := Stranded(t.Context(), tx, record.NewStore(), "LEGION", nil, []supervise.Claim{failed}, nil, time.Now())
+				if err != nil {
+					return err
+				}
+				if len(named) != tc.want || (len(named) != 0 && named[0].Token != failed.Token) {
+					t.Errorf("with %s parked, stranded claims = %v, want %d of the failed worker %s: the receiving tree governs the report",
+						tc.parked, tokensOf(named), tc.want, failed.Token)
+				}
+				return nil
+			})
+		})
 	}
 }
 

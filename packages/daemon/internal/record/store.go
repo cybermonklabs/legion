@@ -219,7 +219,9 @@ var liveIssuesSQL builtSQL = "select " + issueColumns + issueFrom + `
 
 var publicationIssuesSQL builtSQL = `select ` + issueColumns + issueFrom + `
 	where project = $1 and (dispatch_status <> 'done' or key in
-		(select tree from issues where project = $1 and dispatch_status <> 'done'))
+		(select case when manager.managed_away then manager.tree else member.tree end
+		 from issues member left join issue_managers manager on manager.issue = member.key
+		 where member.project = $1 and member.dispatch_status <> 'done'))
 	order by key`
 
 var issuesOfSQL builtSQL = "select " + issueColumns + issueFrom + " where project = $1 and key = any($2) order by key"
@@ -780,13 +782,13 @@ func WorksAt(ctx context.Context, s Store, tx pgx.Tx, issue Issue, p phase.Phase
 // that write reads it as refused.
 var ErrIssueUnreadable = errors.New("the stored issue record is unreadable")
 
-// keptCounts is the validity rule as SQL: the claim and the hold a kept row carries count only
-// while they belong to the lifecycle tree at $1. A void claim or hold is ignored so that the
-// architect of the tree that now manages the issue can name the decision.
+// keptCounts is the validity rule as SQL. A start or catch-up claims the decision for the root
+// named by its outbox row, even if that root later moves. A task holds it for its claim's tree
+// and its exact pending delivery. Neither blocks the architect of a different lifecycle tree.
 func keptCounts(row string) string {
 	return `(` + row + `.claimed_by is null or not exists (
 		select 1 from outbox claimer where claimer.id = ` + row + `.claimed_by
-		and claimer.issue in (` + lifecycleIssueKeysSQL + `)))
+		and claimer.issue = $1))
 		and (` + row + `.held_by_claim is null or not exists (
 		select 1 from claims holder join pending_task_deliveries held on held.claim_token = holder.token
 		where holder.token = ` + row + `.held_by_claim and held.delivery_id = ` + row + `.held_by_delivery

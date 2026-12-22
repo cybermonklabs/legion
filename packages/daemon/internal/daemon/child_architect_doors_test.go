@@ -422,7 +422,7 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			}
 			rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 
-			want := workflow.ChildStartedNotice(doorChild, doorRoot, phase.Planning, nil)
+			want := workflow.ChildStartedNotice(doorChild, doorRoot, phase.Planning, nil, true)
 			var started, waiting []record.Notice
 			for _, notice := range rig.noticesTo(tc.above) {
 				if notice.Kind == want.Kind {

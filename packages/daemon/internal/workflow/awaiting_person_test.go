@@ -533,6 +533,101 @@ func gateWaitRoot(t *testing.T, pool *pgxpool.Pool, since int64) {
 	})
 }
 
+func TestRegistrationAnswersOnlyTheLifecycleRootsWaitOnItsRegisteredDocument(t *testing.T) {
+	t.Parallel()
+	const receiver, previous, registered = "LEGION-210", "artifact-208", "replacement-document"
+	for _, tc := range []struct {
+		name  string
+		moved bool
+	}{
+		{"current root", false},
+		{"former root before its environment joins", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, apply := askRig(t)
+			root := askRoot()
+			root.Awaiting = &record.Awaiting{Artifact: previous, GateVersion: 3, Since: askSeq(5)}
+			if tc.moved {
+				governor := askRoot()
+				governor.Key, governor.Tree = receiver, receiver
+				seedIssue(t, pool, governor)
+				root.Parent = new(receiver)
+			}
+			seedAt(t, pool, root, phase.AwaitingPerson)
+			seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: previous, LatestVersion: 3})
+			if tc.moved {
+				seedWaitManager(t, pool, root.Key, receiver, true)
+			}
+
+			apply("registered", intake.GateRegistered{Issue: root.Key, ArtifactID: registered, Version: 4, DispatchVersion: 4,
+				ApprovedVersion: 4, ApprovedMark: askSeq(8), Since: askSeq(9), ReviewedBy: askPerson})
+			gate := recordedGate(t, pool)
+			if gate == nil || gate.ArtifactID != registered || gate.ApprovedVersion == nil || *gate.ApprovedVersion != 4 {
+				t.Fatalf("registered gate = %+v, want version 4 of %s approved on its own issue", gate, registered)
+			}
+			got := recordedRoot(t, pool).Awaiting
+			if tc.moved {
+				if got == nil || got.Artifact != previous || got.GateVersion != 3 || got.Since.Seq != 5 || got.AnsweredAt != nil {
+					t.Fatalf("former root's wait = %+v; want original unanswered wait on %s version 3", got, previous)
+				}
+				return
+			}
+			want := record.AnsweredDocument{Artifact: registered, Step: record.DesignStepSpec, Version: 4}
+			if got == nil || got.Artifact != registered || got.GateVersion != 4 || got.AnsweredAt == nil ||
+				got.AnsweredBy != record.AnsweredByApproval || got.AnsweredDocument == nil || *got.AnsweredDocument != want {
+				t.Fatalf("root's wait = %+v, want approval of the newly registered document %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestArtifactApprovalSettlesOnlyTheLifecycleRootsWaitOnThatDocument(t *testing.T) {
+	t.Parallel()
+	const receiver, document = "LEGION-210", "artifact-208"
+	for _, tc := range []struct {
+		name, waited        string
+		moved, wantAnswered bool
+	}{
+		{"current root waiting on the same document", document, false, true},
+		{"current root waiting on another document", "another-document", false, false},
+		{"former root before its environment joins", document, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, apply := askRig(t)
+			root := askRoot()
+			root.Awaiting = &record.Awaiting{Artifact: tc.waited, GateVersion: 3, Since: askSeq(5)}
+			if tc.moved {
+				governor := askRoot()
+				governor.Key, governor.Tree = receiver, receiver
+				seedIssue(t, pool, governor)
+				root.Parent = new(receiver)
+			}
+			seedAt(t, pool, root, phase.AwaitingPerson)
+			seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: document, LatestVersion: 3})
+			if tc.moved {
+				seedWaitManager(t, pool, root.Key, receiver, true)
+			}
+
+			apply("approved", intake.DispatchArtifact{Key: root.Key, ArtifactID: document, Kind: intake.DispatchArtifactApproved,
+				Version: 3, Actor: askPerson, Mark: askSeq(8)})
+			gate := recordedGate(t, pool)
+			if gate == nil || gate.ArtifactID != document || gate.ApprovedVersion == nil || *gate.ApprovedVersion != 3 {
+				t.Fatalf("document gate = %+v, want its own approval at version 3", gate)
+			}
+			got := recordedRoot(t, pool).Awaiting
+			if got == nil || got.Artifact != tc.waited || got.Since.Seq != 5 || (got.AnsweredAt != nil) != tc.wantAnswered {
+				t.Fatalf("gate wait = %+v, want the wait on %s from sequence 5 with answered = %t", got, tc.waited, tc.wantAnswered)
+			}
+			want := record.AnsweredDocument{Artifact: document, Step: record.DesignStepSpec, Version: 3}
+			if tc.wantAnswered && (got.AnsweredBy != record.AnsweredByApproval || got.AnsweredDocument == nil || *got.AnsweredDocument != want) {
+				t.Fatalf("gate wait = %+v, want approval of %+v", got, want)
+			}
+		})
+	}
+}
+
 // An item of a wait on the gate that leaves the person by an act that is nobody's answer — a
 // session's note handing the approval request to the agent's turn, or a close of it by someone who
 // is not a person — moves the wait to the question still with the person, and with nothing else

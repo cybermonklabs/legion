@@ -389,19 +389,14 @@ func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload r
 	if payload.CatchUp == nil || payload.CatchUp.Kept == nil {
 		return nil
 	}
-	// A catch-up is enqueued on the issue whose architect it tells (workflow.QueueCatchUp): a
-	// root's for its tree, a child's for its own subtree. Only a root's carries kept decisions, so
-	// the row's issue here is that root; the key is that of the row its publish names, a re-held
-	// copy's being the row it copies (record.Notice.Published).
+	// Only a root architect's catch-up carries kept decisions. Its row names the recipient
+	// root, even if that issue has since joined another tree. A re-held copy uses the original
+	// publish key (record.Notice.Published).
 	root := row.Issue
 	_, key := payload.Published(row.ID)
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
 		if err != nil || !told {
-			return err
-		}
-		tree, err := r.treeOfIssue(ctx, tx, root)
-		if err != nil {
 			return err
 		}
 		named := *payload.CatchUp.Kept
@@ -412,7 +407,7 @@ func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload r
 		if withheld {
 			named.KeptApproval = record.KeptApproval{}
 		}
-		if err := r.records.ForgetKeptDecisions(ctx, tx, tree, named, row.ID); err != nil || !withheld {
+		if err := r.records.ForgetKeptDecisions(ctx, tx, root, named, row.ID); err != nil || !withheld {
 			return err
 		}
 		_, err = r.records.ReleaseKeptClaims(ctx, tx, row.ID)
@@ -421,16 +416,6 @@ func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload r
 		return fmt.Errorf("tell the decisions the catch-up of %s named: %w", root, err)
 	}
 	return nil
-}
-
-// treeOfIssue is the tree issue stands in now, which is the tree a row of that issue tells for: a
-// root the record no longer holds, or one that is its own tree, answers itself.
-func (r *outbox) treeOfIssue(ctx context.Context, tx pgx.Tx, issue string) (string, error) {
-	stored, err := r.records.Issue(ctx, tx, issue)
-	if err != nil || stored == nil {
-		return issue, err
-	}
-	return stored.Tree, nil
 }
 
 // supersededKept hands what outbox row's catch-up named over to a fresh catch-up once a newer one
@@ -475,9 +460,15 @@ func (r *outbox) spentKept(ctx context.Context, root string, claims int64, key s
 			}
 			return engine.HandOverKept(ctx, tx, claims, r.now().UTC())
 		}
-		tree, err := r.treeOfIssue(ctx, tx, root)
+		// The original row is gone and never told anyone. A late timeout can only offer
+		// what is still owed to the lifecycle tree that now governs its issue.
+		stored, err := r.records.Issue(ctx, tx, root)
 		if err != nil {
 			return err
+		}
+		tree := root
+		if stored != nil {
+			tree = stored.LifecycleTree()
 		}
 		decisions, approval, err := r.records.UnclaimedKept(ctx, tx, tree)
 		if err != nil || len(decisions) == 0 && approval.Approved == 0 {

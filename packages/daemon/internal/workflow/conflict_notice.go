@@ -52,23 +52,33 @@ func conflictNoticeOwed(s TaskScope, pr *record.PullRequest) bool {
 	return !asked
 }
 
-// conflictStepLeft checks the addressee against this pull request's task. Custom steps share one
-// phase, so the phase alone cannot fence a notice after the task changes roles.
-func conflictStepLeft(s TaskScope, at phase.Phase, owner claim.Token, runs []record.Run) (bool, error) {
+func architectConflictRole(role claim.Role) bool {
+	return role == "" || role == claim.RoleArchitect
+}
+
+// conflictRecipientLeft keeps the task's claim fence when the phase alone is not enough:
+// custom steps share a phase, and a takeover can change the architect without moving the task.
+func conflictRecipientLeft(ctx context.Context, records record.Store, tx pgx.Tx, s TaskScope, at phase.Phase, owner claim.Token, runs []record.Run) (bool, error) {
+	role := s.walk.endingRole(at)
+	if architectConflictRole(role) {
+		owns, err := record.ArchitectAbove(ctx, records, tx, owner, s.issue)
+		return err == nil && !owns, err
+	}
 	if at != phase.Step {
 		return false, nil
 	}
-	role := s.walk.endingRole(at)
-	if role == "" || role == claim.RoleArchitect {
-		slot, _ := owner.Slot()
-		return slot != claim.Agent(claim.RoleArchitect), nil
+	if runs == nil {
+		var err error
+		if runs, err = records.OpenRuns(ctx, tx, []string{s.issue.Key}); err != nil {
+			return false, err
+		}
 	}
 	worker, err := taskWorker(s, role, runs)
 	return err == nil && owner != worker, err
 }
 
-// tellConfirmedConflict keeps a delivered notice with its owner. Before delivery a move between
-// custom steps can reassign it, even though both steps run as phase.Step.
+// tellConfirmedConflict keeps a delivered notice with its owner. An undelivered notice can
+// change hands if the task moves or a takeover displaces its architect.
 func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 	issue := s.issue
 	if !conflictNoticeOwed(s, pr) {
@@ -84,7 +94,7 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskSco
 		return err
 	}
 	if state != nil && state.Phase == at {
-		left, err := conflictStepLeft(s, at, state.Owner, runs)
+		left, err := conflictRecipientLeft(ctx, e.store, tx, s, at, state.Owner, runs)
 		if err != nil || !left {
 			return err
 		}
@@ -94,7 +104,7 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskSco
 	}
 	unnamable := e.logUnnamable(ctx, "workflow: could not address a conflict notice", "pullRequest", pr.Number)
 	to := roleRecipient{issue: issue.Key, role: s.walk.endingRole(at), row: issue.Key}
-	if to.role == "" || to.role == claim.RoleArchitect {
+	if architectConflictRole(to.role) {
 		owner, err := e.owningArchitect(ctx, tx, issue)
 		if err != nil {
 			return err
@@ -145,17 +155,10 @@ func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key 
 	if err != nil {
 		return nil, nil, err
 	}
-	if notice.Phase == phase.Step {
-		runs, err := records.OpenRuns(ctx, tx, []string{issue.Key})
-		if err != nil {
-			return nil, nil, err
-		}
-		if left, err := conflictStepLeft(s, notice.Phase, token, runs); err != nil || left {
-			return nil, nil, err
-		}
+	if !conflictNoticeOwed(s, pr) || conflictAt(s) != notice.Phase || !matchesConflictNotice(pr, notice, token) {
+		return nil, nil, nil
 	}
-	if !record.InWorkflow(s.issue) || conflictAt(s) != notice.Phase ||
-		!conflictNoticeOwed(s, pr) || !matchesConflictNotice(pr, notice, token) {
+	if left, err := conflictRecipientLeft(ctx, records, tx, s, notice.Phase, token, nil); err != nil || left {
 		return nil, nil, err
 	}
 	issue = &s.issue
@@ -175,6 +178,11 @@ func tellConflictAgain(ctx context.Context, records record.Store, tx pgx.Tx, s T
 	notice := conflictNoticePayload(s, pr)
 	if !matchesConflictNotice(pr, notice, token) || launch <= pr.ConflictNotice.SentLaunch {
 		return nil
+	}
+	if architectConflictRole(s.walk.endingRole(notice.Phase)) {
+		if owns, err := record.ArchitectAbove(ctx, records, tx, token, issue); err != nil || !owns {
+			return err
+		}
 	}
 	if queued, err := records.QueuedConflictNotice(ctx, tx, issue.Key, token, notice); err != nil || queued {
 		return err
@@ -246,18 +254,27 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 		}
 		return nil
 	}
-	if lingers, err := record.IssueTreeLingers(ctx, e.store, tx, owner); err != nil || lingers {
+	return e.architectConflictNotices(ctx, tx, owner, token, fact.Launch)
+}
+
+func (e *Engine) architectConflictNotices(ctx context.Context, tx pgx.Tx, owner record.Issue, token claim.Token, launch uint64) error {
+	tree := owner.ManagingTree()
+	if tree != owner.Tree {
+		return nil
+	}
+	lifecycle := owner.LifecycleTree()
+	if lingers, err := record.TreeLingers(ctx, e.store, tx, lifecycle); err != nil || lingers {
 		return err
 	}
-	// An architect can own notices of any task of each issue in its tree, not only the task that
-	// merges. Each notice is replayed on the scope of its own pull request.
-	members, err := e.store.TreeIssues(ctx, tx, owner.Tree)
+	// Read managed issues before their workers join the receiving environment. Each notice
+	// still belongs to the pull request's own task, not necessarily the task that merges.
+	members, err := e.store.ReadManagement(ctx, tx, tree)
 	if err != nil {
 		return err
 	}
 	keys := make([]string, 0, len(members))
 	for _, issue := range members {
-		if record.InWorkflow(issue) {
+		if issue.ManagingTree() == tree && record.InWorkflow(issue) {
 			keys = append(keys, issue.Key)
 		}
 	}
@@ -265,13 +282,24 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 	if err != nil {
 		return err
 	}
+	project, _ := token.Project()
+	var byKey map[string]record.Issue
+	var holdsRole func(claim.Token) bool
 	for _, issue := range members {
 		var planned bool
+		checkedLinger := issue.LifecycleTree() == lifecycle
 		var plan *record.StoredPlan
 		for _, pr := range pulls[issue.Key] {
 			state := conflictNoticeOf(&pr, issue.Generation)
-			if state == nil || state.Owner != token {
+			if state == nil {
 				continue
+			}
+			reassign := state.Owner != token
+			if reassign {
+				slot, _ := state.Owner.Slot()
+				if state.Delivered || slot != claim.Agent(claim.RoleArchitect) {
+					continue
+				}
 			}
 			if !planned {
 				if plan, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
@@ -283,10 +311,47 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 			if err != nil {
 				return err
 			}
-			if conflictNoticeOwed(s, &pr) {
-				if err := tellConflictAgain(ctx, e.store, tx, s, &pr, token, fact.Launch, e.now()); err != nil {
+			if !conflictNoticeOwed(s, &pr) {
+				continue
+			}
+			if reassign {
+				at := conflictAt(s)
+				if state.Phase != at || !architectConflictRole(s.walk.endingRole(at)) {
+					continue
+				}
+				if owns, err := record.ArchitectAbove(ctx, e.store, tx, state.Owner, issue); err != nil {
+					return err
+				} else if owns {
+					continue
+				}
+				if byKey == nil {
+					byKey = record.TreeByKey(members)
+					if holdsRole, err = record.ArchitectRuns(ctx, e.store, tx, project, byKey); err != nil {
+						return err
+					}
+				}
+				if record.OwningIssue(project, byKey, issue, false, holdsRole) != owner.Key {
+					continue
+				}
+			}
+			if !checkedLinger {
+				lingers, err := record.IssueTreeLingers(ctx, e.store, tx, issue)
+				if err != nil {
 					return err
 				}
+				if lingers {
+					break
+				}
+				checkedLinger = true
+			}
+			if reassign {
+				state.Owner = token
+				if err := e.store.PutConflictNotice(ctx, tx, issue.Key, pr.Repo, pr.Number, *state); err != nil {
+					return err
+				}
+			}
+			if err := tellConflictAgain(ctx, e.store, tx, s, &pr, token, launch, e.now()); err != nil {
+				return err
 			}
 		}
 	}
@@ -323,8 +388,8 @@ func ConflictNoticeEnded(ctx context.Context, records record.Store, tx pgx.Tx, k
 		own := matchesConflictNotice(pr, notice, token)
 		switch {
 		case own && reached > state.SentLaunch, !own && !state.Delivered:
-			// The old owner may receive the notice while a phase move assigns a new row.
-			// Only the assignment whose owner first received it remains eligible.
+			// An in-flight publish can reach the old owner while its assignment moves.
+			// Keep the first actual delivery; the replacement row then no longer matches.
 			pr.ConflictNotice = &record.ConflictNoticeState{Head: notice.Head, Generation: notice.Generation,
 				Phase: notice.Phase, Owner: token, Delivered: true, SentLaunch: reached}
 			if err := records.PutConflictNotice(ctx, tx, key, pr.Repo, pr.Number, *pr.ConflictNotice); err != nil {

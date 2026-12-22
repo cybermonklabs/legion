@@ -73,6 +73,78 @@ func TestTheMergersStartWaitsWhileItsTreesDesignGateIsClosed(t *testing.T) {
 	}
 }
 
+func TestTakeoverMergerWaitsForItsGoverningDesignGate(t *testing.T) {
+	t.Parallel()
+	const former, receiving = "LEGION-208", "LEGION-209"
+	for _, tc := range []struct {
+		name               string
+		oldOpen, newOpen   bool
+		moved, wantWaiting bool
+	}{
+		{"only the old gate is open", true, false, true, true},
+		{"only the governing gate is open", false, true, true, false},
+		{"keeping the parent keeps the old gate", false, true, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			issue := record.Issue{Key: former, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: "LEGION", Tree: former, Title: "former root", Phase: phase.Merging, Generation: 1, Status: "retro"}
+			root := issue
+			root.Key, root.Tree, root.Title = receiving, receiving, "receiving root"
+			root.Phase, root.Status, root.Generation = phase.Planning, "in_progress", 2
+			putOutboxIssue(t, pool, records, root)
+			if tc.moved {
+				issue.Parent = new(receiving)
+			}
+			putOutboxIssue(t, pool, records, issue)
+			putTakeoverTestManager(t, pool, records, former, record.Manager{
+				Tree: receiving, ManagedAway: tc.moved, Operation: "857e5fd5-426b-4c23-84a0-31d6a2bdcc51",
+			})
+			for _, gate := range []struct {
+				key, document string
+				open          bool
+			}{{former, "old-spec", tc.oldOpen}, {receiving, "receiving-spec", tc.newOpen}} {
+				approved := 3
+				if gate.open {
+					approved = 4
+				}
+				putOutboxGate(t, pool, records, record.DesignGate{
+					Issue: gate.key, ArtifactID: gate.document, LatestVersion: 4, ApprovedVersion: &approved,
+				})
+			}
+			putOutboxTold(t, pool, records, former, map[record.DesignStep]int{record.DesignStepSpec: 4})
+
+			sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
+			runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup,
+				dispatch: standingDispatch{}, trees: outboxTreeStore(t, pool, former), tokens: outboxTokens{}, project: "legion",
+				stateDir: t.TempDir(), gatedSteps: config.DesignGateRootIssues.Steps(), now: time.Now,
+				acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + former}, nil
+				}},
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+			}
+			row := mustOutboxRow(t, former, record.SuperviseRequest{Op: "start", Tree: former, Role: claim.RoleMerger,
+				Generation: issue.Generation, Phase: phase.Merging, Task: "Merge it."}, time.Now())
+			err := runner.execute(ctx, row)
+			spawns := runtime.CallsOf("Spawn")
+			if tc.wantWaiting {
+				if !errors.Is(err, wait.ErrWaiting) || len(spawns) != 0 {
+					t.Fatalf("merger start = %v with %d spawns; want a wait and no spawn", err, len(spawns))
+				}
+				return
+			}
+			if err != nil || len(spawns) != 1 || spawns[0].Spec.Tree != former {
+				t.Fatalf("merger start = %v, spawns = %+v; want one launch in %s", err, spawns, former)
+			}
+			snapshot, err := runner.readGateSnapshot(ctx, *readIssue(t, pool, former), true)
+			if err != nil || snapshot.root == nil || snapshot.root.Key != receiving || snapshot.root.Generation != 2 {
+				t.Fatalf("open gate has root %+v, error %v; want %s at generation 2 for the Dispatch fence", snapshot.root, err, receiving)
+			}
+		})
+	}
+}
+
 // A step an ancestor's approval opened (dispatch://INFRA-3320, R1 and R2) releases the merger's
 // start as a person's approval of the root's own version does: the gate holds the start while the
 // step stands closed at the root's new version, and the same row starts the merger once the step

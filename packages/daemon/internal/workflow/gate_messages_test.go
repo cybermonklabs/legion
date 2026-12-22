@@ -66,6 +66,160 @@ func TestEveryPhaseHolderAndTheRootArchitectAreToldTheGateClosedAndOpened(t *tes
 	assertOutboxCount(t, pool, "design_changes", 1)
 }
 
+func seedTakenOverGateHolder(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: "LEGION-208", Project: "LEGION", Title: "receiving root", Phase: phase.Planning, Generation: 4, Status: "in_progress"},
+		phase.Planning)
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: "LEGION-209", Project: "LEGION", Title: "former root", Phase: phase.Testing, Generation: 4, Status: "testing",
+		Parent: new("LEGION-208")}, phase.Testing)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutIssueManager(t.Context(), tx, "LEGION-209", record.Manager{
+			Tree: "LEGION-208", ManagedAway: true, Operation: "2cbdbe6c-aaff-4bac-a6b6-8fa745edbb49",
+		})
+	})
+	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
+	seedTold(t, pool, "LEGION-209", record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 3, record.DesignStepCriteria: 1})
+}
+
+func TestTakenOverFormerRootHearsOnlyItsGoverningDesignGate(t *testing.T) {
+	t.Parallel()
+	const receiving, former = "LEGION-208", "LEGION-209"
+	pool := migratedPool(t)
+	seedTakenOverGateHolder(t, pool)
+	for _, entry := range []struct{ issue, doc string }{{receiving, "receiving-spec"}, {former, "old-spec"}} {
+		seedGate(t, pool, record.DesignGate{
+			Issue: entry.issue, ArtifactID: entry.doc, LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true,
+		})
+	}
+	took3 := map[record.DesignStep]int{record.DesignStepSpec: 3}
+	seedTold(t, pool, receiving, record.AudienceHolder, took3)
+	seedTold(t, pool, receiving, record.AudienceArchitect, took3)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	applyMirrored(t, pool, engine, "receiving-4", intake.DispatchArtifact{
+		Key: receiving, ArtifactID: "receiving-spec", Kind: intake.DispatchArtifactVersion, Version: 4,
+	})
+	applyMirrored(t, pool, engine, "receiving-approval-4", stepApproval(receiving, "receiving-spec", 4, record.EventMark{Seq: 11}))
+	applyMirrored(t, pool, engine, "old-4", intake.DispatchArtifact{
+		Key: former, ArtifactID: "old-spec", Kind: intake.DispatchArtifactVersion, Version: 4,
+	})
+
+	closed := gateMovedBody(record.DesignStepSpec, "receiving-spec", 4, false)
+	assertRoleMessages(t, pool, former, []record.RoleMessage{
+		{Role: treeRoleToken(t, former, claim.RoleTester), Body: closed},
+	})
+	assertRoleMessages(t, pool, receiving, []record.RoleMessage{
+		{Role: treeRoleToken(t, receiving, claim.RolePlanner), Body: closed},
+		{Role: treeRoleToken(t, receiving, claim.RoleArchitect), Body: closed},
+	})
+	assertOpeningsOwed(t, pool, receiving, receiving+"/architect", receiving+"/holder", former+"/holder")
+}
+
+func TestTakeoverDesignNewsUsesItsGoverningMembersAndToldRows(t *testing.T) {
+	t.Parallel()
+	const receiving, former = "LEGION-208", "LEGION-209"
+	pool := migratedPool(t)
+	seedTakenOverGateHolder(t, pool)
+	seedGate(t, pool, record.DesignGate{Issue: receiving, ArtifactID: "receiving-spec", LatestVersion: 4, ApprovedVersion: new(4)})
+	seedGate(t, pool, record.DesignGate{
+		Issue: receiving, Step: record.DesignStepCriteria, ArtifactID: "receiving-criteria", LatestVersion: 2, ApprovedVersion: new(2),
+	})
+	seedGate(t, pool, record.DesignGate{Issue: former, ArtifactID: "old-spec", LatestVersion: 9, ApprovedVersion: new(9)})
+	seedGate(t, pool, record.DesignGate{
+		Issue: former, Step: record.DesignStepCriteria, ArtifactID: "old-criteria", LatestVersion: 1, ApprovedVersion: new(1),
+	})
+	seedTold(t, pool, receiving, record.AudienceArchitect, map[record.DesignStep]int{record.DesignStepSpec: 4, record.DesignStepCriteria: 2})
+	records := record.NewStore()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		for _, tree := range []string{former, receiving} {
+			facts, err := record.TreeNewsFacts(t.Context(), records, tx, twoSteps(), tree)
+			if err != nil {
+				return err
+			}
+			news := record.OwedNews(facts)
+			member, owed := news.Member(former)
+			if tree == former {
+				if owed {
+					t.Errorf("the former root is still owed news of its old environment: %+v", member)
+				}
+				continue
+			}
+			if !owed || len(member.Items) != 1 || member.Items[0].ArtifactID != "receiving-spec" ||
+				member.Items[0].From == nil || *member.Items[0].From != 3 || member.Items[0].To != 4 {
+				t.Errorf("the former root's receiving-tree news = %+v (owed %v), want only receiving-spec from 3 to 4", member, owed)
+			}
+			if news.ArchitectOwed() {
+				t.Errorf("the receiving architect already took both versions and is owed no news: %+v", news.Architect)
+			}
+		}
+		root, err := records.Issue(t.Context(), tx, receiving)
+		if err != nil {
+			return err
+		}
+		member, err := record.NewNewsClaims(*root, nil).Member(t.Context(), tx, records, former)
+		if err != nil || member.Tree != former || member.Phase != phase.Testing {
+			t.Errorf("receiving-tree holder lookup has environment %q and phase %q, error %v; want an active tester in %s",
+				member.Tree, member.Phase, err, former)
+		}
+		moved, err := records.Issue(t.Context(), tx, former)
+		if err != nil {
+			return err
+		}
+		engine := stepsEngine(twoSteps(), nil)
+		if err := engine.queueMovedNews(t.Context(), tx, *moved); err != nil {
+			return err
+		}
+		rows, err := tx.Query(t.Context(), `select issue from outbox where kind = 'design_changes' order by id`)
+		if err != nil {
+			return err
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(got, []string{receiving}) {
+			t.Errorf("a phase move queues design news for %v; want only %s", got, receiving)
+		}
+		return nil
+	})
+}
+
+func TestTakenOverFreshStepBaselinesTheGoverningDesign(t *testing.T) {
+	t.Parallel()
+	const receiving = "LEGION-278"
+	pool := migratedPool(t)
+	member := seedSilence(t, pool, aSilentTester())
+	liveRootOf(t, pool, receiving, 1)
+	seedGate(t, pool, record.DesignGate{Issue: member.Key, ArtifactID: "old-spec", LatestVersion: 9, ApprovedVersion: new(9)})
+	seedGate(t, pool, record.DesignGate{Issue: receiving, ArtifactID: "receiving-spec", LatestVersion: 4, ApprovedVersion: new(4)})
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		if err := records.PutIssueManager(ctx, tx, member.Key, record.Manager{
+			Tree: receiving, ManagedAway: true, Operation: "31dde2ad-a269-429b-86cc-3307159bf0f8",
+		}); err != nil {
+			return err
+		}
+		moved, err := records.Issue(ctx, tx, member.Key)
+		if err != nil {
+			return err
+		}
+		if err := engine.baselineTold(ctx, tx, *moved, Walk{}, "fresh-agent", "", ""); err != nil {
+			return err
+		}
+		var took int
+		if err := tx.QueryRow(ctx, `select (versions->>'spec')::integer from design_news_told
+			where issue = $1 and audience = 'holder' and agent = 'fresh-agent'`, member.Key).Scan(&took); err != nil {
+			return err
+		}
+		if took != 4 {
+			t.Errorf("the fresh step starts from spec version %d; want the governing gate's version 4", took)
+		}
+		return nil
+	})
+}
+
 // The design-approved notice always tells the root architect it owns the work, both when
 // approval opens the registered gate and when registration carries that approval.
 func TestTheDesignApprovedNoticeTellsARebuiltArchitectItOwnsTheWork(t *testing.T) {

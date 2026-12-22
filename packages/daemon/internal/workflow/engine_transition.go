@@ -529,12 +529,11 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 // a child child-closed itself (leave) and closes the child's own architect with its other claims,
 // and suspends a root's architect with the rest of its tree. The third is a child's gate opening,
 // the move out of admitted that starts the child's first phase (StartFirstPhase). That start tells
-// the architect above the child with a child-status (ChildStartedNotice), and the child's own
-// architect, which the move starts (gateOpened), learns of the child from its catch-up.
+// the architect above the child with a child-status (ChildStartedNotice). If it also starts the
+// child's own architect, that architect learns of the child from its catch-up.
 //
-// The gate's opening is the one move out of admitted (Table). On a tree's own root it tells the
-// root's own architect, and its notice names no role: a phase-finished names the worker whose phase
-// ended, and admitted has none, since its role is the architect, the role that reads this notice.
+// The gate's opening is the one move out of admitted (Table). On the lifecycle root it tells the
+// managing architect. The notice names no worker role because admitted has none.
 //
 // A worker's own backward move (TriggerBackward, request_backward_move) keeps the phase-finished
 // kind the architect's prompt routes on, and says in its reason what happened and who asked: the
@@ -547,7 +546,7 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, handoff record.PhaseRow, reason string, ended claim.Role) record.Notice {
 	switch trigger {
 	case TriggerGateOpened:
-		if !claim.IsTreeRoot(issue.Key, issue.Tree) {
+		if !claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) {
 			return record.Notice{}
 		}
 		return record.Notice{Kind: "phase-finished", Phase: from, Summary: handoff.Summary, Verdict: handoff.Verdict}

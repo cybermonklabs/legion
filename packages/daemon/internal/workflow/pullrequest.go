@@ -1584,6 +1584,8 @@ func (e *Engine) carryWait(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 		if err := e.store.SetStackedCheckWait(ctx, tx, wait.Issue, wait.Branch, "", time.Time{}); err != nil {
 			return err
 		}
+		// This check will not open a look or retire a claim.
+		noteTakeoverJoin(ctx, issue.Key, issue.LifecycleTree())
 		return e.strandedNotice(ctx, tx, issue, wait.Branch, path.stranded)
 	}
 	if path.carrier == nil && (path.waitFor == "" || path.waitFor == merged.Branch && path.after.Equal(merged.MergedAt)) {

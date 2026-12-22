@@ -43,7 +43,7 @@ import (
 //     act's own write, and stand once the fact records the acceptance. The question never waits:
 //     this runs under the fact lock the act's fact waits for. Its key goes in the run line's
 //     accepting list;
-//  6. its tree's root is missing from the records this run reads, or that tree is not running by
+//  6. its lifecycle root is missing from the records this run reads, or that tree is not running by
 //     the one rule every reader of the question asks (record.TreeRuns, read here through
 //     record.RunningRoots): its lifecycle is not open under the workflow, the root lingers after
 //     its close, or the root is itself still waiting in the line for the tree to be opened. Its
@@ -125,7 +125,7 @@ func (e *Engine) correctStatuses(ctx context.Context, tx pgx.Tx, issues []record
 			accepting = append(accepting, issue.Key)
 			continue
 		}
-		if _, runs := running[issue.Tree]; !runs {
+		if _, runs := running[issue.LifecycleTree()]; !runs {
 			passedOver = append(passedOver, issue.Key)
 			continue
 		}

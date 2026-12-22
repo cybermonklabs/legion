@@ -107,12 +107,22 @@ func (m movedTestingRun) assertAttemptEnded(ref record.StepRef) {
 
 func (m movedTestingRun) parkManagingRoot() {
 	m.t.Helper()
+	m.beginManagingRootLinger()
+	m.finishManagingRootPark()
+}
+
+func (m movedTestingRun) beginManagingRootLinger() {
+	m.t.Helper()
 	m.person(http.MethodPatch, "/api/v1/issues/"+m.managing, map[string]string{"status": "backlog"}, http.StatusOK, nil)
 	testwait.WithinPolling(m.t, stepRecordsWait, testwait.Poll, "the managing root to enter backlog with a linger", func() bool {
 		root := m.d.state().Issues[m.managing]
 		return root.Phase == phase.Done && root.Status == "backlog" && root.LingerUntil != nil
 	})
 	m.assertUnjoined()
+}
+
+func (m movedTestingRun) finishManagingRootPark() {
+	m.t.Helper()
 	m.worker.endTurn()
 	m.worker.waitState(supervise.StateSuspended)
 	if got := m.d.claim(m.worker.token); got.Tree != m.issue || got.Session != m.worker.session || got.SuspendedBy != string(supervise.SuspendedByDaemon) {
@@ -124,7 +134,18 @@ func (m movedTestingRun) parkManagingRoot() {
 func TestManagingRootBacklogAndReturnStopAndResumeTheUnjoinedWorker(t *testing.T) {
 	m := newMovedTestingRun(t)
 	before := m.openTesterRun().Ref
-	m.parkManagingRoot()
+	report := api.HandoffCompleteRequest{
+		GrantID: m.worker.grant(), Summary: "every criterion holds", Verdict: "pass",
+		Commit: m.repo.Head(t, m.step.branch), Report: m.report(m.worker.session, "test"),
+	}
+	m.beginManagingRootLinger()
+	status, body := m.d.request(http.MethodPost, "/legion/v1/handoff/complete", report, false)
+	requireTakeoverHandoffRefusal(t, status, body, http.StatusConflict, "TREE_LINGERING")
+	refused := takeoverTestHandoffs(m.tasksRig, m.issue)
+	if len(refused) != 1 || refused[0].ID == "" || refused[0].Version != 1 || refused[0].StepSession != m.worker.session {
+		t.Fatalf("Dispatch holds %+v after the spent refusal, want one test handoff from %s", refused, m.worker.session)
+	}
+	m.finishManagingRootPark()
 	m.assertAttemptEnded(before)
 
 	generation := m.d.state().Issues[m.managing].Generation
@@ -160,6 +181,58 @@ func TestManagingRootBacklogAndReturnStopAndResumeTheUnjoinedWorker(t *testing.T
 		t.Fatalf("return opened attempt %+v, want a new attempt at the original generation and place %+v", after, before)
 	}
 	m.assertAttemptEnded(before)
+
+	// Returning can keep the transcript, but the claim registration that served the old
+	// attempt must no longer authorize the old worker.
+	status, body = m.d.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{
+		SessionID: m.worker.session, Secret: m.worker.secret, Tree: worker.tree, Issue: m.issue,
+	}, false)
+	requireTakeoverHandoffRefusal(t, status, body, http.StatusForbidden, "INVALID_SESSION_SECRET")
+	if status, body := m.complete(worker, report); status != http.StatusOK {
+		t.Fatalf("the returned tester's completion = %d %s, want 200 rather than the earlier attempt's receipt", status, body)
+	}
+	written := takeoverTestHandoffs(m.tasksRig, m.issue)
+	if len(written) != 2 || written[0].ID == "" || written[0].ID == refused[0].ID || written[0].Version != 2 || written[1].ID != refused[0].ID {
+		t.Fatalf("Dispatch holds %+v after the return, want a new handoff and the earlier %s", written, refused[0].ID)
+	}
+	if id, version := takeoverTesterReceipt(m.tasksRig, worker, step, report.Commit); id != written[0].ID || version != written[0].Version {
+		t.Fatalf("the returned attempt recorded %s version %d, want %s version %d", id, version, written[0].ID, written[0].Version)
+	}
+}
+
+func requireTakeoverHandoffRefusal(t *testing.T, status int, body []byte, wantStatus int, wantCode string) {
+	t.Helper()
+	var refusal api.Failure
+	if err := json.Unmarshal(body, &refusal); err != nil || status != wantStatus || refusal.Code != wantCode {
+		t.Fatalf("answer = %d %s, want %d %s", status, body, wantStatus, wantCode)
+	}
+}
+
+type takeoverTestHandoff struct {
+	ID          string `json:"id"`
+	Phase       string `json:"phase"`
+	StepSession string `json:"step_session"`
+	Version     int    `json:"version"`
+}
+
+func takeoverTestHandoffs(r *tasksRig, issue string) []takeoverTestHandoff {
+	r.t.Helper()
+	var handoffs []takeoverTestHandoff
+	r.person(http.MethodGet, "/api/v1/issues/"+issue+"/handoffs", nil, http.StatusOK, &handoffs)
+	return slices.DeleteFunc(handoffs, func(h takeoverTestHandoff) bool { return h.Phase != "test" })
+}
+
+func takeoverTesterReceipt(r *tasksRig, worker *stepClaimant, step taskStep, commit string) (string, int) {
+	r.t.Helper()
+	var id, session string
+	var version int
+	if err := r.st.Pool().QueryRow(r.t.Context(), `select handoff_record, handoff_version, handoff_session from phases
+		where issue = $1 and role = $2 and step_task = $3 and step_place = $4 and handoff_commit = $5`,
+		worker.issue, claim.RoleTester, step.task, step.place, commit).Scan(&id, &version, &session); err != nil || session != worker.session {
+		r.t.Fatalf("read the test receipt for %s task %s step %d: ID %q version %d session %q (err %v), want session %q",
+			worker.issue, step.task, step.place, id, version, session, err, worker.session)
+	}
+	return id, version
 }
 
 func TestUnjoinedRunEndingDoesNotEnterALingeringOrExpiredManagingRoot(t *testing.T) {
@@ -245,13 +318,20 @@ func TestChildFiledUnderUnjoinedParentEntersTheManagingTree(t *testing.T) {
 	m.assertUnjoined()
 }
 
-func TestOldRootClosesWhileAReparentedWorkerKeepsRunning(t *testing.T) {
+type reparentedTestingRuns struct {
+	*tasksRig
+	oldRoot, source     string
+	generation          uint64
+	worker, inputTester *stepClaimant
+	step, inputTest     taskStep
+}
+
+func newReparentedTestingRuns(t *testing.T, configure func(*tasksRig)) reparentedTestingRuns {
+	t.Helper()
 	r := newTakeInRig(t, 2, nil, func(r *tasksRig) {
 		r.cfg.Linger = time.Hour
-		r.cfg.Runtime.Kubernetes.IdleRelease = config.IdleReleaseConfig{IdleMinutes: 10, BackstopMinutes: 24 * 60}
-		r.tune = func(o *overrides) {
-			o.runtime = fakeRuntime(&takeoverIdlePod{r.pod}, r.built).runtime
-			o.idleTick = idleRigTick
+		if configure != nil {
+			configure(r)
 		}
 	})
 	oldRoot, destination := r.key, r.issues[1].key
@@ -311,19 +391,33 @@ func TestOldRootClosesWhileAReparentedWorkerKeepsRunning(t *testing.T) {
 	if current.Tree != oldRoot || worker.tree != oldRoot {
 		t.Fatalf("the child's environment and worker must still be in the old tree before close: %+v, worker tree %s", current, worker.tree)
 	}
+	return reparentedTestingRuns{tasksRig: r, oldRoot: oldRoot, source: source, generation: current.Generation,
+		worker: worker, inputTester: inputTester, step: step, inputTest: inputTest}
+}
+
+func TestOldRootClosesWhileAReparentedWorkerKeepsRunning(t *testing.T) {
+	m := newReparentedTestingRuns(t, func(r *tasksRig) {
+		r.cfg.Runtime.Kubernetes.IdleRelease = config.IdleReleaseConfig{IdleMinutes: 10, BackstopMinutes: 24 * 60}
+		r.tune = func(o *overrides) {
+			o.runtime = fakeRuntime(&takeoverIdlePod{r.pod}, r.built).runtime
+			o.idleTick = idleRigTick
+		}
+	})
+	r, oldRoot, source := m.tasksRig, m.oldRoot, m.source
+	worker, step := m.worker, m.step
 	before := r.d.claim(worker.token)
+	ctx, pool := t.Context(), r.st.Pool()
 
 	r.person(http.MethodPatch, "/api/v1/issues/"+oldRoot, map[string]string{"status": "done"}, http.StatusOK, nil)
 	r.waitPhaseOf(oldRoot, phase.Done)
 	await := func(what string, cond func() bool) {
 		testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, what, cond)
 	}
-	// beginLinger no longer includes this child. Queue the stop that could already be pending
-	// from before the takeover, with a different reason to prove the text does not decide it.
-	ctx, pool := t.Context(), r.st.Pool()
+	// Queue a historical linger stop for the transferred worker as if it were already pending
+	// at takeover. The executor must use the row's operation and scope, not its reason text.
 	row := mustOutboxRow(t, source, record.SuperviseRequest{
 		Op: record.SuperviseTreeLingerSuspend, Tree: oldRoot, Role: claim.RoleTester, Claim: worker.token,
-		Generation: current.Generation, Reason: "closing the old tree after a grace period",
+		Generation: m.generation, Reason: "closing the old tree after a grace period",
 	}, time.Now())
 	records := record.NewStore()
 	var stopID int64
@@ -371,7 +465,7 @@ func TestOldRootClosesWhileAReparentedWorkerKeepsRunning(t *testing.T) {
 
 	// Passing the input's test makes the dependent's join runnable, while transfer still
 	// has an open test from before takeover that keeps the environment from joining.
-	r.workStep(inputTester, inputTest)
+	r.workStep(m.inputTester, m.inputTest)
 	dependent, joinedStep := r.stepWhere("the dependent's first step while the old root lingers", func(s taskStep) bool {
 		return s.task == "dependent" && s.phase == string(phase.Implementing)
 	})
@@ -445,11 +539,82 @@ func TestOldRootClosesWhileAReparentedWorkerKeepsRunning(t *testing.T) {
 		}
 	}
 	assertOpenInOldEnvironment()
+
 	r.workStep(worker, step)
 	var session string
 	if err := r.st.Pool().QueryRow(t.Context(), `select handoff_session from phases where issue = $1 and step_task = $2
 		and step_place = $3 and handoff_commit = $4`, source, step.task, step.place, r.lasts[step.task]).Scan(&session); err != nil || session != worker.session {
 		t.Fatalf("the accepted report belongs to session %q (err %v), want the original worker %s", session, err, worker.session)
+	}
+}
+
+func TestTransferredHandoffReplaysAfterPhysicalRootReadmission(t *testing.T) {
+	m := newReparentedTestingRuns(t, nil)
+	ctx, pool := t.Context(), m.st.Pool()
+	readAttempt := func(c *stepClaimant) record.Run {
+		t.Helper()
+		run, err := store.ReadOnly(ctx, pool, "read the transferred attempt", func(ctx context.Context, tx pgx.Tx) (record.Run, error) {
+			selected, _, err := m.records.RunOfClaim(ctx, tx, m.source, m.generation, c.token)
+			return selected, err
+		})
+		if err != nil || run.Ref.Kind() == "" {
+			t.Fatalf("read the saved attempt of %s: %+v (err %v)", c.token, run, err)
+		}
+		return run
+	}
+	blocking, reporting := readAttempt(m.worker), readAttempt(m.inputTester)
+	if blocking.Mark != record.RunOpen || reporting.Mark != record.RunOpen || blocking.Ref == reporting.Ref {
+		t.Fatalf("takeover took attempts %+v and %+v, want two distinct open runs", blocking, reporting)
+	}
+	report := api.HandoffCompleteRequest{
+		Summary: "every criterion holds", Verdict: "pass",
+		Commit: m.repo.Head(t, m.inputTest.branch), Report: m.report(m.inputTester.session, "test"),
+	}
+	// Drop the reply on the client side. The stored receipt proves the completion committed.
+	m.complete(m.inputTester, report)
+	m.inputTester.endTurn()
+	id, version := takeoverTesterReceipt(m.tasksRig, m.inputTester, m.inputTest, report.Commit)
+	if got := takeoverTestHandoffs(m.tasksRig, m.source); len(got) != 1 || id == "" || got[0].ID != id || got[0].Version != version {
+		t.Fatalf("Dispatch holds %+v after the lost reply, want only workflow receipt %s version %d", got, id, version)
+	}
+
+	// A parked root returns directly to admission. Reopening a root closed as done instead
+	// asks for new work and must first read its merge.
+	m.person(http.MethodPatch, "/api/v1/issues/"+m.oldRoot, map[string]string{"status": "backlog"}, http.StatusOK, nil)
+	var parked *record.Issue
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the old physical root to park with a linger", func() bool {
+		parked = readIssue(t, pool, m.oldRoot)
+		return parked != nil && parked.Status == "backlog" && parked.Lingers()
+	})
+	var returned createdIssue
+	m.person(http.MethodPatch, "/api/v1/issues/"+m.oldRoot, map[string]string{"status": "todo"}, http.StatusOK, &returned)
+	if returned.LastSeq <= parked.LastDispatchSeq {
+		t.Fatalf("Dispatch returned sequence %d for %s, want a new todo event after %d", returned.LastSeq, m.oldRoot, parked.LastDispatchSeq)
+	}
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the old physical root to start a new tree generation", func() bool {
+		root := readIssue(t, pool, m.oldRoot)
+		return root != nil && root.TreeRun() > parked.TreeRun() && !root.Lingers() && root.LastDispatchSeq >= returned.LastSeq
+	})
+	if got := readIssue(t, pool, m.source); got == nil || got.Tree != m.oldRoot || got.Generation != m.generation || !got.ManagedAway {
+		t.Fatalf("after readmission the transferred issue is %+v, want generation %d still in %s", got, m.generation, m.oldRoot)
+	}
+	if got := readAttempt(m.worker); got.Ref != blocking.Ref || got.Mark != record.RunOpen {
+		t.Fatalf("after readmission the join blocker is %+v, want the original open attempt %+v", got, blocking.Ref)
+	}
+	if got := readAttempt(m.inputTester); got.Ref != reporting.Ref || got.Mark != record.RunEnded {
+		t.Fatalf("after readmission the reporting attempt is %+v, want the original ended attempt %+v", got, reporting.Ref)
+	}
+
+	status, body := m.complete(m.inputTester, report)
+	var failure api.Failure
+	if err := json.Unmarshal([]byte(body), &failure); err != nil || status != http.StatusConflict || failure.Code != "HANDOFF_ALREADY_RECORDED" {
+		t.Errorf("retry after physical root readmission = %d %s, want HANDOFF_ALREADY_RECORDED for %s version %d", status, body, id, version)
+	}
+	if got := takeoverTestHandoffs(m.tasksRig, m.source); len(got) != 1 || got[0].ID != id || got[0].Version != version {
+		t.Fatalf("Dispatch holds %+v after replay, want only the original receipt %s version %d", got, id, version)
+	}
+	if gotID, gotVersion := takeoverTesterReceipt(m.tasksRig, m.inputTester, m.inputTest, report.Commit); gotID != id || gotVersion != version {
+		t.Fatalf("workflow receipt after replay = %s version %d, want %s version %d", gotID, gotVersion, id, version)
 	}
 }
 

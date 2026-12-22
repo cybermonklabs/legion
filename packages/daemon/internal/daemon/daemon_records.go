@@ -86,10 +86,9 @@ import (
 // runs.
 //
 // With publishGates, PutStanding also queues the issue's design-gate publication with its tree's
-// evaluated gate (record.QueueGatePublication) when the record is new, moves to another tree or
-// comes back from done, and a new root's publication for each unfinished member already recorded
-// under it: the merge bot reads that verdict, and only a change of the rows or of the tree moves
-// it. gateSteps is the deployment's gated steps that verdict is evaluated over.
+// evaluated gate (record.QueueGatePublication) for a new issue, a change of lifecycle root or a
+// return from done. When its root first arrives, publish the gate for each unfinished lifecycle
+// member already recorded. gateSteps is the deployment's gated steps the verdict is evaluated over.
 type projectRecords struct {
 	record.Store
 	project      string
@@ -135,13 +134,13 @@ func (s projectRecords) PutStandingNotingGatewayClass(ctx context.Context, tx pg
 		s.wakeOnCommit(ctx, record.OutboxRow{Issue: gatewayKey, Kind: record.OutboxKindGatewayClass})
 	}
 	if s.publishGates && issue.Project == s.project && issue.DispatchStatus != record.DoneStatus &&
-		(before == nil || before.Tree != issue.Tree || before.DispatchStatus == record.DoneStatus) {
+		(before == nil || before.LifecycleTree() != issue.LifecycleTree() || before.DispatchStatus == record.DoneStatus) {
 		if err := record.QueueGatePublication(ctx, s, tx, s.gateSteps, issue, time.Now().UTC()); err != nil {
 			return "", err
 		}
 	}
-	if s.publishGates && before == nil && issue.Project == s.project && issue.Tree == issue.Key {
-		members, err := s.Store.TreeIssues(ctx, tx, issue.Key)
+	if s.publishGates && before == nil && issue.Project == s.project && issue.LifecycleTree() == issue.Key {
+		members, err := s.LifecycleIssues(ctx, tx, issue.Key)
 		if err != nil {
 			return "", err
 		}

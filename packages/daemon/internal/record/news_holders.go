@@ -190,14 +190,14 @@ func (c *NewsClaims) Seed(facts *NewsFacts) {
 
 // Member is the issue of c's tree whose key is key. Where c holds no issue of key, it holds none
 // of the tree's (NewsClaims) or key is of no issue of the tree, and the tree's issues are read
-// again, whole (Store.TreeIssues), in the caller's transaction, so a member no caller handed over
+// again, whole (Store.LifecycleIssues), in the caller's transaction, so a member no caller handed over
 // is still named by its real phase. A key the record holds no issue of in the tree is an error: the
 // zero issue stands in no phase, names no holder, and would read as told at its next start.
 func (c *NewsClaims) Member(ctx context.Context, tx pgx.Tx, records Store, key string) (Issue, error) {
 	if issue, held := c.members[key]; held {
 		return issue, nil
 	}
-	issues, err := records.TreeIssues(ctx, tx, c.root.Tree)
+	issues, err := records.LifecycleIssues(ctx, tx, c.root.LifecycleTree())
 	if err != nil {
 		return Issue{}, err
 	}

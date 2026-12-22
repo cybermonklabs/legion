@@ -77,9 +77,10 @@ func (e *Engine) TakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn) (record
 	if held == "" {
 		d = core.Acquire(r)
 	}
-	// A held request must not ask a manager to acknowledge terms this architect cannot use.
-	// An ordinary take-in still needs authority over its parent, not the root's claim.
-	if keepsParent && (held != "" || d.Outcome == core.AcquireHeld || d.Outcome == core.AcquireUnacknowledged || d.Outcome == core.AcquireTakeOver) {
+	// A kept-parent takeover needs the receiving root's architect before reporting a stale
+	// acknowledgement, held work or open children. An ordinary take-in uses parent authority.
+	if keepsParent && (held != "" || d.Outcome == core.AcquireHeld || d.Outcome == core.AcquireUnacknowledged ||
+		d.Outcome == core.AcquireTakeOver || d.Outcome == core.AcquireStale || d.ExistingWork) {
 		rootClaim, err := record.OwnerClaim(*root)
 		if err != nil {
 			return record.TakeIn{}, nil, err
@@ -114,6 +115,17 @@ func (e *Engine) TakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn) (record
 			ExpectedParent: f.Issue.Parent, Session: f.Session, Task: f.Task, IncludeChildren: f.IncludeChildren,
 			Kind: record.TakeInKindTakeIn, State: record.TakeInPending, Issues: census.reserved, Revision: r.Revision}
 		if d.Outcome == core.AcquireTakeOver {
+			if !keepsParent {
+				oldRoot, omitted, err := e.omittedTakeoverMember(ctx, tx, census)
+				if err != nil {
+					return record.TakeIn{}, nil, err
+				}
+				if omitted != "" {
+					return refuse("TAKE_IN_CHILDREN", fmt.Sprintf(
+						"changing %s's parent would leave %s without its workflow root. Arrange its handover first, or retry with includeChildren once it is an open Dispatch descendant",
+						oldRoot, omitted))
+				}
+			}
 			if keepsParent && f.Parent != "" {
 				given, err := e.store.Issue(ctx, tx, f.Parent)
 				if err != nil {
@@ -232,6 +244,32 @@ func (c *takeInCensus) reserve(key string) {
 	}
 }
 
+// omittedTakeoverMember finds work that would still depend on a root whose own lifecycle moves.
+// Only an eligible Dispatch descendant can take the receiving lifecycle with that root.
+func (e *Engine) omittedTakeoverMember(ctx context.Context, tx pgx.Tx, c *takeInCensus) (string, string, error) {
+	for _, key := range c.requested {
+		issue := c.records[key]
+		if issue == nil || c.shown[key].Status == record.DoneStatus || !claim.IsTreeRoot(key, issue.LifecycleTree()) {
+			continue
+		}
+		members, err := e.treeMembers(ctx, tx, *issue)
+		if err != nil {
+			return "", "", err
+		}
+		for i := range members {
+			member := &members[i]
+			if !record.InWorkflow(*member) {
+				continue
+			}
+			shown, selected := c.shown[member.Key]
+			if !selected || shown.Status == record.DoneStatus {
+				return key, member.Key, nil
+			}
+		}
+	}
+	return "", "", nil
+}
+
 // readTakeInCensus reads the holders of work that may move or change managers and, for a
 // take-in, reports a member already managed by the taking tree. It does not walk a member's
 // own members again if they were part of the set where it found that member.
@@ -256,6 +294,7 @@ func (e *Engine) readTakeInCensus(ctx context.Context, tx pgx.Tx, f intake.TakeI
 			if stored, err = e.store.Issue(ctx, tx, key); err != nil {
 				return "", err
 			}
+			c.records[key] = stored
 		}
 		issue := record.Issue{Key: key, Project: projectName, Parent: c.shown[key].Parent}
 		if stored != nil {

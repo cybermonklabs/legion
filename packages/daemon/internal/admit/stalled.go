@@ -253,10 +253,11 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	}
 	members := make(map[string][]record.Issue, len(stalled))
 	for _, issue := range issues {
-		if _, tells := telling[issue.Tree]; !tells || !record.TreeMember(issue) {
+		tree := issue.LifecycleTree()
+		if _, tells := telling[tree]; !tells || !record.TreeMember(issue) {
 			continue
 		}
-		members[issue.Tree] = append(members[issue.Tree], issue)
+		members[tree] = append(members[tree], issue)
 	}
 	// Why the daemon does not start each issue of the project now is what the caller hands
 	// over: the walk that built the waiting line this pass judged placed each issue in the line
@@ -435,7 +436,7 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 	for _, issue := range issues {
 		byKey[issue.Key] = issue
 		if record.TreeMember(issue) {
-			memberOf[issue.Key] = issue.Tree
+			memberOf[issue.Key] = issue.LifecycleTree()
 		}
 	}
 	working := make(map[string]struct{})
@@ -469,7 +470,7 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 	}
 	silent := make(map[claim.Token]struct{}, len(workers))
 	for _, worker := range workers {
-		gate := facts.Gates[worker.issue.Tree]
+		gate := facts.Gates[worker.root.Key]
 		if workflow.SilentPhaseWorker(worker.issue, worker.root, gate, worker.role, worker.step.Phase, runs[worker.token], a.workerSilence, now) {
 			silent[worker.token] = struct{}{}
 		}

@@ -57,9 +57,9 @@ func TestACommittedChildCloseCountsBeforeItsDispatchEcho(t *testing.T) {
 func TestANewerTodoOfAClosedMemberHoldsItsParentUntilItsRecordTakesIt(t *testing.T) {
 	const parent, child = "LEGION-770", "LEGION-771"
 	for _, tc := range []struct {
-		name, tree, applied string
-		seq                 int64
-		open                bool
+		name, tree, managing, applied string
+		seq                           int64
+		managedAway, open             bool
 	}{
 		{name: "member, newer todo before the close echo", tree: parent, applied: "testing", seq: 42, open: true},
 		{name: "member, newer todo after the close echo", tree: parent, applied: DoneStatus, seq: 42, open: true},
@@ -68,9 +68,13 @@ func TestANewerTodoOfAClosedMemberHoldsItsParentUntilItsRecordTakesIt(t *testing
 		{name: "member, older todo", tree: parent, applied: "testing", seq: 39},
 		{name: "own root, newer todo before the close echo", tree: child, applied: "testing", seq: 42},
 		{name: "own root, newer todo over the todo its record applied", tree: child, applied: "todo", seq: 42},
+		{name: "moved former root, newer todo before the close echo", tree: child, managing: parent, managedAway: true, applied: "testing", seq: 42, open: true},
+		{name: "moved former root, newer todo over the todo its record applied", tree: child, managing: parent, managedAway: true, applied: "todo", seq: 42, open: true},
+		{name: "moved former root, todo at the record's sequence", tree: child, managing: parent, managedAway: true, applied: "todo", seq: 40},
+		{name: "kept-parent takeover, newer todo over the todo its record applied", tree: child, managing: parent, applied: "todo", seq: 42},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			recorded := Issue{Key: child, Tree: tc.tree, Parent: ParentOf(parent), Phase: phase.Done,
+			recorded := Issue{Key: child, Tree: tc.tree, Parent: ParentOf(parent), Managing: tc.managing, ManagedAway: tc.managedAway, Phase: phase.Done,
 				Status: DoneStatus, DispatchStatus: tc.applied, LastDispatchSeq: 40}
 			row := DispatchIssueRow{Key: child, Parent: parent, Status: "todo", Seq: tc.seq}
 			if got := ChildOpen(row, &recorded); got != tc.open {

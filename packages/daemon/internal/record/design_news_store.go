@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -33,8 +34,8 @@ func scanTold(row scanner) (DesignTold, error) {
 	return told, nil
 }
 
-// TreeTold is every told row of the issues of tree, by issue, audience and agent, as each audience
-// took it: what OwedNews weighs the tree's gate against, in one read. It reads the rows through
+// TreeTold is every told row of the lifecycle members of tree, by issue, audience and agent, as each
+// audience took it: what OwedNews weighs the tree's gate against, in one read. It reads the rows through
 // the SQL function design_news_told_in, which counts beside each row's own versions the credit of
 // every confirmed delivery whose turn's result has not yet made it final (the claim store's
 // carried_news), each item and opening of it on the record of the agent it names, and the copy of
@@ -82,11 +83,11 @@ const gateApprovals = `coalesce(jsonb_object_agg(step, approved_version) filter 
 // wrote, is left out, as every read of the gate rows leaves it (Postgres.GatesOf), so the row it
 // writes takes no version of that step.
 func (s *Postgres) BaselineTold(ctx context.Context, tx pgx.Tx, issue, root string, at time.Time) error {
-	if _, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, versions, opening_owed, told_at)
-		select $1::text, 'architect', `+gateApprovals+`, false, $3::timestamptz
+	if _, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, lifecycle_tree, versions, opening_owed, told_at)
+		select $1::text, 'architect', $2::text, `+gateApprovals+`, false, $3::timestamptz
 		from design_gates where issue = $2::text
 		  and step = any($4::text[]) -- kept for one release: design-gate-rows
-		on conflict (issue, audience, agent) do nothing`, issue, root, at, StepNames(DesignSteps)); err != nil {
+		on conflict (issue, audience, agent, lifecycle_tree) do nothing`, issue, root, at, StepNames(DesignSteps)); err != nil {
 		return fmt.Errorf("write the baseline %s's architect takes from %s's gate: %w", issue, root, err)
 	}
 	return nil
@@ -123,8 +124,8 @@ func (s *Postgres) BaselineTold(ctx context.Context, tx pgx.Tx, issue, root stri
 // owes none, at mark 0.
 func (s *Postgres) BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue string, agent ToldAgent, root string, at time.Time) error {
 	var session string
-	err := tx.QueryRow(ctx, `select session from design_news_told where issue = $1 and audience = 'holder' and agent = $2 for update`,
-		issue, string(agent.Name)).Scan(&session)
+	err := tx.QueryRow(ctx, `select session from design_news_told where issue = $1 and audience = 'holder' and agent = $2
+		and lifecycle_tree = $3 for update`, issue, string(agent.Name), root).Scan(&session)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
@@ -132,8 +133,8 @@ func (s *Postgres) BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue strin
 	case session == agent.Session:
 		return nil
 	case session == "":
-		if _, err := tx.Exec(ctx, `update design_news_told set session = $3 where issue = $1 and audience = 'holder' and agent = $2`,
-			issue, string(agent.Name), agent.Session); err != nil {
+		if _, err := tx.Exec(ctx, `update design_news_told set session = $3 where issue = $1 and audience = 'holder'
+			and agent = $2 and lifecycle_tree = $4`, issue, string(agent.Name), agent.Session, root); err != nil {
 			return fmt.Errorf("name the session of the record of %s's agent %s: %w", issue, agent.Name, err)
 		}
 		return nil
@@ -154,24 +155,24 @@ func (s *Postgres) BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue strin
 	// The first of the record of the agent before it and the issue's own record that is stored.
 	var source *string
 	switch err := tx.QueryRow(ctx, `select agent from design_news_told where issue = $1::text and audience = 'holder'
-			and ((agent = $2::text and $2::text <> '') or (agent = '' and $3::text <> '')) order by agent = '' limit 1`,
-		issue, before, string(agent.Name)).Scan(&source); {
+			and lifecycle_tree = $4 and ((agent = $2::text and $2::text <> '') or (agent = '' and $3::text <> ''))
+			order by agent = '' limit 1`, issue, before, string(agent.Name), root).Scan(&source); {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
 		return fmt.Errorf("read the record %s's fresh agent %s starts from: %w", issue, agent.Name, err)
 	}
 	if recorded {
-		if _, err := tx.Exec(ctx, `delete from design_news_inherited where issue = $1 and audience = 'holder' and agent = $2`,
-			issue, string(agent.Name)); err != nil {
+		if _, err := tx.Exec(ctx, `delete from design_news_inherited where issue = $1 and audience = 'holder'
+			and agent = $2 and lifecycle_tree = $3`, issue, string(agent.Name), root); err != nil {
 			return fmt.Errorf("delete what the earlier record of %s's agent %s inherited: %w", issue, agent.Name, err)
 		}
 	}
 	if source == nil {
-		if _, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, agent, session, versions, opening_owed, opening_seq, told_at)
-			select $1::text, 'holder', $2::text, $3::text, `+gateApprovals+`, false, 0, $4::timestamptz
+		if _, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, agent, session, lifecycle_tree, versions, opening_owed, opening_seq, told_at)
+			select $1::text, 'holder', $2::text, $3::text, $5::text, `+gateApprovals+`, false, 0, $4::timestamptz
 			from design_gates where issue = $5::text
 			  and step = any($6::text[]) -- kept for one release: design-gate-rows
-			on conflict (issue, audience, agent) do update set session = excluded.session, versions = excluded.versions,
+			on conflict (issue, audience, agent, lifecycle_tree) do update set session = excluded.session, versions = excluded.versions,
 				unreached = '[]'::jsonb, opening_owed = excluded.opening_owed, opening_seq = excluded.opening_seq,
 				opening_mark = 0, told_at = excluded.told_at`,
 			issue, string(agent.Name), agent.Session, at, root, StepNames(DesignSteps)); err != nil {
@@ -179,20 +180,20 @@ func (s *Postgres) BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue strin
 		}
 		return nil
 	}
-	if _, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, agent, session, versions, unreached, opening_owed,
+	if _, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, agent, session, lifecycle_tree, versions, unreached, opening_owed,
 			opening_seq, opening_mark, told_at)
-		select issue, audience, $2::text, $3::text, versions, unreached, opening_owed, opening_seq, opening_mark, $4::timestamptz
-		from design_news_told where issue = $1::text and audience = 'holder' and agent = $5::text
-		on conflict (issue, audience, agent) do update set session = excluded.session, versions = excluded.versions,
+		select issue, audience, $2::text, $3::text, lifecycle_tree, versions, unreached, opening_owed, opening_seq, opening_mark, $4::timestamptz
+		from design_news_told where issue = $1::text and audience = 'holder' and agent = $5::text and lifecycle_tree = $6
+		on conflict (issue, audience, agent, lifecycle_tree) do update set session = excluded.session, versions = excluded.versions,
 			unreached = excluded.unreached, opening_owed = excluded.opening_owed, opening_seq = excluded.opening_seq,
 			opening_mark = excluded.opening_mark, told_at = excluded.told_at`,
-		issue, string(agent.Name), agent.Session, at, *source); err != nil {
+		issue, string(agent.Name), agent.Session, at, *source, root); err != nil {
 		return fmt.Errorf("write the record %s's fresh agent %s starts from %q's: %w", issue, agent.Name, *source, err)
 	}
 	// Each item and opening of a copy the source record inherited names the source record, so the
 	// copy is among them.
-	if _, err := tx.Exec(ctx, `insert into design_news_inherited (issue, audience, agent, claim_token, confirmed_at, carried)
-		select $1::text, 'holder', $2::text, standing.claim_token, standing.confirmed_at,
+	if _, err := tx.Exec(ctx, `insert into design_news_inherited (issue, audience, agent, lifecycle_tree, claim_token, confirmed_at, carried)
+		select $1::text, 'holder', $2::text, $4::text, standing.claim_token, standing.confirmed_at,
 			jsonb_build_object(
 				'items', coalesce(jsonb_agg(said.value || jsonb_build_object('agent', $2::text)) filter (where said.kind = 'items'), '[]'::jsonb),
 				'openings', coalesce(jsonb_agg(said.value || jsonb_build_object('agent', $2::text)) filter (where said.kind = 'openings'), '[]'::jsonb))
@@ -202,10 +203,11 @@ func (s *Postgres) BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue strin
 			union all
 			select 'openings', each.value from jsonb_array_elements(coalesce(standing.carried -> 'openings', '[]'::jsonb)) each) said
 		where said.value ->> 'issue' = $1::text and said.value ->> 'audience' = 'holder'
-			and design_news_recipient($1::text, 'holder', coalesce(said.value ->> 'agent', '')) = $3::text
-			and design_news_current($1::text, 'holder', (said.value ->> 'generation')::bigint, (said.value ->> 'tree_generation')::bigint)
+			and design_news_recipient($1::text, 'holder', coalesce(said.value ->> 'agent', ''), $4) = $3::text
+			and design_news_credit_tree($1::text, 'holder', said.value ->> 'lifecycle_tree',
+				(said.value ->> 'generation')::bigint, (said.value ->> 'tree_generation')::bigint) = $4
 		group by standing.claim_token, standing.confirmed_at`,
-		issue, string(agent.Name), *source); err != nil {
+		issue, string(agent.Name), *source, root); err != nil {
 		return fmt.Errorf("copy the standing credits of %q's record onto the record of %s's fresh agent %s: %w", *source, issue, agent.Name, err)
 	}
 	return nil
@@ -232,7 +234,7 @@ func (s *Postgres) RaiseTold(ctx context.Context, tx pgx.Tx, issue string, audie
 	if err != nil {
 		return fmt.Errorf("encode the versions %s's %s %s took: %w", issue, audience, agent, err)
 	}
-	if _, err := tx.Exec(ctx, `select design_news_folded($1, $2, $3, '', $4, $5)`, issue, string(audience), string(agent), encoded, at); err != nil {
+	if _, err := tx.Exec(ctx, `select design_news_folded($1, $2, $3, '', $4, $5, design_news_scope($1))`, issue, string(audience), string(agent), encoded, at); err != nil {
 		return fmt.Errorf("raise the versions %s's %s %s took: %w", issue, audience, agent, err)
 	}
 	return nil
@@ -266,15 +268,15 @@ func (s *Postgres) SettleOpening(ctx context.Context, tx pgx.Tx, issue string, a
 	return nil
 }
 
-// CloseOpenings settles the gate's close on every told row of tree's issues, the record of each
-// agent among them: no audience is owed an opening once the gate has closed, since each holder is
+// CloseOpenings settles the gate's close on every told row of tree's lifecycle members, the record
+// of each agent among them: no audience is owed an opening once the gate has closed, since each holder is
 // told the close and the next opening decides afresh how each is told that one (workflow's
 // openingDelivery). Each row takes its next opening number and its own next mark, as at
 // SettleOpening, through the same function, so a task that carried the opening before the close
 // says closed when it is sent after it, and its credit clears nothing of a reopening that follows.
 func (s *Postgres) CloseOpenings(ctx context.Context, tx pgx.Tx, tree string) error {
 	if _, err := tx.Exec(ctx, `select design_news_opening_settled(told.issue, told.audience, told.agent, false)
-		from design_news_told told join issues owner on owner.key = told.issue where owner.tree = $1`, tree); err != nil {
+		from design_news_told told where told.lifecycle_tree = $1 and told.issue in (`+lifecycleIssueKeysSQL+`)`, tree); err != nil {
 		return fmt.Errorf("settle the close of tree %s's gate on its told rows: %w", tree, err)
 	}
 	return nil
@@ -290,7 +292,7 @@ func (s *Postgres) CloseOpenings(ctx context.Context, tx pgx.Tx, tree string) er
 // pair of versions, where a version read again at each send could name another. Only a read that
 // answered fills: a history that could not be read is recorded as such (DesignHistoryUnread),
 // never as a version. A record already there keeps its owed opening, its session and its ToldAt.
-func (s *Postgres) FillTold(ctx context.Context, tx pgx.Tx, issue string, audience DesignAudience, agent claim.Agent, versions map[DesignStep]int, at time.Time) error {
+func (s *Postgres) FillTold(ctx context.Context, tx pgx.Tx, issue, tree string, audience DesignAudience, agent claim.Agent, versions map[DesignStep]int, at time.Time) error {
 	if len(versions) == 0 {
 		return nil
 	}
@@ -298,19 +300,18 @@ func (s *Postgres) FillTold(ctx context.Context, tx pgx.Tx, issue string, audien
 	if err != nil {
 		return fmt.Errorf("encode the versions %s's %s %s is taken to have worked from: %w", issue, audience, agent, err)
 	}
-	if _, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, agent, versions, opening_owed, told_at)
-		values ($1, $2, design_news_recipient($1, $2, $3), $4, false, $5)
-		on conflict (issue, audience, agent) do update set versions = excluded.versions || design_news_told.versions`,
-		issue, string(audience), string(agent), encoded, at); err != nil {
+	if _, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, agent, lifecycle_tree, versions, opening_owed, told_at)
+		values ($1, $2, design_news_recipient($1, $2, $3, $6), $6, $4, false, $5)
+		on conflict (issue, audience, agent, lifecycle_tree) do update set versions = excluded.versions || design_news_told.versions`,
+		issue, string(audience), string(agent), encoded, at, tree); err != nil {
 		return fmt.Errorf("write the versions %s's %s %s is taken to have worked from: %w", issue, audience, agent, err)
 	}
 	return nil
 }
 
-// TreeNewsFacts is what OwedNews reads of tree, as tx finds the record: the deployment's steps, the
-// root's gate rows, every member with the root among them, their told rows, their open runs
-// (Store.OpenRuns, in one read for the whole tree), and whether each member's pull request has
-// merged, read from the pull request's own state whatever phase the member stands in, in one
+// TreeNewsFacts reads the deployment's steps, the lifecycle root's gate rows, and each issue the
+// root governs (including itself) with its told rows and open runs. It also reads whether each
+// member's pull request merged, from the pull request's own state whatever phase the member stands in, in one
 // read for the whole tree (Store.PullRequestsOf). A merge into another issue's branch
 // (PullRequest.MergedIntoIssueBase) is no merge of the member, which is not merged.
 // Every reader of a tree's owed news reads its facts here, so the opening, a phase move, the
@@ -321,9 +322,12 @@ func TreeNewsFacts(ctx context.Context, store Store, tx pgx.Tx, steps []DesignSt
 	if err != nil {
 		return NewsFacts{}, err
 	}
-	members, err := store.TreeIssues(ctx, tx, tree)
+	members, err := store.LifecycleIssues(ctx, tx, tree)
 	if err != nil {
 		return NewsFacts{}, err
+	}
+	if !slices.ContainsFunc(members, func(issue Issue) bool { return issue.Key == tree }) {
+		return NewsFacts{}, nil
 	}
 	told, err := store.TreeTold(ctx, tx, tree)
 	if err != nil {

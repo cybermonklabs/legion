@@ -50,8 +50,8 @@ func PublishChangedGates(ctx context.Context, store Store, tx pgx.Tx, steps []De
 	if owner == nil {
 		return store.EnqueueDesignGates(ctx, tx, DesignGatesPublish{Issue: issue, Gates: GateDocuments(steps, after)}, now)
 	}
-	if owner.Tree != issue {
-		if slices.EqualFunc(GateDocuments(steps, after), GateDocuments(steps, before), samePair) {
+	if owner.LifecycleTree() != issue {
+		if slices.EqualFunc(GateDocuments(nil, after), GateDocuments(nil, before), samePair) {
 			return nil
 		}
 		return QueueGatePublication(ctx, store, tx, steps, *owner, now)
@@ -68,7 +68,7 @@ func PublishChangedGates(ctx context.Context, store Store, tx pgx.Tx, steps []De
 	if beforeOpen == afterOpen {
 		return nil
 	}
-	members, err := store.TreeIssues(ctx, tx, issue)
+	members, err := store.LifecycleIssues(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
@@ -84,7 +84,7 @@ func PublishChangedGates(ctx context.Context, store Store, tx pgx.Tx, steps []De
 	}
 	for _, key := range keys {
 		if err := store.EnqueueDesignGates(ctx, tx, DesignGatesPublish{
-			Issue: key, Gates: GateDocuments(steps, memberGates[key]), Open: new(afterOpen),
+			Issue: key, Gates: GateDocuments(nil, memberGates[key]), Open: new(afterOpen),
 		}, now); err != nil {
 			return err
 		}
@@ -99,11 +99,12 @@ func QueueGatePublication(ctx context.Context, store Store, tx pgx.Tx, steps []D
 		return err
 	}
 	var open *bool
-	root, err := store.Issue(ctx, tx, issue.Tree)
+	tree := issue.LifecycleTree()
+	root, err := store.Issue(ctx, tx, tree)
 	if err != nil {
 		return err
 	}
-	if root != nil {
+	if root != nil && root.Key == root.LifecycleTree() {
 		rootGates := gates
 		if root.Key != issue.Key {
 			rootGates, err = store.GatesOf(ctx, tx, root.Key)
@@ -112,6 +113,9 @@ func QueueGatePublication(ctx context.Context, store Store, tx pgx.Tx, steps []D
 			}
 		}
 		open = new((TreeGate{Steps: steps, Rows: rootGates}).Open())
+	}
+	if issue.Key != tree {
+		steps = nil
 	}
 	return store.EnqueueDesignGates(ctx, tx, DesignGatesPublish{
 		Issue: issue.Key, Gates: GateDocuments(steps, gates), Open: open,

@@ -178,8 +178,9 @@ func (r *newsReconcileRig) toldAgent(issue string, audience record.DesignAudienc
 		r.t.Fatal(err)
 	}
 	r.inTx(func(tx pgx.Tx) error {
-		_, err := tx.Exec(r.ctx, `insert into design_news_told (issue, audience, agent, versions, opening_owed, told_at)
-			values ($1, $2, $3, $4, false, now()) on conflict (issue, audience, agent) do update set versions = excluded.versions`,
+		_, err := tx.Exec(r.ctx, `insert into design_news_told (issue, audience, agent, lifecycle_tree, versions, opening_owed, told_at)
+			values ($1, $2, $3, design_news_scope($1), $4, false, now())
+			on conflict (issue, audience, agent, lifecycle_tree) do update set versions = excluded.versions`,
 			issue, string(audience), string(agent), encoded)
 		return err
 	})
@@ -357,7 +358,9 @@ func pendingNews(t *testing.T, machine *supervise.Machine) (string, record.Deliv
 
 // heldItem is the news of the spec from version from to version 5 to issue's holder.
 func heldItem(issue string, from int) record.DeliveryNewsItem {
-	return newsItem(issue, record.AudienceHolder, record.DesignStepSpec, reconcileDoc, from, 5)
+	item := newsItem(issue, record.AudienceHolder, record.DesignStepSpec, reconcileDoc, from, 5)
+	item.LifecycleTree = reconcileRoot
+	return item
 }
 
 // The reconcile reads each pair of versions it needs once, whoever is owed it: two members that

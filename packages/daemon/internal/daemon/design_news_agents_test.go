@@ -261,8 +261,8 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 					if item.From != nil {
 						from = *item.From
 					}
-					described[i] = fmt.Sprintf("{Issue:%s Audience:%s Agent:%s Step:%s Artifact:%s From:%v To:%d Generation:%d TreeGeneration:%d HistoryUnread:%+v}",
-						item.Issue, item.Audience, item.Agent, item.Step, item.Artifact, from, item.To, item.Generation, item.TreeGeneration, item.HistoryUnread)
+					described[i] = fmt.Sprintf("{Issue:%s Audience:%s Agent:%s Step:%s Artifact:%s From:%v To:%d Generation:%d TreeGeneration:%d LifecycleTree:%s HistoryUnread:%+v}",
+						item.Issue, item.Audience, item.Agent, item.Step, item.Artifact, from, item.To, item.Generation, item.TreeGeneration, item.LifecycleTree, item.HistoryUnread)
 				}
 				return described
 			}
@@ -272,7 +272,7 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 			}
 			if want {
 				item := agentItem("reviewer")
-				item.Issue, item.Artifact = pathRoot, pathDoc
+				item.Issue, item.Artifact, item.LifecycleTree = pathRoot, pathDoc, pathRoot
 				expected := []record.DeliveryNewsItem{item}
 				if !reflect.DeepEqual(items, expected) {
 					t.Fatalf("the reviewer's phase task carries %+v, want exactly %+v", describeItems(items), describeItems(expected))

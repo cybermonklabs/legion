@@ -68,13 +68,10 @@ func secondsInterval(d time.Duration) string {
 	return "interval '" + strconv.FormatInt(int64(d/time.Second), 10) + " seconds'"
 }
 
-// RetroWakeHoldsSQL is the predicate of a tree whose root's architect takes the wake of a retro's
-// finding, over root, an SQL expression of the tree root's key, and now, one of the moment it is
-// read at: a retro after the close of an issue of the tree is open (run_retros: opened, not ended),
-// or one ended no earlier than RetroWakeWindow before now. It holds in a tree past its linger too:
-// the end of such a tree's last retro leaves its close until that hour has passed (the workflow's
-// closeTreeAfterRetros), so the architect a finding wakes there runs in the lifecycle the retro
-// ran in, and the close that comes due then stops it again.
+// RetroWakeHoldsSQL accepts a wake for the root architect named by an open retro or one that
+// ended within RetroWakeWindow of now. A legacy retro without a saved recipient named the
+// architect of its recorded physical tree. The recipient's wake window still applies after
+// that tree's linger ends.
 //
 // It is the one statement of that rule, and every reader of it embeds this text: the record's read
 // (record.Postgres.TreeTakesRetroWake), which the workflow's wake of a root architect, the outbox's
@@ -82,7 +79,7 @@ func secondsInterval(d time.Duration) string {
 // holds the root's pod for the architect so woken (store's retroHoldsPod). The store reads now as
 // its own clock (now()); the record's read is given the caller's.
 func RetroWakeHoldsSQL(root, now string) string {
-	return `exists (select 1 from run_retros rw where rw.tree = ` + root + ` and rw.opened_at is not null
+	return `exists (select 1 from run_retros rw where coalesce(rw.recipient_root, rw.tree) = ` + root + ` and rw.opened_at is not null
 		and (rw.ended_at is null or rw.ended_at >= ` + now + ` - ` + string(retroWakeInterval) + `))`
 }
 

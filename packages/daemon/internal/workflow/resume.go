@@ -105,7 +105,7 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	}
 	for _, owner := range owners.suspended {
 		issue, held, at := owner.scope.issue, owner.run.Claim, owner.scope.at()
-		if !held.SuspendedBy.ByRule() || !StartFor(owner.run, owner.root, issue.Generation, at) {
+		if !held.SuspendedBy.ByRule() || !StartForMember(owner.run, owner.root, issue, issue.Generation, at) {
 			continue
 		}
 		entry, err := e.entryRunOn(ctx, tx, issue, owner.scope.walk, owner.role)
@@ -346,9 +346,10 @@ func (e *Engine) takeLinksOfRead(ctx context.Context, tx pgx.Tx, key string, rea
 // suspendedOwner is a claim that owns its issue's unfinished phase in a running tree and stands
 // suspended (suspendedPhaseOwners), with what a start of it is weighed against and built from:
 // the scope of the owner's step's task (scopeOfStepOn), which stands where that task stands and
-// which every reader of the owner reads, and on which the start the boot gives the claim is built; its tree
-// root, which StartFor and OwedEntry read; the role that works the phase; that role's claim token;
-// and the role's queued rows and claim at the issue's generation, whose Claim is never nil.
+// which every reader of the owner reads, and on which the start the boot gives the claim is built;
+// its lifecycle root, which StartForMember and OwedEntry read for stops; the role that works the
+// phase; that role's claim token; and the role's queued rows and claim at the issue's generation,
+// whose Claim is never nil.
 type suspendedOwner struct {
 	scope TaskScope
 	root  record.Issue
@@ -420,7 +421,7 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 		if len(OpenStepsOf(issue)) == 0 || record.OutOfWorkflow(issue.Status) {
 			continue
 		}
-		root, ok := byKey[issue.Tree]
+		root, ok := byKey[issue.LifecycleTree()]
 		if !ok {
 			continue
 		}

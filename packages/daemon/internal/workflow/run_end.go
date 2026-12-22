@@ -76,6 +76,7 @@ type factRuns struct {
 	owesSlot        bool
 	parentChanged   bool
 	endedRuns       map[string]bool
+	takeoverJoins   []string
 	slotStarts      []string
 	newTakeoverRuns []record.StepRef
 }
@@ -149,6 +150,20 @@ func DispatchParentChangedInFact(ctx context.Context) bool {
 	return runs != nil && runs.parentChanged
 }
 
+// noteTakeoverJoin retries joins whose source lost a member or a lease without having to end a step.
+// It records the old governing key while the writer still has it.
+func noteTakeoverJoin(ctx context.Context, keys ...string) {
+	runs, _ := ctx.Value(factRunsKey{}).(*factRuns)
+	if runs == nil {
+		return
+	}
+	for _, key := range keys {
+		if key != "" && !slices.Contains(runs.takeoverJoins, key) {
+			runs.takeoverJoins = append(runs.takeoverJoins, key)
+		}
+	}
+}
+
 // SettleFact settles the record the fact left, once its last handler has applied it, in its
 // transaction (intake.Settler). The workflow core is the one settler of each issue's own objects:
 // for each issue the fact wrote (record.IssuesWritten), and each whose run it named an end for
@@ -187,7 +202,13 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 			if err := e.giveStarts(ctx, tx, runs, ""); err != nil {
 				return err
 			}
-			return e.JoinAfterTakeover(ctx, tx, slices.Collect(maps.Keys(runs.endedRuns)), runs.newTakeoverRuns)
+			for keys := slices.AppendSeq(runs.takeoverJoins, maps.Keys(runs.endedRuns)); len(keys) > 0; keys = runs.takeoverJoins {
+				runs.takeoverJoins = nil
+				if err := e.JoinAfterTakeover(ctx, tx, keys, runs.newTakeoverRuns); err != nil {
+					return err
+				}
+			}
+			return nil
 		}
 		if err := e.settleBeside(ctx, tx, runs, own, settled, lingered); err != nil {
 			return err
@@ -907,7 +928,7 @@ func (e *Engine) generationStarted(ctx context.Context, tx pgx.Tx, issue record.
 // linger handed it over, whose re-admission ends the merge's run instead. An open pull request of
 // another task of member's plan is no merge that can land.
 func (e *Engine) mergeCanLand(ctx context.Context, tx pgx.Tx, runs *factRuns, member, root record.Issue) (bool, error) {
-	if record.Lingering(root, e.now()) && !runs.closed[root.Tree] {
+	if record.Lingering(root, e.now()) && !runs.closed[root.Key] {
 		return true, nil
 	}
 	toLand, err := e.mergeToLand(ctx, tx, member)
@@ -918,7 +939,7 @@ func (e *Engine) mergeCanLand(ctx context.Context, tx pgx.Tx, runs *factRuns, me
 	if err != nil {
 		return false, err
 	}
-	return handover != nil && handover.Tree == root.Tree && handover.Generation == root.Generation, nil
+	return handover != nil && handover.Tree == root.Key && handover.Generation == root.Generation, nil
 }
 
 // phaseAt is the phase whose step runs at place on w, the walk of the run: of its line (Walk.Line,

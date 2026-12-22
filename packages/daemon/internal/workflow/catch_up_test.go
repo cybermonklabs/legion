@@ -145,7 +145,7 @@ func TestARelaunchedArchitectsCatchUpNamesTheDecisionsKeptForIt(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("keep a decision: %v", err)
 	}
-	want := "While nobody in LEGION-1's tree could hear it, a person decided on the tree: dispatch://LEGION-1/spec (design-approved by user:alice). Read each before you continue."
+	want := "Decisions on the tree of LEGION-1: dispatch://LEGION-1/spec (design-approved by user:alice). Read each before you continue."
 	claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 1)
 	first := lastCatchUp(t, pool)
 	if first.Decided != want {
@@ -237,7 +237,7 @@ func TestACatchUpNamesAKeptDecisionOnlyWhileNoLaterApprovalSupersededIt(t *testi
 				}
 				return
 			}
-			want := fmt.Sprintf("While nobody in LEGION-1's tree could hear it, a person decided on the tree: dispatch://LEGION-1/spec (%s by user:alice). Read each before you continue.", tc.decision)
+			want := fmt.Sprintf("Decisions on the tree of LEGION-1: dispatch://LEGION-1/spec (%s by user:alice). Read each before you continue.", tc.decision)
 			if got.Decided != want {
 				t.Fatalf("the catch-up names %q, want %q", got.Decided, want)
 			}

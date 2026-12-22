@@ -309,8 +309,8 @@ func issueKeys(rows pgx.Rows) ([]string, error) {
 
 // UnownedPods is every issue of project whose pod no role can use, in key order: one that holds
 // at least one claim, holds no claim whose state is outside ('failed', 'retired', 'suspended')
-// — no live claim, that is — and whose own row and whose tree root's row both still stand in
-// the workflow, or whose pod an open production check or a retro after a close holds.
+// — no live claim, that is — and whose own row and whose lifecycle root's row both still stand
+// in the workflow, or whose pod an open production check or a retro after a close holds.
 // The pod gate reads those pods as the workflow's to release too. This is the candidate list
 // (workflow.UnownedPodRelease), beside IdlePods, which answers the other half: the pods a live
 // claim still holds. Such a pod holds its reservation (2 CPU and 8 GiB at the defaults) with no
@@ -362,10 +362,10 @@ func (s *Store) UnownedPods(ctx context.Context, project, claimProject string, o
 	what := "list the pods of " + project + " no claim owns"
 	var issues []string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `select i.key from issues i join issues root on root.key = i.tree
+		rows, err := tx.Query(ctx, `select i.key `+podEnvironmentFrom+`
 			where i.project = $1
 			and i.status <> all($2) and i.phase <> 'done' and i.linger_until is null
-			and root.status <> all($2) and root.phase <> 'done' and root.linger_until is null
+			and lifecycle.status <> all($2) and lifecycle.phase <> 'done' and lifecycle.linger_until is null
 			and `+unownedClaims+`
 			union
 			select i.key from run_retros rr
@@ -398,12 +398,12 @@ const unownedClaims = `exists (select 1 from claims c where c.issue = i.key and 
 	and not exists (select 1 from claims c where c.issue = i.key and c.project = $3
 		and c.state not in ('failed', 'retired', 'suspended'))`
 
-// LeftPods is every child issue of project that has left the workflow while its tree runs on —
-// its phase done and its status one outOfWorkflow names, under a tree root that is in the
-// workflow and does not linger — and whose claims have all stopped, in key order: the candidates
-// of the close of such a pod (workflow.LeftPodClose), beside IdlePods and UnownedPods, which
-// answer the pods with a live claim and the pods of issues still in the workflow. Its arguments
-// are UnownedPods's, spelled as that method says.
+// LeftPods is every physical child issue of project that has left the workflow while its lifecycle
+// tree runs on — its phase done and its status one outOfWorkflow names, under a lifecycle root that
+// is in the workflow and does not linger — and whose claims have all stopped, in key order.
+// These are the candidates for a left-pod close (workflow.LeftPodClose), beside IdlePods and
+// UnownedPods, which answer the pods with a live claim and the pods of issues still in the
+// workflow. Its arguments are UnownedPods's, spelled as that method says.
 //
 // Such an issue's own departure was its one close, and nothing of its running tree closes it
 // again, so a pod of it that still stands — one an operator's resume, task or retry, or the
@@ -420,10 +420,10 @@ func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outO
 	what := "list the pods of " + project + " whose issue left the workflow under a running tree"
 	var issues []string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `select i.key from issues i join issues root on root.key = i.tree
+		rows, err := tx.Query(ctx, `select i.key `+podEnvironmentFrom+`
 			where i.project = $1 and i.key <> i.tree
 			and i.phase = 'done' and i.status = any($2) and i.linger_until is null
-			and root.status <> all($2) and root.phase <> 'done' and root.linger_until is null
+			and lifecycle.status <> all($2) and lifecycle.phase <> 'done' and lifecycle.linger_until is null
 			and exists (select 1 from claims c where c.issue = i.key and c.project = $3)
 			and not exists (select 1 from claims c where c.issue = i.key and c.project = $3
 				and c.state not in ('failed', 'retired', 'suspended'))

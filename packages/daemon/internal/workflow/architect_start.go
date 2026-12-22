@@ -93,8 +93,8 @@ type ArchitectStart struct {
 	// architect claim or its claim has retired no such task. A confirmed task of no entry, such as
 	// a wake's, leaves it where it stood (supervise's retirePending, Claim.ServingEntry).
 	ServedEntry int64
-	// MembersRun says an issue of the root's tree other than the root stands past phase.Admitted
-	// in the workflow (record.Store.TreeMembersRun): a member a re-admitted tree's first run starts
+	// MembersRun says a lifecycle member other than the root stands past phase.Admitted in the
+	// workflow (record.Store.TreeMembersRun): a member a re-admitted tree's first run starts
 	// again (admit's startMidPhaseMembers), or one whose own first phase has started. The
 	// derivation reads it for a root at phase.Admitted alone (its fourth and fifth rules), so the
 	// reader reads it for such a root alone.
@@ -177,7 +177,7 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 		return ArchitectStart{}, err
 	}
 	if root.Phase == phase.Admitted {
-		if start.MembersRun, err = store.TreeMembersRun(ctx, tx, root.Tree); err != nil {
+		if start.MembersRun, err = store.TreeMembersRun(ctx, tx, root.LifecycleTree()); err != nil {
 			return ArchitectStart{}, err
 		}
 		return start, nil

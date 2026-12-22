@@ -466,7 +466,7 @@ func (e *Engine) tellChanges(ctx context.Context, tx pgx.Tx, key string, step re
 		Review: mark, Artifact: artifact}); err != nil {
 		return err
 	}
-	if issue.Phase != phase.Admitted || !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if issue.Phase != phase.Admitted || !claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) {
 		return nil
 	}
 	if mark.Seq > 0 {
@@ -799,7 +799,7 @@ func (e *Engine) untellUnresumedChanges(ctx context.Context, tx pgx.Tx, root rec
 // all arrived the row is the read's or newer. A fence placed above Since could instead refuse, for
 // good, an event newer than the read. Only a root's asks are mirrored.
 func (e *Engine) mirrorRegisteredRequest(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.GateRegistered) (record.RootAsk, error) {
-	if fact.RequestAsk == "" || !claim.IsTreeRoot(root.Key, root.Tree) {
+	if fact.RequestAsk == "" || !claim.IsTreeRoot(root.Key, root.LifecycleTree()) {
 		return record.RootAsk{}, nil
 	}
 	turn := "human"
@@ -877,7 +877,7 @@ func (e *Engine) declareRegistration(ctx context.Context, tx pgx.Tx, root record
 		return nil
 	}
 	since := fact.Since.Seq
-	if fact.RequestAsk == "" || since <= 0 || !claim.IsTreeRoot(root.Key, root.Tree) || request.WaitingOnSeq > since || request.Seq > since ||
+	if fact.RequestAsk == "" || since <= 0 || !claim.IsTreeRoot(root.Key, root.LifecycleTree()) || request.WaitingOnSeq > since || request.Seq > since ||
 		!request.WithHuman() || !request.GateRequestOf(gateRequestOf(gate, e.gatesStep(gate.Step))) {
 		return nil
 	}
@@ -897,7 +897,7 @@ func (e *Engine) declareRegistration(ctx context.Context, tx pgx.Tx, root record
 // is the mirror's; a gate of another generation or document is left as it is.
 func (e *Engine) gateRequestFound(ctx context.Context, tx pgx.Tx, fact intake.GateRequestFound) (intake.Result, error) {
 	root, err := e.recordedRoot(ctx, tx, fact.Issue)
-	if err != nil || root == nil || root.TreeRun() != fact.Generation || fact.RequestAsk == "" {
+	if err != nil || root == nil || !claim.IsTreeRoot(root.Key, root.LifecycleTree()) || root.TreeRun() != fact.Generation || fact.RequestAsk == "" {
 		return intake.Result{}, err
 	}
 	gates, err := e.store.GatesOf(ctx, tx, root.Key)
@@ -1663,11 +1663,10 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 	return Decision{Kind: record.DecisionDesignChangesRequested, Step: step, Artifact: fact.ArtifactID, Version: fact.Version, Mark: fact.Mark}
 }
 
-// tellGateMoved tells every worker holding a phase in the tree of key, and the tree's root
-// architect, that the design gate closed at version, or opened on the approval of version
-// approved, which Dispatch reports current for version where the two differ (dispatch://INFRA-6065
-// R3): one message per role topic (record.RoleMessage), the way the daemon reaches a role holder
-// with something to read rather than work to do (tellChecks). A new version of an approved spec
+// tellGateMoved tells the lifecycle root's architect and each worker it governs that the design
+// gate closed at version or opened on the approval of version approved (which Dispatch can report
+// current for a later version). Each role topic gets one message (record.RoleMessage), so holders
+// receive something to read rather than work to do (tellChecks). A new version of an approved spec
 // closes the gate under workers already running on the old one, and until now it told none of
 // them: they went on building to a design the person was being asked about again
 // (dispatch://INFRA-714/spec R5). The opening is told the same way, so a worker that was told to
@@ -1717,39 +1716,50 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 // telling, and secondary to it. Aborting here would roll the gate's own move back for a name the
 // daemon could not spell - a tree whose root key is not an issue key is one such - which would
 // leave the gate closed under workers the message existed to warn.
-func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step record.DesignStep,
-	document string, approved, version int, open bool, onBasis []record.DesignGate, read *record.NewsFacts) error {
-	root, err := e.store.Issue(ctx, tx, key)
-	if err != nil || root == nil {
-		return err
-	}
+func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, root *record.Issue, step record.DesignStep,
+	document string, approved, version int, open bool, onBasis []record.DesignGate, facts *record.NewsFacts) error {
+	key := root.Key
 	if !open {
-		if err := e.store.CloseOpenings(ctx, tx, root.Tree); err != nil {
+		if err := e.store.CloseOpenings(ctx, tx, key); err != nil {
 			return err
 		}
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, root.Tree); err != nil || lingers {
-		return err
+	if root.Lingers() {
+		return nil
 	}
-	members, err := e.store.TreeIssues(ctx, tx, root.Tree)
-	if err != nil {
-		return err
+	var members []record.Issue
+	var runs []record.Run
+	if open {
+		// newsDue may already have read this root's lifecycle membership and open runs.
+		if facts == nil {
+			read, err := record.TreeNewsFacts(ctx, e.store, tx, e.cfg.Steps, key)
+			if err != nil {
+				return err
+			}
+			facts = &read
+		}
+		members, runs = facts.Members, facts.Runs
+	} else {
+		var err error
+		members, err = e.store.LifecycleIssues(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		memberKeys := make([]string, len(members))
+		for i, member := range members {
+			memberKeys[i] = member.Key
+		}
+		if runs, err = e.store.OpenRuns(ctx, tx, memberKeys); err != nil {
+			return err
+		}
 	}
 	// Keep each open step's claim and news identity together. A shared claim is told once.
 	project, err := claim.ProjectToken(root.Project)
 	if err != nil {
 		return err
 	}
-	memberKeys := make([]string, len(members))
-	for i, member := range members {
-		memberKeys[i] = member.Key
-	}
-	runs, err := e.store.OpenRuns(ctx, tx, memberKeys)
-	if err != nil {
-		return err
-	}
 	unnamable := e.logUnnamable(ctx, "workflow: the design gate moved and this holder could not be named, so it is not told",
-		"tree", root.Tree, "step", string(step), "version", version, "open", open)
+		"tree", key, "step", string(step), "version", version, "open", open)
 	recipients := make([]roleRecipient, 0, len(members)+1)
 	for _, member := range members {
 		for _, running := range OpenStepsOf(member) {
@@ -1766,7 +1776,7 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 			recipients = append(recipients, to)
 		}
 	}
-	recipients = append(recipients, roleRecipient{issue: root.Tree, role: claim.RoleArchitect, row: root.Tree})
+	recipients = append(recipients, roleRecipient{issue: key, role: claim.RoleArchitect, row: key})
 	addressed, err := e.addressRoles(ctx, tx, root.Project, recipients, unnamable, runs)
 	if err != nil {
 		return err
@@ -1775,8 +1785,8 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	// version this event carries is that step's document's, and a message naming the spec would
 	// send a reader to the wrong one (INFRA-1272).
 	if !open {
-		closed := gateClosedSentence(root.Tree, step, document, version, false)
-		mergerClosed := gateClosedSentence(root.Tree, step, document, version, true)
+		closed := gateClosedSentence(key, step, document, version, false)
+		mergerClosed := gateClosedSentence(key, step, document, version, true)
 		for _, to := range addressed {
 			body := closed
 			if to.role == claim.RoleMerger {
@@ -1786,21 +1796,12 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 				return err
 			}
 		}
-		e.logOnCommit(ctx, "workflow: the design gate moved and every phase worker of the tree and the root's architect are told", "issue", key, "tree", root.Tree,
+		e.logOnCommit(ctx, "workflow: the design gate moved and every phase worker of the tree and the root's architect are told", "issue", key, "tree", key,
 			"step", string(step), "version", version, "open", open, "told", len(addressed))
 		return nil
 	}
-	// read, where the caller has it (putGateTold's newsDue), is the news facts of the tree key
-	// roots, read in this transaction with no write since to what they hold, so they are what a
-	// read here would find. A root whose tree is another's is read here.
-	var facts record.NewsFacts
-	if read != nil && root.Tree == key {
-		facts = *read
-	} else if facts, err = record.TreeNewsFacts(ctx, e.store, tx, e.cfg.Steps, root.Tree); err != nil {
-		return err
-	}
-	owed := record.OwedNews(facts)
-	opened := gateOpenedMessage(root.Tree, step, document, approved, version, onBasis)
+	owed := record.OwedNews(*facts)
+	opened := gateOpenedMessage(key, step, document, approved, version, onBasis)
 	messages, byNews := 0, 0
 	for _, to := range addressed {
 		audience := record.AudienceHolder
@@ -1824,7 +1825,7 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	// whose opening that news carries (settleChildArchitectOpenings).
 	var owedByNews []record.Issue
 	for _, member := range members {
-		if member.Phase == phase.Accepting && !claim.IsTreeRoot(member.Key, member.Tree) &&
+		if member.Phase == phase.Accepting && member.Key != key &&
 			openingDelivery(owed, facts.Told, member.Key, record.AudienceHolder, acceptingStepAgent(member), opened, step, approved).byNews {
 			owedByNews = append(owedByNews, member)
 		}
@@ -1834,11 +1835,11 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 		return err
 	}
 	byNews += settled
-	e.logOnCommit(ctx, "workflow: the design gate moved and every phase worker of the tree and the root's architect are told", "issue", key, "tree", root.Tree,
+	e.logOnCommit(ctx, "workflow: the design gate moved and every phase worker of the tree and the root's architect are told", "issue", key, "tree", key,
 		"step", string(step), "version", version, "open", open, "told", messages)
 	if byNews > 0 {
 		e.logOnCommit(ctx, "workflow: the opening is owed to each phase worker and each architect owed news, and the task carrying their news tells it",
-			"issue", key, "tree", root.Tree, "step", string(step), "version", version, "holders", byNews)
+			"issue", key, "tree", key, "step", string(step), "version", version, "holders", byNews)
 	}
 	return nil
 }
@@ -1928,8 +1929,8 @@ func basisStepsOf(steps []record.DesignStep, gates map[record.DesignStep]record.
 // settleChildArchitectOpenings records the opening on the task of the accepting step's agent
 // (acceptingStepAgent) for each member to which tellGateMoved owes news. The same owner walk
 // routes the reviewer's approval and decides who can sign off on it. The task takes the news
-// to that architect, so it gets no separate opening message. The environment root hears the
-// opening once, on its own row.
+// to that architect, so it gets no separate opening message. The governing root hears the opening
+// once, on its own row.
 func (e *Engine) settleChildArchitectOpenings(ctx context.Context, tx pgx.Tx, root record.Issue, owedByNews []record.Issue) (int, error) {
 	if len(owedByNews) == 0 {
 		return 0, nil
@@ -1941,7 +1942,7 @@ func (e *Engine) settleChildArchitectOpenings(ctx context.Context, tx pgx.Tx, ro
 		if err != nil {
 			return 0, err
 		}
-		if owner == "" || owner == root.Tree {
+		if owner == "" || owner == root.Key {
 			continue
 		}
 		if err := e.store.SettleOpening(ctx, tx, member.Key, record.AudienceHolder, acceptingStepAgent(member), true); err != nil {
@@ -2101,6 +2102,12 @@ func (e *Engine) putGateTold(ctx context.Context, tx pgx.Tx, gate record.DesignG
 	if err := e.store.PutGate(ctx, tx, gate); err != nil {
 		return err
 	}
+	// Keep the document's gate row even when its issue no longer governs any lifecycle. Its
+	// reviews do not start work or settle the receiving tree's news.
+	root, err := e.store.Issue(ctx, tx, gate.Issue)
+	if err != nil || root == nil || !claim.IsTreeRoot(root.Key, root.LifecycleTree()) {
+		return err
+	}
 	gates[step] = gate
 	if !released && (record.TreeGate{Steps: e.cfg.Steps, Rows: gates}).ToldOpen() {
 		if err := e.store.BaselineTold(ctx, tx, gate.Issue, gate.Issue, e.now()); err != nil {
@@ -2124,7 +2131,7 @@ func (e *Engine) putGateTold(ctx context.Context, tx pgx.Tx, gate record.DesignG
 	if stands {
 		onBasis = basisStepsOf(e.cfg.Steps, gates)
 	}
-	return e.tellGateMoved(ctx, tx, gate.Issue, step, gate.ArtifactID, approvedNamed(gate, version), version, stands, onBasis, facts)
+	return e.tellGateMoved(ctx, tx, root, step, gate.ArtifactID, approvedNamed(gate, version), version, stands, onBasis, facts)
 }
 
 // newsDue says whether writing after over before — the row the issue held for the step, when

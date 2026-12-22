@@ -33,10 +33,10 @@ import (
 // nothing is (itemLeft). These decisions read the record beside the row (the gate's document,
 // gateArtifact); the row itself never does.
 
-// recordedRoot is the record of key when it is a tree root, nil otherwise.
+// recordedRoot returns the issue of key only if it governs its own lifecycle.
 func (e *Engine) recordedRoot(ctx context.Context, tx pgx.Tx, key string) (*record.Issue, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
-	if err != nil || issue == nil || !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if err != nil || issue == nil || !claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) {
 		return nil, err
 	}
 	return issue, nil

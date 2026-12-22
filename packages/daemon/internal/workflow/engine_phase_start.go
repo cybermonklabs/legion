@@ -215,9 +215,9 @@ func mergeClosesAtMove(pr *record.PullRequest, into phase.Phase) bool {
 }
 
 // markRunStarted records that issue's run started now, at its own first phase: the run of issue
-// and the run each issue above it in its tree stands in (record.Above), since a run is started by
-// its own first phase or by the first phase of an issue beneath it. A tree's root has none above
-// it, so its tree's members are not read. A run the record already holds as started keeps its
+// and the run of each ancestor in its lifecycle tree (record.Above), since a run is started by
+// its own first phase or by the first phase of an issue beneath it. The lifecycle root has no
+// ancestor to read. Each run is recorded in its own environment. A run already started keeps its
 // first moment (record.Store.MarkRunStarted), so a parent started by its child keeps that start at
 // its own first phase. A run with no start takes one at which each merge of its set that the
 // record holds counts, each of which it counted while it had none (runStart), so that merge stays
@@ -240,7 +240,7 @@ func (e *Engine) markRunStarted(ctx context.Context, tx pgx.Tx, issue record.Iss
 		}
 		return e.store.MarkRunStarted(ctx, tx, started.Key, started.Generation, started.Tree, at, true)
 	}
-	if err := mark(issue); err != nil || claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if err := mark(issue); err != nil || claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) {
 		return err
 	}
 	members, err := e.treeMembers(ctx, tx, issue)
@@ -302,12 +302,13 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if afterStarts(ctx, issue.Key, func(ctx context.Context, tx pgx.Tx) error { return e.queueMovedNews(ctx, tx, issue) }) {
 		return nil
 	}
-	facts, err := record.TreeNewsFacts(ctx, e.store, tx, e.cfg.Steps, issue.Tree)
+	tree := issue.LifecycleTree()
+	facts, err := record.TreeNewsFacts(ctx, e.store, tx, e.cfg.Steps, tree)
 	if err != nil {
 		return err
 	}
 	if _, owes := record.OwedNews(facts).Member(issue.Key); owes {
-		return record.QueueDesignNews(ctx, e.store, tx, issue.Tree, e.now())
+		return record.QueueDesignNews(ctx, e.store, tx, tree, e.now())
 	}
 	return nil
 }
@@ -329,6 +330,8 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 // back to todo — gets the architect that worked it before (in a new session once supervise's
 // Machine.forgetSession has dropped the old one). A root's architect is admission's, started
 // when its tree was admitted, so a root's first phase starts no architect.
+// Until a takeover joins the receiving environment, a worker can start without relaunching
+// its former architect.
 //
 // It replaces the two doors that used to start a first phase themselves, the gate's opening
 // (advanceAdmittedTree) and a child's release (enterChild), which are gone. Neither could stay:
@@ -356,9 +359,8 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 // waited is every issue the mirror row still names, in Dispatch's own order, all of them done by
 // now — or empty, when the issue named none or someone took its blocked-by links off while it
 // waited, which the notice's reason says instead. A child's move out of admitted tells nobody
-// (noticeFor), so this child-status is the one notice of its start. A tree's own root gets no
-// notice here: the architect this would tell is the root's own, which the phase-finished of the
-// move out of admitted already tells (noticeFor).
+// (noticeFor), so this child-status is the one notice of its start. The root of the lifecycle
+// gets no child-status: its managing architect is told by the phase-finished notice.
 //
 // A first step whose role the engine's deployment no longer defines starts nothing: the move into
 // it (startReady) stops the task where it stands, at admitted, and holds the issue where no other
@@ -367,7 +369,8 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 // architect, which the gate's opening queues before the move (gateOpened), stays: that architect
 // owns the stopped child, and its next version of the plan starts the task again.
 func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, waited []string) error {
-	if err := e.gateOpened(ctx, tx, issue); err != nil {
+	startArchitect := startsOwnChildArchitect(issue)
+	if err := e.gateOpened(ctx, tx, issue, startArchitect); err != nil {
 		return err
 	}
 	first, err := e.phaseNow(ctx, tx, issue)
@@ -377,7 +380,7 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 	if first == phase.Held {
 		return nil
 	}
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) {
 		e.logOnCommit(ctx, "workflow: the root of this tree takes its slot and starts its own first phase", "issue", issue.Key)
 		return nil
 	}
@@ -388,7 +391,7 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 		e.logOnCommit(ctx, "workflow: every issue this child waited on is done, so it starts",
 			"issue", issue.Key, "tree", issue.Tree, "blockers", waited)
 	}
-	return e.notice(ctx, tx, issue.Key, ChildStartedNotice(issue.Key, issue.Tree, first, waited))
+	return e.notice(ctx, tx, issue.Key, ChildStartedNotice(issue.Key, issue.LifecycleTree(), first, waited, startArchitect))
 }
 
 // gateOpened moves an admitted member of a tree whose gate is open into the first step of its
@@ -408,21 +411,21 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 // generation (CarryPlan), starts no task: it holds the issue (HoldForSinks), and the version its
 // architect registers ends the hold.
 //
-// A child's own architect starts between the branch row and the first worker's start
-// (StartFirstPhase says why here): the start childArchitectStart writes, with no phase, entry or
-// slot mark and a task only while the open next change carries a request (requestedTask), so it
+// When startArchitect is true, the child's own architect starts between the branch row and the
+// first worker's start: the start childArchitectStart writes, with no phase, entry or slot mark
+// and a task only while the open next change carries a request (requestedTask), so it
 // waits for the branch row as every start of the issue does and for no slot. It is queued before
 // the first worker's start because the outbox runs an issue's starts one at a time, oldest first,
 // so the architect's claim exists by that worker's launch. That is the order the outbox tries, not
 // one it holds to: a start that fails and backs off holds back none of the rows behind it.
-func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue, startArchitect bool) error {
 	if err := e.planFirstStep(ctx, tx, issue); err != nil {
 		return err
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, record.IssueBranchOf(issue)); err != nil {
 		return err
 	}
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if startArchitect {
 		start, err := e.childArchitectStart(ctx, tx, issue)
 		if err != nil {
 			return err

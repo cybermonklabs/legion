@@ -33,7 +33,7 @@ func (s gateReads) GatesOf(_ context.Context, tx pgx.Tx, tree string) (map[recor
 	return nil, nil
 }
 
-func (gateReads) TreeIssues(context.Context, pgx.Tx, string) ([]record.Issue, error) {
+func (gateReads) LifecycleIssues(context.Context, pgx.Tx, string) ([]record.Issue, error) {
 	return nil, nil
 }
 

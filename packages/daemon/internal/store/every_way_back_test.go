@@ -120,3 +120,41 @@ func TestTakeoverMigrationRetypesOnlyTreeLingerSuspensionsAndRollsBack(t *testin
 	execAll(t, st, wayBackOf(t, version, "the release that adds workflow takeover"))
 	assertRows("LEGION-1:suspend", "LEGION-2:suspend", "LEGION-3:suspend", "LEGION-4:release")
 }
+
+func TestTakeoverWayBackRestoresThePhysicalDesignNewsReader(t *testing.T) {
+	t.Parallel()
+	const version = 20261222010854
+	st := emptyStore(t)
+	migrateThrough(t, st, version-1)
+	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, tree_generation, status, rank, last_dispatch_seq) values
+		('LEGION-1', 'LEGION-1', 'LEGION', 'former root', 'implementing', 1, 1, 'in_progress', 'A', 1),
+		('LEGION-2', 'LEGION-2', 'LEGION', 'receiving root', 'planning', 2, 2, 'in_progress', 'B', 1)`,
+		`insert into design_news_told (issue, audience, versions, told_at)
+		values ('LEGION-1', 'holder', '{"spec":3}', now())`)
+	const oldTree = `select issue from design_news_told_in('LEGION-1')`
+	const receivingTree = `select issue from design_news_told_in('LEGION-2')`
+	const oldCredit = `select issue from design_news_credits(
+		'{"items":[{"issue":"LEGION-1","audience":"holder","step":"spec","from":3,"to":4,"generation":1,"tree_generation":1}]}')`
+	check := func(query string, want ...string) {
+		t.Helper()
+		if got := rowsAsText(t, st, query); !slices.Equal(got, want) {
+			t.Errorf("%s returned %v, want %v", query, got, want)
+		}
+	}
+	check(oldTree, "LEGION-1")
+	check(oldCredit, "LEGION-1")
+
+	applyVersion(t, st, version)
+	execAll(t, st, `insert into issue_managers (issue, tree, managed_away, operation) values
+		('LEGION-1', 'LEGION-2', true, '9fb266d3-ecb8-4ee3-ab1c-1cda14c404ae')`)
+	check(oldTree)
+	check(receivingTree)
+	check(oldCredit)
+
+	// This fixture has no committed takeover; remove the synthetic overlay before downgrading.
+	execAll(t, st, `delete from issue_managers where issue = 'LEGION-1'`,
+		wayBackOf(t, version, "the release that adds workflow takeover"))
+	check(oldTree, "LEGION-1")
+	check(receivingTree)
+	check(oldCredit, "LEGION-1")
+}

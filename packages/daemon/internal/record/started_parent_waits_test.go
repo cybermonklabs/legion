@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -54,6 +55,41 @@ func TestStartedParentsAreTheIssuesWhosePhasesStarted(t *testing.T) {
 	}
 	if candidates := ChildrenFirstCandidates(issues, gates); !slices.Equal(candidates, []string{"LEGION-15", "LEGION-9"}) {
 		t.Fatalf("ChildrenFirstCandidates under open gates = %v, want LEGION-15 and LEGION-9, the issues at admitted", candidates)
+	}
+}
+
+func TestChildrenFirstCandidatesFollowTheReceivingTreesStandingAndGate(t *testing.T) {
+	const old, receiver, parent = "LEGION-21", "LEGION-22", "LEGION-23"
+	open := TreeGate{Rows: map[DesignStep]DesignGate{
+		DesignStepSpec: {LatestVersion: 1, ApprovedVersion: new(1)},
+	}}
+	for _, tc := range []struct {
+		name, parked, gateClosed string
+		want                     []string
+	}{
+		{name: "old_tree_parked", parked: old, want: []string{parent}},
+		{name: "receiving_tree_parked", parked: receiver},
+		{name: "old_gate_closed", gateClosed: old, want: []string{parent}},
+		{name: "receiving_gate_closed", gateClosed: receiver},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issues := []Issue{
+				{Key: old, Tree: old, Phase: phase.Implementing, Status: "in_progress"},
+				{Key: receiver, Tree: receiver, Phase: phase.Implementing, Status: "in_progress"},
+				{Key: parent, Tree: old, Parent: new(receiver), Managing: receiver, ManagedAway: true, Phase: phase.Admitted, Status: "in_progress"},
+			}
+			for i := range issues {
+				if issues[i].Key == tc.parked {
+					issues[i].Phase, issues[i].Status = phase.Done, "backlog"
+					issues[i].LingerUntil = new(time.Now().Add(time.Hour))
+				}
+			}
+			gates := map[string]TreeGate{old: open, receiver: open}
+			delete(gates, tc.gateClosed)
+			if got := ChildrenFirstCandidates(issues, gates); !slices.Equal(got, tc.want) {
+				t.Fatalf("children-first candidates = %v, want %v: the receiving tree's standing and gate govern %s", got, tc.want, parent)
+			}
+		})
 	}
 }
 

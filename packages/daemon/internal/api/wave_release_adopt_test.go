@@ -886,6 +886,110 @@ func TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt(t *testing.T) {
 	}
 }
 
+func TestReleaseUsesATakenOverMembersGoverningTree(t *testing.T) {
+	const source, other, member = "LEGION-710", "LEGION-720", "LEGION-721"
+	const inGoverningTree, inFormerTree = "LEGION-722", "LEGION-723"
+	const movedFormerRoot = "LEGION-724"
+	for _, tc := range []struct {
+		name, old, governing, parent, status string
+		oldParked, governingParked           bool
+		code                                 string
+		adopt                                bool
+	}{
+		{"live manager", source, other, adoptionTree, "in_progress", true, false, "CHILD_IN_OTHER_TREE", false},
+		{"parked manager", source, other, adoptionTree, "in_progress", false, true, "", true},
+		{"former tree releasing", adoptionTree, other, adoptionTree, "todo", false, false, "CHILD_IN_OTHER_TREE", false},
+		{"already governed here", source, adoptionTree, adoptionTree, "todo", false, false, "", false},
+		{"outside the callers Dispatch tree", source, other, other, "in_progress", true, false, "ISSUE_OUTSIDE_TREE", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAdoptionHarness(t, 1)
+			for _, root := range []struct {
+				key    string
+				parked bool
+			}{{tc.old, tc.oldParked}, {tc.governing, tc.governingParked}} {
+				if root.key == adoptionTree {
+					continue
+				}
+				issue := record.Issue{Key: root.key, Tree: root.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Project: testDispatchProject, Title: root.key, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "C"}
+				if root.parked {
+					issue.Phase, issue.Status = phase.Done, "backlog"
+					issue.LingerUntil = new(time.Now().Add(-time.Hour))
+				}
+				a.recordIssue(issue)
+				a.statuses.issues[root.key] = dispatch.Issue{Key: root.key, ResolvedRepo: issue.Repo, Status: issue.Status}
+				if !root.parked {
+					a.openTree(t, testDispatchProject, root.key)
+				}
+			}
+			a.recordIssue(record.Issue{Key: member, Tree: tc.old, Parent: record.ParentOf(tc.governing),
+				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testDispatchProject,
+				Title: member, Phase: phase.Implementing, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "D", LastDispatchSeq: 1})
+			if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				return a.records.PutIssueManager(ctx, tx, member, record.Manager{Tree: tc.governing, ManagedAway: true,
+					Operation: "d8666232-9127-4912-8d08-97b53ca0d960"})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.adopt {
+				// A child opened after takeover uses the governing environment. A finished child
+				// that was not taken over still belongs to the former lifecycle.
+				for _, child := range []struct{ key, tree string }{{inGoverningTree, tc.governing}, {inFormerTree, tc.old}} {
+					a.recordIssue(record.Issue{Key: child.key, Tree: child.tree, Parent: record.ParentOf(member),
+						Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testDispatchProject,
+						Title: child.key, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "E"})
+				}
+				a.recordIssue(record.Issue{Key: movedFormerRoot, Tree: movedFormerRoot, Parent: record.ParentOf(member),
+					Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testDispatchProject,
+					Title: movedFormerRoot, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "F"})
+				if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					return a.records.PutIssueManager(ctx, tx, movedFormerRoot, record.Manager{Tree: tc.governing, ManagedAway: true,
+						Operation: "e98a5b33-bf47-4f70-b02f-0f022fef35a5"})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a.shows(member, tc.status, tc.parent, 2, false)
+			before := a.record(member)
+
+			response := a.releaseUnsettled(member)
+			switch tc.code {
+			case "CHILD_IN_OTHER_TREE":
+				message := refused(t, response, http.StatusConflict, tc.code)
+				if want := member + " runs in the tree of " + tc.governing + ", not " + adoptionTree; message != want {
+					t.Errorf("release refusal = %q, want %q", message, want)
+				}
+			case "ISSUE_OUTSIDE_TREE":
+				refused(t, response, http.StatusForbidden, tc.code)
+			default:
+				if response.Code != http.StatusOK {
+					t.Errorf("release = %d %s, want 200", response.Code, response.Body)
+				}
+			}
+			got := a.record(member)
+			if tc.adopt {
+				want := []statusWrite{{issue: member, status: "todo", seq: 2}}
+				if got.Tree != adoptionTree || got.ManagedAway || got.Generation <= before.Generation || !reflect.DeepEqual(a.statuses.writes, want) {
+					t.Errorf("release left %+v and Dispatch writes %+v; want a new generation in %s and writes %+v", got, a.statuses.writes, adoptionTree, want)
+				}
+				if descendant := a.record(inGoverningTree); descendant.Tree != adoptionTree || descendant.Generation != 2 {
+					t.Errorf("governed descendant = %+v, want it to move with %s", descendant, member)
+				}
+				if descendant := a.record(inFormerTree); descendant.Tree != tc.old || descendant.Generation != 1 {
+					t.Errorf("untransferred descendant = %+v, want it to stay in %s", descendant, tc.old)
+				}
+				if descendant := a.record(movedFormerRoot); descendant.Tree != adoptionTree || descendant.Generation != 2 ||
+					descendant.ManagingTree() != adoptionTree {
+					t.Errorf("transferred former root = %+v, want it to move as a descendant of %s", descendant, member)
+				}
+			} else if !reflect.DeepEqual(got, before) || len(a.statuses.writes) != 0 {
+				t.Errorf("release changed the member from %+v to %+v and wrote %+v to Dispatch", before, got, a.statuses.writes)
+			}
+		})
+	}
+}
+
 // A member of a parked tree whose work merged, standing in verifying when its root was parked,
 // is released into a live tree in one wave with two other members of that parked tree: a sibling
 // that has no pull request of its own (its approved work rode in the merged member's pull

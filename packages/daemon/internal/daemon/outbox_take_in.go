@@ -217,9 +217,13 @@ func (r *outbox) takeoverSession(ctx context.Context, row record.OutboxRow, payl
 		}
 	}
 	if payload.Op == "forget_session" {
-		_, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("takeover-claim-ended:%d", row.ID),
-			intake.TakeoverClaimEnded{Issue: row.Issue}, r.handlers...)
-		return err
+		return r.takeoverClaimEnded(ctx, row)
 	}
 	return nil
+}
+
+func (r *outbox) takeoverClaimEnded(ctx context.Context, row record.OutboxRow) error {
+	_, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("takeover-claim-ended:%d", row.ID),
+		intake.TakeoverClaimEnded{Issue: row.Issue}, r.handlers...)
+	return err
 }

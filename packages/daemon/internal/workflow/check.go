@@ -1037,6 +1037,10 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 	if err != nil {
 		return err
 	}
+	if len(openChecks) == 0 && issue.Phase == phase.Done && issue.Status == record.DoneStatus {
+		// A check that never launched has no claim retirement to retry the join.
+		noteTakeoverJoin(ctx, issue.Key, issue.LifecycleTree())
+	}
 	roleStillChecks := slices.ContainsFunc(openChecks, func(c record.ProductionCheck) bool { return c.Role == check.Role })
 	retro, err := e.retroHoldsCheck(ctx, tx, issue, *check)
 	if err != nil {

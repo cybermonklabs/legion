@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -50,6 +52,32 @@ func TestAMergeInTheSecondTheRunBeganIsOfTheRun(t *testing.T) {
 	}
 	r.readChecks("read:"+child, child, run)
 	checkOf43(t, r, "the read of "+child+"'s checks")
+}
+
+func TestRunStartMarksTheReceivingAncestorBeforeEnvironmentJoin(t *testing.T) {
+	t.Parallel()
+	const formerRoot, receiver = "LEGION-209", "LEGION-208"
+	r := newRetroRig(t)
+	r.root(t, phase.Implementing)
+	seedAt(t, r.pool, record.Issue{Key: formerRoot, Tree: formerRoot, Parent: new(receiver),
+		Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Project: "LEGION", Title: formerRoot, Status: "in_progress", Rank: "C", Generation: 2}, phase.Admitted)
+	seedRecord(t, r.pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutIssueManager(t.Context(), tx, formerRoot, record.Manager{
+			Tree: receiver, ManagedAway: true, Operation: "53d3c7f4-fce4-45e6-8e68-9700f4aeb03d",
+		})
+	})
+	assertNeverStarted(t, r.pool, receiver)
+	r.at(time.Minute)
+	onStored(t, r.pool, r.engine, formerRoot, r.engine.markRunStarted)
+
+	if row, found := runRetroOf(t, r.pool, formerRoot, 2); !found || row.tree != formerRoot {
+		t.Fatalf("the moved issue's run = %+v (found %t), want a run recorded in its original environment %s", row, found, formerRoot)
+	}
+	want := retroOpened.Add(time.Minute)
+	if row, found := runRetroOf(t, r.pool, receiver, 1); !found || row.tree != receiver || !row.startedAt.Equal(want) {
+		t.Fatalf("the receiving ancestor's run = %+v (found %t), want its run in %s starting at %s", row, found, receiver, want)
+	}
 }
 
 // A run's first start written at its retro keeps each merge the run counted while it had no start

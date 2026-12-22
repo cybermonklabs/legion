@@ -155,8 +155,8 @@ func ChildReenteredNotice(child, root string) record.Notice {
 
 // ChildStartedNotice is the notice the architect above a child is told whenever the child starts
 // its first phase (Engine.StartFirstPhase), its reason naming that phase, first, the first step of
-// the child's plan (planning on today's default steps), saying why it starts now and that the
-// child's own architect starts with it. waited is every issue the child's mirror row still names,
+// the child's plan (planning on today's default steps) and why it starts now.
+// waited is every issue the child's mirror row still names,
 // in Dispatch's own order, all of them done by now: the last of them closed, which is what freed
 // the child.
 //
@@ -168,25 +168,25 @@ func ChildReenteredNotice(child, root string) record.Notice {
 // links that were taken off would be a guess, and a reason the architect reads and cannot check
 // is worse than a plain one.
 //
-// The reason then says what the reader keeps of the child: from this start the child's own
-// architect owns it — its decomposition, its children and its acceptance — while that architect
-// holds its role. So the reader hears the child's child-status and child-closed and that
-// architect's worker-died and worker-stalled, and, while that architect does not hold its role,
-// every other notice of the child too (record.OwningArchitect).
+// The notice describes the child's own architect's remit only if this start also queues that
+// architect. A child still in its former environment after takeover starts no former architect.
 //
 // A start nobody hears of is the silent state the hold's report exists to remove, so no child
 // starts without one. It is the same child-status kind a child's leave and a re-entry are told
 // with — the daemon's notice routing starts the walk for one at the child's parent, so it reaches
 // the architect above the child — and not phase-finished: no phase of the child ended, it is
 // beginning its first.
-func ChildStartedNotice(child, root string, first phase.Phase, waited []string) record.Notice {
+func ChildStartedNotice(child, root string, first phase.Phase, waited []string, startedArchitect bool) record.Notice {
 	why := fmt.Sprintf("every issue it waited on (%s) is done", strings.Join(waited, ", "))
 	if len(waited) == 0 {
 		why = "it reached the front of the waiting line and took an admission slot"
 	}
-	reason := fmt.Sprintf("%s starts %s under %s: %s. Its own architect starts with it and owns it while that architect "+
-		"holds its role: its decomposition, its children and its acceptance. You hear its child-status and child-closed "+
-		"notices, a worker-died or worker-stalled of its architect, and its other notices while its architect does not "+
-		"hold its role, which the daemon's holdsRole decides", child, first, root, why)
+	reason := fmt.Sprintf("%s starts %s under %s: %s.", child, first, root, why)
+	if startedArchitect {
+		reason += " Its own architect starts with it and owns it while that architect " +
+			"holds its role: its decomposition, its children and its acceptance. You hear its child-status and child-closed " +
+			"notices, a worker-died or worker-stalled of its architect, and its other notices while its architect does not " +
+			"hold its role, which the daemon's holdsRole decides"
+	}
 	return record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: reason}
 }

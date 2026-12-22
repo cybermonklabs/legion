@@ -396,8 +396,19 @@ func (seeded versionNewsTold) differences(path versionNewsTold) []string {
 // for the same audience (versionNewsTold.differences), none where it does not. what names the row,
 // for an error.
 func seedToldRow(ctx context.Context, tx pgx.Tx, issue, audience, versions, what string, path versionNewsTold) ([]string, error) {
-	if _, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, versions, opening_owed, told_at)
-		values ($1, $2, $3::jsonb, false, now())`, issue, audience, versions); err != nil {
+	var scoped bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from pg_attribute
+		where attrelid = 'design_news_told'::regclass and attname = 'lifecycle_tree' and not attisdropped)`).Scan(&scoped); err != nil {
+		return nil, fmt.Errorf("read the design news schema for %s: %w", what, err)
+	}
+	insert := `insert into design_news_told (issue, audience, versions, opening_owed, told_at)
+		values ($1, $2, $3::jsonb, false, now())`
+	if scoped {
+		// The driver seeds new issues, before any takeover can separate their lifecycle and environment.
+		insert = `insert into design_news_told (issue, audience, lifecycle_tree, versions, opening_owed, told_at)
+			values ($1, $2, (select tree from issues where key = $1), $3::jsonb, false, now())`
+	}
+	if _, err := tx.Exec(ctx, insert, issue, audience, versions); err != nil {
 		return nil, fmt.Errorf("seed %s: %w", what, err)
 	}
 	seeded, err := heldTold(ctx, tx, issue, audience)

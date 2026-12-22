@@ -372,6 +372,64 @@ func TestRecordMatchesStateForCarriedAndEndedClaims(t *testing.T) {
 	}
 }
 
+func TestIssueRecordReadsQuietActivityFromTheReceivingTreesClaims(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r := newObservedRig(t)
+	const old, receiver, member, sibling = "LEGION-99020", "LEGION-99021", "LEGION-99022", "LEGION-99023"
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	want := now.Add(-10 * time.Minute)
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into issues
+			(key, tree, parent, project, title, phase, generation, status, rank, last_dispatch_seq, moved_at, linger_until)
+			values ($1,$1,null,'LEGION','old root','done',1,'backlog','A',0,$5,$6),
+			       ($2,$2,null,'LEGION','receiving root','implementing',1,'in_progress','B',0,$5,null),
+			       ($3,$1,$2,'LEGION','moved member','testing',1,'testing','C',0,$5,null),
+			       ($4,$1,$2,'LEGION','moved sibling','testing',1,'testing','D',0,$5,null)`,
+			old, receiver, member, sibling, now.Add(-2*time.Hour), now.Add(time.Hour)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority) values ('legion', $1, 1, 'workflow')`, receiver); err != nil {
+			return err
+		}
+		for _, key := range []string{member, sibling} {
+			if err := r.records.PutIssueManager(ctx, tx, key, record.Manager{
+				Tree: receiver, ManagedAway: true, Operation: "53d3c7f4-fce4-45e6-8e68-9700f4aeb03d",
+			}); err != nil {
+				return err
+			}
+		}
+		// A retired claim is not in the project's live claim scan. The record can see this
+		// movement only if it reads the sibling as a member of the receiving tree.
+		_, err := tx.Exec(ctx, `insert into claims
+			(token, project, tree, issue, role, generation, state, step_at, session, session_file,
+			 launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			values ('legion-legion-legion-99023-tester','legion',$1,$2,'tester',1,'retired',$3,'','',0,0,0,0)`,
+			old, sibling, want)
+		return err
+	}); err != nil {
+		t.Fatalf("seed the two carried issues and the retired worker's movement: %v", err)
+	}
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		for _, fixture := range []struct{ key, environment string }{{receiver, receiver}, {member, old}} {
+			state, _, err := r.src.Record(ctx, tx, fixture.key, nil)
+			if err != nil {
+				return err
+			}
+			view, shown := state.Issues[fixture.key]
+			if !shown || view.Tree != fixture.environment {
+				t.Errorf("record of %s has environment %q (shown %t), want %s", fixture.key, view.Tree, shown, fixture.environment)
+			}
+			if view.TreeMovedAt == nil || !view.TreeMovedAt.Equal(want) {
+				t.Errorf("record of %s has tree movement %v, want the sibling's step at %s", fixture.key, view.TreeMovedAt, want)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // historyKey is whether arg is an issue key of the history pgplan.HistoryFixture writes, LEGION-1000
 // to LEGION-2999, or a token of one.
 func historyKey(arg string) bool {

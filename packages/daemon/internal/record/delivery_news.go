@@ -81,6 +81,8 @@ type DeliveryNewsItem struct {
 	// nothing, and stays owed to it.
 	Generation     uint64 `json:"generation"`
 	TreeGeneration uint64 `json:"tree_generation"`
+	// LifecycleTree is the root whose design was rendered. It is empty only on older deliveries.
+	LifecycleTree string `json:"lifecycle_tree,omitempty"`
 	// HistoryUnread is the unread review history the item was attached with (DesignHistoryUnread):
 	// a start attaches an item whose told row knows no version only while the record holds that
 	// history unread and no reconcile of its tree is pending, and attaches it with this. Every later
@@ -137,4 +139,5 @@ type DeliveryOpening struct {
 	Closed         bool           `json:"closed,omitempty"`
 	Generation     uint64         `json:"generation"`
 	TreeGeneration uint64         `json:"tree_generation"`
+	LifecycleTree  string         `json:"lifecycle_tree,omitempty"`
 }

@@ -556,9 +556,8 @@ type Store interface {
 	// holds no row of starts, at a start at which each merge of the issue's set the record holds
 	// then counts (workflow's runStart). The row it inserts walks the line besideMerge names
 	// (RunRetro.RetroBesideMerge), and a row it finds keeps its line. MarkRetroStarted records the
-	// start of a retro step of the run in the transaction that writes the step's start, keeping the
-	// first (RunRetro.RetroStartedAt), and refuses a run with no row. Both are what the close reads
-	// to decide whether a retro is owed.
+	// first start and the managing root at that start. It refuses a run with no row. Both
+	// methods record what the close reads to decide whether a retro is owed.
 	MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time, besideMerge bool) error
 	MarkRetroStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error
 	// OpenRetroAfterClose opens the retro Legion runs after the issue's close or beside its merge
@@ -582,10 +581,9 @@ type Store interface {
 	// those of tree's issues, by bound, then by issue.
 	OpenRetroOfIssue(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error)
 	OpenRetrosOfTree(ctx context.Context, tx pgx.Tx, tree string) ([]RunRetro, error)
-	// TreeTakesRetroWake is whether the architect of tree's root takes the wake of a retro's
-	// finding at now: a retro after a close of the tree is open, or the last one ended within
-	// pods.RetroWakeWindow of now, whatever the tree's linger. RetrosOfTreeEndedSince is every
-	// retro after a close of tree's issues that ended at since or later, by its end.
+	// TreeTakesRetroWake reports an open or recently ended retro that named this root's architect
+	// as its recipient. RetrosOfTreeEndedSince reads retros after a close of tree's issues that
+	// ended at since or later, by end.
 	TreeTakesRetroWake(ctx context.Context, tx pgx.Tx, tree string, now time.Time) (bool, error)
 	RetrosOfTreeEndedSince(ctx context.Context, tx pgx.Tx, tree string, since time.Time) ([]RunRetro, error)
 	// CarryRunRetro copies the run's start and its retro's start from generation fromGen to toGen
@@ -728,7 +726,7 @@ type Store interface {
 	// the next. project is the reading daemon's claim project token, which decides between two
 	// claim projects' root architect claims as ArchitectLaunches does.
 	ArchitectServed(ctx context.Context, tx pgx.Tx, project, tree string) (uint64, int64, error)
-	// TreeMembersRun is whether an issue of tree other than its root stands past
+	// TreeMembersRun is whether a lifecycle member of tree other than its root stands past
 	// phase.Admitted in the workflow (InWorkflow): its status is none of OutOfWorkflowStatuses
 	// and its phase is neither admitted nor done. Those are the members a re-admitted tree's first
 	// run starts again, its promotion or the admission pass that finds it running first (admit's
@@ -736,8 +734,7 @@ type Store interface {
 	// member at admitted and one out of the workflow), and a member a person set todo once its
 	// own first phase has started. It is what says a root architect's tree has work under way
 	// whatever its claim has served (workflow.ArchitectStart.MembersRun). It answers one bool
-	// from an exists over the tree's own issues (issues_tree), where TreeIssues would read every
-	// member's whole record, done ones included.
+	// from an exists over the lifecycle's members, without reading their whole records.
 	TreeMembersRun(ctx context.Context, tx pgx.Tx, tree string) (bool, error)
 	// KeepReadmittedApproval keeps, for root's next architect start, the step whose document a
 	// person approved, that document, the version they approved and that document's latest
@@ -1386,7 +1383,7 @@ type Store interface {
 	// FillTold writes each step of versions on the record of agent of issue's audience where the
 	// record knows no version of that step, and leaves every step it knows as it stands
 	// (Postgres.FillTold).
-	FillTold(ctx context.Context, tx pgx.Tx, issue string, audience DesignAudience, agent claim.Agent, versions map[DesignStep]int, at time.Time) error
+	FillTold(ctx context.Context, tx pgx.Tx, issue, tree string, audience DesignAudience, agent claim.Agent, versions map[DesignStep]int, at time.Time) error
 	// DesignNewsPending says whether a reconcile of tree's news (DesignNewsReconcile) is queued and
 	// has not begun to run at now (Postgres.DesignNewsPending).
 	DesignNewsPending(ctx context.Context, tx pgx.Tx, tree string, now time.Time) (bool, error)

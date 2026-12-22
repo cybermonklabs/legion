@@ -19,8 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// ErrTakenOverEnvironment lets a tree close retire its claims while cleanup waits for a moved
-// issue to leave the environment.
+// ErrTakenOverEnvironment lets a tree close retire its own claims while transferred work
+// still needs the tree's environment.
 var ErrTakenOverEnvironment = wait.Errorf("taken-over work has not left the environment")
 
 // OpenTreeLifecycle opens a tree in a transaction of its own and runs nothing beside the open; a
@@ -192,6 +192,46 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 	})
 }
 
+const memberHasOpenRetro = `exists (select 1 from run_retros r
+	where r.issue = member.key and r.opened_at is not null and r.ended_at is null)`
+
+// TakeoverRetroEnvironments returns the current physical trees of the selected members
+// whose open retro still needs an environment, even before a worker starts.
+func TakeoverRetroEnvironments(ctx context.Context, tx pgx.Tx, issues []string) ([]string, error) {
+	rows, err := tx.Query(ctx, `select distinct member.tree from issues member
+		where member.key = any($1) and `+memberHasOpenRetro, issues)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// movedMemberUsesEnvironment reads outstanding work of member (an issues row) in
+// runtime project $2. A check or a retro can need its workspace before it has a claim.
+const movedMemberUsesEnvironment = `(
+	exists (select 1 from claims c where c.project = $2 and c.tree = member.tree and c.issue = member.key and not c.retired)
+	or exists (select 1 from step_starts s where s.issue = member.key and s.run = 'open')
+	or exists (select 1 from production_checks c where c.issue = member.key and c.closed_at is null)
+	or exists (select 1 from pull_requests p where p.issue = member.key and p.stacked_check_base <> '')
+	or ` + memberHasOpenRetro + `
+)`
+
+// TakenOverIssueUsesEnvironment is the work fence shared by tree cleanup and removal
+// of a transferred issue's host workspace. The caller reads the issue in the same snapshot.
+func TakenOverIssueUsesEnvironment(ctx context.Context, tx pgx.Tx, project, issue string) (bool, error) {
+	var used bool
+	err := tx.QueryRow(ctx, `select `+movedMemberUsesEnvironment+` from issues member where member.key = $1`, issue, project).Scan(&used)
+	return used, err
+}
+
+// TakeoverMembersUseEnvironment is the same work fence for a set of members in one runtime project.
+func TakeoverMembersUseEnvironment(ctx context.Context, tx pgx.Tx, project string, issues []string) (bool, error) {
+	var used bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from issues member where member.key = any($1) and `+movedMemberUsesEnvironment+`)`,
+		issues, project).Scan(&used)
+	return used, err
+}
+
 // ReserveWorkflowTreeCleanup records the workflow close before any resource snapshot. A retry of an
 // unconfirmed reservation resumes regardless of a subsequent re-admission; a retry after the
 // cleanup confirmed reserves nothing; a fresh reservation first proves the root is still lingering
@@ -210,6 +250,11 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 // finding of it wakes, could not come back while the retro runs. The workflow writes the close of
 // what that end left once the tree's last open retro has ended, and its tree_close reserves the
 // cleanup then.
+//
+// A transferred member's physical environment belongs to work governed by another root.
+// Keep its old tree's close rows queued until the member joins or the receiving root's linger
+// has expired and no old work remains. Neither reservation depends on the other: two trees
+// can each still hold a member governed by the other tree.
 func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree string, rootGeneration uint64) (treelifecycle.Lifecycle, bool, error) {
 	var lifecycle treelifecycle.Lifecycle
 	var reserved bool
@@ -241,20 +286,26 @@ func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree st
 			return nil
 		}
 		var generation int64
-		var lingering, retroOpen, joining bool
+		var lingering, retroOpen, takenOverWork bool
 		// Issue keys are unique across projects; the issue row carries the Dispatch project key while
 		// project here is the normalized runtime project, so the key alone names the root.
 		if err := tx.QueryRow(ctx, `select generation, linger_until is not null,
-			exists (select 1 from run_retros where tree = $1 and opened_at is not null and ended_at is null),
+			exists (select 1 from run_retros r where r.tree = $1 and r.opened_at is not null and r.ended_at is null
+				and not exists (select 1 from issue_managers m join issues i on i.key = m.issue
+					where m.issue = r.issue and i.tree = $1 and m.managed_away and m.tree <> $1)),
 			exists (select 1 from issues member join issue_managers manager on manager.issue = member.key
-				where member.tree = $1 and manager.managed_away and manager.tree <> member.tree)
-			from issues where key = $1 for update`, tree).Scan(&generation, &lingering, &retroOpen, &joining); err != nil {
+				left join issues receiving on receiving.key = manager.tree
+				where member.tree = $1 and manager.managed_away and manager.tree <> member.tree
+				and (receiving.linger_until is null or now() < receiving.linger_until or `+movedMemberUsesEnvironment+`
+					or exists (select 1 from claims c where c.project = $2 and c.issue = member.key
+						and manager.ending_session <> '' and c.session = manager.ending_session)))
+			from issues where key = $1 for update`, tree, project).Scan(&generation, &lingering, &retroOpen, &takenOverWork); err != nil {
 			return fmt.Errorf("read workflow tree %s: %w", tree, err)
 		}
 		if uint64(generation) != rootGeneration || !lingering || retroOpen {
 			return nil
 		}
-		if joining {
+		if takenOverWork {
 			return fmt.Errorf("cleanup of tree %s waits for taken-over work to leave its environment: %w", tree, ErrTakenOverEnvironment)
 		}
 		lifecycle, err = treelifecycle.ReserveCleanup(ctx, tx, project, tree, treelifecycle.AuthorityWorkflow)

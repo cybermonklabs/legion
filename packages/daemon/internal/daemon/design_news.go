@@ -81,17 +81,21 @@ func (r *outbox) designChanges(ctx context.Context, row record.OutboxRow) error 
 		if root, err = r.records.Issue(ctx, tx, row.Issue); err != nil || root == nil {
 			return err
 		}
-		facts, err := record.TreeNewsFacts(ctx, r.records, tx, r.gatedSteps, root.Tree)
+		if root.Key != root.LifecycleTree() {
+			root = nil
+			return nil
+		}
+		facts, err := record.TreeNewsFacts(ctx, r.records, tx, r.gatedSteps, root.Key)
 		owed = record.OwedNews(facts)
 		return err
 	}); err != nil {
 		return fmt.Errorf("read what the tree of %s owes of its approved design: %w", row.Issue, err)
 	}
 	if root == nil {
-		r.log.Info("outbox design_changes of a tree the record does not hold; finished without acting", "row", row.ID, "issue", row.Issue)
+		r.log.Info("outbox design_changes key no longer governs a recorded tree; finished without acting", "row", row.ID, "issue", row.Issue)
 		return nil
 	}
-	items := record.OwedNewsItems(owed, root.Tree)
+	items := record.OwedNewsItems(owed, root.Key)
 	if len(owed.Members) == 0 && !owed.ArchitectOwed() {
 		return nil
 	}
@@ -104,7 +108,7 @@ func (r *outbox) designChanges(ctx context.Context, row record.OutboxRow) error 
 			recorded, err = r.records.DesignChangesOf(ctx, tx, baselines.pairs)
 			return err
 		}); err != nil {
-			return fmt.Errorf("read the recorded change sets of the tree of %s: %w", root.Tree, err)
+			return fmt.Errorf("read the recorded change sets of the tree of %s: %w", root.Key, err)
 		}
 	}
 	read, readErr := r.readChangeSets(ctx, row, baselines.pairs, recorded)
@@ -117,7 +121,7 @@ func (r *outbox) designChanges(ctx context.Context, row record.OutboxRow) error 
 				}
 			}
 			for key, versions := range baselines.fills {
-				if err := r.records.FillTold(ctx, tx, key.Issue, key.Audience, key.Agent, versions, at); err != nil {
+				if err := r.records.FillTold(ctx, tx, key.Issue, root.Key, key.Audience, key.Agent, versions, at); err != nil {
 					return err
 				}
 			}
@@ -133,13 +137,13 @@ func (r *outbox) designChanges(ctx context.Context, row record.OutboxRow) error 
 			}
 			return nil
 		}); err != nil {
-			return fmt.Errorf("record what the reconcile of the tree of %s read from Dispatch: %w", root.Tree, err)
+			return fmt.Errorf("record what the reconcile of the tree of %s read from Dispatch: %w", root.Key, err)
 		}
 	}
 	if err := errors.Join(historyErr, readErr); err != nil {
 		return err
 	}
-	return r.settleNews(ctx, row, root.Tree)
+	return r.settleNews(ctx, row, root.Key)
 }
 
 // resolvedBaselines is what the second step's first half resolved (resolveBaselines): the version
@@ -484,17 +488,17 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 		var queued []record.OwedHolder
 		raised := 0
 		root, err := r.records.Issue(ctx, tx, tree)
-		if err != nil || root == nil {
+		if err != nil || root == nil || root.Key != root.LifecycleTree() {
 			return err
 		}
-		facts, err := record.TreeNewsFacts(ctx, r.records, tx, r.gatedSteps, root.Tree)
+		facts, err := record.TreeNewsFacts(ctx, r.records, tx, r.gatedSteps, tree)
 		if err != nil {
 			return err
 		}
 		owed := record.OwedNews(facts)
 		var asks newsAsks
-		for _, item := range record.OwedNewsItems(owed, root.Tree) {
-			asks.add(root.Tree, item.Item)
+		for _, item := range record.OwedNewsItems(owed, tree) {
+			asks.add(tree, item.Item)
 		}
 		recorded, err := readNewsRecorded(ctx, tx, r.records, asks, r.now)
 		if err != nil {
@@ -627,7 +631,7 @@ func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload r
 	sent := renderedNews{task: payload.Task}
 	roundNamed := payload.RoundNamed
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		facts, err := record.TreeNewsFacts(ctx, r.records, tx, r.gatedSteps, issue.Tree)
+		facts, err := record.TreeNewsFacts(ctx, r.records, tx, r.gatedSteps, issue.LifecycleTree())
 		if err != nil {
 			return err
 		}
@@ -682,7 +686,7 @@ func (r *outbox) owedToClaim(ctx context.Context, tx pgx.Tx, facts record.NewsFa
 			openings = append(openings, record.DeliveryOpening{Issue: key.Issue, Audience: key.Audience, Agent: told.Agent, Seq: told.Opening})
 		}
 	}
-	rootAt := slices.IndexFunc(facts.Members, func(member record.Issue) bool { return claim.IsTreeRoot(member.Key, member.Tree) })
+	rootAt := slices.IndexFunc(facts.Members, func(member record.Issue) bool { return member.Key == member.LifecycleTree() })
 	if rootAt < 0 {
 		return nil, nil, nil
 	}
@@ -723,8 +727,9 @@ func (r *outbox) owedToClaim(ctx context.Context, tx pgx.Tx, facts record.NewsFa
 // unavailable, and a review history it cannot read is recorded unread (designChangesAttempts).
 func (r *outbox) mergerNewsUnrecorded(ctx context.Context, issue record.Issue) (bool, error) {
 	var unrecorded bool
+	tree := issue.LifecycleTree()
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		facts, err := record.TreeNewsFacts(ctx, r.records, tx, r.gatedSteps, issue.Tree)
+		facts, err := record.TreeNewsFacts(ctx, r.records, tx, r.gatedSteps, tree)
 		if err != nil {
 			return err
 		}
@@ -735,7 +740,7 @@ func (r *outbox) mergerNewsUnrecorded(ctx context.Context, issue record.Issue) (
 				continue
 			}
 			members = append(members, member)
-			asks.add(issue.Tree, member.Items...)
+			asks.add(tree, member.Items...)
 		}
 		if len(members) == 0 {
 			return nil

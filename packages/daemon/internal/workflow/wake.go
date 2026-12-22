@@ -1419,23 +1419,16 @@ func OpenStepsOf(issue record.Issue) []record.RunningStep {
 	return open
 }
 
-// RetroWakeOf is the retro after a close that a wake of issue's claim token is for, at now: run is
-// the run of the issue's open retro after its close where token is that retro's agent, and
-// architect is true where issue is its tree's root, token is that root's own architect and the tree
-// takes the wake of a retro's finding (record.Store.TreeTakesRetroWake: a retro after a close of an
-// issue of the tree is open, or the last one ended within the hour Envoy keeps the finding's
-// message, pods.RetroWakeWindow, since the retro's agent reports a moment after it publishes);
-// neither where the claim serves no such retro. It is the one rule of which claims a retro after a
-// close holds the pod for (pods.Standing.RetroHolds), which the workflow's wake of a released claim
-// (wakeReleased), its wake of a root architect a role message names (retroWake) and the outbox's
-// wake for a delivery it holds (internal/daemon's retroHoldsClaim) each read in their own
-// transaction, so they bring the same claims back.
+// RetroWakeOf answers which work holds a claim's pod for a wake. The worker must own an open
+// retro in its physical tree. A root's own architect can wake for findings addressed to that
+// root by an open or recently ended retro (TreeTakesRetroWake). This shared rule is used for
+// released claims, root-architect role messages and outbox deliveries.
 func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, now time.Time) (run uint64, architect bool, err error) {
 	open, err := records.OpenRetroOfIssue(ctx, tx, issue.Key)
 	if err != nil {
 		return 0, false, err
 	}
-	if open != nil && open.Agent == token {
+	if open != nil && open.Tree == issue.Tree && open.Agent == token {
 		return open.Generation, false, nil
 	}
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
@@ -1445,6 +1438,6 @@ func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue rec
 	if err != nil || own != token {
 		return 0, false, err
 	}
-	architect, err = records.TreeTakesRetroWake(ctx, tx, issue.Tree, now)
+	architect, err = records.TreeTakesRetroWake(ctx, tx, issue.Key, now)
 	return 0, architect, err
 }

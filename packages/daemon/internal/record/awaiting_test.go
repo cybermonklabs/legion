@@ -219,6 +219,87 @@ func TestAnAnsweredRootWaitsAheadOfEveryRootThatNeverRan(t *testing.T) {
 	}
 }
 
+func TestAnsweredWorkUsesLifecycleRootsBeforeEnvironmentJoin(t *testing.T) {
+	const old, receiver, worker, kept = "LEGION-21", "LEGION-22", "LEGION-23", "LEGION-24"
+	answer := time.Now().UTC()
+	at := func(minutes int) time.Time { return answer.Add(time.Duration(minutes) * time.Minute) }
+	answered := func(key string) Issue {
+		return Issue{Key: key, Tree: key, Project: "LEGION", Phase: phase.AwaitingPerson, Status: "in_progress",
+			Generation: 1, HandedOver: true, Awaiting: &Awaiting{Ask: "ask-q", AnsweredAt: &answer}}
+	}
+	opened := func(minutes int) TreeGate {
+		return TreeGate{Rows: map[DesignStep]DesignGate{
+			DesignStepSpec: {LatestVersion: 1, ApprovedVersion: new(1), ApprovedMark: EventMark{At: at(minutes)}},
+		}}
+	}
+	moved := answered(old)
+	moved.Parent, moved.Managing, moved.ManagedAway = new(receiver), receiver, true
+	keptParent := answered(kept)
+	keptParent.Managing = receiver
+	working := Issue{Key: worker, Tree: old, Parent: new(receiver), Managing: receiver, ManagedAway: true,
+		Project: "LEGION", Phase: phase.Implementing, Status: "in_progress", Generation: 1}
+	facts := LineFacts{
+		Gates: map[string]TreeGate{old: opened(1), receiver: opened(2), kept: opened(4)},
+		Owed:  map[string]OwedStart{worker: {Issue: worker, CreatedAt: at(3), ID: 1}},
+	}
+	line, _ := Waiting([]Issue{moved, answered(receiver), working, keptParent}, nil, facts)
+	want := []struct {
+		issue   string
+		kind    LineKind
+		minutes int
+	}{
+		{receiver, LineAnswered, 2},
+		{worker, LineReturning, 3},
+		{kept, LineAnswered, 4},
+	}
+	if len(line) != len(want) {
+		t.Fatalf("returned work = %v, want %s, %s, %s; %s no longer has a standalone architect to resume",
+			line, receiver, worker, kept, old)
+	}
+	for i, entry := range line {
+		expected := want[i]
+		if entry.Issue.Key != expected.issue || entry.Kind != expected.kind || entry.Part != PartReturned || !entry.Since.Equal(at(expected.minutes)) {
+			t.Errorf("place %d = %s %v %v since %s, want %s %v %v since %s",
+				i+1, entry.Issue.Key, entry.Part, entry.Kind, entry.Since, expected.issue, PartReturned, expected.kind, at(expected.minutes))
+		}
+	}
+}
+
+func TestReturnedByRankUsesTheGoverningRootsRank(t *testing.T) {
+	const old, receiver, worker, other = "LEGION-21", "LEGION-22", "LEGION-23", "LEGION-24"
+	now := time.Now().UTC()
+	rule := MainRule
+	rule.Order = LineReturnedByRank
+	for _, tc := range []struct {
+		name, oldRank, receivingRank string
+		first, second                string
+	}{
+		{"receiving_root_ranks_first", "Z", "A", worker, other},
+		{"old_environment_ranks_first", "A", "Z", other, worker},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issues := []Issue{
+				{Key: old, Tree: old, Parent: new(receiver), Managing: receiver, ManagedAway: true,
+					Project: "LEGION", Phase: phase.Implementing, Status: "in_progress", Rank: tc.oldRank},
+				{Key: receiver, Tree: receiver, Project: "LEGION", Phase: phase.AwaitingPerson, Status: "in_progress",
+					Rank: tc.receivingRank, Awaiting: &Awaiting{Ask: "ask-receiver"}},
+				{Key: worker, Tree: old, Parent: new(receiver), Managing: receiver, ManagedAway: true,
+					Project: "LEGION", Phase: phase.Implementing, Status: "in_progress", Rank: "C"},
+				{Key: other, Tree: other, Project: "LEGION", Phase: phase.AwaitingPerson, Status: "in_progress",
+					Rank: "B", Awaiting: &Awaiting{Ask: "ask-other", AnsweredAt: &now}},
+			}
+			line, _ := Waiting(issues, nil, LineFacts{
+				Rule: rule,
+				Owed: map[string]OwedStart{worker: {Issue: worker, CreatedAt: now, ID: 1}},
+			})
+			if len(line) != 2 || line[0].Issue.Key != tc.first || line[1].Issue.Key != tc.second {
+				t.Fatalf("returned work in rank order = %v, want %s then %s using receiver rank %q, not environment rank %q",
+					WaitingIssues(line), tc.first, tc.second, tc.receivingRank, tc.oldRank)
+			}
+		})
+	}
+}
+
 // A root waiting on a person keeps its slot (blockers.waitsOf) and, unanswered, is in no line, yet
 // its tree stays live (TreeLive), so LiveRoots names it: a todo root whose Dispatch chain reaches
 // it stays held under that tree's unreleased child (the ancestry hold) rather than taking a slot.

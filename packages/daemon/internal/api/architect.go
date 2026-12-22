@@ -250,9 +250,8 @@ func (s *server) ownedIssue(ctx context.Context, issue string, architect claim.T
 	return recorded, owned, err
 }
 
-// A rerun's authority is in the managing tree, but the run and its holds stay in the
-// environment tree. childOfTree must judge both from one snapshot.
-func (s *server) ownedIssueInTree(ctx context.Context, issue string, grant credential.Grant) (recorded *record.Issue, environment []record.Issue, owned, under bool, err error) {
+// readRerunScope reads ownership and the governing root's standing in one snapshot.
+func (s *server) readRerunScope(ctx context.Context, issue string, grant credential.Grant) (recorded, root *record.Issue, owned, under bool, err error) {
 	if s.pool == nil || s.records == nil {
 		return nil, nil, false, false, errors.New("record dependencies are unavailable")
 	}
@@ -272,14 +271,17 @@ func (s *server) ownedIssueInTree(ctx context.Context, issue string, grant crede
 		if under = record.OwnsUnder(members, tree, grant.Issue, *recorded); !under {
 			return nil
 		}
-		if tree != recorded.Tree {
-			environment, err = s.records.TreeIssues(ctx, tx, recorded.Tree)
-		} else {
-			environment = slices.DeleteFunc(members, func(member record.Issue) bool { return member.Tree != tree })
+		governing := recorded.LifecycleTree()
+		if governing != tree {
+			root, err = s.records.Issue(ctx, tx, governing)
+			return err
 		}
-		return err
+		if at := slices.IndexFunc(members, func(member record.Issue) bool { return member.Key == governing }); at >= 0 {
+			root = &members[at]
+		}
+		return nil
 	})
-	return recorded, environment, owned, under, err
+	return recorded, root, owned, under, err
 }
 
 // architectForIssue authorizes an architect's operation on a recorded issue it owns, an architect
@@ -733,8 +735,8 @@ func (s *server) documentOfIssue(w http.ResponseWriter, r *http.Request, artifac
 // are another architect's, and are refused ISSUE_NOT_OWNED. That is judged before the status, so a
 // sub-architect that names the running root or a running sibling is told the issue is not its own,
 // not that it already runs; a chain that never reaches the tree is outside it, whoever asks. The
-// tree root's architect owns every issue of its tree, and its answers come in this order: the
-// status, then the tree.
+// tree root's architect normally gets the status refusal before the ancestry check. A refusal
+// naming a moved issue's governing tree requires the ancestry check first.
 //
 // A child already todo is neither: todo is what this call writes, so it needs no write. It is
 // accepted, which is what makes the architect's retry of a wave Dispatch failed part way through
@@ -771,16 +773,27 @@ func (s *server) releasableChild(w http.ResponseWriter, r *http.Request, grant c
 	case "todo":
 		write = false
 	default:
-		stopped := false
+		var run releaseRun
 		if child.Status != record.DoneStatus {
 			var err error
-			if stopped, err = s.stoppedRun(r.Context(), key, grant.Tree); err != nil {
+			if run, err = s.stoppedRun(r.Context(), key, grant.Tree); err != nil {
 				s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf("could not read the record of %s", key))
 				return dispatch.Issue{}, false, false
 			}
 		}
-		if !stopped {
-			s.writeFailure(w, r, http.StatusConflict, "ISSUE_ALREADY_RELEASED", fmt.Sprintf("%s is %s; release_children releases only a triage, backlog, or icebox child", key, child.Status))
+		if !run.stopped {
+			if run.otherTree != "" {
+				// Do not name the governing tree to an architect outside the Dispatch chain.
+				if byRoot {
+					if _, ok = inTree(); !ok {
+						return dispatch.Issue{}, false, false
+					}
+				}
+				refusal := intake.ChildInOtherTree(key, run.otherTree, grant.Tree)
+				s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
+			} else {
+				s.writeFailure(w, r, http.StatusConflict, "ISSUE_ALREADY_RELEASED", fmt.Sprintf("%s is %s; release_children releases only a triage, backlog, or icebox child", key, child.Status))
+			}
 			return dispatch.Issue{}, false, false
 		}
 	}
@@ -792,32 +805,43 @@ func (s *server) releasableChild(w http.ResponseWriter, r *http.Request, grant c
 	return child, write, true
 }
 
-// stoppedRun says whether the record of key holds a child whose run a park stopped, read in one
-// read-only transaction: a member of a tree other than tree whose root is parked
-// (record.ParkedPastLinger, at the server's clock), or a member of tree that stands parked at
-// done, as an adoption out of a parked tree leaves each record it moves that was not todo
-// (workflow's moveIntoTree). These are the issues Dispatch shows in the workflow that
-// release_children takes (releasableChild). It is an early reading: admission judges an adoption
-// again under the fact lock (workflow's AdoptionRefusal), and refuses the wave, writing nothing,
-// where the tree runs again by then.
-func (s *server) stoppedRun(ctx context.Context, key, tree string) (bool, error) {
+type releaseRun struct {
+	stopped   bool
+	otherTree string // a takeover's governing tree, if it has not released the member
+}
+
+// stoppedRun reads whether a child showing as active in Dispatch may be released: a child of
+// this tree parked at done, or a child of another lifecycle tree parked past its linger.
+// Admission rechecks the latter under the fact lock. If a takeover changed the child's lifecycle
+// tree and that tree is not parked past linger, the refusal names it, not the physical environment.
+func (s *server) stoppedRun(ctx context.Context, key, tree string) (releaseRun, error) {
 	if s.pool == nil || s.records == nil {
-		return false, errors.New("record dependencies are unavailable")
+		return releaseRun{}, errors.New("record dependencies are unavailable")
 	}
 	return store.ReadOnly(ctx, s.pool, "read whether the run of "+key+" stopped",
-		func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		func(ctx context.Context, tx pgx.Tx) (releaseRun, error) {
 			recorded, err := s.records.Issue(ctx, tx, key)
-			if err != nil || recorded == nil || claim.IsTreeRoot(recorded.Key, recorded.Tree) {
-				return false, err
+			if err != nil || recorded == nil {
+				return releaseRun{}, err
 			}
-			if recorded.Tree == tree {
-				return recorded.Phase == phase.Done, nil
+			governing := recorded.LifecycleTree()
+			if claim.IsTreeRoot(key, governing) {
+				return releaseRun{}, nil
 			}
-			root, err := s.records.Issue(ctx, tx, recorded.Tree)
-			if err != nil || root == nil {
-				return false, err
+			if governing == tree {
+				return releaseRun{stopped: recorded.Phase == phase.Done}, nil
 			}
-			return record.ParkedPastLinger(*root, s.now()), nil
+			root, err := s.records.Issue(ctx, tx, governing)
+			if err != nil {
+				return releaseRun{}, err
+			}
+			if root != nil && record.ParkedPastLinger(*root, s.now()) {
+				return releaseRun{stopped: true}, nil
+			}
+			if governing != recorded.Tree {
+				return releaseRun{otherTree: governing}, nil
+			}
+			return releaseRun{}, nil
 		})
 }
 
@@ -920,8 +944,8 @@ func (s *server) enterTodoChild(w http.ResponseWriter, r *http.Request, grant cr
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf("could not read the record of %s", child.Key))
 		return "", false
 	}
-	if recorded != nil && recorded.Tree != grant.Tree {
-		refusal := intake.ChildInOtherTree(child.Key, recorded.Tree, grant.Tree)
+	if recorded != nil && recorded.LifecycleTree() != grant.Tree {
+		refusal := intake.ChildInOtherTree(child.Key, recorded.LifecycleTree(), grant.Tree)
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return "", false
 	}
@@ -1647,7 +1671,7 @@ func (s *server) adoptReleasedChildren(w http.ResponseWriter, r *http.Request, t
 }
 
 // recordedOutside returns each released child whose record, as the release read it before its
-// writes (readReleasedBefore), is in a tree other than tree, with the Dispatch parent and the
+// writes (readReleasedBefore), is governed by another tree, with the Dispatch parent and the
 // blocked-by links the release read. Admission reads each record again under the fact lock before
 // it adopts, but it cannot read Dispatch there, and its mirror of those links can be older than
 // this request's own read — a person's re-parent and link are one edit, and the daemon's consumer
@@ -1656,7 +1680,7 @@ func (s *server) adoptReleasedChildren(w http.ResponseWriter, r *http.Request, t
 func recordedOutside(tree string, children []releasedChild) []intake.AdoptedChild {
 	var outside []intake.AdoptedChild
 	for _, child := range children {
-		if child.before != nil && child.before.Tree != tree {
+		if child.before != nil && child.before.LifecycleTree() != tree {
 			outside = append(outside, intake.AdoptedChild{Issue: child.view.Key, Parent: intake.ObservedIssue(child.view).Parent,
 				Status: child.view.Status, BlockedBy: child.view.BlockedBy, Seq: child.view.LastSeq})
 		}
@@ -2773,12 +2797,12 @@ func (s *server) rerunChild(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusConflict, "CHILD_RUNNING", s.childRunning(r.Context(), child))
 		return
 	}
-	at := slices.IndexFunc(tree.members, func(member record.Issue) bool { return member.Key == child.Tree })
-	if at < 0 {
+	root := tree.root
+	if root == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the tree root")
 		return
 	}
-	if root := tree.members[at]; root.Lingers() {
+	if root.Lingers() {
 		s.writeFailure(w, r, http.StatusConflict, "TREE_LINGERING", fmt.Sprintf("the tree %s is lingering after it left the workflow, so %s cannot run in it again", root.Key, child.Key))
 		return
 	}
@@ -2833,9 +2857,9 @@ func (s *server) childRunning(ctx context.Context, child record.Issue) string {
 // treeChild is rerun_child's child as childOfTree authorized it: its record, every record of its
 // tree read with it, and the architect's grant.
 type treeChild struct {
-	issue   record.Issue
-	members []record.Issue
-	grant   credential.Grant
+	issue record.Issue
+	root  *record.Issue
+	grant credential.Grant
 }
 
 // childOfTree reads rerun_child's ChildRequest and authorizes it: an architect's grant, and an
@@ -2846,9 +2870,9 @@ type treeChild struct {
 // record.OwnsUnder, which the engine also asks before it takes the owning architect's status on a
 // child (workflow's sessionStatusWrite), so the API and the engine agree on the owner.
 //
-// It reads the issue and its tree once (ownedIssueInTree), judges the architect's place in the tree
-// and its ownership over those records, then answers them, so rerunChild makes every judgement of
-// the request over that one read. Before that read, and after the architect's grant, it takes the
+// It reads the record, its managing tree and its governing root in one snapshot (readRerunScope),
+// so rerunChild judges ownership and linger from the same state. Before that read, and after the
+// architect's grant, it takes the
 // project step (issueOfOwnProject): an issue of another Dispatch project is refused 403
 // ISSUE_OF_ANOTHER_PROJECT, so the record of a foreign child, where the record holds one, is never
 // read and never moved. Ownership is judged first among the record's judgements, so a
@@ -2872,7 +2896,7 @@ func (s *server) childOfTree(w http.ResponseWriter, r *http.Request) (treeChild,
 	if !s.issueOfOwnProject(w, r, req.Issue) {
 		return treeChild{}, false
 	}
-	recorded, members, owned, under, err := s.ownedIssueInTree(r.Context(), req.Issue, grant)
+	recorded, root, owned, under, err := s.readRerunScope(r.Context(), req.Issue, grant)
 	if s.notOwned(w, r, recorded, owned, err) || s.notRecorded(w, r, recorded) {
 		return treeChild{}, false
 	}
@@ -2881,11 +2905,11 @@ func (s *server) childOfTree(w http.ResponseWriter, r *http.Request) (treeChild,
 		s.notUnder(w, r, "rerun_child", child.Key, grant)
 		return treeChild{}, false
 	}
-	if claim.IsTreeRoot(child.Key, child.Tree) {
+	if claim.IsTreeRoot(child.Key, child.LifecycleTree()) {
 		s.writeFailure(w, r, http.StatusForbidden, "CHILD_REQUIRED", fmt.Sprintf("%s is the tree root. rerun_child takes a child of it.", child.Key))
 		return treeChild{}, false
 	}
-	return treeChild{issue: child, members: members, grant: grant}, true
+	return treeChild{issue: child, root: root, grant: grant}, true
 }
 
 func validPhase(value phase.Phase) bool {

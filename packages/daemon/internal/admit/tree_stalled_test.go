@@ -1472,6 +1472,75 @@ func TestAWorkingTreeIsNeverReportedStalled(t *testing.T) {
 	})
 }
 
+func TestAStallMeasuresAndReportsTheReceivingTreesMembers(t *testing.T) {
+	t.Parallel()
+	const old, receiver, member = "LEGION-650", "LEGION-651", "LEGION-652"
+	for _, tc := range []struct {
+		name  string
+		state supervise.ClaimState
+		tell  bool
+	}{
+		{"worker_at_work", supervise.StateWorking, false},
+		{"worker_stopped", supervise.StateFailed, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := quiet(t, 3)
+			bound := deploymentBound(t, "")
+			admission.UseStalledTreeNotice(bound)
+			registerController(t, pool)
+
+			parked := quietRootRecord(old, "A", phase.Done)
+			parked.Status, parked.DispatchStatus = "backlog", "backlog"
+			parked.LingerUntil = new(time.Now().Add(24 * time.Hour))
+			putIssue(t, pool, parked)
+			seedLifecycle(t, pool, old)
+			seedQuietRoot(t, pool, receiver, "B", phase.Implementing)
+			seedQuietChild(t, pool, old, member, "C", phase.Implementing, "in_progress")
+			ctx := t.Context()
+			inTx(t, pool, func(tx pgx.Tx) {
+				if _, err := tx.Exec(ctx, `update issues set parent = $2 where key = $1`, member, receiver); err != nil {
+					t.Fatal(err)
+				}
+				if err := record.NewStore().PutIssueManager(ctx, tx, member, record.Manager{
+					Tree: receiver, ManagedAway: true, Operation: "53d3c7f4-fce4-45e6-8e68-9700f4aeb03d",
+				}); err != nil {
+					t.Fatal(err)
+				}
+			})
+			seedClaim(t, claimStore(t, pool), old, member, claim.RoleImplementer, tc.state)
+			memberMoved := settleMovements(t, pool, old, receiver, member).Add(time.Minute)
+			markMoved(t, pool, member, memberMoved)
+			admission.now = func() time.Time { return memberMoved.Add(bound + time.Hour) }
+
+			inTx(t, pool, func(tx pgx.Tx) {
+				issues, err := record.NewStore().LiveIssues(ctx, tx, testProject)
+				if err != nil {
+					t.Fatal(err)
+				}
+				measured, _, err := admission.quietTrees(ctx, tx, issues, admission.now())
+				if err != nil {
+					t.Fatal(err)
+				}
+				measure, found := measured[receiver]
+				if !found || measure.AtWork != !tc.tell || !measure.MovedAt.Equal(memberMoved) {
+					t.Errorf("the receiving tree's measure = %+v (found %t), want movement at %s and atWork=%t from its moved member",
+						measure, found, memberMoved, !tc.tell)
+				}
+			})
+			tick(t, pool, admission, "read-stalled-tree")
+			notices := stalledNotices(t, pool)
+			if tc.tell {
+				if len(notices) != 1 || notices[0].issue != receiver || !strings.Contains(notices[0].reason, member) {
+					t.Fatalf("stalled notices = %+v, want one for %s naming its stopped member %s", notices, receiver, member)
+				}
+			} else if len(notices) != 0 {
+				t.Fatalf("stalled notices = %+v, want none while %s has a worker at work in %s", notices, receiver, old)
+			}
+		})
+	}
+}
+
 // A started issue that gave its admission slot back to wait on another issue (blockers.waitsOf,
 // releaseSlotsForWaits) is a wait by design: a blocker holds it, and it stands in the waiting
 // line as record.LineWaitingOnIssue holding no slot, which is the line's own membership and so

@@ -64,8 +64,8 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 // owner, the issue's own architect, the step as one owner-step with the task told composes
 // (tellOwnersAcceptance), so accepting is told the whole task a worker's start is given.
 //
-// Every phase start of a child, the move into accepting among them, first starts the child's own
-// architect again when its claim has failed (reviveArchitect). This function is the one place in
+// Each phase start, including accepting, can revive a failed child architect only while that
+// architect's tree still manages the child (reviveArchitect). This function is the one place in
 // the workflow that does this, since its six callers above are the only phase starts. Outside the
 // workflow, a re-admission brings a mid-phase child's failed architect back with the member's
 // other roles (admit's startMidPhaseMembers), and so does an operator's retry. A restart of a held
@@ -306,10 +306,10 @@ func (e *Engine) reviveArchitect(ctx context.Context, tx pgx.Tx, issue record.Is
 
 // ownArchitectRun is the run of issue's own architect at issue's generation, its queued rows and
 // its claim (record.Store.RoleRun), and false for an issue with no architect of its own to start:
-// a tree root, whose architect is admission's, started with its tree, and an issue whose key makes
-// no claim token. reviveArchitect reads it.
+// a physical root whose architect starts with admission, a child managed elsewhere, or an issue
+// whose key makes no claim token. reviveArchitect reads it.
 func (e *Engine) ownArchitectRun(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.RoleRun, bool, error) {
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if !startsOwnChildArchitect(issue) {
 		return record.RoleRun{}, false, nil
 	}
 	project, err := claim.ProjectToken(e.cfg.Project)
@@ -324,6 +324,10 @@ func (e *Engine) ownArchitectRun(ctx context.Context, tx pgx.Tx, issue record.Is
 	return run, err == nil, err
 }
 
+func startsOwnChildArchitect(issue record.Issue) bool {
+	return !claim.IsTreeRoot(issue.Key, issue.Tree) && issue.ManagingTree() == issue.Tree
+}
+
 // architectStartQueued is whether run, an issue's own architect's, holds a queued start the outbox
 // will act on for the issue standing in current: one of no phase, as a phase start queues
 // (childArchitectStart), or of current, as a re-admission brings a mid-phase child's architect
@@ -336,9 +340,9 @@ func architectStartQueued(run record.RoleRun, current phase.Phase) bool {
 }
 
 // childArchitectStart is the start of issue's own architect, with no phase, entry, slot mark or
-// kept decisions. A child's first phase start queues it (gateOpened), and so does its next phase
-// start while the claim has failed (reviveArchitect). The restart of a failed owner at its
-// acceptance queues it too, a root's architect among them (restartFailedOwner): that start is
+// kept decisions. A phase start queues it for a child still managed by its own tree (gateOpened,
+// reviveArchitect). The restart of a failed owner at its acceptance queues it too, a root's
+// architect among them (restartFailedOwner): that start is
 // the claim's retry, and the root's catch-up at the ready tells it its acceptance. A root
 // architect's start at its tree's admission carries the task its record derives and the entry it
 // raises instead (StartArchitect), and the rule that closes the difference between an architect's

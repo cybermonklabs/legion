@@ -106,7 +106,7 @@ func (e *Engine) requestRefusal(ctx context.Context, tx pgx.Tx, fact intake.Fact
 // which no transaction of the workflow reads. Once the release took the issue, call.By owns it
 // by the record itself, and this is not asked.
 func (e *Engine) ownsByItsRelease(ctx context.Context, tx pgx.Tx, call intake.Request, issue record.Issue) (bool, error) {
-	if call.Generation != 0 || call.Adopting == "" || issue.Tree == call.Adopting || issue.ManagingTree() != issue.Tree {
+	if call.Generation != 0 || call.Adopting == "" || issue.LifecycleTree() == call.Adopting || issue.ManagingTree() != issue.Tree {
 		return false, nil
 	}
 	architect, err := record.ArchitectOfTree(ctx, e.store, tx, call.By, record.Issue{Key: issue.Key, Tree: call.Adopting, Project: issue.Project})

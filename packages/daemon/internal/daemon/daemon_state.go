@@ -576,7 +576,7 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 }
 
 // recordIssues is the issues whose every claim one issue's record reads (store.RecordClaimsTx):
-// key itself and, where its tree's root is one of live, each issue of this project in that tree
+// key itself and, where its lifecycle root is live, each issue of this project in that lifecycle
 // that is a member of it (record.TreeMember), which its quiet measure counts. A done child is no
 // member, so another issue's record reads none of its claims; its own record names its key.
 func (s *source) recordIssues(key string, issues []record.Issue, live map[string]struct{}) []string {
@@ -584,14 +584,14 @@ func (s *source) recordIssues(key string, issues []record.Issue, live map[string
 	tree := ""
 	for _, issue := range issues {
 		if issue.Key == key {
-			tree = issue.Tree
+			tree = issue.LifecycleTree()
 		}
 	}
 	if _, running := live[tree]; tree == "" || !running {
 		return keys
 	}
 	for _, issue := range issues {
-		if issue.Key != key && issue.Project == s.project && issue.Tree == tree && record.TreeMember(issue) {
+		if issue.Key != key && issue.Project == s.project && issue.LifecycleTree() == tree && record.TreeMember(issue) {
 			keys = append(keys, issue.Key)
 		}
 	}

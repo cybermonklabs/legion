@@ -202,7 +202,7 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		if !ok {
 			continue
 		}
-		root, ok := recorded[issue.Tree]
+		root, ok := recorded[issue.LifecycleTree()]
 		if !ok || root.AwaitingPerson() {
 			continue
 		}
@@ -237,7 +237,7 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		// that its own exit retired is reported nowhere, as Stranded's comment says.
 		var current phase.Phase
 		switch {
-		case claim.IsTreeArchitect(c.Role, issue.Key, issue.Tree):
+		case claim.IsTreeArchitect(c.Role, issue.Key, root.Key):
 		case c.Role != claim.RoleArchitect:
 			if c.State == supervise.StateSuspended && c.SuspendedBy.ByRule() {
 				continue
@@ -276,7 +276,8 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		}
 		for _, candidate := range batch {
 			run := runs[candidate.claim.Token]
-			if candidate.claim.RuleHolds() || StartFor(run, candidate.root, candidate.issue.GenerationOf("start", candidate.claim.Role), candidate.current) {
+			if candidate.claim.RuleHolds() || StartForMember(run, candidate.root, candidate.issue,
+				candidate.issue.GenerationOf("start", candidate.claim.Role), candidate.current) {
 				stranded = append(stranded, candidate.claim)
 			}
 		}

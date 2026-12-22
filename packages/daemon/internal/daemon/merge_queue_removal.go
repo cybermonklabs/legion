@@ -280,7 +280,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		} else if closed, err := r.designGateClosed(ctx, m.issue); err != nil {
 			return err
 		} else if closed {
-			return wait.Errorf("%s waits for the design gate of %s to open before it wakes the released %s", m.what, m.issue.Tree, m.role)
+			return wait.Errorf("%s waits for the design gate of %s to open before it wakes the released %s", m.what, m.issue.LifecycleTree(), m.role)
 		}
 	}
 	// This runs before the publish, which would otherwise answer ErrNoHolder for the released

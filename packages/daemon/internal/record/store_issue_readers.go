@@ -272,7 +272,7 @@ func (s scanThen) Scan(dest ...any) error {
 func (s *Postgres) TreeMembersRun(ctx context.Context, tx pgx.Tx, tree string) (bool, error) {
 	var run bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from issues
-		where tree = $1 and key <> $1 and phase <> $2 and phase <> $3 and status <> all($4::text[]))`,
+		where key in (`+lifecycleIssueKeysSQL+`) and key <> $1 and phase <> $2 and phase <> $3 and status <> all($4::text[]))`,
 		tree, string(phase.Admitted), string(phase.Done), OutOfWorkflowStatuses).Scan(&run); err != nil {
 		return false, fmt.Errorf("read whether a member of %s stands past admitted in the workflow: %w", tree, err)
 	}

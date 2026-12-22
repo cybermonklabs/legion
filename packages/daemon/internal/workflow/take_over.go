@@ -9,7 +9,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	core "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -133,6 +135,17 @@ func (e *Engine) TakeOver(ctx context.Context, tx pgx.Tx, take record.TakeIn, ar
 		if err := e.store.PutIssueManager(ctx, tx, issue.Key, m); err != nil {
 			return nil, err
 		}
+		// The manager write changes the governing gate before any physical move.
+		priorTree := issue.LifecycleTree()
+		issue.Managing, issue.ManagedAway = m.Tree, issue.ManagedAway || m.ManagedAway
+		if issue.LifecycleTree() != priorTree {
+			noteTakeoverJoin(ctx, priorTree)
+		}
+		if issue.LifecycleTree() != priorTree && issue.DispatchStatus != record.DoneStatus {
+			if err := record.QueueGatePublication(ctx, e.store, tx, e.cfg.Steps, issue, e.now()); err != nil {
+				return nil, err
+			}
+		}
 	}
 	for _, key := range take.Issues {
 		generation := moved[key]
@@ -195,31 +208,34 @@ func takeoverArchitects(issues []record.Issue) ([]claim.Token, error) {
 	return tokens, nil
 }
 
-func (e *Engine) endTakenOverArchitects(ctx context.Context, tx pgx.Tx, issues []record.Issue, managers map[string]record.Manager, keys []string, open []record.Run) (bool, error) {
+func (e *Engine) endTakenOverArchitects(ctx context.Context, tx pgx.Tx, issues []record.Issue, managers map[string]record.Manager, keys []string, open []record.Run) (map[string]bool, error) {
 	tokens, err := takeoverArchitects(issues)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	claims, err := e.store.RoleClaims(ctx, tx, tokens)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	queued, err := e.store.TakeoverClaimsEnding(ctx, tx, keys)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	ending := false
+	var ending map[string]bool
 	for i, token := range tokens {
 		c, issue := claims[token], issues[i]
 		if c == nil || c.Session == "" || c.Session != managers[issue.Key].EndingSession {
 			continue
 		}
-		ending = true
+		if ending == nil {
+			ending = make(map[string]bool)
+		}
+		ending[issue.Tree] = true
 		if slices.Contains(queued, issue.Key) || slices.ContainsFunc(open, func(run record.Run) bool { return run.Claim == token }) {
 			continue
 		}
 		if err := e.queueTakeoverSessionEnd(ctx, tx, issue, token, c); err != nil {
-			return false, err
+			return nil, err
 		}
 	}
 	return ending, nil
@@ -303,7 +319,7 @@ func (e *Engine) JoinManagingTree(ctx context.Context, tx pgx.Tx, take record.Ta
 	}
 	keys := make([]string, 0, len(take.Issues))
 	for _, key := range take.Issues {
-		if managers[key].Operation == take.Operation {
+		if manager := managers[key]; manager.Operation == take.Operation && manager.Tree == take.Tree {
 			keys = append(keys, key)
 		}
 	}
@@ -314,22 +330,41 @@ func (e *Engine) JoinManagingTree(ctx context.Context, tx pgx.Tx, take record.Ta
 	if err != nil {
 		return err
 	}
-	var roots []record.Issue
+	type retirement struct {
+		epoch   uint64
+		omitted []record.Issue
+	}
+	var retiredRoots map[string]retirement
+	var retainedRoots []string
 	issues := selected
 	for _, issue := range selected {
 		if issue.Tree == take.Tree || !claim.IsTreeRoot(issue.Key, issue.Tree) {
 			continue
 		}
-		roots = append(roots, issue)
-		members, err := e.store.TreeIssues(ctx, tx, issue.Tree)
+		members, err := e.store.ReadManagement(ctx, tx, issue.Tree)
 		if err != nil {
 			return err
 		}
+		var omitted []record.Issue
 		for _, member := range members {
-			if !slices.Contains(keys, member.Key) {
+			if !slices.Contains(keys, member.Key) && (member.Tree == issue.Tree || member.LifecycleTree() == issue.Tree) {
 				issues = append(issues, member)
+				omitted = append(omitted, member)
 			}
 		}
+		// Both rosters can retain the old root, but only the receipt authorizes a move.
+		epoch, retain, err := e.formerTakeoverRootEpoch(ctx, tx, issue, omitted)
+		if err != nil {
+			return err
+		}
+		if retain {
+			retainedRoots = append(retainedRoots, issue.Tree)
+			continue
+		}
+		if retiredRoots == nil {
+			retiredRoots = make(map[string]retirement)
+		}
+		retiredRoots[issue.Tree] = retirement{epoch: epoch, omitted: omitted}
 	}
 	runKeys := make([]string, 0, len(issues))
 	for _, issue := range issues {
@@ -339,14 +374,50 @@ func (e *Engine) JoinManagingTree(ctx context.Context, tx pgx.Tx, take record.Ta
 	if err != nil {
 		return err
 	}
-	ending, err := e.endTakenOverArchitects(ctx, tx, selected, managers, keys, runs)
-	if err != nil || ending {
+	blocked, err := e.endTakenOverArchitects(ctx, tx, selected, managers, keys, runs)
+	if err != nil {
 		return err
 	}
-	for _, run := range runs {
-		if !slices.Contains(freshRuns, run.Ref) {
-			return nil
+	for _, tree := range retainedRoots {
+		if blocked == nil {
+			blocked = make(map[string]bool)
 		}
+		blocked[tree] = true
+	}
+	var runTrees map[string]string
+	for _, run := range runs {
+		if slices.Contains(freshRuns, run.Ref) {
+			continue
+		}
+		if runTrees == nil {
+			runTrees = make(map[string]string, len(issues))
+			for _, issue := range issues {
+				runTrees[issue.Key] = issue.Tree
+			}
+		}
+		tree, found := runTrees[run.Ref.Issue()]
+		if !found {
+			return fmt.Errorf("join managing tree: open run of %s is outside takeover %s's census", run.Ref.Issue(), take.Operation)
+		}
+		if blocked == nil {
+			blocked = make(map[string]bool)
+		}
+		blocked[tree] = true
+	}
+	retroTrees, err := store.TakeoverRetroEnvironments(ctx, tx, runKeys)
+	if err != nil {
+		return fmt.Errorf("read open retros of takeover %s: %w", take.Operation, err)
+	}
+	for _, tree := range retroTrees {
+		if tree == take.Tree {
+			continue
+		}
+		// The saved retro owns its physical environment, even if its step is fresh
+		// in this fact or only the start is queued.
+		if blocked == nil {
+			blocked = make(map[string]bool)
+		}
+		blocked[tree] = true
 	}
 	root, err := e.store.Issue(ctx, tx, take.Tree)
 	if err != nil {
@@ -357,21 +428,57 @@ func (e *Engine) JoinManagingTree(ctx context.Context, tx pgx.Tx, take record.Ta
 	}
 	// Linger applies to lifecycle members before they join. Its close must not gain a physical
 	// member after it has already ordered the tree's stops and cleanup.
-	if record.Stopped(*root) && slices.ContainsFunc(issues, func(issue record.Issue) bool { return issue.Tree != root.Key }) {
+	if record.Stopped(*root) && (len(blocked) > 0 || slices.ContainsFunc(selected, func(issue record.Issue) bool { return issue.Tree != root.Key })) {
 		return nil
 	}
-	for _, left := range roots {
-		project, err := claim.ProjectToken(left.Project)
+	if len(blocked) > 0 {
+		// Keep ordinary joins together. An idle group whose old epoch closed can leave on its
+		// own when the receiver runs again: it cannot resume in that epoch while another
+		// environment continues its old work.
+		var ready []string
+		for _, issue := range selected {
+			if issue.Tree != take.Tree && !blocked[issue.Tree] && !slices.Contains(ready, issue.Tree) {
+				ready = append(ready, issue.Tree)
+			}
+		}
+		if len(ready) == 0 {
+			return nil
+		}
+		project, err := claim.ProjectToken(root.Project)
 		if err != nil {
 			return err
 		}
-		if err := treelifecycle.SupersedeUnstarted(ctx, tx, project, left.Tree); err != nil {
+		lifecycles, err := e.store.TreeLifecycles(ctx, tx, project, ready)
+		if err != nil {
 			return err
 		}
+		selected = slices.DeleteFunc(selected, func(issue record.Issue) bool { return !lifecycles[issue.Tree].CleanupStarted })
 	}
-	for _, issue := range issues {
+	keys = keys[:0]
+	for _, issue := range selected {
+		keys = append(keys, issue.Key)
 		if issue.Tree == take.Tree {
 			continue
+		}
+		if retired, retiresRoot := retiredRoots[issue.Key]; retiresRoot {
+			project, err := claim.ProjectToken(issue.Project)
+			if err != nil {
+				return err
+			}
+			if err := treelifecycle.SupersedeUnstarted(ctx, tx, project, issue.Tree); err != nil {
+				return err
+			}
+			for _, member := range retired.omitted {
+				if retired.epoch == 0 || member.LifecycleTree() != issue.Key {
+					continue
+				}
+				remove := record.WorkspaceRemove{
+					Linger: issue.Generation, Tree: member.Tree, LifecycleTree: lifecycleTreeFence(member), RetiredEpoch: retired.epoch,
+				}
+				if err := e.enqueue(ctx, tx, member.Key, remove); err != nil {
+					return err
+				}
+			}
 		}
 		if err := e.StopLeftTree(ctx, tx, issue); err != nil {
 			return err
@@ -379,8 +486,41 @@ func (e *Engine) JoinManagingTree(ctx context.Context, tx pgx.Tx, take record.Ta
 		if err := e.store.MoveTakeoverEnvironment(ctx, tx, issue, take.Tree, root.Project); err != nil {
 			return err
 		}
+		if old := issue.LifecycleTree(); old != take.Tree {
+			noteTakeoverJoin(ctx, old)
+		}
 	}
 	return e.store.DeleteIssueManagers(ctx, tx, keys)
+}
+
+// formerTakeoverRootEpoch reads the old lifetime and whether it must stay open.
+// An omitted member's work and an unfinished cleanup reservation both retain the root.
+func (e *Engine) formerTakeoverRootEpoch(ctx context.Context, tx pgx.Tx, root record.Issue, omitted []record.Issue) (uint64, bool, error) {
+	var byProject map[string][]string
+	for _, member := range omitted {
+		if member.Phase != phase.Done || member.Status != record.DoneStatus {
+			return 0, true, nil
+		}
+		if byProject == nil {
+			byProject = make(map[string][]string)
+		}
+		byProject[member.Project] = append(byProject[member.Project], member.Key)
+	}
+	for name, keys := range byProject {
+		project, err := claim.ProjectToken(name)
+		if err != nil {
+			return 0, false, err
+		}
+		if used, err := store.TakeoverMembersUseEnvironment(ctx, tx, project, keys); err != nil || used {
+			return 0, used, err
+		}
+	}
+	project, err := claim.ProjectToken(root.Project)
+	if err != nil {
+		return 0, false, err
+	}
+	lifecycle, found, err := e.store.TreeLifecycle(ctx, tx, project, root.Key)
+	return lifecycle.Epoch, found && lifecycle.CleanupStarted && lifecycle.CleanupConfirmedAt.IsZero(), err
 }
 
 func takeoverParent(parent string) string {

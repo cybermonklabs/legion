@@ -5,6 +5,9 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -217,6 +220,210 @@ func TestAStackedRetroSendsItsFindingsToTheRootArchitect(t *testing.T) {
 				t.Fatalf("the retro task of an issue whose pull request merged into %s, want it to report an unmet requirement with report_defect and name no %s, the root architect's topic:\n%s",
 					tc.base, root, task)
 			}
+		})
+	}
+}
+
+const (
+	retroPhysicalRoot = "LEGION-208"
+	retroManagingRoot = "LEGION-211"
+	retroTakenMember  = "LEGION-210"
+)
+
+// A same-parent takeover changes who manages the issue without moving its environment
+// or its lifecycle. Seed the receipt at that boundary, before a join could hide the split.
+func takeRetroManagement(t *testing.T, r *retroRig) {
+	t.Helper()
+	seedRecord(t, r.pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutIssueManager(t.Context(), tx, retroTakenMember, record.Manager{
+			Tree: retroManagingRoot, Operation: "5878f31e-1c86-4a86-ba55-63e510dd78e4",
+		})
+	})
+	issue := issueRecord(t, r.pool, retroTakenMember)
+	if issue.Tree != retroPhysicalRoot || issue.LifecycleTree() != retroPhysicalRoot || issue.ManagingTree() != retroManagingRoot {
+		t.Fatalf("the issue after takeover = physical %s, lifecycle %s, manager %s; want %s, %s, %s",
+			issue.Tree, issue.LifecycleTree(), issue.ManagingTree(), retroPhysicalRoot, retroPhysicalRoot, retroManagingRoot)
+	}
+}
+
+func wantTakenRetroTopic(t *testing.T, start record.SuperviseRequest, recipient string) {
+	t.Helper()
+	agent, err := start.ClaimOf("legion", retroTakenMember)
+	if start.Tree != retroPhysicalRoot || start.Role != claim.RoleImplementer || start.Generation != 3 ||
+		err != nil || agent != claim.Token(treeRoleToken(t, retroTakenMember, claim.RoleImplementer)) {
+		t.Fatalf("the retro start = %+v, want the member's implementer in its physical tree %s at generation 3", start, retroPhysicalRoot)
+	}
+	topic := architectTopic(t, recipient)
+	other := retroPhysicalRoot
+	if recipient == other {
+		other = retroManagingRoot
+	}
+	if !strings.Contains(start.Task, "publish it to "+topic+",") || strings.Contains(start.Task, architectTopic(t, other)) {
+		t.Fatalf("the retro task = %q, want only %s as its finding recipient", start.Task, topic)
+	}
+}
+
+func TestTakeoverRetroAfterCloseKeepsTheRecipientItOpenedWith(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		takeOverFirst bool
+		recipient     string
+	}{
+		{name: "opened before takeover", recipient: retroPhysicalRoot},
+		{name: "opened after takeover", takeOverFirst: true, recipient: retroManagingRoot},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRetroRig(t)
+			r.engine.cfg.Pods = wakePods(t, r.pool)
+			taskTree(t, r, 44)
+			liveRootOf(t, r.pool, retroManagingRoot, 1)
+			if tc.takeOverFirst {
+				takeRetroManagement(t, r)
+			}
+			mark := r.mark(t)
+			r.person(t, retroTakenMember, "done")
+			start := assertOneRetroStart(t, r.pool, retroTakenMember, 3, mark)
+			wantTakenRetroTopic(t, start, tc.recipient)
+			if !tc.takeOverFirst {
+				takeRetroManagement(t, r)
+			}
+
+			records := record.NewStore()
+			r.engine = New(records, r.engine.cfg, nil, testCore)
+			r.apply = applyFacts(t, r.pool, r.engine)
+			for _, root := range []string{retroPhysicalRoot, retroManagingRoot} {
+				r.person(t, root, "backlog")
+				lingering(t, r.pool, root)
+			}
+			seedRecord(t, r.pool, func(tx pgx.Tx) error {
+				ctx := t.Context()
+				run, err := records.OpenRetroOfIssue(ctx, tx, retroTakenMember)
+				if err != nil {
+					return err
+				}
+				worker := claim.Token(treeRoleToken(t, retroTakenMember, claim.RoleImplementer))
+				if run == nil || run.Tree != retroPhysicalRoot || run.Agent != worker || run.Generation != 3 {
+					t.Fatalf("the stored open retro = %+v, want %s in physical tree %s at generation 3", run, worker, retroPhysicalRoot)
+				}
+				for _, key := range []string{retroPhysicalRoot, retroManagingRoot} {
+					root, err := records.Issue(ctx, tx, key)
+					if err != nil {
+						return err
+					}
+					if root == nil || root.TreeRun() != 1 {
+						t.Fatalf("root %s = %+v, want both roots at tree generation 1", key, root)
+					}
+					token := claim.Token(treeRoleToken(t, key, claim.RoleArchitect))
+					workerRun, architect, err := RetroWakeOf(ctx, records, tx, *root, token, r.clock.now)
+					if err != nil || workerRun != 0 || architect != (key == tc.recipient) {
+						t.Errorf("open-retro wake of %s = worker run %d, architect %t, err %v; want architect only for %s",
+							key, workerRun, architect, err, tc.recipient)
+					}
+				}
+				return nil
+			})
+
+			if result := r.report(t, retroTakenMember, 3); result.Refusal != nil {
+				t.Fatalf("report of the retro was refused: %+v", result.Refusal)
+			}
+			r.at(time.Minute)
+			for _, key := range []string{retroPhysicalRoot, retroManagingRoot} {
+				token := treeRoleToken(t, key, claim.RoleArchitect)
+				if _, err := r.pool.Exec(t.Context(), `insert into claims
+					(token, project, tree, issue, role, generation, session, session_file, state, suspended_by,
+					 serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+					values ($1, 'legion', $2, $2, 'architect', 1, $3, '', 'suspended', 'daemon', 1, 0, 0, 0, 0)`,
+					token, key, "retro-architect-"+key); err != nil {
+					t.Fatalf("seed the stopped architect of %s: %v", key, err)
+				}
+				mark := r.mark(t)
+				r.apply("late-finding-"+key, intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: token, At: r.clock.now, Report: "finding-" + key})
+				var wakes []record.SuperviseRequest
+				for _, request := range supervisesSince(t, r.pool, key, mark) {
+					if request.Op == "start" && request.RetroWake {
+						wakes = append(wakes, request)
+					}
+				}
+				if key == tc.recipient {
+					if len(wakes) != 1 || wakes[0].Tree != key || wakes[0].Generation != 1 || wakes[0].WakeDetail != token {
+						t.Errorf("late wake of %s = %+v, want one for its own architect in generation 1", key, wakes)
+					}
+				} else if len(wakes) != 0 {
+					t.Errorf("late wake of %s = %+v, want none: the retro named %s", key, wakes, tc.recipient)
+				}
+			}
+		})
+	}
+}
+
+func TestTakeoverStackedRetroKeepsTheRecipientItOpenedWith(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		takeOverFirst bool
+		beside        bool
+		recipient     string
+	}{
+		{name: "phase opened before takeover", recipient: retroPhysicalRoot},
+		{name: "phase opened after takeover", takeOverFirst: true, recipient: retroManagingRoot},
+		{name: "beside merge opened after takeover", takeOverFirst: true, beside: true, recipient: retroManagingRoot},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRetroRig(t)
+			taskTree(t, r, 44)
+			liveRootOf(t, r.pool, retroManagingRoot, 1)
+			signedOff := phase.Merging
+			if !tc.beside {
+				walksTodaysLine(t, r.pool, retroTakenMember, 3)
+				signedOff = phase.Retro
+			}
+			r.walkTo(t, retroTakenMember, phase.Testing)
+			r.apply("merge-stacked", intake.PullRequestMerged{
+				Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-44", Base: "legion/LEGION-209",
+			})
+			r.walkTo(t, retroTakenMember, phase.Accepting)
+			if tc.takeOverFirst {
+				takeRetroManagement(t, r)
+				seedArchitectClaim(t, r.pool, retroManagingRoot)
+			}
+			mark := r.mark(t)
+			signOff := rootsSignOff(t, r.pool, r.engine, retroTakenMember)
+			if tc.takeOverFirst {
+				signOff.By = claim.Token(treeRoleToken(t, retroManagingRoot, claim.RoleArchitect))
+				signOff.Session = "session-architect" // The receiving claim seeded above.
+			}
+			mustTake(t, "the managing architect's sign-off", r.apply("sign-off-stacked", signOff))
+			finishRetroWalkAncestry(t, r.pool, r.engine, retroTakenMember, signOff.Entry.Place.Task)
+			issueStandsIn(t, r.pool, retroTakenMember, signedOff)
+			starts := supervisesSince(t, r.pool, retroTakenMember, mark)
+			retros := phaseStartsOf(starts, phase.Retro)
+			if tc.beside {
+				retros = retroStartsOf(starts)
+			}
+			if len(retros) != 1 {
+				t.Fatalf("starts of the stacked retro = %+v, want one", retros)
+			}
+			wantTakenRetroTopic(t, retros[0], tc.recipient)
+			if tc.takeOverFirst {
+				return
+			}
+
+			takeRetroManagement(t, r)
+			r.engine = New(record.NewStore(), r.engine.cfg, nil, testCore)
+			r.apply = applyFacts(t, r.pool, r.engine)
+			mark = r.mark(t)
+			result := r.apply("restart-retro-phase", intake.RestartPhase{Issue: retroTakenMember, Role: claim.RoleImplementer})
+			if result.Refusal != nil {
+				t.Fatalf("restart of the retro phase was refused: %+v", result.Refusal)
+			}
+			retros = phaseStartsOf(supervisesSince(t, r.pool, retroTakenMember, mark), phase.Retro)
+			if len(retros) != 1 {
+				t.Fatalf("starts after restarting the retro phase = %+v, want one", retros)
+			}
+			wantTakenRetroTopic(t, retros[0], tc.recipient)
 		})
 	}
 }

@@ -1498,6 +1498,48 @@ func TestTheStateReportsEachTreesQuietTime(t *testing.T) {
 	}
 }
 
+func TestStateReportsLifecycleQuietTimeWithoutChangingTheEnvironment(t *testing.T) {
+	const old, receiver, member, closed = "LEGION-10", "LEGION-20", "LEGION-21", "LEGION-30"
+	oldRoot := lineIssue(old, old, "backlog", phase.Done, "A")
+	oldRoot.LingerUntil = new(projectedAt.Add(time.Hour))
+	receivingRoot := lineIssue(receiver, receiver, "in_progress", phase.Implementing, "B")
+	receivingRoot.MovedAt = projectedAt.Add(-3 * time.Hour)
+	active := lineIssue(member, old, "retro", phase.Retro, "C")
+	active.Parent, active.Managing, active.ManagedAway = new(receiver), receiver, true
+	active.MovedAt = projectedAt.Add(-90 * time.Minute)
+	closedFormerRoot := lineIssue(closed, closed, "done", phase.Done, "D")
+	closedFormerRoot.Parent, closedFormerRoot.Managing, closedFormerRoot.ManagedAway = new(receiver), receiver, true
+	// A late event of a closed member must not reset the receiving tree's quiet time, even
+	// while that member is still a physical root.
+	closedFormerRoot.MovedAt = projectedAt.Add(-10 * time.Minute)
+	st := projectionStore{
+		issues:     []record.Issue{oldRoot, receivingRoot, active, closedFormerRoot},
+		lifecycles: []string{receiver},
+	}
+	got, err := Project(t.Context(), Inputs{Store: st, Project: "LEGION", Now: projectedAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.Admission.Trees, []string{receiver}) {
+		t.Fatalf("live trees = %v, want the receiving tree %s alone", got.Admission.Trees, receiver)
+	}
+	for _, fixture := range []struct{ key, environment string }{
+		{receiver, receiver}, {member, old}, {closed, closed},
+	} {
+		view, shown := got.Issues[fixture.key]
+		if !shown || view.Tree != fixture.environment {
+			t.Fatalf("issue %s names environment %q (shown %t), want %s", fixture.key, view.Tree, shown, fixture.environment)
+		}
+		if view.TreeMovedAt == nil || view.QuietHours == nil || !view.TreeMovedAt.Equal(active.MovedAt) || *view.QuietHours != 1.5 {
+			t.Errorf("issue %s has movement %v and quiet hours %v, want movement at %s and 1.5 quiet hours from %s",
+				fixture.key, view.TreeMovedAt, view.QuietHours, active.MovedAt, receiver)
+		}
+	}
+	if view := got.Issues[old]; view.TreeMovedAt != nil || view.QuietHours != nil {
+		t.Errorf("the old parked tree has movement %v and quiet hours %v, want no measure", view.TreeMovedAt, view.QuietHours)
+	}
+}
+
 // The failure record and the held phase as the projection joins them to the state route
 // (dispatch://INFRA-3083): a claim the daemon holds a cause for carries why it failed, keyed on
 // the stored cause rather than on the claim's state, so a claim an operator retired after it

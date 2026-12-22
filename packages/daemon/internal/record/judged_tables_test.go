@@ -214,3 +214,67 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 	}
 	t.Logf("an admission judgement reads %v", scanned)
 }
+
+func TestWorkflowRootReadsExcludeOnlyTheMovedFormerRoot(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := testpg.CloneStore(t, "legion_record_test")
+	records := record.NewStore()
+	const former, receiver, kept = "LEGION-21", "LEGION-22", "LEGION-23"
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		for _, key := range []string{former, receiver, kept} {
+			issue := record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Phase: phase.Implementing,
+				Generation: 1, Status: "in_progress", Rank: key, HandedOver: true,
+				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+			if key == former {
+				issue.Parent = new(receiver)
+			}
+			seedAt(t, tx, issue, issue.Phase)
+			if err := records.PutGate(ctx, tx, record.DesignGate{Issue: key, Step: record.DesignStepSpec,
+				ArtifactID: "artifact-" + key, LatestVersion: 1, ApprovedVersion: new(1)}); err != nil {
+				return err
+			}
+		}
+		for _, key := range []string{former, kept} {
+			if err := records.PutIssueManager(ctx, tx, key, record.Manager{Tree: receiver, ManagedAway: key == former,
+				Operation: "53d3c7f4-fce4-45e6-8e68-9700f4aeb03d"}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed the roots and their management rows: %v", err)
+	}
+	for _, key := range []string{former, receiver, kept} {
+		if _, err := st.OpenTreeLifecycle(ctx, "legion", key, treelifecycle.AuthorityWorkflow); err != nil {
+			t.Fatalf("open the physical lifecycle of %s: %v", key, err)
+		}
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		issues, err := records.Issues(ctx, tx)
+		must(t, err)
+		steps := []record.DesignStep{record.DesignStepSpec}
+		facts, err := record.ReadLineFacts(ctx, tx, records, "LEGION", issues, steps)
+		must(t, err)
+		if len(facts.Lifecycles) != 2 || len(facts.Gates) != 2 {
+			t.Errorf("bulk facts have %d lifecycles and %d gates, want two of each: the receiving root and the kept-parent root",
+				len(facts.Lifecycles), len(facts.Gates))
+		}
+		for _, issue := range issues {
+			want := issue.Key != former
+			if _, found := facts.Lifecycles[issue.Key]; found != want || facts.Gates[issue.Key].Open() != want {
+				t.Errorf("bulk facts of %s: lifecycle found %t, gate open %t; want both %t", issue.Key, found, facts.Gates[issue.Key].Open(), want)
+			}
+			runs, err := record.TreeRunning(ctx, records, tx, issue, steps)
+			must(t, err)
+			if runs != want {
+				t.Errorf("TreeRunning(%s) = %t, want %t", issue.Key, runs, want)
+			}
+		}
+		physical, found, err := records.TreeLifecycle(ctx, tx, "legion", former)
+		must(t, err)
+		if !found || !physical.OpenUnderWorkflow() {
+			t.Fatalf("the former root's physical lifetime = %+v (found %t), want an open lifetime the workflow classification does not use", physical, found)
+		}
+	})
+}

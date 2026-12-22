@@ -67,10 +67,12 @@ import (
 // record.Store.RoleRuns). The store read is made for a slotted tree root past phase.Admitted that
 // no resume's entry keeps alone: a child, a root at phase.Admitted and a root owed a resume are
 // answered from the record in hand.
+// A takeover that keeps the parent can leave lifecycle standing in place, but it does not leave
+// the former architect entitled to serve that root.
 func ArchitectAtWork(ctx context.Context, tx pgx.Tx, store record.Store, root record.Issue, entry record.PhaseEntry,
 	run record.RoleRun,
 ) (bool, error) {
-	if !claim.IsTreeRoot(root.Key, root.Tree) {
+	if !claim.IsTreeRoot(root.Key, root.LifecycleTree()) || root.ManagingTree() != root.Tree {
 		return false, nil
 	}
 	if root.Phase == phase.Admitted {
@@ -428,7 +430,7 @@ func (e *Engine) enqueueArchitectStart(ctx context.Context, tx pgx.Tx, root reco
 	if promoted {
 		readmission = root.Readmitted()
 	}
-	return e.EnqueueNaming(ctx, tx, root.Key, root.Tree, record.SuperviseRequest{Op: "start", Tree: root.Tree,
+	return e.EnqueueNaming(ctx, tx, root.Key, root.LifecycleTree(), record.SuperviseRequest{Op: "start", Tree: root.Tree,
 		Role: claim.RoleArchitect, Generation: root.GenerationOf("start", claim.RoleArchitect), Task: task, Entry: entry, Kept: kept,
 		Readmission: readmission}, kept, e.now())
 }

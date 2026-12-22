@@ -28,7 +28,7 @@ type noPhaseRows struct {
 	members []Issue
 }
 
-func (s noPhaseRows) TreeIssues(context.Context, pgx.Tx, string) ([]Issue, error) {
+func (s noPhaseRows) LifecycleIssues(context.Context, pgx.Tx, string) ([]Issue, error) {
 	return s.members, nil
 }
 
@@ -239,15 +239,14 @@ func TestOnlyARunningAcceptanceStepIsHeldByTheOwningArchitect(t *testing.T) {
 }
 
 // owedHoldersStore is the Store ReadOwedHolders reads of one tree whose one issue is member: its
-// issues (TreeIssues), its phases rows (Phases) and no queued start or claim of any holder
-// (RoleRuns).
+// lifecycle issues, phase rows and no queued start or claim of any holder (RoleRuns).
 type owedHoldersStore struct {
 	phaseRowsStore
 	member Issue
 	rows   []PhaseRow
 }
 
-func (s owedHoldersStore) TreeIssues(context.Context, pgx.Tx, string) ([]Issue, error) {
+func (s owedHoldersStore) LifecycleIssues(context.Context, pgx.Tx, string) ([]Issue, error) {
 	return []Issue{s.member}, nil
 }
 

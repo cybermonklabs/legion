@@ -269,10 +269,17 @@ func (s *Postgres) TakeoversWaitingFor(ctx context.Context, tx pgx.Tx, issues []
 	if len(issues) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, `select distinct m.operation::text from issue_managers m
-		where m.issue = any($1::text[]) or m.tree = any($1::text[])
-			or exists (select from issues i where i.key = any($1::text[]) and i.tree = m.issue)
-		order by 1`, issues)
+	rows, err := tx.Query(ctx, `select distinct operation::text from (
+		select operation from issue_managers where issue = any($1::text[])
+		union all
+		select operation from issue_managers where tree = any($1::text[])
+		union all
+		select m.operation from issues i join issue_managers m on m.issue = i.tree
+			where i.key = any($1::text[])
+		union all
+		select m.operation from issue_managers member join issue_managers m on m.issue = member.tree
+			where member.issue = any($1::text[]) and member.managed_away
+	) as candidates order by 1`, issues)
 	if err != nil {
 		return nil, err
 	}

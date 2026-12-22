@@ -109,7 +109,7 @@ func (w *workflowRuntime) queueRecordedGatesPublish(ctx context.Context) error {
 		keysOfAll := make([]string, 0, len(all))
 		recorded := make(map[string]bool, len(all))
 		for _, issue := range all {
-			recorded[issue.Key] = true
+			recorded[issue.Key] = issue.Key == issue.LifecycleTree()
 			keysOfAll = append(keysOfAll, issue.Key)
 		}
 		gates, err := w.records.Gates(ctx, tx, keysOfAll)
@@ -123,11 +123,16 @@ func (w *workflowRuntime) queueRecordedGatesPublish(ctx context.Context) error {
 				continue
 			}
 			issue := item.Key
+			tree := item.LifecycleTree()
 			var open *bool
-			if recorded[item.Tree] {
-				open = new((record.TreeGate{Steps: w.gatedSteps, Rows: gates[item.Tree]}).Open())
+			if recorded[tree] {
+				open = new((record.TreeGate{Steps: w.gatedSteps, Rows: gates[tree]}).Open())
 			}
-			publish := record.DesignGatesPublish{Issue: issue, Gates: record.GateDocuments(w.gatedSteps, gates[issue]), Open: open}
+			var holdingSteps []record.DesignStep
+			if issue == tree {
+				holdingSteps = w.gatedSteps
+			}
+			publish := record.DesignGatesPublish{Issue: issue, Gates: record.GateDocuments(holdingSteps, gates[issue]), Open: open}
 			if err := w.records.EnqueueDesignGates(ctx, tx, publish, now); err != nil {
 				return err
 			}

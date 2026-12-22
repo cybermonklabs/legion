@@ -432,11 +432,14 @@ func stepConcerns(step DesignStep, issue, tree string) bool {
 // the store's upgrade test can call it and the daemon, the outbox and the send all read the one
 // rule.
 func OwedNews(facts NewsFacts) TreeNews {
-	tree, lingers := "", false
+	if len(facts.Members) == 0 {
+		return TreeNews{}
+	}
+	tree, lingers := facts.Members[0].LifecycleTree(), false
 	for _, member := range facts.Members {
-		tree = member.Tree
-		if claim.IsTreeRoot(member.Key, member.Tree) {
+		if claim.IsTreeRoot(member.Key, tree) {
 			lingers = member.Lingers()
+			break
 		}
 	}
 	if tree == "" {
@@ -455,7 +458,7 @@ func OwedNews(facts NewsFacts) TreeNews {
 			// DeleteFunc rewrites untaken's elements in place, so how many there were is read first.
 			owedAll := len(untaken)
 			items := slices.DeleteFunc(untaken, func(item NewsItem) bool {
-				return !stepConcerns(item.Step, member.Key, member.Tree)
+				return !stepConcerns(item.Step, member.Key, tree)
 			})
 			other := len(items) < owedAll
 			owes := len(items) > 0 || (!heldBack && told.OpeningOwed)

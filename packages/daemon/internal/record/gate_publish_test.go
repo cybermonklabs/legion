@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -163,5 +164,61 @@ func TestGatePublicationKeepsOnePendingRowPerIssue(t *testing.T) {
 	must(t, finished)
 	if _, _, rows := gatePublication(t, st, issue); rows != 0 {
 		t.Fatalf("the outbox holds %d publications of %s after the attempt that sent its set finished, want none", rows, issue)
+	}
+}
+
+func TestGateSeedsFollowTheGoverningTreeBeforeEnvironmentJoin(t *testing.T) {
+	t.Parallel()
+	ctx, st, records := t.Context(), migratedStore(t), NewStore()
+	const former, receiving = "LEGION-208", "LEGION-210"
+	for _, tc := range []struct {
+		name, key                  string
+		moved, formerRuns, newRuns bool
+		want                       int
+	}{
+		{"former tree is parked", "LEGION-209", true, false, true, 1},
+		{"governing tree is parked", "LEGION-211", true, true, false, 0},
+		{"takeover keeps the parent", "LEGION-212", false, true, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := func(key string, runs bool) Issue {
+				i := Issue{Key: key, Tree: key, Phase: phase.Done, Status: "backlog"}
+				if runs {
+					i.Phase, i.Status = phase.Implementing, "in_progress"
+				}
+				return i
+			}
+			issues := map[string]Issue{
+				former:    root(former, tc.formerRuns),
+				receiving: root(receiving, tc.newRuns),
+				tc.key:    {Key: tc.key, Tree: former, Managing: receiving, ManagedAway: tc.moved, Generation: 7},
+			}
+			inTx(t, st, func(tx pgx.Tx) {
+				const artifact = "child-spec"
+				n, err := EnqueueGateSeeds(ctx, tx, records, []DesignStep{DesignStepSpec},
+					[]DesignGate{{Issue: tc.key, ArtifactID: artifact, Step: DesignStepSpec, LatestVersion: 3}}, issues, time.Now())
+				must(t, err)
+				if n != tc.want {
+					t.Fatalf("queued %d gate seeds, want %d", n, tc.want)
+				}
+				rows, err := tx.Query(ctx, `select payload->>'artifactId', (payload->>'generation')::bigint from outbox where issue = $1 and kind = 'gate_seed'`, tc.key)
+				must(t, err)
+				defer rows.Close()
+				count := 0
+				for rows.Next() {
+					var doc string
+					var generation uint64
+					must(t, rows.Scan(&doc, &generation))
+					if doc != artifact || generation != 7 {
+						t.Fatalf("queued seed names %s at generation %d; want the member's %s at generation 7", doc, generation, artifact)
+					}
+					count++
+				}
+				must(t, rows.Err())
+				if count != tc.want {
+					t.Fatalf("stored %d gate seeds, want %d", count, tc.want)
+				}
+			})
+		})
 	}
 }

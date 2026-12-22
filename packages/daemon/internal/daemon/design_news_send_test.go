@@ -183,7 +183,10 @@ func TestTheNewsATaskCarriesIsWhatTheRecordSaysAtItsSend(t *testing.T) {
 	if strings.Contains(task, "artifact-checks") {
 		t.Fatalf("task = %q, want no word of the Verification document item the gate has approved past", task)
 	}
-	if carried == nil || !reflect.DeepEqual(carried.Items, []record.DeliveryNewsItem{standing}) || len(carried.Openings) != 1 {
+	wantStanding := standing
+	wantStanding.LifecycleTree = newsRoot
+	if carried == nil || !reflect.DeepEqual(carried.Items, []record.DeliveryNewsItem{wantStanding}) ||
+		len(carried.Openings) != 1 || carried.Openings[0].LifecycleTree != newsRoot {
 		t.Fatalf("the task still carries %+v, want the standing spec item and the opening alone", carried)
 	}
 	var queued int
@@ -223,7 +226,7 @@ func TestTheNewsATaskCarriesIsWhatTheRecordSaysAtItsSend(t *testing.T) {
 	if strings.Contains(task, "opened") || !strings.Contains(task, "version 5, since version 3") {
 		t.Fatalf("task = %q, want no opened sentence and the standing spec item still told", task)
 	}
-	if carried == nil || !reflect.DeepEqual(carried.Items, []record.DeliveryNewsItem{standing}) {
+	if carried == nil || !reflect.DeepEqual(carried.Items, []record.DeliveryNewsItem{wantStanding}) {
 		t.Fatalf("the task still carries %+v, want the standing spec item", carried)
 	}
 	// Every later send dropped an item too, and none queued a second reconcile beside the one still
@@ -320,19 +323,21 @@ func TestAResendTellsAnItemByTheUnreadHistoryItCarriesUntilItsPairIsRecorded(t *
 		!strings.Contains(task, unreadWords) {
 		t.Fatalf("the re-sent task with a reconcile pending = %q, want the unread history it carries, with its reason", task)
 	}
-	if carried == nil || !reflect.DeepEqual(carried.Items, []record.DeliveryNewsItem{attached}) {
+	wantAttached := attached
+	wantAttached.LifecycleTree = newsRoot
+	if carried == nil || !reflect.DeepEqual(carried.Items, []record.DeliveryNewsItem{wantAttached}) {
 		t.Fatalf("the re-sent task carries %+v, want the item as attached", carried)
 	}
 
 	// The reconcile reads the history: the told row takes version 4, whose pair is not recorded yet.
 	r.inTx(func(tx pgx.Tx) error {
-		return r.records.FillTold(r.ctx, tx, newsTested, record.AudienceHolder, "", map[record.DesignStep]int{record.DesignStepSpec: 4}, time.Now())
+		return r.records.FillTold(r.ctx, tx, newsTested, newsRoot, record.AudienceHolder, "", map[record.DesignStep]int{record.DesignStepSpec: 4}, time.Now())
 	})
 	task, carried = r.send(newsTested, claim.RoleTester, tester)
 	if !strings.Contains(task, unreadWords) || strings.Contains(task, "since version 4") {
 		t.Fatalf("the re-sent task with the pair from version 4 not recorded = %q, want the unread history it carries", task)
 	}
-	rekeyed := attached
+	rekeyed := wantAttached
 	rekeyed.From = new(4)
 	if carried == nil || !reflect.DeepEqual(carried.Items, []record.DeliveryNewsItem{rekeyed}) {
 		t.Fatalf("the re-sent task carries %+v, want the item re-keyed to version 4, its unread history kept", carried)
@@ -349,7 +354,9 @@ func TestAResendTellsAnItemByTheUnreadHistoryItCarriesUntilItsPairIsRecorded(t *
 		strings.Contains(task, "could not be read") {
 		t.Fatalf("the re-sent task with the pair from version 4 recorded = %q, want that pair told and no word of the unread history", task)
 	}
-	if carried == nil || !reflect.DeepEqual(carried.Items, []record.DeliveryNewsItem{newsItem(newsTested, record.AudienceHolder, record.DesignStepSpec, "artifact-spec", 4, 5)}) {
+	wantItem := newsItem(newsTested, record.AudienceHolder, record.DesignStepSpec, "artifact-spec", 4, 5)
+	wantItem.LifecycleTree = newsRoot
+	if carried == nil || !reflect.DeepEqual(carried.Items, []record.DeliveryNewsItem{wantItem}) {
 		t.Fatalf("the re-sent task carries %+v, want the item from version 4 with no unread history", carried)
 	}
 }

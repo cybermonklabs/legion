@@ -42,10 +42,19 @@ func (s *Postgres) IssueManagers(ctx context.Context, tx pgx.Tx, keys []string) 
 }
 
 func (s *Postgres) PutIssueManager(ctx context.Context, tx pgx.Tx, issue string, m Manager) error {
-	_, err := tx.Exec(ctx, `insert into issue_managers (issue, tree, managed_away, operation, ending_session) values ($1, $2, $3, $4, $5)
+	_, err := tx.Exec(ctx, `with prior as (
+		select case when manager.managed_away then manager.tree else owner.tree end as tree
+		from issues owner left join issue_managers manager on manager.issue = owner.key
+		where owner.key = $1
+	), written as (
+		insert into issue_managers (issue, tree, managed_away, operation, ending_session) values ($1, $2, $3, $4, $5)
 		on conflict (issue) do update set tree = excluded.tree, operation = excluded.operation,
-		managed_away = issue_managers.managed_away or excluded.managed_away,
-		ending_session = coalesce(nullif(excluded.ending_session, ''), issue_managers.ending_session)`,
+			managed_away = issue_managers.managed_away or excluded.managed_away,
+			ending_session = coalesce(nullif(excluded.ending_session, ''), issue_managers.ending_session)
+		returning tree, managed_away
+	)
+	update issues set design_news_moved = true from prior, written
+	where issues.key = $1 and not issues.design_news_moved and written.managed_away and written.tree <> prior.tree`,
 		issue, m.Tree, m.ManagedAway, m.Operation, m.EndingSession)
 	if err != nil {
 		return fmt.Errorf("record issue manager for %s: %w", issue, err)

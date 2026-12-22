@@ -336,6 +336,49 @@ func TestASilentWorkerIsSentItsPhasesTaskAgainOnTheEntryItsRowNames(t *testing.T
 	}
 }
 
+func TestTakeoverSilenceReadsTheGateOfTheRootItUses(t *testing.T) {
+	t.Parallel()
+	const receiving = "LEGION-278"
+	pool := migratedPool(t)
+	seedSilence(t, pool, aSilentTester())
+	liveRootOf(t, pool, receiving, 1)
+	seedGate(t, pool, record.DesignGate{Issue: silenceIssue, ArtifactID: "old-spec", LatestVersion: 2, ApprovedVersion: new(2)})
+	seedGate(t, pool, record.DesignGate{Issue: receiving, ArtifactID: "receiving-spec", LatestVersion: 3, ApprovedVersion: new(2)})
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.PutIssueManager(t.Context(), tx, silenceIssue, record.Manager{
+			Tree: receiving, ManagedAway: true, Operation: "2b5337cc-7e40-43a3-af39-3a26842e3953",
+		}); err != nil {
+			return err
+		}
+		read, err := engine.phaseWorkerRecord(t.Context(), tx, silenceIssue, 1, claim.RoleTester, silenceToken(t, claim.RoleTester))
+		if err != nil || read == nil || read.root.Key != receiving || read.scope.issue.Tree != silenceIssue {
+			t.Fatalf("read of original tester = %+v, %v; want the old environment governed by %s", read, err, receiving)
+		}
+		if got := read.gate.Rows[record.DesignStepSpec].ArtifactID; got != "receiving-spec" {
+			t.Errorf("the silence snapshot reads %q under root %s; want receiving-spec", got, read.root.Key)
+		}
+		return nil
+	})
+	if err := applySilence(t, pool, engine, aSilenceOf(claim.RoleTester, 1)); err != nil {
+		t.Fatalf("apply the taken-over tester's silence: %v", err)
+	}
+	var trees []string
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(t.Context(), `select payload->>'tree' from outbox
+			where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'tester'`, silenceIssue)
+		if err != nil {
+			return err
+		}
+		trees, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	if len(trees) != 1 || trees[0] != silenceIssue {
+		t.Fatalf("silence repair queued tester starts in %v; want one in the original environment %s", trees, silenceIssue)
+	}
+}
+
 // Every reading that says there is nothing to do leaves the record exactly as it stood: no
 // supervise row of the handler's and no notice at all. Each row changes one term of the told
 // case above; the claim's state and its update round are the rule's own rows in

@@ -434,6 +434,85 @@ func TestTheMoveKeepsTheHeldStart(t *testing.T) {
 	}
 }
 
+func promotedChildHold(t *testing.T, status, governor string) (record.Issue, string) {
+	t.Helper()
+	rig := newWaitRig(t, "")
+	logged := rig.logTo()
+	if governor != cwParent {
+		root := askRoot()
+		root.Key, root.Tree = governor, governor
+		root.HandedOver = true
+		seedIssue(t, rig.pool, root)
+		seedSlot(t, rig.pool, record.Slot{Issue: governor, Index: 0, AdmittedAt: cwAt})
+	}
+	cwSeedParent(t, rig.pool, cwParent, phase.Implementing, 42, func(issue *record.Issue) {
+		issue.HandedOver = true
+		issue.HandedOverFrom = "LEGION-207"
+		issue.Status, issue.DispatchStatus = status, status
+		if governor != cwParent {
+			issue.Parent = &governor
+		}
+	})
+	if governor != cwParent {
+		seedWaitManager(t, rig.pool, cwParent, governor, true)
+	}
+	seedMirrorChild(t, rig.pool, cwChild, "todo", cwParent)
+	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := rig.engine.store.Issue(ctx, tx, cwParent)
+		if err != nil {
+			return err
+		}
+		scope, err := rig.engine.PromotedScope(ctx, tx, *issue, claim.RoleImplementer)
+		if err != nil {
+			return err
+		}
+		held, err := rig.engine.HoldPromotedStart(ctx, tx, scope, claim.RoleImplementer, "Continue implementation.",
+			record.PullRequestSnapshot{}, false, nil)
+		if err == nil && !held {
+			return fmt.Errorf("the open child held no promoted start")
+		}
+		return err
+	})
+	got := storedIssue(t, rig.pool, cwParent)
+	if got.Tree != cwParent || got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil ||
+		got.ChildrenWait.Start != phase.Implementing || got.ChildrenWait.Task != "Continue implementation." {
+		t.Fatalf("parent in %s at %s holds %+v; want its implementing start held in awaiting_children without changing environments",
+			got.Tree, got.Phase, got.ChildrenWait)
+	}
+	if rows := issueOutboxOf(t, rig.pool, cwParent, string(record.OutboxKindSupervise)); len(rows) != 0 {
+		t.Fatalf("holding the start queued worker operations: %+v", rows)
+	}
+	return got, logged.String()
+}
+
+func TestPromotedChildrenHoldPreservesTodoOnlyForALifecycleRoot(t *testing.T) {
+	t.Parallel()
+	t.Run("queued ordinary root", func(t *testing.T) {
+		got, _ := promotedChildHold(t, "todo", cwParent)
+		if got.Status != "todo" {
+			t.Fatalf("root status = %s, want todo until promotion", got.Status)
+		}
+	})
+	t.Run("former root now governed by a running tree", func(t *testing.T) {
+		got, _ := promotedChildHold(t, "todo", "LEGION-210")
+		if got.Status != "in_progress" {
+			t.Fatalf("promoted member status = %s, want in_progress", got.Status)
+		}
+	})
+}
+
+func TestPromotedChildrenHoldLogsTheGovernorAndTheWorkersEnvironment(t *testing.T) {
+	t.Parallel()
+	const governor = "LEGION-210"
+	_, logged := promotedChildHold(t, "in_progress", governor)
+	if line := loggedLine(logged, "a re-admitted tree's first run holds a member's phase", "issue="+cwParent+" ", "tree="+governor+" "); line == "" {
+		t.Errorf("promotion diagnostic does not name the governing tree %s: %s", governor, logged)
+	}
+	if line := loggedLine(logged, parentWaitsLine, "issue="+cwParent+" ", "tree="+cwParent+" "); line == "" {
+		t.Errorf("parent wait diagnostic does not name the worker's environment %s: %s", cwParent, logged)
+	}
+}
+
 // A parent that leaves a phase showing another status is written in_progress (R11).
 func TestTheMoveWritesInProgressOverAnotherStatus(t *testing.T) {
 	t.Parallel()

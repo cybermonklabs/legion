@@ -67,21 +67,19 @@ func EnqueueGateSeed(ctx context.Context, tx pgx.Tx, store Store, issue string, 
 }
 
 // EnqueueGateSeeds queues, due at now, the gate seed (GateSeed) of each of gates whose step the
-// deployment takes (TakesStep, asked once for each gate) and whose issue is recorded in a tree
-// whose root is in the workflow (InWorkflow), each through EnqueueGateSeed, which queues none
-// beside a seed still pending, and answers how many it queued. issues is the records of the gates'
-// issues and of their trees' roots, by key, as ReadIssuesAndTreeRoots reads them: a gate whose
-// issue or root it lacks is one of an issue the record does not hold, and gets none. It is the one
-// rule of which steps a pass over many rows seeds: the boot's seed of each closed step (the
-// daemon's queueRecordedGatesPublish), and the seed of every registered step by the boot's reset
-// after an earlier release's boot (ResetGatesAfterEarlierRelease).
+// deployment takes (TakesStep, asked once for each gate) and whose lifecycle root is in the
+// workflow (InWorkflow). Each seed still names the member's own issue, generation and document.
+// EnqueueGateSeed queues none beside a seed still pending. The result is the number queued.
+// issues contains the gate issues and their governing roots, as ReadIssuesAndTreeRoots reads them.
+// A missing issue or root gets no seed. The daemon's boot and ResetGatesAfterEarlierRelease
+// both use this rule.
 func EnqueueGateSeeds(ctx context.Context, tx pgx.Tx, store Store, steps []DesignStep, gates []DesignGate, issues map[string]Issue,
 	now time.Time) (int, error) {
 	seeded := 0
 	for _, gate := range gates {
 		step := gate.Step.OrSpec()
 		issue, recorded := issues[gate.Issue]
-		if root, ok := issues[issue.Tree]; !TakesStep(steps, step) || !recorded || !ok || !InWorkflow(root) {
+		if root, ok := issues[issue.LifecycleTree()]; !TakesStep(steps, step) || !recorded || !ok || !InWorkflow(root) {
 			continue
 		}
 		added, err := EnqueueGateSeed(ctx, tx, store, gate.Issue,
@@ -324,14 +322,15 @@ func (IssueRelease) OutboxKind() OutboxKind { return OutboxKindIssueRelease }
 
 // WorkspaceRemove removes the workspace named by the row's issue.
 type WorkspaceRemove struct {
-	// Linger is the root generation whose linger the removal expires. Like a tree close, it acts
-	// only while the tree lingers at that root generation: once re-admission moves the root on, the
-	// workspace there is the tree's next run's, whatever generation the issue itself keeps.
+	// Linger is the root generation of the close or former-tree retirement.
 	Linger uint64 `json:"linger"`
-	// Tree is the tree whose linger queued the removal. An issue adopted into another tree since
-	// (workflow.Engine.Adopt) works there now, so the removal finishes without acting. A row queued
-	// by an earlier release has none, and is fenced by Linger against the issue's current tree.
+	// Tree is the member's physical tree. A row queued by an earlier release can omit it.
 	Tree string `json:"tree,omitempty"`
+	// LifecycleTree is the governing root when different from Tree.
+	LifecycleTree string `json:"lifecycleTree,omitempty"`
+	// RetiredEpoch names the exact superseded lifecycle of a former root, for terminal
+	// members it did not take along. Zero denotes a normal linger's removal.
+	RetiredEpoch uint64 `json:"retiredEpoch,omitempty"`
 }
 
 func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemove }

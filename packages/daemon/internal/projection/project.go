@@ -803,7 +803,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		view.TreeRuns = &runs
 		projected.Issues[issue.Key] = view
 	}
-	// Every issue of a live tree carries that tree's quiet time (contract 111): `treeMovedAt`,
+	// Every issue of a live lifecycle tree carries that tree's quiet time (contract 111): `treeMovedAt`,
 	// the newest movement the daemon has seen anywhere in the tree, and `quietHours`, how long
 	// it has been still at the instant the rest of this state is measured at. The pair is the
 	// tree's, so every issue of one tree carries the same two values — a child in accepting,
@@ -823,10 +823,11 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		if !shown {
 			continue
 		}
-		if _, live := trees[issue.Tree]; !live {
+		tree := issue.LifecycleTree()
+		if _, live := trees[tree]; !live {
 			continue
 		}
-		measure := quiet[issue.Tree]
+		measure := quiet[tree]
 		movedAt, hours := measure.MovedAt, measure.Quiet.Hours()
 		view.TreeMovedAt, view.QuietHours = &movedAt, &hours
 		projected.Issues[issue.Key] = view

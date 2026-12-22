@@ -85,10 +85,10 @@ type TreeQuiet struct {
 	AtWork  bool
 }
 
-// TreeMember says whether issue belongs to the tree its record names, for the quiet measure and
-// for every rule written over it: its tree's root, whatever that root's own status says, or an
-// issue under it the workflow still runs (InWorkflow). A child the record shows as done is no
-// member.
+// TreeMember says whether issue belongs to its lifecycle tree for the quiet measure and for
+// every rule written over it: its lifecycle root, whatever that root's own status says, or an
+// issue under it the workflow still runs (InWorkflow). A child the record shows as done is not
+// a member, even when its old environment still names it as a root.
 //
 // It is the one statement of that membership, and the three readers that must never differ take
 // it: the measure itself (QuietTrees, where a claim of an issue that is no member moves
@@ -97,7 +97,7 @@ type TreeQuiet struct {
 // must be made of exactly the issues whose stillness was measured, which is what one predicate
 // gives.
 func TreeMember(issue Issue) bool {
-	return claim.IsTreeRoot(issue.Key, issue.Tree) || InWorkflow(issue)
+	return claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) || InWorkflow(issue)
 }
 
 // QuietTrees measures, for every tree the given records name, how long that tree has been still
@@ -147,12 +147,13 @@ func QuietTrees(issues []Issue, claims []TreeClaim, now time.Time) map[string]Tr
 		if !TreeMember(issue) {
 			continue
 		}
-		member[issue.Key] = issue.Tree
-		measure := trees[issue.Tree]
+		tree := issue.LifecycleTree()
+		member[issue.Key] = tree
+		measure := trees[tree]
 		if issue.MovedAt.After(measure.MovedAt) {
 			measure.MovedAt = issue.MovedAt
 		}
-		trees[issue.Tree] = measure
+		trees[tree] = measure
 	}
 	for _, held := range claims {
 		tree, stands := member[held.Issue]

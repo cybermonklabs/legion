@@ -148,6 +148,7 @@ type retroClosePlan struct {
 	agent       claim.Token
 	entry       int64
 	retroStart  time.Time
+	findingRoot string // Saved recipient of findings, read when the retro step starts.
 	retroRun    record.StepRef
 	besideMerge bool
 	linkHolds   bool
@@ -210,6 +211,7 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	}
 	w := rs.walk
 	plan.retroStart = *newest.RetroStartedAt
+	plan.findingRoot = newest.FindingRoot()
 	if step, ok := retroStep(w, issue); ok {
 		latest, ran, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)
 		if err != nil {
@@ -311,6 +313,7 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 			return fmt.Errorf("open the retro of %s run %d: its start is not recorded on the run", issue.Key, plan.run)
 		}
 		retroStart = *run.RetroStartedAt
+		plan.findingRoot = run.FindingRoot()
 	}
 	bound := retroBoundFrom(retroStart)
 	if err := e.store.OpenRetroAfterClose(ctx, tx, issue.Key, plan.run, issue.Tree, e.now().Truncate(time.Microsecond), bound, plan.agent, plan.entry); err != nil {
@@ -383,7 +386,7 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 	var text string
 	switch {
 	case !plan.besideMerge:
-		topic, err := rootArchitectTopic(issue)
+		topic, err := architectTopicOfRoot(stood, plan.findingRoot)
 		if err != nil {
 			return err
 		}
@@ -522,13 +525,13 @@ func (e *Engine) retroScope(ctx context.Context, tx pgx.Tx, stood record.Issue) 
 	return s, err
 }
 
-// rootArchitectTopic is the Envoy role topic of the architect of issue's tree root: the role topic
-// prefix and that architect's claim token, as the daemon spells every role topic it publishes to.
-// A retro sends its findings there (R2), whichever architect owns the issue, after the issue's
-// close and where the issue's pull request merged into another issue's branch, since such an issue
-// never reaches a next change (findingsClause).
+// rootArchitectTopic names the physical root's architect on the existing stacked render path.
 func rootArchitectTopic(issue record.Issue) (string, error) {
-	token, err := stepClaim(issue, issue.Tree, claim.RoleArchitect)
+	return architectTopicOfRoot(issue, issue.Tree)
+}
+
+func architectTopicOfRoot(issue record.Issue, root string) (string, error) {
+	token, err := stepClaim(issue, root, claim.RoleArchitect)
 	if err != nil {
 		return "", fmt.Errorf("the root architect's topic of %s: %w", issue.Key, err)
 	}
@@ -921,11 +924,8 @@ func (e *Engine) rateRetroRun(ctx context.Context, tx pgx.Tx, issue record.Issue
 // alike here, and any other end that finds the issue in the workflow finds it in one: its claims
 // and its pod are that run's, so none of them stops any of them.
 //
-// What the tree the retro ran in kept for its retros then stops (stopTreeAfterRetro). That tree is
-// the one the ended row names (ended.Tree), never the issue's: a re-admission moves a child into a
-// tree of its own, and the tree it left still owes the stop and the close its retros kept. What
-// stops follows from that tree's own state alone, whatever ended the retro and wherever its issue
-// stands.
+// The retro's saved environment still owes its own close, even after re-admission moved the issue.
+// If a takeover moved the issue's lifecycle, that governing tree can also have deferred its close.
 func (e *Engine) finishRetroAfterClose(ctx context.Context, tx pgx.Tx, issue record.Issue, ended record.RunRetro) error {
 	root, err := e.store.Issue(ctx, tx, issue.LifecycleTree())
 	if err != nil {
@@ -936,17 +936,34 @@ func (e *Engine) finishRetroAfterClose(ctx context.Context, tx pgx.Tx, issue rec
 	}
 	stops := ended.EndedBy != record.RetroEndTodo && ended.EndedBy != record.RetroEndNextChange &&
 		ended.EndedBy != record.RetroEndMergeMoved && !InWorkflow(issue)
-	if !stops && (ended.EndedBy == record.RetroEndReport || ended.EndedBy == record.RetroEndBound) && !claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) {
-		if stops, err = record.IssueTreeLingers(ctx, e.store, tx, issue); err != nil {
-			return err
-		}
+	if !stops && issue.Key != root.Key && (ended.EndedBy == record.RetroEndReport || ended.EndedBy == record.RetroEndBound) {
+		stops = root.Lingers()
 	}
 	if stops {
 		if err := e.stopIssueAfterRetro(ctx, tx, issue, *root, ended); err != nil {
 			return err
 		}
 	}
-	return e.stopTreeAfterRetro(ctx, tx, *root, ended)
+	environment := root
+	if ended.Tree != root.Key {
+		environment, err = e.store.Issue(ctx, tx, ended.Tree)
+		if err != nil {
+			return err
+		}
+		if environment == nil {
+			return fmt.Errorf("finish the retro of %s run %d: its saved tree %s is not recorded", issue.Key, ended.Generation, ended.Tree)
+		}
+	}
+	if err := e.stopTreeAfterRetro(ctx, tx, *environment, ended); err != nil {
+		return err
+	}
+	if issue.ManagedAway && environment.Key != root.Key {
+		if err := e.stopTreeAfterRetro(ctx, tx, *root, ended); err != nil {
+			return err
+		}
+	}
+	noteTakeoverJoin(ctx, issue.Key, ended.Tree, issue.LifecycleTree())
+	return nil
 }
 
 // stopIssueAfterRetro stops what the retro after issue's close kept of issue, once ended ended it
@@ -1015,7 +1032,11 @@ func (e *Engine) stopTreeAfterRetro(ctx context.Context, tx pgx.Tx, root record.
 	if ended.EndedAt == nil {
 		return fmt.Errorf("stop the tree of %s after the retro of no phase of %s run %d: the record names no end", root.Key, ended.Issue, ended.Generation)
 	}
-	open, err := e.store.OpenRetrosOfTree(ctx, tx, root.Tree)
+	if root.Tree != root.Key {
+		// The named environment already joined another tree. Never stop its successor here.
+		return nil
+	}
+	open, err := e.store.OpenRetrosOfTree(ctx, tx, root.Key)
 	if err != nil {
 		return err
 	}
@@ -1090,11 +1111,11 @@ func (e *Engine) suspendArchitectAfterRetros(ctx context.Context, tx pgx.Tx, roo
 // the machine holds the daemon's suspension until the turn ends (supervise's holdSuspension), and
 // the IssueSuspend waits for the process (store.IssueSuspension).
 func (e *Engine) suspendAfterRetros(ctx context.Context, tx pgx.Tx, root record.Issue, ended time.Time) (intake.Result, error) {
-	open, err := e.store.OpenRetrosOfTree(ctx, tx, root.Tree)
+	open, err := e.store.OpenRetrosOfTree(ctx, tx, root.Key)
 	if err != nil || len(open) > 0 {
 		return intake.Result{}, err
 	}
-	since, err := e.store.RetrosOfTreeEndedSince(ctx, tx, root.Tree, ended)
+	since, err := e.store.RetrosOfTreeEndedSince(ctx, tx, root.Key, ended)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1147,7 +1168,7 @@ func (e *Engine) closeTreeAfterRetros(ctx context.Context, tx pgx.Tx, root recor
 	if len(open) > 0 || root.LingerUntil == nil || e.now().Before(*root.LingerUntil) {
 		return nil
 	}
-	checks, err := e.checksTheLingerWaitsOn(ctx, tx, root.Tree)
+	checks, err := e.checksTheLingerWaitsOn(ctx, tx, root.Key)
 	if err != nil || len(checks) > 0 {
 		return err
 	}
@@ -1184,11 +1205,11 @@ func (e *Engine) closeAfterRetros(ctx context.Context, tx pgx.Tx, root record.Is
 	if err != nil || !expired {
 		return intake.Result{}, err
 	}
-	open, err := e.store.OpenRetrosOfTree(ctx, tx, root.Tree)
+	open, err := e.store.OpenRetrosOfTree(ctx, tx, root.Key)
 	if err != nil || len(open) > 0 {
 		return intake.Result{}, err
 	}
-	since, err := e.store.RetrosOfTreeEndedSince(ctx, tx, root.Tree, *root.LingerUntil)
+	since, err := e.store.RetrosOfTreeEndedSince(ctx, tx, root.Key, *root.LingerUntil)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1210,7 +1231,7 @@ func (e *Engine) closeAfterRetros(ctx context.Context, tx pgx.Tx, root record.Is
 		}
 		left[root.Key] = owed
 	}
-	members, err := e.treeMembers(ctx, tx, root)
+	members, err := e.store.LifecycleIssues(ctx, tx, root.Key)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1226,7 +1247,7 @@ func (e *Engine) closeAfterRetros(ctx context.Context, tx pgx.Tx, root record.Is
 	}
 	e.logOnCommit(ctx, "workflow: the hour after the last retro after a close of a tree past its linger ended has passed; the tree closes again",
 		"tree", root.Key, "generation", root.Generation, "issues", keys)
-	return intake.Result{}, e.closeLinger(ctx, root.Tree)
+	return intake.Result{}, e.closeLinger(ctx, root.Key)
 }
 
 // rootCloseOwed is whether the close of root's tree past its linger (closeAfterRetros) writes the

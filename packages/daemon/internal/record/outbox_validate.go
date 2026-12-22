@@ -138,7 +138,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 	case WorkspaceRemove:
 		if value.Linger == 0 {
-			return fmt.Errorf("workspace removal requires the root generation of its linger")
+			return fmt.Errorf("workspace removal requires its root generation")
+		}
+		if value.Tree == "" && (value.LifecycleTree != "" || value.RetiredEpoch != 0) {
+			return fmt.Errorf("workspace removal with a lifecycle tree or retired epoch requires a physical tree")
 		}
 	case Notice:
 		if !validNoticeKind(value.Kind) {

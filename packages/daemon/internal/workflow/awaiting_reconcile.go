@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ReconcileAwaiting moves each admitted root of project that now waits only on a person into
+// ReconcileAwaiting moves each admitted lifecycle root of project that now waits only on a person into
 // awaiting_person, or, when a person already acted after its wait would begin, gives its
 // architect the resume task where it stands. It also answers each root waiting on a person whose
 // design gate is open (answerOpenGates). It reads only the record, so the same record gives the
@@ -47,7 +47,7 @@ func (e *Engine) ReconcileAwaiting(ctx context.Context, tx pgx.Tx, project strin
 		if held != nil && held(issue.Key) {
 			continue
 		}
-		if claim.IsTreeRoot(issue.Key, issue.Tree) &&
+		if claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) &&
 			issue.Phase == phase.Admitted && issue.DeclaredSeq != 0 {
 			roots = append(roots, issue)
 		}
@@ -103,7 +103,7 @@ func (e *Engine) ReconcileAwaiting(ctx context.Context, tx pgx.Tx, project strin
 		view := awaitView{Root: root, Slotted: holds, Unresumable: unresumable, Run: runs[tokens[i]], Asks: asks[root.Key],
 			Steps: e.cfg.Steps, Gates: gates}
 		for _, member := range issues {
-			if member.Tree == root.Key && member.Key != root.Key {
+			if member.LifecycleTree() == root.Key && member.Key != root.Key {
 				view.Members = append(view.Members, member)
 			}
 		}
@@ -154,7 +154,7 @@ func (e *Engine) ReconcileAwaiting(ctx context.Context, tx pgx.Tx, project strin
 func (e *Engine) answerOpenGates(ctx context.Context, tx pgx.Tx, issues []record.Issue, held func(string) bool) (bool, error) {
 	answered := false
 	for _, root := range issues {
-		if (held != nil && held(root.Key)) || !claim.IsTreeRoot(root.Key, root.Tree) ||
+		if (held != nil && held(root.Key)) || !claim.IsTreeRoot(root.Key, root.LifecycleTree()) ||
 			!root.AwaitingPerson() || root.Awaiting.AnsweredAt != nil {
 			continue
 		}
@@ -606,7 +606,7 @@ func (e *Engine) enterAwaiting(ctx context.Context, tx pgx.Tx, root record.Issue
 	if err := e.store.MarkIssueMoved(ctx, tx, root.Key, e.now()); err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: root waits on a person and keeps its admission slot", "issue", root.Key, "tree", root.Tree,
+	e.logOnCommit(ctx, "workflow: root waits on a person and keeps its admission slot", "issue", root.Key, "tree", root.Key,
 		"reason", reason, "since_seq", waiting.Since.Seq)
 	return nil
 }

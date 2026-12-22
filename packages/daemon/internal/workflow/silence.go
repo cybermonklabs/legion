@@ -198,7 +198,7 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 			return nil, err
 		}
 	}
-	gates, err := e.store.GatesOf(ctx, tx, issue.Tree)
+	gates, err := e.store.GatesOf(ctx, tx, root.Key)
 	if err != nil {
 		return nil, err
 	}

@@ -4873,7 +4873,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return nil
 		}
 	}
-	if payload.Tree != issue.Tree {
+	if payload.Tree != issue.Tree && payload.Op != "issue_close" {
 		if payload.Op == "start" && claim.IsTreeArchitect(payload.Role, issue.Key, payload.Tree) && payload.Phase == "" && !afterCloseStart(payload) {
 			return r.owedRowDropped(ctx, issue.Key, payload)
 		}
@@ -4930,6 +4930,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// (afterCloseStart), which run after the close too: the check or the retro record that
 		// fenced the row above holds it to an issue out of the workflow.
 		if workflowStart(payload) {
+			// The launch can still match the old environment and generation after a takeover.
+			// That keeps the worker's start valid, but it does not restore the architect's authority.
+			if payload.Role == claim.RoleArchitect && payload.Phase != phase.Retro && issue.ManagingTree() != issue.Tree {
+				r.log.Info("outbox start of a former architect finished without acting", "row", row.ID, "issue", issue.Key)
+				return r.owedRowDropped(ctx, issue.Key, payload)
+			}
 			if record.OutOfWorkflow(issue.Status) {
 				r.log.Info("outbox start of an issue that has left the workflow; finished without acting", "row", row.ID,
 					"issue", issue.Key, "status", issue.Status, "role", payload.Role)
@@ -5682,6 +5688,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// Machine.forgetSession has dropped it). It is fenced as a suspend is, not as a tree
 		// close: no linger is involved, and a newer start means a person set the child todo again,
 		// whose run the close must not end.
+		// Ending a saved retro can queue its close in the same fact that joins the issue.
+		// The close still belongs to its old claim, never to one retargeted by a later start.
+		leftTree := payload.Tree != issue.Tree
+		if leftTree && (!found || machine.Published().Tree != payload.Tree) {
+			return nil
+		}
 		if !found {
 			return r.stopWithoutMachine(ctx, row, token)
 		}
@@ -5692,6 +5704,24 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		if err := machine.Handle(ctx, supervise.RequestIssueClose{Claim: token}); err != nil {
 			return fmt.Errorf("close the issue of claim %s: %w", token, err)
+		}
+		if issue.Phase == phase.Done && issue.Status == record.DoneStatus && machine.Published().State == supervise.StateRetired {
+			waiting, err := store.ReadOnly(ctx, r.pool, "read joins waiting for the retired issue claim",
+				func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+					return r.records.TakeoversWaitingFor(ctx, tx, []string{row.Issue})
+				})
+			if err != nil {
+				return err
+			}
+			// Reuse the row's fact on retry if retirement committed before the fact did.
+			if len(waiting) > 0 {
+				if err := r.takeoverClaimEnded(ctx, row); err != nil {
+					return err
+				}
+			}
+		}
+		if leftTree {
+			return r.wakeTreeCloses(ctx, payload.Tree)
 		}
 		// The issue is done, so no idle release of its pod is coming: the decline of one goes
 		// with the backstop.
@@ -7442,7 +7472,7 @@ func (r *outbox) linger(ctx context.Context, row record.OutboxRow, payload recor
 	return nil
 }
 
-// gateSnapshot is the design gate of an issue's tree as one read of the record holds it
+// gateSnapshot is the design gate of an issue's lifecycle tree as one read of the record holds it
 // (readGateSnapshot): the tree root's rows by step (gates), whether they hold the gate closed
 // (closed), and, where the read was asked for it and the rows hold the gate open, the tree's root
 // (root), nil where the record holds no issue of the tree. The read of Dispatch that follows an
@@ -7453,10 +7483,10 @@ type gateSnapshot struct {
 	root   *record.Issue
 }
 
-// readGateSnapshot reads the design gate of the issue's tree in one read-only transaction. The
-// gate holds the merger's start (supervise): the gate is the tree root's, so every member of the
-// tree reads the same rows, and it is closed when a step the tree is gated on holds a row no
-// approval has opened (classify.StandingGate, the first such step in the configured order). The
+// readGateSnapshot reads the issue's governing design gate in one read-only transaction. The
+// gate holds the merger's start (supervise): every member reads the lifecycle root's rows,
+// even before the member joins that root's environment. The gate is closed when a gated step
+// holds a row no approval has opened (classify.StandingGate, in the configured order). The
 // steps are the deployment's and a criteria row the root's architect registered beside a
 // deployment of spec alone (record.TreeSteps), so a new version of that Verification document
 // holds the merger as a new spec version does. A tree with no row for a step — nothing registered
@@ -7465,20 +7495,21 @@ type gateSnapshot struct {
 // row acts, as every other fence of a row is. withRoot reads the tree's root in the same
 // transaction where the rows hold the gate open, for a caller that reads Dispatch next.
 func (r *outbox) readGateSnapshot(ctx context.Context, issue record.Issue, withRoot bool) (gateSnapshot, error) {
+	tree := issue.LifecycleTree()
 	var snapshot gateSnapshot
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if snapshot.gates, err = r.records.GatesOf(ctx, tx, issue.Tree); err != nil {
+		if snapshot.gates, err = r.records.GatesOf(ctx, tx, tree); err != nil {
 			return err
 		}
 		_, snapshot.closed = classify.StandingGate(r.gatedSteps, snapshot.gates)
 		if snapshot.closed || !withRoot {
 			return nil
 		}
-		snapshot.root, err = r.records.Issue(ctx, tx, issue.Tree)
+		snapshot.root, err = r.records.Issue(ctx, tx, tree)
 		return err
 	}); err != nil {
-		return gateSnapshot{}, fmt.Errorf("read the design gate of %s: %w", issue.Tree, err)
+		return gateSnapshot{}, fmt.Errorf("read the design gate of %s: %w", tree, err)
 	}
 	return snapshot, nil
 }
@@ -7589,7 +7620,7 @@ func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, p
 		return err
 	}
 	if snapshot.closed {
-		return wait.Errorf("the first phase of %s waits for the design gate of %s to open", issue.Key, issue.Tree)
+		return wait.Errorf("the first phase of %s waits for the design gate of %s to open", issue.Key, issue.LifecycleTree())
 	}
 	return r.designGateStandsInDispatch(ctx, issue, snapshot, "the first phase of "+issue.Key)
 }
@@ -7653,14 +7684,14 @@ func (r *outbox) mergerHeldOnTheRecord(ctx context.Context, issue record.Issue, 
 		return gateSnapshot{}, err
 	}
 	if snapshot.closed {
-		return gateSnapshot{}, wait.Errorf("the merger of %s waits for the design gate of %s to open", issue.Key, issue.Tree)
+		return gateSnapshot{}, wait.Errorf("the merger of %s waits for the design gate of %s to open", issue.Key, issue.LifecycleTree())
 	}
 	unrecorded, err := r.mergerNewsUnrecorded(ctx, issue)
 	if err != nil {
 		return gateSnapshot{}, err
 	}
 	if unrecorded {
-		return gateSnapshot{}, wait.Errorf("the merger of %s waits for what changed in the approved design of %s to be recorded", issue.Key, issue.Tree)
+		return gateSnapshot{}, wait.Errorf("the merger of %s waits for what changed in the approved design of %s to be recorded", issue.Key, issue.LifecycleTree())
 	}
 	return snapshot, nil
 }
@@ -7698,11 +7729,11 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 		return nil
 	}
 	if r.dispatch == nil {
-		return fmt.Errorf("%s waits on a read of Dispatch's approval of the design gate of %s, and the outbox has no Dispatch client", what, issue.Tree)
+		return fmt.Errorf("%s waits on a read of Dispatch's approval of the design gate of %s, and the outbox has no Dispatch client", what, issue.LifecycleTree())
 	}
 	root := snapshot.root
 	if root == nil {
-		return fmt.Errorf("%s waits on the design gate of %s, which the record holds no issue of", what, issue.Tree)
+		return fmt.Errorf("%s waits on the design gate of %s, which the record holds no issue of", what, issue.LifecycleTree())
 	}
 	var held []string
 	for _, gate := range read {
@@ -7713,7 +7744,7 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 		}
 		if approval.IssueKey != "" && approval.IssueKey != gate.Issue {
 			r.log.Info("outbox start passes over a gated step whose document Dispatch names on another issue, as a carried copy's", "issue", issue.Key,
-				"tree", issue.Tree, "step", step, "artifact", gate.ArtifactID, "document_issue", approval.IssueKey)
+				"tree", root.Key, "step", step, "artifact", gate.ArtifactID, "document_issue", approval.IssueKey)
 			continue
 		}
 		if approval.Stands() {
@@ -7729,7 +7760,7 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 			return fmt.Errorf("queue the gate seed of the %s step of %s: %w", step, gate.Issue, err)
 		}
 		owed := approval.OwesDigest()
-		r.log.Info("outbox start waits: Dispatch does not show the approval of a gated step standing", "issue", issue.Key, "tree", issue.Tree,
+		r.log.Info("outbox start waits: Dispatch does not show the approval of a gated step standing", "issue", issue.Key, "tree", root.Key,
 			"step", step, "artifact", gate.ArtifactID, "state", approval.State, "latest_version", approval.LatestVersion, "digest_owed", owed, "seed_queued", queued)
 		why := fmt.Sprintf("Dispatch shows the approval of %s, the %s document of %s, %s at its latest version %d", gate.ArtifactID, step, gate.Issue, approval.State, approval.LatestVersion)
 		if owed {
@@ -8790,9 +8821,9 @@ func branchRefusedNotice(refusal record.BranchRefusal) record.Notice {
 
 // removeWorkspace removes each task's working copy (workspace.TaskCopies), whichever generation
 // made it, then the issue's own and any legacy review clone, after the close has retired every
-// claim. The removal belongs to the tree whose linger queued it and to that linger's root
-// generation: adoption or re-admission since leaves the workspaces alone. An older row naming no
-// tree is fenced by its linger alone against the issue's current tree.
+// claim. Both the physical tree and the governing linger must still match after the executor
+// takes the provision turn: a join or readmission can give the same path to new work.
+// An older row without a lifecycle tree is fenced on its physical tree's linger.
 func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payload record.WorkspaceRemove) error {
 	if r.supervisor == nil {
 		return errors.New("workspace removal has no claim supervisor")
@@ -8804,34 +8835,8 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 	if err != nil {
 		return err
 	}
-	if issue.LifecycleTree() != issue.Tree || payload.Tree != "" && payload.Tree != issue.Tree {
-		r.log.Info("outbox workspace removal of a tree the issue left; finished without acting", "row", row.ID, "issue", issue.Key,
-			"tree", payload.Tree, "current", issue.Tree, "linger", payload.Linger)
-		return nil
-	}
-	// The removal belongs to the linger it expired, the root generation it names. Once
-	// re-admission ends that linger, the tree's new run may already work in the workspace again,
-	// even in a later linger of the tree, so a removal still backing off finishes without acting.
-	// Past the fence above, the tree the row names is the issue's own.
-	root, err := r.treeRoot(ctx, issue.Tree)
-	if err != nil {
-		return err
-	}
-	if root == nil || !root.LingersAt(payload.Linger) {
-		r.log.Info("outbox workspace removal of a linger that has ended; finished without acting", "row", row.ID, "issue", issue.Key,
-			"tree", issue.Tree, "linger", payload.Linger)
-		return nil
-	}
-	// The workspace goes only once the close has retired every claim of the issue: a claim whose
-	// release the runtime refused still runs there, and one that is re-admitted before its close
-	// lands goes on in it. A retired claim's relaunch provisions the workspace again. The claims are
-	// every claim of the issue the daemon supervises (claimsOfIssue), a role of the deployment's
-	// among them.
-	for _, machine := range r.claimsOfIssue(row.Issue) {
-		if held := machine.Claim(); held.State != supervise.StateRetired {
-			return wait.Errorf("workspace removal of %s waits for the tree's close to retire claim %s (%s)", row.Issue, held.Token, held.State)
-		}
-	}
+	physical := cmp.Or(payload.Tree, issue.Tree)
+	lifecycle := cmp.Or(payload.LifecycleTree, physical)
 	repo, err := issue.Repository()
 	if err != nil {
 		return fmt.Errorf("locate workspace for %s: %w", row.Issue, err)
@@ -8849,6 +8854,74 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 	defer releaseIssue()
 	issueTurn.Lock()
 	defer issueTurn.Unlock()
+
+	var current bool
+	err = store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		current = false
+		fresh, err := r.records.Issue(ctx, tx, row.Issue)
+		if err != nil || fresh == nil {
+			return err
+		}
+		if fresh.Tree != physical || fresh.LifecycleTree() != lifecycle {
+			return nil
+		}
+		freshRepo, err := fresh.Repository()
+		if err != nil {
+			return err
+		}
+		// The lock covers the path located before the wait, not a new repository's workspace.
+		if freshRepo != repo {
+			return nil
+		}
+		root, err := r.records.Issue(ctx, tx, lifecycle)
+		if err != nil || root == nil {
+			return err
+		}
+		retired := payload.RetiredEpoch != 0
+		if retired {
+			// A former root can retire its old epoch without a linger after every omitted
+			// member became terminal. An old row must never remove a reopened workspace.
+			if root.Tree == lifecycle || root.Generation != payload.Linger ||
+				fresh.Phase != phase.Done || fresh.Status != record.DoneStatus {
+				return nil
+			}
+			project, err := claim.ProjectToken(claim.ProjectOfKey(lifecycle))
+			if err != nil {
+				return err
+			}
+			old, found, err := r.records.TreeLifecycle(ctx, tx, project, lifecycle)
+			if err != nil || !found || old.Epoch != payload.RetiredEpoch || old.CleanupConfirmedAt.IsZero() {
+				return err
+			}
+		} else if !root.LingersAt(payload.Linger) {
+			return nil
+		}
+		if retired || physical != lifecycle {
+			used, err := store.TakenOverIssueUsesEnvironment(ctx, tx, r.project, row.Issue)
+			if err != nil {
+				return err
+			}
+			if used {
+				return wait.Errorf("workspace removal of %s waits for work in the former environment %s", row.Issue, physical)
+			}
+		}
+		current = true
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("check workspace removal of %s: %w", row.Issue, err)
+	}
+	if !current {
+		r.log.Info("outbox workspace removal no longer serves the recorded workspace; finished without acting",
+			"row", row.ID, "issue", row.Issue, "tree", physical, "lifecycleTree", lifecycle, "linger", payload.Linger)
+		return nil
+	}
+	// A launch can hold its machine lock while waiting for the provision turn.
+	for _, machine := range r.claimsOfIssue(row.Issue) {
+		if held := machine.Published(); held.State != supervise.StateRetired {
+			return wait.Errorf("workspace removal of %s waits for the tree's close to retire claim %s (%s)", row.Issue, held.Token, held.State)
+		}
+	}
 	store, releaseStore := r.provisions.stores.take(working.Clone, r.acts.CloneLockAcross)
 	defer releaseStore()
 	if err := r.acts.RemoveIssue(ctx, working, store, r.removalLines(row.Issue)); err != nil {

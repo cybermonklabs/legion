@@ -1103,9 +1103,9 @@ architect that failed (`architect.state` is `failed` on the root) leaves nobody 
 notices that come to it, and the controller is woken. Unless the root's `phase` is `done`, the
 controller relaunches the architect with `retry`, which keeps its session.
 When the failure's cause stays, it moves the tree to the backlog and names it in the daily view.
-A child's own architect
-that failed holds nothing and wakes no controller: the architect above it is told with a
-`worker-died` and takes the child's notices, and the child's next phase start starts it again.
+A child's own architect that failed holds nothing and wakes no controller.
+If the architect still owns the child, the architect above receives `worker-died` and takes the child's notices, and the child's next phase starts the failed architect again.
+A failure of a former architect after takeover does not restart that architect or change the current owner's acceptance.
 What brings a root's architect back depends on where its tree stands:
 
 - **Its tree runs and does not linger:** `legion state`'s `claims nothing will wake` line
@@ -1465,9 +1465,9 @@ idle, and, in the log, either the boot's one line per claim for the degraded dae
 `supervise: an event failed` naming the claim whose relaunch keeps being refused.
 
 A restart re-adopts every process still running, but a claim with no process runs again only when
-something starts it. A worker is started by the workflow when its phase begins, a tree's architect
-by its admission, and a child's own architect by the child's first phase start, and again after a
-failure by the child's next phase start. A notice starts no architect, except one whose idle pod
+something starts it. The workflow starts a worker when its phase begins and starts the tree's architect at admission.
+It starts a child's own architect with the first phase, and restarts a failed architect at the next phase, only while the child's environment still has management authority.
+A notice starts no architect, except one whose idle pod
 the daemon released, which it wakes: a notice for a root's architect waits for it, or ends
 undelivered once that claim has failed or retired, and a notice for a child whose own architect
 does not hold its role goes to the architect above. A suspended worker of its issue's current

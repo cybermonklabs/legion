@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -3833,7 +3834,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if err := a.engine.ResumeAwaitedRoot(ctx, tx, issue, *awaiting); err != nil {
 					return admitted, released, fmt.Errorf("resume %s after a person's answer: %w", issue.Key, err)
 				}
-				opened = opened || facts.Gates[issue.Tree].Open()
+				opened = opened || facts.Gates[issue.Key].Open()
 			case record.LineQueuedRoot:
 				// LineQueuedRoot is the QueuedRoot judgement. k12's exemption is read here whole,
 				// before the write below clears the hand-over mark it reads: a root handed over
@@ -3923,7 +3924,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if err := a.returnOwedMembers(ctx, tx, issue, issues, facts.OwedRows, carriedSlot, now); err != nil {
 					return admitted, released, err
 				}
-				opened = opened || facts.Gates[issue.Tree].Open()
+				opened = opened || facts.Gates[issue.Key].Open()
 			case record.LineFirstPhase:
 				if err := a.engine.StartFirstPhase(ctx, tx, issue, rows[issue.Key].Blockers); err != nil {
 					return admitted, released, err
@@ -4190,7 +4191,7 @@ func (a *Admission) catchingUpFor(key string) bool {
 // issue waits, and the state names what for — and a re-admission, which opens a new generation,
 // tells it anew, because that run's architect has not heard it.
 //
-// The run is the tree's (the root's record.Issue.TreeRun), not the waiting issue's own:
+// The run is the lifecycle root's (record.Issue.TreeRun), not the waiting issue's own:
 // re-admission raises it and leaves every member's generation where it stands (workflow's
 // linger), so a sub-parent that waited for its unreleased children before the park would be
 // marked told for ever and the new run's architect would never hear of that wait. A root's next
@@ -4216,7 +4217,8 @@ func (a *Admission) tellChildrenFirst(ctx context.Context, tx pgx.Tx, issues []r
 		if !recorded {
 			continue
 		}
-		told, err := a.store.TellChildrenFirst(ctx, tx, key, parent.Tree, byKey[parent.Tree].TreeRun(), now)
+		tree := parent.LifecycleTree()
+		told, err := a.store.TellChildrenFirst(ctx, tx, key, tree, byKey[tree].TreeRun(), now)
 		if err != nil {
 			return err
 		}
@@ -4228,7 +4230,7 @@ func (a *Admission) tellChildrenFirst(ctx context.Context, tx pgx.Tx, issues []r
 		}
 		children := len(facts.ChildWaits[key].Open)
 		a.logOnCommit(ctx, "admission: an issue waits for the Dispatch children under it", "issue", key,
-			"tree", parent.Tree, "generation", parent.Generation, "children", children)
+			"tree", tree, "generation", parent.Generation, "children", children)
 	}
 	return nil
 }
@@ -4573,6 +4575,42 @@ func (a *Admission) markSlotWaits(ctx context.Context, tx pgx.Tx, issues []recor
 func (a *Admission) returnOwedMembers(ctx context.Context, tx pgx.Tx, root record.Issue, issues []record.Issue,
 	owedRows []record.OwedStart, carriedSlot bool, now time.Time,
 ) error {
+	if root.MembersOwed {
+		// Join before returning members: starting a step would itself make the join wait for
+		// a run, and that run could not launch if the member's old environment has closed.
+		if err := a.engine.JoinAfterTakeover(ctx, tx, []string{root.Key}, nil); err != nil {
+			return err
+		}
+		if slices.ContainsFunc(issues, func(member record.Issue) bool {
+			return member.ManagingTree() == root.Key && member.Tree != root.Key
+		}) {
+			var err error
+			if issues, err = a.store.LifecycleIssues(ctx, tx, root.Key); err != nil {
+				return err
+			}
+			var old []string
+			for _, member := range issues {
+				if member.Tree != root.Key && !record.OutOfWorkflow(member.Status) && !slices.Contains(old, member.Tree) {
+					old = append(old, member.Tree)
+				}
+			}
+			if len(old) > 0 {
+				project, err := claim.ProjectToken(root.Project)
+				if err != nil {
+					return err
+				}
+				lifecycles, err := a.store.TreeLifecycles(ctx, tx, project, old)
+				if err != nil {
+					return err
+				}
+				for _, tree := range old {
+					if lifecycles[tree].CleanupStarted {
+						return wait.Errorf("the return of %s's members waits for the move from closed environment %s", root.Key, tree)
+					}
+				}
+			}
+		}
+	}
 	if err := a.startMidPhaseMembers(ctx, tx, root, issues, owedRows, carriedSlot, now); err != nil {
 		return err
 	}
@@ -4582,11 +4620,7 @@ func (a *Admission) returnOwedMembers(ctx context.Context, tx pgx.Tx, root recor
 	if !root.MembersOwed {
 		return nil
 	}
-	if err := a.store.ClearMembersOwed(ctx, tx, root.Key); err != nil {
-		return err
-	}
-	// The park may have ended the last old-environment run while the destination was stopped.
-	return a.engine.JoinAfterTakeover(ctx, tx, []string{root.Key}, nil)
+	return a.store.ClearMembersOwed(ctx, tx, root.Key)
 }
 
 // returnsMembersThisPass says whether the pass's member return reads root's mark as a return it

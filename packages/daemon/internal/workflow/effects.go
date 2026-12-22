@@ -204,7 +204,7 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 		return false
 	}
 	stop := actingStop(run, root)
-	return stop == 0 && c.Tree == root.Key && !queuedStartActs(run, stop, current)
+	return stop == 0 && c.Tree == issue.Tree && !queuedStartActs(run, stop, current)
 }
 
 // PhaseWorkerOwedTurn is whether the worker of a step of issue, at phase current of its selected
@@ -269,7 +269,7 @@ func refused(code, message string) intake.Result {
 // refusedLingering refuses a worker's request on issue while its tree lingers: linger holds the
 // member where it stood (record.TreeLingers), so the request changed nothing.
 func refusedLingering(issue record.Issue, request string) intake.Result {
-	return refused("TREE_LINGERING", fmt.Sprintf("the tree %s is lingering after it left the workflow, so %s of %s changed nothing", issue.Tree, request, issue.Key))
+	return refused("TREE_LINGERING", fmt.Sprintf("the tree %s is lingering after it left the workflow, so %s of %s changed nothing", issue.LifecycleTree(), request, issue.Key))
 }
 
 // suspend stops every claim role holds on issue, for reason, which each suspended claim logs: a

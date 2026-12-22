@@ -130,8 +130,8 @@ func approvedSpec() map[record.DesignStep]record.DesignGate {
 		record.DesignStepSpec: {Issue: "LEGION-208", Step: record.DesignStepSpec, LatestVersion: 1, ApprovedVersion: new(1)}}
 }
 
-// decidedOnTheTree is what a person decided on the tree while nobody in it could hear them.
-const decidedOnTheTree = "While nobody in LEGION-208's tree could hear it, a person decided on the tree: " +
+// decidedOnTheTree is the decision kept for the architect of the tree.
+const decidedOnTheTree = "Decisions on the tree of LEGION-208: " +
 	"dispatch://LEGION-208/spec (design-approved by user:alice). Read each before you continue."
 
 // childDecision is a decision kept on LEGION-209, a child of the tree, which a narrowing keeps.

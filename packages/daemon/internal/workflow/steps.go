@@ -669,7 +669,7 @@ func (e *Engine) baselineTold(ctx context.Context, tx pgx.Tx, issue record.Issue
 		}
 		return before, nil
 	}
-	return e.store.BaselineAgentTold(ctx, tx, issue.Key, told, issue.Tree, e.now())
+	return e.store.BaselineAgentTold(ctx, tx, issue.Key, told, issue.LifecycleTree(), e.now())
 }
 
 // startNamedStep writes the start of step, the step s's task stands in on s's walk (standingStep),

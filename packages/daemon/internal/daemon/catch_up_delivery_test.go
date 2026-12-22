@@ -637,3 +637,90 @@ func TestACatchUpWhoseDigestSettlesDuringItsPublishKeepsTheKeptApprovalItWithhel
 	mustName(t, "the catch-up published while its digest settled", published[0].CatchUp.Decided, fillWindowAsk)
 	w.keptUnclaimed(t, "the text delivered, read before the digest, did not name it")
 }
+
+func TestTakeoverDoesNotCountTheFormerArchitectsCatchUpAsTheReceivers(t *testing.T) {
+	t.Parallel()
+	const old, receiver = "LEGION-1", "LEGION-9"
+	const ref = "dispatch://LEGION-1/ask/ask-before-takeover"
+	for _, name := range []string{"the recipient is unchanged", "the recipient moves while a row waits",
+		"the recipient joins while a receipt settles", "a final timeout arrives after the old row is gone"} {
+		t.Run(name, func(t *testing.T) {
+			d := newCatchUpDelivery(t)
+			putOutboxIssue(t, d.pool, d.records, record.Issue{Key: receiver, Tree: receiver, Project: "LEGION",
+				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Title: "Receiving root", Phase: phase.Implementing, Status: "in_progress", Generation: 1})
+			keepDecision(t, d.pool, d.records, old, ref, d.now)
+			keptCatchUp(t, d.pool, d.records, old, 1, d.now)
+			row, notice := leaseCatchUp(t, d.pool, d.records, old, d.now)
+			if notice.CatchUp.Kept == nil || !strings.Contains(notice.CatchUp.Decided, ref) {
+				t.Fatalf("the former architect's catch-up did not claim %s: %+v", ref, notice.CatchUp)
+			}
+			if before := keptDecisions(t, d.pool, d.records, old); len(before) != 1 || before[0].ClaimedBy != row.ID {
+				t.Fatalf("the decision before takeover = %+v, want it claimed by outbox row %d", before, row.ID)
+			}
+			move := func(ctx context.Context, tx pgx.Tx) error {
+				if err := d.records.PutIssueManager(ctx, tx, old, record.Manager{Tree: receiver, ManagedAway: true,
+					Operation: "9eda9698-67bc-45c7-817a-e95bc570b506"}); err != nil {
+					return err
+				}
+				if name != "the recipient joins while a receipt settles" {
+					return nil
+				}
+				stored, err := d.records.Issue(ctx, tx, old)
+				if err != nil {
+					return err
+				}
+				if err := d.records.MoveTakeoverEnvironment(ctx, tx, *stored, receiver, stored.Project); err != nil {
+					return err
+				}
+				return d.records.DeleteIssueManagers(ctx, tx, []string{old})
+			}
+
+			if name == "the recipient joins while a receipt settles" {
+				d.publisher.hook = func() error { return store.Transact(t.Context(), d.pool, move) }
+				if err := d.runner.notice(t.Context(), row, notice); err != nil {
+					t.Fatalf("deliver the original catch-up: %v", err)
+				}
+				d.publisher.ranHook(t)
+				if sent := d.publisher.published(); len(sent) != 1 || sent[0].topic != architectTopic(t, old) {
+					t.Fatalf("published notices = %+v, want the original architect's receipt only", sent)
+				}
+				if kept := keptDecisions(t, d.pool, d.records, receiver); len(kept) != 1 || kept[0].Ref != ref || kept[0].ClaimedBy != 0 {
+					t.Errorf("decisions owed to the receiver after the original receipt = %+v, want %s unclaimed", kept, ref)
+				}
+				return
+			}
+
+			destination, wantNamed := old, false
+			if name != "the recipient is unchanged" {
+				d.write(t, "move the original recipient under the receiver", move)
+				destination, wantNamed = receiver, true
+			}
+			if name == "a final timeout arrives after the old row is gone" {
+				if _, err := d.pool.Exec(t.Context(), "delete from outbox where id = $1", row.ID); err != nil {
+					t.Fatalf("finish the undelivered row: %v", err)
+				}
+				_, key := notice.Published(row.ID)
+				if err := d.runner.spentKept(t.Context(), old, 0, key); err != nil {
+					t.Fatalf("settle the final receipt timeout: %v", err)
+				}
+			} else {
+				keptCatchUp(t, d.pool, d.records, destination, 1, d.now)
+			}
+			naming := catchUpsNaming(t, d.pool, destination, row.ID, ref)
+			if len(naming) != 1 {
+				t.Fatalf("%s catch-ups after the original = %+v, want exactly one", destination, naming)
+			}
+			for id, names := range naming {
+				if names != wantNamed {
+					t.Errorf("catch-up row %d for %s names %s = %t, want %t", id, destination, ref, names, wantNamed)
+				}
+				if wantNamed {
+					if kept := keptDecisions(t, d.pool, d.records, destination); len(kept) != 1 || kept[0].ClaimedBy != id {
+						t.Errorf("before the new receipt, kept decisions = %+v, want %s held by row %d", kept, ref, id)
+					}
+				}
+			}
+		})
+	}
+}

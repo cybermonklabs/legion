@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -363,6 +364,212 @@ func TestApprovalPublishesGateOpening(t *testing.T) {
 	r.wantPublished("new version", r.published(),
 		gatePublished{Issue: root, Gates: wire(record.DesignGateDocument{Step: record.DesignStepSpec, ArtifactID: spec, Holds: new(true)}), Open: new(false)},
 		gatePublished{Issue: child, Gates: wire(), Open: new(false)})
+}
+
+func TestTakeoverPublishesTheGoverningGateBeforeEnvironmentJoin(t *testing.T) {
+	t.Parallel()
+	const former, receiving = "LEGION-700", "LEGION-701"
+	const oldDoc, newDoc = "old-spec", "receiving-spec"
+	r := newGatePublishRig(t, 2, []record.DesignStep{record.DesignStepSpec})
+	r.seedRoot(former, phase.Testing, "A")
+	r.seedRoot(receiving, phase.Planning, "B")
+	r.seedGates(former, record.DesignGateDocument{Step: record.DesignStepSpec, ArtifactID: oldDoc})
+	putOutboxGate(t, r.pool, r.records, record.DesignGate{
+		Issue: receiving, ArtifactID: newDoc, LatestVersion: 2, ApprovedVersion: new(1), EverOpened: true,
+	})
+	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
+		_, err := r.engine.TakeOver(ctx, tx, record.TakeIn{
+			Issue: former, Tree: receiving, Parent: receiving, Issues: []string{former},
+			Operation: "16ba3967-6987-4fc9-9678-1a6d0fab088c",
+		}, mustClaimToken(t, receiving, claim.RoleArchitect), []intake.DispatchIssue{
+			{Key: former, Parent: receiving, Status: "in_progress", Seq: 2},
+		})
+		return err
+	})
+	issue := readIssue(t, r.pool, former)
+	if issue.Tree != former || issue.LifecycleTree() != receiving {
+		t.Fatalf("after takeover the issue = %+v; want its environment still %s and its gate governed by %s", issue, former, receiving)
+	}
+	nonGoverningDocs := wire(record.DesignGateDocument{Step: record.DesignStepSpec, ArtifactID: oldDoc, Holds: new(false)})
+	received := r.published()
+	want := gatePublished{Issue: former, Gates: nonGoverningDocs, Open: new(false)}
+	if !reflect.DeepEqual(received, []gatePublished{want}) {
+		t.Errorf("takeover published %+v, want the closed governing gate and the retained own document: %+v", received, want)
+	}
+
+	r.apply("old-version", intake.DispatchArtifact{Key: former, ArtifactID: oldDoc, Kind: intake.DispatchArtifactVersion,
+		Version: 2, Mark: record.EventMark{Seq: 3}})
+	if got := r.published(); len(got) != 0 {
+		t.Errorf("the old gate's version published %+v; want no verdict change", got)
+	}
+	r.apply("receiving-approval", intake.DispatchArtifact{Key: receiving, ArtifactID: newDoc, Kind: intake.DispatchArtifactApproved,
+		Version: 2, Mark: record.EventMark{Seq: 4}, Actor: dispatch.Actor{Kind: "user", ID: "alice"}})
+	r.wantPublished("receiving gate's approval", r.published(),
+		gatePublished{Issue: receiving, Gates: wire(record.DesignGateDocument{Step: record.DesignStepSpec, ArtifactID: newDoc, Holds: new(true)}), Open: new(true)},
+		gatePublished{Issue: former, Gates: nonGoverningDocs, Open: new(true)})
+
+	boot := &workflowRuntime{pool: r.pool, records: r.records, gatedSteps: r.steps, dispatchProject: gatePublishProject, log: quietLogger()}
+	if err := boot.queueRecordedGatesPublish(r.ctx); err != nil {
+		t.Fatalf("queue gate publication at boot: %v", err)
+	}
+	r.wantPublished("boot", r.published(),
+		gatePublished{Issue: former, Gates: nonGoverningDocs, Open: new(true)},
+		gatePublished{Issue: receiving, Gates: wire(record.DesignGateDocument{Step: record.DesignStepSpec, ArtifactID: newDoc, Holds: new(true)}), Open: new(true)})
+}
+
+func TestTakeoverDoesNotCountTheFormerDesignAsReceivingCredit(t *testing.T) {
+	t.Parallel()
+	const former, receiving = "LEGION-700", "LEGION-701"
+	const oldDoc, newDoc = "old-spec", "receiving-spec"
+	steps := []record.DesignStep{record.DesignStepSpec}
+	r := newGatePublishRig(t, 2, steps)
+	r.seedRoot(former, phase.Testing, "A")
+	r.seedRoot(receiving, phase.Planning, "B")
+	putOutboxGate(t, r.pool, r.records, record.DesignGate{Issue: former, ArtifactID: oldDoc, LatestVersion: 9, ApprovedVersion: new(9)})
+	putOutboxGate(t, r.pool, r.records, record.DesignGate{Issue: receiving, ArtifactID: newDoc, LatestVersion: 4, ApprovedVersion: new(4)})
+	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.RaiseTold(ctx, tx, former, record.AudienceHolder, "", []record.NewsItem{
+			{Step: record.DesignStepSpec, To: 9},
+			{Step: record.DesignStepSpec, From: new(10), To: 12},
+		}, r.clock()); err != nil {
+			return err
+		}
+		rows, err := r.records.TreeTold(ctx, tx, former)
+		if err != nil {
+			return err
+		}
+		took, known := record.ToldRow(rows, former, record.AudienceHolder, "").Took(record.DesignStepSpec)
+		if !known || took != 9 {
+			t.Fatalf("the former root took version %d (known %v); want the finalized 9, without the unreached link", took, known)
+		}
+		var waiting bool
+		if err := tx.QueryRow(ctx, `select unreached @> '[{"step":"spec","from":10,"to":12}]'
+			from design_news_told where issue = $1 and audience = 'holder' and agent = ''`, former).Scan(&waiting); err != nil {
+			return err
+		}
+		if !waiting {
+			t.Fatal("the former root has no saved link from version 10 to 12")
+		}
+		_, err = r.engine.TakeOver(ctx, tx, record.TakeIn{
+			Issue: former, Tree: receiving, Parent: receiving, Issues: []string{former},
+			Operation: "174b889d-8831-4cc4-a8a9-fe5a7c12c65e",
+		}, mustClaimToken(t, receiving, claim.RoleArchitect), []intake.DispatchIssue{
+			{Key: former, Parent: receiving, Status: "in_progress", Seq: 2},
+		})
+		return err
+	})
+	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
+		facts, err := record.TreeNewsFacts(ctx, r.records, tx, steps, receiving)
+		if err != nil {
+			return err
+		}
+		notice, owed := record.OwedNews(facts).Member(former)
+		if !owed || len(notice.Items) != 1 || notice.Items[0].ArtifactID != newDoc ||
+			notice.Items[0].From != nil || notice.Items[0].To != 4 {
+			t.Errorf("receiving news = %+v (owed %v); want version 4 of %s without borrowing the old design's version", notice, owed, newDoc)
+		}
+
+		// Receiving version 10 is then told. An unreached credit from the former tree
+		// must not use this version to advance the receiving tree's record to 12.
+		if err := r.records.PutGate(ctx, tx, record.DesignGate{
+			Issue: receiving, ArtifactID: newDoc, LatestVersion: 10, ApprovedVersion: new(10),
+		}); err != nil {
+			return err
+		}
+		if err := r.records.RaiseTold(ctx, tx, former, record.AudienceHolder, "", []record.NewsItem{
+			{Step: record.DesignStepSpec, To: 10},
+		}, r.clock()); err != nil {
+			return err
+		}
+		rows, err := r.records.TreeTold(ctx, tx, receiving)
+		if err != nil {
+			return err
+		}
+		took, known := record.ToldRow(rows, former, record.AudienceHolder, "").Took(record.DesignStepSpec)
+		if !known || took != 10 {
+			t.Errorf("record after the receiving tree told version 10 = %d (known %v); want 10, not the former tree's 12", took, known)
+		}
+		return nil
+	})
+}
+
+func TestFormerGateCreditCannotFoldAfterAnEqualGenerationJoin(t *testing.T) {
+	t.Parallel()
+	const former, receiving = "LEGION-700", "LEGION-701"
+	for _, scope := range []string{"", former} {
+		t.Run(fmt.Sprintf("explicit scope=%t", scope != ""), func(t *testing.T) {
+			r := newGatePublishRig(t, 2, []record.DesignStep{record.DesignStepSpec})
+			r.seedRoot(former, phase.Testing, "A")
+			r.seedRoot(receiving, phase.Planning, "B")
+			token := mustClaimToken(t, former, claim.RoleTester)
+			claims := outboxTreeStore(t, r.pool)
+			if _, err := claims.AdmitClaim(r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: former, Issue: former,
+				Role: claim.RoleTester, State: supervise.StateIdle, Generation: 1, Session: "old-worker", SessionFile: "/sessions/old.jsonl"}); err != nil {
+				t.Fatalf("admit the former tree's tester: %v", err)
+			}
+			putOutboxTold(t, r.pool, r.records, former, map[record.DesignStep]int{record.DesignStepSpec: 3})
+			item := struct {
+				record.DeliveryNewsItem
+				Scope string `json:"lifecycle_tree,omitempty"`
+			}{newsItem(former, record.AudienceHolder, record.DesignStepSpec, "old-spec", 3, 9), scope}
+			carried, err := json.Marshal(map[string][]any{"items": {item}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := r.clock()
+			const delivery = "outbox:1"
+			if err := claims.PutDelivery(r.ctx, token, supervise.Delivery{ID: delivery, Task: "Test the old design.", Phase: phase.Testing,
+				Generation: 1, QueuedAt: at, ConfirmedAt: at, News: carried, Carried: carried}); err != nil {
+				t.Fatalf("confirm the old prompt: %v", err)
+			}
+			took := func(tree string) (int, bool) {
+				t.Helper()
+				var told []record.DesignTold
+				r.inTx(func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					told, err = r.records.TreeTold(ctx, tx, tree)
+					return err
+				})
+				return record.ToldRow(told, former, record.AudienceHolder, "").Took(record.DesignStepSpec)
+			}
+			if version, known := took(former); !known || version != 9 {
+				t.Fatalf("before takeover, the confirmed old prompt credited %d (known %v); want 9", version, known)
+			}
+			r.inTx(func(ctx context.Context, tx pgx.Tx) error {
+				runs, err := r.records.OpenRuns(ctx, tx, []string{former})
+				if err != nil {
+					return err
+				}
+				if len(runs) == 0 {
+					t.Fatal("the former worker has no run to finish")
+				}
+				for _, run := range runs {
+					if _, _, err := r.records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+						return err
+					}
+				}
+				_, err = r.engine.TakeOver(ctx, tx, record.TakeIn{
+					Issue: former, Tree: receiving, Parent: receiving, Issues: []string{former},
+					Operation: "e4084899-517a-453f-b055-79adfee05508",
+				}, mustClaimToken(t, receiving, claim.RoleArchitect), []intake.DispatchIssue{
+					{Key: former, Parent: receiving, Status: "in_progress", Seq: 2},
+				})
+				return err
+			})
+			if issue := readIssue(t, r.pool, former); issue.Tree != receiving || issue.Generation != 1 {
+				t.Fatalf("the finished run did not join %s at generation 1: %+v", receiving, issue)
+			}
+			if version, known := took(receiving); known {
+				t.Errorf("after the join, the receiving ledger takes version %d before the old result; want no credit", version)
+			}
+			if err := claims.MarkDeliveryRan(r.ctx, token, delivery); err != nil {
+				t.Fatalf("record the old prompt's late result: %v", err)
+			}
+			if version, known := took(receiving); known {
+				t.Errorf("after the old result, the receiving ledger takes version %d; want no credit", version)
+			}
+		})
+	}
 }
 
 func TestNewIssuesPublishTheirTreeGate(t *testing.T) {

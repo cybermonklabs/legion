@@ -30,8 +30,8 @@ type adoption struct {
 // release owes the pass that promotes the line by the pass rule (Apply), as any other fact that
 // wrote records does, so a released child takes its slot and starts its first phase in the owed
 // pass. It reports no slot, since it releases none itself.
-// A child already recorded in fact.Tree needs nothing, and a member of another child's queued tree
-// joins with that child.
+// A released child already governed by fact.Tree needs nothing, and a member of another child's
+// queued tree joins with that child.
 //
 // A released child that is a member of another tree joins by workflow's Engine.AdoptMember: a
 // member of a closed tree alone, which is C4 of dispatch://INFRA-3107 (the daemon starts no issue
@@ -60,9 +60,9 @@ func (a *operation) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.Ch
 		if err != nil {
 			return nil, nil, fmt.Errorf("read released child %s: %w", child.Issue, err)
 		}
-		if stored != nil && stored.Tree != fact.Tree {
+		if stored != nil && stored.LifecycleTree() != fact.Tree {
 			outside = append(outside, adoption{issue: *stored, child: child,
-				member: !claim.IsTreeRoot(stored.Key, stored.Tree)})
+				member: !claim.IsTreeRoot(stored.Key, stored.LifecycleTree())})
 		}
 	}
 	// The tree's root, its liveness and the project's slot rows are read once for every child the
@@ -99,7 +99,8 @@ func (a *operation) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.Ch
 	carried := make(map[string]bool)
 	var joining []adoption
 	for _, child := range outside {
-		if child.member && queued[child.issue.Tree] {
+		governing := child.issue.LifecycleTree()
+		if child.member && queued[governing] {
 			continue
 		}
 		refusal, err := a.engine.AdoptionRefusal(ctx, tx, child.issue, fact.Tree)
@@ -124,11 +125,18 @@ func (a *operation) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.Ch
 				if !holds {
 					continue
 				}
-				why := fmt.Sprintf("it holds admission slot %d in the tree of %s", slot.Index, child.issue.Tree)
+				why := fmt.Sprintf("it holds admission slot %d in the tree of %s", slot.Index, governing)
 				if moved.Key != child.issue.Key {
-					why = fmt.Sprintf("%s, beneath it, holds admission slot %d in the tree of %s", moved.Key, slot.Index, child.issue.Tree)
+					why = fmt.Sprintf("%s, beneath it, holds admission slot %d in the tree of %s", moved.Key, slot.Index, governing)
 				}
 				return nil, intake.ChildNotAdoptable(child.issue.Key, fact.Tree, why), nil
+			}
+			refusal, err := a.engine.AdoptionManagerRefusal(ctx, tx, fact.Tree, moving[1:]...)
+			if err != nil {
+				return nil, nil, fmt.Errorf("read the managers of the records carried with %s: %w", child.issue.Key, err)
+			}
+			if refusal != nil {
+				return nil, refusal, nil
 			}
 			for _, moved := range moving[1:] {
 				carried[moved.Key] = true
@@ -209,7 +217,7 @@ func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHold
 			if facts.TakingIn[issue.Key] != "" {
 				continue
 			}
-			if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Status != "todo" || issue.Parent == nil {
+			if !claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) || issue.Status != "todo" || issue.Parent == nil {
 				continue
 			}
 			queued = append(queued, issue)
@@ -230,7 +238,7 @@ func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHold
 			if !ok {
 				continue
 			}
-			target, ok := recorded[parent.Tree]
+			target, ok := recorded[parent.LifecycleTree()]
 			if !ok || target.Key == issue.Key || respectHolds && (a.held(issue.Key) || a.held(target.Key)) {
 				continue
 			}

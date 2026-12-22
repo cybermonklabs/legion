@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // countingRecords counts what a route reads of the records: the issues it reads one at a time
@@ -156,4 +158,44 @@ func TestRerunChildBeforeTheDaemonTookTheBacklogSaysToWait(t *testing.T) {
 			t.Fatalf("Dispatch writes = %v, want %v", statuses.writes, want)
 		}
 	})
+}
+
+func TestRerunChildUsesTheUnjoinedFormerRootsGoverningLinger(t *testing.T) {
+	for _, receiverLingers := range []bool{true, false} {
+		name := "the receiving tree lingers"
+		if !receiverLingers {
+			name = "only the physical tree lingers"
+		}
+		t.Run(name, func(t *testing.T) {
+			h, statuses, architect, before := rerunHarness(t)
+			setIssueColumns(t, h, statusChild, "tree = key")
+			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				return record.NewStore().PutIssueManager(ctx, tx, statusChild, record.Manager{
+					Tree: statusRoot, ManagedAway: true, Operation: "3ae6dd72-0c24-4408-b826-fc10ba2f3d93",
+				})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			stop := statusRoot
+			if !receiverLingers {
+				stop = statusChild
+			}
+			setIssueColumns(t, h, stop, "linger_until = $2", time.Now().Add(time.Hour))
+			statuses.writes = nil
+			answer := h.request(http.MethodPost, "/legion/v1/children/rerun",
+				map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil)
+			if receiverLingers {
+				if reason := refused(t, answer, http.StatusConflict, "TREE_LINGERING"); !strings.Contains(reason, "the tree "+statusRoot+" is lingering") {
+					t.Errorf("the refusal should name the governing root: %q", reason)
+				}
+				if len(statuses.writes) != 0 || recordedChild(t, h, statusChild).Generation != before.Generation {
+					t.Fatalf("the refused rerun wrote %v or changed the member's generation", statuses.writes)
+				}
+				return
+			}
+			if answer.Code != http.StatusOK || len(statuses.writes) != 1 || statuses.writes[0].issue != statusChild || statuses.writes[0].status != "todo" {
+				t.Fatalf("rerun under the running receiver = %d %s; writes %+v", answer.Code, answer.Body, statuses.writes)
+			}
+		})
+	}
 }

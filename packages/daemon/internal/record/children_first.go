@@ -37,11 +37,12 @@ func ChildrenFirstCandidates(issues []Issue, gates map[string]TreeGate) []string
 		// workflow is no part of a live read at all — its phase is done and its status is not
 		// todo (Store.LiveIssues) — so an unrecorded root is a tree that has gone, and reading
 		// the zero record's linger would answer false for exactly the case this test is for.
-		root, recorded := byKey[issue.Tree]
+		tree := issue.LifecycleTree()
+		root, recorded := byKey[tree]
 		if issue.Phase != phase.Admitted || !InWorkflow(issue) || !recorded || root.Lingers() {
 			continue
 		}
-		if !gates[issue.Tree].Open() {
+		if !gates[tree].Open() {
 			continue
 		}
 		keys = append(keys, issue.Key)
@@ -262,7 +263,7 @@ func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 	if recorded != nil && recorded.Phase == phase.Verifying {
 		return false
 	}
-	if recorded != nil && (recorded.HandedOverFrom != "" || claim.IsTreeRoot(recorded.Key, recorded.Tree)) {
+	if recorded != nil && (recorded.HandedOverFrom != "" || claim.IsTreeRoot(recorded.Key, recorded.LifecycleTree())) {
 		return InWorkflow(*recorded)
 	}
 	if recorded != nil && recorded.Status == DoneStatus && child.Seq > 0 {
@@ -310,7 +311,7 @@ func closedByRecord(row DispatchIssueRow, child *Issue) bool {
 // applied, or an exact identity proves the issue's own stale next-change todo (keepStaleTodo).
 func ClosedMemberTodo(recorded Issue, status string, seq int64) bool {
 	return status == "todo" && recorded.Status == DoneStatus && recorded.HandedOverFrom == "" &&
-		!claim.IsTreeRoot(recorded.Key, recorded.Tree) && recorded.Behind(seq)
+		!claim.IsTreeRoot(recorded.Key, recorded.LifecycleTree()) && recorded.Behind(seq)
 }
 
 // childWaits is the children-first judgement of one admission pass: for each parent of children,

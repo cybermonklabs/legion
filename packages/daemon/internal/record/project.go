@@ -923,29 +923,26 @@ type OpenChild struct {
 	Cycle    string
 }
 
-// treeRoots is the key of every tree root among issues, which is what a read of the trees of a
-// whole pass is keyed by: their lifecycles and their design gates alike.
+// treeRoots is the key of every lifecycle root among issues. A bulk pass uses these keys for
+// both the lifecycles and their design gates.
 func treeRoots(issues []Issue) []string {
 	roots := make([]string, 0, len(issues))
 	for _, issue := range issues {
-		if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		if claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) {
 			roots = append(roots, issue.Key)
 		}
 	}
 	return roots
 }
 
-// ReadLifecycles is the lifecycle of each tree root among issues, by root key, in one read
-// whatever the number of trees: ReadLineFacts's first read, and the whole of what a judgement
-// that asks only whether a tree runs needs (workflow.Stranded). project is the Dispatch project
-// key; the lifecycles are keyed by the claim project token the tree_lifecycles table uses
-// (claim.ProjectToken), which is derived here so no caller has to remember the difference.
-func ReadLifecycles(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue) (map[string]treelifecycle.Lifecycle, error) {
+// ReadLifecycles reads the supplied root keys in one batch. project is the Dispatch project
+// key; tree_lifecycles uses its claim project token.
+func ReadLifecycles(ctx context.Context, tx pgx.Tx, store Store, project string, roots []string) (map[string]treelifecycle.Lifecycle, error) {
 	token, err := claim.ProjectToken(project)
 	if err != nil {
 		return nil, err
 	}
-	return store.TreeLifecycles(ctx, tx, token, treeRoots(issues))
+	return store.TreeLifecycles(ctx, tx, token, roots)
 }
 
 // ReadParents is the record of each issue on a parent chain above issues that issues itself
@@ -1051,19 +1048,14 @@ func ReadIssuesAndTreeRoots(ctx context.Context, tx pgx.Tx, store Store, project
 // are the design-gate steps the deployment gates (config.Gates.Steps), the empty list gating
 // none, and every entry carries them, because the gate is the list and not a row.
 //
-// It covers the roots among issues and no other: a pass that classifies the members of trees
-// its own records leave out reads those roots' gates as well (ReadLineFacts), and a reader that
-// asks about the roots in hand — the boot's catch-up of the trees a wait can move (the daemon's
-// rootGates), the running roots (ReadRunningRoots) — asks about these.
+// It covers only the lifecycle roots among issues, as needed by the boot's gate catch-up.
+// ReadLineFacts also reads gates for roots missing from the pass's issue records.
 func ReadTreeGates(ctx context.Context, tx pgx.Tx, store Store, issues []Issue, steps []DesignStep) (map[string]TreeGate, error) {
 	return gatesOf(ctx, tx, store, treeRoots(issues), steps)
 }
 
-// gatesOf is the design gate of each of roots, by root key, in one read whatever their number:
-// the body ReadTreeGates and ReadLineFacts are written over, so that a root's gate is built
-// alike wherever the key came from. roots carries no key twice,
-// which neither caller can hand it: the roots among a pass's own issues are issue keys, and the
-// roots a pass's records leave out are keyed by the trees those issues leave unrooted.
+// gatesOf reads the supplied roots' design gates in one batch. Callers pass unique keys:
+// roots in the issue records and roots missing from them are disjoint.
 func gatesOf(ctx context.Context, tx pgx.Tx, store Store, roots []string, steps []DesignStep) (map[string]TreeGate, error) {
 	rows, err := store.Gates(ctx, tx, roots)
 	if err != nil {
@@ -1100,7 +1092,8 @@ func gatesOf(ctx context.Context, tx pgx.Tx, store Store, roots []string, steps 
 // word. Read over both, one issue reads one word wherever it is read (C1 of
 // dispatch://INFRA-3107). It costs no further read: the keys join one Gates call.
 func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep) (LineFacts, error) {
-	lifecycles, err := ReadLifecycles(ctx, tx, store, project, issues)
+	rootKeys := treeRoots(issues)
+	lifecycles, err := ReadLifecycles(ctx, tx, store, project, rootKeys)
 	if err != nil {
 		return LineFacts{}, err
 	}
@@ -1112,7 +1105,7 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	if err != nil {
 		return LineFacts{}, err
 	}
-	gates, err := gatesOf(ctx, tx, store, append(treeRoots(issues), slices.Sorted(maps.Keys(roots))...), steps)
+	gates, err := gatesOf(ctx, tx, store, append(rootKeys, slices.Sorted(maps.Keys(roots))...), steps)
 	if err != nil {
 		return LineFacts{}, err
 	}
@@ -1738,14 +1731,15 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		if facts.TakingIn[issue.Key] != "" {
 			continue
 		}
-		if issue.Answered() {
+		tree := issue.LifecycleTree()
+		if claim.IsTreeRoot(issue.Key, tree) && issue.Answered() {
 			// An answered root belongs to this part whether or not its tree lifecycle still
 			// stands open, and whether or not it holds a slot row: its wait kept that row
 			// (KeepsSlot), and its place is the moment its work came back, which is its answer
 			// or, when a person's approval opened its gate later than that, the approval.
 			_, holds := slotted[issue.Key]
 			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineAnswered, Holds: holds},
-				at: later(*issue.Awaiting.AnsweredAt, facts.Gates[issue.Tree].OpenedAt())})
+				at: later(*issue.Awaiting.AnsweredAt, facts.Gates[tree].OpenedAt())})
 			continue
 		}
 		// A root whose tree is not open yet is in the second part whatever rows it owes: its
@@ -1773,7 +1767,6 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		// past — a run that ended before its slot came, whose row the repair pass finishes
 		// (admit's finishFencedStarts) — waits for nothing and must not take a slot from an issue
 		// that does.
-		tree := issue.LifecycleTree()
 		root, recorded := byKey[tree]
 		_, running := live[tree]
 		if !recorded || !facts.NeedsSlot(issue, root, running) {
@@ -1897,8 +1890,9 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 	// byRank compares returned work for LineReturnedByRank: by the board rank of the tree root
 	// first, then by the issue's own rank within its tree.
 	byRank := func(left, right Issue) bool {
-		if left.Tree != right.Tree {
-			return RankLess(byKey[left.Tree], byKey[right.Tree])
+		leftTree, rightTree := left.LifecycleTree(), right.LifecycleTree()
+		if leftTree != rightTree {
+			return RankLess(byKey[leftTree], byKey[rightTree])
 		}
 		return RankLess(left, right)
 	}
@@ -2200,7 +2194,7 @@ func TreeRuns(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool
 // root's tree lifecycle and its design gate, and asks the one rule. steps are the design-gate
 // steps the deployment gates.
 func TreeRunning(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps []DesignStep) (bool, error) {
-	if !claim.IsTreeRoot(root.Key, root.Tree) || root.Lingers() {
+	if !claim.IsTreeRoot(root.Key, root.LifecycleTree()) || root.Lingers() {
 		return false, nil
 	}
 	lifecycle, gate, err := RootFacts(ctx, store, tx, root, steps)
@@ -2249,11 +2243,12 @@ func RunningRoots(issues []Issue, facts LineFacts) map[string]struct{} {
 // the one rule. project is the Dispatch project key and steps the design-gate steps the
 // deployment gates.
 func ReadRunningRoots(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep) (map[string]struct{}, error) {
-	lifecycles, err := ReadLifecycles(ctx, tx, store, project, issues)
+	roots := treeRoots(issues)
+	lifecycles, err := ReadLifecycles(ctx, tx, store, project, roots)
 	if err != nil {
 		return nil, err
 	}
-	gates, err := ReadTreeGates(ctx, tx, store, issues, steps)
+	gates, err := gatesOf(ctx, tx, store, roots, steps)
 	if err != nil {
 		return nil, err
 	}

@@ -91,6 +91,64 @@ func recordedRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	return *issue
 }
 
+func TestFormerRootAskEventsCannotDeclareOrSettleAnIndependentWait(t *testing.T) {
+	t.Parallel()
+	const receiver = "LEGION-210"
+	pool, apply := askRig(t)
+	governor := askRoot()
+	governor.Key, governor.Tree = receiver, receiver
+	seedIssue(t, pool, governor)
+	root := awaitingRoot(3)
+	root.Parent = new(receiver)
+	seedAt(t, pool, root, phase.AwaitingPerson)
+	seedQuestion(t, pool, "ask-q", 4)
+	before := mirroredAsk(t, pool, "ask-q")
+	if before == nil || !before.Open || !before.ByTree {
+		t.Fatalf("missing open question of the former root's tree: %+v", before)
+	}
+	seedWaitManager(t, pool, root.Key, receiver, true)
+
+	apply("opened", intake.DispatchAskOpened{Key: root.Key, Ask: "ask-new", Kind: record.AskQuestion, AuthorSession: askArchitect.ID, Mark: askSeq(7)})
+	if got := declaredSeq(t, pool); got != 0 {
+		t.Errorf("the old tree session declared a hand-back at %d; want no independent wait", got)
+	}
+	apply("answered", intake.DispatchAskClosed{Key: root.Key, Ask: "ask-q", Kind: record.AskQuestion, State: "answered", Actor: askPerson, Mark: askSeq(8)})
+	if wait := recordedRoot(t, pool).Awaiting; wait == nil || wait.AnsweredAt != nil || wait.Ask != "ask-q" {
+		t.Errorf("former root's stored wait = %+v; want the original wait unchanged", wait)
+	}
+	if after := mirroredAsk(t, pool, "ask-q"); after == nil || *after != *before {
+		t.Errorf("old ask mirror = %+v, want it kept as recorded: %+v", after, before)
+	}
+	if got := storedIssue(t, pool, receiver); got.DeclaredSeq != 0 || got.Awaiting != nil {
+		t.Fatalf("old ask events changed the receiving root's wait: declaration %d, wait %+v", got.DeclaredSeq, got.Awaiting)
+	}
+}
+
+func TestAKeptParentRootAttributesAskEventsToItsPhysicalTree(t *testing.T) {
+	t.Parallel()
+	const receiver = "LEGION-210"
+	pool, apply := askRig(t)
+	governor := askRoot()
+	governor.Key, governor.Tree = receiver, receiver
+	seedIssue(t, pool, governor)
+	const root = "LEGION-208"
+	seedWaitManager(t, pool, root, receiver, false)
+
+	apply("opened", intake.DispatchAskOpened{Key: root, Ask: "ask-q", Kind: record.AskQuestion, AuthorSession: askArchitect.ID, Mark: askSeq(5)})
+	if got := mirroredAsk(t, pool, "ask-q"); got == nil || !got.ByTree || declaredSeq(t, pool) != 5 {
+		t.Fatalf("opening by the physical tree session was not recorded as its hand-back: %+v", got)
+	}
+	apply("to-agent", intake.DispatchAskReply{Key: root, Ask: "ask-q", WaitingOn: "agent", Actor: askPerson, Mark: askSeq(6)})
+	apply("to-person", intake.DispatchAskReply{Key: root, Ask: "ask-q", WaitingOn: "human", Actor: askArchitect, Mark: askSeq(7)})
+	if got := declaredSeq(t, pool); got != 7 {
+		t.Fatalf("physical tree session's reply last declared at %d, want sequence 7", got)
+	}
+	apply("closed", intake.DispatchAskClosed{Key: root, Ask: "ask-q", State: "resolved", Actor: askArchitect, Mark: askSeq(8)})
+	if got := mirroredAsk(t, pool, "ask-q"); got == nil || got.Open || got.ClosedBy != record.ClosedByTree {
+		t.Fatalf("closure by the physical tree session was not attributed to that tree: %+v", got)
+	}
+}
+
 // An ask's events are mirrored whatever order they arrive in: its kind and whether the root's tree
 // opened it are kept from its opening, the person's act on it from every event that carries one,
 // its state and its newest close are the close's, and its turn is the newest turn any event gave

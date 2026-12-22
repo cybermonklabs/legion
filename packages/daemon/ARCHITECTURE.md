@@ -73,6 +73,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   An architect moves phases too, through `sign_off`, `retry_or_escalate`, `release_children`, `rerun_child`, `close_root` and, from accepting, `request_backward_move`; so do a person's Dispatch status write and the controller's `set_status`, and the workflow acts on GitHub's review and merge events.
 
 - A Dispatch status write by a tree session, or by any other session on a running root, is set back, apart from an owning architect's narrow exceptions on its own children (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`); a person's write and the daemon's own take effect.
+  The daemon uses the managing root for that authority check, so a former root cannot bypass verification by keeping its old environment.
 
 - Only an architect grant may `release_children`, `take_in`, `rerun_child`, `sign_off` or `close_root`; the first three require the architect to own the part of the tree where they act.
   Only an architect who currently manages the issue may `acknowledge_takeover`.
@@ -81,10 +82,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   On success, a new generation fences the old start, and the child waits for the plan its new tree selects.
   A takeover instead transfers management of the existing workflow and changes its parent only when requested.
   Only the new manager can act as owner, and the generation, plan, branches and running workers stay in place.
-  A changed parent puts the issue under the receiving tree's stop, linger and close immediately.
+  A changed parent immediately puts the issue under the receiving tree's stop, linger and close, and that tree also governs release eligibility, Dispatch status repair and delivery of decisions on the issue's asks.
   A takeover that keeps the parent keeps its existing lifecycle until the environment joins.
   The environment joins a running receiving tree once the transferred work has no open worker run.
-  The former tree retires its own claims when it closes but retains its environment until the transferred work leaves it.
+  The former tree retires its own claims when it closes.
+  It keeps the environment until the transferred work joins the receiving tree or the receiving tree's linger ends and nothing still needs the old environment.
   A live manager must acknowledge the exact takeover terms before the transfer.
 
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.

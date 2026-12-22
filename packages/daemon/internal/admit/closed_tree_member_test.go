@@ -10,10 +10,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // The tree a release here takes a member out of and the tree that takes it: closedTree's root is
@@ -481,4 +483,157 @@ func TestAParkedTreesMemberIsAdoptedWithTheRecordsBeneathIt(t *testing.T) {
 		t.Fatalf("Dispatch writes after the release = %d, want none: the adoption writes the record alone", writes)
 	}
 	assertHeld(t, pool, admission, record.HeldTreeParked, sibling)
+}
+
+func TestAReleaseRespectsTheGoverningTreeOfATakenOverMember(t *testing.T) {
+	t.Parallel()
+	const old, manager, member, taker, generation = "LEGION-810", "LEGION-811", "LEGION-812", "LEGION-813", 4
+	for _, tc := range []struct {
+		name, oldStatus, managerStatus, destination string
+		at                                          phase.Phase
+		refuse, adopt, worker                       bool
+	}{
+		{"old tree parked but the manager runs", "backlog", "in_progress", taker, phase.Implementing, true, false, true},
+		{"both trees run", "in_progress", "in_progress", taker, phase.Implementing, true, false, true},
+		{"the former tree releases it", "in_progress", "in_progress", old, phase.Implementing, true, false, true},
+		{"the managing tree already has it", "backlog", "in_progress", manager, phase.Implementing, false, false, true},
+		{"the governing tree is parked", "in_progress", "backlog", taker, phase.Implementing, false, true, false},
+		{"the governing tree is closed and the member never ran", "in_progress", "done", taker, phase.Admitted, false, true, false},
+		{"the governing tree is closed and the member already ran", "backlog", "done", taker, phase.Implementing, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := quiet(t, 3)
+			seedOpenTree(t, pool, taker)
+			for _, root := range []struct{ key, status string }{{old, tc.oldStatus}, {manager, tc.managerStatus}} {
+				if root.status == "in_progress" {
+					seedOpenTree(t, pool, root.key)
+					continue
+				}
+				stopped := closedRoot(root.key, 1)
+				stopped.Status, stopped.DispatchStatus = root.status, root.status
+				putIssue(t, pool, stopped)
+			}
+			// The release carries the new parent seen in Dispatch, which can be newer than
+			// the local parent. Neither that edit nor the parent's architect owns the old run.
+			stored := treeMember(member, old, manager, "F", generation)
+			stored.Phase = tc.at
+			if tc.at == phase.Implementing {
+				stored.Status, stored.DispatchStatus = "in_progress", "in_progress"
+			}
+			putIssue(t, pool, stored)
+			inTx(t, pool, func(tx pgx.Tx) {
+				if err := record.NewStore().PutIssueManager(t.Context(), tx, member, record.Manager{
+					Tree: manager, ManagedAway: true, Operation: "9b82c462-792f-4e90-b1d7-ab28498b0d79",
+				}); err != nil {
+					t.Fatal(err)
+				}
+			})
+			var worker claim.Token
+			if tc.worker {
+				worker = putWorkerClaim(t, pool, old, member, claim.RoleImplementer, generation, supervise.StateWorking, "")
+			}
+			before := issue(t, pool, member)
+
+			refusal := releaseInto(t, pool, admission, "release-managed-member", tc.destination,
+				intake.AdoptedChild{Issue: member, Parent: tc.destination, Status: stored.DispatchStatus, Seq: 2})
+			if tc.refuse {
+				want := member + " runs in the tree of " + manager + ", not " + tc.destination
+				if refusal == nil || refusal.Code != "CHILD_IN_OTHER_TREE" || refusal.Message != want {
+					t.Errorf("release refusal = %+v, want CHILD_IN_OTHER_TREE: %s", refusal, want)
+				}
+			} else if refusal != nil {
+				t.Errorf("release refused: %+v", refusal)
+			}
+			got := issue(t, pool, member)
+			if tc.adopt {
+				if got.Tree != taker || got.Generation != generation+1 || got.ManagedAway || got.Managing != "" {
+					t.Errorf("adopted issue = %+v, want tree %s at generation %d without the old manager", got, taker, generation+1)
+				}
+				return
+			}
+			if !reflect.DeepEqual(got, before) {
+				t.Errorf("release changed the member from %+v to %+v", before, got)
+			}
+			if tc.worker {
+				project, err := claim.ProjectToken(testProject)
+				if err != nil {
+					t.Fatal(err)
+				}
+				running, found, err := claimStore(t, pool).ClaimOfProject(t.Context(), project, worker)
+				if err != nil || !found || running.Tree != old || running.Session != "ses_worker" ||
+					running.ServingGeneration != generation || running.State != supervise.StateWorking {
+					t.Errorf("worker = %+v, found %t, error %v; want its old tree, session, generation and state", running, found, err)
+				}
+			}
+			for _, row := range effects(t, pool) {
+				if stop, ok := row.payload.(record.SuperviseRequest); ok && row.issue == member && stop.Op == "suspend" {
+					t.Errorf("release queued a stop for the retained worker: %+v", stop)
+				}
+			}
+		})
+	}
+}
+
+func TestAReleaseDoesNotReplaceALiveManagerThatKeptTheParent(t *testing.T) {
+	t.Parallel()
+	const old, manager, member, descendant, taker = "LEGION-820", "LEGION-821", "LEGION-822", "LEGION-823", "LEGION-824"
+	for _, tc := range []struct {
+		name    string
+		managed string
+		state   supervise.ClaimState
+		live    bool
+	}{
+		{"live manager of the named child", member, supervise.StateReady, true},
+		{"live manager of a child carried with it", descendant, supervise.StateReady, true},
+		{"failed manager", member, supervise.StateFailed, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := quiet(t, 3)
+			seedOpenTree(t, pool, taker)
+			seedOpenTree(t, pool, manager)
+			parked := closedRoot(old, 3)
+			parked.Status, parked.DispatchStatus = "backlog", "backlog"
+			putIssue(t, pool, parked)
+			for _, pair := range []struct{ key, parent string }{{member, old}, {descendant, member}} {
+				child := treeMember(pair.key, old, pair.parent, "F", 4)
+				child.Phase, child.Status, child.DispatchStatus = phase.Implementing, "in_progress", "in_progress"
+				putIssue(t, pool, child)
+			}
+			putWorkerClaim(t, pool, manager, manager, claim.RoleArchitect, 1, tc.state, "")
+			inTx(t, pool, func(tx pgx.Tx) {
+				if err := record.NewStore().PutIssueManager(t.Context(), tx, tc.managed, record.Manager{
+					Tree: manager, Operation: "492c7139-01fd-4565-b1c2-71447d9c7974",
+				}); err != nil {
+					t.Fatal(err)
+				}
+			})
+			before := snapshot(t, pool, member, descendant)
+			if got := before[tc.managed]; got.ManagingTree() != manager || got.LifecycleTree() != old {
+				t.Fatalf("fixture has manager %s and lifecycle %s; want %s and %s", got.ManagingTree(), got.LifecycleTree(), manager, old)
+			}
+
+			refusal := releaseInto(t, pool, admission, "release-with-kept-parent", taker,
+				intake.AdoptedChild{Issue: member, Parent: taker, Status: "in_progress", Seq: 2})
+			if tc.live {
+				if refusal == nil || refusal.Code != "CHILD_IN_OTHER_TREE" ||
+					!strings.Contains(refusal.Message, tc.managed) || !strings.Contains(refusal.Message, manager) {
+					t.Errorf("release refusal = %+v, want CHILD_IN_OTHER_TREE naming %s and its live manager's tree %s", refusal, tc.managed, manager)
+				}
+				if got := snapshot(t, pool, member, descendant); !reflect.DeepEqual(got, before) {
+					t.Errorf("refused release changed the generation, manager or placement of its members: before %+v, after %+v", before, got)
+				}
+				return
+			}
+			if refusal != nil {
+				t.Fatalf("release of a parked tree's member with no live manager was refused: %+v", refusal)
+			}
+			for _, k := range []string{member, descendant} {
+				if got := issue(t, pool, k); got.Tree != taker || got.ManagingTree() != taker || got.Generation != 5 {
+					t.Errorf("%s stands in %s under manager %s at generation %d, want %s at generation 5", k, got.Tree, got.ManagingTree(), got.Generation, taker)
+				}
+			}
+		})
+	}
 }

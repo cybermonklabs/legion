@@ -362,7 +362,9 @@ func TestAnAcceptingChildsOwnArchitectIsToldItsNewsAndTheRootsSummaryNamesIt(t *
 	if strings.Contains(summary, accepting) {
 		t.Fatalf("the root architect's task = %q, want no holder form of %s: its own architect holds it", summary, reconcileChild)
 	}
-	if want := []record.DeliveryNewsItem{newsItem(reconcileRoot, record.AudienceArchitect, record.DesignStepSpec, reconcileDoc, 4, 5)}; !reflect.DeepEqual(carried.Items, want) {
+	summaryItem := newsItem(reconcileRoot, record.AudienceArchitect, record.DesignStepSpec, reconcileDoc, 4, 5)
+	summaryItem.LifecycleTree = reconcileRoot
+	if want := []record.DeliveryNewsItem{summaryItem}; !reflect.DeepEqual(carried.Items, want) {
 		t.Fatalf("the root architect's task carries %+v, want its own item alone: %+v", carried.Items, want)
 	}
 	const prefix = "- LEGION-601, in accepting: "

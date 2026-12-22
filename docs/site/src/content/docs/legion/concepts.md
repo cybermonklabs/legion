@@ -183,8 +183,9 @@ A default-tip run names that actual commit, not a different final PR head requir
 Other-repository proof also needs the architect's assessment of freshness since the needed children closed and of any required deployment.
 The daemon also refuses a parent's acceptance while an issue beneath it is still in the workflow
 and not in `verifying`. An issue's close waits for every issue beneath it in the workflow, one in
-`verifying` included ([the close](#the-close)). A child's own architect starts with the child's
-first phase, so a child it files stops the child's phase in this way.
+`verifying` included ([the close](#the-close)).
+A child still managed by its own tree starts its architect with its first phase, so a child that architect files can stop the phase in this way.
+If a takeover transfers management before the working environment moves, the phase can start without restarting the former architect.
 
 ## Phase workers
 

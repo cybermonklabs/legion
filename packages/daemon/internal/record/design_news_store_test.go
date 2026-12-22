@@ -225,8 +225,8 @@ func TestAFillWritesOnlyTheVersionsTheToldRowDoesNotKnow(t *testing.T) {
 		var err error
 		settled, err = records.TreeTold(ctx, tx, root.Key)
 		must(t, err)
-		must(t, records.FillTold(ctx, tx, root.Key, AudienceHolder, "", map[DesignStep]int{DesignStepSpec: 2, DesignStepCriteria: 1}, at.Add(time.Hour)))
-		must(t, records.FillTold(ctx, tx, root.Key, AudienceArchitect, "", map[DesignStep]int{DesignStepSpec: 3}, at.Add(time.Hour)))
+		must(t, records.FillTold(ctx, tx, root.Key, root.Key, AudienceHolder, "", map[DesignStep]int{DesignStepSpec: 2, DesignStepCriteria: 1}, at.Add(time.Hour)))
+		must(t, records.FillTold(ctx, tx, root.Key, root.Key, AudienceArchitect, "", map[DesignStep]int{DesignStepSpec: 3}, at.Add(time.Hour)))
 		rows, err = records.TreeTold(ctx, tx, root.Key)
 		must(t, err)
 	})

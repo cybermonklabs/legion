@@ -165,6 +165,100 @@ func TestAStartComputedFromAnUnfinalCreditTellsThePairBeforeItOnceThatCreditIsGi
 	}
 }
 
+func TestTakenOverWorkerNewsIsRenderedAndCreditedInItsGoverningTree(t *testing.T) {
+	t.Parallel()
+	const former, oldDoc = "LEGION-603", "old-spec"
+	for _, tc := range []struct {
+		name       string
+		generation uint64
+	}{{"same tree generation", 1}, {"different tree generations", 2}} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newNewsReconcileRig(t)
+			receiving := *readIssue(t, r.pool, reconcileRoot)
+			receiving.Generation, receiving.TreeGeneration = tc.generation, tc.generation
+			putOutboxIssue(t, r.pool, r.records, receiving)
+			moved := record.Issue{Key: former, Tree: former, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: "LEGION", Title: "former root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
+			putOutboxIssue(t, r.pool, r.records, moved)
+			openTree(t, r.pool, "LEGION", former)
+			putOutboxGate(t, r.pool, r.records, record.DesignGate{Issue: former, ArtifactID: oldDoc, LatestVersion: 4, ApprovedVersion: new(4)})
+			r.told(former, record.AudienceHolder, 3)
+			r.record(record.VersionPair{ArtifactID: oldDoc, From: 3, To: 4}, "")
+			r.record(record.VersionPair{ArtifactID: reconcileDoc, From: 3, To: 5}, "")
+			token := r.holder(former, claim.RoleImplementer, supervise.StateIdle, "", 1)
+			r.inTx(func(tx pgx.Tx) error {
+				_, err := tx.Exec(r.ctx, `update claims set tree = $1 where token = $2`, former, string(token))
+				return err
+			})
+			claims := outboxTreeStore(t, r.pool)
+			held, found, err := claims.ReadClaim(r.ctx, token)
+			if err != nil || !found || held.Tree != former {
+				t.Fatalf("read the worker's old-environment claim: %+v, found %v, %v", held, found, err)
+			}
+			oldNews, err := json.Marshal(record.DeliveryNews{Task: "Implement the plan.", Items: []record.DeliveryNewsItem{
+				newsItem(former, record.AudienceHolder, record.DesignStepSpec, oldDoc, 3, 4),
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := time.Now().UTC()
+			old := supervise.Delivery{ID: "outbox:1", Task: "Implement the plan.", Phase: phase.Implementing, Generation: 1,
+				QueuedAt: at, News: oldNews, Carried: oldNews, ConfirmedAt: at}
+			if err := claims.PutDelivery(r.ctx, token, old); err != nil {
+				t.Fatalf("confirm news of the old gate before takeover: %v", err)
+			}
+			took := func(tree string) int {
+				t.Helper()
+				var rows []record.DesignTold
+				r.inTx(func(tx pgx.Tx) error {
+					var err error
+					rows, err = r.records.TreeTold(r.ctx, tx, tree)
+					return err
+				})
+				version, _ := record.ToldRow(rows, former, record.AudienceHolder, "").Took(record.DesignStepSpec)
+				return version
+			}
+			if version := took(former); version != 4 {
+				t.Fatalf("old news credited version %d before takeover; want 4", version)
+			}
+			r.inTx(func(tx pgx.Tx) error {
+				_, err := tx.Exec(r.ctx, `update issues set parent = $1 where key = $2`, reconcileRoot, former)
+				return err
+			})
+			putTakeoverTestManager(t, r.pool, r.records, former, record.Manager{
+				Tree: reconcileRoot, ManagedAway: true, Operation: "132be10e-8cdb-4d76-9799-06eb97939035",
+			})
+			if version := took(reconcileRoot); version != 0 {
+				t.Errorf("the receiving tree credits version %d immediately after takeover; want no credit from the old gate", version)
+			}
+			r.told(former, record.AudienceHolder, 3)
+			started, err := r.runner.newsForStart(r.ctx, *readIssue(t, r.pool, former), record.SuperviseRequest{
+				Op: "start", Tree: former, Role: claim.RoleImplementer, Phase: phase.Implementing, Generation: 1, News: true,
+			}, token)
+			if err != nil || !started.says || !strings.Contains(started.task, reconcileDoc) || strings.Contains(started.task, oldDoc) {
+				t.Fatalf("worker's start = %q, %v; want only news of %s", started.task, err, reconcileDoc)
+			}
+			sender := &workflowRuntime{pool: r.pool, records: r.records, gatedSteps: r.runner.gatedSteps,
+				dispatchProject: "LEGION", log: quietLogger()}
+			current := supervise.Delivery{ID: "outbox:2", Task: started.task, Phase: phase.Implementing, Generation: 1, News: started.news, NewsOnly: true}
+			current.Task, current.News, err = sender.designNews(r.ctx, held, current)
+			if err != nil || !strings.Contains(current.Task, reconcileDoc) || strings.Contains(current.Task, oldDoc) {
+				t.Fatalf("worker's send = %q, %v; want only news of %s", current.Task, err, reconcileDoc)
+			}
+			if err := claims.RetireDelivery(r.ctx, held, old.ID); err != nil {
+				t.Fatalf("retire the old task: %v", err)
+			}
+			current.QueuedAt, current.ConfirmedAt, current.Carried = at.Add(time.Second), at.Add(time.Second), current.News
+			if err := claims.PutDelivery(r.ctx, token, current); err != nil {
+				t.Fatalf("confirm news of the governing gate: %v", err)
+			}
+			if version := took(reconcileRoot); version != 5 {
+				t.Fatalf("confirmed receiving-tree news credits version %d; want 5", version)
+			}
+		})
+	}
+}
+
 // Trace (b), a raise past an unfinal credit. Task D1's confirmation credited version 4 of the spec
 // since version 3, and its turn's result has not come. Version 5 changed ask blocks alone
 // since version 4, so the reconcile raises the holder's row past that pair and sends nothing. D1 is

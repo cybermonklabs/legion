@@ -311,14 +311,14 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 		if issue == nil {
 			continue
 		}
-		tree, err := readNewsTree(ctx, tx, records, steps, trees, issue.Tree)
+		tree, err := readNewsTree(ctx, tx, records, steps, trees, issue.LifecycleTree())
 		if err != nil {
 			return newsAtSend{}, err
 		}
 		if tree == nil {
 			continue
 		}
-		if listener.audience == record.AudienceArchitect && tree.root.Lingers() {
+		if listener.audience == record.AudienceArchitect && (issue.Key != tree.root.Key || tree.root.Lingers()) {
 			continue
 		}
 		heard := newsListened{listener: listener, issue: *issue, tree: tree,
@@ -340,20 +340,20 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 				continue
 			}
 			generation, treeGeneration := newsRun(listener.audience, *issue, tree.root)
-			items[i] = inRun(rekeyed(item, heard.told), generation, treeGeneration)
+			items[i] = inRun(rekeyed(item, heard.told), tree.root.Key, generation, treeGeneration)
 			heard.items = append(heard.items, i)
 			// An item told by the unread history it carries asks the record nothing of it.
 			if items[i].From != nil || items[i].HistoryUnread == nil {
-				asks.add(issue.Tree, items[i].NewsItem())
+				asks.add(tree.root.Key, items[i].NewsItem())
 			}
 		}
 		heard.opening = heard.openingAtSend()
-		if listener.audience == record.AudienceArchitect && claim.IsTreeRoot(issue.Key, issue.Tree) {
+		if listener.audience == record.AudienceArchitect {
 			if heard.members, err = readTreeMembers(ctx, tx, records, steps, tree.claims); err != nil {
 				return newsAtSend{}, err
 			}
 			for _, member := range heard.members {
-				asks.add(issue.Tree, member.owed...)
+				asks.add(tree.root.Key, member.owed...)
 			}
 		}
 		listened = append(listened, heard)
@@ -374,7 +374,7 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 		if heard.listener.audience == record.AudienceHolder {
 			standing = heard.holder.Phase
 		}
-		news := workflow.News{Audience: heard.listener.audience, Tree: heard.issue.Tree, Issue: heard.issue.Key,
+		news := workflow.News{Audience: heard.listener.audience, Tree: heard.tree.root.Key, Issue: heard.issue.Key,
 			Phase: standing, Steps: steps, Gates: heard.tree.gates, OpeningOwed: heard.opening != nil}
 		if heard.listener.audience == record.AudienceHolder && standing == phase.Accepting {
 			if news.Back, err = moveBackOf(ctx, tx, records, heard.issue, heard.holder.Task); err != nil {
@@ -408,13 +408,13 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 			sent.kept.Items = append(sent.kept.Items, item)
 			was := carried.Items[i]
 			sent.rewritten = sent.rewritten || item.From != was.From || item.HistoryUnread != was.HistoryUnread ||
-				item.Generation != was.Generation || item.TreeGeneration != was.TreeGeneration
+				item.Generation != was.Generation || item.TreeGeneration != was.TreeGeneration || item.LifecycleTree != was.LifecycleTree
 		}
 	}
 	for _, heard := range listened {
 		for _, i := range heard.listener.items {
-			if !keep[i] && !slices.Contains(sent.dropped, heard.issue.Tree) {
-				sent.dropped = append(sent.dropped, heard.issue.Tree)
+			if tree := heard.tree.root.Key; !keep[i] && !slices.Contains(sent.dropped, tree) {
+				sent.dropped = append(sent.dropped, tree)
 			}
 		}
 	}
@@ -442,10 +442,11 @@ func (heard *newsListened) openingAtSend() *record.DeliveryOpening {
 	switch {
 	case open && heard.told.OpeningOwed:
 		return &record.DeliveryOpening{Issue: listener.issue, Audience: listener.audience, Agent: listener.agent, Seq: heard.told.Opening,
-			Generation: generation, TreeGeneration: treeGeneration}
+			Generation: generation, TreeGeneration: treeGeneration, LifecycleTree: heard.tree.root.Key}
 	case !open && listener.opening != nil:
 		closed := *listener.opening
 		closed.Closed, closed.Generation, closed.TreeGeneration = true, generation, treeGeneration
+		closed.LifecycleTree = heard.tree.root.Key
 		return &closed
 	}
 	return nil
@@ -469,7 +470,7 @@ func readNewsTree(ctx context.Context, tx pgx.Tx, records record.Store, steps []
 		return tree, nil
 	}
 	issue, err := records.Issue(ctx, tx, root)
-	if err != nil || issue == nil {
+	if err != nil || issue == nil || issue.Key != issue.LifecycleTree() {
 		trees[root] = nil
 		return nil, err
 	}
@@ -537,8 +538,8 @@ func rekeyed(item record.DeliveryNewsItem, told record.DesignTold) record.Delive
 // credit of the prompt that carries it counts only while the record still holds that run (the SQL
 // function design_news_current), so a send after a clear of a generation marks the item with the
 // next run, and tells that run what it is owed now.
-func inRun(item record.DeliveryNewsItem, generation, treeGeneration uint64) record.DeliveryNewsItem {
-	item.Generation, item.TreeGeneration = generation, treeGeneration
+func inRun(item record.DeliveryNewsItem, tree string, generation, treeGeneration uint64) record.DeliveryNewsItem {
+	item.Generation, item.TreeGeneration, item.LifecycleTree = generation, treeGeneration, tree
 	return item
 }
 
@@ -550,7 +551,7 @@ func inRun(item record.DeliveryNewsItem, generation, treeGeneration uint64) reco
 // counts nothing.
 func newsRun(audience record.DesignAudience, issue, root record.Issue) (generation, treeGeneration uint64) {
 	generation = issue.Generation
-	if audience == record.AudienceArchitect && claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if audience == record.AudienceArchitect && issue.Key == root.Key {
 		generation = issue.TreeRun()
 	}
 	return generation, root.TreeRun()
@@ -661,7 +662,7 @@ func readTreeMembers(ctx context.Context, tx pgx.Tx, records record.Store, steps
 	claims.Seed(&facts)
 	members := facts.Members
 	slices.SortStableFunc(members, func(a, b record.Issue) int {
-		return boolOrder(claim.IsTreeRoot(b.Key, b.Tree)) - boolOrder(claim.IsTreeRoot(a.Key, a.Tree))
+		return boolOrder(b.Key == claims.Root().Key) - boolOrder(a.Key == claims.Root().Key)
 	})
 	owed := record.OwedNews(facts)
 	told, err := readMemberClaims(ctx, tx, records, claims, owed)

@@ -363,7 +363,7 @@ func conflictNoticeRowDelivered(t *testing.T, pool *pgxpool.Pool, engine *Engine
 // and not the architect's (Walk.endingRole). The checker's pass then moves the task to the
 // linter's step before that row is delivered: the issue stays at step, the notice moves to the
 // linter, whose row the executor delivers, and the row addressed to the checker delivers nothing
-// (tellConfirmedConflict and ConflictNoticeAt, by conflictStepLeft). A rule that keys the notice by
+// (tellConfirmedConflict and ConflictNoticeAt, by conflictRecipientLeft). A rule keyed by
 // the phase alone leaves it with the checker, whose step has ended, and tells the linter nothing.
 func TestAConflictNoticeAtStepFollowsTheRunningStepsRole(t *testing.T) {
 	t.Parallel()
@@ -392,7 +392,7 @@ func TestAConflictNoticeAtStepFollowsTheRunningStepsRole(t *testing.T) {
 // tellConflictAgain), since the record names it the notice's owner still. That row delivers
 // nothing: the checker's step has ended. Nothing moved the row's addressee, so the record's own
 // match passes it (matchesConflictNotice), and only the fence's read of the running step's role
-// holds it back (ConflictNoticeAt, by conflictStepLeft). The control is the fence without that
+// holds it back (ConflictNoticeAt, by conflictRecipientLeft). The control is the fence without that
 // read, which delivers the row to the checker, whose step has ended.
 func TestAConflictNoticeAtStepWhoseAddresseeStaysDeliversNothingOnceItsStepEnds(t *testing.T) {
 	t.Parallel()

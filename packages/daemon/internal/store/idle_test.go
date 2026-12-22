@@ -584,7 +584,7 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 		{Key: stillLive, Tree: stillLive, Title: "a pod a live claim still holds", Phase: phase.Implementing, Status: "in_progress", Rank: "F"},
 		{Key: retroRoot, Tree: retroRoot, Title: "a lingering root whose child's retro after its close is open", Phase: phase.Done, Status: "done", Rank: "G",
 			LingerUntil: &soon},
-		{Key: retroOpen, Tree: retroRoot, Title: "a closed child whose retro after its close is open", Phase: phase.Done, Status: "done", Rank: "H"},
+		{Key: retroOpen, Tree: retroRoot, Parent: new(lingeringRoot), Title: "a closed child whose retro after its close is open", Phase: phase.Done, Status: "done", Rank: "H"},
 		{Key: retroEnded, Tree: retroEnded, Title: "an issue whose retro after its close ended over an hour ago", Phase: phase.Done, Status: "done", Rank: "I"},
 		{Key: retroJustDone, Tree: retroJustDone, Title: "a lingering root whose own retro after its close ended a minute ago", Phase: phase.Done, Status: "done",
 			Rank: "J", LingerUntil: &soon},
@@ -611,6 +611,15 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 		retroOpen, retroRoot, retroEnded, retroJustDone); err != nil {
 		t.Fatalf("seed the retros after a close: %v", err)
 	}
+	// The receiving root also has a stopped architect but no physical retro in its tree.
+	// Only the child's own pod and the old root's architect are eligible from this retro.
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutIssueManager(ctx, tx, retroOpen, record.Manager{
+			Tree: lingeringRoot, ManagedAway: true, Operation: "bc17d269-fb74-4b35-8400-4c44c1477268",
+		})
+	}); err != nil {
+		t.Fatalf("record the retro's issue in the receiving tree: %v", err)
+	}
 	if _, err := st.Pool().Exec(ctx, `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at) values
 		($1, 'LEGION', $4, 'acme/widgets', 310, 'a310', now(), now() + interval '336 hours'),
 		($2, 'LEGION', $4, 'acme/widgets', 311, 'a311', now(), now() + interval '336 hours'),
@@ -620,6 +629,7 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 		t.Fatalf("seed the open production checks: %v", err)
 	}
 	for _, c := range []supervise.Claim{
+		{Token: claim.Token("legion-legion-legion-300-architect"), Issue: lingeringRoot, Tree: lingeringRoot, Role: claim.RoleArchitect, State: supervise.StateSuspended},
 		{Token: claim.Token("legion-legion-legion-301-implementer"), Issue: unowned, Tree: unowned, Role: claim.RoleImplementer, State: supervise.StateFailed},
 		{Token: claim.Token("legion-legion-legion-301-tester"), Issue: unowned, Tree: unowned, Role: claim.RoleTester, State: supervise.StateSuspended},
 		{Token: claim.Token("legion-legion-legion-302-implementer"), Issue: underLinger, Tree: lingeringRoot, Role: claim.RoleImplementer, State: supervise.StateRetired},
@@ -646,6 +656,81 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 	}
 	if want := []string{unowned, retroRoot, retroOpen, retroJustDone, checkVerifying, checkClosed, checkParked}; !slices.Equal(candidates, want) {
 		t.Fatalf("the candidates = %v, want %v: the pod no claim owns under a tree the workflow still runs, the two pods an open retro after a close holds, the root whose own retro ended within the hour, and the verifying, closed and parked issues whose open check the gate counts", candidates, want)
+	}
+}
+
+// Candidate discovery must agree with the lifecycle standing the actual release reads, in both
+// directions. The pod and its generation remain in the old environment until the join.
+func TestIdleCleanupCandidatesFollowTheReceivingTree(t *testing.T) {
+	t.Parallel()
+	const old, receiver, working, left = "LEGION-300", "LEGION-301", "LEGION-302", "LEGION-303"
+	for _, tc := range []struct {
+		name         string
+		parked       string
+		unowned, end []string
+	}{
+		{"old_tree_parked", old, []string{working}, []string{left}},
+		{"receiving_tree_parked", receiver, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := migratedStore(t)
+			ctx := t.Context()
+			for _, seed := range []record.Issue{
+				{Key: old, Tree: old, Generation: 4, Phase: phase.Implementing, Status: "in_progress"},
+				{Key: receiver, Tree: receiver, Generation: 9, Phase: phase.Implementing, Status: "in_progress"},
+				{Key: working, Tree: old, Parent: new(receiver), Generation: 2, Phase: phase.Implementing, Status: "in_progress"},
+				{Key: left, Tree: old, Parent: new(receiver), Generation: 3, Phase: phase.Done, Status: "done"},
+			} {
+				seed.Project, seed.Title, seed.Rank, seed.LastDispatchSeq = "LEGION", seed.Key, seed.Key, 1
+				if seed.Key == tc.parked {
+					seed.Phase, seed.Status = phase.Done, "backlog"
+					seed.LingerUntil = new(time.Now().Add(time.Hour))
+				}
+				putRunIssue(t, st, seed)
+			}
+			if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				for _, key := range []string{working, left} {
+					if err := record.NewStore().PutIssueManager(ctx, tx, key, record.Manager{
+						Tree: receiver, ManagedAway: true, Operation: "bc17d269-fb74-4b35-8400-4c44c1477268",
+					}); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("record the takeover before the environment join: %v", err)
+			}
+			for i, key := range []string{working, left} {
+				token, err := claim.NewToken("legion", key, claim.RoleImplementer)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Issue: key, Tree: old,
+					TreeEpoch: 1, Generation: uint64(i + 2), Role: claim.RoleImplementer, State: supervise.StateFailed}); err != nil {
+					t.Fatal(err)
+				}
+				view := idleViewOf(t, st, key)
+				if view.Tree != old || view.Root.Generation != 4 {
+					t.Fatalf("the snapshot of %s names tree %s generation %d, want the physical tree %s at generation 4",
+						key, view.Tree, view.Root.Generation, old)
+				}
+			}
+
+			unowned, err := st.UnownedPods(ctx, "LEGION", "legion", record.OutOfWorkflowStatuses)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(unowned, tc.unowned) {
+				t.Errorf("with %s parked, unowned cleanup candidates = %v, want %v", tc.parked, unowned, tc.unowned)
+			}
+			closed, err := st.LeftPods(ctx, "LEGION", "legion", record.OutOfWorkflowStatuses)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(closed, tc.end) {
+				t.Errorf("with %s parked, left-pod close candidates = %v, want %v", tc.parked, closed, tc.end)
+			}
+		})
 	}
 }
 

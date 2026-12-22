@@ -146,6 +146,114 @@ func TestReconcileAwaitingMovesOnlyTheRootHoldingItsSlot(t *testing.T) {
 	}
 }
 
+func seedWaitManager(t *testing.T, pool *pgxpool.Pool, key, tree string, moved bool) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutIssueManager(t.Context(), tx, key, record.Manager{
+			Tree: tree, ManagedAway: moved, Operation: "53d3c7f4-fce4-45e6-8e68-9700f4aeb03d",
+		})
+	})
+}
+
+func TestReconcileAwaitingUsesLifecycleMembershipBeforeEnvironmentJoin(t *testing.T) {
+	t.Parallel()
+	const other, work = "LEGION-210", "LEGION-211"
+	for _, tc := range []struct {
+		name, environment, parent, manager string
+		moved                              bool
+		want                               phase.Phase
+	}{
+		{"incoming work inhibits the wait", other, "LEGION-208", "LEGION-208", true, phase.Admitted},
+		{"outgoing work does not inhibit the wait", "LEGION-208", other, other, true, phase.AwaitingPerson},
+		{"ordinary work inhibits the wait", "LEGION-208", "LEGION-208", "", false, phase.Admitted},
+		{"kept parent still inhibits the wait", "LEGION-208", "LEGION-208", other, false, phase.Admitted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			root := askRoot()
+			root.HandedOver = true
+			seedIssue(t, pool, root)
+			seedArchitectWorking(t, pool, root)
+			seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: cwAt})
+			seedQuestion(t, pool, "ask-q", 5)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return record.NewStore().Declare(t.Context(), tx, root.Key, record.EventMark{Seq: 5, At: cwAt})
+			})
+			otherRoot := askRoot()
+			otherRoot.Key, otherRoot.Tree = other, other
+			seedIssue(t, pool, otherRoot)
+			member := root
+			member.Key, member.Tree, member.Parent = work, tc.environment, &tc.parent
+			seedAt(t, pool, member, phase.Implementing)
+			if tc.manager != "" {
+				seedWaitManager(t, pool, work, tc.manager, tc.moved)
+			}
+
+			entered := reconcileRoots(t, pool, root.Key, other, work)
+			got := recordedRoot(t, pool)
+			if got.Phase != tc.want {
+				t.Fatalf("root phase = %s, want %s (roots entering a wait: %v)", got.Phase, tc.want, entered)
+			}
+			if tc.want == phase.AwaitingPerson && (len(entered) != 1 || entered[0] != root.Key ||
+				got.Awaiting == nil || got.Awaiting.Ask != "ask-q" || got.Awaiting.Since.Seq != 5) {
+				t.Fatalf("entered = %v, wait = %+v; want only %s on ask-q from sequence 5", entered, got.Awaiting, root.Key)
+			}
+			if got := storedIssue(t, pool, work); got.Tree != tc.environment || got.Phase != phase.Implementing {
+				t.Fatalf("running work moved to %s in %s, want %s in implementing", got.Tree, got.Phase, tc.environment)
+			}
+		})
+	}
+}
+
+func TestReconcileAwaitingAnswersOnlyTheLifecycleRootsRegisteredGate(t *testing.T) {
+	t.Parallel()
+	const receiver, document = "LEGION-210", "artifact-208"
+	for _, tc := range []struct {
+		name, approvedDocument string
+		moved, wantAnswered    bool
+	}{
+		{"open gate of a former root does not answer its old wait", document, true, false},
+		{"open gate on a different document does not answer the wait", "replacement-document", false, false},
+		{"open gate on the registered document answers the wait", document, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			root := askRoot()
+			root.Awaiting = &record.Awaiting{Artifact: document, GateVersion: 3, Since: record.EventMark{Seq: 5}}
+			if tc.moved {
+				governor := askRoot()
+				governor.Key, governor.Tree = receiver, receiver
+				seedIssue(t, pool, governor)
+				root.Parent = new(receiver)
+			}
+			seedAt(t, pool, root, phase.AwaitingPerson)
+			if tc.moved {
+				seedWaitManager(t, pool, root.Key, receiver, true)
+			}
+			seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: tc.approvedDocument, LatestVersion: 3, ApprovedVersion: new(3)})
+
+			if entered := reconcileRoots(t, pool, root.Key); len(entered) != 0 {
+				t.Fatalf("roots entering a new wait = %v, want none", entered)
+			}
+			got := recordedRoot(t, pool)
+			if got.Awaiting == nil || got.Awaiting.Artifact != document || got.Awaiting.GateVersion != 3 ||
+				got.Awaiting.Since.Seq != 5 || got.Answered() != tc.wantAnswered {
+				t.Fatalf("gate wait = %+v, want original document %s at version 3 from sequence 5, answered = %t", got.Awaiting, document, tc.wantAnswered)
+			}
+			want := record.AnsweredDocument{Artifact: document, Step: record.DesignStepSpec, Version: 3}
+			if tc.wantAnswered && (got.Awaiting.AnsweredBy != record.AnsweredByApproval ||
+				got.Awaiting.AnsweredDocument == nil || *got.Awaiting.AnsweredDocument != want) {
+				t.Fatalf("gate wait = %+v, want approval of %+v", got.Awaiting, want)
+			}
+			if rows := issueOutboxOf(t, pool, root.Key, string(record.OutboxKindSupervise)); len(rows) != 0 {
+				t.Fatalf("gate reconciliation queued a start or stop for %s: %+v", root.Key, rows)
+			}
+		})
+	}
+}
+
 // reconcileRoots runs one ReconcileAwaiting pass over keys, read from the record as they stand,
 // under the root-issues design gate, and returns the roots that entered the wait.
 func reconcileRoots(t *testing.T, pool *pgxpool.Pool, keys ...string) []string {

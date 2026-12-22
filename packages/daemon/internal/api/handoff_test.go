@@ -1574,10 +1574,9 @@ func TestHandoffCompleteRefusesExpiredAndRevokedGrants(t *testing.T) {
 }
 
 // A completion the workflow refused while the child's tree lingered is recorded as processed under
-// its key. Re-admission starts a new generation of the tree, raising the root's generation and the
-// tree's run and no member's, and restarts the child's worker in the phase it stood in; the same
-// completion there belongs to the new generation, so the key names the tree's run and the
-// completion is applied rather than answered already received.
+// its key. Re-admission raises the root's generation but not the child's. The child's worker
+// starts a new attempt at the same phase and takes that attempt's task, so its report is applied
+// rather than answered as the earlier refusal.
 func TestHandoffCompleteAppliesAfterReadmissionTheCompletionALingeringTreeRefused(t *testing.T) {
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, &intake.Refusal{Status: http.StatusConflict, Code: "TREE_LINGERING", Message: "the tree LEGION-208 is lingering after it left the workflow"})
@@ -1592,10 +1591,17 @@ func TestHandoffCompleteAppliesAfterReadmissionTheCompletionALingeringTreeRefuse
 	facts.refusal = nil
 	facts.mu.Unlock()
 	readmitRoot(t, h, "LEGION-208")
+	const returnedEntry = 1
+	seedEntryRun(t, h, "LEGION-209", claim.RolePlanner, record.RunEntry{Entry: returnedEntry, Task: "plan after the root returns"})
+	takeTask(t, h, planner.token, "outbox:returned-planner", "plan after the root returns", returnedEntry, treeGeneration)
 	request.GrantID = planner.grant(t)
 	completion(t, h.complete(request))
 	if got := facts.recorded(); len(got) != 2 {
 		t.Fatalf("handoff facts = %#v, want the refused completion and the new generation's", got)
+	}
+	if got := lastCompletion(t, facts); got.Entry != returnedEntry || got.Serving != treeGeneration {
+		t.Fatalf("the returned planner completed entry %d of generation %d, want entry %d of generation %d",
+			got.Entry, got.Serving, returnedEntry, treeGeneration)
 	}
 }
 

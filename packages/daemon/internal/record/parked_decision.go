@@ -53,7 +53,7 @@ const (
 // root at admitted whose gate has never opened is a queued root by its record and holds the
 // slot its architect is writing the design in, and that architect hears a decision itself.
 func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps []DesignStep) (bool, error) {
-	if root.Lingers() || !claim.IsTreeRoot(root.Key, root.Tree) {
+	if root.Lingers() || !claim.IsTreeRoot(root.Key, root.LifecycleTree()) {
 		return false, nil
 	}
 	lifecycle, gate, err := RootFacts(ctx, store, tx, root, steps)
