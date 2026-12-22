@@ -441,7 +441,7 @@ func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, s TaskScope, row
 // step's full handoff metadata; a resume never takes another task's report of the same role.
 func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow, read taskPull) (string, error) {
 	if s.walk.Version.Source == record.PlanSourceDefault {
-		at, err := taskWorkingCopy(s.issue, s.workPhase(), s.walk.Branch, e.cfg.WorkspaceDir)
+		at, err := walkWorkingCopy(s.issue, s.workPhase(), s.walk, e.cfg.WorkspaceDir)
 		if err != nil {
 			return "", err
 		}
@@ -455,6 +455,9 @@ func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 		}
 		at.pull = pull
 		at.links = links
+		if s.walk.PullRequestWork {
+			at.lines = " Existing pull request work."
+		}
 		return resumeText(s.issue, at), nil
 	}
 	place, found := s.walk.placeIn(s.workPhase())

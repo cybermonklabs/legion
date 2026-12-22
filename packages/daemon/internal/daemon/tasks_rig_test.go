@@ -488,7 +488,7 @@ func (p *tasksPod) provision(spec runtime.SpawnSpec) error {
 // runWorkingCopy is the agent of token running `legion working-copy --branch branch`, which its
 // task offers: it records the run and makes the working copy it names where it is not there yet
 // (copyDir), or, in a pod on the older image (olderImage), is refused and makes nothing.
-func (p *tasksPod) runWorkingCopy(token claim.Token, branch string) error {
+func (p *tasksPod) runWorkingCopy(token claim.Token, branch, ref string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.olderImage {
@@ -498,8 +498,9 @@ func (p *tasksPod) runWorkingCopy(token claim.Token, branch string) error {
 	}
 	if p.dropsBranch {
 		branch = ""
+		ref = ""
 	}
-	dir, err := p.copyDir(token, branch)
+	dir, err := p.copyDir(token, branch, ref)
 	if err != nil {
 		p.runs = append(p.runs, fmt.Sprintf("%s %q -> error: %v", token, branch, err))
 		return err
@@ -513,7 +514,7 @@ func (p *tasksPod) runWorkingCopy(token claim.Token, branch string) error {
 // the issue's own, and otherwise the task's working copy beside the issue's, made here from the
 // branch as GitHub holds it where it is not there yet (workspace.ProvisionTask). The caller holds
 // mu.
-func (p *tasksPod) copyDir(token claim.Token, branch string) (string, error) {
+func (p *tasksPod) copyDir(token claim.Token, branch, ref string) (string, error) {
 	var spec runtime.SpawnSpec
 	for _, call := range p.Calls() {
 		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token {
@@ -545,7 +546,11 @@ func (p *tasksPod) copyDir(token claim.Token, branch string) (string, error) {
 	if _, err := p.gitLocked(clone, "fetch", "--quiet", "origin"); err != nil {
 		return "", err
 	}
-	if _, err := p.gitLocked(clone, "worktree", "add", "--quiet", "-B", branch, p.rig.local(spec.Issue, dir), "origin/"+branch); err != nil {
+	add := []string{"worktree", "add", "--quiet", "-B", branch, p.rig.local(spec.Issue, dir), "origin/" + branch}
+	if ref != "" {
+		add = []string{"worktree", "add", "--quiet", "--detach", p.rig.local(spec.Issue, dir), "origin/" + ref}
+	}
+	if _, err := p.gitLocked(clone, add...); err != nil {
 		return "", err
 	}
 	start, err := p.gitLocked(p.rig.local(spec.Issue, dir), "rev-parse", "HEAD")
@@ -1160,14 +1165,18 @@ func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) 
 // (workflow's workingCopyOffer), and false where the task names none, or names the start of the
 // working copy at the issue's branch of a next change (`--base`), which no plan of this rig's issues
 // gives.
-func workingCopyBranch(task string) (string, bool) {
+func workingCopyBranch(task string) (branch, ref string, offered bool) {
 	_, rest, found := strings.Cut(task, "`legion working-copy --branch ")
 	if !found {
-		return "", false
+		return "", "", false
 	}
 	line, _, _ := strings.Cut(rest, "`")
 	branch, more, _ := strings.Cut(line, " ")
-	return branch, more == ""
+	if more == "" {
+		return branch, "", true
+	}
+	ref, offered = strings.CutPrefix(more, "--ref ")
+	return branch, ref, offered
 }
 
 // startChange is c's agent, at the start of its turn on step, running the `legion working-copy
@@ -1182,7 +1191,7 @@ func (r *tasksRig) startChange(c *stepClaimant, step taskStep) {
 	if adopted := r.rt.CallsOf("AdoptWorkingCopy"); len(adopted) != 0 {
 		r.t.Fatalf("the daemon asked the runtime to adopt a working copy %d times (%+v): want each send to change no copy, and each role to make its own with `legion working-copy`", len(adopted), adopted)
 	}
-	branch, offered := workingCopyBranch(step.text)
+	branch, ref, offered := workingCopyBranch(step.text)
 	if !offered || branch == claim.IssueBranch(r.key) {
 		return
 	}
@@ -1191,7 +1200,7 @@ func (r *tasksRig) startChange(c *stepClaimant, step taskStep) {
 			r.t.Fatalf("the working copy of %s stood on the pod's disk before %s ran `legion working-copy --branch %s`: want the send to make none", branch, c.token, branch)
 		}
 	}
-	if err := r.pod.runWorkingCopy(c.token, branch); err != nil {
+	if err := r.pod.runWorkingCopy(c.token, branch, ref); err != nil {
 		r.t.Fatalf("%s's `legion working-copy --branch %s`: %v", c.token, branch, err)
 	}
 }

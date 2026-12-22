@@ -603,6 +603,8 @@ func TaskCopies(issue Workspace) ([]Workspace, error) {
 // (cmd/legion's newWorkingCopyCommand), holding no credential of provisioning's: the fetch goes
 // through the clone's own origin and its credential helper, which the issue's provisioning wrote,
 // and brings that one branch.
+// An imported ref selects the origin head instead. The task branch still names the directory,
+// and the import does not create or track a local bookmark for either name.
 //
 // It runs the steps of Provision that make a workspace of a clone that is there, and none that
 // make or configure the clone. A working copy that is there already is brought up to date as
@@ -762,8 +764,9 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 }
 
 func importedTaskHead(ctx context.Context, run Runner, task Workspace, ref string) (string, error) {
-	// Match no branch in the auto-track setting, so this fetch creates no local bookmark.
+	// A force-push must not abandon a parent that another working copy still uses.
 	if _, err := runCheckedOnClone(ctx, run, task.Clone, "git", "fetch", "--remote", "origin", "--branch", exactName(ref),
+		"--config", "git.abandon-unreachable-commits=false",
 		"--config", `remotes.origin.auto-track-bookmarks='exact:""'`); err != nil {
 		return "", err
 	}

@@ -109,7 +109,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Its own testing and review steps attest it; a plan that names no such step for it runs as written.
   A failure of its own attesting step returns nothing: the task goes on with the report, and the step runs again at the pull request's current head once the task's last step has passed.
   Its needs gate its start, and their work is not joined into the pull request, since that would write someone else's branch.
-  This release refuses two tasks naming one pull request and a pull request of another repository, because one pull request binds to one task and the issue's pod reads only the issue's repositories.
+  This release refuses two tasks naming one pull request and a pull request of another repository, because one pull request binds to one task and the issue's pod reads only the issue's repositories; a later version cannot give a bound pull request to another task, even one that drops the task holding it.
+  When GitHub refuses the merge of such a task for a conflict its merger cannot resolve, Legion wakes the task's named attester, or else tells the owner, and adds no step and moves the task to no other step; the merger retries once the pull request can merge.
   An issue that Dispatch opened for a pull request no issue owned carries that pull request, and with no plan of its owner its default task has it as its work and runs the project's default steps less every implementation step.
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
@@ -170,6 +171,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Every role gets the issue's working copy as `LEGION_WORKSPACE`, and a step finds its own from its task's branch: the issue's working copy for the issue's branch, and a sibling named for the branch for any other.
   The daemon's delivery of a task changes no working copy.
   The task's text offers `legion working-copy --branch <branch>`, which the role runs in its own turn to make or bring up to date its task's working copy, finishing a checkout an interruption cut short, and each phase task of a next change tells its role to start its working copy at the issue's branch with the same command's `--base` and `--merged-head`.
+  For a task whose work is an existing pull request, `--branch` names the task's directory and `--ref` selects its pull request's head on origin without tracking that branch for a push.
   Every role of a task works in the task's one working copy, so the tester and the reviewer reuse the implementer's.
   A change to the shared clone takes the clone's lock, and a task's checkout takes its own working copy's lock and lets the clone's lock go before it writes files, so one task's checkout does not hold the clone's lock while it writes files.
   The issue's removal removes every task's working copy before its own, in the process that owns them: the daemon's without a pane user, else the pane user's bounded helper.

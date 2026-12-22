@@ -103,6 +103,22 @@ func taskWorkingCopy(issue record.Issue, at phase.Phase, branch string, dir Work
 	return standing, nil
 }
 
+func walkWorkingCopy(issue record.Issue, at phase.Phase, w Walk, dir WorkspaceDir) (Standing, error) {
+	if !w.PullRequestWork {
+		return taskWorkingCopy(issue, at, w.Branch, dir)
+	}
+	branch := record.PullRequestCopyBranch(issue.Key, w.Task)
+	name, ok := workingCopyName(issue.Key, branch)
+	if !ok || !claim.ValidImportedRef(w.Branch) {
+		return Standing{}, fmt.Errorf("task %s of %s cannot check out pull request head branch %q", w.Task, issue.Key, w.Branch)
+	}
+	standing := workingCopyOf(issue, at, name, dir)
+	standing.workingCopy = workingCopyLineOfRef(w.Branch, standing.where)
+	standing.offer = "`legion working-copy --branch " + branch + " --ref " + shellprefix.Word(w.Branch) +
+		"` checks out the pull request's head in this task's working copy without tracking the branch." + workingCopyEnd
+	return standing, nil
+}
+
 // workingCopyOffer is the line that offers a task's worker on branch, a branch of the task's own
 // whose working copy is named name (<KEY>.<part>, workingCopyName), the command that makes the
 // task's working copy: the daemon makes no working copy at a task's send, so the worker makes it in
@@ -257,6 +273,29 @@ func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository) str
 		return task
 	}
 	return task[:start] + line + task[end:]
+}
+
+// WorkingCopyAtSendForBranch takes the import's directory name from branch, not from the
+// Working copy line. That line names the imported pull request's head.
+func (e *Engine) WorkingCopyAtSendForBranch(task, key string, repo ghrepo.Repository, branch string) string {
+	line, rest, ok := strings.Cut(task, workingCopyEnd)
+	if !ok || branch == "" || !strings.HasPrefix(rest, "`legion working-copy --branch "+branch+" --ref ") {
+		return e.WorkingCopyAtSend(task, key, repo)
+	}
+	name, named := workingCopyName(key, branch)
+	head, namesHead := strings.CutPrefix(line, workingCopyBranch)
+	if !named || !namesHead {
+		return task
+	}
+	ref, _, hasDirectory := strings.Cut(head, workingCopyDirectory)
+	if !hasDirectory {
+		ref = strings.TrimSuffix(ref, ".")
+	}
+	sent := workingCopyLineOfRef(ref, workingCopyWhere(name, repo, e.cfg.WorkspaceDir))
+	if sent == line {
+		return task
+	}
+	return sent + workingCopyEnd + rest
 }
 
 // keptWorkingCopy is the name of the working copy (workingCopyName) whose line task, a task kept
@@ -768,15 +807,7 @@ func (e *Engine) acceptancePart(ctx context.Context, tx pgx.Tx, issue record.Iss
 // (pullRequestText); here the line of the task's pull requests names its own alone (Standing.pull).
 func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.PhaseRow, told planTold, pr *record.PullRequest) (Standing, error) {
 	works := w.workPhase(issue)
-	var at Standing
-	var err error
-	if w.PullRequestWork {
-		copy := record.PullRequestCopyBranch(issue.Key, w.Task)
-		at, err = taskWorkingCopy(issue, works, copy, dir)
-		at.workingCopy = workingCopyLineOfRef(w.Branch, at.where)
-	} else {
-		at, err = taskWorkingCopy(issue, works, w.Branch, dir)
-	}
+	at, err := walkWorkingCopy(issue, works, w, dir)
 	if err != nil {
 		return Standing{}, fmt.Errorf("the task of a start of %s in %s: task %s: %w", issue.Key, works, w.Task, err)
 	}
