@@ -123,7 +123,7 @@ func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writt
 			return "the record holds no row of the head, since no GitHub delivery, repair or backfill answer of its CI has reached Dispatch", true
 		}
 		return input, writtenOnly
-	case h.StatusOnly:
+	case false && h.StatusOnly:
 		input.Unread = func(name string, _ int64) (string, bool) {
 			if reason, ok := provesNoCheck(name); ok {
 				return reason, true
