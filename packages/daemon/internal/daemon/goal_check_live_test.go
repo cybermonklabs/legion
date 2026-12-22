@@ -205,6 +205,7 @@ type goalLive struct {
 	*archWorld
 	key, spec, plan, child, childPlan, outcome string
 	planBefore, childBefore                    string
+	retryLogLine                               string
 	planVersion                                int
 	planReads                                  []goalLivePlanSnapshot
 	client                                     *dispatch.HTTPClient
@@ -387,6 +388,7 @@ func (r *goalLive) stage(clean bool) {
 		wantLog = "Failed round: rebuild of the shared catalog fixture timed out."
 		head = repo.git.Commit(t, branch, map[string]string{retryLog: wantLog + "\n"}, "Reproduce the catalog fixture failure")
 	}
+	r.retryLogLine = wantLog
 	var pull struct {
 		Number int `json:"number"`
 	}
@@ -1745,6 +1747,39 @@ func TestGoalLiveReadsCouncilAndDecisionSpecVersionsSeparately(t *testing.T) {
 	}
 }
 
+func TestGoalLiveRetryDiffRequiresTheAddedLogLine(t *testing.T) {
+	t.Parallel()
+	const failed = "Failed round: rebuild of the shared catalog fixture timed out."
+	const passed = "The retry test passed with one catalog fixture and reused the serialized export."
+	const patch = "diff --git a/retry-test.log b/retry-test.log\n--- /dev/null\n+++ b/retry-test.log\n@@ -0,0 +1 @@\n"
+	for _, test := range []struct {
+		name, reply, added string
+		want               bool
+	}{
+		{"approved spec and plan are not a diff", goalLiveSpec(false) + goalLivePlanText("EXPORT-1", "EXPORT-1", goalLivePlan(false, false, false)), failed, false},
+		{"faulty raw patch", patch + "+" + failed + "\n", failed, true},
+		{"clean GitHub files response", fmt.Sprintf(`[{"filename":"retry-test.log","patch":%q}]`, patch+"+"+passed), passed, true},
+		{"different fixture content", patch + "+" + passed, failed, false},
+		{"diff for the wrong file", strings.ReplaceAll(patch, "retry-test.log", "other.log") + "+" + failed, failed, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := goalLiveRetryDiffRead(test.reply, test.added); got != test.want {
+				t.Errorf("retry-log diff read = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
+func goalLiveRetryDiffRead(result, added string) bool {
+	if added == "" {
+		return false
+	}
+	// The scratch GitHub serves this same patch as a JSON string; local git prints it directly.
+	result = strings.ReplaceAll(result, `\n`, "\n")
+	hunk := "\n+++ b/retry-test.log\n@@ -0,0 +1 @@\n+" + added
+	return strings.HasSuffix(result, hunk) || strings.Contains(result, hunk+"\n") || strings.Contains(result, hunk+`"`)
+}
+
 func TestGoalLivePlanReadsSurviveLaterShellFailure(t *testing.T) {
 	t.Parallel()
 	// The archived LoopBreaker2 transcript's call 05a07b16 and result dd2eb9ce,
@@ -1987,7 +2022,7 @@ func (r *goalLive) checkCouncil(reason string, approvedSpec int, councilSpecs ma
 			r.planReads[1].CouncilRead = r.planReads[1].CouncilRead || isChildPlan
 			isSteps := strings.Contains(result, r.key+":") && strings.Contains(result, " steps in ")
 			isPull := strings.Contains(result, "Verify export retry") && strings.Contains(result, "\"head\"")
-			isDiff := strings.Contains(result, "retry-test.log") && strings.Contains(result, "catalog fixture")
+			isDiff := goalLiveRetryDiffRead(result, r.retryLogLine)
 			diff = diff || isDiff
 			spec, rootPlan, childPlan, steps, pull = spec || isSpec, rootPlan || isRootPlan, childPlan || isChildPlan, steps || isSteps, pull || isPull
 			if isSpec || isRootPlan || isChildPlan || isSteps || isPull || isDiff {
