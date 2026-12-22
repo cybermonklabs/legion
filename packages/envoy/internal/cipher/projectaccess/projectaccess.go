@@ -25,17 +25,20 @@
 // each person one call at a time, not one per caller. A read under Fresh takes neither: it asks
 // Dispatch itself.
 //
-// A broker keeps each answer of the person route it fetches in its database (Keep, kept.go), in
-// one write whichever read fetched it: its member kind in person_member_kind, and, where it names
-// held, whether Dispatch holds the person in person_standing, each under the later-as_of rule. So
-// while Dispatch cannot be asked (Unanswered) MemberKind answers from the member kind Dispatch last
-// gave, for at most KeptAnswerTTL (one hour) after Dispatch gave it: a person last kept as a full
+// The broker keeps the member kind in person_member_kind by member_kind_as_of and the hold in
+// person_standing by as_of, in one transaction when both are usable. Without member_kind_as_of,
+// the client reads the live kind but ignores the reply's hold fields and writes neither fact.
+// It removes the kept kind. If removal fails, that process refuses kind fallback until a timed
+// kind write changes the row and commits.
+//
+// While Dispatch cannot be asked (Unanswered), MemberKind answers from the member kind Dispatch
+// last gave, for at most KeptAnswerTTL (one hour) after Dispatch gave it: a person last kept as a full
 // member within the hour is served as one, and every other person, one kept restricted, one of
 // whom no kind is kept, one whose kept kind cannot be read, and one whose kept kind is older than
 // the hour (counted stale), is refused; and the hold gate answers from the hold Dispatch
-// last gave (KeptHold). A demotion that Dispatch answers, during an outage or before it, is written
-// and refuses from then on; one it never answered takes effect when it answers again, or once the
-// hour has passed. An answer Dispatch gives always wins. It keeps each answer of the project route
+// last gave (KeptHold). A demotion that Dispatch answers can be kept even when Dispatch cannot
+// read the hold. One it never answered takes effect when it answers again or the kept kind
+// expires. A live reply decides the current read. It keeps each answer of the project route
 // the same way (project_standing, later by the time it was asked), and a read under OrKept, the
 // request machine's person rule's, answers from it while Dispatch cannot be asked, each for at most
 // KeptAnswerTTL after it was asked: a project last answered private and visible to the person shows
