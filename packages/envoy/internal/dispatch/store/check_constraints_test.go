@@ -88,7 +88,7 @@ var checkKinds = map[string]checkClass{
 	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":        words("cireconcile.PassOutcomes", goWords(&cireconcile.PassOutcomes), true),
 	"comment_deliveries.comment_deliveries_state_check":            words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
 	"delivery_changes.delivery_changes_kind_check":                 changeWords("delivery.ChangeKinds", &delivery.ChangeKinds),
-	"delivery_changes_pending.delivery_changes_pending_kind_check": onlySQL("no Go code writes the outbox now: only the triggers of the stored Legion facts and filings write it, while the previous build writes those tables during a roll, until a later release drops them"),
+	"delivery_changes_pending.delivery_changes_pending_kind_check": onlySQL("nothing writes the outbox now: its only writers were the triggers of the stored Legion facts and filings, which went with those tables, and the table stays until a later release drops it"),
 	"delivery_run_jobs.delivery_run_jobs_conclusion_check":         words("delivery.DeliveryJobConclusions", goWords(&delivery.DeliveryJobConclusions), true),
 	"delivery_runs.delivery_runs_conclusion_check":                 words("delivery.DeliveryRunConclusions", goWords(&delivery.DeliveryRunConclusions), true),
 	"delivery_runs.delivery_runs_kind_check":                       words("delivery.DeliveryRunKinds", goWords(&delivery.DeliveryRunKinds), false),
@@ -99,7 +99,6 @@ var checkKinds = map[string]checkClass{
 	"github_repository_visibility.github_repository_visibility_visibility_check": words(
 		"githubauthority.Visibilities, the set ParseVisibility reads, and \"\" for an answer that named no visibility, a decision githubauthority.Judge denies until its minute passes",
 		visibilityWords, false),
-	"issue_filings.issue_filings_class_check":                                  onlySQL("no build writes the stored filings now: the previous build's Legion facts consumer wrote their classes, and the table stays until a later release drops it"),
 	"kept_delivery_expiries.kept_delivery_expiries_post_kind_check":            words("bus.ValidDispatchPost's kinds, listenerwire.DispatchPostComment and DispatchPostMessage", func() []string { return []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} }, false),
 	"legion_reads.legion_reads_kind_check":                                     words("legion.ReadKinds", goWords(&legion.ReadKinds), false),
 	"merge_bot_merges.merge_bot_merges_action_check":                           words("mergebot.MergeActions", goWords(&mergebot.MergeActions), false),

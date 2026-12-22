@@ -28,12 +28,18 @@ import (
 // searchMeaningUnindexedKinds, and a search at a past time finds those kinds by their words alone).
 // Each write of a vector still inserts into it, and its vacuum and rebuilds read all of it.
 //
+// legion_current_tree_above, which migration 20261221211037 builds, is the hash index of the text
+// of each `tree` row of legion_current (`value #>> '{}'`). Its one reader was the scope walk of a
+// Legion facts pass (legion/metrics), which the release before this one deleted: no statement of
+// this build reads that expression of legion_current. Each upsert of legion_current that moves a
+// value still writes it.
+//
 // The drop runs after the process serves, in the background (RetireIndexes), and never in a
 // migration: a DROP INDEX CONCURRENTLY waits for every transaction that holds a lock on the table,
 // and for a SHARE UPDATE EXCLUSIVE lock that a vacuum or a concurrent rebuild of the table holds
-// for hours, so in a migration it could hold a boot past its rollout. Migration 0072 still builds
-// the graph on a new database, so the test harnesses and the seed retire it after their
-// migrations, as a booted server does.
+// for hours, so in a migration it could hold a boot past its rollout. Migrations 0072 and
+// 20261221211037 still build their indexes on a new database, so the test harnesses and the seed
+// retire them after their migrations, as a booted server does.
 
 // retiredIndex is one index a release retires: its table, its name, and the definition by which
 // RetireIndexes knows a leftover of a concurrent rebuild of it.
@@ -55,6 +61,12 @@ var retiredIndexes = []retiredIndex{{
 	name:       "embeddings_cosine",
 	definition: "CREATE INDEX %I ON public.embeddings USING hnsw (embedding vector_cosine_ops) WHERE (embedding IS NOT NULL)",
 	build:      "using hnsw (embedding vector_cosine_ops) where embedding is not null",
+}, {
+	schema:     "public",
+	table:      "legion_current",
+	name:       "legion_current_tree_above",
+	definition: "CREATE INDEX %I ON public.legion_current USING hash (((value #>> '{}'::text[]))) WHERE (field = 'tree'::text)",
+	build:      "using hash ((value #>> '{}')) where field = 'tree'",
 }}
 
 // qualified is the schema-qualified name of the index name of r's table, as IndexRetired reads one.
