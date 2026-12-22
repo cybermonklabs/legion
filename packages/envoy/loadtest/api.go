@@ -417,8 +417,20 @@ func (a *api) callRetry(ctx context.Context, method, path string, w who, body an
 // key's first request still runs is 409 KEY_IN_FLIGHT, which this retries too: under a key that
 // answer says the write is running once, not that it must be sent again.
 func (a *api) callRetryKeyed(ctx context.Context, method, path string, w who, body any, key string) callResult {
+	return retryCall(ctx, key, func() callResult { return a.callKeyed(ctx, method, path, w, body, key) })
+}
+
+// callRetryRawKeyed is callRetryKeyed of a body that is payload under contentType, as callRaw
+// sends one.
+func (a *api) callRetryRawKeyed(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string) callResult {
+	return retryCall(ctx, key, func() callResult { return a.callRawKeyed(ctx, method, path, w, contentType, payload, key) })
+}
+
+// retryCall makes call again, a second apart and up to six times, while it answers a transient
+// failure or, for a write sent under key, 409 KEY_IN_FLIGHT.
+func retryCall(ctx context.Context, key string, call func() callResult) callResult {
 	for attempt := 0; ; attempt++ {
-		res := a.callKeyed(ctx, method, path, w, body, key)
+		res := call()
 		transient := res.transient() ||
 			(key != "" && res.status == http.StatusConflict && errorCode(res.body) == contracts.IdempotencyKeyInFlight)
 		if res.ok() || !transient || attempt >= 6 || ctx.Err() != nil {

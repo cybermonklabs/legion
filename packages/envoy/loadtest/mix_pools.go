@@ -51,8 +51,8 @@ type mixPools struct {
 	// (mixIDTable.Issue), the source key of each row's issue by the row's id; ids holds the same
 	// rows' ids in the order a draw takes them.
 	owned map[string]map[string]string
-	// uploadSizes are the sizes of the file versions the copy holds of the mix's day, its uploads
-	// of that day, which an upload of the replay draws its size from.
+	// uploadSizes are the sizes of the copy's file versions an upload of the replay draws its
+	// size from: the uploads of the mix's day, or on a copy of the seed its own (uploadWindow).
 	uploadSizes []int
 	dry         bool
 	read        bool
@@ -213,13 +213,14 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 		}
 	}
 	if slices.ContainsFunc(s.entries, func(e *mixEntry) bool { return mixUploads[e.Method+" "+e.Route] }) {
+		of, from, to := s.uploadWindow()
 		rows, err := conn.Query(ctx, `select size from public.artifact_versions where size is not null and markdown is null and created_at >= $1 and created_at < $2 limit $3`,
-			s.doc.Source.From, s.doc.Source.To, mixPoolLimit)
+			from, to, mixPoolLimit)
 		if err != nil {
-			return p, fmt.Errorf("mix pools: the uploads of the mix's day: %w", err)
+			return p, fmt.Errorf("mix pools: the uploads of %s: %w", mixUploadsWords[of], err)
 		}
 		if p.uploadSizes, err = pgx.CollectRows(rows, pgx.RowTo[int]); err != nil {
-			return p, fmt.Errorf("mix pools: the uploads of the mix's day: %w", err)
+			return p, fmt.Errorf("mix pools: the uploads of %s: %w", mixUploadsWords[of], err)
 		}
 	}
 	for _, owned := range mixPlannedOwnedPools(s) {
@@ -228,9 +229,15 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 		}
 	}
 	// The handoffs, documents of two versions and deployed repositories a read's query names
-	// (correlate, modeledQuery), read only where a read names them.
-	if keys := queryKeys(s, drawHandoffIDs); len(keys) > 0 {
-		if err := loadMixHandoffs(ctx, conn, &p, keys); err != nil {
+	// (correlate, modeledQuery), read only where a read names them. A copy of the seed holds none of
+	// the issues the mix names, so there the handoffs are those of the seed's own issues.
+	switch keys := queryKeys(s, drawHandoffIDs); {
+	case s.seeded() && plannedQuery(s, drawHandoffIDs):
+		if err := loadMixHandoffs(ctx, conn, &p, mixSourceIssue("issue_key", 1), s.spans); err != nil {
+			return p, fmt.Errorf("mix pools: handoffs of the seed's issues: %w", err)
+		}
+	case len(keys) > 0:
+		if err := loadMixHandoffs(ctx, conn, &p, `issue_key = any($1)`, keys); err != nil {
 			return p, fmt.Errorf("mix pools: handoffs: %w", err)
 		}
 	}
@@ -320,7 +327,7 @@ func loadMixOwned(ctx context.Context, conn *pgx.Conn, p *mixPools, owned mixOwn
 	}
 	// The tables, columns, expressions and conditions are mixUUIDTables', never input.
 	rows, err := conn.Query(ctx, `select `+t.Column+`::text, `+t.Issue+` from public.`+t.Table+` where `+t.Issue+` is not null`+where+
-		` and exists (select 1 from jsonb_each_text($3::jsonb) span where split_part(`+t.Issue+`, '-', 1) = span.key and split_part(`+t.Issue+`, '-', 2)::bigint between 1 and span.value::bigint)`+
+		` and `+mixSourceIssue(t.Issue, 3)+
 		` order by (`+t.Column+`::text = any($1)) desc, md5(`+t.Column+`::text) limit $2`, owned.top, mixPoolLimit, spans)
 	if err != nil {
 		return err
@@ -377,8 +384,17 @@ func queryKeys(s *mixSetup, draw mixQueryDraw) []string {
 	return keys
 }
 
-func loadMixHandoffs(ctx context.Context, conn *pgx.Conn, p *mixPools, keys []string) error {
-	rows, err := conn.Query(ctx, `select issue_key, array_agg(id::text order by md5(id::text)) from public.handoffs where issue_key = any($1) group by issue_key order by issue_key`, keys)
+// mixSourceIssue is the condition that the issue key expr names is a source issue of the copy, of
+// replica 0: its number is within its project's span, which the jsonb parameter $param holds by
+// project (mixSetup.spans).
+func mixSourceIssue(expr string, param int) string {
+	return fmt.Sprintf(`exists (select 1 from jsonb_each_text($%d::jsonb) span where split_part(%s, '-', 1) = span.key and split_part(%s, '-', 2)::bigint between 1 and span.value::bigint)`,
+		param, expr, expr)
+}
+
+// loadMixHandoffs reads the handoff ids of each issue cond keeps, cond's one parameter $1 arg.
+func loadMixHandoffs(ctx context.Context, conn *pgx.Conn, p *mixPools, cond string, arg any) error {
+	rows, err := conn.Query(ctx, `select issue_key, array_agg(id::text order by md5(id::text)) from public.handoffs where `+cond+` group by issue_key order by issue_key`, arg)
 	if err != nil {
 		return err
 	}

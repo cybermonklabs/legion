@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -247,6 +248,16 @@ func spreadOf(hole string, values []string) mixKeySpread {
 // any connection, and again by the step over the pools it reads from database (prepareMix).
 func planAsTheRunDoes(t *testing.T, database *store.Store, doc mixDocument, rec copyRecord) *mixSetup {
 	t.Helper()
+	s, err := prepareAsTheRunDoes(t, database, doc, rec)
+	if err != nil {
+		t.Fatalf("the step's plan over the copy's pools refuses: %v", err)
+	}
+	return s
+}
+
+// prepareAsTheRunDoes is planAsTheRunDoes, answering the step's refusal.
+func prepareAsTheRunDoes(t *testing.T, database *store.Store, doc mixDocument, rec copyRecord) (*mixSetup, error) {
+	t.Helper()
 	ctx := context.Background()
 	first, err := planMixSetup(mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 7}, doc, "", rec, "", mixPools{})
 	if err != nil {
@@ -255,9 +266,9 @@ func planAsTheRunDoes(t *testing.T, database *store.Store, doc mixDocument, rec 
 	st := &step{cfg: runConfig{mixReplay: first}, lg: log.New(io.Discard, "", 0)}
 	st.cfg.ep.pg = isolatedTestDatabaseURL(t, ctx, database)
 	if err := st.prepareMix(ctx); err != nil {
-		t.Fatalf("the step's plan over the copy's pools refuses: %v", err)
+		return nil, err
 	}
-	return st.mix.setup
+	return st.mix.setup, nil
 }
 
 // readRoute is a mix route of a session's reads, at perDay a day, its holes spread over keys.
@@ -271,7 +282,9 @@ func readRoute(method, route string, perDay float64, keys ...mixKeySpread) mixRo
 // whether they can go out, the bodies of named handoffs and a document's changes, each above
 // mixRefuseAbove a day; the step reads their pools from the copy and sends each, naming the
 // handoffs the copy holds of the issue the path names and the two newest versions of a document
-// of two.
+// of two. A copy of the seed holds none of the issues the mix names, which are production's: there
+// the handoffs a read names are those of the seed's own issues, and a copy of production refuses
+// the read.
 func TestTheRunSendsTheReadsWhoseQueryNamesTheCopysItems(t *testing.T) {
 	database, _, keys := copyWithIssues(t, 3)
 	ctx := context.Background()
@@ -342,6 +355,37 @@ func TestTheRunSendsTheReadsWhoseQueryNamesTheCopysItems(t *testing.T) {
 		if sent[name] == 0 {
 			t.Errorf("the replay sent no %s", name)
 		}
+	}
+
+	doc.Routes[0] = readRoute(http.MethodGet, "/api/v1/issues/{key}/handoffs/bodies", 2*mixRefuseAbove, spreadOf("key", []string{"INFRA-101", "INFRA-202"}))
+	rec.Source.Kind = copySourceSeed
+	seeded := planAsTheRunDoes(t, database, doc, rec)
+	d = newMixDrawer(seeded, seeded.sessionIDs(), 1, func() int64 { return 1 })
+	named := 0
+	for range 400 {
+		req := d.draw(r)
+		if req.entry.Name != bodies {
+			continue
+		}
+		path, rawQuery, _ := strings.Cut(req.path, "?")
+		query, err := url.ParseQuery(rawQuery)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := strings.Split(path, "/")[4]
+		for _, id := range strings.Split(query.Get("ids"), ",") {
+			if !slices.Contains(handoffs[key], id) {
+				t.Fatalf("on a copy of the seed %s names handoff %s, which the copy holds of no issue %s", req.path, id, key)
+			}
+		}
+		named++
+	}
+	if named == 0 {
+		t.Errorf("on a copy of the seed the replay sent no %s", bodies)
+	}
+	rec.Source.Kind = copySourceDump
+	if _, err := prepareAsTheRunDoes(t, database, doc, rec); err == nil || !strings.Contains(err.Error(), bodies+" (") {
+		t.Errorf("a copy of production that holds no handoff of the mix's issues planned %s with %v, want a refusal naming it", bodies, err)
 	}
 }
 
@@ -474,7 +518,9 @@ func TestAPlanOrAStepIsWrittenUnderItsOwnIssue(t *testing.T) {
 // An upload of the mix goes out as the multipart form Dispatch's upload route takes, its file of a
 // size the copy's uploads of the mix's day took (the file versions made in the day), and the
 // server stores it at that size; a copy with no upload of the day refuses a mix of more than
-// mixRefuseAbove uploads a day, naming the route.
+// mixRefuseAbove uploads a day, naming the route. A copy of the seed holds no upload of that day:
+// its uploads are the seed's own, those of copy.json's write-target window, moved forward by the
+// copy's time shift as the copy moved every time, and the run's record says so.
 func TestAnUploadOfTheMixIsStoredAtASizeOfTheDaysUploads(t *testing.T) {
 	database, handler, keys := copyWithIssues(t, 1)
 	ctx := context.Background()
@@ -530,6 +576,201 @@ func TestAnUploadOfTheMixIsStoredAtASizeOfTheDaysUploads(t *testing.T) {
 	st.cfg.ep.pg = isolatedTestDatabaseURL(t, ctx, database)
 	if err := st.prepareMix(ctx); err == nil || !strings.Contains(err.Error(), "POST "+route) {
 		t.Errorf("a copy with no upload of the mix's day planned %d uploads a day with %v, want a refusal naming POST %s", 2*mixRefuseAbove, err, route)
+	}
+
+	const shift = time.Hour
+	rec.Source.Kind = copySourceSeed
+	rec.TimeShiftSeconds = shift.Seconds()
+	rec.WriteTargets.From, rec.WriteTargets.To = day.From.Add(-shift), day.To.Add(-shift)
+	seeded := planAsTheRunDoes(t, database, doc, rec)
+	if !slices.Equal(seeded.pools.uploadSizes, []int{daySize, daySize}) {
+		t.Fatalf("on a copy of the seed the step read the upload sizes %v, want the two files of %d bytes made in its write-target window as the copy shifted it",
+			seeded.pools.uploadSizes, daySize)
+	}
+	uploads := newMixRun(seeded, log.New(io.Discard, "", 0)).record(nil, nil, nil, mixSocketCounts{}).Uploads
+	if uploads.Of != mixUploadsOfSeed || !uploads.DayFrom.Equal(day.From) || !uploads.DayTo.Equal(day.To) || uploads.DayFiles != 2 {
+		t.Errorf("the record of a copy of the seed says its %d uploads are of %q from %s to %s, want 2 of %q from %s to %s",
+			uploads.DayFiles, uploads.Of, uploads.DayFrom, uploads.DayTo, mixUploadsOfSeed, day.From, day.To)
+	}
+}
+
+// seedTestProjects are a seed small enough for a test, of which three issues hold the work of an
+// issue Legion worked (seedWorkEvery).
+var seedTestProjects = []seedProject{{"LGA", 8}, {"LGB", 4}}
+
+// seedTestDatabase seeds seedTestProjects, two comments an issue, through the head's server over a
+// fresh database (newAgentTestServer), served over HTTP as loadgen seed writes under the shared
+// agent token; it answers the database, the server, and when the seed started and ended.
+func seedTestDatabase(t *testing.T) (*store.Store, http.Handler, time.Time, time.Time) {
+	t.Helper()
+	database := storetest.Open(t)
+	handler := newAgentTestServer(t, database)
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	start := time.Now().UTC()
+	if _, err := seed(context.Background(), newAPI(srv.URL, mixAgentToken, 4), seedTestProjects, 2, 2); err != nil {
+		t.Fatal(err)
+	}
+	return database, handler, start, time.Now().UTC()
+}
+
+// The seed holds the items the mix's Legion, handoff and upload routes name, each written through
+// the route its writer uses: each issue that holds a plan of its project's Legion daemon, one in
+// seedWorkEvery, holds two phases' handoffs, a step run and a retro run of the daemon, each a
+// record of the issue as the replay's pools read one (mixUUIDTables), and an uploaded file.
+func TestTheSeedHoldsWhatTheMixsLegionHandoffAndUploadRoutesName(t *testing.T) {
+	database, _, _, _ := seedTestDatabase(t)
+	ctx := context.Background()
+	issuesOf := func(q string) []string {
+		t.Helper()
+		rows, err := database.Pool.Query(ctx, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(keys)
+		return keys
+	}
+	records := func(table mixIDTable) string {
+		return `select attributes->>'issue' from public.workflow_nodes where ` + table.Where
+	}
+	_, retros := holeResolver("/api/v1/issues/{key}/steps/{id}/rating", "id")
+	worked := issuesOf(records(workflowNode(workflowstore.KindPlan)))
+	if len(worked) != 3 || len(slices.Compact(slices.Clone(worked))) != 3 {
+		t.Fatalf("the seed holds plans of %v, want one plan of each of 3 issues", worked)
+	}
+	for _, c := range []struct {
+		what, query string
+		each        int
+	}{
+		{"handoffs", `select issue_key from public.handoffs`, 2},
+		{"runs", records(workflowNode(workflowstore.KindStep)), 2},
+		{"retro runs", records(retros), 1},
+		{"uploaded files", `select a.issue_key from public.artifact_versions v join public.artifacts a on a.id = v.artifact_id
+			where v.size is not null and v.markdown is null`, 1},
+	} {
+		var want []string
+		for _, key := range worked {
+			for range c.each {
+				want = append(want, key)
+			}
+		}
+		if got := issuesOf(c.query); !slices.Equal(got, want) {
+			t.Errorf("the seed holds %s of %v, want %d of each issue that holds a plan, %v", c.what, got, c.each, worked)
+		}
+	}
+}
+
+// A copy of the seed, which holds none of production's issues and nothing of the mix's day, sends
+// each route of the mix whose items the seed holds: the Legion daemon's plan, step and rating
+// writes, the two uploads and the read of named handoffs, each naming an item the copy holds, and
+// each answered 2xx. Taken for a copy of production, the same database holds the mix to its day
+// and its issues, and refuses the uploads and the handoffs read.
+func TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes(t *testing.T) {
+	database, handler, start, end := seedTestDatabase(t)
+	ctx := context.Background()
+	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true,
+		RecoveryPoint: start, WriteTargetsFrom: time.Unix(0, 0).UTC(), WriteTargetsTo: end.Add(time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Source.Kind != copySourceSeed {
+		t.Fatalf("the copy's source is %q, want %q", rec.Source.Kind, copySourceSeed)
+	}
+	const (
+		plans          = "PUT /api/v1/issues/{key}/plans/{id}"
+		steps          = "PUT /api/v1/issues/{key}/steps/{id}"
+		ratings        = "PUT /api/v1/issues/{key}/steps/{id}/rating"
+		issueUploads   = "POST /api/v1/issues/{key}/artifacts"
+		projectUploads = "POST /api/v1/projects/{key}/artifacts"
+		bodies         = "GET /api/v1/issues/{key}/handoffs/bodies"
+	)
+	issues := spreadOf("key", []string{"INFRA-101", "INFRA-202"})
+	ids := spreadOf("id", []string{"5b1f6c1e-2a3d-4e5f-8a9b-0c1d2e3f4a5b"})
+	route := func(name string, keys ...mixKeySpread) mixRoute {
+		method, pattern, _ := strings.Cut(name, " ")
+		r := readRoute(method, pattern, 2*mixRefuseAbove, keys...)
+		if method != http.MethodGet {
+			r.Kind = kindWrite
+		}
+		return r
+	}
+	doc := mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion,
+		Source: mixSource{From: time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC), To: time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)},
+		Routes: []mixRoute{route(plans, issues, ids), route(steps, issues, ids), route(ratings, issues, ids), route(issueUploads, issues),
+			route(projectUploads, spreadOf("key", []string{"INFRA"})), route(bodies, issues)}}
+	held := func(q string) []string {
+		t.Helper()
+		rows, err := database.Pool.Query(ctx, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		values, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return values
+	}
+	records := held(`select id from workflow_nodes`)
+	sizes := held(`select size::text from artifact_versions where size is not null and markdown is null`)
+	s := planAsTheRunDoes(t, database, doc, *rec)
+	d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
+	r := rand.New(rand.NewPCG(5, 11))
+	sent := map[string]int{}
+	for range 240 {
+		req := d.draw(r)
+		path, rawQuery, _ := strings.Cut(req.path, "?")
+		segments := strings.Split(path, "/")
+		switch req.entry.Name {
+		case plans, steps, ratings:
+			if !slices.Contains(records, segments[6]) {
+				t.Fatalf("%s names %s, which is no record the copy held", req.path, segments[6])
+			}
+		case issueUploads, projectUploads:
+			if up, ok := req.body.(mixUpload); !ok || !slices.Contains(sizes, strconv.Itoa(up.Size)) {
+				t.Fatalf("%s drew %#v, want a file of a size the seed uploaded, one of %v", req.path, req.body, sizes)
+			}
+		case bodies:
+			query, err := url.ParseQuery(rawQuery)
+			if err != nil {
+				t.Fatal(err)
+			}
+			named := strings.Split(query.Get("ids"), ",")
+			var of int
+			if err := database.Pool.QueryRow(ctx, `select count(*) from handoffs where issue_key = $1 and id::text = any($2)`, segments[4], named).Scan(&of); err != nil {
+				t.Fatal(err)
+			}
+			if of != len(named) {
+				t.Fatalf("%s names %d handoffs, of which the copy holds %d of %s", req.path, len(named), of, segments[4])
+			}
+		}
+		if answer := sendAsTheReplay(t, ctx, handler, req); answer.Code/100 != 2 {
+			t.Fatalf("%s %s as the replay sends it answered %d: %.300s", req.method, req.path, answer.Code, answer.Body.String())
+		}
+		sent[req.entry.Name]++
+	}
+	for _, name := range []string{plans, steps, ratings, issueUploads, projectUploads, bodies} {
+		if sent[name] == 0 {
+			t.Errorf("the replay of a copy of the seed sent no %s (left out: %q)", name, leftOutWhy(s, name))
+		}
+	}
+
+	asProduction := *rec
+	asProduction.Source.Kind = copySourceDump
+	_, err = prepareAsTheRunDoes(t, database, doc, asProduction)
+	refused := func(name string) bool { return err != nil && strings.Contains(err.Error(), "\n  "+name+" (") }
+	for _, name := range []string{issueUploads, projectUploads, bodies} {
+		if !refused(name) {
+			t.Errorf("taken for a copy of production, the seed's copy planned %s, which names the mix's day or its issues, with %v; want it refused", name, err)
+		}
+	}
+	for _, name := range []string{plans, steps, ratings} {
+		if refused(name) {
+			t.Errorf("taken for a copy of production, the seed's copy refused %s, whose records it holds: %v", name, err)
+		}
 	}
 }
 

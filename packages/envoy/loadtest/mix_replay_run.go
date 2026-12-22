@@ -166,9 +166,15 @@ func (st *step) prepareMix(ctx context.Context) error {
 	}
 	planned.credentials = s.credentials
 	st.mix = newMixRun(planned, st.lg)
-	st.lg.Printf("mix: %d entries at %.1f requests/s (r %g, hour %s), %d sessions polling %.1f/s (s %g), %d live and %d document sockets, %d left out; pools: %d words, sources of %d issues, %d uploads of the mix's day (%d bytes)",
+	of, _, _ := planned.uploadWindow()
+	handoffsOf := "the mix's"
+	if planned.seeded() {
+		handoffsOf = "the seed's"
+	}
+	st.lg.Printf("mix: %d entries at %.1f requests/s (r %g, hour %s), %d sessions polling %.1f/s (s %g), %d live and %d document sockets, %d left out; pools: %d words, sources of %d issues, %d uploads of %s (%d bytes), handoffs of %d of %s issues",
 		len(planned.entries), planned.totalPerSecond()-planned.pollsPerSecond, s.opt.rate, s.opt.hour, planned.sessions, planned.pollsPerSecond, s.opt.sessions,
-		planned.liveSockets, planned.docSockets, len(planned.leftOut), len(pools.words), len(pools.sources), len(pools.uploadSizes), sumSizes(pools.uploadSizes))
+		planned.liveSockets, planned.docSockets, len(planned.leftOut), len(pools.words), len(pools.sources), len(pools.uploadSizes), mixUploadsWords[of], sumSizes(pools.uploadSizes),
+		len(pools.handoffIssues), handoffsOf)
 	return nil
 }
 
@@ -609,8 +615,7 @@ type mixRecord struct {
 	// Presented are the in-window requests by what each presented: user for a person's sign-in,
 	// anonymous for none, else the kind of the agent credential (mix_credentials.go).
 	Presented map[string]int64 `json:"presented"`
-	// Uploads are the run's uploads beside the copy's uploads of the mix's day, whose sizes they
-	// were drawn from.
+	// Uploads are the run's uploads beside the copy's uploads whose sizes they were drawn from.
 	Uploads        mixUploadCounts `json:"uploads"`
 	Sessions       int             `json:"sessions"`
 	PollsPerSecond float64         `json:"polls_per_second"`
@@ -676,8 +681,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, Only: s.opt.only,
 		Sockets:  s.sockets,
 		Remapped: mr.remapped.Load(), Sessions: s.sessions, PollsPerSecond: s.pollsPerSecond,
-		Uploads: mixUploadCounts{Sent: mr.uploads.Load(), SentBytes: mr.uploadBytes.Load(), DayFrom: s.doc.Source.From, DayTo: s.doc.Source.To,
-			DayFiles: len(s.pools.uploadSizes), DayBytes: sumSizes(s.pools.uploadSizes)},
+		Uploads:     s.uploadCounts(mr.uploads.Load(), mr.uploadBytes.Load()),
 		LiveSockets: live,
 		DocSockets:  mixSocketCounts{Registered: mr.docs.Registered, Open: mr.docs.Open, Reconnected: mr.docReconn.Load()},
 		Messages:    mixMessageCounts{Sessions: mr.messages.Sessions, Sent: mr.msgSent.Load(), OK: mr.msgOK.Load()},
@@ -762,15 +766,34 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 }
 
 // mixUploadCounts are a run's uploads: the in-window uploads it sent and their files' bytes, and the
-// copy's uploads of the mix's day, from DayFrom to DayTo, whose sizes it drew from, their count
-// and bytes, which a reader holds beside production's file store's writes and bytes of that day.
+// copy's uploads whose sizes it drew from, made from DayFrom to DayTo, their count and bytes, which
+// a reader holds beside production's file store's writes and bytes of the mix's day. Of says whose
+// uploads those are: the mix's day's, or on a copy of the seed, which holds none of that day, the
+// seed's own (mixSetup.uploadWindow).
 type mixUploadCounts struct {
 	Sent      int64     `json:"sent"`
 	SentBytes int64     `json:"sent_bytes"`
+	Of        string    `json:"of"`
 	DayFrom   time.Time `json:"day_from"`
 	DayTo     time.Time `json:"day_to"`
 	DayFiles  int       `json:"day_files"`
 	DayBytes  int64     `json:"day_bytes"`
+}
+
+// The uploads mixUploadCounts.Of names, and the words a refusal and the log name each by.
+const (
+	mixUploadsOfDay  = "mix_day"
+	mixUploadsOfSeed = "seed"
+)
+
+var mixUploadsWords = map[string]string{mixUploadsOfDay: "the mix's day", mixUploadsOfSeed: "the seed"}
+
+// uploadCounts are the run's uploads, sent of them and their files' bytes, beside the copy's
+// uploads it drew their sizes from (uploadWindow).
+func (s *mixSetup) uploadCounts(sent, sentBytes int64) mixUploadCounts {
+	of, from, to := s.uploadWindow()
+	return mixUploadCounts{Sent: sent, SentBytes: sentBytes, Of: of, DayFrom: from, DayTo: to,
+		DayFiles: len(s.pools.uploadSizes), DayBytes: sumSizes(s.pools.uploadSizes)}
 }
 
 // sumSizes is the sum of sizes.

@@ -251,7 +251,7 @@ func legionDaemonSessionOf(key string) string {
 }
 
 // mixUploads are the writes the replay sends as the upload route's multipart form (mixUpload), each
-// file of a size the copy's uploads of the mix's day took (mixPools.uploadSizes).
+// file of a size one of the copy's uploads took (mixPools.uploadSizes).
 // TestEveryWriteOfTheServerHasABodyItsSchemaHoldsOrIsLeftOut holds it to the writes whose
 // declared body is multipart.
 var mixUploads = map[string]bool{

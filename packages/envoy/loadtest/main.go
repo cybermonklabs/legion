@@ -35,7 +35,7 @@ var loadgenCommands = []struct {
 	{"sample-filter", "Keep only the fields a stand-in reads from a sample before it enters the run", runSampleFilter},
 	{"mix-credentials", "Create throwaway caller credentials for a guarded test copy", runMixCredentialsCommand},
 	{"route-census", "Check which workload routes appear in the request log", runRouteCensus},
-	{"seed", "Create projects, issues and comments through the Dispatch API", runSeed},
+	{"seed", "Create projects, issues and comments, and Legion's work on some, through the Dispatch API", runSeed},
 	{"seed-refs", "Add production-shaped references to the seed", runSeedRefs},
 	{"seed-polls", "Add the polls run's fixtures to the seed through the Dispatch API", runSeedPolls},
 	{"refs-shape", "Check the shape of seeded issues' references responses", runRefsShape},

@@ -726,14 +726,19 @@ func (s *mixSetup) gap(e *mixEntry) string {
 	if s.pools.read {
 		switch _, table := holeResolver(e.Route, "id"); {
 		case correlation == correlateHandoffs && len(s.pools.handoffIssues) == 0:
-			why = append(why, "its query names handoffs of its issue, and the copy holds none of an issue the mix names")
+			whose := "an issue the mix names"
+			if s.seeded() {
+				whose = "the seed's issues"
+			}
+			why = append(why, "its query names handoffs of its issue, and the copy holds none of "+whose)
 		case correlation == correlateChange && len(s.pools.changePairs) == 0:
 			why = append(why, "its query names two versions of its document, and the copy holds no document of two versions")
 		case correlation == correlateOwned && len(s.pools.owned[table.pool()]) == 0:
 			why = append(why, fmt.Sprintf("its {id} names a row of %s, each part of one issue, and the copy holds none", table.pool()))
 		case mixUploads[mount] && len(s.pools.uploadSizes) == 0:
-			why = append(why, fmt.Sprintf("its file takes the size of an upload of the mix's day, and the copy holds no file version made from %s to %s",
-				s.doc.Source.From.Format(time.RFC3339), s.doc.Source.To.Format(time.RFC3339)))
+			of, from, to := s.uploadWindow()
+			why = append(why, fmt.Sprintf("its file takes the size of an upload of %s, and the copy holds no file version made from %s to %s",
+				mixUploadsWords[of], from.Format(time.RFC3339), to.Format(time.RFC3339)))
 		}
 	}
 	if e.Kind == kindWrite {
@@ -745,6 +750,22 @@ func (s *mixSetup) gap(e *mixEntry) string {
 		}
 	}
 	return strings.Join(why, "; ")
+}
+
+// seeded is whether the copy is of the seed, which holds nothing of the mix's day and none of its
+// issues, production's.
+func (s *mixSetup) seeded() bool { return s.copy.Source.Kind == copySourceSeed }
+
+// uploadWindow is whose uploads the copy holds that an upload of the replay takes its file's size
+// from (mixUploadCounts.Of), and from when to when they were made: the mix's day's; or on a copy of
+// the seed, the seed's own, those of copy.json's write-target window, which a seeded run sets to
+// the seed's writes, moved forward by the copy's time shift as the copy moved every time.
+func (s *mixSetup) uploadWindow() (of string, from, to time.Time) {
+	if !s.seeded() {
+		return mixUploadsOfDay, s.doc.Source.From, s.doc.Source.To
+	}
+	shift := time.Duration(s.copy.TimeShiftSeconds * float64(time.Second))
+	return mixUploadsOfSeed, s.copy.WriteTargets.From.Add(shift), s.copy.WriteTargets.To.Add(shift)
 }
 
 // mixRouteGaps names each route of more than mixRefuseAbove requests a day that the replay of doc

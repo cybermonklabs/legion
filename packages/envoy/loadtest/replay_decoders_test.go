@@ -29,6 +29,7 @@ var replayTransport = []string{
 	"(*github.com/sjawhar/envoy/loadtest.api).callRawKeyed",
 	"(*github.com/sjawhar/envoy/loadtest.api).callRetry",
 	"(*github.com/sjawhar/envoy/loadtest.api).callRetryKeyed",
+	"(*github.com/sjawhar/envoy/loadtest.api).callRetryRawKeyed",
 	"(*github.com/sjawhar/envoy/loadtest.replayFetcher).get",
 	"(*github.com/sjawhar/envoy/loadtest.replayFetcher).cached",
 	"(*github.com/sjawhar/envoy/loadtest.replayFetcher).cachedOrUnavailable",

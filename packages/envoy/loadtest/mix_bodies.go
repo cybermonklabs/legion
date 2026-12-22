@@ -120,8 +120,8 @@ func genPatchIssue(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session strin
 }
 
 // genUploadArtifact is POST /api/v1/issues/{key}/artifacts and POST /api/v1/projects/{key}/artifacts:
-// a file named for the marker, of a size the copy's uploads of the mix's day took, sent as the
-// upload route's multipart form (mixUpload).
+// a file named for the marker, of a size one of the copy's uploads took (mixPools.uploadSizes),
+// sent as the upload route's multipart form (mixUpload).
 func genUploadArtifact(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
 	up := mixUpload{Name: marker + ".bin"}
 	if session != "" {
