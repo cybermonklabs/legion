@@ -367,9 +367,9 @@ func (p *prepushRunning) waitFor(cond func() bool) bool {
 // of its own (p.setsid) is read at the step's end instead: it must name, in
 // PREPUSH_HARNESS_HOOK_STATUS, the file gitKit's hook writes its status to once the step has
 // exited, and once that file is there no process of the push outside its own session may be alive,
-// at once; its output and every process it started are then waited for until the test binary's
-// deadline less testwait's margin. The step's first line, where it prints one, must name the kit's
-// bound. A process of it that is still there when the test ends is killed then (killMarked).
+// at once; its output and every process it started are then waited for under testwait.Remaining.
+// The step's first line, where it prints one, must name the kit's bound. A process of it that is
+// still there when the test ends is killed then (killMarked).
 func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResult {
 	t.Helper()
 	kit := p.kit
@@ -410,15 +410,14 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 	// its status (status) only once the step has exited. So the file's being there is the moment at
 	// which no process of the push outside its own session may be alive, which is read at once: a
 	// later reading would pass a step that never ended the work's session, whose every process ends
-	// by itself sooner or later. The wait for that file has no span of its own: it gives up at one
-	// moment taken now, the test binary's deadline less testwait's margin (end), naming the
-	// processes the push started. After it come the hook's own session's end and the push's: for
-	// `git push` the hook holds the push's output, and for `jj git push`, whose git has pipes of its
-	// own, it outlives the output. Both run to end as well, where a push whose output is still open
-	// fails the case naming its processes, and a process still there after it is named. There is no
-	// WaitDelay, whose timer starts only at git's exit, and the context outlives end by a second, so
-	// that the timer (expired), not the context's kill of the group, ends a push still open then,
-	// and its processes are listed alive.
+	// by itself sooner or later. The wait for that file gives up at one moment taken now (end,
+	// testwait.Remaining), naming the processes the push started. After it come the hook's own
+	// session's end and the push's: for `git push` the hook holds the push's output, and for
+	// `jj git push`, whose git has pipes of its own, it outlives the output. Both run to end as
+	// well, where a push whose output is still open fails the case naming its processes, and a
+	// process still there after it is named. There is no WaitDelay, whose timer starts only at git's
+	// exit, and the context outlives end by a second, so that the timer (expired), not the context's
+	// kill of the group, ends a push still open then, and its processes are listed alive.
 	span, attr, waitDelay := 5*time.Minute, &syscall.SysProcAttr{Setpgid: true}, time.Second
 	var end time.Time
 	var expired <-chan time.Time
@@ -468,8 +467,8 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 			select {
 			case <-expired:
 				actedOut()
-				t.Fatalf("%s: the hook wrote no exit status by %s before the test binary's deadline; the processes the push started:\n%s",
-					strings.Join(p.args, " "), testwait.Margin, strings.Join(leftOf(t, res.dir, time.Now()), "\n"))
+				t.Fatalf("%s: the hook wrote no exit status before its testwait bound expired; the processes the push started:\n%s",
+					strings.Join(p.args, " "), strings.Join(leftOf(t, res.dir, time.Now()), "\n"))
 			case <-time.After(50 * time.Millisecond):
 			}
 		}
@@ -486,8 +485,8 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 	case err = <-waited:
 	case <-expired:
 		actedOut()
-		t.Fatalf("%s: the push's output is still open %s before the test binary's deadline; the processes the push started:\n%s",
-			strings.Join(p.args, " "), testwait.Margin, strings.Join(leftOf(t, res.dir, time.Now()), "\n"))
+		t.Fatalf("%s: the push's output did not close before its testwait bound expired; the processes the push started:\n%s",
+			strings.Join(p.args, " "), strings.Join(leftOf(t, res.dir, time.Now()), "\n"))
 	}
 	res.ended = time.Now()
 	actedOut()

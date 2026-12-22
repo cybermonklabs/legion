@@ -5,4 +5,5 @@ go_library(
     srcs = ["testcheckout.go"],
     importpath = "github.com/sjawhar/legion/tools/internal/testcheckout",
     visibility = ["//tools:__subpackages__"],
+    deps = ["//packages/envoy/testwait"],
 )
