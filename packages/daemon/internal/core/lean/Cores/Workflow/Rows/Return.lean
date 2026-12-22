@@ -238,6 +238,12 @@ theorem returnWork_eq (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (rea
     simp only [returnWork, tailOf, hCI, hret, hne', Id.run_bind, id_pure, id_run, id_bind,
       Bool.false_eq_true, ↓reduceIte]
 
+theorem returnWork_deferred (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String)
+    (ended : Notice) (worked : StepRecord) (next : Stepping)
+    (h : deferCITransition st ti (returnPlace (st.s.tasks.getD ti default) rt) c worked = some next) :
+    returnWork st ti rt c reason ended worked = next := by
+  simp only [returnWork, h, Id.run_bind, id_pure, id_run, id_bind]
+
 theorem ids_put {a : List Task} {k : Nat} {u : Task} (h : (a.getD k default).id = u.id) :
     (putTask a k u).map (·.id) = a.map (·.id) := by
   unfold putTask

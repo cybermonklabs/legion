@@ -898,7 +898,7 @@ elab "reach_step" : tactic => do
   evalTactic ctor
 
 -- The second unfolding of `report` carries the first's facts into a longer term; it needs the room.
-set_option maxHeartbeats 1000000 in
+set_option maxHeartbeats 2000000 in
 theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : Finishes s t r (report s t r) := by
   obtain ⟨hJ, hR⟩ := h
   have f0 := Fresh.bools hJ.1.1.1.1
@@ -910,7 +910,7 @@ theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : 
   by_cases hC : Current s r
   · have fc : Case.current s r = true := hC
     have hBC : (Case.stands s r == Implementing && branchCompletionChanged s (Case.task s r) r) = false :=
-      Bool.eq_false_iff.mpr (by simpa only [BranchCompletionRefused, fc, Bool.true_and] using hR.branch)
+      Bool.eq_false_iff.mpr (by simpa only [BranchCompletionRefused, fc, Bool.true_and] using RefusedLater.branch hR)
     have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
     rw [hsite] at l2
     simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8

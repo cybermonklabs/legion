@@ -1131,14 +1131,15 @@ def Valid : Prop := Taken s r ∧ Current s r
 /-- A tester's report at testing that states its check states serial (`statesDecide`): rule 17 keeps no verdict of it
 (`testerRecord`), and the testing decision moves its task on or back, or holds it (`decideTesting`). The cases that
 read a verdict at testing leave it out. -/
-def Decides : Prop := Case.stands s r = Testing ∧ statesDecide r = true
+def Decides : Prop := Case.stands s r = Testing ∧ statesDecide r = true ∧
+  ciInputFailure s (Case.task s r) r = false
 
 instance : Decidable (Decides s r) := by unfold Decides; infer_instance
 
 /-- Clause 7: the report passes its phase. -/
 def Passing : Prop :=
   Case.stands s r = Planning ∨ Case.stands s r = Retro ∨
-  Case.stands s r = Implementing ∧ appliesImplementation s.pullRequest = true ∧
+  Case.stands s r = Implementing ∧ (branchOnlyImplementation s (Case.task s r) || appliesImplementation s.pullRequest) = true ∧
     ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
   (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictPass ∧ ¬ Decides s r ∨
   Case.stands s r = Reviewing ∧ (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundApproved
@@ -1754,7 +1755,7 @@ theorem afterTaken_implementing (hc : Case.current s r = true)
     afterTaken s t r = readStep s t r (rateStep s t r
       (if (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = true then
         tellPullRequestAtAnotherHead (takenSt s t r) (Case.task s r) r.commit s.pullRequest
-      else if appliesImplementation s.pullRequest = true then
+      else if (branchOnlyImplementation s (Case.task s r) || appliesImplementation s.pullRequest) = true then
         moveOn (takenSt s t r) (Case.index s r) (carried s t r) (ended s t r) (worked s t r)
       else takenSt s t r)) := by
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, readStep,
@@ -1763,24 +1764,28 @@ theorem afterTaken_implementing (hc : Case.current s r = true)
 
 /-- `report`'s test for the testing decision fails on a report the decision does not decide. -/
 theorem decides_false (hd : ¬ Decides s r) :
-    (Case.stands s r == Testing && (statesDecide r && Case.reported s r == Testing)) = false := by
-  cases h1 : (Case.stands s r == Testing)
-  · rfl
-  · cases h2 : statesDecide r
-    · rfl
-    · exact absurd ⟨beq_iff_eq.mp h1, h2⟩ hd
+    (Case.stands s r == Testing &&
+      (statesDecide r && Case.reported s r == Testing && !ciInputFailure s (Case.task s r) r)) = false := by
+  apply Bool.eq_false_iff.mpr
+  simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq]
+  rintro ⟨h1, ⟨h2, -⟩, h3⟩
+  exact hd ⟨h1, h2, h3⟩
 
 theorem afterTaken_testing (hc : Case.current s r = true)
     (hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false)
     (hp : (Case.stands s r == Planning || Case.stands s r == Retro) = false)
     (hi : (Case.stands s r == Implementing) = false)
     (ht : (Case.stands s r == Testing || Case.stands s r == StepPhase) = true)
-    (hd : (Case.stands s r == Testing && (statesDecide r && Case.reported s r == Testing)) = false) :
+    (hd : (Case.stands s r == Testing &&
+      (statesDecide r && Case.reported s r == Testing && !ciInputFailure s (Case.task s r) r)) = false) :
     afterTaken s t r = readStep s t r (rateStep s t r
       (if (r.verdict == VerdictPass) = true then
         moveOn (stepTaken s t r) (Case.index s r) (carried s t r) (ended s t r) (worked s t r)
       else if (r.verdict == VerdictFail) = true then
-        returnWork (stepTaken s t r) (Case.index s r) r.returnTo (carried s t r) "" (ended s t r) (worked s t r)
+        let st := stepTaken s t r
+        let (merged, next) := if ciInputFailure st.s (Case.task s r) r then ciMergedDefects st (Case.task s r) r else (false, st)
+        if merged then moveOn next (Case.index s r) (carried s t r) (ended s t r) { (worked s t r) with result := ResultFailed }
+        else returnWork next (Case.index s r) r.returnTo (carried s t r) "" (ended s t r) (worked s t r)
       else stepTaken s t r)) := by
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, readStep,
     rateStep, stepTaken]
@@ -1794,7 +1799,8 @@ theorem afterTaken_reviewing (hc : Case.current s r = true)
     (ht : (Case.stands s r == Testing || Case.stands s r == StepPhase) = false)
     (hv : (Case.stands s r == Reviewing) = true) :
     afterTaken s t r = readStep s t r (rateStep s t r
-      (settleRound (takenSt s t r) (Case.index s r) (completedRow s t r)
+      (if (Case.task s r).ciFix.isSome then ciReviewResult (takenSt s t r) (Case.task s r).id
+      else settleRound (takenSt s t r) (Case.index s r) (completedRow s t r)
         (reviewRound s (Case.task s r) (Case.row s r) t) t (carried s t r) (ended s t r) (worked s t r))) := by
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, readStep,
     rateStep]
@@ -6584,10 +6590,123 @@ theorem Al.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : 
   ok_unfold [Workflow.enter]
   repeat' al_step
 
+theorem Al.moveOnPrimary {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Al L st) :
+    Al L (moveOnPrimary st ti c n w) := by
+  ok_unfold [Workflow.moveOnPrimary]
+  repeat' al_step
+
+theorem Al.enterCI {st : Stepping} {t : Task} {mb : Bool} {reason : String} (h : Al L st) :
+    Al L (enterCI st t mb reason) := by
+  obtain ⟨-, -, tail, htail⟩ := enter_append st t mb default reason default
+  have he := Al.enter (t := t) (mb := mb) (c := default) (reason := reason) (n := default) h
+  unfold enterCI Al
+  dsimp only
+  apply Eq.trans (chainOk_ids _ _ _ _ ?_) he
+  rw [htail, List.drop_left]
+  simp only [List.map_append, List.map_map]
+  congr 1
+  apply List.map_congr_left
+  intro e _
+  dsimp only [Function.comp_apply]
+  unfold markCIRecheck
+  split <;> rfl
+
+theorem Al.ciTell {st : Stepping} {place : Int64} {t : Task} {why : String} (h : Al L st) :
+    Al L (ciTell st place t why) := by
+  unfold ciTell
+  split
+  · exact h
+  · exact al_emit h
+
+theorem Al.ciOwner {st : Stepping} {t : Task} {head check detail : String} (h : Al L st) :
+    Al L (ciOwner st t head check detail) := by
+  unfold ciOwner
+  split
+  · exact h
+  · exact al_emit h
+
+theorem Al.askTestingBound {st : Stepping} {w : TestingWait} (h : Al L st) :
+    Al L (askTestingBound st w) :=
+  al_emit (f := { (default : Effect) with kind := EffectWaitBound, wait := w }) h
+
+theorem Al.ciFixBound {st : Stepping} {w : TestingWait} (h : Al L st) :
+    Al L (ciFixBound st w) := by
+  ok_unfold [Workflow.ciFixBound]
+  repeat' al_step
+
+theorem Al.returnAfterCI {st : Stepping} {ti : Nat} {t : Task} {place : Int64} {reason : String} (h : Al L st) :
+    Al L (returnAfterCI st ti t place reason) := Al.enterCI h
+
+theorem Al.wakeCIAttester {st : Stepping} {ti : Nat} {t : Task} {place : Int64} {why : String} (h : Al L st) :
+    Al L (wakeCIAttester st ti t place why) := Al.ciTell (Al.enterCI h)
+
+theorem Al.resumeCIPass {st : Stepping} {ti : Nat} {c : Handoff} (h : Al L st) :
+    Al L (resumeCIPass st ti c) := Al.moveOnPrimary h
+
+theorem Al.afterCIFix {st : Stepping} {ti : Nat} (h : Al L st) :
+    Al L (afterCIFix st ti) := by
+  ok_unfold [Workflow.afterCIFix]
+  repeat' al_step
+
+theorem Al.deferCITransition {st next : Stepping} {ti : Nat} {target : Int64} {c : Handoff} {w : StepRecord}
+    (h : Al L st) (he : deferCITransition st ti target c w = some next) : Al L next := by
+  unfold deferCITransition at he
+  dsimp only [Id.run_bind, id_pure, id_run, id_bind] at he
+  repeat' split at he
+  all_goals simp only [Option.some.injEq] at he
+  all_goals subst next
+  all_goals repeat' al_step
+
+theorem Al.parkCIPass {st : Stepping} {ti : Nat} {t : Task} {n : Notice} {w : StepRecord} (h : Al L st) :
+    Al L (parkCIPass st ti t n w) := by
+  ok_unfold [Workflow.parkCIPass]
+  repeat' al_step
+
+private theorem al_foldl {α : Type} {l : List α} {f : Stepping → α → Stepping} {st : Stepping}
+    (h : Al L st) (hf : ∀ y a, Al L y → Al L (f y a)) : Al L (l.foldl f st) := by
+  induction l generalizing st with
+  | nil => exact h
+  | cons a l ih => exact ih (hf _ _ h)
+
+theorem Al.tellCIStepFailures {st : Stepping} {t : Task} {head : String} {place entry : Int64} {failed : List String}
+    (h : Al L st) : Al L (tellCIStepFailures st t head place entry failed) := by
+  unfold tellCIStepFailures
+  refine al_foldl h ?_
+  intro q _ hq
+  split
+  · exact hq
+  · exact Al.ciTell hq
+
+theorem Al.addFixChecks {st : Stepping} {ti : Nat} {f : CIFix} {t : Task} {failed : List String}
+    (h : Al L st) : Al L (addFixChecks st ti f t failed) := by
+  ok_unfold [Workflow.addFixChecks]
+  repeat' al_step
+
+theorem Al.ciAttester {st : Stepping} {ti : Nat} {t : Task} {head : String} {failed : List String} {finished : Bool}
+    (h : Al L st) : Al L (ciAttester st ti t head failed finished) := by
+  ok_unfold [Workflow.ciAttester]
+  repeat' al_step
+
+theorem Al.settleTaskCIWithoutFix {st : Stepping} {ti : Nat} {t : Task} {head : String} {failed : List String}
+    (h : Al L st) : Al L (settleTaskCIWithoutFix resumeCIPass st ti t head failed) := by
+  ok_unfold [Workflow.settleTaskCIWithoutFix]
+  repeat' first | al_step | refine al_foldl (by assumption) ?_
+
+theorem Al.settleTaskCI {st : Stepping} {ti : Nat} {t : Task} (h : Al L st) :
+    Al L (settleTaskCI resumeCIPass st ti t) := by
+  ok_unfold [Workflow.settleTaskCI]
+  repeat' al_step
+
 theorem Al.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Al L st) :
     Al L (moveOn st ti c n w) := by
-  ok_unfold [Workflow.moveOn]
-  repeat' al_step
+  unfold Workflow.moveOn Workflow.moveOnCI
+  dsimp only
+  cases he : deferCITransition st ti 0 c (workedEnd w)
+  · simp only [← workedEnd, he]
+    split
+    · exact Al.settleTaskCI (Al.parkCIPass h)
+    · exact Al.moveOnPrimary h
+  · simpa only [← workedEnd, he] using Al.deferCITransition h he
 
 theorem Al.leftFrom {st : Stepping} {t : Task} {d : Int64} (h : Al L st) : Al L (leftFrom st t d) := by
   ok_unfold [Workflow.leftFrom]
@@ -6620,12 +6739,56 @@ theorem Al.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Al L st)
 theorem Al.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} (h : Al L st) : Al L (returnWork st ti rt c reason n w) := by
   ok_unfold [Workflow.returnWork]
-  repeat' al_step
+  split
+  · apply Al.deferCITransition h
+    assumption
+  · repeat' al_step
 
 theorem Al.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time} {c : Handoff}
     {n : Notice} {w : StepRecord} (h : Al L st) : Al L (settleRound st ti row before at' c n w) := by
   ok_unfold [Workflow.settleRound]
   repeat' al_step
+
+theorem Al.ciReviewResult {st : Stepping} {task : String} (h : Al L st) : Al L (ciReviewResult st task) := by
+  ok_unfold [Workflow.ciReviewResult]
+  repeat' al_step
+
+theorem Al.ciMergedDefects {st : Stepping} {t : Task} {r : Report} (h : Al L st) :
+    Al L (ciMergedDefects st t r).2 := by
+  unfold Workflow.ciMergedDefects
+  simp only [Id.run_bind, Id.run_pure]
+  generalize hloop : (forIn r.failedTasks (st, true) _ : Id (Stepping × Bool)) = p
+  have hp : Al L p.1 := by
+    rw [← hloop]
+    refine al_forIn_fst h ?_
+    intro _ _ _ hst
+    repeat' al_step
+  cases p
+  exact hp
+
+theorem Al.checkUnchangedFix {st : Stepping} {t : Task} {f : CIFix} (h : Al L st) :
+    Al L (checkUnchangedFix st t f) := by
+  ok_unfold [Workflow.checkUnchangedFix]
+  repeat' al_step
+
+theorem Al.reportCIFix {st : Stepping} {ti : Nat} {t : Task} {f : CIFix} {r : Report} (h : Al L st) :
+    Al L (reportCIFix st ti t f r) := by
+  ok_unfold [Workflow.reportCIFix]
+  repeat' al_step
+
+theorem Al.settleCI {st : Stepping} (h : Al L st) : Al L (settleCI st) := by
+  unfold Workflow.settleCI
+  simp only [Std.Legacy.Range.forIn_eq_forIn_range', Id.run_bind, Id.run_pure]
+  split
+  · exact h
+  · have hn : [:st.s.tasks.length].size = st.s.tasks.length := by simp [Std.Legacy.Range.size]
+    rw [hn]
+    refine forIn_range_induct _ _ _ (fun (_ : Nat) (q : Stepping) => Al L q) h ?_
+    intro _ q _ hq
+    dsimp only
+    split
+    · exact ⟨_, rfl, Al.settleTaskCI hq⟩
+    · exact ⟨_, rfl, hq⟩
 
 theorem Al.settlePass {st : Stepping} (h : Al L st) : Al L (settlePass st) := by
   ok_unfold [Workflow.settlePass]
@@ -6680,11 +6843,13 @@ theorem Reach.al {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | lateReview _ _ _ _ _ ih => exact Al.tellLateReview ih
   | pullRequest _ _ _ _ ih => exact Al.tellPullRequestAtAnotherHead ih
   | testing _ _ _ ih => exact Al.decideTesting ih
+  | ciReview _ _ ih => exact Al.ciReviewResult ih
+  | ciDefects _ _ _ ih => exact Al.ciMergedDefects ih
   | ite _ _ iha ihb => exact al_ite iha ihb
 
 theorem report_numbered (s : State) (t : Core.Time) (r : Report) : Numbered s (report s t r) := by
   have h0 : Al s.lastEffect { s, effects := [], «at» := t } := al_init s t
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | ⟨fix, h⟩ | h
   · rw [report_invalidReturnTo h]; exact numbered_refuse h0
   · rw [report_noRun h]
     unfold servesNoRun
@@ -6712,6 +6877,15 @@ theorem report_numbered (s : State) (t : Core.Time) (r : Report) : Numbered s (r
   · rcases report_later hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]; exact numbered_refuse h0
     · rw [hw]; exact numbered_refuse h0
+  · rw [report_consumes_repair h]
+    dsimp only
+    generalize repairReportRefusal s (Case.task s r) fix r = p
+    obtain ⟨code, words⟩ := p
+    split
+    · exact numbered_refuse h0
+    · split
+      · exact numbered_refuse h0
+      · exact Al.settleAttestations (Al.settleCI (Al.reportCIFix h0))
   · obtain ⟨st, hR, hout⟩ := report_taken (t := t) h
     rw [hout]
     exact Al.settleAttestations hR.al

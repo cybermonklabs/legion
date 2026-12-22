@@ -333,13 +333,16 @@ def ciOwner (st : Stepping) (t : Task) (head check : String) (detail : String :=
       why := ciBrief t head [check] ++ detail }
     (emit { st with s.told := putTold st.s.told mark } { (default : Effect) with kind := EffectNotice, notice }).2
 
+/-- `ci_fix.go:398-400`: only newly emitted starts of this task carry the recheck flag. -/
+def markCIRecheck (task : String) (e : Effect) : Effect :=
+  if e.owe.task == task && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) then
+    { e with owe.ciRecheck := true }
+  else e
+
 /-- `ci_fix.go:394-402`: start with `enter` and mark the new start effects only. -/
 def enterCI (st : Stepping) (t : Task) (movedBack : Bool) (reason : String) : Stepping :=
   let next := enter st t movedBack default reason default
-  let effects := (next.effects.drop st.effects.length).map fun e =>
-    if e.owe.task == t.id && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) then
-      { e with owe.ciRecheck := true }
-    else e
+  let effects := (next.effects.drop st.effects.length).map (markCIRecheck t.id)
   { next with effects := st.effects ++ effects }
 
 /-- `ci_fix.go:624-629`: return the primary cursor and enter the chosen step after the repair. -/
@@ -1289,8 +1292,8 @@ def ciStepReturn (st : Stepping) (w : TestingWait) : Stepping := Id.run do
 
 /-- `ci_fix.go:297-311`: record failures of already merged inputs as defects. -/
 def ciMergedDefects (st : Stepping) (t : Task) (r : Report) : Bool × Stepping := Id.run do
-  let mut all := true
   let mut st := st
+  let mut all := true
   for id in r.failedTasks do
     let (input, ok) := taskOf st.s.tasks id
     if !ok || !onMain input then
