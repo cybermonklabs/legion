@@ -1,11 +1,11 @@
-// This file is the skill-scenario rig's, not Dispatch's: one of the two forms of the version-blocks
+// This file is the skill-scenario rig's, not Dispatch's: one of the three forms of the version-blocks
 // glue through which dispatch-blocks.go answers GET /api/v1/artifacts/{id}/versions/{number}
 // with ?blocks=true for a version that stores markdown, the form for a commit whose docs package
 // declares no VersionBlocks: that commit's version route reads no `blocks` parameter and answers
 // a version as it answers it without one. dispatch-blocks-glue.ts versionBlocksGlue reads the docs
 // package of the checkout the program is built in, and dispatch-blocks.ts buildDispatchBlocks adds
-// this form to it (`go build -overlay`); dispatch-blocks-docs-with-version-blocks.go is the other
-// form.
+// this form to it (`go build -overlay`); dispatch-blocks-docs-with-version-blocks.go and
+// dispatch-blocks-docs-with-stored-version-blocks.go are the other forms.
 
 package docs
 
