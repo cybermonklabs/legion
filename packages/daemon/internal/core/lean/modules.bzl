@@ -1847,6 +1847,7 @@ MODULES = {
     ],
     "Cores.Workflow.StagedProgressWitnessAudit": [
         "Cores.Workflow.Fact",
+        "Cores.Workflow.Faults.HoldLinger",
         "Cores.Workflow.StagedLinger",
     ],
     "Cores.Workflow.StartAgentExclusive": [

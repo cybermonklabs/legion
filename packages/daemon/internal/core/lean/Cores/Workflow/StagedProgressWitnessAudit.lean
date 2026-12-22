@@ -1,14 +1,15 @@
 import Cores.Workflow.Fact
 import Cores.Workflow.StagedLinger
+import Cores.Workflow.Faults.HoldLinger
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
 /-!
 Isolated extraction of the staged progress source.
 `Fact` imports the real `Step`; neither is copied or replaced. The executable sources
-match the `f779c6fe` cut: Go refuses and spends the current report (`core/workflow/step.go:213–215`),
-then its settle ends the non-merge run and withdraws the owed start (`core/workflow/settle.go:31–38,210–242,259–279`).
-The close orders settle before agent availability (`workflow/run_end.go:189–208`).
+refuse and spend the report (`core/workflow/step.go:213–215`). The earlier root-leave
+transaction, not the report, has already closed the planner run. The loaded state keeps
+the saved entry but contains no open run or owed start for it.
 
 This checks the original staged predicates against that runtime, not the cut's stale proof modules.
 In `f779c6fe`, `Progress.lean:402–404` still refers to removed `State.resting`, `TaskHeld`,
@@ -421,7 +422,8 @@ run_cmd do
     throwError "axiom collector did not reject its sorryAx control"
   for name in #[``Workflow.Progress.Holds.staged_linger_stalls,
                 ``Workflow.Progress.Holds.holds_refutes,
-                ``Workflow.Progress.Holds.staged_linger_refutes_run] do
+                ``Workflow.Progress.Holds.staged_linger_refutes_run,
+                ``Workflow.Faults.HoldLinger.staged_late_report_after_leave] do
     let axioms ← collectAxioms name
     for dependency in axioms do
       unless allowed.contains dependency do
