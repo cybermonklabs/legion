@@ -115,6 +115,7 @@ CONTAINER_PARTS = {
         "TestIssueCIWaitReconcilesRunAttemptByStart",
         "TestIssueCIWaitUnknownParentAttemptStaysUnknown",
         "TestIssueCIWaitUnionsManyJobs",
+        "TestStageVisitSegmentsAddUpToTheVisit",
     ],
     "telemetry_containers_ci_wait_volume_test": [
         "TestIssueCIWaitReadsWithinReaderLimitsAtVolume",
@@ -151,6 +152,7 @@ go_test(
         "timeline_stored_test.go",
         "timeline_test.go",
         "timeline_volume_test.go",
+        "visit_segments_test.go",
     ],
     # The container cases are the telemetry_containers_*_test parts'.
     args = [

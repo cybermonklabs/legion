@@ -1016,7 +1016,7 @@ The CI views and their `_public` counterparts take `project` and `issue_key` as 
 SELECT * FROM events.issue_ci_waits(project = 'VLX', issue_key = 'VLX-4526');
 ```
 
-The parameters let the store read the issue's PR heads and CI facts by their keys. A public view also excludes private repositories; a public issue total is withheld when it includes jobs or runs from a private repository. The totals are raw CI observations, not the R16 wait inside a step: they are not clipped to an issue's life or to times when no agent works. `issue_intervals` and the stored `issue_timeline` do not include CI segments. A marker without any captured job or run remains in `events.ci_markers`; these views cannot derive its time interval.
+The parameters let the store read the issue's PR heads and CI facts by their keys. A public view also excludes private repositories; a public issue total is withheld when it includes jobs or runs from a private repository. The totals are raw CI observations, not the R16 wait inside a step: they are not clipped to an issue's life or to times when no agent works. `issue_intervals` and the stored `issue_timeline` do not include CI segments; `events.stage_visit_segments` gives the CI inside each stage visit. A marker without any captured job or run remains in `events.ci_markers`; these views cannot derive its time interval.
 
 The migration fills none of `events.pull_request_head_events`, `events.ci_jobs_by_head` and `events.ci_runs_by_head` from rows already stored. Until an agent's one-time fill runs after the apply, heads, jobs and runs delivered before the apply are absent, and no count shows them as missing. `events.ci_runs` keys an attempt by repository, run id and attempt number. So its merges can replace one unnumbered attempt of a run with another, and a read with `FINAL` always does: a fill from it cannot restore such an attempt. `events.bus` keeps each delivery the reader inserted, so a fill that reads the run deliveries from it, as `events.ci_runs_mv` does, restores such an attempt while its delivery is there. From the apply on, `events.ci_runs_by_head` also keys an unnumbered attempt by its start, so distinct starts stay apart.
 
@@ -1353,11 +1353,73 @@ The public rows of `events.issue_ci_totals`.
 | `run_missing_count` | `UInt64` | Closed jobs with no known run interval, excluding jobs that did not run or have an invalid interval, plus closed jobless workflow attempts. |
 | `unsplit_missing_count` | `UInt64` | Closed jobless attempts whose elapsed interval is unknown. |
 
+### Each stage visit's segments
+
+Migration `20261222061623_stage_visit_segments` cuts each stage visit's time (`events.stage_visits`, from its start to its end, or to now while it is open) into segments by what held the issue's work at each moment. A moment takes the first of these that covers it, so the segments never overlap and add up to the visit:
+
+1. `ci`: CI on the issue's pull requests, the intervals `events.issue_ci_summary` unions: a closed job's runner queue and execution, and a completed workflow attempt that no captured job can belong to. A visit's `ci` seconds are the observed queue, run and unsplit seconds of `events.issue_ci_totals` that fall inside the visit, so an issue whose CI all falls inside its visits has `ci` seconds that sum to that total.
+2. `merge_queue`: a credited pull request's stay in the merge queue (`events.issue_pull_requests`' `queue_stays`), to no end while it stays.
+3. `spec_lock`: the daemon holding the issue's work on its spec: a design gate of any step closed (the state lane's `designGate` change, value `closed`), to that step's next change or to the issue's next `designGate` change that names no step, whichever comes first; and the root waiting on a person's review of a spec version (`waitingOn` of kind `gate`). A daemon that keeps one gate for the issue writes that stepless change, which ends every step's gate.
+4. `other`: the rest of the visit, where the issue's records name none of the above.
+
+Each visit with a start has four rows, one per segment, a segment no moment takes with 0 seconds. A visit whose start is missing has no length to split and no row. `spans` holds the segment's pieces of the visit in order, so a deployment can cut `other` again by sources of its own, such as the time its transcripts show lost to a restart or a compaction.
+The visits are the issue's stored row's (`events.issue_timeline_rows`, read by key), as far behind the issue's newest change as the refresh above says (`computed_at`), and an issue no refresh has stored yet has no row: the live `events.stage_visits`, analysed again inside a parameterized view at each read, would cost its second of 2 CPUs every time. The CI, queue and gate spans that cut them are read live.
+The view takes `project` and `issue_key` as parameters, as the CI views it reads do:
+
+```sql
+SELECT stage, visit, segment, seconds FROM events.stage_visit_segments(project = 'ACME', issue_key = 'ACME-12') ORDER BY started_at, segment;
+```
+
+The view restates `events.issue_ci_summary`'s rules for which job or attempt gives which interval; `TestStageVisitSegmentsAddUpToTheVisit` holds the two to the same seconds over its fixture. `legion_reader` reads `events.stage_visit_segments_public`, which keeps the visits of a project marked public, once Dispatch's first visibility snapshot says which repositories are private, and leaves out an issue with a credited pull request in a private repository, whose CI and queue seconds would show that repository's work.
+
+### events.stage_visit_segments
+
+One row per stage visit with a start and per segment: the visit's seconds in that segment.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The issue. |
+| `stage` | `String` | The visit's stage, as `events.stage_visits`. |
+| `visit` | `UInt16` | The visit's number among the issue's visits of its stage, as `events.stage_visits`. |
+| `vid` | `String` | The record that starts the visit, as `events.stage_visits`. |
+| `started_at` | `Nullable(DateTime64(3, 'UTC'))` | The visit's start. Never NULL here: a visit with no start has no row. |
+| `ended_at` | `Nullable(DateTime64(3, 'UTC'))` | The visit's end, NULL while it is open. |
+| `open` | `UInt8` | 1 while the visit is open: its segments run to the read. |
+| `sessions` | `Array(String)` | The worker sessions the visit's records name, as `events.stage_visits`. |
+| `computed_at` | `DateTime64(3, 'UTC')` | When the refresh computed the issue's stored row, which these visits are read from. |
+| `segment` | `String` | `ci`, `merge_queue`, `spec_lock` or `other`. |
+| `seconds` | `Float64` | The visit's seconds in the segment. A visit's four rows sum to its `visit_seconds`. |
+| `visit_seconds` | `Float64` | The visit's length: from its start to its end, or to the read while it is open. |
+| `spans` | `Array(Tuple(DateTime64(3, 'UTC'), DateTime64(3, 'UTC')))` | The segment's pieces of the visit, each from and to, in order; empty for 0 seconds. |
+| `private_repo_count` | `UInt64` | The issue's credited pull requests' repositories that are private; the public view leaves out an issue with any. |
+
+### events.stage_visit_segments_public
+
+The rows of `events.stage_visit_segments` of a project marked public, after Dispatch's first visibility snapshot, of an issue with no credited pull request in a private repository.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.stage_visit_segments`. |
+| `issue_key` | `String` | As `events.stage_visit_segments`. |
+| `stage` | `String` | As `events.stage_visit_segments`. |
+| `visit` | `UInt16` | As `events.stage_visit_segments`. |
+| `vid` | `String` | As `events.stage_visit_segments`. |
+| `started_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.stage_visit_segments`. |
+| `ended_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.stage_visit_segments`. |
+| `open` | `UInt8` | As `events.stage_visit_segments`. |
+| `sessions` | `Array(String)` | As `events.stage_visit_segments`. |
+| `computed_at` | `DateTime64(3, 'UTC')` | As `events.stage_visit_segments`. |
+| `segment` | `String` | As `events.stage_visit_segments`. |
+| `seconds` | `Float64` | As `events.stage_visit_segments`. |
+| `visit_seconds` | `Float64` | As `events.stage_visit_segments`. |
+| `spans` | `Array(Tuple(DateTime64(3, 'UTC'), DateTime64(3, 'UTC')))` | As `events.stage_visit_segments`. |
+
 ### What the timeline does not hold
 
 These numbers need an input that no event or view gives today, so no view gives them and no column stands for them:
 
-- **A wait inside a stage visit.** A farm worker's hand-off body can name a wait (`waits_for`), but `handoff.recorded` carries only `handoff_id`, `phase` and `version`, so a hand-off always ends the visit it joins. It needs the hand-off's wait on the event (Dispatch's `HandoffRecordedEventPayload`).
+- **A wait inside a stage visit that its worker names.** `events.stage_visit_segments` gives a visit's CI, merge queue and spec-lock time, but not a wait the worker itself declares. A farm worker's hand-off body can name a wait (`waits_for`), but `handoff.recorded` carries only `handoff_id`, `phase` and `version`, so a hand-off always ends the visit it joins. It needs the hand-off's wait on the event (Dispatch's `HandoffRecordedEventPayload`).
 - **Working time of a farm-run visit.** A Legion-run visit splits its time by the role's claim states on the state lane where one overlaps the visit (`working_minutes`, `idle_minutes`, `starting_minutes`); any other visit reads `working_source` `none` and the three NULL. It needs each session's working and waiting spans, which LINUX-2194 R6 reads from the session's transcript, outside these tables; a deployment that keeps transcripts joins its spans on `stage_visits.sessions` between `started_at` and `ended_at`.
 - **The time of a return to an earlier stage**, which R32 names as a wait. `stage_visits` marks each return (`return_row`, `returned_to_stage`), but no view gives a figure for how long a return lasts. It needs a rule for when a return ends.
 - **Steps, worker launches and prompts, and design gates of a Legion-run issue** come from `step.recorded`, the worker lane and the state lane's `designGate` change. The views read them as those producers write them (cybermonklabs/legion#9599, #9314 and #10057); until a producer publishes, its part of the timeline is empty, and an issue's phases stand for its steps.
