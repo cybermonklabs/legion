@@ -82,27 +82,16 @@ func (r roundTripRoute) target(c threadCorpus) string {
 	return target
 }
 
-// documentGateStages are what the document check of a route that names a document by its id
-// reads before the handler runs, each in an exchange of its own and as it stands now whatever cut
-// the request reads at (withinSeenDocument): the document's project and that project's
-// visibility, then the projects the caller reads.
-var documentGateStages = []readStage{{"artifactProject"}, {"access.VisibleProjectsSQL"}}
-
-// askGateStages are what the hidden-target check of a route that names an ask by its id reads
-// before the handler runs, in an exchange of its own and as it stands now whatever cut the request
-// reads at (withinSeenTarget): the projects the caller reads. These rows' caller sees every row, so
-// the check reads nothing more.
-var askGateStages = []readStage{{"access.VisibleProjectsSQL"}}
+// sightGateStages are what the sight gate in front of every row's route reads before the handler
+// runs (holdToSight), in an exchange of its own and as it stands now whatever cut the request reads
+// at: the projects the caller sees (requestViewerOf, access.VisibleProjectsSQL). On an ask-by-id
+// route the hidden-target check (withinSeenTarget) makes that read and the gate carries it. These
+// rows' caller sees every row, so neither reads the row its path names.
+var sightGateStages = []readStage{{"access.VisibleProjectsSQL"}}
 
 // gateStages are the stages a row's route reads before its handler.
-func (r roundTripRoute) gateStages() []readStage {
-	switch r.pattern {
-	case artifactAsksRoute, v2ArtifactAsksRoute:
-		return documentGateStages
-	case singleAskRoute, v2AskRoute:
-		return askGateStages
-	}
-	return nil
+func (roundTripRoute) gateStages() []readStage {
+	return sightGateStages
 }
 
 var (
@@ -339,9 +328,6 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	probe = new(statementProbe)
 	_, _ = delivery.ResolveSessionTitles(t.Context(), probe, ids)
 	add("resolveSessionTitlesQuery", probe.sql)
-	probe = new(statementProbe)
-	_, _, _ = artifactProject(t.Context(), probe, missingReadID)
-	add("artifactProject", probe.sql)
 	add("access.VisibleProjectsSQL", access.VisibleProjectsSQL)
 
 	byID := askV2Read{order: "a.id", conditions: []string{"a.id = $1"}, arguments: []any{missingReadID}}
@@ -561,7 +547,7 @@ func (r roundTripRoute) atCut() (status int, code string, stages []readStage) {
 	case r.pattern == myRepliesRoute:
 		return http.StatusBadRequest, "AS_OF_NOT_SERVED", nil
 	case r.query == activityForm:
-		return http.StatusBadRequest, "AS_OF_NOT_SERVED", []readStage{{clockRead}}
+		return http.StatusBadRequest, "AS_OF_NOT_SERVED", slices.Concat([]readStage{{clockRead}}, r.gateStages())
 	}
 
 	stages = make([]readStage, len(r.stages))

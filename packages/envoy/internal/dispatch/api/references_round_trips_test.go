@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -94,6 +95,9 @@ func requireReferenceFarBatch(t *testing.T, pass string, trips []storetest.Round
 		var runs []string
 		for _, statement := range trip.Statements {
 			switch {
+			case statement.SQL == access.VisibleProjectsSQL:
+				// The sight gate's read of the caller's viewer, before the handler (holdToSight).
+				runs = append(runs, "viewer")
 			case strings.Contains(statement.SQL, "as e (kind, other_kind, other_id,"):
 				edge = i
 				runs = append(runs, "edges")
@@ -147,9 +151,10 @@ func requireReferenceFarBatch(t *testing.T, pass string, trips []storetest.Round
 			t.Errorf("unexpected exchange %d after far-end batch: kind=%s statements=%d prepares=%d closes=%d", i, trip.Kind, len(trip.Statements), len(trip.Prepared), trip.Closes)
 		}
 	}
-	// The list read runs in a transaction of its own whose first statement sets jit off
-	// (inReferencesListRead), so its begin, that setting and its rollback are exchanges of their own.
-	wantStages := []string{"root issue", "begin", "set local jit = off", "edges", strings.Join(want, ","), "excerpts", "rollback"}
+	// The sight gate reads the caller's viewer before the handler. The list read runs in a
+	// transaction of its own whose first statement sets jit off (inReferencesListRead), so its
+	// begin, that setting and its rollback are exchanges of their own.
+	wantStages := []string{"viewer", "root issue", "begin", "set local jit = off", "edges", strings.Join(want, ","), "excerpts", "rollback"}
 	if inbound && !slices.Equal(stages, wantStages) {
 		t.Errorf("inbound executing stages = %v, want %v", stages, wantStages)
 	}

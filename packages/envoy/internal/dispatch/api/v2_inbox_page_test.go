@@ -83,7 +83,9 @@ func TestTheV2InboxReadsTheThreadsOfItsPageAlone(t *testing.T) {
 
 func requireV2InboxPageReads(t *testing.T, trips []storetest.RoundTrip, names map[string]string, filter string, pageIDs []string) {
 	t.Helper()
-	wantSnapshot := v2InboxStages(filter)
+	// The sight gate reads the caller's viewer first, on any connection; the snapshot's stages
+	// then run on one connection.
+	wantStages := slices.Concat(sightGateStages, v2InboxStages(filter))
 	counts := "askV2Read.countsQuery(" + filter + ")"
 	reads := map[string]int{
 		counts:                     0,
@@ -96,21 +98,21 @@ func requireV2InboxPageReads(t *testing.T, trips []storetest.RoundTrip, names ma
 	}
 	sortedPage := slices.Clone(pageIDs)
 	slices.Sort(sortedPage)
-	var snapshot []readStage
+	var stages []readStage
 	var snapshotConnection int
 	for _, trip := range trips {
-		if len(trip.Statements) > 0 && len(snapshot) < len(wantSnapshot) {
-			if len(snapshot) == 0 {
+		if len(trip.Statements) > 0 && len(stages) < len(wantStages) {
+			if len(stages) == len(sightGateStages) {
 				snapshotConnection = trip.Connection
 			}
-			if trip.Connection != snapshotConnection {
+			if len(stages) > len(sightGateStages) && trip.Connection != snapshotConnection {
 				t.Errorf("snapshot exchange on connection %d, want %d", trip.Connection, snapshotConnection)
 			}
 			var stage readStage
 			for _, statement := range trip.Statements {
 				stage = append(stage, names[statement.SQL])
 			}
-			snapshot = append(snapshot, stage)
+			stages = append(stages, stage)
 		}
 		for _, statement := range trip.Statements {
 			name := names[statement.SQL]
@@ -132,8 +134,8 @@ func requireV2InboxPageReads(t *testing.T, trips []storetest.RoundTrip, names ma
 			}
 		}
 	}
-	if !slices.EqualFunc(snapshot, wantSnapshot, sameReadStage) {
-		t.Errorf("snapshot exchanges = %v, want %v", snapshot, wantSnapshot)
+	if !slices.EqualFunc(stages, wantStages, sameReadStage) {
+		t.Errorf("exchanges = %v, want %v", stages, wantStages)
 	}
 	for name, n := range reads {
 		if n != 1 {
