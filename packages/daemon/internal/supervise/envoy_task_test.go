@@ -417,6 +417,78 @@ func TestAnUntakenTaskGetsAFullBoundAfterAnUnrelatedTurn(t *testing.T) {
 	}
 }
 
+func TestTakeBoundRecoversATurnThatStartedBeforeReady(t *testing.T) {
+	t.Parallel()
+	for _, cardInNextStep := range []bool{true, false} {
+		name := "the next step takes the card"
+		if !cardInNextStep {
+			name = "the turn ends and the full take bound starts again"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.reach(StateRegistered)
+			h.conn.SetStreaming(true)
+			h.must(StreamTurnStart{Claim: h.token})
+			h.ready()
+			h.wantState(StateReady)
+			event := publishedTask(h, "row-1")
+
+			h.advance(testRPC)
+			h.wantBudgets(Budgets{})
+			h.wantState(StateWorking)
+			wantTaskUnsettled(h, "row-1", false, "the streaming answer, which is not a take")
+			h.advance(testRPC)
+			h.wantPrompts(1)
+			h.wantBudgets(Budgets{})
+
+			if cardInNextStep {
+				h.must(StreamTurnEnd{Claim: h.token, Continues: true})
+				h.must(StreamTurnStart{Claim: h.token})
+				h.must(StreamCardTaken{Claim: h.token, EventID: event})
+				wantTaskUnsettled(h, "row-1", true, "the next step's card")
+			}
+			h.conn.SetStreaming(false)
+			h.must(StreamTurnEnd{Claim: h.token})
+			h.wantState(StateIdle)
+			h.wantBudgets(Budgets{})
+			if cardInNextStep {
+				wantTaskSettled(h, "row-1", "the terminal end")
+				h.wantPrompts(1)
+				return
+			}
+			h.advance(testRPC - time.Nanosecond)
+			h.wantPrompts(1)
+			h.advance(time.Nanosecond)
+			h.wantPrompts(2)
+			h.wantBudgets(Budgets{PromptFailures: 1})
+		})
+	}
+}
+
+func TestTakeBoundChargesWhenTheAgentDoesNotReportStreaming(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "not streaming"},
+		{name: "unanswered", err: context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.reach(StateReady)
+			h.conn.SetStreaming(false)
+			h.conn.FailGetState(tc.err)
+			publishedTask(h, "row-1")
+
+			h.advance(testRPC)
+			h.wantState(StateReady)
+			h.wantBudgets(Budgets{PromptFailures: 1})
+			h.wantPrompts(2)
+		})
+	}
+}
+
 // publishedTask delivers a task to a ready claim and answers the event id of the message its
 // publish stored.
 func publishedTask(h *harness, id string) string {

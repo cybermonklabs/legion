@@ -392,17 +392,18 @@ func (m *Machine) taskErrored(ctx context.Context) error {
 	return errors.Join(err, m.providerErrorClears(ctx, classifyProviderError(0, "").cause))
 }
 
-// noTake is the bound for a published task's take running out with no card of it taken, on a
-// claim ready or idle: a working claim reads its cards at its next step, which a long step holds
-// back, so the bound decides nothing there, and the turn's end arms it again (sendPending). The
-// agent had the task and did not take it, so it is charged as a turn that never started is
-// (OutcomeNoTurnStarted, chargePrompt), and an agent that never takes one walks its budget to the
-// relaunch and the retirement. The task stays marked read, since its card may still be taken,
-// and goes again under its key: to the same holder, a repeat the listener answers from the
-// message it holds, which the holder's session is shown where it has not taken it yet; to the
-// new holder a relaunch registered, a message of its own. A bound that runs out after a repeat
-// gives the task a key of its own (Machine.repeatEventID, Delivery.Again).
+// noTake checks whether a turn the daemon missed is keeping a ready or idle agent from reading a
+// card. The agent reads cards at its next step; an open turn is not a missed take. The end of
+// that turn arms a full bound again if the card is still untaken (sendPending). Without an
+// affirmative streaming answer, the missed take is charged and the task goes again. The task
+// stays marked read because its card may still arrive. A bound that runs out after a repeat gives
+// the task a key of its own (Machine.repeatEventID, Delivery.Again).
 func noTake(m *Machine, ctx context.Context, _ Event) error {
+	if conn, ok := m.deps.Conns.Conn(m.claim.Token); ok {
+		if streaming, answered := m.streaming(ctx, conn); answered && streaming {
+			return turnStarted(m, ctx, nil)
+		}
+	}
 	p := m.claim.Pending
 	m.log.Warn("supervise: the agent took no card of the published task within the wait; it is charged as a missed turn and published again",
 		"wait", m.deps.Timeouts.RPC, "delivery", p.ID, "eventID", p.EventID)
