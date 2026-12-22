@@ -24,8 +24,9 @@ const pmdocImport = "github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 type rendererEntry int
 
 const (
-	// entryUnsearched runs no search: each block holding a candidate is written at its seed or
-	// first choice and read back at most at its first reading.
+	// entryUnsearched runs no search: each block holding a candidate is written at its seed, its
+	// first choice or as the release before wrote it (pmdoc.BaseBytes), and read back at most at
+	// its first reading.
 	entryUnsearched rendererEntry = iota
 	// entryPlaced searches within the place its form names (pmdoc.Form.In), which its caller takes.
 	entryPlaced
@@ -60,13 +61,38 @@ var rendererEntries = map[string]rendererEntry{
 	"RenderUnsearched":          entryUnsearched,
 	"RenderUnsearchedReading":   entryUnsearched,
 	"SpliceUnsearched":          entryUnsearched,
+	"FirstChoice":               entryUnsearched,
+	"BaseBytes":                 entryUnsearched,
+	"BaseBytesWithOffsets":      entryUnsearched,
+	"BaseOutcome":               entryUnsearched,
+}
+
+// spellingsSearches is each method of a write's memo (pmdoc.Spellings) that renders, reads back or
+// fills a search the memo lacks, within the place of the form it is handed, by its count of
+// arguments, which tells it apart from the function or method of another pmdoc type that shares its
+// name.
+var spellingsSearches = map[string]int{
+	"Spell":                     2,
+	"Fill":                      2,
+	"Render":                    2,
+	"NearestLosses":             2,
+	"LossyAsBaseBytes":          2,
+	"RefuseMisreadWrite":        3,
+	"NewMisread":                3,
+	"RefuseMisreadStored":       5,
+	"ReadBackBlock":             2,
+	"AgreeWithReadBack":         6,
+	"ParseForWrite":             3,
+	"ParseWritten":              3,
+	"ParseWrittenAsReplacement": 2,
 }
 
 // rendererCall is the entry point call names and whether it is one: a selector on pmdoc's package
 // name, or a method of a pmdoc type, told by a name only pmdoc's types carry or by its count of
 // arguments where another type shares the name (ValidDocument.Splice edits a tree and renders
 // nothing). A method call is looked for only in a file that imports pmdoc or names a method only
-// pmdoc's types carry. Form.Spell and Spellings.Spell search within their form's place.
+// pmdoc's types carry. Form.Spell and the memo's searches (spellingsSearches) search within their
+// form's place.
 func rendererCall(call *ast.CallExpr, pmdocName string, packages map[string]bool) (string, rendererEntry, bool) {
 	selector, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok {
@@ -74,18 +100,21 @@ func rendererCall(call *ast.CallExpr, pmdocName string, packages map[string]bool
 	}
 	name := selector.Sel.Name
 	entry, listed := rendererEntries[name]
-	if !listed {
-		return "", 0, false
-	}
 	if ident, ok := selector.X.(*ast.Ident); ok && packages[ident.Name] {
-		if ident.Name != pmdocName {
+		if !listed || ident.Name != pmdocName {
 			return "", 0, false
 		}
 		return "pmdoc." + name, entry, true
 	}
 	args := len(call.Args)
+	if count, searches := spellingsSearches[name]; searches && args == count && pmdocName != "" {
+		return "Spellings." + name, entryPlaced, true
+	}
+	if !listed {
+		return "", 0, false
+	}
 	switch name {
-	case "RenderWithBlockOffsets", "RenderWithLayout":
+	case "RenderWithBlockOffsets", "RenderWithLayout", "FirstChoice":
 		return "ValidDocument." + name, entry, args == 0
 	case "RenderUnsearched":
 		if args == 0 {
@@ -101,14 +130,7 @@ func rendererCall(call *ast.CallExpr, pmdocName string, packages map[string]bool
 	case "Render":
 		return "SpanBudget.Render", entry, args == 1 && pmdocName != ""
 	case "Spell":
-		switch {
-		case pmdocName == "":
-			return "", 0, false
-		case args == 1:
-			return "Form.Spell", entryPlaced, true
-		case args == 2:
-			return "Spellings.Spell", entryPlaced, true
-		}
+		return "Form.Spell", entryPlaced, args == 1 && pmdocName != ""
 	}
 	return "", 0, false
 }
@@ -255,9 +277,9 @@ type callerRule int
 const (
 	// ruleUnsearched calls only the renders that run no search.
 	ruleUnsearched callerRule = iota + 1
-	// rulePlace spells within a place, outside every lock: it calls Form.Spell or Spellings.Spell
-	// with a form that names its place (pmdoc.Form.In), or hands the spelling to a request's run
-	// (spellInRun), whose place it is.
+	// rulePlace spells within a place, outside every lock: it calls Form.Spell or a search of the
+	// write's memo (spellingsSearches) with a form that names its place (pmdoc.Form.In), or hands
+	// the spelling to a request's run (spellInRun), whose place it is.
 	rulePlace
 	// ruleExempt is no server code: the census, a seed tool, a test's fixture. The path-wide check
 	// exempts the census and a test's own renders by name.
@@ -315,7 +337,8 @@ func entryNames(entries map[string]rendererEntry) string {
 // points in packages/envoy's non-test files (rendererCallers) and holds each to its row of
 // rendererCallerTable: no caller missing, none that searches with no place unless it is exempt,
 // and none that spells without its row marking it as spelling within a place. The table is the
-// pull request's list of callers. A planted caller no row names fails the same check.
+// pull request's list of callers. A planted caller no row names fails the same check, whichever
+// entry point it calls.
 func TestEveryCallerOfTheRendererMeetsTheSearchRule(t *testing.T) {
 	t.Parallel()
 	root := testcheckout.In(t, filepath.Join("..", "..", ".."))
@@ -336,7 +359,10 @@ func TestEveryCallerOfTheRendererMeetsTheSearchRule(t *testing.T) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		source := "package docs\n\nimport \"" + pmdocImport + "\"\n\nfunc plantedRead(tree *pmdoc.Node) (string, error) { return pmdoc.Render(tree) }\n"
+		source := "package docs\n\nimport \"" + pmdocImport + "\"\n\n" +
+			"func plantedRead(tree *pmdoc.Node) (string, error) { return pmdoc.Render(tree) }\n\n" +
+			"func plantedWeigh(tree *pmdoc.Node) (string, error) { return pmdoc.BaseBytes(tree) }\n\n" +
+			"func plantedSearch(memo *pmdoc.Spellings, form pmdoc.Form, tree *pmdoc.Node) ([]pmdoc.Loss, error) { return memo.NearestLosses(form, tree) }\n"
 		if err := os.WriteFile(filepath.Join(dir, "planted.go"), []byte(source), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -344,13 +370,24 @@ func TestEveryCallerOfTheRendererMeetsTheSearchRule(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		problems := rendererCallerProblems(callers, nil)
-		if len(problems) != 1 || !strings.Contains(problems[0], "internal/dispatch/docs.plantedRead calls pmdoc.Render and is missing from the table") {
-			t.Fatalf("the planted caller's problems are %q, want it missing from the table", problems)
+		want := []string{
+			"internal/dispatch/docs.plantedRead calls pmdoc.Render and is missing from the table",
+			"internal/dispatch/docs.plantedSearch calls Spellings.NearestLosses and is missing from the table",
+			"internal/dispatch/docs.plantedWeigh calls pmdoc.BaseBytes and is missing from the table",
 		}
-		problems = rendererCallerProblems(callers, map[string]rendererCallerRow{"internal/dispatch/docs.plantedRead": {ruleUnsearched, "planted"}})
-		if len(problems) != 1 || !strings.Contains(problems[0], "searches with no place") {
-			t.Fatalf("the planted caller listed as unsearched gives %q, want its search with no place named", problems)
+		if problems := rendererCallerProblems(callers, nil); !slices.Equal(problems, want) {
+			t.Fatalf("the planted callers' problems are %q, want each missing from the table, %q", problems, want)
+		}
+		unsearched := map[string]rendererCallerRow{}
+		for _, name := range []string{"plantedRead", "plantedWeigh", "plantedSearch"} {
+			unsearched["internal/dispatch/docs."+name] = rendererCallerRow{ruleUnsearched, "planted"}
+		}
+		want = []string{
+			"internal/dispatch/docs.plantedRead calls pmdoc.Render, which searches with no place",
+			"internal/dispatch/docs.plantedSearch calls Spellings.NearestLosses, which searches, and its row does not mark it as spelling within a place",
+		}
+		if problems := rendererCallerProblems(callers, unsearched); !slices.Equal(problems, want) {
+			t.Fatalf("the planted callers listed as unsearched give %q, want the search with no place and the search within one named, %q", problems, want)
 		}
 	})
 }
@@ -417,8 +454,32 @@ var rendererCallerTable = map[string]rendererCallerRow{
 		"a write with no run spells within a write place it takes, outside every lock"},
 	"internal/dispatch/docs.spellRun.spellLocked": {rulePlace,
 		"the request's or settlement's run spells within its place, before the lock, or once under a request's lock after its tries"},
-	"internal/dispatch/docs.baseOutcomeSpelling": {ruleUnsearched,
-		"where the hold path finds no rendering the reader takes, the write takes the release before's bytes; a request's offsets come from one render with no search"},
+	"internal/dispatch/docs.Service.admitPastTheBound": {ruleUnsearched,
+		"a write whose rendering the byte bound refuses weighs the release before's bytes of its trees before and after (BaseBytes), which reads nothing back, to choose its next try's bound or take that release's refusal"},
+	"internal/dispatch/docs.Service.seedInForm": {ruleUnsearched,
+		"a seed whose rendering the byte bound refuses weighs the release before's bytes of its tree (BaseBytes), which reads nothing back, to spell it again within the bound or take that release's refusal"},
+	"internal/dispatch/docs.writeSearches.render": {rulePlace,
+		"a write's render of its tree with its offsets and layout (Spellings.Render), " + inWriteSearch},
+	"internal/dispatch/docs.writeSearches.nearestLosses": {rulePlace,
+		"the nodes a write's rendering leaves in their nearest spelling, which the write logs (Spellings.NearestLosses), " + inWriteSearch},
+	"internal/dispatch/docs.writeSearches.lossyAsBaseBytes": {rulePlace,
+		"an edit's judgement of its stored text with each node no markdown spells written as the release before wrote it (Spellings.LossyAsBaseBytes), " + inWriteSearch},
+	"internal/dispatch/docs.writeSearches.refuseMisreadWrite": {rulePlace,
+		"a write's refusal of a tree that reads back otherwise than the tree before it did (Spellings.RefuseMisreadWrite), " + inWriteSearch},
+	"internal/dispatch/docs.writeSearches.newMisread": {rulePlace,
+		"what a write's tree newly reads back as (Spellings.NewMisread), " + inWriteSearch},
+	"internal/dispatch/docs.writeSearches.refuseMisreadStored": {rulePlace,
+		"an edit's judgement of the text it stores, as an upload of that text is judged (Spellings.RefuseMisreadStored), " + inWriteSearch},
+	"internal/dispatch/docs.writeSearches.readBackBlock": {rulePlace,
+		"an edit's read-back of one block (Spellings.ReadBackBlock), " + inWriteSearch},
+	"internal/dispatch/docs.writeSearches.agreeWithReadBack": {rulePlace,
+		"a write's tree brought to what its markdown reads back as (Spellings.AgreeWithReadBack), " + inWriteSearch},
+	"internal/dispatch/docs.writeSearches.parseWritten": {rulePlace,
+		"a write's parse of the markdown it is given over the live tree, its rendering read back (Spellings.ParseWritten), " + inWriteSearch},
+	"internal/dispatch/docs.writeSearches.parseWrittenAsReplacement": {rulePlace,
+		"a replacement's parse, its rendering read back (Spellings.ParseWrittenAsReplacement), " + inWriteSearch},
+	"internal/dispatch/docs.spellRun.spellMissed": {rulePlace,
+		"between a run's tries, holding no lock, the run makes within its place what its try under the lock found missing: the tree's spelling, an edit's judgement in the release before's bytes (Spellings.LossyAsBaseBytes) and each search the memo lacked (Spellings.Fill)"},
 	"internal/dispatch/docs.renderUnsearched": {ruleUnsearched,
 		"the comparisons and weighings of ask blocks, roll windows and option lists, which are no write's stored spelling"},
 	"internal/dispatch/docs.renderBlock": {ruleUnsearched,
@@ -442,4 +503,12 @@ var rendererCallerTable = map[string]rendererCallerRow{
 		"a test fixture's version of a later build"},
 	"internal/dispatch/docs/docstest.HistoryBelowDecodeCap": {ruleExempt,
 		"a test fixture's history just under the decode cap, its versions parsed as uploads parse them"},
+	"internal/dispatch/pmdoc/pmdoctest.FirstChoice": {ruleExempt,
+		"a test fixture's first-choice rendering of a crafted document, the base of its work bound, by which it sizes the document near the byte bound; it reads nothing back"},
 }
+
+// inWriteSearch is how a write's search through its memo meets the rule (writeSearches.search):
+// within the run's place before the lock, or on a request's try under the lock after its tries;
+// within a write place of its own where no run holds the write; and, under a lock before then, on
+// the memo's lookup-only view, which searches nothing and leaves the search to the run's next try.
+const inWriteSearch = "within the run's place before the lock or on a request's try under it after its tries, within a write place of its own with no run, and under a lock before then on the memo's lookup-only view, which searches nothing"
