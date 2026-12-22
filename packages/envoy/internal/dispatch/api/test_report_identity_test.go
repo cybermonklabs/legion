@@ -311,19 +311,25 @@ func TestAManualReportReadsOnlyItsAttemptsEventFields(t *testing.T) {
 		artifactRun              int64
 		artifactAttempt, status  int
 		code                     string
+		requestedCommit          string
 	}{
 		{name: "earlier attempt alone", artifactName: "event-fields-1", artifactAttempt: 1, mode: "full", status: 503, code: "CHECK_RUN_UNREADABLE"},
 		{name: "run-level artifact alone", artifactName: "event-fields", artifactAttempt: 1, mode: "full", status: 503, code: "CHECK_RUN_UNREADABLE"},
 		{name: "artifact body names the earlier attempt", artifactAttempt: 1, mode: "full", status: 403, code: "COMMIT_NOT_THE_RUNS"},
 		{name: "artifact body names another run", artifactRun: 77, mode: "full", status: 403, code: "COMMIT_NOT_THE_RUNS"},
+		{name: "artifact requests another commit", requestedCommit: testReportHead, mode: "full", status: 403, code: "COMMIT_NOT_THE_RUNS"},
 		{name: "artifact body names no accepted mode", mode: "unknown", status: 403, code: "COMMIT_NOT_THE_RUNS"},
 		{name: "matching full artifact", mode: "full", status: 201},
 		{name: "matching labels artifact", mode: "labels", status: 201},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newTestReportRig(t)
+			requestedCommit := row.requestedCommit
+			if requestedCommit == "" {
+				requestedCommit = testReportMerge
+			}
 			run := testReportRunFixture{Commit: testReportHead, RunID: 78, RunAttempt: 2, RunKind: "main", Branch: "main",
-				manual: true, checkout: testReportMerge, mode: row.mode, artifactName: row.artifactName,
+				manual: true, checkout: requestedCommit, mode: row.mode, artifactName: row.artifactName,
 				artifactRun: row.artifactRun, artifactAttempt: row.artifactAttempt}
 			response := rig.postInput(t, run, testReportInput{Repository: "acme/widgets", Commit: testReportMerge,
 				RunID: 78, RunAttempt: 2, RunKind: "main", Tests: []testReportTest{}})

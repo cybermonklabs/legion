@@ -226,7 +226,7 @@ func (s *server) testReportManualMode(ctx context.Context, run oauthwire.Run, ow
 	if err != nil {
 		return "", githubUnanswered(artifactName, apicode.CheckRunUnreadable, err)
 	}
-	// GitHub's run response names the ref, not the selected checkout or the scope of its tests.
+	// GitHub's run response names the ref, not the requested commit or the scope of its tests.
 	var event struct {
 		RunID      int64  `json:"run_id"`
 		RunAttempt int64  `json:"run_attempt"`
@@ -243,7 +243,7 @@ func (s *server) testReportManualMode(ctx context.Context, run oauthwire.Run, ow
 		return "", errorf(apicode.CheckRunNotTheRuns, "the run's dispatch inputs do not match this token's event, ref and head")
 	}
 	if event.RunID != run.ID || event.RunAttempt != run.Attempt || event.Commit != commit {
-		return "", errorf(apicode.CommitNotTheRuns, "the manual run's event artifact does not confirm this run, attempt and checkout")
+		return "", errorf(apicode.CommitNotTheRuns, "the manual run's event artifact does not confirm this run, attempt and requested commit")
 	}
 	if event.Mode != "full" && event.Mode != "labels" {
 		return "", errorf(apicode.CommitNotTheRuns, "the manual run's event artifact does not name a full or labels dispatch mode")
