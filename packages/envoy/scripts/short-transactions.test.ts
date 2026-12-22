@@ -177,6 +177,7 @@ import {
   MEANING_CASE_ORDER,
   MEANING_DEFAULT_HOLD,
   MEANING_HOLDS,
+  MEANING_LOAD_CASE_IDS,
   MEANING_ONLY_SITES,
   MEANING_REPAIR_PASS_OWNERS,
   MEANING_REPAIR_QUEUE_MAX_PASSES,
@@ -15449,10 +15450,12 @@ bun() {
 st_post_window_cases
 printf 'span %s %s\n' "$([[ -n "$post_window_start_us" ]] && echo start)" "$([[ -n "$post_window_end_us" ]] && echo end)" >>"$ST_RECORD"
 `;
-  const ran = recipeShell(["st_post_window_cases", "st_meaning_cases"], body, [], {
-    ST_ROOT: root,
-    ST_RECORD: record,
-  });
+  const ran = recipeShell(
+    ["st_post_window_cases", "st_post_window_load_start", "st_post_window_load_stop", "st_meaning_cases"],
+    body,
+    [],
+    { ST_ROOT: root, ST_RECORD: record }
+  );
   expect(ran.stderr.toString()).toBe("");
   expect(ran.exitCode).toBe(0);
   expect(readFileSync(record, "utf8").split("\n").filter(Boolean)).toEqual([
@@ -21200,9 +21203,13 @@ test("R14b: each writer's staged drive takes its target's lock and stages its de
  * writing its name to the record ($1): the stub names the loadgen it runs, the first boot listens
  * at once, its fills and preflight pass, st_reboot names the boot it makes, and each
  * short-transactions.ts command a meaning-only drive runs writes its name (lock-waits its witness
- * sites; meaning-cases its server log; manifest its first pair; timeout its bound). Each sampler
- * writes its name and its ready file and runs until it is stopped. Every other command, such as the
- * load, writes its name and fails. meaning-summary answers ST_TEST_VERDICT.
+ * sites; meaning-cases its server log; manifest its first pair; timeout its bound; st_statements
+ * the read it writes). The load writes its ready file and runs until its until file exists, for
+ * 10 s at most. Each sampler writes its name and its ready file and runs until it is stopped.
+ * Every other command writes its name and fails. The storage gate answers ST_TEST_STORAGE (with
+ * the gate's exit for it), lock-wait-budget passes unless ST_TEST_BUDGET is fail, the inputs'
+ * duration_s is ST_TEST_DURATION (720 unset), meaning-summary answers ST_TEST_VERDICT, and the
+ * storage gate's 30 s pause between reads takes none.
  */
 const MEANING_ONLY_SHELL = `
 set -euo pipefail
@@ -21215,6 +21222,8 @@ st_sampler_pid="" st_clock_pid="" st_lock_sampler_pid="" st_backlog_pid=""
 st_meaning_only_sites=meaning-owner-window-write,meaning-task-progress-try,meaning-repair-try
 declare -A st_log_names=()
 st_log() { :; }
+sleep() { [[ "$1" == 30 ]] || command sleep "$1"; }
+st_statements() { printf 'statements %s\\n' "\${3##*/}" >>"$record"; }
 st_refuse() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 2; }
 st_die() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 1; }
 for stub in require_commands st_database_name st_commit st_executable st_positive \\
@@ -21266,18 +21275,57 @@ bun() {
           loadgen_sha256 | query_vectors_sha256) printf 'sha\\n' ;;
           embedder_identity) printf 'stub\\n' ;;
           sample_interval_ms) printf '50\\n' ;;
-          duration_s) printf '720\\n' ;;
+          duration_s) printf '%s\\n' "\${ST_TEST_DURATION:-720}" ;;
           cold_s) printf '300\\n' ;;
           meaning_cases_s) printf '19632\\n' ;;
           meaning_only_sites_s) printf '2700\\n' ;;
-          verdict) printf '%s\\n' "$ST_TEST_VERDICT" ;;
+          small_cases_s) printf '600\\n' ;;
+          window_row_s) printf '300\\n' ;;
+          load_stop_s) printf '40\\n' ;;
+          verdict)
+            if [[ "$4" == *storage-gate-meaning-load.json ]]; then
+              printf '%s\\n' "$ST_TEST_STORAGE"
+            else
+              printf '%s\\n' "$ST_TEST_VERDICT"
+            fi
+            ;;
           *) return 1 ;;
         esac
       done
       ;;
     inputs) printf '{}\\n' ;;
     capture) printf 'capture %s\\n' "$3" >>"$record" ;;
-    key-fill-drive | fills | preflight | post-window-bounds | window-backlog) printf '%s\\n' "$2" >>"$record" ;;
+    key-fill-drive | fills | preflight | post-window-bounds | window-backlog | small-cases | post-window-storage | window-row)
+      printf '%s\\n' "$2" >>"$record"
+      ;;
+    lock-wait-budget)
+      printf 'lock-wait-budget\\n' >>"$record"
+      [[ "\${ST_TEST_BUDGET:-pass}" == pass ]]
+      ;;
+    storage-gate)
+      printf 'storage-gate\\n' >>"$record"
+      case "$ST_TEST_STORAGE" in
+        pass) ;;
+        refuse) return 2 ;;
+        *) return 3 ;;
+      esac
+      ;;
+    load)
+      printf 'load\\n' >>"$record"
+      local ready="" until="" waited=0
+      while [[ $# -gt 0 ]]; do
+        case "$1" in
+          --ready) ready=$2 ;;
+          --until) until=$2 ;;
+        esac
+        shift
+      done
+      st_now_us >"$ready"
+      while [[ ! -e "$until" ]] && ((waited < 200)); do
+        command sleep 0.05
+        waited=$((waited + 1))
+      done
+      ;;
     sample | clock-sample | lock-sample)
       printf '%s\\n' "$2" >>"$record"
       while [[ "$1" != --ready ]]; do shift; done
@@ -21304,7 +21352,7 @@ bun() {
 "$@"
 `;
 
-test("the meaning cases' smoke stage: drive --meaning-only runs the first boot, then only the meaning cases against the measured boot, with no window, and exits on their summary; it belongs to a diagnostic drive with no lock-wait phase", () => {
+test("the meaning cases' smoke stage: drive --meaning-only holds its sites to their lock-wait budget, runs the first boot, then the measured boot, its storage gate and load cases under the recipe's load, its sites and the meaning cases, with no window, and exits on their summary; it belongs to a diagnostic drive with no lock-wait phase", () => {
   const root = join(work, `meaning-only-${runs++}`);
   const fixture = join(root, "fixture");
   const caseDir = join(root, "case");
@@ -21333,7 +21381,11 @@ test("the meaning cases' smoke stage: drive --meaning-only runs the first boot, 
     "--stub-loadgen-commit",
     "1".repeat(40),
   ];
-  const run = (verdict: "pass" | "fail", command: string[]) => {
+  const run = (
+    verdict: "pass" | "fail",
+    command: string[],
+    env: Record<string, string> = {}
+  ) => {
     const record = join(root, `record-${runs++}`);
     writeFileSync(record, "");
     const ran = recipeShell(
@@ -21343,6 +21395,10 @@ test("the meaning cases' smoke stage: drive --meaning-only runs the first boot, 
         "st_cold_case",
         "st_value",
         "st_meaning_only",
+        "st_meaning_load_cases",
+        "st_post_window_load_start",
+        "st_post_window_load_stop",
+        "st_storage_gate",
         "st_start_samplers",
         "st_stop_samplers",
         "st_meaning_cases",
@@ -21352,7 +21408,13 @@ test("the meaning cases' smoke stage: drive --meaning-only runs the first boot, 
       ],
       MEANING_ONLY_SHELL,
       [record, root, ...command, "--out", join(root, `out-${runs++}`)],
-      { TMPDIR: root, ST_TEST_VERDICT: verdict, ST_ADMIN: "dbname=postgres" }
+      {
+        TMPDIR: root,
+        ST_TEST_VERDICT: verdict,
+        ST_TEST_STORAGE: "pass",
+        ST_ADMIN: "dbname=postgres",
+        ...env,
+      }
     );
     return {
       exit: ran.exitCode,
@@ -21371,7 +21433,8 @@ test("the meaning cases' smoke stage: drive --meaning-only runs the first boot, 
     "--meaning-only",
     ...stubLoadgen,
   ];
-  const steps = [
+  const preflight = ["post-window-bounds", "lock-wait-budget"];
+  const booted = [
     "stub stub-loadgen",
     "key-fill-drive",
     "boot1",
@@ -21381,6 +21444,20 @@ test("the meaning cases' smoke stage: drive --meaning-only runs the first boot, 
     "capture install",
     "post-window-bounds",
     "reboot measured",
+    "load",
+    "statements statements-post-window-start.json",
+    "statements statements-meaning-load.json",
+    "storage-gate",
+  ];
+  const steps = [
+    ...preflight,
+    ...booted,
+    "timeout 600s",
+    "small-cases",
+    "statements statements-post-window-end.json",
+    "post-window-storage",
+    "timeout 300s",
+    "window-row",
     "window-backlog",
     "sample",
     "clock-sample",
@@ -21401,6 +21478,31 @@ test("the meaning cases' smoke stage: drive --meaning-only runs the first boot, 
   // after "window-backlog", and its sites' drives find no live journal to read their pauses from.
   expect(run("pass", smoke)).toEqual({ exit: 0, stderr: "", steps });
   expect(run("fail", smoke)).toEqual({ exit: 1, stderr: "", steps });
+  // The preflight's negative controls: a lock-wait budget that does not fit stops the drive before
+  // its fixture is copied; storage that reads faster than production's under the load stops it at
+  // its first proving read, and storage that proves no speed by the load span's end stops it too;
+  // none runs a load case, a site or a meaning case.
+  expect(run("pass", smoke, { ST_TEST_BUDGET: "fail" })).toEqual({
+    exit: 2,
+    stderr:
+      "short-transactions.sh: the meaning-only lock-wait sites, each driven alone, do not fit 2700 s with the schedule's margin (lock-wait-budget.json)\n",
+    steps: preflight,
+  });
+  expect(run("pass", smoke, { ST_TEST_STORAGE: "refuse" })).toEqual({
+    exit: 2,
+    stderr:
+      "short-transactions.sh: the storage reads faster than 0.687 ms a block (storage-gate-meaning-load.json): \n",
+    steps: [...preflight, ...booted],
+  });
+  const unproven = run("pass", smoke, { ST_TEST_STORAGE: "unproven", ST_TEST_DURATION: "0" });
+  expect(unproven).toMatchObject({ exit: 2, steps: [...preflight, ...booted] });
+  expect(unproven.stderr).toContain(
+    "the storage gate proves no speed between statements-post-window-start.json and statements-meaning-load.json (storage-gate-meaning-load.json), and an unknown speed admits no run"
+  );
+  // A meaning-only drive takes the measured site times its budget reads.
+  const timed = join(root, "site-times.json");
+  writeFileSync(timed, "{}\n");
+  expect(run("pass", [...smoke, "--site-times", timed])).toEqual({ exit: 0, stderr: "", steps });
   for (const [command, refusal] of [
     [
       ["st_drive", ...drive, "--lock-waits", "none", "--meaning-only"],
@@ -21408,11 +21510,11 @@ test("the meaning cases' smoke stage: drive --meaning-only runs the first boot, 
     ],
     [
       ["st_drive", ...drive, "--diagnostic", "--meaning-only"],
-      "--meaning-only runs no window, lock-wait phase or comment-list timing: give it --lock-waits none and no --witness-sites, --site-times or --main-server-binary",
+      "--meaning-only runs no window, lock-wait phase or comment-list timing: give it --lock-waits none and no --witness-sites or --main-server-binary",
     ],
     [
       [...smoke, "--witness-sites", "commit"],
-      "--meaning-only runs no window, lock-wait phase or comment-list timing: give it --lock-waits none and no --witness-sites, --site-times or --main-server-binary",
+      "--meaning-only runs no window, lock-wait phase or comment-list timing: give it --lock-waits none and no --witness-sites or --main-server-binary",
     ],
     [
       [
@@ -21446,9 +21548,11 @@ test("the meaning cases' smoke stage: drive --meaning-only runs the first boot, 
       steps: [],
     });
   }
-});
+  // Twelve drives of the stand-in shell, each up to a second or two alone, run past the file's 20 s
+  // guard on a busy runner.
+}, 60_000);
 
-test("the meaning cases' smoke summary passes only where every meaning case ran and passed, and meaning-summary exits on it", () => {
+test("the meaning cases' smoke summary passes only where every meaning case and every load case ran and passed, the load cases on storage no faster than production's, and meaning-summary exits on it", () => {
   const passed = (id: string): SmallCase => ({
     id,
     fixture_state: "",
@@ -21458,13 +21562,36 @@ test("the meaning cases' smoke summary passes only where every meaning case ran 
     reasons: [],
   });
   const all = MEANING_CASE_IDS.map(passed);
-  expect(meaningSummary({ cases: all, order: MEANING_CASE_ORDER })).toEqual({
+  expect(MEANING_LOAD_CASE_IDS).toEqual([
+    "version-insert",
+    "claim-commit",
+    "search-coverage",
+    "window-row",
+  ]);
+  const slower = {
+    verdict: "pass",
+    ms_per_block_read: 0.9,
+    min_ms_per_block: 0.687,
+    shared_blks_read: 5000,
+    min_blocks: 1000,
+    problems: [],
+  };
+  const small = {
+    cases: MEANING_LOAD_CASE_IDS.filter((id) => id !== "window-row").map(passed),
+    storage: slower,
+  };
+  const windowRow = { cases: [passed("window-row")] };
+  const budget = { pass: true };
+  const load = { small, windowRow, lockWaitBudget: budget };
+  expect(meaningSummary({ cases: all, order: MEANING_CASE_ORDER }, load)).toEqual({
     counts_for: "no check",
     verdict: "pass",
     reasons: [],
     order: MEANING_CASE_ORDER,
     cold_gates: [],
     cases: all,
+    load_cases: [...small.cases, ...windowRow.cases],
+    preflight: { storage: postWindowStorage(slower), lock_wait_budget: budget },
   });
   const short = [
     ...all.filter((one) => one.id !== "meaning-liveness" && one.id !== "meaning-attach-move"),
@@ -21472,15 +21599,29 @@ test("the meaning cases' smoke summary passes only where every meaning case ran 
   ];
   // The undo control: a summary that read only the verdicts of the cases present would pass a
   // record missing the liveness case.
-  expect(meaningSummary({ cases: short }).reasons).toEqual([
+  expect(meaningSummary({ cases: short }, load).reasons).toEqual([
     "small case meaning-liveness did not run",
     "small case meaning-attach-move: unproven",
   ]);
-  expect(meaningSummary(null)).toMatchObject({
+  // A load case's pass on storage faster than production's proves nothing.
+  expect(
+    meaningSummary(
+      { cases: all },
+      { ...load, small: { ...small, storage: { ...slower, ms_per_block_read: 0.5 } } }
+    ).reasons
+  ).toEqual([
+    "small case version-insert: unproven",
+    "small case claim-commit: unproven",
+    "small case search-coverage: unproven",
+  ]);
+  expect(meaningSummary(null, { small: null, windowRow: null, lockWaitBudget: null })).toMatchObject({
     verdict: "fail",
     reasons: [
       "the run holds no meaning-cases.json",
       ...MEANING_CASE_IDS.map((id) => `small case ${id} did not run`),
+      "the run holds no small-cases.json",
+      "the run holds no window-row.json",
+      ...MEANING_LOAD_CASE_IDS.map((id) => `small case ${id} did not run`),
     ],
   });
   expect(caseReasons(["a"], [])).toEqual(["small case a did not run"]);
@@ -21502,8 +21643,15 @@ test("the meaning cases' smoke summary passes only where every meaning case ran 
     verdict: "fail",
   });
   writeFileSync(join(dir, "meaning-cases.json"), JSON.stringify({ cases: all }));
+  expect(summarize().exitCode).toBe(1);
+  writeFileSync(join(dir, "small-cases.json"), JSON.stringify(small));
+  writeFileSync(join(dir, "window-row.json"), JSON.stringify(windowRow));
+  writeFileSync(join(dir, "lock-wait-budget.json"), JSON.stringify(budget));
   expect(summarize().exitCode).toBe(0);
-  expect(JSON.parse(readFileSync(join(dir, "meaning-summary.json"), "utf8")).verdict).toBe("pass");
+  expect(JSON.parse(readFileSync(join(dir, "meaning-summary.json"), "utf8"))).toMatchObject({
+    verdict: "pass",
+    preflight: { lock_wait_budget: budget, storage: { speed: "slower" } },
+  });
 });
 
 test("R16 1: a universal debt read fails each row whose success predicate is not true, so a null field is no success, and completion's settled branch reads a null embedded_hash as unsettled", () => {
@@ -22001,7 +22149,7 @@ test("R16 9: a meaning-only drive's lock-wait sites are the window write's, the 
   expect(readFileSync(join(import.meta.dir, "short-transactions.sh"), "utf8")).toContain(
     `readonly st_meaning_only_sites=${MEANING_ONLY_SITES.join(",")}\n`
   );
-  expect(postWindowBounds().meaning_only_sites_s).toBe(3600);
+  expect(postWindowBounds().meaning_only_sites_s).toBe(4500);
   const dir = join(work, `meaning-only-sites-${runs++}`);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "inputs.json"), JSON.stringify(inputs));
@@ -22052,6 +22200,59 @@ test("R16 9: a meaning-only drive's lock-wait sites are the window write's, the 
   ).not.toContain("which need --");
   // Without a witness subset the diagnostic drives every site, an auxiliary server's among them.
   expect(phase("--diagnostic", "true")).toContain("which need --boot-script and --listener-url");
+});
+
+test("RA2: a meaning-only drive's lock-wait budget drives its three sites one at a time: unmeasured, they fit meaning_only_sites_s with the margin; one measured past the default, or a bound short of it, does not, and lock-wait-budget exits 2 on it", () => {
+  const limit = postWindowBounds().meaning_only_sites_s;
+  const unmeasured = lockWaitSchedule(MEANING_ONLY_SITES, undefined, undefined, 1);
+  expect(unmeasured.waves.map((wave) => wave.sites.map((site) => site.id))).toEqual(
+    MEANING_ONLY_SITES.map((id) => [id])
+  );
+  expect(lockWaitBudget(unmeasured, limit, true)).toMatchObject({ pass: true, required_s: limit });
+  // The undo control: the bound before this check, one unmeasured site's time for each site and
+  // the overhead with no margin, which the sites' own schedule does not fit.
+  expect(lockWaitBudget(unmeasured, (MEANING_ONLY_SITES.length + 1) * 900, true).pass).toBe(false);
+  const dir = join(work, `ra2-${runs++}`);
+  mkdirSync(dir, { recursive: true });
+  const budget = (times: unknown, ...flags: string[]) => {
+    writeFileSync(
+      join(dir, "inputs.json"),
+      JSON.stringify({
+        ...inputs,
+        lock_wait_times: times,
+      })
+    );
+    const ran = Bun.spawnSync([
+      process.execPath,
+      SCRIPT,
+      "lock-wait-budget",
+      "--inputs",
+      join(dir, "inputs.json"),
+      "--phase-limit-s",
+      String(limit),
+      "--out",
+      join(dir, "lock-wait-budget.json"),
+      ...flags,
+    ]);
+    return { exit: ran.exitCode, stderr: ran.stderr.toString() };
+  };
+  const witnesses = ["--diagnostic", "true", "--witness-sites", MEANING_ONLY_SITES.join(",")];
+  expect(budget(undefined, ...witnesses)).toEqual({ exit: 0, stderr: "" });
+  const record = JSON.parse(readFileSync(join(dir, "lock-wait-budget.json"), "utf8"));
+  expect(record).toMatchObject({ pass: true, required_s: limit, limit_s: limit });
+  expect(record.schedule.waves).toHaveLength(MEANING_ONLY_SITES.length);
+  const measured = {
+    rows: [{ id: "meaning-repair-try", status: "ok", elapsed_s: 1200 }],
+  };
+  expect(budget(measured, ...witnesses).exit).toBe(2);
+  expect(JSON.parse(readFileSync(join(dir, "lock-wait-budget.json"), "utf8"))).toMatchObject({
+    pass: false,
+    required_s: (900 + 900 + 1200 + 900) * 1.25,
+  });
+  expect(budget(undefined, "--witness-sites", MEANING_ONLY_SITES.join(","))).toMatchObject({
+    exit: 2,
+    stderr: expect.stringContaining("--witness-sites requires --diagnostic true"),
+  });
 });
 
 test("R16 10: a throttled drive writes its target a unique text, arms the stub for that text alone before the claim, and counts its refusal only where the stub logged that very arm consumed", () => {

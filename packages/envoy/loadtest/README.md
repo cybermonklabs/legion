@@ -5520,11 +5520,26 @@ is checked against); `run.json` records its sha256 and commit as `stub_loadgen`,
 builds it for every diagnostic (`build-stub-loadgen`). A drive without `--diagnostic` refuses both.
 
 `drive --lock-waits none --diagnostic --meaning-only` is the meaning cases' smoke stage, counted
-for no check. It runs the drive's setup and first boot as a diagnostic does (the project-key fill's
-drive, the fills, the preflight and the write capture), then runs no window: no cold phase or load.
-The server boots again as the measured boot does (`logs/measured.log`), and the drive
-waits for the block-index tick to drain the window backlog the boot left (`short-transactions.ts
-window-backlog`, `window-backlog.json`): its window arm walks the owners owed windows in id order,
+for no check. It holds itself, before it copies the fixture, to the diagnostic's preflight: the CPU
+model, PostgreSQL's settings and version, the fixture and the recipe's bytes through `--match-run`
+or `--match-manifest` as any drive, and its sites' lock-wait budget: its three sites, driven one at
+a time, at their measured times (`--site-times`) or the default 900 s where unmeasured, with the
+phase's overhead and the schedule's 1.25 margin, must fit `meaning_only_sites_s` (4,500 s, the three
+unmeasured sites' schedule), or it stops (`lock-wait-budget --diagnostic true --witness-sites`,
+`lock-wait-budget.json`). It runs the drive's setup and first boot as a diagnostic does (the
+project-key fill's drive, the fills, the preflight and the write capture), then runs no window: no
+cold phase or measured load. The server boots again as the measured boot does (`logs/measured.log`)
+and runs the recipe's load from the fixture's revisions (`load --phase post-window`), under which the
+storage must read no faster than `--min-ms-per-block` (0.687 ms) over `--min-blocks` of the embedding
+commit's blocks: the pair from the load's start, read every 30 s, stops the drive at once where it
+proves a faster speed, and where it proves none once the load has run a load span's length
+(`storage-gate-meaning-load.json`). Each failing path then runs alone: version-insert, claim-commit
+and search-coverage under the load (`small-cases.json`, judged on the pair over their whole span),
+the embedding commit being the load's own, and, once the load has stopped, window-row
+(`window-row.json`), each under its bound, together `meaning_load_cases_s`. The drive then waits
+for the block-index tick to drain the window backlog the boot and the load left
+(`short-transactions.ts window-backlog`, `window-backlog.json`): its window arm walks the owners
+owed windows in id order,
 200 a tick, so the window write's site would wait for its own comment's windows a whole walk of
 that backlog, past its reach. The wait ends once the arm owes no more than one tick's 200, or once
 the owners marked owed windows have not fallen for 900 s, the census reach, which the record names
@@ -5547,9 +5562,10 @@ server alone under their bound (`meaning-cases.json`), and the server, the captu
 stop. The full diagnostic is unchanged. `run.json` records the boots, the cases' span, the two
 sites and their phase's exit (`meaning_only: true`), and
 `short-transactions.ts meaning-summary` writes `meaning-summary.json`, whose verdict passes only
-where every meaning case ran and passed; the drive exits 0 only on that pass. It takes no
-`--witness-sites`, `--site-times` or `--main-server-binary`, and neither `cold-case` nor a drive
-without `--diagnostic` takes it. The launcher's `meaning-smoke` mode runs it on the smoke fixture.
+where every meaning case and every load case ran and passed; it keeps the storage and the budget it
+was held to (`preflight`). The drive exits 0 only on that pass. It takes no `--witness-sites` or
+`--main-server-binary`, and neither `cold-case` nor a drive without `--diagnostic` takes it. The
+launcher's `meaning-smoke` mode runs it on the smoke fixture.
 
 The small cases (`short-transactions.ts small-cases`, `window-row` and `search-exclusion`) are each
 a drive of its own on the measured server after the measured window: an explicit invocation,

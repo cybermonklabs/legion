@@ -4202,15 +4202,13 @@ async function runLoad(flags: Flags): Promise<number> {
   // file once its last site has ended, so every lock wait is driven under the load
   // (short-transactions.sh st_drive_window), and a cold case's load runs on through the stop and
   // the start until the drive makes it a load span after the release (st_cold_window). The
-  // post-window load runs only until its file exists, from the revisions the measured load left.
+  // post-window load runs only until its file exists, from the revisions the measured load left,
+  // or, in a meaning-only drive, which has no measured load, from the fixture's own.
   const until = optional(flags, "--until");
   if (until !== undefined && phase === "cold")
     throw new InputError("--until is not the cold load's");
-  if (
-    phase === "post-window" &&
-    (until === undefined || optional(flags, "--revisions") === undefined)
-  )
-    throw new InputError("the post-window load needs --until and --revisions");
+  if (phase === "post-window" && until === undefined)
+    throw new InputError("the post-window load needs --until");
   // --ready gets the load's start, once it is about to send, for a caller that starts work inside it.
   const ready = optional(flags, "--ready");
   if (fixture.fingerprint !== inputs.fixture_fingerprint) {
@@ -12604,6 +12602,9 @@ interface SiteTimeRows {
 /** The longest a lock-wait site with no measured time takes (lockWaitSchedule's default). */
 const UNMEASURED_SITE_S = 900;
 
+/** The factor a lock-wait schedule's bound holds over its estimate (lockWaitBudget). */
+const LOCK_WAIT_MARGIN = 1.25;
+
 /**
  * The lock-wait phase's sites a meaning-only drive runs after its meaning cases' boot: the drives
  * of the window write, the task-progress publish and the owner repair, the converted writers no
@@ -12715,7 +12716,7 @@ export function lockWaitSchedule(
   return {
     lanes,
     waves,
-    margin: 1.25,
+    margin: LOCK_WAIT_MARGIN,
     longest_s: elapsed,
     default_s: defaultS,
     missing,
@@ -12747,18 +12748,28 @@ export function lockWaitBudget(schedule: LockWaitSchedule, limitS: number, diagn
   };
 }
 
+/**
+ * runLockWaitBudget writes lockWaitBudget for the inputs' plan, or for --witness-sites alone, as a
+ * diagnostic's lock-waits drives them: one at a time (a meaning-only drive's sites under
+ * meaning_only_sites_s). It exits 2 where the schedule does not fit --phase-limit-s.
+ */
 async function runLockWaitBudget(flags: Flags): Promise<number> {
-  refuseUnknown(flags, ["--inputs", "--phase-limit-s", "--diagnostic", "--out"]);
+  refuseUnknown(flags, ["--inputs", "--phase-limit-s", "--diagnostic", "--witness-sites", "--out"]);
   const inputs = readJSON<Inputs>(required(flags, "--inputs"));
+  const diagnostic = optional(flags, "--diagnostic") === "true";
+  const witnesses = optional(flags, "--witness-sites")?.split(",");
+  if (witnesses !== undefined && !diagnostic)
+    throw new InputError("--witness-sites requires --diagnostic true, as lock-waits does");
   const schedule = lockWaitSchedule(
-    inputs.lock_waits.sites.map(({ id }) => id),
+    witnesses ?? inputs.lock_waits.sites.map(({ id }) => id),
     inputs.lock_wait_times,
-    optional(flags, "--diagnostic") === "true" ? undefined : inputs.recipe_sha256
+    diagnostic ? undefined : inputs.recipe_sha256,
+    witnesses === undefined ? undefined : 1
   );
   const budget = lockWaitBudget(
     schedule,
     integer(optional(flags, "--phase-limit-s") ?? "14400", "--phase-limit-s", 1, 86400),
-    optional(flags, "--diagnostic") === "true"
+    diagnostic
   );
   // A diagnostic's cases run after the window, past the phase's bound, each under a bound of its
   // own (postWindowBounds), which the Job's deadline holds too.
@@ -12783,8 +12794,11 @@ async function runLockWaitBudget(flags: Flags): Promise<number> {
  * has run a load span's length, durationS), the load's stop by load_stop_s
  * (short-transactions.sh st_post_window_cases) and the comment-list measurement by
  * comment_list_s (st_comment_list_speed); the launcher adds total_s to a diagnostic Job's deadline.
- * A meaning-only drive bounds its two lock-wait sites (MEANING_ONLY_SITES) by meaning_only_sites_s,
- * each and the phase's own overhead at an unmeasured site's time, apart from total_s.
+ * A meaning-only drive bounds its three lock-wait sites (MEANING_ONLY_SITES), driven one at a time,
+ * by meaning_only_sites_s, each and the phase's own overhead at an unmeasured site's time with the
+ * schedule's margin, so the schedule of unmeasured sites fits it (lock-wait-budget --witness-sites)
+ * and one measured longer does not; and its load cases (st_meaning_load_cases: the load cases, its
+ * storage, the load's stop and window-row) by meaning_load_cases_s; both apart from total_s.
  */
 export function postWindowBounds(plan: LockPlan = LOCK_PLAN, durationS = DEFAULT_DURATION_S) {
   const request = REQUEST_TIMEOUT_MS / 1000;
@@ -12819,7 +12833,8 @@ export function postWindowBounds(plan: LockPlan = LOCK_PLAN, durationS = DEFAULT
   return {
     small_cases_s: smallCases,
     meaning_cases_s: meaningCases,
-    meaning_only_sites_s: (MEANING_ONLY_SITES.length + 1) * UNMEASURED_SITE_S,
+    meaning_only_sites_s: (MEANING_ONLY_SITES.length + 1) * UNMEASURED_SITE_S * LOCK_WAIT_MARGIN,
+    meaning_load_cases_s: smallCases + storage + loadStop + windowRow,
     window_row_s: windowRow,
     search_exclusion_s: searchExclusion,
     storage_s: storage,
@@ -26365,9 +26380,11 @@ export function caseReasons(ids: readonly string[], cases: SmallCase[]): string[
 }
 
 /**
- * MeaningSummary is a meaning-only drive's summary of its meaning cases (meaningSummary), which
- * counts for no check: their order with why (the record's MEANING_CASE_ORDER, null where it holds
- * none) and each case's cold gate (coldGates).
+ * MeaningSummary is a meaning-only drive's summary of its meaning cases and its load cases
+ * (meaningSummary), which counts for no check: the meaning cases' order with why (the record's
+ * MEANING_CASE_ORDER, null where it holds none), each case's cold gate (coldGates), the load
+ * cases judged on their load's storage, and the preflight the drive held them to (its storage
+ * under the load and its lock-wait budget, each of which stops the drive where it fails).
  */
 export interface MeaningSummary {
   counts_for: "no check";
@@ -26376,19 +26393,41 @@ export interface MeaningSummary {
   order: string | null;
   cold_gates: CaseColdGate[];
   cases: SmallCase[];
+  load_cases: SmallCase[];
+  preflight: { storage: PostWindowStorage; lock_wait_budget: unknown };
 }
 
 /**
- * meaningSummary judges a meaning-only drive's record, meaning-cases.json (null where the run holds
- * none): it passes only where every meaning case (MEANING_CASE_IDS) ran and passed. The drive is
- * the smoke stage of the meaning cases and their writer drives, with no window, so nothing else is
- * judged.
+ * The cases a meaning-only drive runs under the recipe's load, each failing path alone
+ * (st_meaning_load_cases): the diagnostic's small cases but search-exclusion, which reads the
+ * meaning catalog only an analysed window makes.
  */
-export function meaningSummary(record: unknown): MeaningSummary {
+export const MEANING_LOAD_CASE_IDS = SMALL_CASE_IDS.filter((id) => id !== "search-exclusion");
+
+/**
+ * meaningSummary judges a meaning-only drive's records, each null where the run holds none: it
+ * passes only where every meaning case (MEANING_CASE_IDS) ran and passed, in meaning-cases.json,
+ * and every load case (MEANING_LOAD_CASE_IDS) ran and passed, in small-cases.json, judged on the
+ * storage its load read (withPostWindowStorage), and window-row.json.
+ */
+export function meaningSummary(
+  record: unknown,
+  load: { small: unknown; windowRow: unknown; lockWaitBudget: unknown }
+): MeaningSummary {
   const cases = (member(record, "cases") as SmallCase[] | undefined) ?? [];
+  const storage = postWindowStorage(member(load.small, "storage"));
+  const loadCases = [
+    ...((member(load.small, "cases") as SmallCase[] | undefined) ?? []).map((one) =>
+      withPostWindowStorage(one, storage)
+    ),
+    ...((member(load.windowRow, "cases") as SmallCase[] | undefined) ?? []),
+  ];
   const reasons = [
     ...(record === null ? ["the run holds no meaning-cases.json"] : []),
     ...caseReasons(MEANING_CASE_IDS, cases),
+    ...(load.small === null ? ["the run holds no small-cases.json"] : []),
+    ...(load.windowRow === null ? ["the run holds no window-row.json"] : []),
+    ...caseReasons(MEANING_LOAD_CASE_IDS, loadCases),
   ];
   return {
     counts_for: "no check",
@@ -26397,19 +26436,25 @@ export function meaningSummary(record: unknown): MeaningSummary {
     order: stringMember(record, "order") ?? null,
     cold_gates: coldGates(cases),
     cases,
+    load_cases: loadCases,
+    preflight: { storage, lock_wait_budget: load.lockWaitBudget },
   };
 }
 
 /**
- * runMeaningSummary writes a meaning-only drive's summary of its run's meaning-cases.json
- * (meaningSummary) to --out. It exits 0 on a pass, 1 on a fail.
+ * runMeaningSummary writes a meaning-only drive's summary of its run's meaning-cases.json,
+ * small-cases.json, window-row.json and lock-wait-budget.json (meaningSummary) to --out. It exits
+ * 0 on a pass, 1 on a fail.
  */
 async function runMeaningSummary(flags: Flags): Promise<number> {
   refuseUnknown(flags, ["--run", "--out"]);
   const dir = required(flags, "--run");
-  const summary = meaningSummary(
-    parseJSON(readIfPresent(`${dir}/meaning-cases.json`) ?? "null") ?? null
-  );
+  const read = (name: string) => parseJSON(readIfPresent(`${dir}/${name}`) ?? "null") ?? null;
+  const summary = meaningSummary(read("meaning-cases.json"), {
+    small: read("small-cases.json"),
+    windowRow: read("window-row.json"),
+    lockWaitBudget: read("lock-wait-budget.json"),
+  });
   writeFileSync(required(flags, "--out"), canonical({ run: dir, ...summary }));
   return summary.verdict === "pass" ? 0 : 1;
 }

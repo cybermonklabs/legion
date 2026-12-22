@@ -2571,12 +2571,13 @@ st_drive() {
   # needs R3's reader, since its window is judged on R3's coverage.
   [[ "$lock_waits" == drives || "$lock_waits" == none ]] || st_refuse "--lock-waits must be drives or none"
   # A meaning-only diagnostic, the smoke stage of the meaning cases, runs no window: after the first
-  # boot it boots the server again, runs only the meaning cases and their writer drives against it,
-  # and stops (st_meaning_only).
+  # boot it boots the server again, runs its load cases under the recipe's load, its three lock-wait
+  # sites and the meaning cases and their writer drives against it, and stops (st_meaning_only).
+  # --site-times gives its sites' budget their measured times.
   if [[ -n "$meaning_only" ]]; then
     [[ -z "$st_case" && -n "$diagnostic" ]] || st_refuse "--meaning-only belongs to drive, with --diagnostic"
-    [[ "$lock_waits" == none && -z "$witness_sites$site_times$main_binary$main_commit" ]] ||
-      st_refuse "--meaning-only runs no window, lock-wait phase or comment-list timing: give it --lock-waits none and no --witness-sites, --site-times or --main-server-binary"
+    [[ "$lock_waits" == none && -z "$witness_sites$main_binary$main_commit" ]] ||
+      st_refuse "--meaning-only runs no window, lock-wait phase or comment-list timing: give it --lock-waits none and no --witness-sites or --main-server-binary"
   fi
   if [[ -n "$st_case" ]]; then
     [[ -n "$r3" ]] || st_refuse "cold-case needs --r3-reader"
@@ -2772,6 +2773,17 @@ st_drive() {
       bun "$st_ts" lock-wait-budget "${budget_args[@]}" >"$st_out/logs/lock-wait-budget.log" ||
         st_refuse "the lock-wait schedule lacks whole-site times or does not fit $lock_wait_limit s with its margin (lock-wait-budget.json)"
     fi
+  elif [[ -n "$meaning_only" ]]; then
+    # A meaning-only drive's sites, each driven alone, fit their bound with the schedule's margin
+    # at their measured times (--site-times), an unmeasured one at the default, or the drive stops
+    # before the fixture is copied.
+    local sites_limit
+    bun "$st_ts" post-window-bounds >"$st_out/post-window-bounds.json" || st_die "could not write the meaning-only sites' bound"
+    sites_limit="$(bun "$st_ts" get --file "$st_out/post-window-bounds.json" --key meaning_only_sites_s)" ||
+      st_die "could not read the meaning-only sites' bound"
+    bun "$st_ts" lock-wait-budget --inputs "$st_out/inputs.json" --phase-limit-s "$sites_limit" --diagnostic true \
+      --witness-sites "$st_meaning_only_sites" --out "$st_out/lock-wait-budget.json" >"$st_out/logs/lock-wait-budget.log" ||
+      st_refuse "the meaning-only lock-wait sites, each driven alone, do not fit $sites_limit s with the schedule's margin (lock-wait-budget.json)"
   fi
   local interval_ms duration_s cold_s input_keys
   input_keys="$(bun "$st_ts" get --file "$st_out/inputs.json" --keys sample_interval_ms,duration_s,cold_s)" ||
@@ -3418,7 +3430,7 @@ st_drive_r3_readings() {
 # post-window-bounds, post-window-bounds.json); the summary judges the cases, so a failed case
 # stops nothing here.
 st_post_window_cases() {
-  local bounds small_s meaning_s window_s search_s stop_s waited=0 status=0 ready_us verdict
+  local bounds small_s meaning_s window_s search_s stop_s ready_us verdict
   bun "$st_ts" post-window-bounds --duration-s "$duration_s" >"$st_out/post-window-bounds.json" ||
     st_die "could not write the post-window cases' bounds"
   bounds="$(bun "$st_ts" get --file "$st_out/post-window-bounds.json" \
@@ -3426,22 +3438,7 @@ st_post_window_cases() {
     st_die "could not read the post-window cases' bounds"
   { read -r small_s; read -r meaning_s; read -r window_s; read -r search_s; read -r stop_s; } <<<"$bounds"
   post_window_start_us="$(st_now_us)"
-  mkdir -p "$st_out/load/post-window" || st_die "could not make load/post-window"
-  st_log "the post-window load starts at the recipe's rates (logs/load-post-window.log)"
-  ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" load --url "$baseline_url" --token-env ST_AGENT_TOKEN \
-    --inputs "$st_out/inputs.json" --fixture "$fixture_json" --phase post-window \
-    --revisions "$st_out/load/measured/summary.json" --out "$st_out/load/post-window" \
-    --until "$st_work/post-window-load.done" --ready "$st_work/post-window-load.ready" \
-    >"$st_out/logs/load-post-window.log" 2>&1 &
-  st_load_pid=$!
-  until [[ -s "$st_work/post-window-load.ready" ]]; do
-    kill -0 "$st_load_pid" 2>/dev/null ||
-      st_die "the post-window load exited before it started: $(tail -n 5 "$st_out/logs/load-post-window.log")"
-    [[ "$waited" -lt 300 ]] || st_die "the post-window load did not start within 60 s"
-    sleep 0.2
-    waited=$((waited + 1))
-  done
-  ready_us="$(<"$st_work/post-window-load.ready")"
+  st_post_window_load_start "$st_out/load/measured/summary.json"
   st_statements "$stats_conninfo" "$database" "$st_out/statements-post-window-start.json"
   st_log "the load cases run under it (logs/small-cases.log, small-cases.json)"
   ST_AGENT_TOKEN="$baseline_token" ST_SMALL_ADMIN="$admin_conninfo" \
@@ -3464,16 +3461,7 @@ st_post_window_cases() {
     sleep 30
   done
   st_log "$(tail -n 1 "$st_out/logs/storage-gate.log")"
-  : >"$st_work/post-window-load.done" || st_die "could not tell the post-window load to stop"
-  waited=0
-  while kill -0 "$st_load_pid" 2>/dev/null && ((waited < stop_s * 5)); do
-    sleep 0.2
-    waited=$((waited + 1))
-  done
-  kill -0 "$st_load_pid" 2>/dev/null && kill -TERM "$st_load_pid" 2>/dev/null
-  wait "$st_load_pid" || status=$?
-  st_load_pid=""
-  st_log "the post-window load stopped with exit $status (load/post-window/summary.json)"
+  st_post_window_load_stop "$stop_s"
   st_log "the window-row case runs with no load (logs/window-row.log, window-row.json)"
   ST_SMALL_ADMIN="$admin_conninfo" timeout --signal=TERM --kill-after=30 "${window_s}s" \
     bun "$st_ts" window-row --admin-env ST_SMALL_ADMIN --fixture "$fixture_json" \
@@ -3488,6 +3476,93 @@ st_post_window_cases() {
     >"$st_out/logs/search-exclusion.log" 2>&1 ||
     st_log "the search-exclusion case ended in an error or at its ${search_s} s bound (logs/search-exclusion.log); the summary finds no search-exclusion.json"
   post_window_end_us="$(st_now_us)"
+}
+
+# st_post_window_load_start [REVISIONS]: the post-window load at the recipe's rates and concurrency
+# (short-transactions.ts load --phase post-window), from the revisions REVISIONS records, else
+# the fixture's own, inside a drive whose locals it reads and sets (ready_us, the load's start).
+st_post_window_load_start() {
+  local waited=0 revisions=()
+  [[ -z "${1:-}" ]] || revisions=(--revisions "$1")
+  mkdir -p "$st_out/load/post-window" || st_die "could not make load/post-window"
+  st_log "the post-window load starts at the recipe's rates (logs/load-post-window.log)"
+  ST_AGENT_TOKEN="$baseline_token" bun "$st_ts" load --url "$baseline_url" --token-env ST_AGENT_TOKEN \
+    --inputs "$st_out/inputs.json" --fixture "$fixture_json" --phase post-window \
+    "${revisions[@]}" --out "$st_out/load/post-window" \
+    --until "$st_work/post-window-load.done" --ready "$st_work/post-window-load.ready" \
+    >"$st_out/logs/load-post-window.log" 2>&1 &
+  st_load_pid=$!
+  until [[ -s "$st_work/post-window-load.ready" ]]; do
+    kill -0 "$st_load_pid" 2>/dev/null ||
+      st_die "the post-window load exited before it started: $(tail -n 5 "$st_out/logs/load-post-window.log")"
+    [[ "$waited" -lt 300 ]] || st_die "the post-window load did not start within 60 s"
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  ready_us="$(<"$st_work/post-window-load.ready")"
+}
+
+# st_post_window_load_stop STOP_S: tells the post-window load to stop and waits until it has
+# (load/post-window/summary.json), TERM past STOP_S seconds.
+st_post_window_load_stop() {
+  local waited=0 status=0
+  : >"$st_work/post-window-load.done" || st_die "could not tell the post-window load to stop"
+  while kill -0 "$st_load_pid" 2>/dev/null && ((waited < $1 * 5)); do
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  kill -0 "$st_load_pid" 2>/dev/null && kill -TERM "$st_load_pid" 2>/dev/null
+  wait "$st_load_pid" || status=$?
+  st_load_pid=""
+  st_log "the post-window load stopped with exit $status (load/post-window/summary.json)"
+}
+
+# st_meaning_load_cases: a meaning-only drive's storage preflight under the recipe's load and its
+# failing paths, each alone under that load, inside st_drive, whose locals it reads
+# (st_meaning_only). The load starts from the fixture's revisions, a meaning-only drive having no
+# measured load (st_post_window_load_start). The embedding commit's pair from its start, read
+# every 30 s, must read no faster than min_ms_per_block a block over min_blocks blocks: a pair
+# that proves a faster speed stops the drive at once, and so does one that proves none
+# once the load has run a load span's length (st_storage_gate, storage-gate-meaning-load.json),
+# since an unknown speed admits no run. version-insert, claim-commit and search-coverage then run
+# under it (small-cases.json), judged on the pair over their whole span (post-window-storage); the
+# load stops, and window-row, which needs the block-index tick and the embedder, not the load,
+# runs with none (window-row.json). Each runs under its bound (post-window-bounds), and the
+# summary judges the cases, so a failed case stops nothing here.
+st_meaning_load_cases() {
+  local bounds small_s window_s stop_s ready_us verdict mode=read-again
+  bounds="$(bun "$st_ts" get --file "$st_out/post-window-bounds.json" --keys small_cases_s,window_row_s,load_stop_s)" ||
+    st_die "could not read the load cases' bounds"
+  { read -r small_s; read -r window_s; read -r stop_s; } <<<"$bounds"
+  st_post_window_load_start
+  st_statements "$stats_conninfo" "$database" "$st_out/statements-post-window-start.json"
+  while [[ "$mode" == read-again ]]; do
+    sleep 30
+    st_statements "$stats_conninfo" "$database" "$st_out/statements-meaning-load.json"
+    (($(st_now_us) < ready_us + duration_s * 1000000)) || mode=refuse
+    st_storage_gate statements-post-window-start.json statements-meaning-load.json storage-gate-meaning-load.json "$mode"
+    verdict="$(bun "$st_ts" get --file "$st_out/storage-gate-meaning-load.json" --key verdict)" ||
+      st_die "could not read storage-gate-meaning-load.json"
+    [[ "$verdict" == unproven ]] || mode=proven
+  done
+  st_log "the load cases run under it (logs/small-cases.log, small-cases.json)"
+  ST_AGENT_TOKEN="$baseline_token" ST_SMALL_ADMIN="$admin_conninfo" \
+    timeout --signal=TERM --kill-after=30 "${small_s}s" bun "$st_ts" small-cases \
+    --url "$baseline_url" --token-env ST_AGENT_TOKEN --admin-env ST_SMALL_ADMIN \
+    --fixture "$fixture_json" --out "$st_out/small-cases.json" >"$st_out/logs/small-cases.log" 2>&1 ||
+    st_log "the load cases ended in an error or at their ${small_s} s bound (logs/small-cases.log); the summary finds no small-cases.json"
+  st_statements "$stats_conninfo" "$database" "$st_out/statements-post-window-end.json"
+  bun "$st_ts" post-window-storage --run "$st_out" --before statements-post-window-start.json \
+    --after statements-post-window-end.json --min-ms-per-block "$min_ms_per_block" \
+    --min-blocks "$min_blocks" >>"$st_out/logs/storage-gate.log" 2>&1 ||
+    st_die "could not judge the load's storage (logs/storage-gate.log)"
+  st_post_window_load_stop "$stop_s"
+  st_log "the window-row case runs with no load (logs/window-row.log, window-row.json)"
+  ST_SMALL_ADMIN="$admin_conninfo" timeout --signal=TERM --kill-after=30 "${window_s}s" \
+    bun "$st_ts" window-row --admin-env ST_SMALL_ADMIN --fixture "$fixture_json" \
+    --server-log "$baseline_log" --load-summary "$st_out/load/post-window/summary.json" \
+    --out "$st_out/window-row.json" >"$st_out/logs/window-row.log" 2>&1 ||
+    st_log "the window-row case ended in an error, was refused or reached its ${window_s} s bound (logs/window-row.log); the summary finds no window-row.json"
 }
 
 # st_meaning_cases BOUND: main's meaning vector cases against the serving server, under BOUND
@@ -3516,8 +3591,10 @@ st_meaning_cases() {
 
 # st_meaning_only: a meaning-only diagnostic after its first boot (drive --meaning-only), inside
 # st_drive, whose locals it reads: the smoke stage of the meaning cases, with no window.
-# The server boots again as the measured boot does (measured.log), and the drive waits for the
-# block-index tick to drain the window backlog the boot left (short-transactions.ts window-backlog,
+# The server boots again as the measured boot does (measured.log), and runs the recipe's load, under
+# which the drive stops unless the storage reads no faster than production's, and the load cases,
+# each failing path alone (st_meaning_load_cases). The drive then waits for the block-index tick to
+# drain the window backlog the boot and the load left (short-transactions.ts window-backlog,
 # window-backlog.json), since the window write's site waits for its comment's windows behind it.
 # The three converted writers whose refusal no meaning case stages, the window write, the
 # task-progress publish and the owner repair, are staged by the lock-wait phase's own drives of
@@ -3543,6 +3620,8 @@ st_meaning_only() {
   st_log_names["measured"]=measured.log
   st_reboot measured
   st_evidence_boot
+  st_log "the meaning-only run's storage and load cases under the recipe's load (storage-gate-meaning-load.json, small-cases.json, window-row.json)"
+  st_meaning_load_cases
   post_window_start_us="$(st_now_us)"
   st_write_boot_script "$st_work/second-boot.sh"
   st_log "the meaning-only run waits for the boot's block-index window backlog (logs/window-backlog.log, window-backlog.json)"
