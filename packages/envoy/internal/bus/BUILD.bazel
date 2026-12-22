@@ -237,6 +237,7 @@ go_test(
         "reconnect_writes_test.go",
         "reconnecting_test.go",
         "recovery_test.go",
+        "reduce_ci_copies_test.go",
         "refusal_subject_choice_test.go",
         "refusal_subject_test.go",
         "registration_lost_test.go",

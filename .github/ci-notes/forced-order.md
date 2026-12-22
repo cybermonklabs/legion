@@ -35,6 +35,9 @@ Each test opens a database cloned from the package's migrated template (`testpg.
 The target starts its own Postgres server, which gives it `LEGION_TEST_PG_DSN`.
 It is a run of its own, so `internal/testnats` keeps the daemon run's 10-minute package deadline to itself.
 
+Both targets run in the sandbox on a copy of their declared sources.
+They use the declared Go SDK, jq and module proxy, with Go caches of their own.
+
 Each of the five targets runs go test under a 10-minute timeout: its `GO_TEST_TIMEOUT`, or the script's default.
 Under the target's 900 s deadline, forced-order.sh holds each test binary's timeout to what the deadline leaves at that binary's own start, less 60 s for a goroutine dump, so a hung test prints every goroutine's stack before the deadline's TERM, which prints nothing; this holds for every package of a target, also one that starts once another's slot frees.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
@@ -55,10 +58,11 @@ With `internal/forcedorder` in `forced_order_linked_test`, CI's train run 504797
 On an empty Go cache, in a four-CPU build Job, the four targets of that time took 461, 458, 179 and 33 s (linked, a v2.15.3 target since removed, v2.10.29 and the harness).
 The three builds that run at once each compile the race standard library and the packages that do not import nats-server, since Go shares its cache between builds but not a compile under way: their builds ended at 334, 334 and 88 s, where one after another they ended at 200, 262 and 277 s.
 A lock that made the builds take turns ended the slowest target at 395 s in one Job and at 570 s in another, as the linked build came first or last.
-Bazel keeps a 900-second timeout for each complete target, including host Go compilation, test listing and package execution inside that target.
+Bazel keeps a 900-second timeout for each complete target, including Go compilation, test listing and package execution inside that target.
 A target's package deadlines are not extra steps outside that 900-second bound: each binary's timeout is held inside what the bound leaves at its start, so Go prints its timeout dump before Bazel ends a hung run, and a binary that starts with 60 s or less left fails at once.
 The five forced-order targets, these three and the daemon's `forced_order_daemon_test` and `forced_order_intake_test`, can overlap with each other and with the leg's other tests; none is exclusive.
-Service initialization, tool and cache setup, the service checks and Bazel analysis are outside those actions and share the leg's `timeout-minutes`, which `targets` writes from the leg's measured time and its tests' deadlines.
+The linked and intake targets' deadlines include their Postgres service startup and cleanup.
+CI's job service initialization, tool and cache setup, service checks and Bazel analysis are outside the test actions and share the leg's `timeout-minutes`, which `targets` writes from the leg's measured time and its tests' deadlines.
 
 The deadline rule: each target that runs `forced-order.sh` keeps its slowest run within half of its Bazel timeout, the `long` class's 900 s, in a measurement of ten uncached runs that runs it beside the targets the merge group's leg runs with it.
 A forced-order target's run includes its own `-race` build; a fault target's build action is warm, and the action's cold time is measured beside it.
@@ -66,6 +70,7 @@ Where a target's slowest run takes more, it is split by case before it takes a l
 The measurement at commit `75d33a60` ran ten uncached `bazel test --config=ci` invocations in four-CPU builds Jobs, each holding one lane's targets once, as a merge group's leg holds them: arm64 (class `build-arm-spot`, run 20261221T221250Z-75d33a6073e4-6605) ran both fault targets, `forced_order_test`, `forced_order_linked_test` and `forced_order_v2_10_29_test`, and amd64 (class `build-nosandbox-spot`, run 20261221T221319Z-75d33a6073e4-e20b) ran `forced_order_daemon_test` and `forced_order_intake_test`.
 The slowest runs took 398.3 s (`forced_order_intake_test`), 368.6 s (`forced_order_linked_test`), 263.0 s (`lastseqfault_test`), 205.8 s (`lastseqfault_listener_test`), 151.3 s (`forced_order_v2_10_29_test`), 74.8 s (`forced_order_daemon_test`) and 70.1 s (`forced_order_test`).
 The slowest runs of `forced_order_linked_test` and `forced_order_intake_test` were their first, whose `-race` build started from a cold cache; the fault targets' build action took 167 s cold, outside their tests' time.
+Those two targets now build in the sandbox with Go caches of their own, so each of their runs builds as that first run did.
 
 ## The LoadLastSeq fault targets
 
