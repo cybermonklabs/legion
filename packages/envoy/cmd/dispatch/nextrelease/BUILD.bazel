@@ -22,10 +22,7 @@ go_binary(
         ],
         "//conditions:default": [],
     }),  # keep
-    visibility = [
-        "//packages/envoy:__pkg__",  # //packages/envoy:go_tree_srcs lists it
-        "//packages/envoy/cmd/dispatch:__pkg__",
-    ],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 go_test(

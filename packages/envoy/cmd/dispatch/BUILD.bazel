@@ -872,7 +872,6 @@ go_binary(
     embed = [":dispatch_lib"],
     gotags = [_SERVER_TAG],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],  # //packages/envoy:go_tree_srcs lists it
     x_defs = {"main.buildCommit": _CURRENT_COMMIT},
 )
 
@@ -889,7 +888,6 @@ go_binary(
     embed = [":dispatch_lib"],
     gotags = [_SERVER_TAG],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],  # //packages/envoy:go_tree_srcs lists it
     x_defs = {"main.buildCommit": _RANK_CUTOVER_STAMP},
 )
 
@@ -1060,7 +1058,6 @@ go_binary(
     embed = [":dispatch_lib"],
     gotags = [_SERVER_TAG],
     race = "off",
-    visibility = ["//packages/envoy:__pkg__"],  # //packages/envoy:go_tree_srcs lists it
     x_defs = {"main.buildCommit": _BASEBUILD_HEAD_STAMP},
 )
 
