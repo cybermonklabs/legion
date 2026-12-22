@@ -1,0 +1,16 @@
+{
+  "answers": [],
+  "routes": [
+    {
+      "route": "POST /legion/v1/handoff/complete",
+      "addFieldPaths": [
+        "mergedPullRequest",
+        "mergedPullRequest.mergeCommit",
+        "mergedPullRequest.number",
+        "mergedPullRequest.repo"
+      ]
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}
