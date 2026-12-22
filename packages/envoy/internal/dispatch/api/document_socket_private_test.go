@@ -401,9 +401,17 @@ func TestABrokerTokensDocumentSocketClosesAtItsKeptEndWhileItsProjectReadIsHeld(
 	read := checkedThrough(t, rig.served, fake, opened.Add(check), int(roomReadInterval/check)-1, check, 1)
 	lockArtifacts(t, rig.database)
 	// The read waits on the lock through the row, so from the check that starts it the row waits
-	// on each check alone (driveHeartbeats), not on the read.
+	// on each check alone.
+	checkOnce := func(at time.Time) time.Time {
+		checked := rig.served.heartbeatChecks.Load()
+		after := driveHeartbeats(t, fake, at, 1, check, 1)
+		waitUntil(t, "the socket's check at "+at.Format(time.RFC3339Nano)+" to return", func() bool {
+			return rig.served.heartbeatChecks.Load() > checked
+		})
+		return after
+	}
 	started, answered := rig.served.roomReadsStarted.Load(), rig.served.roomReadsAnswered.Load()
-	next := driveHeartbeats(t, fake, read, 1, check, 1)
+	next := checkOnce(read)
 	if reads := rig.served.roomReadsStarted.Load() - started; reads != 1 {
 		t.Fatalf("the check %s after the upgrade started %d project reads, want one", read.Sub(opened), reads)
 	}
@@ -413,7 +421,7 @@ func TestABrokerTokensDocumentSocketClosesAtItsKeptEndWhileItsProjectReadIsHeld(
 	holds := brokerAnswerHolds()
 	kept := opened.Add((read.Sub(opened)/holds + 1) * holds)
 	for next.Before(kept) {
-		next = driveHeartbeats(t, fake, next, 1, check, 1)
+		next = checkOnce(next)
 	}
 	awaitArmedAt(t, fake, "the check at the end of the answer the verifier kept from the reading check", next)
 	fake.Set(next)

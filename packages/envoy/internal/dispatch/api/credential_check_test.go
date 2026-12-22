@@ -300,35 +300,34 @@ func socketChecksResolve(t *testing.T, served *server, reads *verifierClock, fir
 }
 
 // socketClosesAtNext moves reads.fake to next, the first check at or past the end of the entry that
-// held the socket's caller, holding that check's first read of reads until the row has seen the
-// check after it armed, which the server arms as it takes next and takes only once the check before
-// next has returned with the caller still resolving: the socket is open then, so no check before
-// next closed it. It then lets the read go; the caller reads the close that check makes, and a
-// product that waits on the server's clock before it closes a refused socket leaves it open there.
-func socketClosesAtNext(t *testing.T, reads *verifierClock, next time.Time, check time.Duration, open func() bool, what string) {
+// held the socket's caller, once the socket has armed that check, which the server arms only once
+// the check before next has returned with the caller still resolving: no check before next closed
+// the socket. It holds that check's first read of reads until the row has seen the check make it,
+// which the server makes only once it has taken next, so the socket is open then. It then lets the
+// read go; the caller reads the close that check makes, and a product that waits on the server's
+// clock before it closes a refused socket leaves it open there.
+func socketClosesAtNext(t *testing.T, reads *verifierClock, next time.Time, open func() bool, what string) {
 	t.Helper()
 	awaitArmedAt(t, reads.fake, "the check of "+what+" at its entry's end", next)
 	release := reads.hold(t, next)
+	before := reads.reads.Load()
 	reads.fake.Set(next)
-	after := next.Add(check)
-	armed := testwait.Until(t, "the check after the one at the end of "+what+"'s entry armed for "+after.Format(time.RFC3339Nano)+", or the socket's end (the deadlines armed)", func() ([]time.Time, bool) {
-		armed := reads.fake.Armed()
-		return armed, !open() || slices.ContainsFunc(armed, after.Equal)
+	testwait.Until(t, "the check of "+what+" at the end of its entry to read its caller's entry, or the socket's end", func() (int64, bool) {
+		read := reads.reads.Load()
+		return read, !open() || read > before
 	})
 	if !open() {
-		t.Fatalf("%s ended before the check at the end of its caller's entry (deadlines armed: %v): an earlier check closed it", what, armed)
+		t.Fatalf("%s ended before the check at the end of its caller's entry read that entry: an earlier check closed it", what)
 	}
 	release()
 }
 
 // checksWhileOpen moves fake through n checks of the one socket open from first, each one check
 // after the one before and only once the socket has armed it, and waits for the check after them to
-// be armed: each check seen armed says every check two or more before it found the caller still
-// resolving. It fails at once when the socket ends instead, naming the check it ended at. Where
-// reads is not nil, the clock each check reads first, it waits after each move for that check's
-// read, so no check reads its first moment past the next one's; a check's later reads may still
-// read the next check's moment, as the row cannot tell when a check has returned before the one
-// after it is taken (see keptAnswers).
+// be armed. The server arms a socket's next check only once its check has found the caller, so each
+// check seen armed says every check before it found the caller still resolving. It fails at once
+// when the socket ends instead, naming the check it ended at. Where reads is not nil, the clock
+// each check reads first, it waits after each move for that check's read.
 func checksWhileOpen(t *testing.T, fake *clocktest.Fake, reads *verifierClock, first time.Time, n int, check time.Duration, open func() bool, what string) {
 	t.Helper()
 	at := first
@@ -583,7 +582,7 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 		// from that moment.
 		next := opened.Add(entry)
 		socketChecksResolve(t, pair.b.served, pair.b.reads, opened.Add(check), next, check)
-		socketClosesAtNext(t, pair.b.reads, next, check, client.open, "the live socket")
+		socketClosesAtNext(t, pair.b.reads, next, client.open, "the live socket")
 		if closed := client.closeError(t); closed.Code != gws.ClosePolicyViolation {
 			t.Fatalf("the live socket closed with %d %q at the first check after its caller's entry ended, want 1008", closed.Code, closed.Text)
 		}
@@ -602,7 +601,7 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 		end(t, pair)
 		next := opened.Add(identity.IdentityCacheTTL)
 		socketChecksResolve(t, pair.b.served, pair.b.reads, opened.Add(check), next, check)
-		socketClosesAtNext(t, pair.b.reads, next, check, func() bool { return !ended(peer.connection().Ended) }, "the document socket")
+		socketClosesAtNext(t, pair.b.reads, next, func() bool { return !ended(peer.connection().Ended) }, "the document socket")
 		testwait.Receive(t, "the document socket's close at the first check after its cookie's entry ended", peer.connection().Ended)
 		// The room goes on without the peer: an edit after the close lands in the room.
 		if _, err := replaceDocumentText(pair.b.database, pair.b.documents, artifactID, "written after the close", model.Actor{Kind: "user", ID: "another@d.example"}); err != nil {
@@ -724,7 +723,7 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 		hold := brokerAnswerHolds()
 		next := opened.Add(hold)
 		socketChecksResolve(t, rig.served, rig.verifierClock, opened.Add(check), next, check)
-		socketClosesAtNext(t, rig.verifierClock, next, check, client.open, "the broker token's live socket")
+		socketClosesAtNext(t, rig.verifierClock, next, client.open, "the broker token's live socket")
 		if closed := client.closeError(t); closed.Code != gws.ClosePolicyViolation {
 			t.Fatalf("the broker token's live socket closed with %d %q, want 1008", closed.Code, closed.Text)
 		}

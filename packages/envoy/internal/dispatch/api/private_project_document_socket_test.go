@@ -63,7 +63,7 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 	listed := open(listedPerson, rig.private.document)
 	public := open(unlistedPerson, rig.public.document)
 	owner := open(brokerTestPerson, rig.private.document)
-	next := driveHeartbeats(t, fake, opened.Add(heartbeat), 2, heartbeat, 3)
+	next := checkedThrough(t, rig.served, fake, opened.Add(heartbeat), 2, heartbeat, 3)
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
 	accessWrite(t, rig.database, "take the listed person off the private project's list", func(tx pgx.Tx) error {
 		_, _, err := access.RemovePrincipal(context.Background(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, listedPerson, by)
@@ -108,10 +108,9 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 // list right after the upgrade: the socket stays open through the checks before roomReadInterval
 // has passed, where a read of the project would have closed it, and closes once the check that
 // reaches it starts the read, with no close frame. The checks are on the server's clock, a fake
-// the row moves a check at a time (driveHeartbeats). A check seen armed proves only the checks two
-// or more before it returned, so the row proves the socket open through every check but the last
-// one before roomReadInterval: a pace one check short of it can close the socket after the row
-// looks, and the row does not catch it.
+// the row moves a check at a time (driveHeartbeats). A check seen armed proves every check before
+// it returned with the socket open, so the row proves the socket open through every check before
+// roomReadInterval.
 func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
 	t.Parallel()
 	const check = time.Second
@@ -136,7 +135,7 @@ func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
 	reaching := driveHeartbeats(t, fake, opened.Add(check), between, check, 1)
 	select {
 	case <-peer.Ended:
-		t.Fatalf("the socket closed at one of the %d checks before %s had passed since its upgrade: a project read started before its interval", between-1, roomReadInterval)
+		t.Fatalf("the socket closed at one of the %d checks before %s had passed since its upgrade: a project read started before its interval", between, roomReadInterval)
 	default:
 	}
 	fake.Set(reaching)
