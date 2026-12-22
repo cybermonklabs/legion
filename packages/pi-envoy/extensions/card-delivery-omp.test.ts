@@ -284,6 +284,8 @@ interface CardSession {
   topicCard(topic: string, label: string): Promise<void>;
   readonly agentSends: readonly Envelope[];
   agentFrame(envelope: Envelope): Promise<void>;
+  /** Core NATS reports no responder when this id has no native delivery subscription. */
+  expectNoNativeRelay(id: string): Promise<void>;
   /** Publishes a person's Send, `message` or one minted from `label`, in `mode` (a Send, `steer`,
    *  by default), stored by the listener at `storedAt` (now by default), and resolves with its body
    *  once the session asked Dispatch to accept it. The accept answers the body and the mode. */
@@ -398,6 +400,7 @@ async function startSession(
     readonly answerNonToolCalls?: boolean;
     readonly subagentDirect?: boolean;
     readonly watchAgentParking?: boolean;
+    readonly probeTaskThreads?: boolean;
   } = {}
 ): Promise<CardSession> {
   const {
@@ -434,7 +437,7 @@ async function startSession(
   const sends = new Map<string, { readonly body: string; readonly mode: "aside" | "steer" }>();
   const agentSends: Envelope[] = [];
   const registrationsByTopic = new Map<string, Set<string>>();
-  const { requests, base } = serveStandin(cleanup, async (url, body, request) => {
+  const answerStandin: Parameters<typeof serveStandin>[1] = async (url, body, request) => {
     if (url.pathname === "/anthropic/v1/messages") {
       if (options.answerNonToolCalls && (!Array.isArray(body.tools) || body.tools.length === 0)) {
         return new Response(messageStream([text("Watcher")], "msg_auxiliary"), {
@@ -567,7 +570,13 @@ async function startSession(
       return Response.json({ ...interest, topics: [...(registeredTopics ?? [])] });
     }
     return Response.json({ ...interest, topics: [] });
-  });
+  };
+  // A nine-way task start can hold the earliest model request past Bun's default idle limit.
+  const { requests, base } = serveStandin(
+    cleanup,
+    answerStandin,
+    options.probeTaskThreads ? { idleTimeout: 0 } : undefined
+  );
   // A request still held at the end (an aborted one, a held registration or open-asks read) is
   // answered, so the server stops at once.
   cleanup.push(async () => {
@@ -614,12 +623,41 @@ export default function (pi) {
     const file = ctx.sessionManager.getSessionFile();
     if (file === undefined) return;
     const ref = AgentRegistry.global().list().find((agent) => agent.sessionFile === file);
-    if (ref?.status === "parked") await Bun.write(${JSON.stringify(path.join(root, "parked-agent"))}, ref.id);
+    if (ref?.status !== "parked") return;
+    const marker = ${JSON.stringify(path.join(root, "parked-agent"))};
+    await Bun.write(
+      ${options.probeTaskThreads ? 'marker + "-" + encodeURIComponent(ctx.sessionManager.getSessionId())' : "marker"},
+      ref.id
+    );
   });
 }
 `
       );
       loaded.push(watcher);
+    }
+    if (options.probeTaskThreads) {
+      const probe = path.join(root, "task-thread-probe.ts");
+      await writeFile(
+        probe,
+        `
+import { isMainThread } from "node:worker_threads";
+export default function (pi) {
+  pi.registerTool({
+    name: "fixture_task_thread",
+    label: "Task thread",
+    description: "Report the thread and host session executing this tool",
+    parameters: pi.zod.object({}),
+    execute: async (_id, _params, _signal, _onUpdate, ctx) => ({
+      content: [{ type: "text", text: JSON.stringify({
+        main: isMainThread,
+        sessionId: ctx.sessionManager.getSessionId(),
+      }) }],
+    }),
+  });
+}
+`
+      );
+      loaded.push(probe);
     }
     return loaded;
   };
@@ -796,6 +834,11 @@ export default function (pi) {
         undefined,
         envelope.topic
       );
+    },
+    async expectNoNativeRelay(id) {
+      await expect(connection.request(deliverSubject(id), codec.encode(""))).rejects.toMatchObject({
+        code: "503",
+      });
     },
     async send(label, message = personMessage("SEND", label), sendOptions = {}) {
       const { mode = "steer", storedAt } = sendOptions;
@@ -1050,26 +1093,60 @@ test.skipIf(skip)(
   }
 );
 
-for (const scenario of ["active", "parked", "legacy listener"] as const) {
+for (const scenario of [
+  "active",
+  "parked",
+  "legacy listener",
+  "[worker-thread]",
+  "[worker-thread] parked",
+] as const) {
   test.skipIf(skip)(`task subagent direct reply: ${scenario}`, async () => {
     const supported = scenario !== "legacy listener";
-    const parked = scenario === "parked";
+    const parkedWorker = scenario === "[worker-thread] parked";
+    const parked = scenario === "parked" || parkedWorker;
+    const workerThread = scenario === "[worker-thread]" || parkedWorker;
     const session = await startSession({
       answerNonToolCalls: true,
       subagentDirect: supported,
       watchAgentParking: parked,
-      ...(parked ? { config: ["task:", "  agentIdleTtlMs: 100"] } : {}),
+      ...(parked && !workerThread ? { config: ["task:", "  agentIdleTtlMs: 100"] } : {}),
+      ...(workerThread
+        ? {
+            probeTaskThreads: true,
+            config: [
+              "task:",
+              "  workerThreads: 1",
+              "  maxConcurrency: 16",
+              ...(parkedWorker ? ["  agentIdleTtlMs: 100"] : []),
+              "tools:",
+              "  xdev: false",
+            ],
+          }
+        : {}),
     });
     const peer = await startSession();
     const assignment = "Ask the peer a question.";
+    // The pinned pool starts using a worker at nine runs in flight. Hold all nine at their
+    // first model request, then use the tool's runtime thread report to pick the exact child
+    // that must receive the reply, not just a child from a batch that used a worker.
+    const assignments = workerThread
+      ? Array.from({ length: 9 }, (_, index) => `[task-thread ${index + 1}] ${assignment}`)
+      : [assignment];
+    let replyingAssignment = assignment;
     const parentPrompt = "Start the worker that asks a peer.";
     const question = `Can the fixture proceed? ${randomUUID()}`;
     const answer = `The fixture can proceed. ${randomUUID()}`;
-    const childTurn = (turn: Turn) =>
-      conversation(turn.request).includes(assignment) &&
-      !conversation(turn.request).includes(parentPrompt);
+    const turnFor = (turn: Turn, task: string) => {
+      const messages = conversation(turn.request);
+      return messages.includes(task) && !messages.includes(parentPrompt);
+    };
+    const childTurn = (turn: Turn) => turnFor(turn, replyingAssignment);
+    const parentTurn = workerThread
+      ? (turn: Turn) => conversation(turn.request).includes(parentPrompt)
+      : (turn: Turn) => !childTurn(turn);
     const tool = (name: string, args: Record<string, unknown> = {}) =>
       call("write", { path: `xd://${name}`, content: JSON.stringify(args) });
+    const sessionTool = workerThread ? call : tool;
 
     // Oh My Pi does not create a transcript file until the first assistant turn.
     await peer.command({ type: "prompt", message: "Wait for an Envoy question." });
@@ -1083,14 +1160,60 @@ for (const scenario of ["active", "parked", "legacy listener"] as const) {
       call("task", {
         i: "Starting reply worker",
         context: "The worker has its own conversation.",
-        tasks: [{ name: "Worker", task: assignment, solutionSpace: "Ask the peer with Envoy." }],
+        tasks: assignments.map((task, index) => ({
+          name: workerThread ? `Worker${index + 1}` : "Worker",
+          task,
+          solutionSpace: "Ask the peer with Envoy.",
+        })),
       }),
     ]);
-    const child = await session.nextTurn(
-      "the worker starts with the write tool",
-      (turn) => childTurn(turn) && JSON.stringify(turn.request.body.tools ?? []).includes('"write"')
-    );
-    child.reply([tool("envoy_whoami")]);
+    let child: Turn;
+    let workerSessionId: string | undefined;
+    if (workerThread) {
+      const firstTurns = await Promise.all(
+        assignments.map((task) =>
+          session.nextTurn(
+            `${task} offers its thread probe`,
+            (turn) =>
+              turnFor(turn, task) &&
+              JSON.stringify(turn.request.body.tools ?? []).includes('"fixture_task_thread"')
+          )
+        )
+      );
+      for (const turn of firstTurns) turn.reply([call("fixture_task_thread", {})]);
+      const placements = await Promise.all(
+        assignments.map(async (task) => {
+          const turn = await session.nextTurn(`${task} reports its thread`, (turn) =>
+            turnFor(turn, task)
+          );
+          const probe = toolResultsIn(turn.request).at(-1);
+          if (probe === undefined || probe.is_error) {
+            throw new Error(newestMessage(turn.request.body));
+          }
+          const { main, sessionId } = z
+            .object({ main: z.boolean(), sessionId: z.string().min(1) })
+            .parse(JSON.parse(probe.text));
+          return { task, turn, main, sessionId };
+        })
+      );
+      const offMain = placements.filter(({ main }) => !main);
+      expect(offMain, "exactly one of the nine tasks must execute on a worker thread").toHaveLength(
+        1
+      );
+      const worker = offMain[0];
+      if (worker === undefined) throw new Error("Oh My Pi placed no task on a worker thread");
+      ({ task: replyingAssignment, turn: child, sessionId: workerSessionId } = worker);
+      for (const placement of placements) {
+        if (placement.main) placement.turn.reply([text("I kept the task slot occupied.")]);
+      }
+    } else {
+      child = await session.nextTurn(
+        "the worker starts with the write tool",
+        (turn) =>
+          childTurn(turn) && JSON.stringify(turn.request.body.tools ?? []).includes('"write"')
+      );
+    }
+    child.reply([sessionTool("envoy_whoami", {})]);
     const identified = await session.nextTurn("the worker reads its Envoy address", childTurn);
     const whoami = toolResultsIn(identified.request).at(-1);
     if (whoami === undefined || whoami.is_error) {
@@ -1098,7 +1221,11 @@ for (const scenario of ["active", "parked", "legacy listener"] as const) {
     }
     const identity = z.object({ session_id: z.string().min(1) }).parse(JSON.parse(whoami.text));
     identified.reply([
-      tool("envoy_send", { session_id: peer.sid, message: question, expects_reply: "required" }),
+      sessionTool("envoy_send", {
+        session_id: peer.sid,
+        message: question,
+        expects_reply: "required",
+      }),
     ]);
     const sent = await session.nextTurn("the worker reads the send confirmation", childTurn);
     const outbound = session.agentSends.find((event) => event.payload === question);
@@ -1142,8 +1269,19 @@ for (const scenario of ["active", "parked", "legacy listener"] as const) {
       .parse(decode(content));
     if (parked) {
       sent.reply([text("I sent the question and will wait for the reply.")]);
-      await session.until("Oh My Pi to park the waiting worker", async () =>
-        (await Bun.file(path.join(session.root, "parked-agent")).exists()) ? true : undefined
+      if (parkedWorker && workerSessionId === undefined) {
+        throw new Error("the thread probe did not identify the worker session");
+      }
+      // Eight other agents can park first. Only the marker from the selected child's
+      // shutdown, written after the host registry marks that child parked, releases the peer.
+      const marker = path.join(
+        session.root,
+        parkedWorker && workerSessionId !== undefined
+          ? `parked-agent-${encodeURIComponent(workerSessionId)}`
+          : "parked-agent"
+      );
+      await session.until(`Oh My Pi to park the waiting worker (${marker})`, async () =>
+        (await Bun.file(marker).exists()) ? true : undefined
       );
     }
     received.reply([tool(envoy.reply_with.tool, { ...envoy.reply_with.args, message: answer })]);
@@ -1153,29 +1291,83 @@ for (const scenario of ["active", "parked", "legacy listener"] as const) {
     expect(inbound.in_reply_to).toBe(outbound.event_id);
     expect(inbound.topic).not.toBe(`notifications.agent.${session.sid}`);
     expect(inbound.topic).toBe(`notifications.agent.${outbound.source_session}`);
+    if (workerSessionId !== undefined) {
+      expect(workerSessionId).not.toBe(session.sid);
+      // The alias is a stored topic in the parent's consumer, not a relay of its own.
+      // NATS must report no responder for either child id.
+      await session.expectNoNativeRelay(workerSessionId);
+      await session.expectNoNativeRelay(identity.session_id);
+      const nativeRegistrations = session.requests
+        .filter(({ path }) => path === "/v1/interests/subscribe")
+        .map(({ body }) =>
+          z
+            .object({
+              session_id: z.string().min(1),
+              client_instance_id: z.string().min(1),
+              delivery: z.object({ consumer: z.literal(true), epoch: z.string().min(1) }),
+            })
+            .parse(body)
+        );
+      expect(new Set(nativeRegistrations.map(({ session_id }) => session_id))).toEqual(
+        new Set([session.sid])
+      );
+      expect(
+        new Set(nativeRegistrations.map(({ client_instance_id }) => client_instance_id)).size
+      ).toBe(1);
+    }
     answered.reply([text("I sent the reply.")]);
 
     await session.agentFrame(inbound);
     if (!parked) sent.reply([text("I sent the question.")]);
     const delivered = await session.nextTurn("the worker reads the reply", childTurn);
     expect(conversation(delivered.request)).toContain(answer);
-    delivered.reply([text("I received the reply.")]);
+    if (parkedWorker) {
+      if (workerSessionId === undefined) {
+        throw new Error("the worker's original session id was not recorded");
+      }
+      // A parked session may revive on either thread, but must reopen the same session.
+      delivered.reply([call("fixture_task_thread", {})]);
+      const revived = await session.nextTurn(
+        "the revived worker reports its session id",
+        childTurn
+      );
+      const probe = toolResultsIn(revived.request).at(-1);
+      if (probe === undefined || probe.is_error) {
+        throw new Error(newestMessage(revived.request.body));
+      }
+      expect(
+        z.object({ sessionId: z.string().min(1) }).parse(JSON.parse(probe.text)).sessionId
+      ).toBe(workerSessionId);
+      revived.reply([text("I received the reply.")]);
+    } else {
+      delivered.reply([text("I received the reply.")]);
+    }
 
-    const parent = await session.nextTurn(
-      "the parent sees the task result",
-      (turn) => !childTurn(turn)
-    );
+    const parent = await session.nextTurn("the parent sees the task result", parentTurn);
     expect(conversation(parent.request)).not.toContain(answer);
-    parent.reply([tool("envoy_inbox")]);
-    const inbox = await session.nextTurn(
-      "the parent reads its Envoy inbox",
-      (turn) => !childTurn(turn)
-    );
+    parent.reply([sessionTool("envoy_inbox", {})]);
+    const inbox = await session.nextTurn("the parent reads its Envoy inbox", parentTurn);
     const parentInbox = toolResultsIn(inbox.request).at(-1);
     expect(parentInbox?.is_error).toBe(false);
     expect(z.array(z.unknown()).parse(JSON.parse(parentInbox?.text ?? "null"))).toEqual([]);
-    inbox.reply([text("Done.")]);
+    const parentDone = `The parent finished its inbox check. ${randomUUID()}`;
+    inbox.reply([text(workerThread ? parentDone : "Done.")]);
     expect(await session.cardEntries()).not.toContainEqual(expect.stringContaining(answer));
+    if (workerThread) {
+      // The listener already took the reply frame. Read the parent's journal only after its
+      // separate inbox-check turn is there, without waiting for unrelated host work to drain.
+      const journal = await session.until(
+        "the parent's inbox-check turn to reach its journal",
+        async () => {
+          const recorded = JSON.stringify(await session.journal());
+          return recorded.includes(parentDone) ? recorded : undefined;
+        }
+      );
+      expect(journal).not.toContain(answer);
+      expect(
+        session.turns.filter((turn) => conversation(turn.request).includes(answer)).every(childTurn)
+      ).toBe(true);
+    }
   });
 }
 

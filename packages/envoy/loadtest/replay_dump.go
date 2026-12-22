@@ -120,9 +120,17 @@ type dumpAnchor struct {
 // logicalDump writes one JSON line per issue, document version, comment and ask, in an order and
 // with ids that two seeds of the same bundle share: documents by issue key and name, comments and
 // asks by issue key and creation order, every uuid as an ordinal (per document for block and mark
-// ids, per issue otherwise) and every timestamp masked.
+// ids, per issue otherwise) and every timestamp masked. A version's text is read in the
+// database's form (versions.Form.TextOf, versionForm).
 func logicalDump(ctx context.Context, conn *pgx.Conn, w *bufio.Writer) (int, error) {
 	lines := 0
+	form, err := versionForm(ctx, conn)
+	if err != nil {
+		return lines, err
+	}
+	documentVersions := `select number, coalesce(` + form.TextOf("") + `, ''), coalesce(sha256, ''), coalesce(size, 0), coalesce(mime, ''),
+			named, coalesce(summary, ''), authors
+			from public.artifact_versions where artifact_id = $1 order by number`
 	emit := func(v any) error {
 		b, err := json.Marshal(v)
 		if err != nil {
@@ -195,9 +203,7 @@ func logicalDump(ctx context.Context, conn *pgx.Conn, w *bufio.Writer) (int, err
 		if err := emit(map[string]any{"artifact": a.key, "ordinal": docOrd[a.id], "name": a.name, "slug": a.slug, "kind": a.kind, "primary": a.primary}); err != nil {
 			return lines, err
 		}
-		vrows, err := conn.Query(ctx, `select number, coalesce(markdown, ''), coalesce(sha256, ''), coalesce(size, 0), coalesce(mime, ''),
-			named, coalesce(summary, ''), authors
-			from public.artifact_versions where artifact_id = $1 order by number`, a.id)
+		vrows, err := conn.Query(ctx, documentVersions, a.id)
 		if err != nil {
 			return lines, fmt.Errorf("artifact_versions: %w", err)
 		}
