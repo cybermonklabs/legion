@@ -3,7 +3,7 @@ import Cores.Workflow.SupersedingRules
 /-!
 # Where a report stands, read from doc.go
 
-doc.go's "Where a task stands" (lines 452-474), the scope of a report (402-407), the worker of rule 7 (444-448), the
+doc.go's "Where a task stands" (lines 451-473), the scope of a report (402-407), the worker of rule 7 (444-448), the
 phase a report is of (rule 9, 458-462), a report that left its phase (rule 10, 463-469) and the late review (rule 14b,
 490-494), each stated from those words as our own definition, so the case predicates of `valid_report_advances` can
 read the rule rather than the copy.
@@ -349,9 +349,9 @@ theorem isStepPlace_rule (t : Task) (p : Int64) : isStepPlace t p = decide (IsSt
   rw [stepAt_rule]
   cases stepOf t p <;> simp
 
-/-! ## Where a task stands (doc.go:452-474) -/
+/-! ## Where a task stands (doc.go:451-473) -/
 
-/-- doc.go:452-454, phase(T): while `t` runs or waits for attestation (passed), the phase of its place, admitted where
+/-- doc.go:451-453, phase(T): while `t` runs or waits for attestation (passed), the phase of its place, admitted where
 it stands at no place of its line (place 0, before its first); awaiting_children while the wait holds it; held while
 held, for its children or another cause; verifying; else done. -/
 def phaseOf (t : Task) : Phase :=
@@ -383,7 +383,7 @@ theorem standing_rule (t : Task) : standing t = phaseOf t := by
       · rw [ite_t h3, ite_t h3.symm]
       · rw [ite_f h3, ite_f (show ¬ (t.state = TaskHeld ∨ t.state = TaskHeldForChildren) from fun h => h3 h.symm)]
 
-/-- doc.go:454-456, stoodAt(T): the phase of its place while held for its children, and phase(T) otherwise (and where
+/-- doc.go:453-455, stoodAt(T): the phase of its place while held for its children, and phase(T) otherwise (and where
 it stands at no place of its line). -/
 def stoodPhase (t : Task) : Phase :=
   match stepOf t t.«at» with
@@ -395,13 +395,13 @@ theorem stoodAt_rule (t : Task) : stoodAt t = stoodPhase t := by
   rw [stepAt_rule, standing_rule]
   cases stepOf t t.«at» <;> simp
 
-/-- doc.go:461-462, rolePlace(T, role): T's place where `role` works it, else the first place of T whose role is
+/-- doc.go:460-461, rolePlace(T, role): T's place where `role` works it, else the first place of T whose role is
 `role`, else 0. -/
 def rolePlaceOf (t : Task) (role : String) : Int64 :=
   if (stepOf t t.«at»).any (fun step => step.role == role) = true then t.«at»
   else (((places t).find? fun sp => sp.1.role == role).map (·.2)).getD 0
 
-/-- doc.go:462-463, stepOfRole(T, role): the first step place of T whose role is `role`, else 0. -/
+/-- doc.go:461-462, stepOfRole(T, role): the first step place of T whose role is `role`, else 0. -/
 def stepPlaceOf (t : Task) (role : String) : Int64 :=
   (((places t).find? fun sp => sp.1.role == role && decide (IsStepPlace t sp.2)).map (·.2)).getD 0
 
@@ -439,7 +439,7 @@ theorem stepOfRole_rule (t : Task) (role : String) : stepOfRole t role = stepPla
   obtain ⟨a, b⟩ := F
   cases a <;> rfl
 
-/-- doc.go:467-468, r's run at its entry: the first run, in Runs' order, of r.Claim and r.Role at r.Entry, where r names
+/-- doc.go:466-467, r's run at its entry: the first run, in Runs' order, of r.Claim and r.Role at r.Entry, where r names
 a claim and r.Entry is above 0; none otherwise. -/
 def runAtEntryOf (runs : List Run) (r : Report) : Option Run :=
   if r.claim = "" ∨ r.entry ≤ 0 then none
@@ -466,7 +466,7 @@ theorem routePlace_rule (t : Task) (r : Report) : routePlace t r = decide (Route
   rw [stepAt_rule]
   cases stepOf t r.place <;> simp [and_assoc]
 
-/-- doc.go:466-470, place where the route resolved none for r: the place of r's run at its entry where that run is of T
+/-- doc.go:465-469, place where the route resolved none for r: the place of r's run at its entry where that run is of T
 at another place whose role is r.Role (entries count per issue and role, so the entry a claim serves can be its run of
 another step of T); else rolePlace(T, r.Role). -/
 def entryPlaceOf (s : State) (t : Task) (r : Report) : Int64 :=
@@ -489,7 +489,7 @@ theorem entryPlace_rule (s : State) (t : Task) (r : Report) : entryPlace s t r =
       by_cases h1 : run.task = t.id <;> by_cases h2 : run.place = rolePlaceOf t r.role <;>
         by_cases h3 : step.role = r.role <;> simp [hs, h1, h2, h3]
 
-/-- doc.go:463-470, place, where r is judged on T: r.Place where it is the route's step of T (`RoutePlaced`), else the
+/-- doc.go:462-469, place, where r is judged on T: r.Place where it is the route's step of T (`RoutePlaced`), else the
 place of r's run at its entry (`entryPlaceOf`). -/
 def reportPlaceOf (s : State) (t : Task) (r : Report) : Int64 :=
   if RoutePlaced t r then r.place else entryPlaceOf s t r
@@ -499,14 +499,14 @@ theorem reportPlace_rule (s : State) (t : Task) (r : Report) : reportPlace s t r
   rw [routePlace_rule, entryPlace_rule]
   by_cases hp : RoutePlaced t r <;> simp [hp]
 
-/-! ## Runs, rows, tasks and claims (doc.go:92-101, 471-474) -/
+/-! ## Runs, rows, tasks and claims (doc.go:92-101, 470-473) -/
 
-/-- doc.go:471-472 (and the scope's and rule 9's "run of the highest entry"): the first run of `runs`, in Runs' order,
+/-- doc.go:470-471 (and the scope's and rule 9's "run of the highest entry"): the first run of `runs`, in Runs' order,
 that `q` holds of and whose Entry no run that `q` holds of exceeds. -/
 def highest (runs : List Run) (q : Run → Prop) [DecidablePred q] : Option Run :=
   runs.find? fun v => decide (q v ∧ ∀ u ∈ runs, q u → u.entry ≤ v.entry)
 
-/-- doc.go:471-472: the run at (`task`, `place`) of `role` with the highest Entry, none where there is none. -/
+/-- doc.go:470-471: the run at (`task`, `place`) of `role` with the highest Entry, none where there is none. -/
 def runThere (runs : List Run) (task : String) (place : Int64) (role : String) : Option Run :=
   highest runs fun v => v.task = task ∧ v.place = place ∧ v.role = role
 
@@ -549,7 +549,7 @@ theorem entryRun_rule (runs : List Run) (task : String) (place : Int64) (role : 
   exact forIn_pair (q := fun v : Run => v.task == task && v.place == place && v.role == role)
     (gt := fun a b : Run => decide (a.entry > b.entry)) runs none
 
-/-- doc.go:457-460, a running task runs its step at `place`, of `role` (LEGION's decision of 2026-12-19, #10082 design
+/-- doc.go:456-459, a running task runs its step at `place`, of `role` (LEGION's decision of 2026-12-19, #10082 design
 row 3, option (iii)): it does not wait for its agent (a held start raises no run while its agent is busy), and `Owed`
 holds no start of it at that place and role above the Entry of its run of the highest Entry there, 0 where it has none
 (a refused start, whose run the record does not hold). A task with no run there and nothing owed there runs its step. -/
@@ -560,7 +560,7 @@ def RunsItsStep (s : State) (u : Task) (place : Int64) (role : String) : Prop :=
 instance (s : State) (u : Task) (place : Int64) (role : String) : Decidable (RunsItsStep s u place role) := by
   unfold RunsItsStep; infer_instance
 
-/-- doc.go:456-457, runsAt(p, role): some running task stands at `p` with `role` on its place and runs that step. -/
+/-- doc.go:455-456, runsAt(p, role): some running task stands at `p` with `role` on its place and runs that step. -/
 def RunsAt (s : State) (p : Phase) (role : String) : Prop :=
   ∃ u ∈ s.tasks, u.state = TaskRunning ∧
     (stepOf u u.«at»).any (fun step => step.phase == p && step.role == role) = true ∧ RunsItsStep s u u.«at» role
@@ -632,14 +632,14 @@ theorem runsAt_rule (s : State) (p : Phase) (role : String) :
     simp only [stepAt_rule]
     rw [runsCond]
 
-/-- doc.go:473-474: `u` is a later run than `v`: a higher Entry, else an equal Entry of a later task, else of the same
+/-- doc.go:472-473: `u` is a later run than `v`: a higher Entry, else an equal Entry of a later task, else of the same
 task at a later place. -/
 def Later (u v : Run) : Prop :=
   v.entry < u.entry ∨ u.entry = v.entry ∧ (v.task < u.task ∨ u.task = v.task ∧ v.place < u.place)
 
 instance (u v : Run) : Decidable (Later u v) := by unfold Later; infer_instance
 
-/-- doc.go:473-474: `role`'s run of its highest entry on the issue, of the later task and then the later place where
+/-- doc.go:472-473: `role`'s run of its highest entry on the issue, of the later task and then the later place where
 entries are equal: the first run of `role` that no run of `role` is later than. -/
 def latestOfRole (runs : List Run) (role : String) : Option Run :=
   runs.find? fun v => decide (v.role = role ∧ ∀ u ∈ runs, u.role = role → ¬ Later u v)
@@ -702,11 +702,11 @@ theorem roleEntryRun_rule (runs : List Run) (role : String) :
   unfold roleEntryRun
   exact forIn_pair (q := fun v : Run => v.role == role) (gt := fun a b : Run => runCmp a b == .gt) runs none
 
-/-- doc.go:97 and 471: `role`'s row at (`task`, `place`) that Rows keeps, the first of that key. -/
+/-- doc.go:97 and 470: `role`'s row at (`task`, `place`) that Rows keeps, the first of that key. -/
 def keptRow (rows : List Row) (task : String) (place : Int64) (role : String) : Option Row :=
   rows.find? fun row => decide (row.task = task ∧ row.place = place ∧ row.role = role)
 
-/-- doc.go:471: `role`'s row at (`task`, `place`), the zero row where none is kept: the row of that key that holds
+/-- doc.go:470: `role`'s row at (`task`, `place`), the zero row where none is kept: the row of that key that holds
 nothing else (doc.go:13-14, the zero value of every field is its empty value). -/
 def rowThere (rows : List Row) (task : String) (place : Int64) (role : String) : Row :=
   (keptRow rows task place role).getD { (default : Row) with task, place, role }
@@ -1189,7 +1189,7 @@ theorem leftItsPhase_rule (s : State) (t : Task) (row : Row) (entry : Run) (r : 
         · exact hA h
         · exact hSW ⟨h1, h2⟩
 
-/-! ## The run, row and worker a report is read on (doc.go:471-474, rule 7)
+/-! ## The run, row and worker a report is read on (doc.go:470-473, rule 7)
 
 `copyEntry`, `copyRow` and `copyWorker` are `report`'s own lines (Step.lean, `report`: `entry`, `ran`, `row` and
 `worker`), written as functions of the task, the place `report` reads (`place`, `reportPlace`) and the role, so the rules
@@ -1211,13 +1211,13 @@ abbrev copyWorker (s : State) (t : Task) (p : Int64) (role : String) : String :=
   if ((stepAt t p).2 && !(copyEntry s t p role).2) = true then claimOf s t p
   else (copyEntry s t p role).1.claim
 
-/-- doc.go:471-474, entry: where place `p` is a place of T, `role`'s run there of the highest Entry; where it is 0, T
+/-- doc.go:470-473, entry: where place `p` is a place of T, `role`'s run there of the highest Entry; where it is 0, T
 giving `role` no place, `role`'s run of its highest entry on the issue, of the later task and then the later place where
 entries are equal; none where there is no such run. -/
 def entryOf (s : State) (t : Task) (p : Int64) (role : String) : Option Run :=
   if p = 0 then latestOfRole s.runs role else runThere s.runs t.id p role
 
-/-- doc.go:471-474, row: `role`'s row at place `p`; where `p` is 0 and entry is a run of `role`, `role`'s row at entry's
+/-- doc.go:470-473, row: `role`'s row at place `p`; where `p` is 0 and entry is a run of `role`, `role`'s row at entry's
 task and place, the step that run ran. Where `role` has no run either, doc.go names no task and place of entry, and
 `rowOn` keeps role's row at (T, 0) (`row_place0_norun`). -/
 def rowOn (s : State) (t : Task) (p : Int64) (role : String) : Row :=
@@ -1264,7 +1264,7 @@ Rule 14b judges a late review on "the reviewer's run of T's place" and T's row "
 T's. The copy follows it since LEGION's ruling of 2026-12-15 (18:57Z): `lateReviewReport` tests the run's and the row's
 task as well as their place and role, and `lateReviewReport_rule` proves it is `LateReview`. Before that ruling the copy
 tested place and role only, and where T's line gives the reviewer no place `report` takes `entry` from the reviewer's
-runs of every task (doc.go:472-474), so another task's reviewer run and row at the same place number made a report on T
+runs of every task (doc.go:471-473), so another task's reviewer run and row at the same place number made a report on T
 a late review that moved nothing. `Faults/LateReviewAnyTask.lean` plants that reading, and `refutes_rule` there refutes
 it at the function: on `LateCase`, `anyTaskLateReview` reads a late review where `LateReview` reads none. Since rule
 9a, `report` refuses a report whose role T's line gives no place before rule 14b is read, so another task's run or row
@@ -1385,7 +1385,7 @@ theorem other_row_changes_nothing :
         [(EffectRefuse, "HANDOFF_NOT_CURRENT_STEP")] := by
   decide +kernel
 
-/-! ## Two words of doc.go 471-474 the readings above take one way
+/-! ## Two words of doc.go 470-473 the readings above take one way
 
 `rowThere` reads "the zero row where none is kept" as the row of that key that holds nothing else, which the copy
 writes, and which rule 17 writes the report into; `rowOn` reads role's row at its place, (T, 0), where T gives
