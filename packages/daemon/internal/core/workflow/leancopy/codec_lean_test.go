@@ -75,7 +75,7 @@ func codecList[T any](g *codecGen, some func(*codecGen) T) []T {
 func (g *codecGen) state() workflow.State {
 	return workflow.State{Issue: g.text(), Tree: g.text(), Generation: g.num(), Owner: g.text(), Lingers: g.flag(),
 		MergerOwed: codecList(g, (*codecGen).mergerDebt), Receipts: codecList(g, (*codecGen).mergerReceipt), Attests: g.flag(),
-		Evidence: codecList(g, (*codecGen).attestation), Told: codecList(g, (*codecGen).told),
+		PartsOnly: g.flag(), Evidence: codecList(g, (*codecGen).attestation), Told: codecList(g, (*codecGen).told),
 		PullRequest: g.pullRequest(), Implementer: g.text(), MovedAt: core.Time(g.num()),
 		Tasks: codecList(g, (*codecGen).task), Runs: codecList(g, (*codecGen).run),
 		Rows: codecList(g, (*codecGen).row), Applied: codecList(g, (*codecGen).applied),
@@ -175,6 +175,8 @@ func (g *codecGen) restingRoot() workflow.RestingRoot {
 
 func (g *codecGen) task() workflow.Task {
 	return workflow.Task{ID: g.text(), Line: codecList(g, (*codecGen).lineStep), At: g.num(),
+		PartOf: g.text(), OwnerClaim: g.text(), Branch: g.text(), Bound: g.boundPart(),
+		BoundHeads: codecList(g, (*codecGen).input), BoundReady: g.flag(),
 		State: workflow.TaskState(g.text()), Pass: g.num(), OwnersRetro: g.flag(),
 		RetroHeldTold: codecList(g, (*codecGen).text), Needs: codecList(g, (*codecGen).text),
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
@@ -281,13 +283,31 @@ func (g *codecGen) pullRequestEvent() workflow.PullRequestEvent {
 	return workflow.PullRequestEvent{Task: g.text(), PullRequest: g.pullRequest(), Tells: g.flag()}
 }
 
+func (g *codecGen) boundPart() workflow.BoundPart {
+	return workflow.BoundPart{Task: g.text(), Child: g.text(), ReportRevision: g.num()}
+}
+
+func (g *codecGen) partInput() workflow.PartInput {
+	return workflow.PartInput{Task: g.text(), Repo: g.text(), Head: g.text()}
+}
+
+func (g *codecGen) partsRead() *workflow.PartsRead {
+	if !g.flag() {
+		return nil
+	}
+	return &workflow.PartsRead{
+		Head: g.text(), Inputs: codecList(g, (*codecGen).partInput),
+		Bound: codecList(g, (*codecGen).boundPart), Missing: codecList(g, (*codecGen).text),
+	}
+}
+
 func (g *codecGen) report() workflow.Report {
 	return workflow.Report{Key: g.text(), Claim: g.text(), Role: g.text(), Task: g.text(), Generation: g.num(),
 		Serving: g.num(), ClaimHolds: g.text(), Entry: g.num(), Commit: g.text(), Verdict: g.text(),
 		Summary: g.text(), ReturnTo: g.num(), FailedTasks: codecList(g, (*codecGen).text), Body: g.text(),
 		Record: g.text(), Version: g.num(), Session: g.text(),
 		GitHubUnread: g.flag(), Rating: g.num(), Reason: g.text(), OwnClaim: g.flag(),
-		Read: g.attestationRead()}
+		Read: g.attestationRead(), Parts: g.partsRead()}
 }
 
 func (g *codecGen) attestationRead() workflow.AttestationRead {
@@ -553,6 +573,14 @@ func TestCodecAgreesWithLean(t *testing.T) {
 		}
 		if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindHandoff, values,
 			leancopy.PutHandoff, leancopy.GetHandoff, leancopy.MarkHandoff); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("VerifyUnmerged", func(t *testing.T) {
+		t.Parallel()
+		effects := []workflow.Effect{{ID: 1, Kind: workflow.EffectVerifyUnmerged}}
+		if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindEffect, effects,
+			leancopy.PutEffect, leancopy.GetEffect, leancopy.MarkEffect); err != nil {
 			t.Fatal(err)
 		}
 	})

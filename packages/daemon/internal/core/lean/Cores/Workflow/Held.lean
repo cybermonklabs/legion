@@ -31,7 +31,7 @@ def tellPullRequestAtAnotherHead (st : Stepping) (t : Task) (commit : String) (p
   (emit st { (default : Effect) with
     kind := EffectNotice
     notice := { (default : Notice) with
-      to := st.s.owner, kind := NoticePullRequestMissing, task := t.id, place := t.«at»,
+      to := ownerOfTask st.s t, kind := NoticePullRequestMissing, task := t.id, place := t.«at»,
       why := pullRequestAtAnotherHeadWords st.s.issue commit pr st.s.implementer } }).2
 
 def tellImplementationAtAnotherHead (st : Stepping) (t : Task) (phase : Phase) (row : Row)

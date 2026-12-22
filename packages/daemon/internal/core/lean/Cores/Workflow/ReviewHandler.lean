@@ -587,7 +587,7 @@ def engineTellStuckMergeState (st : Stepping) (t : Task) (row : Row) (r : Round)
   st := engineTell st { (default : Effect) with
     kind := EffectNotice
     notice := { (default : Notice) with
-      to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := said, why := r.reason } }
+      to := ownerOfTask st.s t, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := said, why := r.reason } }
   return st
 
 /-- `settleReview`'s round stuck other than on the merge state (`review.go:1780-1806`): undecided and not the
@@ -619,7 +619,7 @@ def engineStuckRound (st : Stepping) (t : Task) (row : Row) (before r : Round) (
   st := engineTell st { (default : Effect) with
     kind := EffectNotice
     notice := { (default : Notice) with
-      to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := said, why := r.reason,
+      to := ownerOfTask st.s t, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := said, why := r.reason,
       topic } }
   return st
 

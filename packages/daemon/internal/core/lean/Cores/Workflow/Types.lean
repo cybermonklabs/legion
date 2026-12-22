@@ -29,6 +29,7 @@ def Done : Phase := "done"
 def Held : Phase := "held"
 
 def Architect : String := "architect"
+def SubOwner : String := "sub-owner"
 def Planner : String := "planner"
 def Implementer : String := "implementer"
 def Tester : String := "tester"
@@ -234,8 +235,36 @@ structure Forward where
   carries : Bool
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.BoundPart`: a bound child's plan task and report revision. -/
+structure BoundPart where
+  task : String := ""
+  child : String := ""
+  reportRevision : Int64 := 0
+  deriving DecidableEq, BEq, Repr, Inhabited
+
+/-- `workflow.PartInput`: one sink head, optionally identified by repository. -/
+structure PartInput where
+  task : String := ""
+  repo : String := ""
+  head : String := ""
+  deriving DecidableEq, BEq, Repr, Inhabited
+
+/-- `workflow.PartsRead`: the heads and bound revisions an ancestry read compared. -/
+structure PartsRead where
+  head : String := ""
+  inputs : List PartInput := []
+  bound : List BoundPart := []
+  missing : List String := []
+  deriving DecidableEq, BEq, Repr, Inhabited
+
 structure Task where
   id : String
+  partOf : String := ""
+  ownerClaim : String := ""
+  branch : String := ""
+  bound : BoundPart := default
+  boundHeads : List Input := []
+  boundReady : Bool := false
   line : List LineStep
   «at» : Int64
   state : TaskState
@@ -498,6 +527,7 @@ structure State where
   lingers : Bool
   receipts : List MergerReceipt
   attests : Bool
+  partsOnly : Bool := false
   evidence : List Attestation
   told : List Told
   pullRequest : PullRequest
@@ -605,6 +635,7 @@ structure Report where
   reason : String
   ownClaim : Bool
   read : AttestationRead
+  parts : Option PartsRead := none
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.WorkPoint`: the obligation, opened by this core, whose work point the composed step
@@ -761,6 +792,8 @@ def EffectRoleMessage : EffectKind := "role_message"
 def EffectJudgeClose : EffectKind := "judge_close"
 def EffectReadMergeState : EffectKind := "read_merge_state"
 def EffectTakeMerge : EffectKind := "take_merge"
+/-- Go's `EffectVerifyUnmerged` (`types.go:601`): enter the issue's wait for its checks without a merge. No payload. -/
+def EffectVerifyUnmerged : EffectKind := "verify_unmerged"
 def EffectTellCloseHolds : EffectKind := "tell_close_holds"
 def EffectAwaitAgent : EffectKind := "await_agent"
 /-- A move back out of the retro or the merge carries the open defects of the task's generation (D7), which the start
@@ -780,6 +813,9 @@ structure PullRequestKey where
 def NoticePhaseFinished : String := "phase-finished"
 def NoticePullRequestMissing : String := "pull-request-missing"
 def NoticeReviewStuck : String := "review-stuck"
+def NoticePartsDone : String := "parts-done"
+def ToldPartsDone : String := "sub-owner-parts-done"
+def KeptPartsReport : String := "sub-owner-parts-report"
 /-- Tells the architect that the core owes the entry of a step whose worker's sessions ended at least
 launch_failure_limit times at that run no more (`workerLostJudge`). -/
 def NoticeRestartsStopped : String := "worker-restarts-stopped"

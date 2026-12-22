@@ -3760,7 +3760,93 @@ func stepCases() []stepCase {
 	}
 	implPass := caseReport("implementer", workflow.Implementer, 1, "", "implemented", caseImplBody)
 
+	group := workflow.State{Issue: "LEG-7", Tree: "LEG-7", Generation: 3, Owner: "root-architect",
+		Tasks: []workflow.Task{
+			{ID: "f", At: 1, State: workflow.TaskRunning, Branch: "group-branch", OwnerClaim: "group-owner",
+				Line: []workflow.LineStep{{Phase: workflow.StepPhase, Role: workflow.SubOwner, Claim: "group-owner"}}},
+			{ID: "f1", PartOf: "f", At: 1, State: workflow.TaskDone, Branch: "first-branch", PassedHead: "first-head"},
+			{ID: "f2", PartOf: "f", At: 1, State: workflow.TaskDone, Branch: "sink-branch", PassedHead: "sink-head", Needs: []string{"f1"}},
+		},
+	}
+	groupReport := workflow.Report{Key: "report-f", Claim: "group-owner", Role: workflow.SubOwner, Task: "f",
+		Generation: 3, Serving: 3, Commit: "group-head", Verdict: workflow.VerdictPass,
+		Body: `{"summary":"joined"}`, Record: "record-f",
+		Parts: &workflow.PartsRead{Head: "group-head", Inputs: []workflow.PartInput{{Task: "f2", Head: "sink-head"}}},
+	}
+	missingPartReport := groupReport
+	missingParts := *groupReport.Parts
+	missingParts.Missing = []string{"f2"}
+	missingPartReport.Parts = &missingParts
+	// A child that remains ready through its rejoin can leave a renewed parts notice after
+	// the group returns. The old three-round budget omitted that final notice.
+	groupReturn := func(bound bool) workflow.State {
+		s := workflow.State{Issue: "LEG-7", Tree: "LEG-7", Generation: 3, Attests: true}
+		f := workflow.Task{ID: "f", At: 1, State: workflow.TaskRunning, Wait: workflow.WaitAttestation,
+			PassedHead: "f-head", JoinedHead: "f-head",
+			Line: []workflow.LineStep{{Phase: workflow.StepPhase, Role: workflow.SubOwner, Claim: "group-owner"}}}
+		p := workflow.Task{ID: "p", PartOf: "f", At: 1, State: workflow.TaskPassed, PassedHeadOnMain: true,
+			Needs: []string{"f"}, PassedHead: "p-head", JoinedHead: "p-head",
+			Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: "tester", Attests: true}}}
+		if bound {
+			p.Bound = workflow.BoundPart{Task: "p", Child: "LEG-8", ReportRevision: 1}
+			p.BoundReady = true
+			p.BoundHeads = []workflow.Input{{Key: "repo", Head: "child-head"}}
+		}
+		s.Tasks = []workflow.Task{f, p}
+		s.Rows = []workflow.Row{{Task: "f", Place: 1, Role: workflow.SubOwner, Completed: 100,
+			Commit: "f-head", Record: "rec-f", Verdict: workflow.VerdictPass}}
+		s.Told = []workflow.Told{{Kind: workflow.KeptPartsReport, Key: fmt.Sprintf(
+			`LEG-7:3:f:0:100:"f-head":"rec-f":"p":0:"p-head":%q:%d;`, p.Bound.Child, p.Bound.ReportRevision)}}
+		return s
+	}
+	checkGroupReturn := func(wantNotice bool) func(*testing.T, []workflow.State, [][]workflow.Effect) {
+		return func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+			t.Helper()
+			hasPartsNotice := func(e workflow.Effect) bool {
+				return e.Kind == workflow.EffectNotice && e.Notice.Kind == workflow.NoticePartsDone
+			}
+			if states[0].Tasks[0].Pass != 1 || states[0].Tasks[1].Pass != 1 ||
+				slices.ContainsFunc(effects[0], hasPartsNotice) != wantNotice ||
+				slices.ContainsFunc(effects[1], hasPartsNotice) {
+				t.Fatalf("expected one group return and child rejoin, first parts notice=%t, no second notice; states=%+v effects=%+v",
+					wantNotice, states, effects)
+			}
+		}
+	}
 	cases := []stepCase{
+		{
+			name: "sub_owner_extended_settle_sends_bound_child_notice", start: groupReturn(true),
+			events: []workflow.Event{workflow.NewSettle(300), workflow.NewSettle(300)}, check: checkGroupReturn(true),
+		},
+		{
+			name: "sub_owner_return_with_ordinary_child_has_no_notice", start: groupReturn(false),
+			events: []workflow.Event{workflow.NewSettle(300), workflow.NewSettle(300)}, check: checkGroupReturn(false),
+		},
+		{
+			name: "sub_owner_checks_parts_and_keeps_handoff", start: group,
+			events: []workflow.Event{workflow.NewSettle(200), workflow.NewReport(300, groupReport)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if !slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
+					return e.Kind == workflow.EffectNotice && e.Notice.Kind == workflow.NoticePartsDone && e.Notice.To == "group-owner"
+				}) {
+					t.Fatalf("expected a parts-done notice to the group owner, got %+v", effects[0])
+				}
+				got := states[1].Tasks[0]
+				if got.State != workflow.TaskDone || got.PassedHead != "group-head" || got.JoinedHead != "group-head" ||
+					!slices.Equal(got.JoinedInputs, []workflow.Input{{Key: "f2", Head: "sink-head"}}) {
+					t.Fatalf("expected a done group with the reported head and just the sink input, got %+v", got)
+				}
+			},
+		},
+		{
+			name: "sub_owner_missing_sink_does_not_spend_report", start: group,
+			events: []workflow.Event{workflow.NewReport(300, missingPartReport)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if len(states[0].Applied) != 0 || len(effects[0]) != 1 || effects[0][0].Refuse.Code != "PARTS_NOT_JOINED" {
+					t.Fatalf("expected an unspent report refused as PARTS_NOT_JOINED, got %v, %+v", states[0].Applied, effects[0])
+				}
+			},
+		},
 		{
 			name: "merge_and_retro_held_by_child", start: treeMerge, events: []workflow.Event{workflow.NewReport(200, testerPass)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
@@ -5029,6 +5115,25 @@ func stepCases() []stepCase {
 				wantKinds(t, "the sign-off of a waiting issue", effects[0], workflow.EffectRefuse)
 				if effects[0][0].Refuse.Code != "WAITING_ON_CHILDREN" {
 					t.Fatalf("the sign-off answered %+v, want WAITING_ON_CHILDREN", effects[0][0].Refuse)
+				}
+			},
+		},
+		{
+			name: "no_work_sign_off_enters_verifying_once",
+			start: workflow.State{
+				Issue: "LEG-7", Owner: genOwner, Generation: 3, Attests: true, MovedAt: 100,
+				Tasks: []workflow.Task{{ID: "a", At: 1, State: workflow.TaskRunning,
+					Line: []workflow.LineStep{{Phase: workflow.Accepting, Role: workflow.Architect, Claim: genOwner, Owner: true}}}},
+				Runs: []workflow.Run{{Task: "a", Place: 1, Role: workflow.Architect, Claim: genOwner}},
+			},
+			events: []workflow.Event{workflow.NewSignOff(300, "a"), workflow.NewSettle(400)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if s := states[0]; s.Tasks[0].State != workflow.TaskDone || s.OwnState != "verifying" {
+					t.Fatalf("sign-off left task %s and issue %q; want done and verifying", s.Tasks[0].State, s.OwnState)
+				}
+				if !slices.Contains(kinds(effects[0]), workflow.EffectVerifyUnmerged) ||
+					slices.Contains(kinds(effects[1]), workflow.EffectVerifyUnmerged) {
+					t.Fatalf("expected verify_unmerged at sign-off only, got %v then %v", kinds(effects[0]), kinds(effects[1]))
 				}
 			},
 		},

@@ -148,10 +148,6 @@ def stepAt (t : Task) (place : Int64) : LineStep × Bool :=
   if place < 1 || place > Int64.ofNat t.line.length then (default, false)
   else (t.line.getD (place - 1).toNatClampNeg default, true)
 
-/-- A built-in implementation, or a passing custom step whose plan says it implements (`step.go`). -/
-def implementationCompletion (t : Task) (phase : Phase) (verdict : String) : Bool :=
-  phase == Implementing || (phase == StepPhase && verdict == VerdictPass && (stepAt t t.«at»).1.implements)
-
 /-- The row of `t`'s step where it stands: its own row at its place, or the zero row `rowAt` answers where none is kept.
 The settle of the attestations reads it, and so does a pull request event. -/
 def stepRow (s : State) (t : Task) : Row := rowAt s.rows t.id t.«at» (stepAt t t.«at»).1.role
@@ -228,6 +224,12 @@ def lastImplementation (t : Task) : Int64 := Id.run do
       return p
     p := p - 1
   return 0
+
+/-- Go's `implementationCompletion` (`step.go:713–720`): a successful custom report is
+implementation completion only at its task's last implementation place. -/
+def implementationCompletion (t : Task) (phase : Phase) (verdict : String) : Bool :=
+  phase == Implementing || (phase == StepPhase && verdict == VerdictPass &&
+    t.«at» != 0 && t.«at» == lastImplementation t)
 
 /-- Pick the first or last ordinary implementation step strictly before the failed step. -/
 def implementationBefore (t : Task) (last : Bool) : List LineStep → Int64 → Option Int64
@@ -421,6 +423,10 @@ def closeOwed (st : Stepping) («match» : Owed → Bool) (outcome : Core.Outcom
     st := { st with s.owed := kept }
   return st
 
+/-- Go's `ownerOfTask` (`sub_owner.go:213-218`): the task's owner claim, or the issue's owner. -/
+def ownerOfTask (s : State) (t : Task) : String :=
+  if t.ownerClaim != "" then t.ownerClaim else s.owner
+
 def mootOwed (st : Stepping) («match» : Owed → Bool) («by» : Core.Withdrawal) : Stepping := Id.run do
   let mut st := st
   let mut kept : List Owed := []
@@ -449,8 +455,9 @@ def tellEnded (st : Stepping) (ended : Notice) : Stepping :=
 
 def endingOf (s : State) (t : Task) (stands : Phase) (row : Row) (entry : Run) : Notice × StepRecord := Id.run do
   let (ending, _) := stepAt t t.«at»
+  let owner := ownerOfTask s t
   let ended : Notice := { (default : Notice) with
-    to := s.owner, kind := NoticePhaseFinished, task := t.id, place := t.«at», role := ending.role, phase := stands,
+    to := owner, kind := NoticePhaseFinished, task := t.id, place := t.«at», role := ending.role, phase := stands,
     summary := row.summary, verdict := row.verdict }
   let mut endCommit := row.commit
   if stands == Reviewing && row.decision.state != "" then
