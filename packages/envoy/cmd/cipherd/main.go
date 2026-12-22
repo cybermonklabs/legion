@@ -140,7 +140,7 @@ const rereadListenWait = 5 * time.Second
 // bind: a select of the issuer ring's signer (the one-row oauth_issuer_generation joined to its
 // key in oauth_issuer_keys), and on a fresh database, whose ring has no signer yet, an insert ...
 // on conflict do nothing into the one-row oauth_provider_secret, whose trigger writes the ring's
-// first key and generation (migration 0067), and the same select again. It needs a bound of its
+// first key and generation (migration 0068), and the same select again. It needs a bound of its
 // own because it runs on serving, which no signal cancels - a pod the load balancer may already
 // be sending requests to has to drain rather than die mid-request - and a hang there is a pod
 // holding a bound listening socket with no srv.Serve behind it until the kubelet's SIGKILL at the

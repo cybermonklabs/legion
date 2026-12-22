@@ -448,14 +448,17 @@ func TestTheGitHubStandAnswersTheMintersOwnRevoke(t *testing.T) {
 }
 
 // TestTheGitHubStandRoutesARequestByItsOneTable: route reads githubRoutes alone. A request is the
-// route of the first row it is, with the account, repository, commit, job and permission its path
-// and its row name. GET and HEAD /app are the one route, and another method of /app is none. A
+// route of the first row it is, with the account, repository, commit, job, id and permission its
+// path and its row name. GET and HEAD /app are the one route, and another method of /app is none. A
 // token request is the route of the owner whose installation id it names, and no route for an id
-// no owner holds or one that is no number. git's smart HTTP is contents at read, and at write for a
-// push (git-receive-pack, asked for by path or by its service query). A path of more or fewer
-// segments than a row's, or an empty segment where the row names one, is no route, and a path of
-// three segments under /repos/ is a repository even where its name is keys. A change to what
-// GitHubOperations answers changes no route.
+// no owner holds or one that is no number. An issue's comments are issues at read for GET and at
+// write for POST, and no route for an issue number that is no number. One Event Streams
+// subscription's GET and DELETE take its path with or without a trailing slash, and its events'
+// GET without. git's smart HTTP is contents at read, and at write for a push (git-receive-pack,
+// asked for by path or by its service query). A path of more or fewer segments than a row's, or an
+// empty segment where the row names one, is no route, and a path of three segments under /repos/
+// is a repository even where its name is keys. A change to what GitHubOperations answers changes
+// no route.
 func TestTheGitHubStandRoutesARequestByItsOneTable(t *testing.T) {
 	stand := NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme-org": 7, "zed-org": 9}})
 	statuses := "/repos/acme-org/proofs/statuses/" + GitHubCommitSHA
@@ -468,6 +471,29 @@ func TestTheGitHubStandRoutesARequestByItsOneTable(t *testing.T) {
 	}{
 		{http.MethodGet, "/app", "", githubRoute{name: "app"}},
 		{http.MethodHead, "/app", "", githubRoute{name: "app"}},
+		{http.MethodGet, "/repos/acme-org/proofs/issues/12/comments", "", githubRoute{name: "issue-comments", owner: "acme-org", repository: "proofs", id: "12", permission: "issues", level: "read"}},
+		{http.MethodPost, "/repos/acme-org/proofs/issues/12/comments", "", githubRoute{name: "issue-comments", owner: "acme-org", repository: "proofs", id: "12", permission: "issues", level: "write"}},
+		{http.MethodGet, "/repos/acme-org/proofs/issues/twelve/comments", "", githubRoute{}},
+		{http.MethodGet, "/repos/acme-org/proofs/issues//comments", "", githubRoute{}},
+		{http.MethodPatch, "/repos/acme-org/proofs/issues/12/comments", "", githubRoute{}},
+		{http.MethodGet, "/event-subscriptions", "", githubRoute{name: "event-subscriptions"}},
+		{http.MethodPost, "/event-subscriptions", "", githubRoute{name: "event-subscriptions"}},
+		{http.MethodGet, "/event-subscriptions/", "", githubRoute{}},
+		{http.MethodGet, "/event-subscriptions/es_1", "", githubRoute{name: "event-subscription", id: "es_1"}},
+		{http.MethodDelete, "/event-subscriptions/es_1", "", githubRoute{name: "event-subscription", id: "es_1"}},
+		{http.MethodGet, "/event-subscriptions/es_1/", "", githubRoute{name: "event-subscription", id: "es_1"}},
+		{http.MethodDelete, "/event-subscriptions/es_1/", "", githubRoute{name: "event-subscription", id: "es_1"}},
+		{http.MethodPost, "/event-subscriptions/es_1", "", githubRoute{}},
+		{http.MethodGet, "/event-subscriptions/es_1/events", "", githubRoute{name: "event-stream", id: "es_1"}},
+		{http.MethodGet, "/event-subscriptions/es_1/events/", "", githubRoute{}},
+		{http.MethodGet, "/event-subscriptions/es_1/other", "", githubRoute{}},
+		{http.MethodGet, "/repositories/41", "", githubRoute{name: "repository-id", id: "41"}},
+		{http.MethodGet, "/repositories/", "", githubRoute{}},
+		{http.MethodGet, "/repositories/41/x", "", githubRoute{}},
+		{http.MethodPost, "/graphql", "", githubRoute{name: "graphql"}},
+		{http.MethodGet, "/graphql", "", githubRoute{}},
+		{http.MethodGet, "/rate_limit", "", githubRoute{name: "rate-limit"}},
+		{http.MethodPost, "/rate_limit", "", githubRoute{}},
 		{http.MethodPost, "/app", "", githubRoute{}},
 		{http.MethodGet, "/app/", "", githubRoute{}},
 		{http.MethodGet, "/app/installations", "", githubRoute{name: "installations"}},

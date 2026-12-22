@@ -123,10 +123,14 @@ const (
 	SlotAzureAccessPrefix  = "azure-access:"
 )
 
+// The password shares the placeholders' indexed grant lookup and lifetime but
+// does not stand for a value to swap.
+const proxyPasswordSlot = "~proxy-password"
+
 // GitHubSlot is the slot of a github-app secret's installation on owner: SlotGitHubPrefix and
 // owner with its ASCII letters lowered (fold.ASCII). githubAppSplit writes each installation's
-// slot with it and the proxy reads the slot of the account a request's path names with it
-// (internal/cipher/proxy's accountSlot), so the release and proxy cannot fold one owner two ways.
+// slot with it and the proxy reads the slot of the account a request names with it, so the
+// release and proxy cannot fold one owner two ways.
 func GitHubSlot(owner string) string {
 	return SlotGitHubPrefix + fold.ASCII(owner)
 }
@@ -305,8 +309,7 @@ type airlockSplit struct {
 	installations map[string]secrets.Installation
 }
 
-// slots are the name's slots, sorted, so they are in one order whatever the map iteration gave,
-// which is the order the proxy password is chosen in.
+// slots are the name's slots, sorted so the release can choose its proxy password.
 func (s airlockSplit) slots() []string { return slices.Sorted(maps.Keys(s.values)) }
 
 // identify sets the installation of a value-token release's one slot, which the bare token does
@@ -585,11 +588,8 @@ func (m *Machine) airlockRelease(ctx context.Context, grantID string, expires *t
 	return released, nil
 }
 
-// proxyPassword is the placeholder of the first (name, slot) pair in sorted order, by name and
-// then by slot. Every placeholder of a live grant opens a connection anyway — they sit in one
-// command's environment and are of equal power — so one of them has to be the password, and
-// taking the first in sorted order is what makes a grant of several names unambiguous for the
-// command and for the proxy.
+// Every placeholder of the grant can authenticate it; choosing the first
+// keeps repeated releases independent of map iteration.
 func proxyPassword(names map[string]AirlockName) string {
 	for _, name := range slices.Sorted(maps.Keys(names)) {
 		slots := names[name].Slots
@@ -772,8 +772,11 @@ func endedGrantOf(conn AirlockConnection, ends grantEnds) error {
 // that publishes (fenced), and still behind refuses policy.ErrPolicyStale, ending nothing. A
 // connection that ends nothing reads no head: a cache hit's admission costs what it did.
 func (m *Machine) AirlockConnection(ctx context.Context, presented string) (AirlockConnection, error) {
+	if word, tail := placeholder.MintedFromProxyPassword(presented); word != "" {
+		return m.mintedConnection(ctx, m.mintedKind(word), presented, tail)
+	}
 	if kind, minted := m.mintedKindOfPlaceholder(presented); minted {
-		return m.mintedConnection(ctx, kind, presented)
+		return m.mintedConnection(ctx, kind, presented, "")
 	}
 	return fenced(ctx, m, func(ctx context.Context) (AirlockConnection, error) {
 		return m.airlockConnection(ctx, m.Policy.Get(), presented)
@@ -863,6 +866,10 @@ func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, de
 	requester := policy.Requester{Withheld: withheld}
 	names := map[string]AirlockGrantName{}
 	for name, slots := range held {
+		delete(slots, proxyPasswordSlot)
+		if len(slots) == 0 {
+			continue
+		}
 		if decidedBy == "" && set.Withholds(requester, name) {
 			continue
 		}
@@ -1055,7 +1062,7 @@ func rolePodRosterUnavailable() error {
 //     under another digest, or for a kind this broker does not serve.
 func (m *Machine) ProxyPlaceholderGrant(ctx context.Context, presented string) (string, error) {
 	if kind, minted := m.mintedKindOfPlaceholder(presented); minted {
-		conn, err := m.mintedConnection(ctx, kind, presented)
+		conn, err := m.mintedConnection(ctx, kind, presented, "")
 		if errors.Is(err, ErrGrantNotLive) {
 			return "", nil
 		}
@@ -1130,6 +1137,10 @@ type AirlockSecret struct {
 	// call there, never from the call's own text. nil for every other type, and for a slot whose
 	// value names none.
 	Installations map[string]secrets.Installation
+	// GitHubScopes is, by slot, the installation each slot's GitHub token is of: for a GitHub
+	// name of the installations form, GitHubSlot(account) for each account; for a value-token
+	// name, SlotValue for its one account. nil for every other name.
+	GitHubScopes map[string]secrets.TokenScope
 }
 
 // AirlockValues runs the full release checks of Values - the record chain, the policy
@@ -1144,8 +1155,8 @@ type AirlockSecret struct {
 // (airlockSlots), so the token the proxy swaps in is the profile's for that target and its slots
 // are the ones the session holds placeholders for. A value-token profile's is its scope's token,
 // which every release of that scope, of this grant or another, is served once one of them has
-// minted it (scope_tokens.go), after its own checks have passed. The proxy calls it for the first
-// value generation of a grant on its own pod, and for each generation after it (proxy's
+// minted it (scope_tokens.go), after its own checks have passed. The proxy calls this for the
+// first value generation of a grant on its own pod, and for each generation after it (proxy's
 // valuesFor); a session's release that minted a value for its check hands that value to the
 // generation in its place (HandedValues.Read), so that generation mints nothing of it again.
 //
@@ -1234,6 +1245,7 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 		value := AirlockSecret{
 			Slots: released.split.values, Expires: expires, Type: released.secretType,
 			GitHubValue: released.gitHubValue, Azure: released.split.azure, Installations: released.split.installations,
+			GitHubScopes: gitHubScopesBySlot(released.gitHubValue, released.scopes),
 		}
 		if checked.set.Secrets[released.name].ProjectChannels == policy.ProjectChannelsSlack {
 			if limited {
@@ -1252,6 +1264,34 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 		return nil, "", err
 	}
 	return values, checked.set.Version, nil
+}
+
+// gitHubScopesBySlot is, by slot, the installation each slot of a GitHub name's value is of
+// (AirlockSecret.GitHubScopes), from what its release minted (secrets.Minted.Scopes, by account):
+// for the installations form, GitHubSlot(account) for each account; for a value token, SlotValue
+// for its one account.
+// It is nil for every other name, the App's own JSON Web Token among them, and for a value token
+// of other than one account, which no minter answers.
+func gitHubScopesBySlot(gitHubValue string, scopes map[string]secrets.TokenScope) map[string]secrets.TokenScope {
+	if len(scopes) == 0 {
+		return nil
+	}
+	switch gitHubValue {
+	case githubname.ValueInstallations:
+		bySlot := make(map[string]secrets.TokenScope, len(scopes))
+		for account, scope := range scopes {
+			bySlot[GitHubSlot(account)] = scope
+		}
+		return bySlot
+	case githubname.ValueToken:
+		if len(scopes) != 1 {
+			return nil
+		}
+		for _, scope := range scopes {
+			return map[string]secrets.TokenScope{SlotValue: scope}
+		}
+	}
+	return nil
 }
 
 // PolicyVersion is the version of the policy snapshot this broker holds now: policy.Set.Version,
