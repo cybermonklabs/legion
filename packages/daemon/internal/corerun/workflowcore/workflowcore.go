@@ -111,8 +111,6 @@ type Engine interface {
 	Enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error
 	// FactOpen says whether ctx carries one of the engine's facts already, a handler's.
 	FactOpen(ctx context.Context) bool
-	// RecoveryRestartsRun identifies the exact open run a daemon restart kept in this fact.
-	RecoveryRestartsRun(ctx context.Context, ref record.StepRef) bool
 	// AwaitChildren holds the start of start at the place the core moved task to on the issue's wait
 	// on its open children, with the task that start would have given, telling no notice.
 	AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, start, from phase.Phase, handoff record.PhaseRow,

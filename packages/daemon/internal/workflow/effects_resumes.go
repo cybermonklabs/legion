@@ -94,13 +94,6 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	}); err != nil {
 		return err
 	}
-	if marked {
-		runs, err := factRunsOf(ctx)
-		if err != nil {
-			return err
-		}
-		runs.workerRetries = append(runs.workerRetries, ref)
-	}
 	return nil
 }
 

@@ -103,9 +103,9 @@ func TestAWorkerFailureDoesNotHandOffAWaitingSiblingBelowBacklog(t *testing.T) {
 	}
 }
 
-// The daemon's start must still name an open run after the fact settles. Merely reading
-// recoveryRestart on the queued row would miss the core ending the run for legacy linger.
-func TestADaemonRecoveryRestartKeepsTheOpenChildsRunUnderLegacyLinger(t *testing.T) {
+// A daemon's restart respects the same ordinary linger fence. The recovery
+// executor turns that refusal into the failed run's workflow decision.
+func TestADaemonRecoveryRestartRefusesAnOpenChildUnderLegacyLinger(t *testing.T) {
 	t.Parallel()
 	const (
 		root  = "LEGION-208"
@@ -120,9 +120,10 @@ func TestADaemonRecoveryRestartKeepsTheOpenChildsRunUnderLegacyLinger(t *testing
 		refusal          string
 		wantRecovery     bool
 	}{
-		{"daemon under legacy linger", "done", true, supervise.AskedByDaemon, "", true},
+		{"daemon under legacy linger", "done", true, supervise.AskedByDaemon, "TREE_LINGERING", false},
 		{"operator under legacy linger", "done", true, supervise.AskedByOperator, "TREE_LINGERING", false},
 		{"daemon under actual backlog", "backlog", true, supervise.AskedByDaemon, "PHASE_NOT_RESTARTED", false},
+		{"daemon without linger", "in_progress", false, supervise.AskedByDaemon, "", true},
 		{"ordinary fresh retry", "in_progress", false, supervise.AskedByOperator, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

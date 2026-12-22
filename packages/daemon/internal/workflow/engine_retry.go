@@ -388,14 +388,16 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 			return refused("PHASE_NOT_RESTARTED", "the worker's step is held or stopped"), nil
 		}
 		reason = "the daemon replaced the failed worker's session"
-	} else {
-		lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
-		if err != nil {
-			return intake.Result{}, err
+	}
+	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if lingers {
+		if ownRecovery {
+			return refused("TREE_LINGERING", "the tree's root lingers"), nil
 		}
-		if lingers {
-			return refusedLingering(*issue, fmt.Sprintf("the operator's restart of the %s", fact.Role)), nil
-		}
+		return refusedLingering(*issue, fmt.Sprintf("the operator's restart of the %s", fact.Role)), nil
 	}
 	if refusal, err := e.stepMovedRefusal(ctx, tx, s, fact.Role, fact.Claim); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
