@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	_ runtime.IssuePodWorkingCopy   = (*Runtime)(nil)
+	_ runtime.IssuePodTaskBranches  = (*Runtime)(nil)
 	_ runtime.IssuePodMergedHeads   = (*Runtime)(nil)
 	_ runtime.IssuePodReviewCommits = (*Runtime)(nil)
 )
@@ -26,19 +26,23 @@ const contractAnnotation = "legion.dev/daemon-api-version"
 // contract this daemon speaks (api.DaemonAPIVersion()), which each pod it makes records
 // (contractAnnotation). Floor is the oldest contract whose pods it can still run roles in
 // (api.DaemonAPIFloor). FirstFloor is the contract a pod that records none counts as made at
-// (api.DaemonAPIFirstFloor): it stands for every daemon before the record existed. WorkingCopy is
-// the first contract whose pods tell each role its agent session and whose `legion` makes that
-// session's own working copies (api.DaemonAPISessionWorkingCopies, BelowWorkingCopy), MergedHeads the first whose pods' shim and
-// launcher leave a workspace read's merged heads out of the work they count
-// (api.DaemonAPIWorkspaceMergedHeads, BelowMergedHeads), and ResumeInCWD the task-branch entry,
-// from which pods' Oh My Pi is known to take --resume-in-cwd (api.DaemonAPITaskBranchAdoption,
-// BelowResumeInCWD); zero holds no pod below any of them.
+// (api.DaemonAPIFirstFloor): it stands for every daemon before the record existed. TaskBranch is
+// the first contract whose pods' shim adopts a task's own branch (api.DaemonAPITaskBranchAdoption,
+// BelowTaskBranch), MergedHeads the first whose pods' shim and launcher leave a workspace read's
+// merged heads out of the work they count (api.DaemonAPIWorkspaceMergedHeads, BelowMergedHeads),
+// and ResumeInCWD the task-branch entry, from which pods' Oh My Pi is known to take --resume-in-cwd
+// (api.DaemonAPITaskBranchAdoption, BelowResumeInCWD); zero holds no pod below any of them.
 // ReviewRoles is the first contract whose pods' role-init prepares the recorded review commits,
 // and tells LEGION_REVIEW_GIT, for every role the runtime tells LEGION_REVIEW_HEAD, not for the
 // built-in reviewer alone (api.DaemonAPIReviewRoles, ReviewRolesGap); it gates only each role of
 // type review that the deployment or the issue's plan defines (the plan's type decides for a name
-// both define), not the project's general floor.
-type Contracts struct{ Daemon, Floor, FirstFloor, WorkingCopy, MergedHeads, ResumeInCWD, ReviewRoles int }
+// both define), not the project's general floor. GitHubNarrowed and GitHubInstallationWide bound
+// the window of contracts whose issue pods were made with gh directories for their task's owners
+// alone (api.DaemonAPINarrowedGitHub up to api.DaemonAPIInstallationWideGitHub, NarrowedGitHub).
+type Contracts struct {
+	Daemon, Floor, FirstFloor, TaskBranch, MergedHeads, ResumeInCWD, ReviewRoles int
+	GitHubNarrowed, GitHubInstallationWide                                       int
+}
 
 // PodContract is the contract a pod's template records its maker at (contractAnnotation): Pod is
 // the pod's uid, where the reading names one; Recorded is the value as the template holds it, and
@@ -83,12 +87,12 @@ func (c Contracts) Below(pod PodContract) (runtime.DriftReason, bool) {
 	return runtime.DriftReason{Kind: runtime.DriftFloor, Text: fmt.Sprintf("contract %d, below the floor %d", made, floor)}, true
 }
 
-// BelowWorkingCopy is whether pod, whose template records its maker's contract, was made below c's
-// WorkingCopy, so its `legion` cannot run `legion working-copy`: the rule a start whose role runs
-// that command waits by (Runtime.PodLacksWorkingCopy). It reads the record as every capability is
-// read (belowCapability). A zero WorkingCopy holds no pod below it.
-func (c Contracts) BelowWorkingCopy(pod PodContract) bool {
-	return c.belowCapability(pod, c.WorkingCopy)
+// BelowTaskBranch is whether pod, whose template records its maker's contract, was made below c's
+// TaskBranch, so its shim cannot adopt the working copy of a task's own branch: the rule a start of
+// a step on such a branch waits by (Runtime.PodLacksTaskBranch). It reads the record as every
+// capability is read (belowCapability). A zero TaskBranch holds no pod below it.
+func (c Contracts) BelowTaskBranch(pod PodContract) bool {
+	return c.belowCapability(pod, c.TaskBranch)
 }
 
 // BelowMergedHeads is whether pod, whose template records its maker's contract, was made below c's
@@ -98,6 +102,22 @@ func (c Contracts) BelowWorkingCopy(pod PodContract) bool {
 // (belowCapability). A zero MergedHeads holds no pod below it.
 func (c Contracts) BelowMergedHeads(pod PodContract) bool {
 	return c.belowCapability(pod, c.MergedHeads)
+}
+
+// NarrowedGitHub is whether pod, whose template records its maker's contract, was made from c's
+// GitHubNarrowed up to c's GitHubInstallationWide: by a daemon whose role bundles held a gh
+// directory only for each owner of the claim's repositories. Such a pod's gh volumes project those
+// owners alone for its life, so a slot lacking an owner its App reaches now drifts on a kind that
+// breaks (runtime.DriftGhNarrowedOwner, Runtime.narrowedGhOwners) rather than on the owner kind,
+// which drains. A pod with no record, or one that cannot be read, is not read as narrowed: both
+// count below the floor (Below), which already stands above GitHubNarrowed. A zero bound holds no
+// pod in the window.
+func (c Contracts) NarrowedGitHub(pod PodContract) bool {
+	if c.GitHubNarrowed == 0 || c.GitHubInstallationWide == 0 || !pod.Present {
+		return false
+	}
+	made, err := strconv.Atoi(pod.Recorded)
+	return err == nil && made >= c.GitHubNarrowed && made < c.GitHubInstallationWide
 }
 
 // BelowResumeInCWD is whether pod, whose template records its maker's contract, was made below c's
@@ -158,14 +178,14 @@ func (c Contracts) belowCapability(pod PodContract, minimum int) bool {
 	return err != nil || made < minimum
 }
 
-// PodLacksWorkingCopy satisfies runtime.IssuePodWorkingCopy: the uid of the issue's live pod
-// (IssuePodContract) whose record of its maker is below the first contract whose `legion` runs
-// `legion working-copy`, or records no maker (an older daemon's pod), and true
-// (Contracts.BelowWorkingCopy); "" and false where the issue has no Sandbox, no live pod, or a pod
-// recorded at or above that contract, whatever image it runs. It reads the informers' stores and
-// the runtime's clock alone, and makes no API call, as PodLacks does.
-func (r *Runtime) PodLacksWorkingCopy(issue string) (string, bool) {
-	return r.livePodBelow(issue, Contracts.BelowWorkingCopy)
+// PodLacksTaskBranch satisfies runtime.IssuePodTaskBranches: the uid of the issue's live pod
+// (IssuePodContract) whose record of its maker is below
+// the first contract whose shim adopts a task's own branch, or records no maker (an older daemon's
+// pod), and true (Contracts.BelowTaskBranch); "" and false where the issue has no Sandbox, no live
+// pod, or a pod recorded at or above that contract, whatever image it runs. It reads the informers'
+// stores and the runtime's clock alone, and makes no API call, as PodLacks does.
+func (r *Runtime) PodLacksTaskBranch(issue string) (string, bool) {
+	return r.livePodBelow(issue, Contracts.BelowTaskBranch)
 }
 
 // PodLacksMergedHeads satisfies runtime.IssuePodMergedHeads: the uid of the issue's live pod
@@ -180,9 +200,9 @@ func (r *Runtime) PodLacksMergedHeads(issue string) (string, bool) {
 }
 
 // livePodBelow is the uid of the issue's live pod and true where below, one of the rules that read
-// a pod's record of its maker against a capability (Contracts.BelowWorkingCopy,
+// a pod's record of its maker against a capability (Contracts.BelowTaskBranch,
 // Contracts.BelowMergedHeads), holds that pod below the capability under this runtime's contracts,
-// and "" and false otherwise: the one reading of PodLacksWorkingCopy and PodLacksMergedHeads.
+// and "" and false otherwise: the one reading of PodLacksTaskBranch and PodLacksMergedHeads.
 func (r *Runtime) livePodBelow(issue string, below func(Contracts, PodContract) bool) (string, bool) {
 	pod, live := r.IssuePodContract(issue)
 	if !live || !below(r.contracts, pod) {
@@ -198,7 +218,7 @@ func (r *Runtime) livePodBelow(issue string, below func(Contracts, PodContract) 
 // for, the built-in reviewer among them, and where the issue has no Sandbox, no live pod, or a pod
 // recorded at or above the ReviewRoles capability. Whether role is a review role is its caller's to
 // read (internal/daemon's readPodPlanRoles), so it reads the informers' stores and the runtime's
-// clock alone, as PodLacksWorkingCopy does, and no role's definition.
+// clock alone, as PodLacksTaskBranch does, and no role's definition.
 func (r *Runtime) PodLacksReviewCommits(issue string, role claim.Role) (string, runtime.DriftReason, bool) {
 	if role == claim.RoleReviewer || r.contracts.ReviewRoles <= 0 {
 		return "", runtime.DriftReason{}, false
@@ -216,16 +236,18 @@ func (r *Runtime) PodLacksReviewCommits(issue string, role claim.Role) (string, 
 
 // IssuePodContract is the contract the live pod of issue's Sandbox records its maker at
 // (contractAnnotation, read from the stored Sandbox's pod template), with that pod's uid and
-// whether a live pod is there to read. PodLacksWorkingCopy reads it against the first contract whose
-// `legion` runs `legion working-copy` (Contracts.BelowWorkingCopy), PodLacksMergedHeads against the
+// whether a live pod is there to read. PodLacksTaskBranch reads it against the first contract whose
+// shim adopts a task's own branch (Contracts.BelowTaskBranch), PodLacksMergedHeads against the
 // first whose shim and launcher leave a workspace read's merged heads out (Contracts.BelowMergedHeads),
 // and PodLacksReviewCommits against the capability whose role-init prepares a review role's recorded
 // review commits (Contracts.ReviewRolesGap).
 // live is false where the Sandbox holds no pod a launch
-// would keep, by the one reading relaunch keeps a pod by (podLiveness): no Sandbox, a suspended
+// would keep, by the reading relaunch keeps a pod by (podLiveness): no Sandbox, a suspended
 // one, no pod of its own, a pod that ended, whose init
 // container failed, or that its node has not started past its start bound, the longer one of a
-// Sandbox that owns a kept volume (startBoundFor). A launch then makes a fresh pod, which records
+// Sandbox that owns a kept volume (startBoundFor). A pod still before its launchers that fills
+// another repository than a launch's, which that launch replaces too, reads live here, since no
+// launch's repository is known here. A launch then makes a fresh pod, which records
 // this daemon's contract. It is the informer's store and no decode (storedObject), as IssuePod is.
 func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {
 	name, err := issueSandboxName(r.project, issue)

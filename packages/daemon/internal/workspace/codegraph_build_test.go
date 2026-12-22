@@ -131,7 +131,7 @@ init)
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		warmCodegraphIndexOn(context.Background(), c, procgroup.NoReaper, true, dir, time.Now())
+		warmCodegraphIndexOn(context.Background(), c, procgroup.NoReaper, true, dir, time.Now(), "")
 	}()
 	var standIn, sleeper, group int
 	t.Cleanup(func() {
@@ -295,8 +295,9 @@ index) exit 0 ;;
 }
 
 // warmUpTwiceAfterADeath runs two warm-ups of one workspace whose `init` ends as initEnd, the first
-// by first and the second as a new process's, and checks that the first left the record want and
-// the second ran `status` alone: a build that died is not built again on the same disk.
+// by first and the second as a new shim's (indexed.Delete), and checks that the first left the
+// record want and the second ran `status` alone: a build that died is not built again on the same
+// disk.
 func warmUpTwiceAfterADeath(t *testing.T, initEnd, want string, first func(dir string)) {
 	t.Helper()
 	noStopSettle(t)
@@ -312,6 +313,7 @@ func warmUpTwiceAfterADeath(t *testing.T, initEnd, want string, first func(dir s
 	if !ok || rec.Outcome != want || rec.Subcommand != "init" || rec.CodeGraph != "1.5.0" || rec.Cap != codegraphMemoryCap {
 		t.Fatalf("the first warm-up left the record %+v (present: %v), want init ended %q under CodeGraph 1.5.0 at the cap %d", rec, ok, want, codegraphMemoryCap)
 	}
+	indexed.Delete(dir)
 	captured := captureStderr(t)
 
 	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
@@ -381,7 +383,7 @@ func TestWarmCodegraphIndexRepairsAfterAStopThatReachedTheBuildFirst(t *testing.
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		warmCodegraphIndexOn(ctx, c, procgroup.NoReaper, true, dir, time.Now())
+		warmCodegraphIndexOn(ctx, c, procgroup.NoReaper, true, dir, time.Now(), "")
 	}()
 	// The shim's SIGTERM lands once the build has ended on its own and the warm-up has read that
 	// end: its wait for the context armed, or, with no such wait, the warm-up already returned.
@@ -403,6 +405,7 @@ func TestWarmCodegraphIndexRepairsAfterAStopThatReachedTheBuildFirst(t *testing.
 	if want := "ended with its process before `codegraph init` finished"; !strings.Contains(stderr, want) {
 		t.Errorf("stderr lacks %q:\n%s", want, stderr)
 	}
+	indexed.Delete(dir)
 
 	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 	if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "init", "status", "index"}) {
@@ -429,7 +432,7 @@ func TestWarmCodegraphIndexDoesNotRepairABuildThatTimedOut(t *testing.T) {
 		returned := make(chan struct{})
 		go func() {
 			defer close(returned)
-			warmCodegraphIndexOn(context.Background(), c, procgroup.NoReaper, true, dir, time.Now())
+			warmCodegraphIndexOn(context.Background(), c, procgroup.NoReaper, true, dir, time.Now(), "")
 		}()
 		testwait.Eventually(t, "the stand-in init to have begun", func() bool {
 			_, err := os.Stat(filepath.Join(dir, ".codegraph", "begun"))
@@ -479,12 +482,14 @@ index) `+tc.indexEnd+` ;;
 			if !ok || rec.Subcommand != "init" || rec.Outcome != "exit 1" || rec.Exits != 1 {
 				t.Fatalf("the first warm-up left the record %+v (present: %v), want init ended \"exit 1\", the first exit in a row", rec, ok)
 			}
+			indexed.Delete(dir)
 			warmUpOnce(dir)
 			if tc.wantRecord {
 				rec, ok = readWarmBuildRecord(t, dir)
 				if !ok || rec.Subcommand != "index" || rec.Outcome != "exit 1" || rec.Exits != 2 {
 					t.Fatalf("the second warm-up left the record %+v (present: %v), want index ended \"exit 1\", the second exit in a row", rec, ok)
 				}
+				indexed.Delete(dir)
 				captured := captureStderr(t)
 				warmUpOnce(dir)
 				if stderr := captured(); !strings.Contains(stderr, "the last of 2 non-zero exits in a row") {
@@ -538,11 +543,58 @@ index) exit 1 ;;
 			if !ok || rec.Outcome != "exit 1" || rec.Exits != 1 || rec.CodeGraph != "1.5.0" || rec.Cap != codegraphMemoryCap {
 				t.Fatalf("the warm-up left the record %+v (present: %v), want exit 1 counted as the first of this run", rec, ok)
 			}
+			indexed.Delete(dir)
 			warmUpOnce(dir)
 			if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "index", "status", "index"}) {
 				t.Fatalf("the calls across both warm-ups = %v, want the second to build again after one exit of this run", calls)
 			}
 		})
+	}
+}
+
+// TestWarmCodegraphIndexInBackgroundRunsAHostsBuildWithoutThePodsGuard: the daemon's warm-up of a
+// tmux host's workspace runs as it did before the cap, but with CODEGRAPH_NO_WAL_DEFER=1
+// (INFRA-5717 spec v12): its build stays in the daemon's process group, CodeGraph picks its own
+// parse pool, and a build that exited non-zero leaves no record, so the next provisioning builds
+// again. A host's workspace never gets the new disk that would let a record go.
+func TestWarmCodegraphIndexInBackgroundRunsAHostsBuildWithoutThePodsGuard(t *testing.T) {
+	// Not parallel: fakeCodegraphBundle changes the process PATH with t.Setenv.
+	scratch := t.TempDir()
+	callLog, seen := filepath.Join(scratch, "calls.log"), filepath.Join(scratch, "init.env")
+	fakeCodegraphBundle(t, callLog, "1.6.4", `status) echo '{"initialized":false}' ;;
+init) { env; echo "PGRP=$(cut -d' ' -f5 /proc/$$/stat)"; } > '`+seen+`'; exit 1 ;;
+`)
+	dir := t.TempDir()
+	warmOnHost := func(want int) {
+		t.Helper()
+		WarmCodegraphIndexInBackground(procgroup.NoReaper, dir)
+		testwait.Eventually(t, "the host's warm-up to end", func() bool {
+			_, busy := warming.Load(dir)
+			return !busy && len(stubCalls(t, callLog)) == want
+		})
+	}
+
+	warmOnHost(2)
+	if rec, ok := readWarmBuildRecord(t, dir); ok {
+		t.Fatalf("the host's build that exited 1 left the record %+v, want none", rec)
+	}
+	listing, err := os.ReadFile(seen)
+	if err != nil {
+		t.Fatalf("the stand-in init recorded no environment: %v", err)
+	}
+	vars := envlisting.Vars(string(listing))
+	if got, set := vars["CODEGRAPH_PARSE_WORKERS"]; set {
+		t.Errorf("the host's build ran with CODEGRAPH_PARSE_WORKERS=%q, want CodeGraph's own pool", got)
+	}
+	if got, want := vars["PGRP"], strconv.Itoa(syscall.Getpgrp()); got != want {
+		t.Errorf("the host's build ran in process group %s, want the daemon's own, %s", got, want)
+	}
+	if got := vars["CODEGRAPH_NO_WAL_DEFER"]; got != "1" {
+		t.Errorf("the host's build ran with CODEGRAPH_NO_WAL_DEFER=%q, want 1, which a host's warm-up keeps", got)
+	}
+	warmOnHost(4)
+	if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "init", "status", "init"}) {
+		t.Fatalf("the calls across both host warm-ups = %v, want the second to build again", calls)
 	}
 }
 
@@ -657,6 +709,7 @@ index) kill -KILL $$ ;;
 			if !ok || rec.Subcommand != "index" || rec.Outcome != warmOutcomeKilled || rec.CodeGraph != "1.5.0" || rec.Cap != codegraphMemoryCap {
 				t.Fatalf("the attempt left the record %+v (present: %v), want index %q under the image's CodeGraph 1.5.0 at the cap %d", rec, ok, warmOutcomeKilled, codegraphMemoryCap)
 			}
+			indexed.Delete(dir)
 
 			WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 			if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "index", "status"}) {
@@ -748,4 +801,73 @@ func TestAWarmBuildRecordHolds(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestWarmCodegraphIndexNowRepairsOnceForEachDaemon: a build run in a process of its own for a
+// daemon under a pane user (WarmCodegraphIndexNow's repairer) makes the one `codegraph index`
+// repair of a workspace that daemon allows, at the first warm-up that needs one, as indexed does
+// in a daemon's own process: the marker it leaves under `.codegraph/` holds every later build of
+// that daemon's from a repair, and a build for another daemon, one started again, repairs once
+// more. An `init` leaves no marker and is held by none.
+func TestWarmCodegraphIndexNowRepairsOnceForEachDaemon(t *testing.T) {
+	// Not parallel: fakeCodegraphBundle changes the process PATH with t.Setenv.
+	// warmAsItsOwnProcess is one build as `legion worker-shim host warm-codegraph-run` runs it: a
+	// process whose indexed holds nothing.
+	warmAsItsOwnProcess := func(dir, repairer string) {
+		indexed.Delete(dir)
+		WarmCodegraphIndexNow(context.Background(), procgroup.NoReaper, dir, repairer)
+	}
+	markers := func(t *testing.T, dir string) []string {
+		t.Helper()
+		entries, err := os.ReadDir(filepath.Join(dir, ".codegraph"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), repairMarkerPrefix) {
+				names = append(names, entry.Name())
+			}
+		}
+		return names
+	}
+
+	t.Run("an index left partial", func(t *testing.T) {
+		callLog := filepath.Join(t.TempDir(), "calls.log")
+		fakeCodegraphBundle(t, callLog, "1.5.0", `status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
+index) exit 0 ;;
+`)
+		dir := t.TempDir()
+
+		warmAsItsOwnProcess(dir, "DAEMONA")
+		warmAsItsOwnProcess(dir, "DAEMONA")
+		if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "index", "status"}) {
+			t.Fatalf("codegraph calls = %v, want one repair for the daemon and status alone at its second warm-up", calls)
+		}
+		if got := markers(t, dir); !slices.Equal(got, []string{repairMarkerPrefix + "DAEMONA"}) {
+			t.Errorf("the markers under .codegraph are %q, want the one of the daemon that repaired", got)
+		}
+
+		warmAsItsOwnProcess(dir, "DAEMONB")
+		if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "index", "status", "status", "index"}) {
+			t.Fatalf("codegraph calls = %v, want one repair for a daemon started again", calls)
+		}
+	})
+
+	t.Run("a workspace never initialized", func(t *testing.T) {
+		callLog := filepath.Join(t.TempDir(), "calls.log")
+		fakeCodegraphBundle(t, callLog, "1.5.0", `status) echo '{"initialized":false}' ;;
+init) exit 0 ;;
+`)
+		dir := t.TempDir()
+
+		warmAsItsOwnProcess(dir, "DAEMONA")
+		warmAsItsOwnProcess(dir, "DAEMONA")
+		if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "init", "status", "init"}) {
+			t.Fatalf("codegraph calls = %v, want an init at each warm-up: no repair is spent on one", calls)
+		}
+		if got := markers(t, dir); len(got) != 0 {
+			t.Errorf("the markers under .codegraph are %q, want none after an init", got)
+		}
+	})
 }

@@ -109,6 +109,7 @@ type idleWakeRig struct {
 	built       *built
 	api         *daemon
 	clock       supervise.Clock
+	stageBound  time.Duration
 	// issues are the rig's issues, in the order they were seeded.
 	issues []idleRigIssue
 	// daemonLog is where a copy of the daemon's log is kept.
@@ -118,7 +119,10 @@ type idleWakeRig struct {
 	// streamSocket is the worker stream's listening socket, which every boot of the rig serves on
 	// (heldSocketListen, cfg.WorkerStreamPort), so the launchers of a pod built before a restart
 	// reach the daemon after it, as they reach a deployment's restarted daemon at its one address.
+	// apiSocket is the API's, held the same way on cfg.Port, so a role process started before a
+	// restart reaches the daemon after it at the URL its launch named (LEGION_DAEMON_URL).
 	streamSocket *os.File
+	apiSocket    *os.File
 
 	// stop ends the running daemon, and done answers when it has.
 	stopMu sync.Mutex
@@ -144,6 +148,9 @@ type idleRigIssue struct {
 // with its implementer's claim queued, its session ended by the daemon, which the boot's start of
 // each open step's owner acts on: the boot itself starts each claim, and that launch is what
 // makes the pod, its launcher and its role process, which can all start before the boot returns.
+// A root that idleRigOptions.Parents gives children is the parent of open Dispatch children, so
+// it starts no phase and runs no role (dispatch://INFRA-3320 R9): the rig waits for it to stand
+// in awaiting_children on them (awaitChildrenWait) instead.
 //
 // plans is what the role process of each issue it names does, by the name the test calls the
 // issue; an issue it does not name, and every issue when plans is nil, runs the default plan. They
@@ -162,6 +169,8 @@ type idleRigOptions struct {
 	BeforeBoot  func(*idleWakeRig)
 	Clock       supervise.Clock
 	Parents     map[string]string
+	// StageBound caps fixture observations. Zero keeps the existing test-deadline waits.
+	StageBound time.Duration
 }
 
 // newIdleWakeRigWith is newIdleWakeRig with the parts opts changes.
@@ -181,10 +190,11 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	// One admission slot per issue of the rig, and a cap with room for them all: an issue the
 	// daemon has not admitted is one its boot lingers closed.
 	cfg.AdmissionCap = len(issues) + 4
-	// The worker stream listens on one port the rig holds through every restart (restart), so the
-	// address each launcher was handed stays the daemon's.
+	// The worker stream and the API each listen on one port the rig holds through every restart
+	// (restart), so the address each launcher and each role process was handed stays the daemon's.
 	streamSocket, streamPort := heldSocket(t)
 	cfg.WorkerStreamPort = streamPort
+	apiSocket := takeHeldSocket(t, "127.0.0.1:"+strconv.Itoa(cfg.Port))
 	// A tree a person closes lingers as it does in a deployment (`linger_hours`, 72 by default),
 	// so its linger's end comes when a test brings it forward (endLinger) and not at once, which a
 	// zero linger, the test configuration's, would make it: the close of INFRA-5602's s16, s21 and
@@ -213,7 +223,8 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	cfg.DispatchURL = board.url
 	rig := &idleWakeRig{t: t, cfg: cfg, board: board, pool: pool, natsURL: natsURL, js: workflowJetStream(t, natsURL),
 		kube: newIssueSandboxAPI(), agents: newIdleRigAgents(t, pool), listener: listener, listenerEnv: opts.ListenerEnv,
-		records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, streamSocket: streamSocket}
+		records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, streamSocket: streamSocket, apiSocket: apiSocket,
+		stageBound: opts.StageBound}
 	rig.pods = newIdleRigPods(t, func(string, string) (string, bool, bool) { return rig.address(), false, true },
 		cfg.Runtime.Kubernetes.SessionStore.Database,
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
@@ -253,6 +264,10 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	}
 	rig.boot()
 	for _, issue := range rig.issues {
+		if children := rig.childrenOf(opts.Parents, issue); len(children) > 0 {
+			rig.awaitChildrenWait(issue, children)
+			continue
+		}
 		rig.launch(issue)
 	}
 	return rig
@@ -422,7 +437,7 @@ func (r *idleWakeRig) boot() {
 	logger := slog.New(slog.NewJSONHandler(io.MultiWriter(r.logs, r.logFile()), &slog.HandlerOptions{Level: slog.LevelDebug}))
 	go func() {
 		done <- run(ctx, r.cfg, logger, bootEnviron(r.cfg, overrides{
-			listen: heldListen, streamListen: heldSocketListen(r.streamSocket, r.cfg.WorkerStreamPort), runtime: r.newRuntime, clock: r.clock,
+			listen: heldSocketListen(r.apiSocket, r.cfg.Port), streamListen: heldSocketListen(r.streamSocket, r.cfg.WorkerStreamPort), runtime: r.newRuntime, clock: r.clock,
 			idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep,
 			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t), owedRest: testOwedPassRest,
 		}))
@@ -431,18 +446,78 @@ func (r *idleWakeRig) boot() {
 	r.stop, r.done = cancel, done
 	r.stopMu.Unlock()
 	r.t.Cleanup(r.stopDaemon)
-	awaitHealthz(r.t, r.cfg, done)
+	if r.stageBound == 0 {
+		awaitHealthz(r.t, r.cfg, done)
+	} else {
+		r.awaitBoundedHealthz(done)
+	}
+	if r.stageBound != 0 {
+		r.t.Logf("image drift: daemon boot completed on %s", r.cfg.Runtime.Kubernetes.Image)
+	}
 	transport := &http.Transport{}
 	r.t.Cleanup(transport.CloseIdleConnections)
-	// Every request the rig makes of the daemon carries replyContext's context and no timeout of
-	// the client's own, as every request it makes of the listener does: an answer a loaded machine
-	// makes slow is waited for, and a poll that asks the daemon as it gives up, 30 s before the
-	// test binary's deadline, still has its answer.
+	// The ordinary rig lets a reply run to the test deadline. A diagnostic stage also bounds
+	// each request, so a hung operator read cannot hide the stage that issued it.
 	replies, cancelReplies := replyContext(r.t)
 	r.t.Cleanup(cancelReplies)
-	r.api = &daemon{t: r.t, cfg: r.cfg, ctx: replies, transport: transport, client: &http.Client{Transport: transport},
+	client := &http.Client{Transport: transport}
+	if r.stageBound != 0 {
+		client.Timeout = min(15*time.Second, r.stageBound)
+	}
+	r.api = &daemon{t: r.t, cfg: r.cfg, ctx: replies, transport: transport, client: client,
 		base: "http://127.0.0.1:" + strconv.Itoa(r.cfg.Port)}
 	r.api.stopped.Store(true)
+}
+
+func (r *idleWakeRig) awaitBoundedHealthz(done chan error) {
+	r.t.Helper()
+	url := "http://127.0.0.1:" + strconv.Itoa(r.cfg.Port) + "/healthz"
+	var last string
+	r.observeStage("the daemon to answer /healthz on "+r.cfg.Runtime.Kubernetes.Image, func(ctx context.Context) (bool, string) {
+		select {
+		case exited := <-done:
+			done <- exited
+			r.t.Fatalf("image drift: the daemon exited before /healthz: %v\n%s", exited, r.diagnose())
+		default:
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		response, err := pollClient.Do(req)
+		if err != nil {
+			if ctx.Err() == nil || last == "" {
+				last = err.Error()
+			}
+			return false, last
+		}
+		_ = response.Body.Close()
+		last = response.Status
+		return response.StatusCode == http.StatusOK, last
+	})
+}
+
+// observeStage waits on both a polling bound and a context for reads that can block.
+func (r *idleWakeRig) observeStage(what string, read func(context.Context) (bool, string)) {
+	r.t.Helper()
+	r.t.Logf("image drift: waiting for %s", what)
+	bound := testwait.Bounded(r.t, r.stageBound, testwait.Margin)
+	ctx, cancel := context.WithTimeout(r.t.Context(), bound)
+	defer cancel()
+	var last string
+	if !testwait.Holds(bound, idleRigPoll, func() bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		ok, observed := read(ctx)
+		if observed != "" {
+			last = observed
+		}
+		return ok
+	}) {
+		r.t.Fatalf("image drift: %s did not happen within %s; last read: %s\n%s", what, bound, last, r.diagnose())
+	}
+	r.t.Logf("image drift: observed %s: %s", what, last)
 }
 
 // logFile keeps a copy of the daemon's log beside the test, under the test's own temporary
@@ -538,19 +613,26 @@ func (r *idleWakeRig) stopDaemon() {
 		return
 	}
 	stop()
+	if r.stageBound != 0 {
+		bound := testwait.Bounded(r.t, r.stageBound, testwait.Margin)
+		if err := testwait.ReceiveWithin(r.t, bound, "image drift: daemon stop", r.diagnose(), done); err != nil {
+			r.t.Errorf("run: %v", err)
+		}
+		return
+	}
 	if err := testwait.Receive(r.t, "the daemon's run to return after its stop", done); err != nil {
 		r.t.Errorf("run: %v", err)
 	}
 }
 
-// restart stops the daemon and boots it again on the same store and the same worker stream port,
-// as a deployment's restart does: the launchers of a pod built before it reach the new daemon at
-// the address they were handed (streamSocket). The wakes the listener reported while it was down
-// are on its durable consumer, which is what makes them wait for it rather than be lost.
+// restart stops the daemon and boots it again on the same store, the same worker stream port and
+// the same API port, as a deployment's restart does: the launchers and role processes of a pod
+// built before it reach the new daemon at the addresses they were handed (streamSocket,
+// apiSocket). The wakes the listener reported while it was down are on its durable consumer,
+// which is what makes them wait for it rather than be lost.
 func (r *idleWakeRig) restart() {
 	r.t.Helper()
 	r.stopDaemon()
-	rebindHeldPorts(r.t, &r.cfg)
 	r.boot()
 }
 
@@ -565,7 +647,7 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	r.built.address = address
 	r.built.mu.Unlock()
 	k := *r.cfg.Runtime.Kubernetes
-	opts, err := sandboxOptions(r.cfg, k, r.project, sandbox.DispatchCredential{Bearer: "placeholder-dispatch-token"}, lookup(nil), slog.New(slog.NewJSONHandler(r.logs, nil)))
+	opts, err := rigSandboxOptions(r.cfg, k, r.project, lookup(nil), slog.New(slog.NewJSONHandler(r.logs, nil)))
 	if err != nil {
 		return nil, fmt.Errorf("sandboxOptions: %w", err)
 	}
@@ -579,8 +661,7 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	// liveRepo's owner, the rig's one, so a role the rig's settings define (cfg.Roles) or the
 	// issue's plan defines takes the bundle of its App as each of Legion's roles does.
 	opts.GitHubBundles = appauth.GitHubBundles(idleRigBundleTokens{}, func(repo ghrepo.Repository) bool { return strings.EqualFold(repo.String(), liveRepo) },
-		ghrepo.Renames{}, nil, nil, opts.RoleApps, nil,
-		opts.Log)
+		ghrepo.Renames{}, nil, nil, opts.RoleApps, opts.Log)
 
 	// The controller's own bundle, which its launch and its refresh both ask for by owner
 	// (sandbox.Options.ControllerCredential, appauth.ControllerCredential): the review App's, over
@@ -626,13 +707,15 @@ func (r *idleWakeRig) toolsDir() string {
 }
 
 // idleRigAppTokens is the package's workflow token source with one thing filled in: each lease's
-// git identity carries an email as well as a login, as a real App's lease carries
-// `<id>+<login>@users.noreply.github.com` (appauth.GitIdentity), which a launch hands its role as
-// its commit identity.
+// git identity carries an email as well as a login. The daemon asks a role's shim to adopt the
+// working copy under that identity before it prompts it, and shimwire refuses an
+// `adopt-working-copy` whose identity has no email ("adopt-working-copy carries no jj identity"),
+// which loses every prompt. A real App's lease carries `<id>+<login>@users.noreply.github.com`
+// (appauth.GitIdentity).
 type idleRigAppTokens struct{ *workflowTokenRecorder }
 
-func (t idleRigAppTokens) Token(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
-	lease, err := t.workflowTokenRecorder.Token(ctx, role, owner, []string{"legion"})
+func (t idleRigAppTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	lease, err := t.workflowTokenRecorder.Token(ctx, role, owner)
 	if err != nil {
 		return lease, err
 	}
@@ -653,12 +736,12 @@ func (idleRigTokens) Token(context.Context, ghrepo.Repository) (string, error) {
 // token for an hour.
 type idleRigBundleTokens struct{}
 
-func (idleRigBundleTokens) Token(context.Context, appauth.AppRole, string, []string) (appauth.Lease, error) {
+func (idleRigBundleTokens) Token(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
 	return appauth.Lease{Token: "ghs_idle_rig", ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
-func (t idleRigBundleTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
-	return t.Token(ctx, role, owner, []string{"legion"})
+func (t idleRigBundleTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	return t.Token(ctx, role, owner)
 }
 
 func (idleRigBundleTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
@@ -677,9 +760,73 @@ func (r *idleWakeRig) launch(issue idleRigIssue) {
 		}
 	}()
 	token := r.token(issue)
+	if r.stageBound != 0 {
+		r.observeStage("issue "+issue.name+"'s original pod and registered worker", func(_ context.Context) (bool, string) {
+			c := r.api.claim(token)
+			seen := r.agents.role(issue.key, string(issue.role))
+			pod, exists := r.kube.controllerSandboxPodOf(issue.pod)
+			return idleRigWorking(c) && seen.Registered > 0,
+				fmt.Sprintf("claim=%s, session=%q, registrations=%d, sandbox=%s, pod=%q, exists=%t",
+					c.State, c.Session, seen.Registered, r.kube.mode(issue.pod), pod.uid, exists)
+		})
+		return
+	}
 	idleRigEventually(r.t, "the pod of "+issue.key+" running its role, registered and ready", func() bool {
 		return idleRigWorking(r.api.claim(token)) && r.agents.role(issue.key, string(issue.role)).Registered > 0
 	})
+}
+
+// childrenOf is every rig issue that parents seeds as a child of parent, in the order the rig
+// seeded them. Each is an open Dispatch child: the rig places every issue in_progress (seed).
+func (r *idleWakeRig) childrenOf(parents map[string]string, parent idleRigIssue) []idleRigIssue {
+	var children []idleRigIssue
+	for _, issue := range r.issues {
+		if name, child := parents[issue.name]; child && name == parent.name {
+			children = append(children, issue)
+		}
+	}
+	return children
+}
+
+// awaitChildrenWait waits until parent, a root whose rig children are open Dispatch children
+// (childrenOf), stands where dispatch://INFRA-3320 R9 puts a parent with an open child: in
+// awaiting_children, its wait naming each of those children, with no role process, pod or Sandbox
+// of its own. A parent starts no phase while a child of it is open (workflow's StopForChildren),
+// so the role launch the rig waits for of every other issue (launch) never comes for it; the
+// workflow's return sends its held start once no child is open, which a test makes happen by
+// closing them. A role of the parent that registers ends the wait at once and fails it.
+func (r *idleWakeRig) awaitChildrenWait(parent idleRigIssue, children []idleRigIssue) {
+	r.t.Helper()
+	defer func() {
+		if r.t.Failed() {
+			r.t.Log(r.diagnose())
+		}
+	}()
+	keys := make([]string, 0, len(children))
+	for _, child := range children {
+		keys = append(keys, child.key)
+	}
+	var read *record.Issue
+	idleRigEventually(r.t, "the parent "+parent.key+" standing in awaiting_children on its open children "+strings.Join(keys, ", ")+", or a role of it registering", func() bool {
+		if r.agents.role(parent.key, string(parent.role)).Registered > 0 {
+			return true
+		}
+		read = readIssue(r.t, r.pool, parent.key)
+		return read.Phase == phase.AwaitingChildren && read.ChildrenWait != nil
+	})
+	if seen := r.agents.role(parent.key, string(parent.role)); seen.Registered > 0 {
+		r.t.Fatalf("the parent %s ran its %s (%d registrations, session %q) while its children %v are open: a parent with an open child starts no phase and no role of it works (dispatch://INFRA-3320 R9)",
+			parent.key, parent.role, seen.Registered, seen.Session, keys)
+	}
+	for _, key := range keys {
+		if !slices.Contains(read.ChildrenWait.Children, key) {
+			r.t.Fatalf("the parent %s waits in awaiting_children on the children %v, want each of its open children %v", parent.key, read.ChildrenWait.Children, keys)
+		}
+	}
+	if r.kube.pod(parent.pod) || r.kube.sandbox(parent.pod) != nil {
+		r.t.Fatalf("the parent %s waits in awaiting_children on %v and has a pod (%t) or a Sandbox (%t): no role of a waiting parent works (dispatch://INFRA-3320 R9)",
+			parent.key, keys, r.kube.pod(parent.pod), r.kube.sandbox(parent.pod) != nil)
+	}
 }
 
 // diagnose is what a failure of the rig prints: the launchers' own log and the last of the

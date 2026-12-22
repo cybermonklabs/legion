@@ -21,9 +21,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// claimSuspensionRemovedUpgrade is 20261218151500_claim_suspension_removed, the migration that
+// claimSuspensionRemovedUpgrade is 20261221101037_claim_suspension_removed, the migration that
 // releases every suspended claim.
-const claimSuspensionRemovedUpgrade = 20261218151500
+const claimSuspensionRemovedUpgrade = 20261221101037
 
 // This release has no suspension, so the upgrade releases every claim a v28 database holds
 // suspended, whatever recorded it: the operator, the controller, the idle release, the daemon, a

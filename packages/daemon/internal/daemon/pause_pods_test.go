@@ -8,7 +8,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // factCollector is a handler that keeps every fact it is handed.
@@ -58,5 +61,46 @@ func endLegionPause(t *testing.T, pool *store.Pool, id int64, at time.Time) {
 	if _, err := pool.Exec(context.Background(), `update project_pauses
 		set ended_at = $2, ended_by_kind = 'operator', ended_by_session = '' where id = $1`, id, at); err != nil {
 		t.Fatalf("resume LEGION: %v", err)
+	}
+}
+
+// closeAuthorizingTrees returns the configured authorization for an issue close.
+type closeAuthorizingTrees struct {
+	outboxTrees
+	act bool
+}
+
+func (c closeAuthorizingTrees) IssueSuspension(context.Context, string, store.IssueClose, func(string) bool) (bool, error) {
+	return c.act, nil
+}
+
+// A close may delete the pod only when the store authorizes it.
+func TestAnIssueCloseDeletesItsPodOnlyWithAuthorization(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		act     bool
+		deleted int
+	}{
+		{name: "the store authorizes the close", act: true, deleted: 1},
+		{name: "the store refuses the close"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			st := outboxTreeStore(t, pool, "LEGION-208")
+			ctx := context.Background()
+			rt := &releaseRuntime{Runtime: fake.NewRuntime()}
+			runner := &outbox{supervisor: &supervisor{deps: supervise.Deps{Runtime: rt}},
+				trees: closeAuthorizingTrees{outboxTrees: st, act: tc.act}, project: "legion", dispatchProject: "LEGION",
+				log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+
+			if err := runner.suspendIssue(ctx, record.OutboxRow{ID: 7, Issue: "LEGION-208"},
+				record.IssueSuspend{Tree: "LEGION-208", Generation: 1, TreeGeneration: 1}); err != nil {
+				t.Fatalf("close the issue: %v", err)
+			}
+			if _, deleted := rt.reads(); deleted != tc.deleted {
+				t.Fatalf("pod deletions = %d, want %d", deleted, tc.deleted)
+			}
+		})
 	}
 }

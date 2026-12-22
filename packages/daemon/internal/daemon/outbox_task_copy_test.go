@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
@@ -86,6 +84,8 @@ func newCopyRig(t *testing.T, issue record.Issue, tasks ...string) *copyRig {
 				return nil
 			},
 		},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		now: time.Now,
 	}
 	return rig
 }
@@ -100,16 +100,15 @@ func (rig *copyRig) issueCopy(t *testing.T) workspace.Workspace {
 	return working
 }
 
-// taskCopy is the shared working copy an earlier release made of the task whose branch is branch,
-// beside copyIssue's own on the rig's host (workspace.TaskLocations): the rig supervises no claim
-// of the issue, so it is the one copy a removal names.
+// taskCopy is the working copy of the task whose branch is branch, beside copyIssue's own on the
+// rig's host (workspace.TaskLocation).
 func (rig *copyRig) taskCopy(t *testing.T, branch string) workspace.Workspace {
 	t.Helper()
-	copies, err := workspace.TaskLocations(rig.issueCopy(t), branch, nil)
+	working, err := workspace.TaskLocation(rig.issueCopy(t), branch)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return copies[0]
+	return working
 }
 
 // enqueue writes payload as a row of issue and answers it with the id the outbox gave it.
@@ -147,98 +146,6 @@ func TestTheRemovalOfARemovedTasksWorkingCopyRemovesThatCopyAlone(t *testing.T) 
 	if got := rig.removed[0]; got.Clone != rig.issueCopy(t).Clone || filepath.Base(got.Dir) != "legion-208.b" {
 		t.Fatalf("the removal of b's working copy was handed %+v, want the directory legion-208.b of the issue's clone", got)
 	}
-}
-
-// The removal of a removed task's working copies removes an agent session's copy only where no
-// session of that agent may still work in it and it holds nothing origin does not hold. Three
-// agents of the issue each made a copy of b's branch, and the daemon supervises a claim of each:
-// the implementer's session is live (between its turns, holding its session lease, HoldSession),
-// so its copy stays; the tester's copy holds an edit no push carried, which Remove would abandon,
-// so it stays with that edit; the reviewer's is idle and clean, so it goes, and the clone no longer
-// lists its jj workspace. The row finishes: a kept copy goes with its session's end
-// (RemoveSessionCopies) or with the issue's removal. Every workspace is real, made against a local
-// bare remote standing in for GitHub (localGitHubRunner), and the act runs the workspace package as
-// a daemon with no pane user runs it (ownActs).
-//
-// The fault it catches is a removal that deletes a live session's files or abandons its unpushed
-// commits (its controls: the act without the session lease, which removes the implementer's copy;
-// and without the read of the copy's work, which removes the tester's).
-func TestTheRemovalOfARemovedTasksCopiesKeepsOneASessionHoldsOrThatHoldsWork(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	const branch = "legion/LEGION-208.b"
-	home := t.TempDir()
-	repo := ghrepo.MustParse(copyIssue.Repo)
-	run := newLocalGitHubRunner(t, home, repo, "tracked.txt", "tracked\n")
-	pushTaskBranch(t, home, run.remote, branch, "b.txt")
-	rig := newCopyRig(t, copyIssue, "a")
-	rig.runner.acts = outboxActs{
-		provision: func(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
-			return workspace.Provision(ctx, run, request)
-		},
-		removeTaskCopy: func(ctx context.Context, got workspace.Workspace, store sync.Locker, log func(string)) (string, error) {
-			return workspace.RemoveTaskCopy(ctx, run, got, store, log)
-		},
-	}
-	if err := rig.runner.provisionIn(ctx, copyIssue.Key, repo, "main", false); err != nil {
-		t.Fatalf("provision the issue's workspace: %v", err)
-	}
-	issue := rig.issueCopy(t)
-	copies := map[claim.Agent]string{}
-	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
-		made, err := workspace.ProvisionTask(ctx, ctx, run, issue.Dir, branch, claim.Agent(role), func(string) {})
-		if err != nil {
-			t.Fatalf("make the %s's copy of %s: %v", role, branch, err)
-		}
-		copies[claim.Agent(role)] = made.Dir
-		if _, _, err := rig.runner.supervisor.Create(ctx, supervise.Claim{Token: mustClaimToken(t, copyIssue.Key, role), Project: "legion",
-			Tree: copyIssue.Tree, Issue: copyIssue.Key, Role: role, State: supervise.StateQueued}, ""); err != nil {
-			t.Fatalf("supervise the %s's claim: %v", role, err)
-		}
-	}
-	release, err := workspace.HoldSession(ctx, issue.Dir, "implementer", func(string) {})
-	if err != nil {
-		t.Fatalf("hold the implementer's session lease: %v", err)
-	}
-	defer release()
-	unpushed := filepath.Join(copies["tester"], "unpushed.txt")
-	if err := os.WriteFile(unpushed, []byte("work no push carried\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	row := rig.enqueue(t, copyIssue.Key, record.TaskCopyRemove{Task: "b", Branch: branch})
-	if err := rig.runner.execute(ctx, row); err != nil {
-		t.Fatalf("the removal of b's working copies: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(copies["implementer"], ".jj")); err != nil {
-		t.Errorf("the implementer's copy %s, which its live session holds the lease of, after the removal: %v, want it kept", copies["implementer"], err)
-	}
-	if body, err := os.ReadFile(unpushed); err != nil || string(body) != "work no push carried\n" {
-		t.Errorf("the tester's copy holds unpushed.txt as %q, %v after the removal, want it kept with its edit", body, err)
-	}
-	if _, err := os.Lstat(copies["reviewer"]); !os.IsNotExist(err) {
-		t.Errorf("the reviewer's idle clean copy %s after the removal: %v, want it removed", copies["reviewer"], err)
-	}
-	if listed := fixturegit.Isolated(t, home).Run(issue.Dir, "jj", "workspace", "list", "--ignore-working-copy", "-R", issue.Clone); strings.Contains(listed, filepath.Base(copies["reviewer"])+":") ||
-		!strings.Contains(listed, filepath.Base(copies["implementer"])+":") || !strings.Contains(listed, filepath.Base(copies["tester"])+":") {
-		t.Errorf("the clone lists the workspaces %q, want the implementer's and the tester's copies and not the reviewer's", listed)
-	}
-}
-
-// pushTaskBranch pushes one commit adding file to branch on the bare remote, from a clone of its own
-// made on the remote's default branch, with the fixture environment of home.
-func pushTaskBranch(t *testing.T, home, remote, branch, file string) {
-	t.Helper()
-	fixture := fixturegit.Isolated(t, home)
-	clone := filepath.Join(t.TempDir(), "other")
-	fixture.Run(filepath.Dir(clone), "git", "clone", "--quiet", remote, clone)
-	fixture.Run(clone, "git", "checkout", "--quiet", "-b", branch)
-	if err := os.WriteFile(filepath.Join(clone, file), []byte(file+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	fixture.Run(clone, "git", "add", file)
-	fixture.Run(clone, "git", "commit", "--quiet", "-m", "add "+file)
-	fixture.Run(clone, "git", "push", "--quiet", "origin", branch)
 }
 
 // A removal finishes without acting where the branch it names is held by a task of the plan the
@@ -364,14 +271,8 @@ func TestTheRemovalOfAWorkingCopyWaitsForTheStopOfItsStepAndForAnyDeliveryOnItsB
 	if err := rig.runner.execute(ctx, row); err != nil {
 		t.Fatalf("the removal once the claim is over: %v", err)
 	}
-	// The removal takes the shared copy an earlier release made and the copy of b's branch of each
-	// agent session whose claim the daemon supervises, the implementer's here.
-	want, err := workspace.TaskLocations(rig.issueCopy(t), "legion/LEGION-208.b", []claim.Agent{"implementer"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(rig.removed, want) {
-		t.Fatalf("the working copies removed = %+v, want b's shared copy and the implementer's, %+v", rig.removed, want)
+	if want := []workspace.Workspace{rig.taskCopy(t, "legion/LEGION-208.b")}; !reflect.DeepEqual(rig.removed, want) {
+		t.Fatalf("the working copies removed = %+v, want b's, %+v", rig.removed, want)
 	}
 }
 

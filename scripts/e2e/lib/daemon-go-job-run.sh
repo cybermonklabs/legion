@@ -62,12 +62,31 @@ daemon_go_main() {
   export DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN"
   export BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN"
   export LEGION_GO_JOB_ARTIFACTS="$out/artifacts"
+  # The leak guard's push tests record with LEGION_PREPUSH_STRACE: the install-strace build that the
+  # client copied into the Job's input. It is set only once the copy has the digest the client read
+  # beside that build.
+  local strace
+  strace=$(jq -c '.prepush_strace // empty' "$config")
+  if [ -n "$strace" ]; then
+    gcloud storage cp "$(jq -r '.object + "#" + .generation' <<<"$strace")" "$scratch/bin/prepush-strace"
+    if ! printf '%s  %s\n' "$(jq -r '.sha256' <<<"$strace")" "$scratch/bin/prepush-strace" | sha256sum --check --status; then
+      echo "the prepush strace recorder is not the build of sha256 $(jq -r '.sha256' <<<"$strace") that the client read" >&2
+      return 3
+    fi
+    chmod 0555 "$scratch/bin/prepush-strace"
+    export LEGION_PREPUSH_STRACE="$scratch/bin/prepush-strace"
+  fi
   legion-testpg ensure
   local pg_bin pg_user rolsuper max_connections max_prepared_transactions
   pg_bin=$(pg_config --bindir)
   pg_user=$(id -un)
   psql -Xq -v ON_ERROR_STOP=1 -h "$LEGION_TESTPG_DIR/sockets" -p 5433 -U "$pg_user" -d postgres \
     -c 'ALTER ROLE legion_test SUPERUSER'
+  # CI's servers hold no vector in template1, so the Dispatch migration that creates it runs as the
+  # test login, which then owns it, and the store's vector tests read that owner. legion-testpg puts
+  # vector in template1 as the cluster's superuser, so this server drops that copy to match CI's.
+  psql -Xq -v ON_ERROR_STOP=1 -h "$LEGION_TESTPG_DIR/sockets" -p 5433 -U "$pg_user" -d template1 \
+    -c 'DROP EXTENSION vector'
   legion-testpg stop
   "$pg_bin/pg_ctl" --pgdata "$LEGION_TESTPG_DIR/data" --log "$LEGION_TESTPG_DIR/server.log" --wait --timeout 120 \
     --options "-p 5433 -k $LEGION_TESTPG_DIR/sockets -c listen_addresses=127.0.0.1 -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1055 -c max_prepared_transactions=10 -c shared_buffers=256MB -c shared_preload_libraries=pg_textsearch -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0" start

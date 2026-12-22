@@ -40,6 +40,8 @@ const (
 //   - The quiet replacement of a pod on an older image (internal/daemon's quietReading) reads the
 //     same through backgroundClaims, and holds the pod on WorkUnreported as on WorkRunning, with no
 //     bound.
+//   - Working-copy adoption checks report freshness near the end of a turn. See
+//     internal/daemon's claimBackgroundWork for the adoption-specific rules.
 func ReadSessionWork(reportedAt, lastTurn time.Time, background bool) SessionWork {
 	switch {
 	case reportedAt.IsZero() || reportedAt.Before(lastTurn):

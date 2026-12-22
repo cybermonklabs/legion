@@ -102,7 +102,7 @@ func MarkClaimMessage(ctx context.Context, pool *Pool, token claim.Token, at tim
 //
 // A token of no claim takes no mark. An over claim takes one: a retro's wake of a closed tree's
 // root architect starts it again, and its mark puts that start in the message queue. The claim's
-// move into over clears the mark it held (20261218160511_claims_over's triggers), so a mark left
+// move into over clears the mark it held (20261221101043_claims_over's triggers), so a mark left
 // from before cannot call that start late for a message Envoy dropped long before.
 //
 // It is the only write of the column but its two clears: PutClaim's as the claim's session ends

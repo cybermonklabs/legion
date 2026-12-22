@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // newOwedRelaunchRig is ownedWaitRig's implementer claim as a daemon's boot restores a launch the
@@ -184,7 +185,7 @@ func TestABacklogMoveAfterALaunchsGateReadStopsTheProcessItStarted(t *testing.T)
 	})
 	r.runner.trees = outboxTreeStore(t, r.pool)
 	engine := workflow.New(r.records, workflow.Config{Project: r.issue.Project, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: r.clock.Now}, quietLogger())
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: r.clock.Now}, quietLogger(), workflowtest.Core)
 	admission := admit.New(r.records, engine, 1, r.issue.Project, quietLogger())
 	admission.UseClock(r.clock.Now)
 

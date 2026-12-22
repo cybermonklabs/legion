@@ -41,7 +41,7 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 
 - `skills/` (guide): the skills Legion's agents load.
 
-- `scripts/e2e/`: the end-to-end tests; `scripts/e2e/README.md` indexes the document for each one.
+- `scripts/e2e/`: the end-to-end tests; each script and shared helper has a document in `scripts/e2e/docs/`.
 
 - `tools/moves/`: `legion-carry`, which carries an open pull request across a structural move, and the move maps under `registry/`;
   `tools/moves/README.md` says how to make a move and how to carry a branch.
@@ -50,7 +50,7 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 
 ## Pull requests and merging
 
-- `CONTRIBUTING.md` holds the pull request process: the title, the `priority` label, changelog fragments, the daemon API's version, Bun and the CI images and tools, `bun.lock` after a merge, and where deploys come from.
+- `CONTRIBUTING.md` holds the pull request process: the title, changelog fragments, the daemon API's version, Bun and the CI images and tools, `bun.lock` after a merge, and where deploys come from.
 
 ## Conventions
 
@@ -59,7 +59,7 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 
 - A comment says why, and only where the code cannot show it:
   it never restates the code, narrates the change, records history or an incident, quotes a Dispatch issue or leaves a TODO.
-  A document says what is true now, with no history and no Dispatch issue, outside `docs/plans/`, `docs/solutions/`, `docs/superpowers/` and `.github/ci-notes/`, which hold history.
+  A document says what is true now, with no history and no Dispatch issue, outside `docs/plans/`, `docs/solutions/` and `docs/superpowers/`, which hold history.
   A changelog fragment says what changed.
   A commit message says what changed and why.
 

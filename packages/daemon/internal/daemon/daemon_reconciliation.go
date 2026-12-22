@@ -433,17 +433,13 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 // reconcileOrphans ends, every sweep interval, whatever the runtime holds that belongs to none of
 // the daemon's live claims, once it has idled past the grace, releases each hold a
 // pod replacement put on a claim's process whose act the runtime reads as not made
-// (reconcilePodReplacementHolds), re-posts StalePlugin to every stale claim the lane relaunches
-// without a task (refreshStalePlugins) — the retry a relaunch the boot pass could not complete
-// needs — and ends the turn of every claim whose agent has stopped stepping
-// (backstopStalledTurns). All four ride the sweep because it is the one periodic pass that already
-// reads the claims, rather than running a timer of their own; its minute is far below the smallest
-// backstop bound a configuration can hold. Every one of them takes the one list sweepClaims reads.
-// A pass starts at a tick once the pass before it has ended, so a slow step drops ticks rather
-// than overlapping passes, and each pass logs how long each step took. A worker's silence is no
-// part of it: each claim between turns holds a deadline the daemon wakes at
-// (runSilenceDeadlines). Nor are the update rounds: their asks and decisions run on a goroutine of
-// their own (schedulePodUpdates), so none of them waits for this pass or its runtime calls.
+// (reconcilePodReplacementHolds), retries stale-plugin launches without a task, ends
+// stalled turns, and tells the workflow of every phase worker that nothing will prompt
+// (tellSilentPhaseWorkers). The pass reads the claims once, and each of those takes the one
+// list sweepClaims reads; the silence pass rides the sweep because it is the one periodic pass
+// that already reads the claims, and its minute is far below the floor under
+// `worker_silence_minutes`. Pod-update decisions run in a separate lane, so they do not wait for
+// this pass's runtime calls.
 func (s *supervision) reconcileOrphans(ctx context.Context) {
 	ticker := time.NewTicker(s.plan.orphanSweep)
 	defer ticker.Stop()
@@ -475,6 +471,9 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 		plugins := time.Since(step).Seconds()
 		step = time.Now()
 		s.backstopStalledTurns(ctx, claims)
+		backstop := time.Since(step).Seconds()
+		step = time.Now()
+		s.tellSilentPhaseWorkers(ctx, claims)
 		if ctx.Err() != nil {
 			return
 		}
@@ -482,7 +481,7 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 		s.log.Info("supervise: orphan sweep completed",
 			"startedAt", started.UTC(), "completedAt", completed.UTC(), "seconds", completed.Sub(started).Seconds(),
 			"claimsSeconds", claimsSeconds, "orphansSeconds", orphans, "replacementHoldsSeconds", holds,
-			"pluginRefreshSeconds", plugins, "backstopSeconds", completed.Sub(step).Seconds())
+			"pluginRefreshSeconds", plugins, "backstopSeconds", backstop, "silentWorkersSeconds", completed.Sub(step).Seconds())
 	}
 }
 

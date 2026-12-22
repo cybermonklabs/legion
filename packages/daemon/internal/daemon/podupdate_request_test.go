@@ -23,10 +23,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // podUpdateLogLine is the line the route writes for a request it answered with a round.
@@ -380,6 +382,73 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhereNoRoundCanOpen(t *testing.T)
 	}
 }
 
+// heldActRuntime holds every read of one issue's acts (ReadAct) until the test lets it go, as an
+// API server that answers neither of the sandbox runtime's two reads would, and then reads the act
+// as not made, so the finish forgets its record and ends.
+type heldActRuntime struct {
+	*fake.Runtime
+	issue   string
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+	letOnce sync.Once
+}
+
+func (r *heldActRuntime) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
+	if issue != r.issue {
+		return r.Runtime.ReadAct(ctx, issue, act, decide)
+	}
+	r.once.Do(func() { close(r.entered) })
+	select {
+	case <-r.release:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return decide(ctx, runtime.ActNotMade)
+}
+
+func (r *heldActRuntime) letGo() { r.letOnce.Do(func() { close(r.release) }) }
+
+// The controller's request opens no round over an issue whose standing replacement record is being
+// finished. Here a launch's own replacement of the issue's Sandbox and its volume left its record,
+// of no round, and the scheduler's finish of it waits on the read of its act: the request is
+// refused 409 POD_CHANGING and no claim records a round until that finish ends, and then the same
+// request opens the round.
+//
+// The negative control is the request without its refusal of an issue with an operation in flight
+// (requestPodUpdate's podOperationActive case): it opens the round while the read still waits.
+func TestPodUpdateTheControllerAsksForIsRefusedWhileTheIssuesStandingRecordIsFinished(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+	if err := rig.s.recordLaunchTakes(rig.ctx, volumeResetTaken(rig, "launch-reset-1", podUpdatePod)); err != nil {
+		t.Fatalf("record the launch's replacement of the Sandbox and its volume: %v", err)
+	}
+	held := &heldActRuntime{Runtime: rig.rt, issue: podUpdateIssue, entered: make(chan struct{}), release: make(chan struct{})}
+	rig.s.runtime = held
+	rig.s.plan.orphanSweep = time.Second
+	ctx, cancel := context.WithCancel(context.Background())
+	rig.s.wg.Add(1)
+	go func() { defer rig.s.wg.Done(); rig.s.schedulePodUpdates(pg.Worker(ctx, pg.ClassSupervise)) }()
+	t.Cleanup(func() { cancel(); held.letGo(); rig.s.wg.Wait() })
+	testwait.Receive(t, "the scheduler's finish of the launch's record to read its act", held.entered)
+
+	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
+	if refusal := route.refused(podUpdateIssue, http.StatusConflict, "POD_CHANGING"); !strings.Contains(refusal, "is in flight") {
+		t.Errorf("the refusal says %q, want it to name the operation in flight", refusal)
+	}
+	rig.settle(claim.RoleImplementer)
+	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
+		t.Fatalf("the implementer records round %q while the issue's record is being finished, want none", c.UpdateRound)
+	}
+
+	held.letGo()
+	testwait.Eventually(t, "the finish to forget the launch's record and end", func() bool {
+		return rig.replacementRecords() == 0 && !rig.s.podOperationActive(podUpdateIssue)
+	})
+	route.answered(podUpdateIssue, requestedRound)
+	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+}
+
 // A request for an issue whose claim records no pod tells the controller only what the daemon read.
 func TestPodUpdateWithoutARecordedPodNamesTheMissingProcess(t *testing.T) {
 	t.Parallel()
@@ -584,7 +653,7 @@ func TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnWritesNoSecondL
 	route.answered(podUpdateIssue, api.PodUpdateResponse{Round: next, Reasons: requestedPodUpdateReasons, Opened: true})
 
 	// The walk takes the turn after the request, and decides from its own older read.
-	rig.s.reconcilePodUpdates(rig.ctx, snapshot)
+	rig.s.walkNow(rig.ctx, snapshot)
 
 	if messages := rig.messages(); len(messages) != 1 {
 		t.Fatalf("the issue was written on %d times, want once for the pod that went: the walk after the request ended again the round this daemon had ended: %q", len(messages), messages)

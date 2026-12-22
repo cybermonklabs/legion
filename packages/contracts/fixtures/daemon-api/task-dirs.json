@@ -1,47 +1,46 @@
 {
-  "agent": "implementer-2",
   "cases": [
     {
       "name": "no branch",
       "workspace": "/state/workspaces/acme/widgets/widgets-42",
       "branch": "",
-      "dir": "/state/workspaces/acme/widgets/widgets-42.agent.implementer-2"
+      "dir": "/state/workspaces/acme/widgets/widgets-42"
     },
     {
       "name": "the issue's own branch",
       "workspace": "/state/workspaces/acme/widgets/widgets-42",
       "branch": "legion/WIDGETS-42",
-      "dir": "/state/workspaces/acme/widgets/widgets-42.agent.implementer-2"
+      "dir": "/state/workspaces/acme/widgets/widgets-42"
     },
     {
       "name": "a slug's first give",
       "workspace": "/state/workspaces/acme/widgets/widgets-42",
       "branch": "legion/WIDGETS-42.b",
-      "dir": "/state/workspaces/acme/widgets/widgets-42.b.agent.implementer-2"
+      "dir": "/state/workspaces/acme/widgets/widgets-42.b"
     },
     {
       "name": "a slug's second give",
       "workspace": "/state/workspaces/acme/widgets/widgets-42",
       "branch": "legion/WIDGETS-42.b.2",
-      "dir": "/state/workspaces/acme/widgets/widgets-42.b.2.agent.implementer-2"
+      "dir": "/state/workspaces/acme/widgets/widgets-42.b.2"
     },
     {
       "name": "a give past nine",
       "workspace": "/state/workspaces/acme/widgets/widgets-42",
       "branch": "legion/WIDGETS-42.b.10",
-      "dir": "/state/workspaces/acme/widgets/widgets-42.b.10.agent.implementer-2"
+      "dir": "/state/workspaces/acme/widgets/widgets-42.b.10"
     },
     {
       "name": "a slug of digits and a hyphen",
       "workspace": "/state/workspaces/acme/widgets/widgets-42",
       "branch": "legion/WIDGETS-42.t-0a",
-      "dir": "/state/workspaces/acme/widgets/widgets-42.t-0a.agent.implementer-2"
+      "dir": "/state/workspaces/acme/widgets/widgets-42.t-0a"
     },
     {
       "name": "a slug of forty characters",
       "workspace": "/state/workspaces/acme/widgets/widgets-42",
       "branch": "legion/WIDGETS-42.ssssssssssssssssssssssssssssssssssssssss",
-      "dir": "/state/workspaces/acme/widgets/widgets-42.ssssssssssssssssssssssssssssssssssssssss.agent.implementer-2"
+      "dir": "/state/workspaces/acme/widgets/widgets-42.ssssssssssssssssssssssssssssssssssssssss"
     },
     {
       "name": "a reviewer with no branch",
@@ -203,7 +202,7 @@
       "name": "the working copy of an issue in another repository",
       "workspace": "/state/workspaces/acme/gadgets/widgets-42",
       "branch": "legion/WIDGETS-42.b",
-      "dir": "/state/workspaces/acme/gadgets/widgets-42.b.agent.implementer-2"
+      "dir": "/state/workspaces/acme/gadgets/widgets-42.b"
     },
     {
       "name": "a review clone in upper case",

@@ -39,7 +39,7 @@ const claimBuildBulk = 1_000_000
 var claimBuildMeasured sync.Mutex
 
 // Pinned from git show 0aa49c56:packages/daemon/internal/record/launches.go, with its
-// `state <> 'retired'` read as `not over`: the claims_over migration (20261218160511) makes
+// `state <> 'retired'` read as `not over`: the claims_over migration (20261221101043) makes
 // every retired claim an over one, so the base's rows are the claims that are not over.
 const claimBuildBaseStepAgents = `select token from claims where issue = $1 and not over
 	union

@@ -9,7 +9,7 @@ import (
 )
 
 // The minute sweeps' read of the project's live claims (LiveClaims) goes through claims_live from
-// the first sweep after 20261205105245_claims_reads and 20261218160511_claims_over, not only once
+// the first sweep after 20261205105245_claims_reads and 20261221101043_claims_over, not only once
 // the table is analyzed again. A deployed claims table keeps the statistics of its columns from
 // before the migrations and has none of the column over that claims_over adds, and autovacuum
 // analyzes it again only after a tenth of its rows change. Until then the planner guesses half the

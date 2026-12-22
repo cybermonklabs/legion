@@ -175,7 +175,7 @@ func TestWorkspaceWorkLeavesOutTheMergedHeadsTheDaemonNames(t *testing.T) {
 
 // The read the idle release makes counts a file a task's agent edited in its task's working copy
 // and no jj command has recorded yet: a task's working copy is another jj workspace of the issue's
-// clone, beside the issue's own (workspace.TaskCopies), and jj counts its working copy
+// clone, beside the issue's own (workspace.TaskDir), and jj counts its working copy
 // (working_copies()) only as its last snapshot left it, so the read snapshots each one first. A
 // first give of a slug and a later give of one alike. The clean read before the edit is the row's
 // own check that the task's working copy holds no work until the edit.
@@ -285,11 +285,11 @@ func TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon(t *testing.
 // workFixture is one remote and an issue pod laid out on it as provisioning lays it out: the
 // pod's colocated clone, which tracks the remote's main and the issue's branch and keeps
 // unreachable commits as Legion's clones do (workspace's ensureFetchConfiguration), and the issue
-// workspace added to that clone, in the directory workspace.Location gives the issue, beside which
-// the read finds the working copy of each task of the issue (workspace.SnapshotTaskWorkingCopies)
-// and from whose name an issue's own branch is read (workspace.TaskCopies). Every command is
-// real git or jj under the fixture's isolated home, which the shim under test is given too
-// (workspaceCommand, docs/testing.md).
+// workspace added to that clone, both in the directories workspace.Location gives the issue: the
+// shim reads its issue's own branch from the workspace's name (startsAtBranch, workspace.TaskDir),
+// and the read the clone's Git directory from the layout. Every command is real git or jj under
+// the fixture's isolated home, which the shim under test is given too (workspaceCommand,
+// docs/testing.md).
 type workFixture struct {
 	t                             *testing.T
 	root, home, remote, clone, ws string
@@ -309,10 +309,10 @@ func newWorkFixture(t *testing.T) *workFixture {
 	}
 	f := &workFixture{
 		t: t, root: root, home: filepath.Join(root, "home"), remote: filepath.Join(root, "remote"),
-		clone: filepath.Join(root, "clone"), ws: located.Dir,
+		clone: located.Clone, ws: located.Dir,
 	}
 	seed := filepath.Join(root, "seed")
-	for _, dir := range []string{f.home, f.remote, seed, filepath.Dir(f.ws)} {
+	for _, dir := range []string{f.home, f.remote, seed, filepath.Dir(f.clone), filepath.Dir(f.ws)} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}

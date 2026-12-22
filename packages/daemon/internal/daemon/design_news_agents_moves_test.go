@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The cases of an agent's own record of the approved design that moves, comes back, is named
@@ -117,7 +118,7 @@ func (r *newsReconcileRig) standsAsRows(tx pgx.Tx) error {
 		return fmt.Errorf("the record holds no %s", reconcileRoot)
 	}
 	issue.OwnState = record.IssueStateNone
-	return workflow.New(r.records, workflow.Config{Project: issue.Project}, quietLogger()).WriteIssue(r.ctx, tx, *issue)
+	return workflow.New(r.records, workflow.Config{Project: issue.Project}, quietLogger(), workflowtest.Core).WriteIssue(r.ctx, tx, *issue)
 }
 
 // endRunsOf ends each open run of task of the rig's root, as a move of the task off its step does.
@@ -345,7 +346,7 @@ func (r *newsPathRig) requestChanges(key string) {
 	fact := intake.HandoffComplete{Generation: issue.Generation, Issue: key, Role: claim.RoleReviewer,
 		Claim: mustClaimToken(r.t, key, claim.RoleReviewer), Summary: "changes requested", Commit: pathHead(key),
 		HandoffRecord: fmt.Sprintf("%s-%d-entry-%d", word, issue.Generation, entry), HandoffVersion: 1}
-	applyFact(r.t, r.pool, "api", fmt.Sprintf("request-changes-%s-%d-%d", key, issue.Generation, entry), fact, r.engine, r.admission)
+	applyCompletion(r.t, r.pool, fmt.Sprintf("request-changes-%s-%d-%d", key, issue.Generation, entry), fact, r.engine, r.admission)
 	if after := readIssue(r.t, r.pool, key); after.Phase != phase.Implementing {
 		r.t.Fatalf("%s stands in %s after its reviewer requested changes, want implementing", key, after.Phase)
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A real issue Sandbox has only one current pod. As the existing in-flight split fixtures do,
@@ -69,8 +70,13 @@ func (r *schedulingRuntime) Observe(ctx context.Context) (<-chan runtime.Observa
 	return output, nil
 }
 
-func (r *schedulingRig) splitCase(issue, round string, opened, bound time.Time, row map[string]any) {
+func (r *schedulingRig) splitCase(issue, round string, bound time.Time, row map[string]any) {
 	const spare = "SCHED-99"
+	setUnread := func(unread bool) {
+		r.rt.mu.Lock()
+		defer r.rt.mu.Unlock()
+		r.rt.unread[issue] = unread
+	}
 	b := r.token(issue, schedulingRoles.B)
 	spareToken := r.token(spare, schedulingRoles.B)
 	r.board.show(spare, "in_progress")
@@ -84,9 +90,7 @@ func (r *schedulingRig) splitCase(issue, round string, opened, bound time.Time, 
 	}
 	r.assertPod(spareToken)
 	// Keep a short unread setup barrier until the exact in-flight state is durably seeded.
-	r.rt.mu.Lock()
-	r.rt.unread[issue] = true
-	r.rt.mu.Unlock()
+	setUnread(true)
 	r.tell(b, schedulingPlan{Answer: round, Report: true})
 	if !r.until(time.Now().Add(time.Minute), func() bool { return r.settled(issue, round, "") }) {
 		r.t.Fatal("setup: split has unrelated answer/turn/report hold")
@@ -108,14 +112,12 @@ func (r *schedulingRig) splitCase(issue, round string, opened, bound time.Time, 
 	if err := r.st.PutClaim(r.ctx, original); err != nil {
 		r.t.Fatal(err)
 	}
-	r.rt.mu.Lock()
-	r.rt.unread[issue] = false
-	r.rt.mu.Unlock()
+	setUnread(false)
 	r.boot()
 	r.resumeAgentPosts()
 	r.snapshot(issue)
 	for _, x := range r.group(issue) {
-		if x.PassedOverByRound() || x.State == supervise.StateWorking || x.UpdateSignalledAt == nil ||
+		if x.State == supervise.StateQueued || x.State == supervise.StateWorking || x.UpdateSignalledAt == nil ||
 			claim.ReadSessionWork(x.ActivityAt, x.LastTurnStart, x.ActivityBackground) != claim.WorkSettled {
 			r.t.Fatal("setup: unrelated hold masks split")
 		}
@@ -128,11 +130,17 @@ func (r *schedulingRig) splitCase(issue, round string, opened, bound time.Time, 
 		r.t.Fatal("setup: unrelated pause masks split")
 	}
 	start := time.Now().UTC()
-	for time.Now().Before(bound.Add(schedulingLimit + time.Second)) {
+	r.require("watch-before-bound/split", start.Before(bound), "split observation must start before the bound")
+	// The watch reads the log and the runtime's calls once a second until the bound and the
+	// scheduling limit have passed, and fails the moment either shows a decision or a replacement.
+	watchEnd := bound.Add(schedulingLimit + time.Second)
+	if !testwait.Holds(time.Until(watchEnd)+time.Second, time.Second, func() bool {
 		if len(r.logLines(schedulingDecisionLog, round)) > 0 || len(r.calls(issue)) > 0 {
 			r.failOnce("hold-crossed/split", "decision or replacement crossed two valid real pod records")
 		}
-		time.Sleep(time.Second)
+		return !time.Now().Before(watchEnd)
+	}) {
+		r.t.Fatalf("the split watch did not reach its end %s", watchEnd.Format(time.RFC3339Nano))
 	}
 	// Settle the same claim identity back to its real original process, as the in-flight
 	// replacement's claim writes would settle it. Startup scheduling, not a manual walk, decides.

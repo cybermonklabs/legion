@@ -115,13 +115,12 @@ const requestedPodUpdateReasons = "the project's controller asked for the replac
 // out the whole walk. The wait for the record is made after, outside that turn: a machine in a
 // relaunch can hold the post for minutes, and the sweep's walk must not wait on it.
 //
-// Before its issues the walk finishes each standing replacement record under the same turn
-// (finishReplacements), and each finish reads the act from the API server: the issue's Sandbox and
-// then its pod, two reads of up to 30 seconds each (the sandbox runtime's ReadAct, apiTimeout). A
-// slow read can hold the turn past the request's bound (roundRecordBound, 30 s), and the request
-// is then refused 503 POD_UPDATE_BUSY (api.PodUpdateBusy), a refusal that names its reason; the
-// controller asks again. The finish stays in the turn: moved out of it, a request could open a
-// round beside a replacement that is still being finished.
+// The walk reads nothing from the API server under that turn: the finish of each standing
+// replacement record reads the act from it, two reads of up to 30 seconds each (the sandbox
+// runtime's ReadAct, apiTimeout), on a goroutine of its own that the walk registers active under
+// the turn (standingReplacements, finishStanding), as each replacement runs on one. A request for
+// an issue with such an operation in flight opens no round, so no round opens beside a
+// replacement that is still being made or finished (api.PodUpdatePodChanging).
 func (s *supervision) requestPodUpdate(ctx context.Context, issue string) (api.PodUpdateResponse, error) {
 	answer, asked, err := s.postRequestedPodUpdate(ctx, issue)
 	if err != nil || len(asked) == 0 {
@@ -196,6 +195,9 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	case open != "":
 		return refusePodUpdate(api.PodUpdatePodChanging,
 			"the update round %s of %s is over a pod its claims no longer record, and a sweep ends it once it reads the pod gone. Nothing was opened; ask again then", open, issue)
+	case s.podOperationActive(issue):
+		return refusePodUpdate(api.PodUpdatePodChanging,
+			"a replacement of the pod of %s, or the finish of a record one left standing, is in flight, and a sweep reads the issue afresh once it ends. Nothing was opened; ask again then", issue)
 	case pod == "":
 		return refusePodUpdate(api.PodUpdateNoPod,
 			"no claim of %s records a process in a pod. Nothing was opened; ask again once a claim of the issue runs in its pod", issue)

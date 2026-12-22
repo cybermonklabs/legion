@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -78,7 +79,7 @@ func newRootArchitectRig(t *testing.T) *rootArchitectRig {
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = st
 	sup.deps.ClaimActivity = st.ClaimActivity
-	engine := workflow.New(records, workflow.Config{Project: root.Project, Repositories: testRepositories}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: root.Project, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
 	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup,
 		trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), handlers: []intake.Handler{engine},
@@ -86,6 +87,7 @@ func newRootArchitectRig(t *testing.T) *rootArchitectRig {
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
 	rig := &rootArchitectRig{t: t, pool: pool, st: st, rt: rt, token: mustClaimToken(t, root.Key, claim.RoleArchitect), conn: fake.NewConn()}
 	sup.deps.Conns.(*fake.Conns).Register(rig.token, rig.conn)
@@ -413,8 +415,7 @@ func TestARelaunchSentenceGoesInFrontOfTheDaemonLaunchedControllersStartMessage(
 // still gets its phase's resume task: the ready read the claim holding nothing before that
 // delivery was queued (finishReady), so the workflow queued the task's row, which waits while the
 // delivery's acknowledged prompt is the session's next and goes once its turn is over. That turn
-// tells the record, so the resume task goes as it was queued, behind its working-copy line
-// (phaseTaskSent).
+// tells the record, so the resume task goes as it was queued.
 func TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)
@@ -457,15 +458,15 @@ func TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask(t *testing.T) 
 		t.Fatalf("after the sentence's turn the tester holds %+v, want the testing phase's resume task", held)
 	}
 	prompts = rig.conn.Prompts()
-	if sent := prompts[len(prompts)-1]; sent.DeliveryID != held.ID || sent.Message != phaseTaskSent(rig.issue.Key, resume) {
-		t.Fatalf("the resume task was sent as %+v, want it as it was queued, behind its working-copy line: the record was told", sent)
+	if sent := prompts[len(prompts)-1]; sent.DeliveryID != held.ID || sent.Message != resume {
+		t.Fatalf("the resume task was sent as %+v, want it as it was queued: the record was told", sent)
 	}
 }
 
 // A newer task takes the place of the daemon's own delivery of the sentence when no prompt of it
 // waits on a result — here its send was answered busy, the relaunched agent in a turn of its own —
-// and carries the sentence in front of itself, behind its working-copy line: the phase worker's
-// resume task is not held behind a sentence nobody is reading.
+// and carries the sentence in front of itself: the phase worker's resume task is not held behind
+// a sentence nobody is reading.
 func TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)
@@ -503,25 +504,11 @@ func TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask(t *testing.T
 		t.Fatalf("the tester was sent %+v once the turn ended, want the resume task alone", prompts[sentBefore:])
 	}
 	sent := prompts[sentBefore]
-	if sent.DeliveryID != held.ID ||
-		!strings.HasPrefix(sent.Message, workingCopyMakeLine(rig.issue.Key)+"Your previous process ended because the process died") ||
+	if sent.DeliveryID != held.ID || !strings.HasPrefix(sent.Message, "Your previous process ended because the process died") ||
 		!strings.Contains(sent.Message, "Each subagent that you started stopped with that process.") ||
 		!strings.HasSuffix(sent.Message, "\n\n"+resume) {
-		t.Fatalf("the resume task was sent as %+v, want it under %s behind its working-copy line and the relaunch's sentence", sent, held.ID)
+		t.Fatalf("the resume task was sent as %+v, want it under %s behind the relaunch's sentence", sent, held.ID)
 	}
-}
-
-// workingCopyMakeLine is the line a phase task on issue's own branch opens with at every send
-// (supervise's workingCopyLine): the command that makes the session's own working copy of the
-// branch, and the blank line after it.
-func workingCopyMakeLine(issue string) string {
-	return "Make this task's working copy before you change a file: `legion working-copy --branch " + claim.IssueBranch(issue) + "`.\n\n"
-}
-
-// phaseTaskSent is task as a send of it carries it, a phase task on issue's own branch with
-// nothing in front of it but its working-copy line (workingCopyMakeLine).
-func phaseTaskSent(issue, task string) string {
-	return workingCopyMakeLine(issue) + task
 }
 
 // dueNow brings every outbox row's next attempt to now, so the next pass runs a row that waited.

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // scrum is a session outside every tree; alice, the person, is awaiting_person_answers_test.go's.
@@ -522,7 +523,7 @@ func TestARootReadmittedOnAnOlderApprovalIsToldBothVersions(t *testing.T) {
 			ctx := context.Background()
 			pool := migratedPool(t)
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-				Clock: func() time.Time { return fixedNow }, Steps: tc.gate.Steps()}, nil)
+				Clock: func() time.Time { return fixedNow }, Steps: tc.gate.Steps()}, nil, workflowtest.Core)
 			admission := New(record.NewStore(), engine, 1, testProject, nil)
 			admission.now = func() time.Time { return fixedNow }
 			parkedRoot(t, pool)
@@ -589,7 +590,7 @@ func TestAReadmissionKeepsOrDropsTheApprovalAnEarlierKept(t *testing.T) {
 			ctx := context.Background()
 			pool := migratedPool(t)
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-				Clock: func() time.Time { return fixedNow }, Steps: tc.policy.Steps()}, nil)
+				Clock: func() time.Time { return fixedNow }, Steps: tc.policy.Steps()}, nil, workflowtest.Core)
 			admission := New(record.NewStore(), engine, 1, testProject, nil)
 			admission.now = func() time.Time { return fixedNow }
 			parkedRoot(t, pool)
@@ -627,7 +628,7 @@ func TestARootReadmittedTwiceWithNoStartDeliveredIsStillToldBothVersions(t *test
 	ctx := context.Background()
 	pool := migratedPool(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Clock: func() time.Time { return fixedNow }, Steps: config.DesignGateRootIssues.Steps()}, nil)
+		Clock: func() time.Time { return fixedNow }, Steps: config.DesignGateRootIssues.Steps()}, nil, workflowtest.Core)
 	admission := New(record.NewStore(), engine, 1, testProject, nil)
 	admission.now = func() time.Time { return fixedNow }
 	parkedRoot(t, pool)
@@ -706,7 +707,7 @@ func TestTheKeptApprovalOfAReadmittedRootIsThePersonsAndNotTheBasis(t *testing.T
 			ctx := context.Background()
 			pool := migratedPool(t)
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-				Clock: func() time.Time { return fixedNow }, Steps: config.DesignGateRootIssues.Steps()}, nil)
+				Clock: func() time.Time { return fixedNow }, Steps: config.DesignGateRootIssues.Steps()}, nil, workflowtest.Core)
 			admission := New(record.NewStore(), engine, 1, testProject, nil)
 			admission.now = func() time.Time { return fixedNow }
 			parkedRoot(t, pool)
@@ -740,7 +741,7 @@ func TestAGateOpenedByPolicyNamesNoPerson(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Clock: func() time.Time { return fixedNow }, Steps: config.DesignGateOff.Steps()}, nil)
+		Clock: func() time.Time { return fixedNow }, Steps: config.DesignGateOff.Steps()}, nil, workflowtest.Core)
 	admission := New(record.NewStore(), engine, 1, testProject, nil)
 	admission.now = func() time.Time { return fixedNow }
 	seedSlotted(t, pool, "LEGION-4020", "A")

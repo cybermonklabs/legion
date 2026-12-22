@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -31,41 +30,28 @@ func workingCopyShellArgs(t *testing.T, command, workspace string) []string {
 }
 
 // A remedy's -R argument preserves a task directory as one literal argument, including spaces,
-// both kinds of quote, variable expansion and command substitution. A remedy that names its agent
-// names that session's own copy of every branch, the issue's own included, so only a remedy that
-// names no agent expands LEGION_WORKSPACE for the issue's own branch. The old double-quoted
-// concatenation either splits this path or expands its bytes; neither can satisfy the exact argv
-// assertion.
+// both kinds of quote, variable expansion and command substitution. The issue's own working copy
+// still expands LEGION_WORKSPACE intentionally. The old double-quoted concatenation either splits
+// this path or expands its bytes; neither can satisfy the exact argv assertion.
 func TestARemedysWorkingCopyIsOneLiteralShellArgument(t *testing.T) {
 	t.Parallel()
 	const where = `/work/a space/'single'/"double"/$HOME/$(printf expanded)`
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", Phase: phase.Implementing}
-	var asked []string
-	engine := &Engine{cfg: Config{WorkspaceDir: func(name string, _ ghrepo.Repository) string { asked = append(asked, name); return where }}}
+	engine := &Engine{cfg: Config{WorkspaceDir: func(string, ghrepo.Repository) string { return where }}}
 	for _, tc := range []struct {
 		name    string
 		branch  string
-		agent   claim.Agent
 		engine  *Engine
 		expands bool
-		// copy is the working copy name the remedy asks the directory of, where it names one.
-		copy string
 	}{
-		{"task copy", "legion/LEGION-208.b", "", engine, false, "LEGION-208.b"},
-		{"issue copy", "legion/LEGION-208", "", engine, true, ""},
-		{"no plan rows", "", "", engine, true, ""},
-		{"no configured directory", "legion/LEGION-208.b", "", &Engine{}, true, ""},
-		{"unknown task branch", "legion/LEGION-209.b", "", engine, true, ""},
-		{"a session's copy of a task's branch", "legion/LEGION-208.b", "tester", engine, false, "LEGION-208.b.agent.tester"},
-		{"a session's copy of the issue's branch", "legion/LEGION-208", "tester", engine, false, "LEGION-208.agent.tester"},
-		{"a session's copy with no plan rows", "", "tester", engine, false, "LEGION-208.agent.tester"},
+		{"task copy", "legion/LEGION-208.b", engine, false},
+		{"issue copy", "legion/LEGION-208", engine, true},
+		{"no plan rows", "", engine, true},
+		{"no configured directory", "legion/LEGION-208.b", &Engine{}, true},
+		{"unknown task branch", "legion/LEGION-209.b", engine, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			asked = nil
-			arg := tc.engine.WorkingCopyArg(issue, tc.branch, tc.agent)
-			if tc.copy != "" && !slices.Equal(asked, []string{tc.copy}) {
-				t.Fatalf("WorkingCopyArg asked the directory of %q, want %q alone", asked, tc.copy)
-			}
+			arg := tc.engine.WorkingCopyArg(issue, tc.branch)
 			workspace := "/not-the-task-copy"
 			if tc.expands {
 				workspace = where

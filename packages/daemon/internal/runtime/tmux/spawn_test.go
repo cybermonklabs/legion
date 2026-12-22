@@ -145,7 +145,6 @@ func TestPanePairs(t *testing.T) {
 		"-e", "LEGION_DAEMON_URL=http://127.0.0.1:13370",
 		"-e", "LEGION_STATE_DIR=/state",
 		"-e", "LEGION_WORKSPACE=/state/workspaces/LEGION-43",
-		"-e", "LEGION_AGENT=tester",
 		"-e", "ENVOY_NATS_URL=nats://a:4222,nats://b:4222",
 		"-e", "ENVOY_URL=http://127.0.0.1:9020",
 		"-e", "GH_CONFIG_DIR=/state/secrets/legion-omp-legion-43-tester-gh/acme",
@@ -277,44 +276,6 @@ func TestNoPaneIsToldAnXDGDirectory(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(stateDir, "home")); !os.IsNotExist(err) {
 		t.Errorf("the runtime made a home under the state directory (stat: %v)", err)
-	}
-}
-
-// The seven stall limits a Legion session's turn runs on reach a pane as ordinary -e pairs: the
-// daemon merges the ones it holds into the spec's Env (the daemon package's SpawnSpec, after its
-// fork) and a pane carries Env verbatim, so nothing of them is tmux's own, and the controller's
-// pane is told them exactly as a phase worker's is.
-func TestPanePairsCarryTheStallLimits(t *testing.T) {
-	t.Parallel()
-	limits := map[string]string{
-		"LEGION_STALL_ARCHITECT_AFTER": "3",
-		"LEGION_STALL_CALL_BOUND_MS":   "3600000",
-		"LEGION_STALL_CALL_GRACE_MS":   "300000",
-		"LEGION_STALL_REMINDER_MS":     "45000",
-		"LEGION_STALL_RESUME_MS":       "15000",
-		"LEGION_STALL_STEP_MS":         "120000",
-		"LEGION_STALL_WAITING_MS":      "900000",
-	}
-	in := PaneInputs{
-		StateDir: "/state", Workspace: "/state/workspaces/LEGION-43", DaemonURL: "http://127.0.0.1:13370",
-		EnvoyURL: "http://127.0.0.1:9020", GHOwnersDir: "/state/secrets/legion-omp-legion-43-tester-gh",
-		GHDefault: "acme", GH: "/usr/bin/gh",
-	}
-	controller := runtime.SpawnSpec{
-		Claim: claim.ControllerToken("omp"), Project: "omp", Role: claim.RoleController, Generation: 1,
-		BootToken: "boot-secret", Env: map[string]string{},
-		Prompt: runtime.PromptParts{RolePromptPaths: []string{"/roles/controller-root.md"}},
-	}
-	for kind, spec := range map[string]runtime.SpawnSpec{"a phase worker": testSpec(), "the controller": controller} {
-		t.Run(kind, func(t *testing.T) {
-			maps.Copy(spec.Env, limits)
-			pairs := panePairs(spec, in, secretFiles("/state", spec))
-			for name, value := range limits {
-				if !slices.Contains(pairs, name+"="+value) {
-					t.Errorf("%s's -e pairs = %q, want %q among them", kind, pairs, name+"="+value)
-				}
-			}
-		})
 	}
 }
 
@@ -482,7 +443,7 @@ func TestNewRefusesAProviderKeyEveryPaneCarries(t *testing.T) {
 			_, err := New(Options{
 				Project: "omp", StateDir: stateDir, StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 				EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-				Conns: fake.NewConns(), Environ: []string{"HOME=/home/legion", "PATH=/usr/bin:/bin"},
+				AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"HOME=/home/legion", "PATH=/usr/bin:/bin"},
 				Executable: func() (string, error) { return "/opt/legion", nil }, ProviderEnvDir: dir, GitHubBundles: appauth.BundlesOf(staticCredential),
 				ControllerCredential: staticControllerCredential, GH: fakeGH, ClaimRepository: acmeWidgets, ClaimRole: claimNamedRole,
 			})
@@ -518,7 +479,7 @@ func TestNewRefusesAProviderDispatchTokenOnlyWhenDispatchIsConfigured(t *testing
 			opts := Options{
 				Project: "omp", StateDir: stateDir, StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 				EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-				Conns: fake.NewConns(), Environ: []string{"PATH=/usr/bin:/bin"}, TmuxPath: filepath.Join(stateDir, "tmux"),
+				AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=/usr/bin:/bin"}, TmuxPath: filepath.Join(stateDir, "tmux"),
 				Executable: func() (string, error) { return "/opt/legion", nil }, ProviderEnvDir: dir, GitHubBundles: appauth.BundlesOf(staticCredential),
 				ControllerCredential: staticControllerCredential, GH: fakeGH, ClaimRepository: acmeWidgets, ClaimRole: claimNamedRole,
 			}

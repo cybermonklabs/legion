@@ -4,7 +4,6 @@
 import { readFile, stat } from "node:fs/promises";
 
 const TWO_MINUTES = 120_000;
-const SEVEN_DAYS = 7 * 24 * 60 * 60_000;
 const MAX_BYTES = 32 * 1024 * 1024;
 const MAX_CASES = 10_000;
 type ObjectValue = Record<string, unknown>;
@@ -75,7 +74,7 @@ export function evaluate(input: ObjectValue): Report {
   const slowSteps = boundedArray(input.slowSteps, "slowSteps");
   const report: Report = {
     verdict: "pending",
-    reason: "trigger not seen in production",
+    reason: "no evaluable ask and bound decision passed during an overlapping slow step",
     counts: {
       selected: claims.length + rounds.length,
       eligible: 0,
@@ -100,13 +99,7 @@ export function evaluate(input: ObjectValue): Report {
     observed >= began &&
     input.clockKnown === true &&
     text(provenance?.revision) !== undefined &&
-    (input.source === "fixture" ||
-      (input.source === "production" &&
-        provenance?.containsMerge === true &&
-        text(provenance.image) !== undefined &&
-        moment(provenance.processStartedAt) !== undefined &&
-        provenance.configuration !== undefined &&
-        text(provenance.deploymentEvidence) !== undefined));
+    input.source === "fixture";
   function finding(id: string, kind: string, detail: string): void {
     report.findings.push({ id, kind, detail });
   }
@@ -172,7 +165,7 @@ export function evaluate(input: ObjectValue): Report {
       finding(
         id,
         "unknown-input",
-        "claim identity, independent snapshot, eligibility, round timing, clock or deployment evidence is missing"
+        "claim identity, independent snapshot, eligibility, round timing, clock or provenance is missing"
       );
       result({ id, type: "ask", status: "inconclusive" });
       continue;
@@ -208,11 +201,12 @@ export function evaluate(input: ObjectValue): Report {
     );
     report.enqueueDuplicates += Math.max(0, enqueues.length - 1);
     const publications = list(c.publications);
-    report.publication.missing += publications.length === 0 ? 1 : 0;
-    report.publication.duplicates += Math.max(0, publications.length - 1);
-    report.publication.wrongTopic += publications.filter(
-      (p) => p.topic !== `notifications.role.${claim}` || p.round !== round
+    const delivered = publications.filter(
+      (p) => p.topic === `notifications.role.${claim}` && p.round === round
     ).length;
+    report.publication.missing += delivered === 0 ? 1 : 0;
+    report.publication.duplicates += Math.max(0, delivered - 1);
+    report.publication.wrongTopic += publications.length - delivered;
     const dueTrigger = triggered(eligibility, Math.min(deadline, bound));
     const loss = moment(c.lostEligibilityAt);
     if (loss !== undefined && loss < Math.min(deadline, bound)) {
@@ -372,7 +366,7 @@ export function evaluate(input: ObjectValue): Report {
       finding(
         id,
         "unknown-input",
-        "round opening, effective bound, independently selected state, holds, clock or deployment evidence is missing"
+        "round opening, effective bound, independently selected state, holds, clock or provenance is missing"
       );
       result({ id, type: "decision", status: "inconclusive" });
       continue;
@@ -520,16 +514,14 @@ export function evaluate(input: ObjectValue): Report {
     report.reason = "selected evaluable cases failed";
   } else if (report.counts.inconclusive > 0 || !globalsKnown || report.counts.selected === 0) {
     report.verdict = "inconclusive";
-    report.reason = "required observation or deployment inputs are unknown; no pass";
+    report.reason = "required observation inputs are unknown; no pass";
   } else if (report.cases.some((c) => c.status === "pending")) {
     report.verdict = "pending";
     report.reason = "a selected case has not reached its deadline";
   } else if (!askTrigger || !decisionTrigger) {
     report.verdict = "pending";
     report.reason =
-      began !== undefined && observed !== undefined && observed - began >= SEVEN_DAYS
-        ? "trigger not seen in production; seven-day cap reached; workflow outcome: not-run"
-        : "trigger not seen in production; keep the check pending";
+      "no evaluable ask and bound decision passed during an overlapping slow step; no pass";
   } else {
     report.verdict = "pass";
     report.reason =
@@ -544,10 +536,16 @@ function clone(input: ObjectValue): ObjectValue {
 export function controls(input: ObjectValue): string[] {
   const rows = list(input.claims),
     rounds = list(input.rounds);
-  // The claim the controls strip the ask of: an eligible ready claim the head cohort captured with
-  // its committed ask, the late role C of Q first where the cohort holds it.
-  const asked = rows.filter((c) => c.eligible === true && list(c.enqueues).length > 0);
-  const held = asked.find((c) => text(c.issue) === "SCHED-2" && text(c.role) === "tester") ?? asked[0];
+  const held = rows.find(
+    (c) =>
+      c.eligible === true &&
+      rounds.some(
+        (r) =>
+          r.issue === c.issue &&
+          r.round === c.round &&
+          list(r.holds).some((hold) => hold.kind === "pause")
+      )
+  );
   const due = rounds.find(
     (r) =>
       r.dueAtBound === true &&
@@ -558,7 +556,7 @@ export function controls(input: ObjectValue): string[] {
   );
   if (!held || !due)
     throw new Error(
-      "controls require a captured eligible ready claim with its ask and a due unheld round with decision plus completion"
+      "controls require a captured ready claim with a project-pause round and a due unheld round with decision plus completion"
     );
   if (input.source !== "fixture") throw new Error("controls accept captured fixture evidence only");
   const outputs: string[] = [];
@@ -573,10 +571,12 @@ export function controls(input: ObjectValue): string[] {
     askReport.verdict !== "fail"
   ) {
     throw new Error(
-      "missing-ask control did not fail the claim while retaining its independent ready snapshot"
+      "missing-ask control did not fail the ready claim while retaining its snapshot and project pause"
     );
   }
-  outputs.push("ok missing-ask: the claim's independent ready snapshot remains; missing ask FAIL");
+  outputs.push(
+    "ok missing-ask: independent ready snapshot and project pause remain; missing ask FAIL"
+  );
   const missingDecision = clone(input);
   const missingDecisionRound = list(missingDecision.rounds).find((r) => r.id === due.id);
   if (missingDecisionRound === undefined)

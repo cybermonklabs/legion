@@ -23,9 +23,6 @@ const taskCopyLockPoll = 100 * time.Millisecond
 // lockTaskCopy takes the lock of the working copy of a task at dir, across processes and within
 // one, and returns the function that lets it go. ProvisionTask takes it before any jj or git
 // command on the working copy and before the clone's lock (CloneLock), and holds it to its return.
-// checkOutIssueWorkspace takes the one of the issue's own workspace, <key>.lock, around its
-// checkout for a role of the release before, as RestoreSaved takes it around the take of that
-// release's save of the workspace.
 // The lock is an exclusive flock of the file <dir>.lock, taken through an open file of this call's
 // own. A flock belongs to the open file it was taken through, so two provisions in one process
 // exclude each other as two processes do, and the kernel lets it go when its holder exits, so a
@@ -111,21 +108,17 @@ func openTaskCopyLock(dir string) (*os.File, error) {
 }
 
 // tryFlock takes an exclusive flock of file when no other open file holds one, waiting for
-// nothing, and reports whether it took it (tryFlockHow).
-func tryFlock(file *os.File) (bool, error) { return tryFlockHow(file, unix.LOCK_EX) }
-
-// tryFlockHow takes the flock how (unix.LOCK_EX or unix.LOCK_SH) of file when no other open file
-// holds one that excludes it, waiting for nothing, and reports whether it took it. A flock the
-// kernel refuses for another reason is an error naming the file.
-func tryFlockHow(file *os.File, how int) (bool, error) {
-	err := flockFD(int(file.Fd()), how|unix.LOCK_NB)
+// nothing, and reports whether it took it. A flock the kernel refuses for another reason is an
+// error naming the file.
+func tryFlock(file *os.File) (bool, error) {
+	err := flockFD(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 	switch {
 	case err == nil:
 		return true, nil
 	case errors.Is(err, unix.EWOULDBLOCK):
 		return false, nil
 	default:
-		return false, fmt.Errorf("flock %s: %w", file.Name(), err)
+		return false, fmt.Errorf("flock %s, the lock of a task's working copy: %w", file.Name(), err)
 	}
 }
 

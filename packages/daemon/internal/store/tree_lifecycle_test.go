@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -243,11 +244,8 @@ func TestRestartRetainsTreeCleanupReservation(t *testing.T) {
 	}
 }
 
-// The reserved cleanup waits, releasing nothing, while any stored claim of the tree still runs or
-// comes up; once every claim runs nothing (its session ended, the claim queued) it releases the
-// tree and confirms. A retained claim token is then no authority to launch a later tree lifetime:
-// re-admission writes the same token only after that confirmation, and its persisted TreeEpoch
-// changes with the newly opened lifecycle.
+// Cleanup waits for the tree's running or starting claims. After confirmation, a second cleanup
+// releases nothing. A fresh admission rebinds the retained claim token to the next epoch.
 func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
@@ -278,11 +276,14 @@ func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T)
 	if err := store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, releaser); err != nil || releaser.calls != 1 {
 		t.Fatalf("cleanup once every claim's session ended = %v after %d releases; want one release and a confirmation", err, releaser.calls)
 	}
-	if err := store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, releaser); err == nil || releaser.calls != 1 {
-		t.Fatalf("cleanup of a confirmed reservation = %v after %d releases; want a refusal and no second release", err, releaser.calls)
+	if err := store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, releaser); !errors.Is(err, treelifecycle.ErrLifecycleClosed) || releaser.calls != 1 {
+		t.Fatalf("cleanup of a confirmed reservation = %v after %d releases; want the confirmed cleanup's answer and no second release", err, releaser.calls)
 	}
 	if _, err := store.OpenTreeLifecycle(ctx, "legion", rootIssue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
+	}
+	if err := store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, releaser); !errors.Is(err, treelifecycle.ErrLifecycleClosed) || releaser.calls != 1 {
+		t.Fatalf("cleanup of epoch %d's reservation once epoch 2 opened = %v after %d releases; want the confirmed cleanup's answer and no second release", lifecycle.Epoch, err, releaser.calls)
 	}
 	second, err := store.AdmitClaim(ctx, c)
 	if err != nil || second.TreeEpoch != 2 {
@@ -321,6 +322,95 @@ func TestCleanupStepsTakeTheSerializerBeforeTheirRows(t *testing.T) {
 			return store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, &countingReleaser{})
 		})
 	})
+}
+
+// A caller runs a tree's cleanup until its confirmation commits, not only until its release
+// returns. A second cleanup that arrives after the first released the tree, while the first's
+// confirmation waits for the shared serializer, waits and releases nothing. Were the first to free
+// the tree before its confirmation, the second would take the tree, find the reservation still
+// unconfirmed once the serializer let it read, and release the tree again; here it would first
+// wait on the serializer behind the first's confirmation.
+func TestACleanupWaitsWhileAnotherCleanupsConfirmationIsPending(t *testing.T) {
+	t.Parallel()
+	store := migratedStore(t)
+	ctx := context.Background()
+	openLingeringTree(t, store)
+	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
+	if err != nil || !reserved {
+		t.Fatalf("reserve = reserved %t, err %v", reserved, err)
+	}
+	fact, err := store.Pool().BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fact.Rollback(ctx) }()
+
+	// The first cleanup releases the tree, and a fact takes the serializer before the release
+	// returns, so the first cleanup's confirmation waits for it.
+	released, goOn := make(chan struct{}), make(chan struct{})
+	firstReleases := 0
+	first := make(chan error, 1)
+	go func() {
+		first <- store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, releaserFunc(func(context.Context, string) error {
+			firstReleases++
+			close(released)
+			<-goOn
+			return nil
+		}))
+	}()
+	select {
+	case <-released:
+	case err := <-first:
+		t.Fatalf("the first cleanup = %v before it released the tree", err)
+	}
+	if err := treelifecycle.Serialize(ctx, fact); err != nil {
+		t.Fatal(err)
+	}
+	close(goOn)
+	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool { return serializerWaiters(t, store) == 1 }) {
+		t.Fatal("the first cleanup's confirmation never waited for the serializer")
+	}
+
+	// The second cleanup arrives while that confirmation is pending.
+	secondReleaser := &countingReleaser{}
+	second := make(chan error, 1)
+	go func() {
+		second <- store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, secondReleaser)
+	}()
+	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool { return len(second) > 0 || serializerWaiters(t, store) > 1 }) {
+		t.Fatal("the second cleanup neither answered nor waited for the serializer")
+	}
+	if len(second) == 0 {
+		t.Fatal("the second cleanup waits for the serializer behind the first's pending confirmation, so it took the tree the first had freed before confirming")
+	}
+	if err := <-second; !errors.Is(err, wait.ErrWaiting) || secondReleaser.calls != 0 {
+		t.Fatalf("the second cleanup while the first's confirmation is pending = %v after %d releases; want a wait and no release", err, secondReleaser.calls)
+	}
+
+	if err := fact.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-first; err != nil || firstReleases != 1 {
+		t.Fatalf("the first cleanup after the fact committed = %v after %d releases; want one release and a confirmation", err, firstReleases)
+	}
+}
+
+// releaserFunc is a TreeReleaser that runs the function.
+type releaserFunc func(ctx context.Context, tree string) error
+
+func (f releaserFunc) CleanupTree(ctx context.Context, tree string) error { return f(ctx, tree) }
+
+// serializerWaiters counts the backends of this test's database, the reader aside, that wait on
+// an advisory lock: the shared serializer, as waitingOnTheSerializer reads it.
+func serializerWaiters(t *testing.T, st *Store) int {
+	t.Helper()
+	var waiters int
+	if err := st.Pool().QueryRow(context.Background(), `select count(*) from pg_stat_activity
+		where datname = current_database() and pid <> pg_backend_pid()
+		and `+lockwaittest.WaitingOn("advisory")).Scan(&waiters); err != nil {
+		t.Fatalf("read pg_stat_activity and pg_locks: %v", err)
+	}
+	return waiters
 }
 
 // holdSerializerThenLock is the fact side of the lock order: it takes the serializer, waits until

@@ -2889,10 +2889,8 @@ const (
 // agent grows on until the kernel ends the container, which is the control's outcome and writes no
 // verdict.
 //
-// With LEGION_ISSUE_LIVE_SCENARIO=warm-up, the tester's shim also starts a stand-in of a session
-// copy's CodeGraph build, detached as the agent's `legion working-copy` starts one (`worker-shim
-// host warm-codegraph-run`, which the role-init adopts once its starter exits), holding 2.9 GiB,
-// and a small child under it. The agents' measured holds bring
+// With LEGION_ISSUE_LIVE_SCENARIO=warm-up, the tester's shim also starts a classifier-recognized
+// node/codegraph.js stand-in holding 2.9 GiB and a small child. The agents' measured holds bring
 // AnonPages into the band, about three 90 MiB commands below the mark. After stable band history,
 // the tester starts such a command each second, stopping at the first guard crossing or ended
 // line. Each command holds for 30 seconds and exits 0. The verdict requires the whole warm-up set
@@ -3669,8 +3667,6 @@ func issueLiveHelper() {
 		err = issueLiveShim()
 	case "agent":
 		err = issueLiveAgent()
-	case "warmupstart":
-		err = issueLiveWarmUpStart()
 	case "warmup":
 		err = issueLiveWarmUp()
 	case "warmupchild":
@@ -3687,9 +3683,7 @@ func issueLiveHelper() {
 }
 
 // issueLiveShim starts the agent as the shim's first child and lives as long as it does. In the
-// warm-up scenario the tester's shim also starts the detached build's stand-in through a starter
-// that exits at once (issueLiveWarmUpStart), so the role-init adopts the build, as it adopts the
-// build a `legion working-copy` starts.
+// warm-up scenario the tester's shim also starts node directly, beside the protected agent.
 func issueLiveShim() error {
 	dir := os.Getenv(issueLiveDirEnv)
 	warmUp := os.Getenv(issueLiveScenarioEnv) == "warm-up"
@@ -3708,16 +3702,13 @@ func issueLiveShim() error {
 		return err
 	}
 	if warmUp && filepath.Base(dir) == issueLiveGrower {
-		self, err := os.Executable()
-		if err != nil {
+		warm := exec.Command(filepath.Join(dir, "node"), "--liftoff-only", filepath.Join(dir, "lib", "dist", "bin", "codegraph.js"), "index")
+		warm.Env = append(os.Environ(), issueLiveEnv+"=warmup")
+		warm.Stdout, warm.Stderr = os.Stdout, os.Stderr
+		if err := warm.Start(); err != nil {
 			return err
 		}
-		starter := exec.Command(self, "warmupstart")
-		starter.Env = append(os.Environ(), issueLiveEnv+"=warmupstart")
-		starter.Stdout, starter.Stderr = os.Stdout, os.Stderr
-		if err := starter.Run(); err != nil {
-			return err
-		}
+		go func() { _ = warm.Wait() }()
 	}
 	_ = agent.Wait()
 	return nil
@@ -4009,7 +4000,7 @@ func (r *issueLiveRun) runWarmUp() (pass, fail string) {
 		r.shims[role], r.agents[role] = shim, agent
 	}
 	node := filepath.Join(dir, "node")
-	leader, err := r.issueLiveChild(r.inits[issueLiveGrower], node, "warm-codegraph-run", filepath.Join(dir, "warmup.pid"))
+	leader, err := r.issueLiveChild(r.shims[issueLiveGrower], node, "index", filepath.Join(dir, "warmup.pid"))
 	if err != nil {
 		return "", err.Error()
 	}
@@ -4333,20 +4324,6 @@ func issueLiveWarmUpJudge(f issueLiveWarmUpFacts) []issueLiveCheck {
 // would reject its legitimate marker. Every helper writes its own namespace PID as its first act.
 func issueLiveOwnPID(dir, name string) error {
 	return controllerLiveWrite(filepath.Join(dir, name+".pid"), strconv.Itoa(os.Getpid())+"\n")
-}
-
-// issueLiveWarmUpStart starts the build's stand-in (issueLiveWarmUp) as `legion working-copy`
-// starts a session copy's CodeGraph build: as `worker-shim host warm-codegraph-run <copy>`
-// (launcher's codegraphBuild), and exits without waiting for it, so the role-init adopts it.
-func issueLiveWarmUpStart() error {
-	dir := os.Getenv(issueLiveDirEnv)
-	build := exec.Command(filepath.Join(dir, "node"), "worker-shim", "host", "warm-codegraph-run", dir)
-	build.Env = append(os.Environ(), issueLiveEnv+"=warmup")
-	build.Stdout, build.Stderr = os.Stdout, os.Stderr
-	if err := build.Start(); err != nil {
-		return err
-	}
-	return build.Process.Release()
 }
 
 func issueLiveWarmUp() error {

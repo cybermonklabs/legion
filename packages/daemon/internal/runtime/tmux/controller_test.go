@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // controllerSpec is the launch of the project's controller the daemon launches itself
@@ -67,7 +66,7 @@ func TestAControllerPaneIsToldTheControllerMarkerInPlaceOfATree(t *testing.T) {
 	}
 	want := map[string]bool{}
 	for name := range runtimeOwned {
-		if name != "LEGION_TREE" && name != "LEGION_ISSUE" && name != "LEGION_ISSUE_TRAILER" && name != "LEGION_WORKSPACE" && name != workspace.AgentEnv {
+		if name != "LEGION_TREE" && name != "LEGION_ISSUE" && name != "LEGION_ISSUE_TRAILER" && name != "LEGION_WORKSPACE" {
 			want[name] = true
 		}
 	}

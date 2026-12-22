@@ -1464,10 +1464,29 @@ func servedShape(want map[string]any, contract int) {
 	if contract < fixAttemptsContract {
 		settings["max_fix_attempts"] = float64(3)
 	}
+	// A caller below the no-round-count entry is served `review_round_cap` 3 in the settings block
+	// and `rounds` 0 on every worker's phase view and every task's counts (withReviewRoundCap,
+	// withRounds), the keys that entry took off the route.
+	belowNoRoundCount := contract < entryNumber(noRoundCountContract)
+	if belowNoRoundCount {
+		settings["review_round_cap"] = float64(reviewRoundCapStandIn)
+	}
 	for key, issue := range want["issues"].(map[string]any) {
 		issue := issue.(map[string]any)
 		if contract < entryNumber(claimWordsContract) {
 			servedStoredClaimStates(key, issue)
+		}
+		if belowNoRoundCount {
+			workers, _ := issue["workers"].(map[string]any)
+			for _, worker := range workers {
+				worker.(map[string]any)["rounds"] = float64(roundsStandIn)
+			}
+			tasks, _ := issue["tasks"].([]any)
+			for _, task := range tasks {
+				if counts, ok := task.(map[string]any)["counts"].(map[string]any); ok {
+					counts["rounds"] = float64(roundsStandIn)
+				}
+			}
 		}
 		if contract < entryNumber(tasksContract) {
 			delete(issue, "tasks")

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,22 +25,43 @@ import (
 // whose process a retirement already stopped (relaunchRefused); the start that met it retries once
 // the cleanup confirmed and a fresh admission opened the next epoch.
 
+// StartObligation is the exact open episode whose work raised a launch. It remains bound to
+// that work across parks and restarts, even when the claim normally serves a different issue.
+type StartObligation struct {
+	Project    string `json:"project,omitempty"`
+	Issue      string `json:"issue,omitempty"`
+	Generation uint64 `json:"generation,omitempty"`
+	Kind       string `json:"kind,omitempty"`
+	Subject    string `json:"subject,omitempty"`
+	Episode    int64  `json:"episode,omitempty"`
+}
+
+// Valid reports whether the complete identity names one durable obligation episode.
+func (o StartObligation) Valid() bool {
+	return strings.TrimSpace(o.Project) != "" && strings.TrimSpace(o.Issue) != "" &&
+		o.Generation > 0 && o.Generation <= uint64(1<<63-1) &&
+		strings.TrimSpace(o.Kind) != "" && strings.TrimSpace(o.Subject) != "" && o.Episode > 0
+}
+
 // StartWork is the work a workflow start brings its claim back for. Phase, generation and task
 // describe ordinary work, which startHolds rechecks when the request arrives and after a wait.
 // Fence names the selected entry and role, or exact work outside the phase steps. The claim
 // keeps the work with LaunchFrom so a try can recheck it after the outbox row is gone.
+// Obligation is the exact open episode whose work raised the launch (StartObligation).
 //
 // Agent is the agent of the step the start is a run of (record.SuperviseRequest.Agent,
 // plan.Agent.ID), "" for a start of no step's agent. The admission that brings the claim back
 // leaves the claim's session behind first where it is another agent's, and records Agent as the
 // agent of the session it begins or takes (Claim.SessionAgent, revive). The claim keeps the
-// start's work (Claim.Start) but not Agent: the launch gate judges the work, and the session's
-// agent is decided at admission.
+// start's work (Claim.Start), its original obligation included, but not Agent: the launch gate
+// judges the work and retains the obligation identity, and the session's agent is decided at
+// admission.
 type StartWork struct {
 	Phase      phase.Phase
 	Generation uint64
 	PlanTask   string
 	Agent      plan.AgentID
+	Obligation StartObligation
 	Fence      StartFence `json:"-"`
 }
 
@@ -97,6 +119,8 @@ var ErrStartLeft = errors.New("this start's step no longer stands: its run ended
 // claim's work ended (Claim.StoppedStartRow), at the row's acceptance (StartedBy) or at its launch
 // (admitTry): a stop, a close or the daemon's end of the claim's session came since that start, so
 // the row launches nothing, and its asker (internal/daemon's outbox) finishes it without acting.
+// It is also the cause of a start that an explicit stop cut short (stopStart, launchTries): the
+// launch wraps it, so the outbox finishes the start row instead of retrying it.
 var ErrStartStopped = errors.New("an end was written after this start: the start launches nothing")
 
 // startHolds is ErrStartLeft where start's work is not the work of the claim's issue now

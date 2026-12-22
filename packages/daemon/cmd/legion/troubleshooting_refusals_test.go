@@ -52,7 +52,7 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 	"<key> is required when runtime is kubernetes: …": func(t *testing.T) string {
 		return refusalFile{kubernetes: true, drop: []string{"nats_urls:"}}.refuse(t)
 	},
-	"worker_stop_timeout_seconds must be at least 6 when runtime is kubernetes: …": func(t *testing.T) string {
+	"worker_stop_timeout_seconds must be at least 9 when runtime is kubernetes: …": func(t *testing.T) string {
 		return refusalFile{kubernetes: true, top: "worker_stop_timeout_seconds: 5\n"}.refuse(t)
 	},
 	"projects must configure <PROJECT>, the daemon's own project": func(t *testing.T) string {

@@ -66,7 +66,7 @@ func TestAHeldStepTaskIsSentWithTheTextOfItsTaskAtTheSend(t *testing.T) {
 	if len(answer.asked) != 1 || answer.asked[0].Task != textOneTask || answer.asked[0].PlanTask != "a" {
 		t.Fatalf("TaskText was asked about %+v, want once, about the task as the start queued it, of plan task a", answer.asked)
 	}
-	if sent := h.wantPrompts(1)[0]; sent.DeliveryID != "outbox:41" || sent.Message != sentAs(textTwoTask) {
+	if sent := h.wantPrompts(1)[0]; sent.DeliveryID != "outbox:41" || sent.Message != textTwoTask {
 		t.Fatalf("prompt = %+v, want outbox:41 carrying the text TaskText answered, %q", sent, textTwoTask)
 	}
 	if stored, ok := h.store.delivery(testToken); !ok || stored.ID != "outbox:41" || stored.Task != textTwoTask || stored.PlanTask != "a" {
@@ -312,7 +312,7 @@ func TestADeliveryOfNoPhaseOrNoRunIsNeverPutToTaskText(t *testing.T) {
 		if len(answer.asked) != 0 {
 			t.Fatalf("TaskText was asked about %+v, want never", answer.asked)
 		}
-		if sent := h.wantPrompts(1)[0]; sent.Message != phaseSent(request, textOneTask) {
+		if sent := h.wantPrompts(1)[0]; sent.Message != textOneTask {
 			t.Fatalf("prompt = %+v, want the task as it was queued", sent)
 		}
 	}
@@ -381,8 +381,8 @@ func TestAHeldTaskWithNewsTakesALaterTextOnlyWithItsRender(t *testing.T) {
 			if err != nil || !ok || stored.ID != "outbox:41" || stored.Task != want || !bytes.Equal(stored.News, []byte(later)) {
 				t.Fatalf("the send answered %v and stored %+v (held %t), want outbox:41 holding the render of the later news and that news", err, stored, ok)
 			}
-			if sent := h.wantPrompts(1)[0]; sent.DeliveryID != "outbox:41" || sent.Message != sentAs(want) {
-				t.Fatalf("prompt = %+v, want outbox:41 carrying %q", sent, sentAs(want))
+			if sent := h.wantPrompts(1)[0]; sent.DeliveryID != "outbox:41" || sent.Message != want {
+				t.Fatalf("prompt = %+v, want outbox:41 carrying %q", sent, want)
 			}
 		})
 	}

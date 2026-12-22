@@ -26,8 +26,8 @@ type builtSQL string
 // notice, a message or a start waits for a role of the pod" means: a supervise row (a start, the
 // task it carries, a stop), an architect's notice, the message that tells a parent's worker the
 // admission pass stopped that its phase ended (record.PhaseEnded), the words a hook fired on a move
-// back puts in front of a role (record.HookPrompt), the review round cap's prompt to an agent of a
-// task (record.CapPrompt), the ask an update round puts to a role of the
+// back puts in front of a role (record.HookPrompt), a kept prompt to an agent of a task
+// (record.CapPrompt), the ask an update round puts to a role of the
 // pod (record.UpdateAsk), the message that tells the merger its pull request left the merge queue
 // (record.MergeQueueRemoval), each merge-forward message, the ask to the task's implementation
 // agent or, in merging, the merger, and the word to the worker of the phase the issue stays in
@@ -73,8 +73,8 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 //
 // A pod held for either would stand idle for all that time.
 //
-// A start that waits for the pod, built before its role or, for a start whose role runs
-// `legion working-copy`, by a daemon below that command's entry (pods.StartWaitsForPodSQL, which
+// A start that waits for the pod, built before its role or, for a start on a task's own branch, by
+// a daemon whose shim cannot adopt that branch (pods.StartWaitsForPodSQL, which
 // tests the row's awaits_pod_since and never its last error). Such a start is no delivery the pod
 // waits for, and only its update round or its release lets it start. The pod
 // cannot run it, and the release is one of the two things that let it start, so it neither holds

@@ -188,20 +188,11 @@ func prepareCheckoutMarker(ctx context.Context, run Runner, workspace Workspace,
 	return true, marked, nil
 }
 
-// noFilePattern is the one sparse pattern of the issue's own workspace: `.git`, which no git tree
-// can hold, so the workspace holds no file of the tree and still holds a pattern, which is what
-// CheckedOut reads as a finished checkout. No agent session works in the issue's workspace, each
-// working in a copy of its own (copyLocation), so writing its tree, which took nine minutes for
-// the largest repository in an issue pod (CheckoutTimeout), would be spent on nobody.
-const noFilePattern = ".git"
-
-// finishCheckout checks workspace out within bound and removes its checkout marker once the
-// checkout succeeds: the one checkout step Provision and ProvisionTask share once they have let go
-// the store lock and the clone's lock respectively. whole is a copy an agent session works in,
-// which `jj sparse reset` gives the whole tree; the issue's own workspace takes noFilePattern alone
-// (`jj sparse set --clear --add .git`). acquire, when non-nil, acquires and returns the release
-// function for a checkout place around that command alone.
-func finishCheckout(ctx context.Context, run Runner, workspace Workspace, bound time.Duration, acquire func(context.Context) (func(), error), whole bool) error {
+// finishCheckout runs `jj sparse reset` into workspace within bound and removes its checkout
+// marker once the reset succeeds: the one checkout step Provision and ProvisionTask share once
+// they have let go the store lock and the clone's lock respectively. acquire, when non-nil,
+// acquires and returns the release function for a checkout place around `jj sparse reset` alone.
+func finishCheckout(ctx context.Context, run Runner, workspace Workspace, bound time.Duration, acquire func(context.Context) (func(), error)) error {
 	var release func()
 	if acquire != nil {
 		var err error
@@ -210,11 +201,7 @@ func finishCheckout(ctx context.Context, run Runner, workspace Workspace, bound 
 			return fmt.Errorf("check out workspace %s: wait for a checkout's place: %w", workspace.Dir, err)
 		}
 	}
-	command := []string{"jj", "sparse", "reset"}
-	if !whole {
-		command = []string{"jj", "sparse", "set", "--clear", "--add", noFilePattern}
-	}
-	_, err := runCheckedInWithin(ctx, run, workspace, bound, command)
+	_, err := runCheckedInWithin(ctx, run, workspace, bound, []string{"jj", "sparse", "reset"})
 	if release != nil {
 		release()
 	}

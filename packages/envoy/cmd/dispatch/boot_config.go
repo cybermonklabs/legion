@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
@@ -143,6 +144,9 @@ type bootConfig struct {
 	// (api.DefineBound); only DISPATCH_TEST_DEFINE_BOUND, under the test hooks, sets it, and only
 	// shorter.
 	DefineBound time.Duration
+	// GoingFrozenSearch is the card's frozen seeding search (api.Deps.GoingFrozenSearch), nil for
+	// none; only DISPATCH_TEST_GOING_FROZEN_SEARCH, under the test hooks, sets it.
+	GoingFrozenSearch *api.GoingFrozenSearch
 	// HorizonStallAfter is how long a pending event-horizon observation waits before the process
 	// logs its stall warning, and HorizonWarnEvery how often every event-horizon warning repeats
 	// - that stall warning, the failed-observation warning and the failed-persist warning - both
@@ -364,6 +368,10 @@ type bootConfig struct {
 	// gs://<bucket> for Cloud Storage or an S3 bucket's name (files.Open). Empty keeps them in
 	// Postgres.
 	FileStoreBucket string
+	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE: where the deployment keeps a file larger
+	// than an upload may be, which the refusal of such an upload names (api.Deps.LargeFileStorage).
+	// Empty names none.
+	LargeFileStorage string
 	// ListenAddr is the address the server serves on: the inherited socket's own address with
 	// DISPATCH_LISTEN_FD, else the one main binds, from DISPATCH_LISTEN_HOST and DISPATCH_PORT
 	// (listenAddress). The dev sign-in fence checks this value, so what it checks is what serves.
@@ -411,6 +419,10 @@ type bootConfig struct {
 	// every listener call presents in EnvoyToken's place (envoy.WithGoogleIdentity); the listener's
 	// ENVOY_OIDC_GOOGLE_AUDIENCE. At most one of it and EnvoyAccountTokenFile is set.
 	EnvoyGoogleAudience string
+	// EnvoyCallDeadline ends every listener call at a test's give-up moment in place of
+	// envoy.CallWindow after the call began (envoy.WithCallDeadline). Its zero value keeps the
+	// window. Only DISPATCH_TEST_ENVOY_CALL_DEADLINE, under the test hooks, sets it.
+	EnvoyCallDeadline clock.Deadline
 	// RoleHolderWindows are the session windows a role route's holder is judged by
 	// (ENVOY_SESSION_LIVE_WINDOW and ENVOY_SESSION_GONE_HORIZON, roleHolderWindows): what the
 	// outbox's reader of the role and session buckets carries (roles.NewBuckets).
@@ -441,6 +453,9 @@ type bootConfig struct {
 	// settings and DISPATCH_MODEL_DEPLOYMENT_QUOTAS) and a test process's stand-in model and test
 	// models (DISPATCH_TEST_MODEL_URL and DISPATCH_TEST_MODELS*), checked whole.
 	Writing writingSettings
+	// ClickHouse is the event store's ClickHouse (DISPATCH_CLICKHOUSE_*, clickHouseConfig): no URL
+	// for none, and otherwise the login its migrations run as.
+	ClickHouse telemetry.Config
 }
 
 // resolveBootConfig is the server's configuration from what the settings table read (env),

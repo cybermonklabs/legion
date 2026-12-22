@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A previous daemon began a planner's launch and stopped before the launch finished, so the claim
@@ -95,7 +96,7 @@ func TestABootWritesNoStartForALaunchItsOwnRelaunchTakesUp(t *testing.T) {
 	w := &workflowRuntime{}
 	w.outboxWake.Store(&outbox{supervisor: sup})
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, BootRelaunches: w.bootRelaunches}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, BootRelaunches: w.bootRelaunches}, quietLogger(), workflowtest.Core)
 	if _, err := intake.ApplyFact(ctx, pool, "daemon", "boot:LEGION:2", intake.DaemonBooted{Boot: 2}, engine); err != nil {
 		t.Fatalf("apply the boot: %v", err)
 	}
@@ -208,7 +209,7 @@ func TestABootRelaunchTheDatabaseDidNotAnswerIsMadeAgainAtTheProbeInterval(t *te
 			}
 			w := &workflowRuntime{}
 			w.outboxWake.Store(&outbox{supervisor: sup})
-			engine := workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", Repositories: testRepositories, BootRelaunches: w.bootRelaunches}, quietLogger())
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", Repositories: testRepositories, BootRelaunches: w.bootRelaunches}, quietLogger(), workflowtest.Core)
 			bootFact := func() {
 				t.Helper()
 				if _, err := intake.ApplyFact(ctx, pool, "daemon", "boot:LEGION:2", intake.DaemonBooted{Boot: 2}, engine); err != nil {

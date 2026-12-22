@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // QuietDue is one issue's quiet replacement row (quiet_replacements): the issue, the pod a wake
@@ -30,6 +32,27 @@ func pullQuietReplacement(ctx context.Context, tx pgx.Tx, project, issue string)
 	_, err := tx.Exec(ctx, `update quiet_replacements set due = 'epoch', pulls = nextval('deadline_pulls')
 		where project = $1 and issue = $2`, project, issue)
 	return err
+}
+
+// TrackClaimEvents hands each committed write of a claim of an issue, and each committed report of
+// a claim's session, to event, with the claim's issue, on the committing goroutine: the daemon's
+// wake of its quiet replacements (internal/daemon's claimEvent). nil hands none.
+func (s *Store) TrackClaimEvents(event func(issue string)) {
+	if event == nil {
+		s.claimEvents.Store(nil)
+		return
+	}
+	s.claimEvents.Store(&event)
+}
+
+// claimEventOnCommit queues issue's claim event for the commit of ctx's transaction.
+func (s *Store) claimEventOnCommit(ctx context.Context, issue string) {
+	if issue == "" {
+		return
+	}
+	if event := s.claimEvents.Load(); event != nil {
+		pg.OnCommit(ctx, func() { (*event)(issue) })
+	}
 }
 
 // StartQuietReplacements writes, at the daemon's start, one quiet replacement row due at once for

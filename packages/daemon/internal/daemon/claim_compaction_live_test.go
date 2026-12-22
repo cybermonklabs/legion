@@ -985,10 +985,8 @@ func (r *claimCompactionLive) plannerComesBackThroughTheOperatorsDoor() {
 	switch {
 	case !task.Interrupted:
 		t.Fatalf("%s was sent %+v, want the task of its dead turn back marked interrupted", token, task)
-	case task.ID != phaseTask.ID:
-		// The id, not the text: the task is sent naming the workspace the new process works, so its
-		// working-copy line names that process's directory and no longer the dead one's.
-		t.Fatalf("%s was sent %s %q, want the task its dead turn held, %s %q", token, task.ID, firstLine(task.Task), phaseTask.ID, firstLine(phaseTask.Task))
+	case task.Task != phaseTask.Task:
+		t.Fatalf("%s was sent %q, want the task its dead turn held, %q", token, firstLine(task.Task), firstLine(phaseTask.Task))
 	case task.Phase != at:
 		t.Fatalf("%s was sent a task of phase %q, want its issue's current phase %q: %q", token, task.Phase, at, task.Task)
 	}

@@ -3,11 +3,14 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 # Job test-arm64: the package's test script (`bun run test`: src/tests and tests).
 # tests/biome-coverage.test.ts asks git which files of src/ it tracks (git ls-files), so the copy is
 # a repository whose index holds what the checkout's does, and runs the root's Biome over them with
-# biome.json; tests/check-copies.test.ts copies biome.json and .gitignore into the trees it checks;
+# biome.json; tests/check-copies.test.ts copies biome.json, the sleep plugin that it names and
+# .gitignore into the trees it checks;
 # tests/patched-dependencies.test.ts and tests/clipboard-paste.test.ts read the root manifest,
 # bun.lock and the patches; tests/entries.test.ts draws the dashboard's
 # display-tree fixture. One process runs all 101 files: about 160 s on 24 cores here, and more than
 # Bazel's 300 s default on a test-arm64 leg, so it takes the long budget, 900 s.
+# resources:memory: its processes held 1,032 MB at once (run 50601219288's test-arm64 (6), its
+# leg's `ci-leg: machine` line at 08:31:09Z), with a tenth more (INFRA-6469).
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -30,6 +33,7 @@ bun_test(
         "//patches:tree",
     ],
     git_index = True,
+    tags = ["resources:memory:1200"],
 )
 
 # Job test-arm64: the package's typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc over

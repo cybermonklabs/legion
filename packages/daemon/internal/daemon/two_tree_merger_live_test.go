@@ -168,7 +168,7 @@ func (r *lateCompletionLive) mergerCompletesLate() {
 	if !repeat.isError || repeated.Attrs["status"] != float64(http.StatusConflict) || repeated.Attrs["code"] != "HANDOFF_ALREADY_RECORDED" {
 		t.Fatalf("merger-receipt-repeat-fence: %s, tool %+v", answeredLine(repeated), repeat)
 	}
-	r.run.Run(r.toolTree(claim.RoleMerger), "jj", "new", "-r", r.unpushedCommit)
+	r.workspaceJJ("new", "-r", r.testerCommit)
 	other, otherAt := r.repeatCompletion(claim.RoleMerger, "report a merger completion at another commit after its step ended", map[string]any{"op": "handoff_complete", "summary": "An operator task is not a new merge run."})
 	refused := r.settledAnswer("the merger's completion at another commit", otherAt, r.token(claim.RoleMerger))
 	if !other.isError || refused.Attrs["status"] != float64(http.StatusConflict) || refused.Attrs["code"] != "HANDOFF_NOT_CURRENT_PHASE" {

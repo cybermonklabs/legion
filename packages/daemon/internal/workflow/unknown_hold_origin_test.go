@@ -158,13 +158,9 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 	assertLegacyHold(t, pool, stopped, record.Hold{Reason: record.HoldTaskStopped}, phase.Held, record.TaskStopped, true)
 
-	// A rollback runs the ways back newest first: the claim suspension removal's, which puts back
-	// the columns the idle pod release's way back constrains, the release with no idle pod release's,
-	// which makes again the tables it dropped that an older way back rewrites (pod_resumes), the
-	// generation bounds', which puts back the step runs' check on step_starts, the legacy reviewer
-	// runs', which deletes its version row alone, then those of the owner of a wait on open children
-	// and of the waits on step runs, which go back before the step runs do, then the step runs'.
-	wayBacks := []int{claimSuspensionRemovedMigration, idleReleaseRemovedMigration, generationBoundsMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
+	// Each way back restores the schema its predecessor needs before that predecessor runs.
+	wayBacks := []int{claimSuspensionRemovedMigration, idleReleaseRemovedMigration, noRoundCountMigration, signOffTimeMigration,
+		generationBoundsMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
 	for _, version := range wayBacks {
 		wayBack, err := migrations.WayBack(version)
 		if err != nil {
@@ -187,7 +183,7 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 
 	if applied, err := st.Migrate(t.Context()); err != nil || applied != len(wayBacks) {
-		t.Fatalf("the roll forward = %d migrations, %v; want the %d the ways back re-armed: the step runs, the waits on step runs, the owner of a wait on open children, the legacy reviewer runs, the generation bounds, the release with no idle pod release and the claim suspension removal again",
+		t.Fatalf("the roll forward = %d migrations, %v; want the %d the ways back re-armed",
 			applied, err, len(wayBacks))
 	}
 	for _, key := range keys {
@@ -305,13 +301,13 @@ func TestTheUnknownOriginOfALegacyHoldLivesAsLongAsItsHold(t *testing.T) {
 // step runs that a declared wait and an issue's wait on its open children stand on
 // (20261208231848_step_run_waits.up.sql, 20261209072212_children_wait_owner.up.sql): a rollback runs
 // their ways back, newest first, before the step runs'. idleReleaseRemovedMigration
-// (20261218150000_idle_release_removed.up.sql) has a way back that makes again the table the step
+// (20261221101034_idle_release_removed.up.sql) has a way back that makes again the table the step
 // run waits' way back rewrites, and constrains claims.suspended_by, which
-// claimSuspensionRemovedMigration (20261218151500_claim_suspension_removed.up.sql) drops and its way
+// claimSuspensionRemovedMigration (20261221101037_claim_suspension_removed.up.sql) drops and its way
 // back puts back, so that one runs first.
 const (
 	stepRunWaitsMigration           = 20261208231848
 	childrenWaitOwnerMigration      = 20261209072212
-	idleReleaseRemovedMigration     = 20261218150000
-	claimSuspensionRemovedMigration = 20261218151500
+	idleReleaseRemovedMigration     = 20261221101034
+	claimSuspensionRemovedMigration = 20261221101037
 )

@@ -18,7 +18,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -29,9 +28,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -48,6 +44,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -101,9 +98,8 @@ type fleetRig struct {
 	// hold mark of its own, as the orphan sweep's goroutine has in production
 	// (pg.Worker(s.supervisor.ctx, pg.ClassSupervise)), so the pool refuses one of those calls a
 	// second connection while another holds one (poolguard.ErrNestedAcquire). It is the mark of one
-	// sequential flow: a goroutine a test starts beside it takes worker() instead. On an unmarked
-	// context the pool refuses nothing, and a rig built on one passes whatever its calls do
-	// (TestTheFleetRigsGuardRefusesASecondConnectionOfItsOwnContext).
+	// sequential flow. On an unmarked context the pool refuses nothing, and a rig built on one
+	// passes whatever its calls do.
 	ctx     context.Context
 	s       *supervision
 	sup     *supervisor
@@ -114,7 +110,7 @@ type fleetRig struct {
 	grants  *credential.Grants
 	// api is the daemon's own HTTP handler over the same store: the completion route under test.
 	api http.Handler
-	// handoffs is the Dispatch that route reads a completion's handoff record back from.
+	// handoffs is the Dispatch to which the completion route writes the worker's report.
 	handoffs *fleetHandoffs
 	tokens   map[fleetClaim]claim.Token
 	// workers is the connection each claim's agent is reached over, which records every prompt
@@ -123,9 +119,52 @@ type fleetRig struct {
 	pods    map[string]string
 	// noPod is every issue whose claims a sweep reads as recording no pod (podless).
 	noPod map[string]bool
+	// wire is what the rig set on its supervisor's Deps before any machine was made
+	// (newWiredFleetRig), nil for none; a restart sets it again on the supervisor it builds.
+	wire fleetWiring
+}
+
+// fleetWiring sets a dependency of the daemon's on a fleet rig's supervisor before the rig
+// restores its claims. A machine takes its Deps when it is made (supervise.NewMachine), so a
+// dependency set after the rig is built reaches none of its machines.
+type fleetWiring func(sup *supervisor)
+
+// adoptingWithNoBackgroundRead wires two of the three dependencies the daemon gives its supervisor
+// for the working copy an issue's roles share (daemon_supervision.go): an App identity per role,
+// under which a phase task's send adopts that working copy first (supervise's adopts), and the
+// daemon's own answer to which claim of an issue is in a turn (claimInTurn), which holds such a
+// send while another role works there. The identity stands in for the one adoptIdentity mints,
+// named for the role's App, as newIssueRig's is.
+//
+// It leaves out the third, the background read (claimBackgroundWork), for a rig whose agents send
+// no activity report (adoption_builders_test.go's adoptionRig): there a claim whose turn has just
+// ended reads as owed its report, which holds the next phase task for the grace a turn's end gets
+// (turnEndReportGrace), and nothing in that rig decides the task again after the grace.
+func adoptingWithNoBackgroundRead(sup *supervisor) {
+	sup.deps.Identity = func(_ context.Context, role claim.Role, _ string) (runtime.GitIdentity, error) {
+		return runtime.GitIdentity{Name: "legion-" + string(role) + "[bot]", Email: string(role) + "@example.invalid"}, nil
+	}
+	sup.deps.IssueInTurn = sup.claimInTurn
+}
+
+// adoptingAsTheDaemonDoes wires all three as daemon.go does: adoptingWithNoBackgroundRead's two,
+// and the background read (claimBackgroundWork) over each launch's report in the store the
+// supervisor was built over (Deps.ClaimActivity, store.Store.ClaimActivity). A restart's wiring
+// reads the store of the supervisor that restart builds.
+func adoptingAsTheDaemonDoes(sup *supervisor) {
+	adoptingWithNoBackgroundRead(sup)
+	sup.deps.ClaimActivity = sup.store.ClaimActivity
+	sup.deps.IssueBackgroundWork = sup.claimBackgroundWork
 }
 
 func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
+	t.Helper()
+	return newWiredFleetRig(t, nil, issues...)
+}
+
+// newWiredFleetRig is newFleetRig with wire set on the supervisor's Deps before the seeded claims
+// are restored, nil for nothing.
+func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fleetRig {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -207,11 +246,12 @@ func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 		runtime: rt, supervisor: sup,
 		refreshGate: supervise.NewRefreshGate(0),
 	}
-	engine := workflow.New(records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	rig.api = api.NewServer("127.0.0.1", 0, api.Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: sup, Project: podUpdateProject, DispatchProject: "LEGION", PluginRelaunchable: true,
-		Pool: pool, Handlers: []intake.Handler{engine}, Record: records, Grants: rig.grants, Log: quietLogger(),
+		Pool: pool, Handlers: []intake.Handler{engine}, Completions: completionRunner(pool, engine), Record: records,
+		Grants: rig.grants, Log: quietLogger(),
 		Dispatch: rig.handoffs,
 	}).Handler
 	return rig
@@ -235,80 +275,21 @@ func (r *fleetRig) driftsBy(issue string, reasons ...runtime.DriftReason) {
 	}
 }
 
-// tick is one synchronous full update walk over every claim the store holds (reconcilePodUpdates),
-// which is what the daemon's scheduler puts to the round. The claims of an issue podless says
-// records no pod are read with none, as every walk between a suspension and the next launch reads
-// them (supervise's
-// letGo).
+// tick runs a full scheduler walk over all claims and waits for its operations.
 func (r *fleetRig) tick() {
 	r.t.Helper()
-	claims, err := r.sup.EveryClaimOfProject(r.ctx)
-	if err != nil {
-		r.t.Fatalf("read the claims for the sweep: %v", err)
-	}
-	for i := range claims {
-		if r.noPod[claims[i].Issue] {
-			claims[i].Locator = nil
+	r.s.walkFrom(r.ctx, func() []supervise.Claim {
+		claims, err := r.sup.EveryClaimOfProject(r.ctx)
+		if err != nil {
+			r.t.Fatalf("read the claims for the sweep: %v", err)
 		}
-	}
-	r.s.reconcilePodUpdates(r.ctx, claims)
-}
-
-// worker is the context of a goroutine a test starts beside the rig's own calls — a machine's
-// Handle while the runtime holds its Resume — with a hold mark of its own
-// (pg.Worker), as each of production's goroutines takes. On r.ctx the two would
-// share one mark: the goroutine's transaction would set it, and the pool would refuse the rig's
-// next read a connection the read does not hold (poolguard.ErrNestedAcquire).
-func (r *fleetRig) worker() context.Context {
-	return pg.Worker(r.ctx, pg.ClassSupervise)
-}
-
-// The fleet rig's own context carries a hold mark, so the pool refuses a second connection to a
-// caller that already holds one of its connections: a goroutine a test starts on r.ctx rather
-// than on worker() collides with the rig's own reads, as #5396's pod-update tests did. On the
-// unmarked context this rig used to run on, the pool refused nothing and no test of it could
-// catch that. Here a planted holder takes a connection on the rig's context, and the rig's own
-// read must be refused; so must a read on the restarted supervisor's context, which every
-// machine's goroutine would run on with no Deps.Worker (Machine.worker). The same read on
-// worker(), and on the context Deps.Worker gives a machine's goroutine, is allowed.
-func TestTheFleetRigsGuardRefusesASecondConnectionOfItsOwnContext(t *testing.T) {
-	t.Parallel()
-	// A restart builds its supervisor on the rig's own mark and copies the first one's Deps.
-	rig := newFleetRig(t, limitIssue(1, "LEGION-1")).restart()
-	held := make(chan struct{})
-	release := make(chan struct{})
-	defer close(release)
-	go func() {
-		// A holder of the rig's own mark: the transaction holds a connection until release.
-		_ = store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-			close(held)
-			<-release
-			return nil
-		})
-	}()
-	// The mark is set when the transaction takes its connection, before the body this waits for.
-	<-held
-
-	for _, shared := range []struct {
-		what string
-		ctx  context.Context
-	}{{"the rig's own read", rig.ctx}, {"a read on the restarted supervisor's context, a machine goroutine's with no Deps.Worker", rig.sup.ctx}} {
-		if _, err := rig.pool.Exec(shared.ctx, "select 1"); !errors.Is(err, poolguard.ErrNestedAcquire) {
-			t.Fatalf("%s while the planted holder holds a connection = %v, want %v: that context carries no hold mark, so no test of this rig can catch a goroutine that shares it",
-				shared.what, err, poolguard.ErrNestedAcquire)
+		for i := range claims {
+			if r.noPod[claims[i].Issue] {
+				claims[i].Locator = nil
+			}
 		}
-	}
-	if rig.sup.deps.Worker == nil {
-		t.Fatal("the restarted supervisor sets no Deps.Worker, so each goroutine a machine starts shares the rig's mark")
-	}
-	for _, own := range []struct {
-		what string
-		ctx  context.Context
-	}{{"a read on a goroutine's own mark (worker)", rig.worker()}, {"a read on a machine goroutine's mark (Deps.Worker)", rig.sup.deps.Worker(rig.sup.ctx)}} {
-		if _, err := rig.pool.Exec(own.ctx, "select 1"); err != nil {
-			t.Fatalf("%s while the holder holds one = %v, want it allowed: each goroutine's mark is its own", own.what, err)
-		}
-	}
+		return claims
+	})
 }
 
 // podless makes every later sweep read the claims of issue as recording no pod, which is what a
@@ -357,11 +338,12 @@ func (r *fleetRig) restart() *fleetRig {
 		cfg: r.s.cfg, log: quietLogger(), plan: r.s.plan, runtime: rt, supervisor: sup,
 		refreshGate: supervise.NewRefreshGate(0),
 	}
-	engine := workflow.New(r.records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(r.records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	next.api = api.NewServer("127.0.0.1", 0, api.Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: sup, Project: podUpdateProject, DispatchProject: "LEGION", PluginRelaunchable: true,
-		Pool: r.pool, Handlers: []intake.Handler{engine}, Record: r.records, Grants: next.grants, Log: quietLogger(),
+		Pool: r.pool, Handlers: []intake.Handler{engine}, Completions: completionRunner(r.pool, engine), Record: r.records,
+		Grants: next.grants, Log: quietLogger(),
 		Dispatch: next.handoffs,
 	}).Handler
 	return next
@@ -456,9 +438,10 @@ func (r *fleetRig) prompts(issue string, role claim.Role) []fake.Prompt {
 	return r.workers[r.token(issue, role)].Prompts()
 }
 
-// fleetHandoffs is the Dispatch the completion route reads a handoff record back from: the
-// records the rig's workers wrote with `dispatch handoff-write`, by id. Nothing else of Dispatch
-// is reached in a round, so every other read answers nothing.
+// fleetHandoffs is the Dispatch the completion route writes a handoff record to: the records the
+// daemon wrote for the rig's workers' completions, by key, a write under a key it holds answering
+// that key's record. Nothing else of Dispatch is reached in a round, so every other read answers
+// nothing.
 type fleetHandoffs struct {
 	noArtifacts
 	mu       sync.Mutex
@@ -468,25 +451,21 @@ type fleetHandoffs struct {
 	t testing.TB
 }
 
-// write is one worker writing version 1 of its phase's handoff under its own session, and
-// answers the record's id. A second write of the same phase by the same session is the same
-// record, as a worker that completes twice names the one record it wrote.
-func (d *fleetHandoffs) write(issue, word, session string) string {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	id := fmt.Sprintf("handoff-%s-%s-v1", issue, word)
-	d.handoffs[id] = dispatch.Handoff{ID: id, IssueKey: issue, Phase: word, Version: 1,
-		Author: dispatch.HandoffAuthor{Kind: "session", ID: session}}
-	return id
+// report is the handoff report of word one worker's completion carries, the same for each
+// completion of that phase by that session, as a worker that completes twice sends one report.
+func (d *fleetHandoffs) report(word, session string) string {
+	return fmt.Sprintf(`{"phase":%q,"session":%q}`, word, session)
 }
 
-func (d *fleetHandoffs) Handoff(_ context.Context, id string) (dispatch.Handoff, error) {
+func (d *fleetHandoffs) WriteHandoff(_ context.Context, write dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	handoff, ok := d.handoffs[id]
-	if !ok {
-		return dispatch.Handoff{}, &dispatch.Error{Status: http.StatusNotFound, Code: "HANDOFF_NOT_FOUND"}
+	if handoff, ok := d.handoffs[write.Key]; ok {
+		return handoff, nil
 	}
+	handoff := dispatch.Handoff{ID: fmt.Sprintf("handoff-%s-%s-v%d", write.Issue, write.Phase, len(d.handoffs)+1), IssueKey: write.Issue, Phase: write.Phase,
+		Version: 1, Author: dispatch.HandoffAuthor{Kind: "session", ID: write.Session}}
+	d.handoffs[write.Key] = handoff
 	return handoff, nil
 }
 
@@ -554,10 +533,9 @@ func (d *fleetHandoffs) Approval(context.Context, string) (dispatch.Approval, er
 }
 
 // complete is one worker's phase completion through the daemon's own route, with a grant minted
-// for its claim as the grants route mints one. A phase that ends with a handoff record has one
-// written on the Dispatch issue first, under the claim's own session, as the worker's
-// `dispatch handoff-write` writes it, and the completion names that record. It returns the status
-// and the body.
+// for its claim as the grants route mints one. A phase that ends with a handoff record carries the
+// worker's report, which the daemon writes on the Dispatch issue under the claim's own session. It
+// returns the status and the body.
 func (r *fleetRig) complete(issue string, role claim.Role, summary string) (int, string) {
 	r.t.Helper()
 	c := r.claimOf(issue, role)
@@ -574,7 +552,7 @@ func (r *fleetRig) complete(issue string, role claim.Role, summary string) (int,
 		r.t.Fatalf("%s stands at %s, whose handoff is not the %s's: this rig completes a phase its worker writes the handoff of", issue, stood.Phase, role)
 	}
 	body, err := json.Marshal(api.HandoffCompleteRequest{GrantID: grant.ID, Summary: summary,
-		HandoffID: r.handoffs.write(issue, word, c.Session), HandoffVersion: 1})
+		Report: r.handoffs.report(word, c.Session)})
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -826,4 +804,106 @@ func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 		t.Fatalf("%s after the completion the round let through = %s, want its phase moved on to implementing", fleetIssueB, got.Phase)
 	}
 	rig.assertNoRootLeftTheWorkflow(fleetIssueB)
+}
+
+// An update round's asks adopt nothing, so none of them waits on another role's turn or moves the
+// working copy under one. Every role of an issue works one jj workspace, and a task that adopts it
+// snapshots that workspace and then runs `jj metaedit --update-author` or `jj new` on its `@`
+// under whoever is working there, so the daemon adopts only for a task that names a phase and
+// holds such a task while another claim of the issue is in a turn (supervise's adopts
+// and sendPending). A round's ask is no task at all: the sweep publishes it to each role's own
+// Envoy topic (askRound, record.UpdateAsk), so it queues nothing on a claim, prompts no process
+// and adopts nothing, whoever is in a turn. So with the implementer in the turn of its own phase
+// task, the architect and the planner record the round and are sent nothing, and the end of the
+// implementer's turn queues nothing for the round either, with no adoption beyond the one its
+// phase task made.
+//
+// The releases those projects' daemons ran, from before cybermonklabs/legion#2539, adopted before
+// every send and held none, which is the shape OSSV-343, OSSV-388, OSSV-400, BET-846 and
+// LINUX-1498 each recorded: a round opened while the implementer was mid-turn, and the other
+// roles' asks adopted the working copy under that turn (dispatch://INFRA-2695). The rig is wired
+// as the daemon wires its supervisor (adoptingAsTheDaemonDoes), so who is in a turn is the
+// daemon's own answer (claimInTurn), read from the machines the round posts to, and so is which
+// claim's background work holds a phase task (claimBackgroundWork), read from the rig's store. No
+// role has reported background work or taken a turn when the implementer's task goes, so that read
+// holds nothing, and no task follows the implementer's turn for the grace its end gets to hold.
+func TestPodUpdateTheRoundsAsksAdoptNothingWhileTheImplementerIsInATurn(t *testing.T) {
+	t.Parallel()
+	rig := newWiredFleetRig(t, adoptingAsTheDaemonDoes,
+		fleetIssue{key: fleetIssueA, phase: phase.Implementing, pod: fleetPodA,
+			roles: []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer}},
+	)
+	implementer := rig.token(fleetIssueA, claim.RoleImplementer)
+	others := []claim.Role{claim.RoleArchitect, claim.RolePlanner}
+
+	// The implementer is in the turn of its own phase task, as it is while it writes the plan's
+	// work. That task adopts the working copy under the implementer's App, and it is the one task
+	// here that may: no other claim of the issue was in a turn when it went. It is handed to the
+	// machine directly as setup, since the rig runs no outbox; what the test checks, the round's
+	// asks, the real sweep builds.
+	const phaseTask = "outbox:1"
+	rig.handle(fleetIssueA, claim.RoleImplementer, supervise.RequestDeliver{Claim: implementer,
+		Task: "implement the plan", ID: phaseTask, Phase: phase.Implementing, Generation: 1})
+	rig.sent(fleetIssueA, claim.RoleImplementer)
+	rig.handle(fleetIssueA, claim.RoleImplementer, supervise.StreamTurnStart{Claim: implementer})
+	if c := rig.claimOf(fleetIssueA, claim.RoleImplementer); c.State != supervise.StateWorking {
+		t.Fatalf("the implementer is %s once its turn started, want working", c.State)
+	}
+	own := adoptionsOf(rig.rt, implementer)
+	if len(own) != 1 || own[0] != "legion-implementer[bot]" {
+		t.Fatalf("the implementer's phase task adopted the working copy as %v, want once, as the implementer's App", own)
+	}
+
+	// One template change drifts the issue's pod, and the tick opens its round.
+	rig.drifts(fleetIssueA, fleetDrift)
+	rig.tick()
+	round := rig.round(fleetIssueA)
+
+	// The architect and the planner record the round, and the round queues nothing on either:
+	// its ask is a message on each role's own topic, not a task.
+	for _, role := range others {
+		c := rig.awaitRound(fleetIssueA, role)
+		if c.Pending != nil {
+			t.Fatalf("%s's %s holds %+v once its round opened, want nothing queued for the round", fleetIssueA, role, c.Pending)
+		}
+		if prompts := rig.prompts(fleetIssueA, role); len(prompts) != 0 {
+			t.Errorf("%s's %s was prompted %+v once its round opened, want no prompt: the round's ask is no task", fleetIssueA, role, prompts)
+		}
+		if made := adoptionsOf(rig.rt, rig.token(fleetIssueA, role)); len(made) != 0 {
+			t.Errorf("%s's %s adopted the working copy as %v while the implementer was in a turn; the round's ask adopts nothing",
+				fleetIssueA, role, made)
+		}
+	}
+
+	// The implementer records the round and keeps its own phase task.
+	testwait.Eventually(t, "the implementer to be in the round of "+fleetIssueA, func() bool {
+		return rig.claimOf(fleetIssueA, claim.RoleImplementer).UpdateRound == round
+	})
+	if c := rig.claimOf(fleetIssueA, claim.RoleImplementer); c.Pending == nil || c.Pending.ID != phaseTask {
+		t.Fatalf("the implementer in its turn holds %+v once its round opened, want its own phase task", c.Pending)
+	}
+
+	// The turn ends as Oh My Pi reports it, through the inbox the worker's stream feeds: the
+	// agent_end, which the daemon tells the issue's other claims of (wakeIssue), and behind it the
+	// result of the prompt whose turn it was, which retires the phase task. Nothing of the round
+	// takes the slot that frees.
+	rig.sup.post(implementer, supervise.StreamTurnEnd{Claim: implementer})
+	rig.sup.post(implementer, supervise.StreamPromptResult{Claim: implementer, DeliveryID: phaseTask, AgentInvoked: true})
+	testwait.Eventually(t, "the implementer's phase task to retire with its turn", func() bool {
+		c := rig.claimOf(fleetIssueA, claim.RoleImplementer)
+		return c.Pending == nil && c.State != supervise.StateWorking
+	})
+	if prompts := rig.prompts(fleetIssueA, claim.RoleImplementer); len(prompts) != 1 || prompts[0].DeliveryID != phaseTask {
+		t.Errorf("the implementer was prompted %+v by the end of its turn, want its phase task alone", prompts)
+	}
+	if made := adoptionsOf(rig.rt, implementer); len(made) != 1 {
+		t.Errorf("the implementer adopted the working copy as %v by the end of its turn, want only the one adoption its phase task made",
+			made)
+	}
+	for _, role := range others {
+		if made := adoptionsOf(rig.rt, rig.token(fleetIssueA, role)); len(made) != 0 {
+			t.Errorf("%s's %s adopted the working copy as %v by the end of the implementer's turn; the round's ask adopts nothing",
+				fleetIssueA, role, made)
+		}
+	}
 }

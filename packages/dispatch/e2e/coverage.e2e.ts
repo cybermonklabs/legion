@@ -142,8 +142,7 @@ async function specTabDrawn(page: Page): Promise<void> {
 
 // SLOW(>=2s): one sign-in, three documents seeded and the coverage read polled until it counts
 // them, one load of the Spec tab with its editor built, and one read of what references a block.
-// @pr: The coverage surface's own row: the Spec tab draws each requirement's words once, and each requirement's block carries its own gaps and Referenced by list.
-test("the Spec tab draws each requirement's words once, each block with its own gaps, and a served block's Referenced by list @pr", async ({
+test("the Spec tab draws each requirement's words once, each block with its own gaps, and a served block's Referenced by list", async ({
   browser,
 }) => {
   const { issue } = await seedIssue();

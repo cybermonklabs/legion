@@ -83,6 +83,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The variables the script hands the driver beyond the ones role-profile-kind.sh hands its own.
@@ -178,7 +179,8 @@ type upgradeRun struct {
 	project, ptoken, stateDir, issue, ask string
 	implementer, controller               claim.Token
 	instructions, operatorTokenFile       string
-	envoyTokenFile, dispatchTokenFile     string
+	envoyTokenFile                        string
+	broker                                kindBroker
 	apiSocket, streamSocket               *os.File
 	apiPort, streamPort                   int
 	cfg                                   config.Config
@@ -328,7 +330,7 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 	r.tools = &roleProfileRun{t: t, runtime: "kubernetes", evidence: r.evidence, work: r.work, host: r.host, bind: r.bind, envoyToken: envoyToken}
 	r.operatorTokenFile = r.tools.secretFile("operator-token", testOperatorToken)
 	r.envoyTokenFile = r.tools.secretFile("envoy-token", envoyToken)
-	r.dispatchTokenFile = r.tools.secretFile("dispatch-token", "automatic-upgrade-dispatch-"+upgradeHex(t, 8))
+	r.broker = kindBrokerFromEnv(t)
 	r.instructions = filepath.Join(r.work, "instructions.md")
 	writeProofFile(t, r.instructions, "Automatic upgrade proof: these are the deployment's instructions.\n")
 	r.report = upgradeReport{Control: r.control, Project: r.project, Issue: r.issue, Implementer: string(r.implementer), Ask: r.ask,
@@ -491,7 +493,7 @@ func (r *upgradeRun) boot(s *upgradeStep, image string) {
 		Dir: dir, Project: r.project, StateDir: r.stateDir, DSN: r.dsn, Bind: r.bind, AdvertiseHost: r.host,
 		Port: r.apiPort, WorkerStreamPort: r.streamPort, DaemonURL: "http://" + net.JoinHostPort(r.host, strconv.Itoa(r.apiPort)),
 		EnvoyURL: r.listener, DispatchURL: r.front.url, NatsURLs: []string{r.natsURL},
-		EnvoyTokenFile: r.envoyTokenFile, OperatorTokenFile: r.operatorTokenFile, DispatchFile: r.dispatchTokenFile,
+		EnvoyTokenFile: r.envoyTokenFile, OperatorTokenFile: r.operatorTokenFile, Broker: r.broker,
 		Instructions: r.instructions, Image: image, Kubeconfig: r.kubeconfig, Context: r.kubeContext,
 		RouteConfigMap: upgradeRouteConfigMap, GitBaseURL: r.origin.base, GitCAFile: r.origin.caFile,
 	})
@@ -525,7 +527,7 @@ func (r *upgradeRun) seed(s *upgradeStep) {
 	r.board.show(r.issue, workflow.PhaseStatus(phase.Implementing))
 	r.board.approve(artifact, 1, 1)
 	records := record.NewStore()
-	engine := workflow.New(records, engineConfig(r.cfg, "", nil), quietLogger())
+	engine := workflow.New(records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
 	proof := &liveProof{t: t, cfg: r.cfg, board: r.board, st: r.st, records: records, project: r.ptoken}
 	head := r.origin.head(r.origin.branch)
 	issue := record.Issue{
@@ -709,7 +711,9 @@ func (r *upgradeRun) upgrade(s *upgradeStep) {
 // asks a fresh session of the implementer, which leaves its session behind, in that pod.
 func (r *upgradeRun) stands(s *upgradeStep) {
 	began := time.Now()
-	for time.Since(began) < upgradeStand {
+	// Each read is one of the daemon's ticks apart, and the stand ends once upgradeStand has passed
+	// with every read holding; a read that does not hold fails the step at once.
+	if !testwait.Holds(upgradeStand+upgradeTick, upgradeTick, func() bool {
 		r.noRound(s)
 		pods := r.livePods(s)
 		if len(pods) != 1 || pods[0].UID != r.pod1.UID || !slices.Contains(pods[0].Images, r.images[0]) {
@@ -721,7 +725,9 @@ func (r *upgradeRun) stands(s *upgradeStep) {
 			s.fail("%s after the upgrade the daemon lists the implementer %s, where it stays in its pod",
 				time.Since(began).Round(time.Second), upgradeClaimLine(listed))
 		}
-		time.Sleep(upgradeTick)
+		return time.Since(began) >= upgradeStand
+	}) {
+		s.fail("the stand of %s after the upgrade did not end within %s", upgradeStand, upgradeStand+upgradeTick)
 	}
 	if session, _ := r.listed(r.implementer)["session"].(string); session != r.session {
 		s.fail("the daemon lists the implementer's session %q after the upgrade, where it was %q", session, r.session)
@@ -819,7 +825,7 @@ func (r *upgradeRun) nameSecondImplementer(s *upgradeStep) claim.Agent {
 	}
 	fact := intake.PlanGiven{Issue: r.issue, Generation: r.generation, Plan: given, GivenBy: owner, Held: intake.HeldPlanOf(r.upgradePlan(1))}
 	id := fmt.Sprintf("plan:%s:%d:%s:%d", r.issue, r.generation, given.ArtifactID, given.Version)
-	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger())
+	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
 	result, err := intake.ApplyFact(context.Background(), r.st.Pool(), "api", id, fact, engine)
 	if err != nil || result.Refusal != nil {
 		s.fail("give version %d of the plan, which names %s: %+v (%v)", given.Version, agent, result.Refusal, err)

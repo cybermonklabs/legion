@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -21,14 +20,12 @@ import (
 // it is logged, and the notices it would have released still go on their schedule.
 const readyReleaseTimeout = 30 * time.Second
 
-// sweptFact is one fact a sweep of supervision read, the id it is applied under, and the claim it
-// was read off, whose silence deadline retries a fact that did not land (tellSilentPhaseWorkers).
-// It is held here, beside the two that use it, because the sweep that mints them and
-// applySweepFacts are both this package's (silence.go's tellSilentPhaseWorkers).
+// sweptFact is one fact a sweep of supervision read and the id it is applied under. It is held
+// here, beside the two that use it, because the sweep that mints them and applySweepFacts are
+// both this package's (silence.go's tellSilentPhaseWorkers).
 type sweptFact struct {
-	ID    string
-	Fact  intake.Fact
-	token claim.Token
+	ID   string
+	Fact intake.Fact
 }
 
 // applySweepFacts applies each fact of one sweep of supervision that this daemon has not
@@ -49,45 +46,34 @@ type sweptFact struct {
 // one only to be told the fact was applied already.
 //
 // A failure of that read takes the whole sweep down with it, no fact of it applied, so it is
-// logged here in the register the failure of one apply below is logged in.
-//
-// It answers the id of each fact that did not land: every fact where that read failed, each apply
-// that failed, and each fact its handler left unspent (intake.Result.Unspent). Its caller retries
-// the claim of each a minute later (tellSilentPhaseWorkers, wakeDueSilences), which is the retry
-// the handlers are written for. The error is the first failure.
-func (w *workflowRuntime) applySweepFacts(ctx context.Context, facts []sweptFact) (map[string]bool, error) {
+// logged here in the register the failure of one apply below is logged in: its caller discards
+// the error (tellSilentPhaseWorkers) on the strength of every failure being logged where it
+// failed, and a sweep that vanished without a line would make that false.
+func (w *workflowRuntime) applySweepFacts(ctx context.Context, facts []sweptFact) error {
 	ids := make([]string, 0, len(facts))
 	for _, fact := range facts {
 		ids = append(ids, fact.ID)
 	}
-	unlanded := map[string]bool{}
 	applied, err := intake.Applied(ctx, w.pool, terminalSource, ids)
 	if err != nil {
-		w.log.Warn("the workflow could not read which facts of a sweep of supervision are applied already; none of the sweep is applied, and each is read again at its retry",
+		w.log.Warn("the workflow could not read which facts of a sweep of supervision are applied already; none of the sweep is applied and it is read again at the next sweep",
 			"facts", len(facts), "error", err)
-		for _, id := range ids {
-			unlanded[id] = true
-		}
-		return unlanded, err
+		return err
 	}
 	var first error
 	for _, fact := range facts {
 		if applied[fact.ID] {
 			continue
 		}
-		result, err := intake.ApplyFact(ctx, w.pool, terminalSource, fact.ID, fact.Fact, w.handlers...)
-		if err != nil {
-			w.log.Warn("the workflow could not apply a fact a sweep of supervision read; it is read again at its retry",
+		if _, err := intake.ApplyFact(ctx, w.pool, terminalSource, fact.ID, fact.Fact, w.handlers...); err != nil {
+			w.log.Warn("the workflow could not apply a fact a sweep of supervision read; it is read again at the next sweep",
 				"id", fact.ID, "error", err)
 			if first == nil {
 				first = err
 			}
 		}
-		if err != nil || result.Unspent {
-			unlanded[fact.ID] = true
-		}
 	}
-	return unlanded, first
+	return first
 }
 
 // openRuns is, for each of issues that holds one, every run of a step that started and has not

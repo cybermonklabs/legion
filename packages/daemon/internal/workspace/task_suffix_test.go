@@ -20,9 +20,6 @@ var besideWorkingCopies = map[string]bool{
 	"removingSuffix": true,
 	// The file whose flock is a task's working copy's lock, beside it (lockTaskCopy).
 	"taskCopyLockSuffix": true,
-	// The file whose flock is an agent session's lease on its copies, after the name of its copy
-	// of the issue's own branch (sessionLease).
-	"sessionLeaseSuffix": true,
 	// The temporary directory a repository is filled in, beside it: the repository cache's feed or
 	// an issue pod's clone (stageBeside in fetch.go), where no working copy is.
 	"cloneSuffix": false,

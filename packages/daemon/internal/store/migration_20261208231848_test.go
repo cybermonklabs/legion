@@ -25,7 +25,7 @@ func TestStoredRunWaitMigrationRollsBackTimersAndPreservesQueuedWakeWork(t *test
 		t.Fatal(err)
 	}
 	// A rollback runs the way back of each later migration first, newest first: that of
-	// 20261218150000 makes again the pod_resumes this way back rewrites.
+	// 20261221101034 makes again the pod_resumes this way back rewrites.
 	runTheWaysBack(t, openWayBackConn(t, st), version, 0, "LEGION")
 	back := wayBackOf(t, version, "stored-run waits")
 	for range 2 {

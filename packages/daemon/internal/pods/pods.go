@@ -134,15 +134,13 @@ type IdleRoot struct {
 
 // StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
 // because the issue's pod was built before the deployment defined its role (the outbox's
-// roleWaitsForItsPod), or because its role runs `legion working-copy` and a daemon whose pods'
-// `legion` cannot run it made the pod (workingCopyWaitsForItsPod), and operators read it there.
+// roleWaitsForItsPod), and operators read it there.
 // Every daemon reader of the wait tests the row's awaits_pod_since column (StartWaitsForPodSQL),
 // never this text.
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 
 // StartWaitsForPodSQL is the predicate of a start that waits for the issue's pod, built before the
-// deployment defined its role or, for a start whose role runs `legion working-copy`, by a daemon
-// whose pods' `legion` cannot run it (StartWaitsForPodPrefix), over row, an SQL name of the outbox
+// deployment defined its role (StartWaitsForPodPrefix), over row, an SQL name of the outbox
 // row: a supervise start whose awaits_pod_since is set. record.Store.RetryOutbox sets that column
 // when a try of the row ends in a wait for the pod (runtime.ErrAwaitsPodUpdate) and clears it at
 // every other end of a try, and every write that resets the row's attempt clears it too, so the
@@ -240,6 +238,9 @@ type RunningRow struct {
 	At            int    `json:"at"`
 	OfAnotherRole bool   `json:"of_another_role"`
 	Lead          string `json:"lead"`
+	// AgentWaitEffect is plan_tasks.agent_wait_effect: positive where the workflow core owns the
+	// task's wait for its agent (the id of its await-agent effect), zero for a legacy wait or none.
+	AgentWaitEffect int64 `json:"agent_wait_effect"`
 }
 
 // RunningColumn is the one read of an issue's running steps from its plan rows: an SQL expression
@@ -248,16 +249,20 @@ type RunningRow struct {
 // issue's pod (store.readIdleView, PodKeepOf): the store and record
 // import neither each other, and both import this package. It is NULL where the run has no plan
 // rows (issue_plans holds none at its generation), and otherwise a JSON array of one RunningRow
-// for each step of each task of the run in the state running or held whose step's start was
-// delivered (plan_tasks.step_wait is empty), standing at a step its plan rows hold, at its retro
-// or at its merge, in task id order and then in place order: at a step, the step at the task's
-// place and each step the plan joins to it, those whose report the join has taken left out
-// (plan_tasks.join_reported). A held task stands at its place as the running task of a held issue
-// does, and its row says it is held. A step that waits for its agent is in no row, and neither is
-// a task at no act, waiting, stopped, done or left, or a task whose every step at its place has
-// reported. DecodeRunning reads it.
+// for each step of each task of the run in the state running or held whose step does not wait
+// (plan_tasks.step_wait is empty: no wait for its join, its agent or its attestation, which says
+// nothing of whether its start was delivered; a start the workflow core owes and has not delivered
+// yet is read), standing at a step its plan rows hold, at its retro or at its merge, in task id
+// order and then in place order: at a step, the step at the task's place and each step the plan
+// joins to it, those whose report the join has taken left out (plan_tasks.join_reported). The task
+// id order is byte order (COLLATE "C"), whatever the database's collation, the order of the
+// workflow core's copy, whose running agents the loader reads from this (the copy's
+// RunningSnapshot). A held task stands at its place as the running task of a held issue does, and
+// its row says it is held. A step that waits for its agent is in no row, and neither is a task at
+// no act, waiting, stopped, done or left, or a task whose every step at its place has reported.
+// DecodeRunning reads it.
 func RunningColumn(key, generation string) string {
-	return stepsColumn(key, generation, `t.state in ('running', 'held') and t.step_wait = ''`, `t.task`)
+	return stepsColumn(key, generation, `t.state in ('running', 'held') and t.step_wait = ''`, `t.task collate "C"`)
 }
 
 // JoinedReviewColumn is the read of the tasks of an issue's run that stand at a join holding a
@@ -327,7 +332,7 @@ func AgentWaitersColumn(key, generation string) string {
 func stepsColumn(key, generation, which, order string) string {
 	return (`case when exists (select 1 from issue_plans p where p.issue = ` + key + ` and p.generation = ` + generation + `) then ` +
 		`coalesce((with task_steps as materialized (`) +
-		(`select t.issue, t.generation, t.task, t.state, t.running_kind, t.position, t.step_wait_since,
+		(`select t.issue, t.generation, t.task, t.state, t.running_kind, t.position, t.step_wait_since, t.agent_wait_effect,
 			a.role, a.agent_key, a.agent, a.position as at,
 			case when t.running_kind = 'step' then coalesce((select l.role from plan_steps l
 			where l.issue = t.issue and l.generation = t.generation and l.task = t.task and l.position = t.position), '') else '' end as lead
@@ -342,7 +347,7 @@ func stepsColumn(key, generation, which, order string) string {
 			` + AgentRolesCTE("task_steps") + ` `) +
 		(`select json_agg(json_build_object('task', t.task, 'held', t.state = 'held', 'kind', t.running_kind,
 			'position', t.position, 'role', coalesce(t.role, ''), 'key', coalesce(t.agent_key, ''), 'agent', coalesce(t.agent, ''),
-			'at', coalesce(t.at, 0), 'lead', t.lead, 'of_another_role', coalesce(` + OfAnotherRoleSQL("t") +
+			'at', coalesce(t.at, 0), 'lead', t.lead, 'agent_wait_effect', t.agent_wait_effect, 'of_another_role', coalesce(` + OfAnotherRoleSQL("t") +
 			`, false)) order by ` + order + `, t.at)
 			from task_steps t ` + AgentRoleJoinSQL("t") + `), '[]') end`)
 }
@@ -503,9 +508,9 @@ type IdleView struct {
 	// prompt the claim the row names, and for a hook prompt or a phase-ended message the claim the
 	// row names, else its role's own (record.ClaimOrOwn), as the daemon's executor delivers it.
 	// Such a claim comes back only by a start, a delivery or a retry, which brings a pod of its own
-	// (store's idleWaitingRow). A start that waits for the pod, built before its role or unable to
-	// run `legion working-copy` (StartWaitsForPodSQL), is no such delivery either: the pod cannot run
-	// it. The rule reads only whether there is one, so the store reads only that.
+	// (store's idleWaitingRow). A start that waits for the pod, built before its role
+	// (StartWaitsForPodSQL), is no such delivery either: the pod cannot run it. The rule reads only
+	// whether there is one, so the store reads only that.
 	Waiting bool
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in
 	// the outbox: a close's end_session, issue_close or tree_close.

@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/hosttool"
+
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -34,6 +36,8 @@ type reasonRun struct {
 	expect   string
 	contract int
 	version  string
+	// python is the python3 the wrapper and each keeper run (hosttool.Path).
+	python string
 
 	// localEnded is the local wrapper's reasonProcess ended. It is nil in image mode, whose
 	// wrapper runs in another container.
@@ -70,6 +74,11 @@ func TestANewCheckJoinsTheSameChangeProcessLive(t *testing.T) {
 	if len(seen) == 0 {
 		t.Fatal("no replay cases selected")
 	}
+	python, err := hosttool.Path("python3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.python = python
 	r.startWrapper()
 	for _, name := range selected {
 		if !t.Run(name, func(t *testing.T) { newReasonFixture(t, r, name).exercise() }) {
@@ -240,10 +249,17 @@ func (r *reasonRun) startWrapper() {
 		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
 			t.Fatalf("unreadable or non-executable daemon binary %s: %v", binary, err)
 		}
+		// The wrapper and the daemon it starts run tmux by name under the case's own HOME, where a
+		// mise shim of tmux exits before tmux starts.
+		tmux, err := hosttool.Path("tmux")
+		if err != nil {
+			t.Fatal(err)
+		}
+		hostTmux := tmuxOnlyDir(t, tmux)
 		wrapper := filepath.Join(r.root, "scripts/e2e/lib/next-change-reasons-image.py")
-		cmd := exec.Command("python3", wrapper, "--fixture-dir", r.shared, "--daemon-bin", binary)
+		cmd := exec.Command(r.python, wrapper, "--fixture-dir", r.shared, "--daemon-bin", binary)
 		cmd.Dir = r.shared
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+		cmd.Env = []string{"PATH=" + hostTmux + string(os.PathListSeparator) + os.Getenv("PATH")}
 		stop, ended := reasonProcess(t, cmd, evidenceFile(t, filepath.Join(r.evidence, "wrapper.log")))
 		r.localEnded = ended
 		// Request normal wrapper exit before its forced-stop fallback runs. A wrapper that has
@@ -290,7 +306,7 @@ func (f *reasonFixture) startDaemon() {
 		t.Fatal(err)
 	}
 	reasonCopy(t, filepath.Join(r.root, "scripts/e2e/lib/held-port.py"), filepath.Join(caseDir, "held-port.py"))
-	keeper := exec.Command("python3", filepath.Join(caseDir, "held-port.py"), "keep", "--port-file", filepath.Join(caseDir, "daemon.port"), "--socket", filepath.Join(caseDir, "daemon.sock"))
+	keeper := exec.Command(r.python, filepath.Join(caseDir, "held-port.py"), "keep", "--port-file", filepath.Join(caseDir, "daemon.port"), "--socket", filepath.Join(caseDir, "daemon.sock"))
 	keeper.Dir = caseDir
 	keeper.Env = []string{"PATH=" + os.Getenv("PATH")}
 	stopKeeper, keeperEnded := reasonProcess(t, keeper, evidenceFile(t, filepath.Join(f.evidence, "keeper.log")))
@@ -335,7 +351,10 @@ exit 97
 		t.Fatal(err)
 	}
 	reasonWrite(t, filepath.Join(caseDir, "operator-token"), []byte("next-change-operator\n"))
+	// The panes' bearer: the daemon's own calls present the token it trades at the package's broker
+	// (sharedScratchBroker), whose identity file it reads from the shared case directory.
 	reasonWrite(t, filepath.Join(caseDir, "dispatch-token"), []byte(f.scratch.token+"\n"))
+	reasonWrite(t, filepath.Join(caseDir, "machine-token"), []byte("next-change-daemon-subject\n"))
 	app := func(role string) string {
 		body := fmt.Sprintf(`{"installations":{"acme":{"installation_id":77,"token":"ghs_%s_fixture","expires_at":%q}}}`, role, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 		return "printf '%s\\n' " + shellQuote(body)
@@ -352,6 +371,7 @@ state_dir: %q
 operator_token_file: %q
 dispatch_url: %q
 dispatch_token_file: %q
+dispatch_token_broker: true
 envoy_url: %q
 nats_urls: [%q]
 admission_cap: 1
@@ -371,6 +391,7 @@ github_apps:
 		"LEGION_OMP_PATH": omp, "TMUX_TMPDIR": caseDir, "TMUX": "", "OMP_PROFILE": "", "PI_PROFILE": "", "OMP_SESSION_STORAGE": "jsonl",
 		"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "JJ_CONFIG": "", "GIT_ALLOW_PROTOCOL": "https:file",
 		"HTTPS_PROXY": proxy, "HTTP_PROXY": proxy, "https_proxy": proxy, "NO_PROXY": "127.0.0.0/8,localhost,::1", "SSL_CERT_FILE": ca, "GIT_SSL_CAINFO": ca,
+		"AGENT_SECRETS_URL": sharedScratchBroker().url, "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE": filepath.Join(caseDir, "machine-token"),
 		"NEXT_CHANGE_REASONS_TMUX": "legion-" + strings.ToLower(f.project)}
 	reasonJSON(t, filepath.Join(caseDir, "environment.json"), env)
 	// Last registered means first cleaned: release gates, stop/wait daemon, then keeper/dependencies.

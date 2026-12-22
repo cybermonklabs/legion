@@ -369,10 +369,9 @@ func waitedRelease(t *testing.T, rig *idleRig, pass func(), beside commitBeside)
 	})
 }
 
-// The release of a pod no claim owns decides again under the fact lock and writes what that second
-// decision gives: a quiet pod whose first decision releases it, while the release waits for the
-// lock, has a pause committed beside it (the second decision writes nothing) or a turn started
-// (nothing); with no change it queues main's rows, the launcher's workspace check and the teardown.
+// The release of a pod no claim owns decides again under the fact lock. A pause or a turn
+// started while it waits prevents the release; with no change it queues the launcher's workspace
+// check and the teardown.
 func TestAnIdleTickWritesTheDecisionItReadsAfterTheLock(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

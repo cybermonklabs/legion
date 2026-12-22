@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -30,12 +31,12 @@ const (
 // is a local path, which git reaches over its file transport alone. It reads the two words
 // wherever they stand rather than as "$1 $2", because the runner puts its own
 // --config=git.executable-path first on every jj it starts (execRunner.Run); no other jj
-// provisioning runs holds them side by side (`jj sparse list`, a bare `jj sparse set --clear`).
+// provisioning runs holds them side by side (`jj sparse list`, `jj sparse set --clear`).
 func slowCheckoutTools(t *testing.T, delay time.Duration) map[string]string {
 	t.Helper()
 	tools := testTools(t)
 	wrapper := filepath.Join(t.TempDir(), "jj")
-	script := "#!/bin/sh\ncase \" $* \" in *' sparse reset '*|*' sparse set --clear --add .git '*) sleep " + strconv.FormatFloat(delay.Seconds(), 'f', -1, 64) + " ;; esac\nexec " + shellprefix.Literal(tools["jj"]) + " \"$@\"\n"
+	script := "#!/bin/sh\ncase \" $* \" in *' sparse reset '*) sleep " + strconv.FormatFloat(delay.Seconds(), 'f', -1, 64) + " ;; esac\nexec " + shellprefix.Literal(tools["jj"]) + " \"$@\"\n"
 	if err := execfile.Write(wrapper, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -106,8 +107,9 @@ func TestProvisionBoundsEachCommandByItsOwnBudget(t *testing.T) {
 	}
 }
 
-// A checkout that outlasts the runner's slow-command budget finishes: the checkout is bounded by
-// CheckoutTimeout, an hour, and not by that budget.
+// A checkout that outlasts the runner's slow-command budget finishes, and the workspace it wrote
+// holds the whole tree: the checkout is bounded by CheckoutTimeout, an hour, and not by that
+// budget.
 func TestProvisionChecksOutPastTheRunnersBudget(t *testing.T) {
 	t.Parallel()
 	run := slowCheckoutRunner(t, checkoutDelay, checkoutBudget)
@@ -117,6 +119,15 @@ func TestProvisionChecksOutPastTheRunnersBudget(t *testing.T) {
 		t.Fatalf("Provision: %v", err)
 	}
 	requireCheckedOut(t, working)
+	// The file list requireCheckedOut read is read again here: what this case proves beyond it is
+	// that the checkout wrote each of those files to disk, and the list is unchanged between the
+	// two reads — nothing writes to the workspace in between.
+	files := strings.Fields(runSetup(t, working.Dir, "jj", "file", "list", "-R", working.Dir))
+	for _, file := range files {
+		if _, err := os.Stat(filepath.Join(working.Dir, file)); err != nil {
+			t.Errorf("the checkout left %s unwritten: %v", file, err)
+		}
+	}
 }
 
 // A checkout that outlives its own bound fails the provision, naming the checkout: the checkout
@@ -132,7 +143,7 @@ func TestProvisionFailsWhenTheCheckoutOutlivesItsBound(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = Provision(testwait.Context(t), run, req)
-	want := "check out workspace " + working.Dir + ": command timed out: jj sparse set --clear --add .git"
+	want := "check out workspace " + working.Dir + ": command timed out: jj sparse reset"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("Provision whose checkout outlived its one-second bound = %v, want an error holding %q", err, want)
 	}

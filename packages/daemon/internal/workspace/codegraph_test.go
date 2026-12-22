@@ -120,6 +120,60 @@ func TestWarmCodegraphIndexBuildsAnIndexWhenTheCliIsOnPath(t *testing.T) {
 	}
 }
 
+// TestWarmCodegraphIndexInBackgroundNeverWaitsAndBuildsOncePerWorkspace pins what a launch needs:
+// the call returns while `codegraph init` is still running, and a second call for the same
+// workspace during that build starts no second one.
+func TestWarmCodegraphIndexInBackgroundNeverWaitsAndBuildsOncePerWorkspace(t *testing.T) {
+	// Not parallel: gives the process a held codegraph stub through PATH with t.Setenv.
+	scratch := t.TempDir()
+	callLog := filepath.Join(scratch, "calls.log")
+	release := filepath.Join(scratch, "release")
+	bin := filepath.Join(scratch, "bin")
+	if err := os.Mkdir(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+echo "$1" >> ` + shellprefix.Literal(callLog) + `
+case "$1" in
+status) echo '{"initialized":false}' ;;
+init) while [ ! -f ` + shellprefix.Literal(release) + ` ] && [ -d ` + shellprefix.Literal(scratch) + ` ]; do sleep 0.05; done ;;
+esac
+`
+	if err := execfile.Write(filepath.Join(bin, "codegraph"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The stub's held `codegraph init` exits once its scratch directory is removed, so no stub
+	// loop is left running past this test regardless of how it ends.
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	dir := t.TempDir()
+
+	// The stub holds its init until the release below, so a call that waited on the build never
+	// returns and this wait fails.
+	testwait.Receive(t, "WarmCodegraphIndexInBackground to return while codegraph init still runs", inFlight(func() struct{} {
+		WarmCodegraphIndexInBackground(procgroup.NoReaper, dir)
+		return struct{}{}
+	}))
+	waitFor(t, func() bool {
+		calls, _ := os.ReadFile(callLog)
+		return strings.Contains(string(calls), "init")
+	}, "codegraph init to start")
+	WarmCodegraphIndexInBackground(procgroup.NoReaper, dir)
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		_, busy := warming.Load(dir)
+		return !busy
+	}, "the background warm-up to finish")
+	calls, err := os.ReadFile(callLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(calls), "init"); got != 1 {
+		t.Fatalf("codegraph init ran %d times for one workspace, want 1; calls: %q", got, calls)
+	}
+}
+
 func waitFor(t *testing.T, done func() bool, what string) {
 	t.Helper()
 	testwait.Eventually(t, what, done)
@@ -434,7 +488,7 @@ esac
 }
 
 // TestWarmCodegraphIndexRepairsOncePerWorkspace: a workspace whose index never reaches
-// `"complete"` gets re-indexed at most once, not on every call (repairMarkerPrefix).
+// `"complete"` gets re-indexed at most once per process, not on every call.
 func TestWarmCodegraphIndexRepairsOncePerWorkspace(t *testing.T) {
 	// Not parallel: puts a codegraph stub on the process PATH with t.Setenv.
 	callLog := filepath.Join(t.TempDir(), "calls.log")
@@ -462,112 +516,6 @@ esac
 	}
 	if got := strings.Count(string(calls), "index"); got != 1 {
 		t.Fatalf("codegraph index ran %d times across two warm-ups of the same workspace, want 1; calls: %q", got, calls)
-	}
-}
-
-// warmProcessDirEnv names the workspace TestHelperWarmCodegraphProcess warms in a process of its
-// own. It begins LEGION_TEST_, which the package's TestMain leaves to a child (fixtureenv.Guard).
-const warmProcessDirEnv = "LEGION_TEST_WARM_PROCESS_DIR"
-
-// TestHelperWarmCodegraphProcess is one warm-up of the workspace warmProcessDirEnv names, in a
-// process that does nothing else and exits, as `legion worker-shim host warm-codegraph-run` is.
-func TestHelperWarmCodegraphProcess(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
-	dir := os.Getenv(warmProcessDirEnv)
-	if dir == "" {
-		return
-	}
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
-}
-
-// TestWarmCodegraphIndexRepairsOncePerWorkspaceAcrossProcesses: every `legion working-copy` starts
-// its copy's build in a process of its own (`legion worker-shim host warm-codegraph-run`), so the
-// one `codegraph index` repair of a workspace whose index never reaches `"complete"` is recorded
-// on the workspace's own disk: a second process's warm-up of it makes none.
-func TestWarmCodegraphIndexRepairsOncePerWorkspaceAcrossProcesses(t *testing.T) {
-	// Not parallel: fakeCodegraphBundle changes the process PATH with t.Setenv, which each child
-	// inherits.
-	callLog := filepath.Join(t.TempDir(), "calls.log")
-	fakeCodegraphBundle(t, callLog, "1.6.4", `status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
-index) exit 0 ;;
-`)
-	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, ".codegraph"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for round := range 2 {
-		child := exec.Command(os.Args[0], "-test.run=^TestHelperWarmCodegraphProcess$", "-test.count=1")
-		child.Env = append(os.Environ(), warmProcessDirEnv+"="+dir)
-		if out, err := child.CombinedOutput(); err != nil {
-			t.Fatalf("warm-up process %d: %v\n%s", round+1, err, out)
-		}
-	}
-	if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "index", "status"}) {
-		t.Fatalf("codegraph calls across two warm-up processes of one workspace = %v, want one index repair: status, index, then status alone", calls)
-	}
-}
-
-// TestWarmCodegraphIndexRepairsOnceMoreUnderAnotherCodeGraph: the record of a repair names the
-// CodeGraph it ran under, so another CodeGraph, one a new worker image carries, repairs the index
-// once more: its build is not the build that left the index partial. That repair is then recorded
-// under its own version, and the next warm-up makes none.
-func TestWarmCodegraphIndexRepairsOnceMoreUnderAnotherCodeGraph(t *testing.T) {
-	// Not parallel: fakeCodegraphBundle changes the process PATH with t.Setenv.
-	callLog := filepath.Join(t.TempDir(), "calls.log")
-	fakeCodegraphBundle(t, callLog, "1.6.4", `status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
-index) exit 0 ;;
-`)
-	dir := t.TempDir()
-	codegraphDir := filepath.Join(dir, ".codegraph")
-	if err := os.Mkdir(codegraphDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(repairMarker(codegraphDir, "1.5.0"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
-	if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "index", "status"}) {
-		t.Fatalf("codegraph calls = %v, want one repair under 1.6.4 over the record of 1.5.0's, and none after it", calls)
-	}
-	if _, err := os.Lstat(repairMarker(codegraphDir, "1.6.4")); err != nil {
-		t.Fatalf("the repair under 1.6.4 left no record of its own: %v", err)
-	}
-}
-
-// TestWarmCodegraphIndexForgetsItsRepairOnceTheIndexIsCurrent: a warm-up that reads the index
-// current removes the record of the repair, so an index a later stop leaves partial gets its one
-// repair again.
-func TestWarmCodegraphIndexForgetsItsRepairOnceTheIndexIsCurrent(t *testing.T) {
-	// Not parallel: fakeCodegraphBundle changes the process PATH with t.Setenv.
-	callLog := filepath.Join(t.TempDir(), "calls.log")
-	fakeCodegraphBundle(t, callLog, "1.6.4", `status) if [ -e .codegraph/complete ]; then echo '{"initialized":true,"index":{"state":"complete"}}'; else echo '{"initialized":true,"index":{"state":"indexing"}}'; fi ;;
-index) exit 0 ;;
-`)
-	dir := t.TempDir()
-	codegraphDir := filepath.Join(dir, ".codegraph")
-	if err := os.Mkdir(codegraphDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	complete := filepath.Join(codegraphDir, "complete")
-	if err := os.WriteFile(repairMarker(codegraphDir, "1.6.4"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(complete, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
-	if _, err := os.Lstat(repairMarker(codegraphDir, "1.6.4")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("a current index left the record of the earlier repair (stat: %v)", err)
-	}
-	if err := os.Remove(complete); err != nil {
-		t.Fatal(err)
-	}
-	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
-	if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "status", "index"}) {
-		t.Fatalf("codegraph calls = %v, want status alone on the current index, then one repair once it reads partial again", calls)
 	}
 }
 
@@ -1370,7 +1318,7 @@ func newBoundRow(t *testing.T, fake func(t *testing.T, callLog, cases string), s
 	})
 	go func() {
 		defer close(r.done)
-		warmCodegraphIndexOn(ctx, r.c, procgroup.NoReaper, true, r.dir, time.Now())
+		warmCodegraphIndexOn(ctx, r.c, procgroup.NoReaper, true, r.dir, time.Now(), "")
 	}()
 	return r
 }

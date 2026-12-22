@@ -67,6 +67,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `FORWARD_COUNT_CONTROL_EVIDENCE_DIR`
 
+- `GATEWAY_CLASS_EVIDENCE_DIR`
+
 - `HANDOFF_RECORDS_EVIDENCE_DIR`
 
 - `ISSUE_BRANCH_AFTER_MERGE_EVIDENCE_DIR`
@@ -103,6 +105,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `PLAN_ROLES_EVIDENCE_DIR`
 
+- `POD_AIRLOCK_EVIDENCE`
+
 - `POD_UPDATE_SCHEDULING_EVIDENCE_DIR`
 
 - `PREPUSH_STRACE_EVIDENCE_DIR`
@@ -126,6 +130,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 - `ROLE_PROFILE_KIND_EVIDENCE_DIR`
 
 - `ROLE_PROMPT_RULE_EVIDENCE_DIR`
+
+- `SANDBOX_PATCH_ANSWERS_EVIDENCE_DIR`
 
 - `SHARED_CLONE_EVIDENCE_DIR`
 

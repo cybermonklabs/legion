@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // newPluginSupervisor is a bare supervisor over the fake runtime, deps set for the stale-plugin
@@ -125,7 +126,7 @@ func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing(t *test
 		stale := *pluginTestLocator(token)
 		testwait.Eventually(t, "the stale-plugin relaunch of "+string(token), func() bool {
 			loc := d.claim(token).Locator
-			return loc != nil && loc.Incarnation != stale.Incarnation
+			return len(resumesOf(rt, token)) == 1 && loc != nil && loc.Incarnation != stale.Incarnation
 		})
 		resumes := resumesOf(rt, token)
 		if len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != sessionFiles[token] || resumes[0].Spec.Generation != 2 {
@@ -789,7 +790,7 @@ func TestARelaunchedProcessStillStaleIsChargedUntilWorkerDied(t *testing.T) {
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
 	putOutboxIssue(t, pool, records, issue)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RolePlanner, Claim: "planner", HandoffRecord: "plan-1", HandoffVersion: 1, LastHandoff: "plan-1"})
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RolePlanner, Claim: "planner", HandoffRecord: "plan-1", HandoffVersion: 1})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -798,7 +799,7 @@ func TestARelaunchedProcessStillStaleIsChargedUntilWorkerDied(t *testing.T) {
 	sup.deps.PluginRelaunchable = true
 	sup.deps.Limits.LaunchFailures = 2
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	// The terminal hook carries the deployment's limits into the fact, as the boot's attach does
 	// (workflowRuntime.attach), so the notice below names each count against its own limit.
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger(), limits: sup.deps.Limits}).claimDurableState)

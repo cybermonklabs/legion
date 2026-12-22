@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/programfile"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -847,62 +846,7 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 	// and the wait ends the moment the role has no process left. Nothing of the role outlives its
 	// report.
 	endRoleProcesses(cfg, stopArrived)
-	if removesCopiesAtEnd(cfg, stopArrived) {
-		removeSessionCopies(cfg)
-	}
 	return nil
-}
-
-// removesCopiesAtEnd is whether role-init removes the session's clean copies once its role has
-// ended: after an exit of the shim's own, with no stop arrived, and after the daemon's stop
-// (stoppedByDaemon), and not after the container's stop, after which the pod and its issue volume
-// go, and a kept volume keeps the copies for the session's launch in the next pod.
-func removesCopiesAtEnd(cfg RoleInitConfig, stopArrived bool) bool {
-	return !stopArrived || stoppedByDaemon(cfg)
-}
-
-// stoppedByDaemon is whether the stop that reached this generation is the daemon's, which the
-// launcher marks in the generation's private directory before its SIGTERM (DaemonStopMark,
-// manager.stop), and not the container's own, which leaves no mark.
-func stoppedByDaemon(cfg RoleInitConfig) bool {
-	_, err := os.Lstat(filepath.Join(cfg.FixedRoot, RolePrivateDir, shimwire.GenerationDir(cfg.Generation), DaemonStopMark))
-	return err == nil
-}
-
-// removeSessionCopies removes each working copy of the session this generation was
-// (workspace.AgentEnv) that holds nothing origin does not hold, once every process of the role has
-// ended, so no process of the session writes in a copy while the removal reads it
-// (workspace.RemoveSessionCopies): a pod's disk then holds an agent session's copies only while it
-// runs or while they hold unpushed work, which its next launch finds as it was. It runs after the
-// daemon's stop of the generation and after an exit of the shim's own, and not after the
-// container's stop (stoppedByDaemon), after which the pod and its issue volume go and a kept
-// volume keeps the copies for the session's launch in the next pod. The launcher sends no new
-// generation of the role while this one runs, so no later session of the agent makes a copy while
-// the removal reads it; a removal the stop's grace cuts short leaves its aside, which the next
-// removal or making of that copy clears first. Each jj and git runs in the role's own
-// unprivileged user namespace, as the role's shim ran them. A role told no workspace or no agent,
-// the controller, has none, and a failed removal is said on the role's log and leaves the copy for
-// the issue's removal.
-func removeSessionCopies(cfg RoleInitConfig) {
-	dir, issue, agent := os.Getenv("LEGION_WORKSPACE"), os.Getenv("LEGION_ISSUE"), os.Getenv(workspace.AgentEnv)
-	if dir == "" || issue == "" || agent == "" {
-		return
-	}
-	git, jj := CompiledOnPath("git"), CompiledOnPath("jj")
-	if git == "" || jj == "" {
-		roleLogf(cfg, "role-init: no compiled git and jj on PATH, so the working copies of %s stay on the volume", agent)
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), workspace.SessionCopiesRemovalBound)
-	defer cancel()
-	run := workspace.NewRunnerEntering(roleSetupStarter, workspace.CommandTimeout, map[string]string{"git": git, "jj": jj}, enterRoleUserNamespace(0))
-	removed, err := workspace.RemoveSessionCopies(ctx, run, dir, issue, claim.Agent(agent), func(line string) { roleLogf(cfg, "role-init: %s", line) })
-	for _, copy := range removed {
-		roleLogf(cfg, "role-init: removed the working copy %s of %s, which held nothing unpushed", copy, agent)
-	}
-	if err != nil {
-		roleLogf(cfg, "role-init: %v", err)
-	}
 }
 
 // terminateRole asks every process of the role to leave with SIGTERM: the first step of the
@@ -1437,24 +1381,34 @@ func containEveryRoleCover(cover RoleCover, reviews string, microVM bool) error 
 // containWorkspaceRead is the launcher's workspace read of dir put where it sees no directory any
 // role's namespace covers (containEveryRoleCover: every path a role's namespace replaces, plus the
 // volume's reviews directory beside dir, with the /proc its sandbox allows), with a home of the
-// read's own on an empty filesystem of its own (workspaceReadHome), which it answers. Every jj of
-// the read then starts in the role's own unprivileged user namespace (nestedReadStarter), where
-// these covers are locked.
-func containWorkspaceRead(cover RoleCover, dir string, microVM bool) (string, error) {
+// read's own on an empty filesystem of its own (workspaceReadHome), which it answers with release,
+// which unmounts that filesystem and removes the home and which the caller defers: the home is
+// made under TMPDIR, which a pod's namespace covers but a namespace whose TMPDIR is elsewhere does
+// not, and there an empty directory would outlive each read. Every jj of the read then starts in the
+// role's own unprivileged user namespace (nestedReadStarter), where these covers are locked. The init
+// of the pod's watchman is contained the same way over the workspace it watches (Watchman), and
+// starts watchman and every command of its first steps there.
+func containWorkspaceRead(cover RoleCover, dir string, microVM bool) (home string, release func(), err error) {
 	// A workspace outside a state directory's layout has no reviews directory beside it, and the
 	// read's guards refuse it (workspace.GuardJJ).
 	reviews, _ := workspace.ReviewRootOf(dir)
 	if err := containEveryRoleCover(cover, reviews, microVM); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	home, err := os.MkdirTemp("", "legion-workspace-read-")
+	home, err = os.MkdirTemp("", "legion-workspace-read-")
 	if err != nil {
-		return "", fmt.Errorf("make the read's own home: %w", err)
+		return "", nil, fmt.Errorf("make the read's own home: %w", err)
 	}
 	if err := mountTmpfs(home, workspaceReadHome); err != nil {
-		return "", fmt.Errorf("give the read's home a filesystem of its own: %w", err)
+		_ = os.Remove(home)
+		return "", nil, fmt.Errorf("give the read's home a filesystem of its own: %w", err)
 	}
-	return home, nil
+	return home, func() {
+		// Best effort, as the process ends right after: its mount namespace takes the filesystem
+		// with it, and only the empty directory would be left.
+		_ = unix.Unmount(home, unix.MNT_DETACH)
+		_ = os.Remove(home)
+	}, nil
 }
 
 // workspaceReadHome is the options of the read's home's own filesystem: room for the repository

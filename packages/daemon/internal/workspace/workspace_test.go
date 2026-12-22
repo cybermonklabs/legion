@@ -633,13 +633,13 @@ func assertCredentialedEnvironmentBounded(t *testing.T, command Command, timeout
 	}
 }
 
-// requireCheckedOut fails unless the issue's workspace stands as its checkout leaves it: its one
-// sparse pattern is noFilePattern, and the files its commit lists are the files the shared clone
-// lists at main@origin.
+// requireCheckedOut fails unless the issue's workspace holds the default branch's whole tree, what
+// a checkout leaves: its sparse patterns are the whole tree (.), and the files it lists are the
+// files the shared clone lists at main@origin.
 func requireCheckedOut(t *testing.T, working Workspace) {
 	t.Helper()
-	if listed := strings.TrimSpace(runSetup(t, working.Dir, "jj", "sparse", "list", "-R", working.Dir)); listed != noFilePattern {
-		t.Errorf("the workspace's sparse patterns are %q, want %q alone", listed, noFilePattern)
+	if listed := strings.TrimSpace(runSetup(t, working.Dir, "jj", "sparse", "list", "-R", working.Dir)); listed != "." {
+		t.Errorf("the workspace's sparse patterns are %q, want the whole tree (.)", listed)
 	}
 	files := strings.Fields(runSetup(t, working.Dir, "jj", "file", "list", "-R", working.Dir))
 	want := strings.Fields(runSetup(t, working.Clone, "jj", "file", "list", "-r", "main@origin", "--ignore-working-copy", "-R", working.Clone))
@@ -1264,7 +1264,6 @@ func TestProvisionRestoresALostGitWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("provision: %v", err)
 	}
-	checkOutWhole(t, workspace.Dir)
 	if err := os.WriteFile(filepath.Join(workspace.Dir, "tracked.txt"), []byte("committed\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

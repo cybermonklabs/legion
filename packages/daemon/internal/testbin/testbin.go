@@ -2,9 +2,9 @@
 // readies the fresh HOME a test runs Oh My Pi under (OMPHome) in a directory whose path Oh My Pi
 // can load from (OMPDir), with the profile and environment it runs with (WriteOMPProfile,
 // OMPEnviron). It reads back what that run said: the frame shape (OMPFrame), the model one answer
-// names (StateModel) and the session files it left (SessionFiles). It answers a test's own
-// provider as Anthropic does (AnthropicAnswer). It probes the pinned jj for the working-copy
-// filters provisioning is proven against (RequireJJFilters).
+// names (StateModel) and the session files it left (SessionFiles). A test's own provider answers
+// through modelfake, the daemon module's one writer of model wire formats. It probes the pinned jj
+// for the working-copy filters provisioning is proven against (RequireJJFilters).
 package testbin
 
 import (

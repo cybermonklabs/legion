@@ -33,7 +33,8 @@ const reviewedHeadMigration = 20261116234034
 // applies a second time (upgradeRollForwardSweepsTheLostTask).
 var rolledBackMigrations = []string{
 	"_phase_entry.up.sql", "_phase_reviewed_head.up.sql", "_claim_session_agent.up.sql", "_task_held.up.sql",
-	"_step_runs.up.sql", "_plan_run_generation_bounds.up.sql", "_claim_suspension_removed.up.sql",
+	"_step_runs.up.sql", "_plan_run_generation_bounds.up.sql", "_phase_handoff_report.up.sql",
+	"_core_runner.up.sql", "_no_round_count.up.sql", "_claim_suspension_removed.up.sql",
 }
 
 // unrecordedMigrations is the name of every embedded migration schema_version holds no row of,
@@ -160,8 +161,10 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	if err != nil {
 		t.Fatalf("list the embedded migrations: %v", err)
 	}
-	// The claim suspension removal's way back runs first: the frozen claim read names suspended_by.
-	for _, suffix := range []string{"_claim_suspension_removed.up.sql", "_plan_run_generation_bounds.up.sql", "_step_runs.up.sql", "_task_held.up.sql", "_claim_session_agent.up.sql"} {
+	// Run the selected ways back newest first. The frozen readers below need suspended_by,
+	// round counts and last_handoff, and predate the core's queued start keys.
+	for i := len(rolledBackMigrations) - 1; i >= 2; i-- {
+		suffix := rolledBackMigrations[i]
 		var found string
 		for _, migration := range allMigrations {
 			if strings.HasSuffix(migration.Name, suffix) {

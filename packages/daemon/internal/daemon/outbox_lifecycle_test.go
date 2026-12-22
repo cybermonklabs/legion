@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -24,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -59,7 +62,7 @@ func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing
 	if got := machine.Claim().State; got != supervise.StateFailed {
 		t.Fatalf("implementer = %s, want failed", got)
 	}
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
 	handlers := []intake.Handler{engine, admission}
 	client := &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}
@@ -73,6 +76,7 @@ func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing
 				return workspace.Workspace{}, nil
 			},
 		},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
 
 	for _, observed := range []intake.DispatchIssue{
@@ -138,7 +142,8 @@ func TestSuspendingAClaimThatRunsNothingIsDone(t *testing.T) {
 	if got := machine.Claim().State; got != supervise.StateFailed {
 		t.Fatalf("implementer = %s, want failed", got)
 	}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", log: quietLogger(), now: time.Now}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", log: quietLogger(), now: time.Now,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	suspend := mustOutboxRow(t, "LEGION-208", record.SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1}, time.Now())
 	if err := runner.execute(ctx, suspend); err != nil {
 		t.Fatalf("suspend a failed claim = %v, want done", err)
@@ -197,7 +202,7 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 		t.Fatalf("start the planning turn: %v", err)
 	}
 	// The linger outlasts the test's clock, so the close's suspends are all the close does here.
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: 24 * time.Hour}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: 24 * time.Hour}, quietLogger(), workflowtest.Core)
 	clock := time.Now()
 	runner := &outbox{
 		dispatchProject: "LEGION",
@@ -207,6 +212,7 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
 	run := func(what string) {
 		t.Helper()
@@ -245,7 +251,8 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 
 	// Inside that turn the planner reports planning complete, and the issue moves to implementing:
 	// the implementer is started while the planner's turn still runs, and no stop is queued.
-	if result, err := intake.ApplyFact(ctx, pool, "api", "handoff:planner:planning", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RolePlanner, Claim: planner, HandoffRecord: "plan-1", HandoffVersion: 1}, engine); err != nil || result.Refusal != nil {
+	if result, err := complete(t, ctx, pool, "handoff:planner:planning", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RolePlanner, Claim: planner, HandoffRecord: "plan-1", HandoffVersion: 1},
+		engine); err != nil || result.Refusal != nil {
 		t.Fatalf("complete planning = %+v, %v", result.Refusal, err)
 	}
 	var queuedStops int
@@ -298,7 +305,8 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 	}
 	endTurn(ctx, t, machine, planner)
 	// Answering, it completes again, and the completion changes nothing.
-	result, err := intake.ApplyFact(ctx, pool, "api", "handoff:planner:after", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RolePlanner, Claim: planner, HandoffRecord: "plan-2", HandoffVersion: 2}, engine)
+	result, err := complete(t, ctx, pool, "handoff:planner:after", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RolePlanner, Claim: planner, HandoffRecord: "plan-2", HandoffVersion: 2},
+		engine)
 	if err != nil || result.Refusal == nil || result.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
 		t.Fatalf("the finished planner's later completion = %+v, %v; want HANDOFF_NOT_CURRENT_PHASE", result.Refusal, err)
 	}
@@ -367,13 +375,14 @@ func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: planner}); err != nil {
 		t.Fatalf("start the planning turn: %v", err)
 	}
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: 24 * time.Hour}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: 24 * time.Hour}, quietLogger(), workflowtest.Core)
 	clock := time.Now()
 	runner := &outbox{
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: issue.Key, Status: "done"}}, notices: &outboxPublisher{},
 		handlers: []intake.Handler{engine}, now: func() time.Time { return clock }, log: quietLogger(),
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
 	// suspendRow is the planner's end_session rows left unfinished, and the most attempts one has had.
 	suspendRow := func() (rows, attempts int) {
@@ -477,13 +486,14 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 	implementer, implementerConn := boot(claim.RoleImplementer, "", "")
 	tester, _ := boot(claim.RoleTester, "Continue Workflow. Issue: LEGION-208. Phase: testing.", phase.Testing)
 	before := tester.Claim()
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	clock := time.Now()
 	runner := &outbox{
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: issue.Key, Status: "testing"}}, notices: &outboxPublisher{},
 		handlers: []intake.Handler{engine}, now: func() time.Time { return clock }, log: quietLogger(),
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
 	run := func(what string) {
 		t.Helper()
@@ -547,13 +557,13 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
 	putOutboxIssue(t, pool, records, issue)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RolePlanner, Claim: "planner", HandoffRecord: "plan-1", HandoffVersion: 1, LastHandoff: "plan-1"})
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RolePlanner, Claim: "planner", HandoffRecord: "plan-1", HandoffVersion: 1})
 	}); err != nil {
 		t.Fatal(err)
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	// The terminal hook carries the deployment's limits into the fact, as the boot's attach does
 	// (workflowRuntime.attach), so the notice below names each count against its own limit.
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger(), limits: sup.deps.Limits}).claimDurableState)
@@ -705,7 +715,7 @@ func TestAReadmittedTreeKeepsItsOpenPullRequest(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
 	for _, step := range []struct {
 		id   string
@@ -715,9 +725,13 @@ func TestAReadmittedTreeKeepsItsOpenPullRequest(t *testing.T) {
 		{"todo", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: "U", HandedOver: true}},
 		{"gate", intake.GateRegistered{Issue: key, ArtifactID: artifact, Version: 2}},
 		{"approve", intake.DispatchArtifact{Key: key, ArtifactID: artifact, Kind: intake.DispatchArtifactApproved, Version: 2, Actor: dispatch.Actor{Kind: "user", ID: "alice"}}},
-		{"plan", intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RolePlanner, Summary: "plan", HandoffRecord: "plan-1", HandoffVersion: 1}},
-		{"implement", intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RoleImplementer, Summary: "impl", Commit: "impl-1", HandoffRecord: "implement-1", HandoffVersion: 1}},
+		{"plan", intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RolePlanner, Claim: mustClaimToken(t, key, claim.RolePlanner), Summary: "plan", HandoffRecord: "plan-1", HandoffVersion: 1}},
+		{"implement", intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RoleImplementer, Claim: mustClaimToken(t, key, claim.RoleImplementer), Summary: "impl", Commit: "impl-1", HandoffRecord: "implement-1", HandoffVersion: 1}},
 	} {
+		if completion, ok := step.fact.(intake.HandoffComplete); ok {
+			applyCompletion(t, pool, step.id, completion, engine, admission)
+			continue
+		}
 		applyFact(t, pool, "test", step.id, step.fact, engine, admission)
 	}
 	var current phase.Phase
@@ -760,7 +774,7 @@ func TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus(t *testin
 	}); err != nil {
 		t.Fatal(err)
 	}
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
 
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "child-backlog", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "child", Parent: parent, Rank: "V"}, engine, admission); err != nil {
@@ -776,7 +790,8 @@ func TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus(t *testin
 	if _, err := pool.Exec(ctx, "delete from outbox"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := intake.ApplyFact(ctx, pool, "api", "tester-pass", intake.HandoffComplete{Generation: 1, Issue: "LEGION-209", Role: claim.RoleTester, Summary: "pass", Verdict: "pass", HandoffRecord: "test-1", HandoffVersion: 1}, engine, admission); err != nil {
+	if _, err := complete(t, ctx, pool, "tester-pass", intake.HandoffComplete{Generation: 1, Issue: "LEGION-209", Role: claim.RoleTester, Claim: mustClaimToken(t, "LEGION-209", claim.RoleTester), Summary: "pass", Verdict: "pass", HandoffRecord: "test-1", HandoffVersion: 1},
+		engine, admission); err != nil {
 		t.Fatal(err)
 	}
 	var childPhase phase.Phase
@@ -801,7 +816,7 @@ func TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus(t *testin
 	}
 	rows.Close()
 	client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-209", Status: "backlog"}}
-	runner := &outbox{pool: pool, records: records, dispatch: client}
+	runner := &outbox{pool: pool, records: records, dispatch: client, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	for _, row := range statusRows {
 		if err := runner.execute(ctx, row); err != nil {
 			t.Fatal(err)
@@ -840,7 +855,7 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	clock := time.Now()
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	runner := &outbox{
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
@@ -849,6 +864,7 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
 	if err != nil {
@@ -970,7 +986,7 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 	conn := fake.NewConn()
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
 	now := time.Now().UTC()
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), project: "legion", log: quietLogger(), now: func() time.Time { return now }}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), project: "legion", log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
 	// The re-entry's stop, refused by the runtime for as long as it likes, and then the start of
 	// the run that replaces it.
@@ -1069,9 +1085,9 @@ func TestARootLeavingTheWorkflowSuspendsEveryWorkerOfItsTree(t *testing.T) {
 		return machine
 	}
 	rootWorker, childWorker := ready(root.Key), ready(child.Key)
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key), project: "legion", log: quietLogger(), now: time.Now,
-		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "backlog"}}, notices: &outboxPublisher{}, handlers: []intake.Handler{engine}}
+		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "backlog"}}, notices: &outboxPublisher{}, handlers: []intake.Handler{engine}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "ev-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: "U"}, engine); err != nil {
 		t.Fatalf("backlog: %v", err)
@@ -1128,7 +1144,7 @@ func TestARetryOfAClaimThatKeptItsPhasesTaskDeliversNothingMore(t *testing.T) {
 	kept := supervise.Delivery{ID: "kept-task", Task: "Continue Workflow. Issue: LEGION-208. Phase: implementing.",
 		Phase: phase.Implementing, Generation: issue.Generation, QueuedAt: time.Now(), Interrupted: true}
 	machine := heldImplementer(t, sup, issue, kept)
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir()}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
 	if err := runner.execute(context.Background(), retryHeldPhase(t, issue)); err != nil {
 		t.Fatalf("start the held claim: %v", err)
@@ -1156,7 +1172,7 @@ func TestARetryOfAClaimWhoseKeptTasksTurnWasOverDeliversItsTask(t *testing.T) {
 	kept := supervise.Delivery{ID: "kept-task", Task: "Continue Workflow. Issue: LEGION-208. Phase: implementing.",
 		Phase: phase.Implementing, Generation: issue.Generation, QueuedAt: time.Now(), DeliveredAt: time.Now(), ConfirmedAt: time.Now()}
 	machine := heldImplementer(t, sup, issue, kept)
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir()}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
 	if err := runner.execute(context.Background(), retryHeldPhase(t, issue)); err != nil {
 		t.Fatalf("start the held claim: %v", err)
@@ -1184,7 +1200,7 @@ func TestARetryOfAClaimThatKeptOtherWorkStillDeliversItsTask(t *testing.T) {
 			kept := supervise.Delivery{ID: "kept-task", Task: "an earlier task", Phase: phase.Implementing, Generation: issue.Generation, QueuedAt: time.Now()}
 			edit(&kept)
 			heldImplementer(t, sup, issue, kept)
-			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir()}
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
 			err := runner.execute(context.Background(), retryHeldPhase(t, issue))
 
@@ -1302,6 +1318,8 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 						ready()
 					}
 				},
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+				now: time.Now,
 			}
 
 			if err := runner.execute(ctx, row); err != nil {
@@ -1333,5 +1351,298 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 				t.Fatalf("the %s claim after task handover was sent %+v, want the replacing start once", state, prompts)
 			}
 		})
+	}
+}
+
+// After a daemon restart the shared implementer claim still has its stored delivery. A's run
+// ended and B's stands. A's delivery must not be retried, even if it has the higher entry.
+// A named delivery for B still sends B's current text when A has the role's highest entry.
+func TestARestartedClaimRetriesOnlyItsOwnStandingPlanTask(t *testing.T) {
+	t.Parallel()
+	checkRestartedClaimDeliveries(t,
+		restartedDeliveryCase{name: "cancelled task has the lower entry", aEntry: 2, bEntry: 3, heldTask: "a"},
+		restartedDeliveryCase{name: "cancelled task has the higher entry", aEntry: 3, bEntry: 2, heldTask: "a"},
+		restartedDeliveryCase{name: "named live delivery is not the latest of the role", aEntry: 3, bEntry: 2, heldTask: "b"},
+	)
+}
+
+// An older daemon's delivery names no plan task. On the shared claim neither its zero entry nor
+// the claim binds it to one run, and an entry it kept binds it to A's ended run, above B's.
+func TestARestartedSharedClaimDoesNotSendAnUnboundLegacyDelivery(t *testing.T) {
+	t.Parallel()
+	checkRestartedClaimDeliveries(t,
+		restartedDeliveryCase{name: "older daemon left the delivery unnamed", aEntry: 3, bEntry: 2},
+		restartedDeliveryCase{name: "older daemon left the delivery unnamed at its entry", aEntry: 3, bEntry: 2, unnamedKeepsEntry: true},
+	)
+}
+
+// An older daemon's delivery that names no plan task still reaches the task it is bound to: on a
+// claim that ran the steps of one task only, that task, with or without the entry it kept; on the
+// shared claim, the live task whose entry it kept, though cancelled A holds the role's higher
+// entry. The restart sends it rather than dropping the claim's own work. The claim of one task is
+// the shape such a delivery comes from: an issue of the one default task its seed opened a run of.
+func TestARestartedClaimSendsAnUnnamedLegacyDeliveryOfItsBoundTask(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		entry  int64
+		shared bool
+	}{
+		{"one task, no entry", 0, false},
+		{"one task, its own entry", 2, false},
+		{"shared claim, the live task's entry", 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: "LEGION", Tree: "LEGION-208", Title: "Unnamed implementer task", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
+			records := record.NewStore()
+			putOutboxIssue(t, pool, records, issue)
+			st := outboxTreeStore(t, pool, issue.Tree)
+			token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
+			const legacy = "Legacy B work."
+			if tc.shared {
+				seedSharedClaimRuns(t, pool, issue, token, "a",
+					record.RunEntry{Entry: 3, Task: "Cancelled A work."}, record.RunEntry{Entry: 2, Task: legacy}, "Cancelled A work.", legacy)
+			} else {
+				place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+				version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan",
+					Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					return seedRunningPlan(ctx, tx, records, version,
+						[]record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: stepplan.DefaultTask, PlanVersion: 1, State: record.TaskRunning, Place: place, BlockText: legacy}},
+						[]record.PlanStep{{Issue: issue.Key, Generation: issue.Generation, Task: stepplan.DefaultTask, Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"}},
+						map[string]record.RunEntry{stepplan.DefaultTask: {Entry: 2, Task: legacy}}, map[string]claim.Token{stepplan.DefaultTask: token})
+				}); err != nil {
+					t.Fatalf("record the default task's run on the implementer's claim: %v", err)
+				}
+			}
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				tasks, err := records.TasksOfClaim(ctx, tx, issue.Key, issue.Generation, token)
+				if err == nil && (tc.shared && len(tasks) < 2 || !tc.shared && !slices.Equal(tasks, []string{stepplan.DefaultTask})) {
+					t.Fatalf("premise: the implementer's claim ran the steps of %q; want one task alone, or several on the shared claim", tasks)
+				}
+				return err
+			}); err != nil {
+				t.Fatalf("read the tasks of the implementer's claim: %v", err)
+			}
+
+			old, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			old.deps.Store = st
+			held := supervise.Delivery{ID: "outbox:81", Entry: tc.entry, Task: legacy, Phase: phase.Implementing,
+				Generation: issue.Generation, QueuedAt: time.Now().UTC()}
+			if _, _, err := old.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree,
+				Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateFailed, Generation: 1,
+				Session: "ses-impl", SessionFile: "/tmp/impl.jsonl", GivenEntry: tc.entry}, ""); err != nil {
+				t.Fatalf("store the failed claim before restarting the daemon: %v", err)
+			}
+			if err := st.PutDelivery(ctx, token, held); err != nil {
+				t.Fatalf("store the earlier daemon's delivery: %v", err)
+			}
+			old.stop()
+			if tc.shared {
+				cancelSharedClaimTask(t, pool, issue, token, "a", 3, 2)
+			}
+
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			w := &workflowRuntime{pool: pool, records: records}
+			sup.deps.Store, sup.deps.StepStands, sup.deps.TaskText = st, w.stepStands, w.taskText
+			saved, err := st.EveryClaimOfProject(ctx, "legion")
+			if err != nil || len(saved) != 1 || saved[0].Pending == nil || saved[0].Pending.ID != held.ID || saved[0].Pending.PlanTask != "" {
+				t.Fatalf("database before boot: %+v, %v; want claim %s holding the unnamed %+v", saved, err, token, held)
+			}
+			if _, err := sup.restore(ctx, saved); err != nil {
+				t.Fatalf("restore the failed claim from the database: %v", err)
+			}
+			machine, found := sup.Machine(token)
+			if !found {
+				t.Fatalf("the restarted daemon has no machine for %s", token)
+			}
+			conn := fake.NewConn()
+			sup.deps.Conns.(*fake.Conns).Register(token, conn)
+			if err := relaunched(machine); err != nil {
+				t.Fatal(err)
+			}
+			if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != held.ID || !strings.Contains(prompts[0].Message, legacy) {
+				t.Fatalf("after reboot the claim whose delivery binds to its task received %+v, want the unnamed %s with that task's text", prompts, held.ID)
+			}
+			if got, found, err := st.ReadClaim(ctx, token); err != nil || !found || got.Pending == nil || got.Pending.ID != held.ID {
+				t.Fatalf("after reboot the claim whose delivery binds to its task holds %+v (found %t, error %v), want the unnamed %s", got.Pending, found, err, held.ID)
+			}
+		})
+	}
+}
+
+type restartedDeliveryCase struct {
+	name           string
+	aEntry, bEntry int64
+	heldTask       string
+	// unnamedKeepsEntry keeps A's entry on a delivery that names no plan task.
+	unnamedKeepsEntry bool
+}
+
+func checkRestartedClaimDeliveries(t *testing.T, cases ...restartedDeliveryCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: "LEGION", Tree: "LEGION-208", Title: "Shared implementer", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
+			records := record.NewStore()
+			putOutboxIssue(t, pool, records, issue)
+			st := outboxTreeStore(t, pool, issue.Tree)
+			token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
+			clock := time.Now().UTC()
+			const aText, bWas, bNow = "Cancelled A work.", "Original B work.", "Current B work."
+			seedSharedClaimRuns(t, pool, issue, token, "a",
+				record.RunEntry{Entry: tc.aEntry, Task: aText}, record.RunEntry{Entry: tc.bEntry, Task: bWas}, aText, bNow)
+
+			old, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			old.deps.Store = st
+			held := supervise.Delivery{ID: "outbox:81", PlanTask: tc.heldTask, Entry: tc.aEntry,
+				Task: aText, Phase: phase.Implementing, Generation: issue.Generation, QueuedAt: clock}
+			const bTask = "Continue Workflow. Issue: LEGION-208. Phase: implementing. Task text: " +
+				"the text of the task's block, which the owner of the issue wrote in its plan, between the two fence lines below.\n```\n" + bWas + "\n```\n"
+			if tc.heldTask == "b" {
+				held.ID, held.Entry, held.Task = "outbox:82", tc.bEntry, bTask
+			} else if tc.heldTask == "" && !tc.unnamedKeepsEntry {
+				// This is the migrated shape of a resume delivery from before the task column.
+				// Neither the unnamed row nor its zero entry identifies a run.
+				held.Entry = 0
+			}
+			if _, _, err := old.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree,
+				Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateFailed, Generation: 1,
+				Session: "ses-impl", SessionFile: "/tmp/impl.jsonl", GivenEntry: held.Entry}, ""); err != nil {
+				t.Fatalf("store the failed claim before restarting the daemon: %v", err)
+			}
+			if err := st.PutDelivery(ctx, token, held); err != nil {
+				t.Fatalf("store the earlier daemon's delivery: %v", err)
+			}
+			old.stop()
+			cancelSharedClaimTask(t, pool, issue, token, "a", tc.aEntry, tc.bEntry)
+
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			w := &workflowRuntime{pool: pool, records: records}
+			sup.deps.Store, sup.deps.StepStands, sup.deps.TaskText = st, w.stepStands, w.taskText
+			saved, err := st.EveryClaimOfProject(ctx, "legion")
+			if err != nil || len(saved) != 1 || saved[0].Token != token || saved[0].Pending == nil ||
+				saved[0].Pending.ID != held.ID || saved[0].Pending.PlanTask != held.PlanTask || saved[0].Pending.Entry != held.Entry {
+				t.Fatalf("database before boot: %+v, %v; want claim %s holding %+v", saved, err, token, held)
+			}
+			if _, err := sup.restore(ctx, saved); err != nil {
+				t.Fatalf("restore the failed claim from the database: %v", err)
+			}
+			machine, found := sup.Machine(token)
+			if !found {
+				t.Fatalf("the restarted daemon has no machine for the shared claim %s", token)
+			}
+			conn := fake.NewConn()
+			sup.deps.Conns.(*fake.Conns).Register(token, conn)
+			if err := relaunched(machine); err != nil {
+				t.Fatal(err)
+			}
+			if got := len(rt.CallsOf("Resume")); got != 1 {
+				t.Fatalf("the restarted daemon resumed the shared claim %d times, want once", got)
+			}
+
+			if tc.heldTask != "b" {
+				if got := conn.Prompts(); len(got) != 0 || machine.Claim().Pending != nil {
+					t.Fatalf("retry after A was cancelled sent %+v and kept %+v; want no prompt or pending delivery of A",
+						got, machine.Claim().Pending)
+				}
+				if stored, found, err := st.ReadClaim(ctx, token); err != nil || !found || stored.Pending != nil {
+					t.Fatalf("after retry the database still holds A's delivery %+v (found claim %t, error %v)", stored.Pending, found, err)
+				}
+				// The same claim and connection must send real work. Otherwise zero prompts
+				// above could just mean that the restored claim was unable to send anything.
+				if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, ID: "outbox:82", Row: 82, Task: bTask,
+					PlanTask: "b", Role: claim.RoleImplementer, Phase: phase.Implementing, Generation: issue.Generation,
+					Entry: tc.bEntry, ResendEntry: true}); err != nil {
+					t.Fatalf("give the shared claim B's own delivery: %v", err)
+				}
+				machine.Wait()
+			}
+			prompts := conn.Prompts()
+			if len(prompts) != 1 || prompts[0].DeliveryID != "outbox:82" ||
+				!strings.Contains(prompts[0].Message, bNow) || strings.Contains(prompts[0].Message, bWas) ||
+				strings.Contains(prompts[0].Message, aText) {
+				t.Fatalf("after reboot the shared claim received %+v, want only outbox:82 with B's current text", prompts)
+			}
+			got, found, err := st.ReadClaim(ctx, token)
+			if err != nil || !found || got.Pending == nil || got.Pending.ID != "outbox:82" ||
+				got.Pending.PlanTask != "b" || got.Pending.Entry != tc.bEntry {
+				t.Fatalf("after reboot the shared claim holds %+v (found %t, error %v), want B's outbox:82 at entry %d",
+					got.Pending, found, err, tc.bEntry)
+			}
+		})
+	}
+}
+
+// seedSharedClaimRuns gives both steps the same keyed agent and claim. The entries are independent
+// of which run stays open after cancellation.
+func seedSharedClaimRuns(t *testing.T, pool *store.Pool, issue record.Issue, token claim.Token,
+	cancelled string, a, b record.RunEntry, aText, bText string,
+) {
+	t.Helper()
+	records := record.NewStore()
+	place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan",
+		Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+	tasks := []record.PlanTask{
+		{Issue: issue.Key, Generation: issue.Generation, Task: cancelled, PlanVersion: 1, State: record.TaskRunning, Place: place, BlockText: aText},
+		{Issue: issue.Key, Generation: issue.Generation, Task: "b", PlanVersion: 1, State: record.TaskRunning, Place: place, BlockText: bText},
+	}
+	steps := []record.PlanStep{
+		{Issue: issue.Key, Generation: issue.Generation, Task: cancelled, Position: 1, Role: "implementer", Type: "implementation", AgentKey: "shared", Agent: "implementer"},
+		{Issue: issue.Key, Generation: issue.Generation, Task: "b", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "shared", Agent: "implementer"},
+	}
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return seedRunningPlan(ctx, tx, records, version, tasks, steps, map[string]record.RunEntry{cancelled: a, "b": b},
+			map[string]claim.Token{cancelled: token, "b": token})
+	}); err != nil {
+		t.Fatalf("record the two runs of the shared claim: %v", err)
+	}
+}
+
+func cancelSharedClaimTask(t *testing.T, pool *store.Pool, issue record.Issue, token claim.Token, cancelled string, aEntry, bEntry int64) {
+	t.Helper()
+	records := record.NewStore()
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		cancelledRun, found, err := records.RunOfEntry(ctx, tx, issue.Key, issue.Generation, token, claim.RoleImplementer, aEntry)
+		if err != nil {
+			return err
+		}
+		if !found || cancelledRun.Ref.Task().String() != cancelled {
+			t.Fatalf("entry %d names %+v, want %q on the shared claim %s", aEntry, cancelledRun, cancelled, token)
+		}
+		if _, _, err := records.EndRun(ctx, tx, cancelledRun.Ref, ""); err != nil {
+			return err
+		}
+		if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, issue.Key, issue.Generation, cancelled), "cancel task"); err != nil {
+			return err
+		}
+		live, found, err := records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, token)
+		if err != nil {
+			return err
+		}
+		if !found || live.Ref.Task().String() != "b" || live.Mark != record.RunOpen || live.Entry.Entry != bEntry {
+			t.Fatalf("after cancelling %q the shared claim's run is %+v, want B's open run at entry %d", cancelled, live, bEntry)
+		}
+		if aEntry > bEntry {
+			runs, err := records.EntryRuns(ctx, tx, []string{issue.Key})
+			if err != nil {
+				return err
+			}
+			latest, found := record.RoleEntryRun(runs, issue.Key, claim.RoleImplementer)
+			if !found || latest.Ref.Task().String() != cancelled || latest.Entry.Entry != aEntry {
+				t.Fatalf("the role's latest run is %+v, want cancelled %q at entry %d", latest, cancelled, aEntry)
+			}
+		}
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: token,
+			StepTask: "b", StepPlace: 1})
+	}); err != nil {
+		t.Fatalf("cancel %q without ending B's run: %v", cancelled, err)
 	}
 }

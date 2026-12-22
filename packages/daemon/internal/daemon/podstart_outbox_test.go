@@ -208,6 +208,7 @@ func newPodStopRig(t *testing.T, issue record.Issue, tree bool) *podStopRig {
 	st := outboxTreeStore(t, pool, roots...)
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: st, tokens: outboxTokens{},
 		project: "legion", stateDir: t.TempDir(), notices: &outboxPublisher{}, now: time.Now, log: quietLogger(),
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + issue.Key}, nil
 		}}}
@@ -237,7 +238,7 @@ func testerPauseStopRow(t *testing.T, pause int64) record.OutboxRow {
 // sup's.
 func podPauseRunner(p *pauseRig, sup *supervisor) *outbox {
 	return &outbox{pool: p.pool, records: record.NewStore(), supervisor: sup, trees: p.st, project: "legion",
-		dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
+		dispatchProject: "LEGION", log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
 // TestAPodStartsItsRolesOneLoadAtATime is the daemon's half of the check of the same name

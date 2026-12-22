@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,7 +23,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
-	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -146,10 +146,13 @@ func (h *helper) ended() (int, string) {
 }
 
 // oneAnswer is the single line op answered, read into answer, failing the row where the helper
-// wrote another number of lines or exited other than 0.
+// wrote another number of lines or exited other than 0, and by name where the helper has not ended
+// its output by the test binary's deadline (testwait.Receive).
 func oneAnswer(t *testing.T, h *helper, answer any) {
 	t.Helper()
-	lines := h.answers()
+	every := make(chan []string, 1)
+	go func() { every <- h.answers() }()
+	lines := testwait.Receive(t, "the helper to answer and end its output", every)
 	code, said := h.ended()
 	if code != 0 || len(lines) != 1 {
 		t.Fatalf("the helper exited %d with the lines %q and the standard error %q, want 0 and one line", code, lines, said)
@@ -221,7 +224,14 @@ const printsItsPlace = "#!/bin/sh\npwd\necho \"$ELAN_HOME\"\necho 'and this on s
 // pass.
 const sleepsInItsGroup = "#!/bin/sh\necho $$ >\"$1\"\nsleep 86400 &\necho $! >>\"$1\"\nwait\n"
 
-// pidsIn is the pids a run of sleepsInItsGroup wrote, and nothing while it has not written both.
+// groupEnded ends both answers the helper writes when it ended a run's whole process group, at the
+// request's deadline or at the close of its input (worker_shim_host.go's hostSession.run).
+const groupEnded = "process group was ended"
+
+// pidsIn is the pids a run of sleepsInItsGroup has written to path so far, in the order it writes
+// them: its own, which leads the group, and then its child's. It is nil while the file is absent
+// or holds neither, so a row reads from its length whether the run wrote none, one or both
+// (atItsDeadline).
 func pidsIn(t *testing.T, path string) []int {
 	t.Helper()
 	read, err := os.ReadFile(path)
@@ -250,7 +260,7 @@ func alive(pid int) bool {
 // waitForTheGroupToGo fails t unless every pid goes before the test binary's deadline: the end of
 // a group takes the stop's grace and delay and its processes' exits, each as long as a loaded
 // machine makes it.
-func waitForTheGroupToGo(t *testing.T, pids []int) {
+func waitForTheGroupToGo(t testing.TB, pids []int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the run's whole process group %v to go (the last read lists those still there)", pids), func() (string, bool) {
 		left := slices.DeleteFunc(slices.Clone(pids), func(pid int) bool { return !alive(pid) })
@@ -449,10 +459,273 @@ func TestWorkerShimHostEndsItsGroupWhenItsInputCloses(t *testing.T) {
 
 	var answer paneuser.RunAnswer
 	oneAnswer(t, h, &answer)
-	if answer.Exit != -1 || !strings.Contains(answer.Error, "process group was ended") {
+	if answer.Exit != -1 || !strings.Contains(answer.Error, groupEnded) {
 		t.Errorf("the run answered the status %d and the error %q, want -1 and a group that was ended", answer.Exit, answer.Error)
 	}
 	waitForTheGroupToGo(t, group)
+}
+
+// The helper ends its program's whole group at the request's own deadline. The row never closes
+// the helper's input, so nothing but the helper's own timer can end the group, and the answer
+// names the deadline. Through the switch the daemon also closes the helper's input at that
+// deadline, and the two race, so the switch's row reads only that the group ended.
+func TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline(t *testing.T) {
+	t.Parallel()
+	endsTheGroupAtTheDeadline(t, t, "sleeps-in-its-group", sleepsInItsGroup)
+}
+
+// endsTheGroupAtTheDeadline is TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline over program,
+// a script it writes as name, with the row's checks reported to report: t itself in the row, and a
+// fatalRecorder of t's in a control of the row, which runs a program the row must fail.
+func endsTheGroupAtTheDeadline(t *testing.T, report testing.TB, name, program string) {
+	t.Helper()
+	tools := t.TempDir()
+	if err := execfile.Write(filepath.Join(tools, name), []byte(program), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	answer, group, _ := atItsDeadline(t, report, func(_ int, deadline time.Time) (paneuser.RunAnswer, []int, error) {
+		where := t.TempDir()
+		pids := filepath.Join(where, "pids")
+		h := startHelper(t, hostEnviron(t), paneuser.OpRun)
+		h.ask(paneuser.Request{Op: paneuser.OpRun, Path: tools + string(filepath.ListSeparator) + os.Getenv("PATH"),
+			Deadline: deadline, Body: body(t, paneuser.RunRequest{Argv: []string{name, pids}, Dir: where})})
+		var answer paneuser.RunAnswer
+		oneAnswer(t, h, &answer)
+		return answer, pidsIn(t, pids), nil
+	})
+	if want := "the request's deadline passed, and the program's whole process group was ended"; answer.Exit != -1 || answer.Error != want {
+		report.Errorf("the run answered the status %d and the error %q, want -1 and %q", answer.Exit, answer.Error, want)
+	}
+	if len(group) != 2 {
+		report.Fatalf("the run the row judges wrote the pids %v, want both, its program's own and its child's", group)
+	}
+	waitForTheGroupToGo(report, group)
+}
+
+// endsTheGroupThroughTheSwitch is TestTheRealSwitchRoundTripsEachOpWithTheHost's row "a deadline
+// ends the child's group" over the program name, found on the PATH host gives its helpers and run
+// in where, with the row's checks reported to report: t itself in the row, and a fatalRecorder of
+// t's in a control of the row, which runs a program the row must fail.
+func endsTheGroupThroughTheSwitch(t *testing.T, report testing.TB, host paneuser.Switch, where, name string) {
+	t.Helper()
+	answer, group, err := atItsDeadline(t, report, func(attempt int, deadline time.Time) (paneuser.RunAnswer, []int, error) {
+		pids := filepath.Join(where, fmt.Sprintf("pids-%d", attempt))
+		ctx, passed := context.WithDeadline(t.Context(), deadline)
+		defer passed()
+		var got [][]byte
+		done := make(chan error, 1)
+		go func() {
+			done <- host.Host(ctx, paneuser.OpRun, paneuser.RunRequest{Argv: []string{name, pids}, Dir: where}, func(line []byte) error {
+				got = append(got, slices.Clone(line))
+				return nil
+			})
+		}()
+		err := testwait.Receive(t, "the run to end at its deadline", done)
+		// A helper the switch started only after the deadline gets its input closed at once: the
+		// switch either hands back no line, where it closed the input before it wrote the
+		// request, or the helper's answer of a run that never started (in this package's tests
+		// the switch reads past the deadline for the rest of the binary's). Either run's program
+		// wrote no pid, and atItsDeadline runs it again as it does any run whose program wrote
+		// fewer than both.
+		var answer paneuser.RunAnswer
+		if len(got) > 1 {
+			t.Fatalf("the run answered %d lines, want one", len(got))
+		}
+		if len(got) == 1 {
+			if err := json.Unmarshal(got[0], &answer); err != nil {
+				t.Fatalf("read the answer %q: %v", got[0], err)
+			}
+		}
+		return answer, pidsIn(t, pids), err
+	})
+	if err != nil {
+		report.Fatalf("the run op: %v", err)
+	}
+	// Through the switch the daemon closes the helper's input at the same deadline, and either
+	// ends the group first, so either answer of an ended group is right here; the helper's own
+	// deadline is read alone in TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline.
+	if answer.Exit != -1 || !strings.Contains(answer.Error, groupEnded) {
+		report.Errorf("the run answered the status %d and the error %q, want -1 and a group that was ended", answer.Exit, answer.Error)
+	}
+	if len(group) != 2 {
+		report.Fatalf("the run the row judges wrote the pids %v, want both, its program's own and its child's", group)
+	}
+	waitForTheGroupToGo(report, group)
+}
+
+// atItsDeadline runs a program in a group of its own under a request deadline span from now (run
+// answers what the helper answered, the pids the program wrote and the op's own error), and
+// answers the first run whose program wrote both its pids, its own and its child's. A deadline is
+// set before the helper exists, and a loaded machine can start the helper, and so the program,
+// only after it, or so shortly before it that the group is ended before the program has started
+// its child: that run's program wrote fewer than both pids, so the row cannot read that the
+// child's group ended, and it tested nothing of the child. The row then runs again with the
+// deadline doubled — 5 s, 10 s, 20 s — and fails by name once twice the span would pass the run
+// op's own bound (paneuser.Bound, which the switch holds the op to) or half the time the test
+// binary has left. A run whose program wrote both pids is the one the row judges, whatever its
+// answer, and the row then reads that both processes went. A run that ended before its deadline
+// fails the row at once, whatever it answered or wrote: a timer never fires early and load only
+// ends a run later, so such a run is a helper that cut its deadline short, refused the run or
+// never started, not a late start. t's deadline bounds the runs (testwait.Remaining), and each
+// check reports to report: t itself in a row, and a fatalRecorder in a control of the row.
+func atItsDeadline(t *testing.T, report testing.TB, run func(attempt int, deadline time.Time) (paneuser.RunAnswer, []int, error)) (paneuser.RunAnswer, []int, error) {
+	report.Helper()
+	for attempt, span := 1, firstDeadline; ; attempt, span = attempt+1, 2*span {
+		deadline := time.Now().Add(span)
+		answer, pids, err := run(attempt, deadline)
+		if ended := time.Now(); ended.Before(deadline) {
+			report.Fatalf("run %d ended at %s, before its deadline %s (the answer %+v, the pids %v, the op's error %v)", attempt, ended.Format(time.RFC3339Nano), deadline.Format(time.RFC3339Nano), answer, pids, err)
+		}
+		switch {
+		case len(pids) == 2:
+			return answer, pids, err
+		case len(pids) > 2:
+			report.Fatalf("run %d wrote the pids %v, more than the two of its program and its child", attempt, pids)
+		}
+		if 2*span > min(paneuser.Bound(paneuser.OpRun), testwait.Remaining(t)/2) {
+			report.Fatalf("on each of %d runs, the last with a deadline of %s, the program wrote fewer than its two pids (the last run wrote %d, %v; its answer %+v, the op's error %v): it started too late to write both before its deadline, so the row reached no whole group", attempt, span, len(pids), pids, answer, err)
+		}
+		report.Logf("run %d: the program wrote %d of its two pids under a deadline of %s (the pids %v, the answer %+v, the op's error %v): it started too late to write both before the deadline, so the run reached no whole group; running again with %s", attempt, len(pids), span, pids, answer, err, 2*span)
+	}
+}
+
+// firstDeadline is the request deadline of a row's first run of a program in its group
+// (atItsDeadline), which each run whose program wrote fewer than both its pids doubles.
+const firstDeadline = 5 * time.Second
+
+// fatalRecorder is t with Fatalf recorded and the goroutine ended, as t.Fatalf does, so a control
+// reads the failure a deadline row reports (underARecorder). It keeps each line the row logs as
+// well as logging it to t, so a control reads which runs the row ran again (lateStartRetries). A
+// testwait wait under it gives up recordedWaitSpan after it begins (Deadline), so a check a
+// control means to fail fails in seconds rather than near the test binary's deadline.
+type fatalRecorder struct {
+	testing.TB
+	message string
+	logged  []string
+}
+
+func (f *fatalRecorder) Fatalf(format string, args ...any) {
+	f.message = fmt.Sprintf(format, args...)
+	runtime.Goexit()
+}
+
+func (f *fatalRecorder) Logf(format string, args ...any) {
+	f.TB.Helper()
+	f.logged = append(f.logged, fmt.Sprintf(format, args...))
+	f.TB.Logf(format, args...)
+}
+
+// Deadline is the test binary's deadline as a testwait wait reads it when it begins (Until's
+// giveUpAt): testwait.Margin and recordedWaitSpan from that moment, so the wait gives up
+// recordedWaitSpan after it began.
+func (f *fatalRecorder) Deadline() (time.Time, bool) {
+	return time.Now().Add(testwait.Margin + recordedWaitSpan), true
+}
+
+// recordedWaitSpan is how long a testwait wait under a fatalRecorder asks before it gives up. In
+// the one control that waits (TestTheDirectDeadlineRowFailsAChildThatOutlivesTheDeadline), the
+// program's own process is gone once the helper answers, since the helper reaps it, and its child
+// never goes, so a few seconds tell the two apart.
+const recordedWaitSpan = 2 * time.Second
+
+// underARecorder runs row with a fatalRecorder of t's as its report, on a goroutine of its own,
+// which the recorder's Fatalf ends, and answers the recorder once row has returned or ended.
+func underARecorder(t *testing.T, row func(report testing.TB)) *fatalRecorder {
+	t.Helper()
+	recorder := &fatalRecorder{TB: t}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		row(recorder)
+	}()
+	testwait.Receive(t, "the deadline row under the recorder to end", done)
+	return recorder
+}
+
+// endsBeforeItsDeadline is a program that writes both pids of its group, as sleepsInItsGroup
+// does, and then ends its child and exits 0 at once, long before any deadline a row gives it:
+// what a row reads of a helper that cut its deadline short. Both deadline rows fail the first run
+// a late start did not cut short at atItsDeadline's check of a run that ended before its deadline,
+// though it wrote both pids, rather than judge that run or run it again (failedRunOneEarly).
+const endsBeforeItsDeadline = "#!/bin/sh\necho $$ >\"$1\"\nsleep 86400 &\necho $! >>\"$1\"\nkill $!\n"
+
+// lateStartRetries fails t unless each line the row logged under recorder is atItsDeadline's retry
+// of a run whose program wrote fewer than both its pids, and answers the number of the run after
+// them: the first run a late start did not cut short.
+func lateStartRetries(t *testing.T, recorder *fatalRecorder) int {
+	t.Helper()
+	for i, line := range recorder.logged {
+		if !strings.HasPrefix(line, fmt.Sprintf("run %d: the program wrote 0 of its two pids ", i+1)) &&
+			!strings.HasPrefix(line, fmt.Sprintf("run %d: the program wrote 1 of its two pids ", i+1)) {
+			t.Errorf("the row logged %q, want only retries of runs whose program wrote fewer than both its pids", line)
+		}
+	}
+	return len(recorder.logged) + 1
+}
+
+// failedRunOneEarly fails t unless recorder holds a deadline row's failure, at atItsDeadline's
+// check of a run that ended before its deadline, of the first run a late start did not cut short:
+// the run after those a loaded machine started too late to write both pids, which atItsDeadline
+// ran again (lateStartRetries).
+func failedRunOneEarly(t *testing.T, recorder *fatalRecorder) {
+	t.Helper()
+	run := lateStartRetries(t, recorder)
+	if !strings.HasPrefix(recorder.message, fmt.Sprintf("run %d ended at ", run)) || !strings.Contains(recorder.message, ", before its deadline ") {
+		t.Errorf("the row failed with %q, want its run %d failed for ending before its deadline", recorder.message, run)
+	}
+}
+
+// A control of TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline's check of a run that ended
+// before its deadline: a program that writes both pids and exits long before its deadline fails
+// the first run a late start did not cut short there, so the check that tells a late start from a
+// helper that cut its deadline short can fail. The round-trip's control row reads the same through
+// the switch.
+func TestTheDirectDeadlineRowFailsARunThatEndsBeforeItsDeadline(t *testing.T) {
+	t.Parallel()
+	failedRunOneEarly(t, underARecorder(t, func(report testing.TB) {
+		endsTheGroupAtTheDeadline(t, report, "ends-before-its-deadline", endsBeforeItsDeadline)
+	}))
+}
+
+// outlivesTheDeadline is a program that writes its own pid and that of a child it starts in a
+// session of its own (setsid), which no stop of its group reaches, and then waits: the child
+// outlives the deadline, as the group's child outlives a helper that ignores its deadline or ends
+// only the process it holds. The child runs while the file hold names is there, so it ends with
+// the directory of the control that runs it, and the program also writes the child's pid to the
+// file child names, which the control reads.
+func outlivesTheDeadline(hold, child string) string {
+	return "#!/bin/sh\necho $$ >\"$1\"\n" +
+		"setsid sh -c 'while [ -e \"$1\" ]; do sleep 1; done' outlives " + shellprefix.Literal(hold) + " </dev/null >/dev/null 2>&1 &\n" +
+		"echo $! >>\"$1\"\necho $! >" + shellprefix.Literal(child) + "\nwait\n"
+}
+
+// A control of TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline's own check that the group
+// went: a program whose child outlives the deadline's stop fails the row at that check on the
+// first run a late start did not cut short, and the check names the child still there and not the
+// program's own process, which the stop ended. The line testwait writes to standard error as that
+// check gives up is the failure this control reads.
+func TestTheDirectDeadlineRowFailsAChildThatOutlivesTheDeadline(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Fatalf("this control's program starts its child in a session of its own with setsid, which the worker image and CI both install: %v", err)
+	}
+	dir := t.TempDir()
+	hold, child := filepath.Join(dir, "hold"), filepath.Join(dir, "child")
+	if err := os.WriteFile(hold, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	recorder := underARecorder(t, func(report testing.TB) {
+		endsTheGroupAtTheDeadline(t, report, "outlives-the-deadline", outlivesTheDeadline(hold, child))
+	})
+	pid, err := os.ReadFile(child)
+	if err != nil {
+		t.Fatalf("the program's child wrote no pid: %v", err)
+	}
+	want := fmt.Sprintf("last read: [%s]", strings.TrimSpace(string(pid)))
+	if !strings.Contains(recorder.message, "gave up waiting for the run's whole process group") || !strings.HasSuffix(recorder.message, want) {
+		t.Errorf("the row failed with %q, want it to give up on its group's going with the child alone still there, %q", recorder.message, want)
+	}
+	lateStartRetries(t, recorder)
 }
 
 // paneUserForTheSwitch is who the round-trip runs its helpers as, the sudo it runs them through
@@ -542,6 +815,8 @@ func paneDir(t *testing.T, under, name string, mode os.FileMode) string {
 // pane user's own HOME, USER and LOGNAME), which is what every helper runs under. The last row
 // reads that none of the three reached the helper.
 //
+// The `warm-codegraph` row reads the detached build too, which is the `warm-codegraph-run` op:
+// the helper has ended by then, and that process holds the lease and makes the codegraph calls.
 // The `carry-session` row runs the daemon's own end of that op (tmux.SendSession), since the
 // session travels on the helper's input part by part, as the workspace rows run the daemon's
 // own answerer (daemon.PaneAct).
@@ -561,8 +836,10 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 	if err := execfile.Write(filepath.Join(tools, "prints-its-place"), []byte(printsItsPlace), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := execfile.Write(filepath.Join(tools, "sleeps-in-its-group"), []byte(sleepsInItsGroup), 0o755); err != nil {
-		t.Fatal(err)
+	for name, program := range map[string]string{"sleeps-in-its-group": sleepsInItsGroup, "ends-before-its-deadline": endsBeforeItsDeadline} {
+		if err := execfile.Write(filepath.Join(tools, name), []byte(program), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	const planted = "a-value-no-pane-may-hold"
@@ -693,33 +970,19 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 
 	t.Run("a deadline ends the child's group", func(t *testing.T) {
 		t.Parallel()
-		where := paneDir(t, under, "deadline", 0o777)
-		pids := filepath.Join(where, "pids")
-		ctx, passed := context.WithDeadline(t.Context(), time.Now().Add(testwait.Bounded(t, 5*time.Second, time.Minute)))
-		defer passed()
+		endsTheGroupThroughTheSwitch(t, t, host, paneDir(t, under, "deadline", 0o777), "sleeps-in-its-group")
+	})
 
-		var got [][]byte
-		done := make(chan error, 1)
-		go func() {
-			done <- host.Host(ctx, paneuser.OpRun, paneuser.RunRequest{Argv: []string{"sleeps-in-its-group", pids}, Dir: where}, lines(&got))
-		}()
-		testwait.Eventually(t, "the run's child and its own child to write their pids", func() bool { return len(pidsIn(t, pids)) == 2 })
-		group := pidsIn(t, pids)
-
-		if err := testwait.Receive(t, "the run to end at its deadline", done); err != nil {
-			t.Fatalf("the run op: %v", err)
-		}
-		if len(got) != 1 {
-			t.Fatalf("the run answered %d lines, want one", len(got))
-		}
-		var answer paneuser.RunAnswer
-		if err := json.Unmarshal(got[0], &answer); err != nil {
-			t.Fatalf("read the answer %q: %v", got[0], err)
-		}
-		if answer.Exit != -1 || !strings.Contains(answer.Error, "process group was ended") {
-			t.Errorf("the run answered the status %d and the error %q, want -1 and a group that was ended", answer.Exit, answer.Error)
-		}
-		waitForTheGroupToGo(t, group)
+	// A control of the row above: a program that writes both pids and exits long before its
+	// deadline fails the first run a late start did not cut short at atItsDeadline's check of a
+	// run that ended before its deadline, so that check can fail through the switch as well
+	// (TestTheDirectDeadlineRowFailsARunThatEndsBeforeItsDeadline reads it without one).
+	t.Run("the deadline row fails a run that ends before its deadline", func(t *testing.T) {
+		t.Parallel()
+		where := paneDir(t, under, "deadline-early", 0o777)
+		failedRunOneEarly(t, underARecorder(t, func(report testing.TB) {
+			endsTheGroupThroughTheSwitch(t, report, host, where, "ends-before-its-deadline")
+		}))
 	})
 
 	t.Run("the daemon's own keys reach no helper", func(t *testing.T) {
@@ -858,10 +1121,9 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			if rig.minted() == 0 {
 				t.Error("the helper minted no token: a provision reaches GitHub under the daemon's own App token")
 			}
-			// The tree GitHub holds is the workspace's commit, which writes no file of it (the issue's
-			// workspace takes one sparse pattern, `.git`), and the clone is beside it.
-			if shown := asThePaneUser(t, t.Context(), rig.host, rig.tools["git"], "-C", rig.located.Dir, "show", "HEAD:tracked.txt"); shown.Exit != 0 || shown.Stdout != "tracked\n" {
-				t.Errorf("the workspace's commit holds tracked.txt = %q (exit %d); want the file the stand-in's repository holds", shown.Stdout, shown.Exit)
+			// The tree GitHub holds is in the workspace, and the clone is beside it.
+			if body, err := os.ReadFile(filepath.Join(rig.located.Dir, "tracked.txt")); err != nil || string(body) != "tracked\n" {
+				t.Errorf("the workspace holds tracked.txt = %q, %v; want the file the stand-in's repository holds", body, err)
 			}
 			if _, err := os.Stat(filepath.Join(rig.located.Clone, ".jj")); err != nil {
 				t.Errorf("the shared clone was not made: %v", err)
@@ -965,21 +1227,15 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			}
 		})
 
-		t.Run("a task copy's removal takes its agent's session lease and the store lock", func(t *testing.T) {
-			copies, err := workspace.TaskLocations(rig.located, rig.located.Bookmark+".gone", []legionclaim.Agent{"tester"})
-			if err != nil {
-				t.Fatal(err)
-			}
+		t.Run("a removal takes the workspace off this host", func(t *testing.T) {
 			store := &countingLock{}
-			done, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace,
-				paneuser.WorkspaceRequest{Act: paneuser.ActRemoveTaskCopy, Tools: rig.tools, Workspace: daemon.WorkspaceAt(copies[1])},
-				daemon.PaneAnswers{Store: store})
-			if err != nil || done.Reason != "" {
-				t.Fatalf("the removal of the tester's copy %s, which is not there = %q, %v; want it removed as nothing, with no reason it stays", copies[1].Dir, done.Reason, err)
+			if _, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace,
+				paneuser.WorkspaceRequest{Act: paneuser.ActRemove, Tools: rig.tools, Workspace: rig.at()},
+				daemon.PaneAnswers{Store: store}); err != nil {
+				t.Fatalf("the workspace removal: %v", err)
 			}
-			lease := filepath.Join(filepath.Dir(rig.located.Dir), filepath.Base(rig.located.Dir)+".agent.tester.session.lock")
-			if _, err := os.Stat(lease); err != nil {
-				t.Errorf("the tester's session lease %s after the removal: %v, want the helper to have taken it", lease, err)
+			if _, err := os.Stat(rig.located.Dir); !os.IsNotExist(err) {
+				t.Errorf("the workspace %s is still there after the removal: %v", rig.located.Dir, err)
 			}
 			if store.held() != 0 || store.taken() == 0 {
 				t.Errorf("the removal took the store lock %d times and holds it %d times over at the end", store.taken(), store.held())
@@ -990,11 +1246,10 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			if _, err := rig.provision(t, daemon.PaneAnswers{Store: &countingLock{}, Token: rig.mint}); err != nil {
 				t.Fatalf("provision the issue again: %v", err)
 			}
-			copies, err := workspace.TaskLocations(rig.located, rig.located.Bookmark+".extra", []legionclaim.Agent{"tester"})
+			task, err := workspace.TaskLocation(rig.located, rig.located.Bookmark+".extra")
 			if err != nil {
 				t.Fatal(err)
 			}
-			task := copies[1]
 			aside, unrelated := task.Dir+".removing", rig.located.Dir+".join"
 			if made := asThePaneUser(t, t.Context(), rig.host, "mkdir", "-m", "0700", task.Dir, aside, unrelated); made.Exit != 0 {
 				t.Fatalf("make the pane user's task copy and interrupted removal: %+v", made)
@@ -1036,8 +1291,8 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 		if _, err := rig.provision(t, daemon.PaneAnswers{Store: &countingLock{}, Token: rig.mint}); err != nil {
 			t.Fatalf("provision from the configured origin with its CA: %v", err)
 		}
-		if shown := asThePaneUser(t, t.Context(), rig.host, rig.tools["git"], "-C", rig.located.Dir, "show", "HEAD:tracked.txt"); shown.Exit != 0 || shown.Stdout != "tracked\n" {
-			t.Fatalf("the origin's workspace's commit holds tracked.txt = %q (exit %d)", shown.Stdout, shown.Exit)
+		if body, err := os.ReadFile(filepath.Join(rig.located.Dir, "tracked.txt")); err != nil || string(body) != "tracked\n" {
+			t.Fatalf("the origin's workspace holds tracked.txt = %q, %v", body, err)
 		}
 		read := asThePaneUser(t, t.Context(), rig.host, rig.tools["git"], "--git-dir="+filepath.Join(rig.located.Clone, ".git"), "config", "remote.origin.url")
 		if want := rig.origin.URL(rig.located.Repo); read.Exit != 0 || strings.TrimSpace(read.Stdout) != want {
@@ -1147,6 +1402,65 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 		if logged := kept.messages(); !slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, passed) }) {
 			t.Errorf("the act logged %q, want the gate's own pass line (%q) among them", logged, passed)
 		}
+	})
+
+	t.Run("warm-codegraph", func(t *testing.T) {
+		t.Parallel()
+		row := paneDir(t, under, "warm", 0o777)
+		panes, workspaceDir := paneDir(t, row, "panes", 0o777), paneDir(t, row, "workspace", 0o777)
+		calls, release := filepath.Join(row, "codegraph.calls"), filepath.Join(row, "release")
+		bin := paneDir(t, row, "bin", 0o755)
+		if err := execfile.Write(filepath.Join(bin, "codegraph"), []byte(buildsWhileItIsHeld(calls, release)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Whatever the row ends as, the build it left is let go of and reaped by nobody: it
+		// holds no pipe of this test's.
+		t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o644) })
+		// This row's codegraph is the one PATH the switch carries: a helper is told the first
+		// PATH of the environment the switch was made with (paneuser.NewSwitch), and sets it
+		// before anything else, so that is the PATH the detached build finds its codegraph on.
+		environ := slices.DeleteFunc(slices.Clone(paneEnviron), func(entry string) bool {
+			name, _, _ := strings.Cut(entry, "=")
+			return name == "PATH"
+		})
+		host := paneSwitchOn(t, account, sudo, legion, environ, "PATH="+bin+string(filepath.ListSeparator)+os.Getenv("PATH"))
+		said := filepath.Join(panes, "codegraph-warm-"+filepath.Base(workspaceDir)+".log")
+		t.Cleanup(func() {
+			if t.Failed() {
+				read := asThePaneUser(t, context.Background(), host, "cat", said)
+				t.Logf("the build's own log %s (exit %d, %s):\n%s", said, read.Exit, read.Stderr, read.Stdout)
+			}
+		})
+
+		line, err := daemon.PaneAct(t.Context(), host, paneuser.OpWarmCodegraph,
+			paneuser.WarmCodegraphRequest{Dir: workspaceDir, LogDir: panes}, daemon.PaneAnswers{})
+		if err != nil || line.Kind != paneuser.LineDone {
+			t.Fatalf("the warm-codegraph op answered a %s line, %v; want its done line and no error", line.Kind, err)
+		}
+
+		// The helper has ended, and the build it started runs on: it takes the lease the Go
+		// code takes for every warm-up of this workspace, reads the index's state and builds it.
+		// The lease is the pane user's own, in a `.codegraph` only that user enters, so it is read
+		// as that user.
+		lease := filepath.Join(workspaceDir, ".codegraph", "legion-warm.lock")
+		testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Minute), testwait.Poll,
+			"the detached build to read the index's state and begin it", func() bool {
+				return slices.Equal(logLines(t, calls), []string{"status --json", "init"})
+			})
+		if !thePaneUserFinds(t, host, lease) {
+			t.Errorf("the build the helper started holds no lease at %s", lease)
+		}
+		if _, err := os.Stat(said); err != nil {
+			t.Errorf("the build's log file is not under %s: %v", panes, err)
+		}
+
+		// It ends when the build ends, and lets the lease go: a warm-up of the same workspace a
+		// minute later would otherwise read the lease as a live build and skip.
+		if err := os.WriteFile(release, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Minute), testwait.Poll,
+			"the build to end and let its lease go", func() bool { return !thePaneUserFinds(t, host, lease) })
 	})
 
 	t.Run("find-session", func(t *testing.T) {

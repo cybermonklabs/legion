@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -382,7 +383,7 @@ func TestRunReturnsOnlyOnceThePodsTrimmerHasStopped(t *testing.T) {
 // The container's stop that arrives while a sweep lists a tree whose listing alone runs past the
 // sweep's budget ends the sweep where its listing stands, and Run returns inside the pod's stop
 // grace. The budget bounds a sweep at five minutes (volumeSweepBudget), and the grace is the
-// --stop-grace the launcher is given, ten seconds by default (the daemon's default worker_stop_timeout_seconds, the pod's
+// --stop-grace the launcher is given, ten seconds by default (shim.DefaultStopGrace, the pod's
 // terminationGracePeriodSeconds): a listing that heard only its budget would hold the container's
 // stop for what is left of those five minutes. The tree is a hundred and sixty entries and the
 // trimmer's clock moves two seconds at each of its readings, which the listing takes at least once
@@ -399,7 +400,7 @@ func TestTheContainersStopWhileAListingRunsPastTheBudgetEndsTheSweepAndRunInside
 		stopAt  = 10                     // the reading the stop arrives at: the sweep's start, the used-path set's, then the listing's eighth
 		listing = 150 * time.Millisecond // the wall clock each reading of the listing costs once the stop has arrived
 	)
-	grace := 10 * time.Second
+	grace := shim.DefaultStopGrace
 	f := newTrimFixture(t, 40)
 	if listed := time.Duration(len(f.entries)) * step; listed <= volumeSweepBudget {
 		t.Fatalf("the listing reads the trimmer's clock at least once for each of %d entries, %s of it, want past the %s budget: the case would not stage a listing longer than the budget",
@@ -465,7 +466,7 @@ func TestTheContainersStopWhileAListingRunsPastTheBudgetEndsTheSweepAndRunInside
 // The container's stop cuts a size walk where it stands, a report the trimmer holds for a
 // connection that is down is dropped rather than waited on, and Run returns inside the pod's stop
 // grace. A walk is bounded at a minute (volumeWalkBudget), past the grace the launcher is given,
-// ten seconds by default (the daemon's default worker_stop_timeout_seconds), so a walk that heard only its budget would hold
+// ten seconds by default (shim.DefaultStopGrace), so a walk that heard only its budget would hold
 // the container's stop for what is left of that minute. The bound connection goes down before the
 // first sweep and stays down, its redial accepted and never answered, so the first sweep's report
 // is held. An hour and a minute then pass on the trimmer's clock, which makes the next report's
@@ -478,7 +479,7 @@ func TestTheContainersStopCutsTheSizeWalkDropsTheHeldReportAndRunReturnsInsideTh
 	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
 	// launcher reads to tell whether it is the container's first process.
 	const blockAt = 3
-	grace := 10 * time.Second
+	grace := shim.DefaultStopGrace
 	f := newTrimFixture(t, 10) // forty entries, four points: the first sweep leaves 86%, still at the high mark
 	f.useVolume(f.modelled(90))
 	f.setSettings(trimSettings())

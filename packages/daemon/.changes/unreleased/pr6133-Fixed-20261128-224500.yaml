@@ -8,7 +8,7 @@ body: |-
     no turn of the architect heard it: after each catch-up of the architect, at a launch that the
     last `owner-step` did not reach or at a hand-over of a person's decision kept for its tree, at
     the periodic pass over an architect silent past `worker_silence_minutes`. An architect whose
-    last report explains its wait is told only after that report's next reminder.
+    report declares a later reminder is told only after that reminder.
     The owner's silence runs from the latest of its last step, the run's start and the end of the
     run's last `owner-step`, the moment its row left the queue, told or not, so a notice that
     reached no turn, or that the listener refused, is told once more after the bound.

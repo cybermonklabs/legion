@@ -36,23 +36,22 @@ func recordCheckoutMarker(record string) string {
 
 func markerAtCheckoutTools(t *testing.T, record string) map[string]string {
 	t.Helper()
-	return jjTools(t, "*' sparse reset '*|*' sparse set --clear --add .git '*)\n"+recordCheckoutMarker(record)+";;\n")
+	return jjTools(t, "*' sparse reset '*)\n"+recordCheckoutMarker(record)+";;\n")
 }
 
-// cutShortCheckoutTools is testTools with a jj that intercepts a checkout (finishCheckout's `sparse
-// reset` or `sparse set --clear --add .git`): it records whether
+// cutShortCheckoutTools is testTools with a jj that intercepts `sparse reset`: it records whether
 // `.jj/legion-checkout` exists in record, copies the pre-staged partial directory into the
 // workspace (simulating files written before a kill, including a truncated file), and exits 137.
 func cutShortCheckoutTools(t *testing.T, record, partial string) map[string]string {
 	t.Helper()
-	return jjTools(t, "*' sparse reset '*|*' sparse set --clear --add .git '*)\n"+recordCheckoutMarker(record)+"  cp -RP '"+partial+"/.' .\n  exit 137\n;;\n")
+	return jjTools(t, "*' sparse reset '*)\n"+recordCheckoutMarker(record)+"  cp -RP '"+partial+"/.' .\n  exit 137\n;;\n")
 }
 
 func readCheckoutRecord(t *testing.T, record string) string {
 	t.Helper()
 	recorded, err := os.ReadFile(record)
 	if err != nil {
-		t.Fatalf("no checkout recorded .jj/%s: %v", checkoutMarkerFile, err)
+		t.Fatalf("no `jj sparse reset` recorded .jj/%s: %v", checkoutMarkerFile, err)
 	}
 	return strings.TrimSpace(string(recorded))
 }
@@ -170,7 +169,16 @@ func TestProvisionRedoesACheckoutThatWasCutShort(t *testing.T) {
 		t.Fatalf("second Provision: %v", err)
 	}
 	requireCheckedOut(t, working)
-	requireWholeTree(t, working, tree)
+	for rel, want := range tree {
+		got, err := os.ReadFile(filepath.Join(working.Dir, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Errorf("read %s after second Provision: %v", rel, err)
+			continue
+		}
+		if string(got) != want {
+			t.Errorf("%s = %q, want %q", rel, got, want)
+		}
+	}
 	if diff := strings.TrimSpace(runSetup(t, working.Dir, "jj", "diff", "--summary", "-R", working.Dir)); diff != "" {
 		t.Errorf("jj diff --summary = %q, want empty", diff)
 	}
@@ -196,7 +204,11 @@ func requireCutShortCheckoutRedone(t *testing.T, run *recordingRunner, req Reque
 		t.Errorf("the provision after the cut-short checkout logged %q, want its workspace-reset", steps)
 	}
 	requireCheckedOut(t, working)
-	requireWholeTree(t, working, markedCheckoutTree)
+	for rel, want := range markedCheckoutTree {
+		if got, err := os.ReadFile(filepath.Join(working.Dir, rel)); err != nil || string(got) != want {
+			t.Errorf("%s after the provision that redid the checkout = %q (%v), want %q", rel, got, err, want)
+		}
+	}
 	if _, err := os.Lstat(filepath.Join(working.Dir, ".jj", checkoutMarkerFile)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("after a finished checkout, .jj/%s lstat = %v, want ErrNotExist", checkoutMarkerFile, err)
 	}
@@ -332,30 +344,48 @@ func stepNames(lines []string) []string {
 
 func requireWholeTree(t *testing.T, working Workspace, tree map[string]string) {
 	t.Helper()
-	if listed := strings.TrimSpace(runSetup(t, working.Dir, "jj", "sparse", "list", "-R", working.Dir)); listed != noFilePattern {
-		t.Errorf("the workspace's sparse patterns are %q, want the issue's workspace's %q alone", listed, noFilePattern)
+	if listed := strings.TrimSpace(runSetup(t, working.Dir, "jj", "sparse", "list", "-R", working.Dir)); listed != "." {
+		t.Errorf("the workspace's sparse patterns are %q, want the whole tree (.)", listed)
 	}
 	held := map[string]string{}
-	for _, file := range strings.Fields(runSetup(t, working.Dir, "jj", "file", "list", "-R", working.Dir)) {
-		held[file] = runSetup(t, working.Dir, "jj", "file", "show", "-R", working.Dir, "--", "root-file:\""+file+"\"")
+	err := filepath.WalkDir(working.Dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(working.Dir, path)
+		if err != nil {
+			return err
+		}
+		switch {
+		case rel == ".":
+			return nil
+		case rel == ".jj" || rel == ".git":
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		case entry.IsDir():
+			return nil
+		case !entry.Type().IsRegular():
+			held[filepath.ToSlash(rel)] = entry.Type().String()
+			return nil
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		held[filepath.ToSlash(rel)] = string(body)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	if !maps.Equal(held, tree) {
-		t.Errorf("the workspace's commit holds %q, want %q", held, tree)
-	}
-	if entries, err := os.ReadDir(working.Dir); err != nil || len(entries) != 2 {
-		t.Errorf("the workspace holds %d entries, %v; want only .git and .jj, no file of the tree", len(entries), err)
+		t.Errorf("the workspace holds %q, want %q", held, tree)
 	}
 	if diff := strings.TrimSpace(runSetup(t, working.Dir, "jj", "diff", "--summary", "-R", working.Dir)); diff != "" {
 		t.Errorf("jj diff --summary = %q, want empty", diff)
 	}
-}
-
-// checkOutWhole checks the issue's workspace at dir out whole, as a release before checked every
-// issue's workspace out, and as a kept volume's workspace still stands: a case whose subject is a
-// working copy that holds the tree, its edits and its git worktree entry.
-func checkOutWhole(t *testing.T, dir string) {
-	t.Helper()
-	runSetup(t, dir, "jj", "sparse", "reset", "-R", dir)
 }
 
 // A provision can stop anywhere from its `jj workspace add` to its checkout's end, on a failure or
@@ -790,11 +820,11 @@ func TestProvisionKeepsTheFilesOfAWorkspaceItDidNotCheckOut(t *testing.T) {
 	if string(got) != wantNotes {
 		t.Errorf("untracked file = %q, want %q", got, wantNotes)
 	}
-	if listed := strings.TrimSpace(runSetup(t, working.Dir, "jj", "sparse", "list", "-R", working.Dir)); listed != noFilePattern {
-		t.Errorf("jj sparse list = %q, want %q", listed, noFilePattern)
+	if listed := strings.TrimSpace(runSetup(t, working.Dir, "jj", "sparse", "list", "-R", working.Dir)); listed != "." {
+		t.Errorf("jj sparse list = %q, want .", listed)
 	}
-	if files := runSetup(t, working.Dir, "jj", "file", "list", "-R", working.Dir); !strings.Contains(files, "tracked.txt") {
-		t.Errorf("the workspace's commit lists %q after second Provision, want tracked.txt", files)
+	if _, err := os.Stat(filepath.Join(working.Dir, "tracked.txt")); err != nil {
+		t.Errorf("tracked.txt missing after second Provision: %v", err)
 	}
 }
 

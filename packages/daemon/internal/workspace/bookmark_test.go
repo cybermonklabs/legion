@@ -514,8 +514,8 @@ func TestProvisionAdoptsAnIssueBranchOnlyTheRemoteHas(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
-	if files := runSetup(t, working.Dir, "jj", "file", "list", "-R", working.Dir); !strings.Contains(files, "fixture.txt") {
-		t.Errorf("the workspace's commit lists %q, want the branch the remote already had, with fixture.txt", files)
+	if _, err := os.Stat(filepath.Join(working.Dir, "fixture.txt")); err != nil {
+		t.Errorf("the workspace does not hold the branch the remote already had: %v", err)
 	}
 	if parent := commitOf(t, working.Dir, "@-"); parent != pushed {
 		t.Errorf("the workspace's @- is %s, want the remote branch's %s", parent, pushed)
@@ -559,9 +559,11 @@ func TestProvisionStartsAtAnIssueBranchOffTheDefaultBranchsHistory(t *testing.T)
 	if parent := commitOf(t, working.Dir, "@-"); parent != orphan {
 		t.Errorf("the workspace's @- is %s, want the orphan branch's %s", parent, orphan)
 	}
-	files := runSetup(t, working.Dir, "jj", "file", "list", "-R", working.Dir)
-	if !strings.Contains(files, "integration.txt") || strings.Contains(files, "main.txt") {
-		t.Errorf("the workspace's commit lists %q, want the orphan branch's integration.txt and not main's main.txt", files)
+	if _, err := os.Stat(filepath.Join(working.Dir, "integration.txt")); err != nil {
+		t.Errorf("the workspace does not hold the orphan branch's file: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(working.Dir, "main.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the workspace holds main's file, so it did not start at the orphan branch: %v", err)
 	}
 	if local := commitOf(t, working.Dir, `bookmarks(exact:"legion/WIDGETS-42")`); local != orphan {
 		t.Errorf("the local legion/WIDGETS-42 is %q, want the remote's %s", local, orphan)

@@ -28,7 +28,7 @@ const returnIssue = "LEGION-208"
 // seedReturningWorker records the claim of role as a worker between turns is left: live, holding
 // no task, and still serving the phase entry it last worked. A claim in that state is what the
 // return's start row finds, and what a completion of the earlier entry would be weighed against
-// (intake.EntryFence).
+// (rule 8 of the workflow core's report).
 func seedReturningWorker(t *testing.T, pool *pgxpool.Pool, role claim.Role) claim.Token {
 	t.Helper()
 	project, err := claim.ProjectToken("LEGION")
@@ -180,8 +180,8 @@ func assertStartForCountsTheQueuedStart(t *testing.T, pool *pgxpool.Pool, role c
 // assertTheSlotDeliversOnce is A3's fifth assertion: the slot's grant makes the owed row runnable
 // and nothing else of the issue, so one task is delivered however many transitions wrote it, and
 // that task is the last transition's. The row that carries it is of the later entry while the
-// claim has served only the earlier one, which is the pair the entry fence refuses a completion
-// on (intake.EntryFence; internal/api's TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases
+// claim has served only the earlier one, which is the pair rule 8 of the workflow core's report
+// refuses a completion on (internal/api's TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases
 // drives that refusal through the route).
 func assertTheSlotDeliversOnce(t *testing.T, pool *pgxpool.Pool, role claim.Role, entry int64, task string, now time.Time) {
 	t.Helper()

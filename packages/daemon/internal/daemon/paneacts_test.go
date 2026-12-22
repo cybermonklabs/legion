@@ -122,7 +122,7 @@ func (r *paneUserRig) outbox(t *testing.T) *outbox {
 
 func (r *paneUserRig) outboxOf(t *testing.T, acts paneActs) *outbox {
 	t.Helper()
-	return newOutbox(nil, nil, nil, nil, nil, nil, nil, nil, nil, "legion", "DEMO", r.stateDir, "", nil, acts, false, quietLogger())
+	return newOutbox(nil, nil, nil, nil, nil, nil, nil, nil, tellCoreNothing, refuseCorePoint, time.Now, nil, "legion", "DEMO", r.stateDir, "", nil, acts, false, quietLogger())
 }
 
 // review is the review preparation of the rig's issue, as the outbox asks for one
@@ -143,18 +143,6 @@ func (r *paneUserRig) held(t *testing.T, ops ...string) {
 	} else if !os.IsNotExist(err) {
 		t.Fatalf("read %s: %v", r.ran, err)
 	}
-}
-
-// answeredProvision is acts whose Provision answers workspace at once, without the switch, and
-// whose every other act is the pane user's: what the outbox asks after a provision has answered is
-// then all the switch takes.
-type answeredProvision struct {
-	paneActs
-	workspace workspace.Workspace
-}
-
-func (a answeredProvision) Provision(context.Context, workspace.Request, func(context.Context) (string, error), paneuser.Lines) (workspace.Workspace, error) {
-	return a.workspace, nil
 }
 
 // Every act a workspace, the boot gate or a capability read makes runs as the pane user, through
@@ -196,26 +184,27 @@ func TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch(t *testing.T) {
 		}
 	})
 
-	// The issue's workspace holds no file and no session works in it, so the outbox's provision of
-	// it builds no CodeGraph index: once the provision has answered, the outbox asks the pane user
-	// for nothing more. Each session's copy gets its index from its own `legion working-copy`. The
-	// provision itself answers here without the switch (answeredProvision), so any op the switch
-	// takes is one the outbox asks after it.
-	t.Run("the outbox's provision of a workspace warms no index", func(t *testing.T) {
+	t.Run("the outbox warms the workspace's codegraph index", func(t *testing.T) {
 		t.Parallel()
 		rig := newPaneUserRig(t)
-		box := rig.outboxOf(t, answeredProvision{paneActs: rig.acts, workspace: rig.workspace})
-		box.tokens = outboxTokens{}
-		if err := box.provisionIn(ctx, "DEMO-1", acmeWidgets, "main", false); err != nil {
-			t.Fatalf("provisionIn: %v", err)
-		}
-		rig.held(t)
+		// outbox.provisionIn makes this call once the provision above has answered.
+		// The in-process warm-up runs in a goroutine, so the index directory it would make is
+		// read again at the row's end, by when any goroutine this call started has had the row's
+		// whole span to make it.
+		_ = rig.acts.WarmCodegraphIndex(ctx, rig.stateDir, rig.workspace.Dir)
+		index := filepath.Join(rig.workspace.Dir, ".codegraph")
+		t.Cleanup(func() {
+			if _, err := os.Stat(index); err == nil {
+				t.Errorf("the daemon built %s in its own process", index)
+			}
+		})
+		rig.held(t, "warm-codegraph")
 	})
 
-	t.Run("the outbox removes a removed task's working copy", func(t *testing.T) {
+	t.Run("the outbox removes a workspace", func(t *testing.T) {
 		t.Parallel()
 		rig := newPaneUserRig(t)
-		_, _ = rig.outbox(t).acts.RemoveTaskCopy(ctx, rig.workspace, &sync.Mutex{}, paneuser.Lines{})
+		_ = rig.outbox(t).acts.Remove(ctx, rig.workspace, &sync.Mutex{}, paneuser.Lines{})
 		rig.held(t, "workspace")
 	})
 

@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -18,9 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-const workerShimUsage = "legion worker-shim --connect <unix:///path|tcp://host:port> --boot-token-file <path> [--path <PATH>] [--dir <workspace>] [--provider-env-dir <dir>] [--pod-safety] [--reap-orphans] [--agent-secrets-key-dir <dir> --pod-token-file <path> --agent-secrets-bin <path>] -- <omp argv…>"
+const workerShimUsage = "legion worker-shim --connect <unix:///path|tcp://host:port> --boot-token-file <path> [--path <PATH>] [--dir <workspace>] [--provider-env-dir <dir>] [--pod-safety] [--stop-grace <duration>] [--warm-codegraph] [--reap-orphans] [--agent-secrets-key-dir <dir> --pod-token-file <path> --agent-secrets-bin <path>] -- <omp argv…>"
 
 // workerShimGrace is how long the shim gives a SIGTERMed agent before it kills it:
 // shim.DefaultGrace, half the daemon's default worker_stop_timeout_seconds. It is a variable so
@@ -44,9 +46,25 @@ func init() {
 // with the scratch
 // directories the runtime told this role to write under made (podsafety.EnsureScratch), Oh My
 // Pi's profile directory made under the role's XDG_STATE_HOME (podsafety.EnsureStateHome) and the
-// image's gh extensions linked where gh reads them (podsafety.EnsureGhExtensions). It builds no
-// CodeGraph index: the issue's workspace, where it starts, holds no file, and each session's copy
-// gets its index from its own `legion working-copy`.
+// image's gh extensions linked where gh reads them (podsafety.EnsureGhExtensions). With
+// --warm-codegraph, which the Sandbox runtime passes for a role in an issue pod — never for a
+// tmux pane, whose workspace the daemon warms itself (internal/daemon/outbox.go), nor for the
+// controller, which has no workspace — the shim builds the CodeGraph index of the workspace
+// LEGION_WORKSPACE names in the background once Oh My Pi has started (shim.Config.WarmCodegraph);
+// a build that finishes logs one success line with the build's duration and the time since the
+// role's launch. A stop before the build ends — role-init's SIGTERM to every process of the role
+// (its kill(-1) as the role's PID 1 in a gVisor pod, and in a microVM pod one SIGTERM through a
+// pidfd to each descendant of its own, internal/launcher's signalDescendants), which ends Oh My Pi
+// and the codegraph build together — ends the warm-up with Oh My Pi:
+// the shim exits only once the build's lease is released, waiting at least shim.MinWarmUpDrain
+// and at most what --stop-grace leaves once the agent's own grace and the stdout drain are spent,
+// so the role's relaunch is never told a live build holds it. From shim.MinStopGrace up the whole
+// stop fits inside the grace, which the daemon's configuration load requires of
+// worker_stop_timeout_seconds under `runtime: kubernetes` (internal/config); this command refuses
+// only a non-positive --stop-grace, since an older daemon may still hand it a smaller one, and
+// flooring the wait is the safe answer there. On a relaunch the warm-up runs again: `codegraph
+// status` on the volume's existing index answers complete and nothing runs, or an index an
+// earlier build left partial is repaired as workspace.nextCodegraphStep decides.
 //
 // Before the wrapped process is started, and before any frame the daemon sends is read, the shim
 // reads the pod's shared public leak check where its own environment carries the pin the worker
@@ -72,26 +90,12 @@ func newWorkerShimCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags.StringVar(&given.path, "path", "", "the PATH every process of this shim runs under, set before anything else (a tmux pane's, which the pane's command exports too)")
 	flags.StringVar(&given.dir, "dir", "", "the directory this shim changes to before anything else (a tmux pane's workspace)")
 	podSafety := flags.Bool("pod-safety", false, "start OMP on a pod's baseline (internal/podsafety)")
+	flags.DurationVar(&given.stopGrace, "stop-grace", 0, "how long the runtime gives this shim to exit after its stop signal before killing it (a pod's terminationGracePeriodSeconds, which the launcher passes); the wait for an in-flight CodeGraph warm-up stays inside it and is never under 3s, so the daemon refuses a worker_stop_timeout_seconds under 9 for pods; unset is the daemon's default worker_stop_timeout_seconds")
+	flags.BoolVar(&given.warmCodegraph, "warm-codegraph", false, "once Oh My Pi has started, build the CodeGraph index of the workspace LEGION_WORKSPACE names, in the background (a role's shim in an issue pod; never a tmux pane's or the controller's)")
 	flags.BoolVar(&given.reapOrphans, shimwire.ReapOrphansFlag, false, "become the child subreaper of everything this shim starts and reap their orphans (Linux; the controller pod's launcher passes it when no role-init is above the shim, internal/shim's Config.ReapOrphans)")
 	flags.StringVar(&given.keyDir, "agent-secrets-key-dir", "", "the pod's tmpfs directory for its agent-secrets key and enrollment id")
 	flags.StringVar(&given.tokenFile, "pod-token-file", "", "the projected service-account token for the secrets broker's audience")
 	flags.StringVar(&given.agentSecretsBin, shimwire.AgentSecretsBinFlag, "", "the agent-secrets binary that generates the key and renews the lease")
-	// The release before passed every pod role's shim --stop-grace <grace>, and every role but the
-	// controller --warm-codegraph, for the CodeGraph warm-up this shim no longer runs. A pod keeps
-	// its image for its life, so after a rollback a live pod's shim, this binary, meets a daemon of
-	// that release: both flags are accepted, hidden, and ignored rather than refused, which would
-	// fail every launch of that daemon. Starting is not all its role needs. That daemon tells it no
-	// LEGION_AGENT, which the shim reads as that release's launch and checks the issue's workspace
-	// out whole for (internal/shim's checkOutForReleaseBefore), and which `legion working-copy`
-	// reads as that release's command (workspace.ProvisionShared), so the role works the copies
-	// every session of that release shared.
-	flags.Duration("stop-grace", 0, "ignored: the release before's grace for the CodeGraph warm-up")
-	flags.Bool("warm-codegraph", false, "ignored: the release before's CodeGraph warm-up of the issue's workspace")
-	for _, name := range []string{"stop-grace", "warm-codegraph"} {
-		if err := flags.MarkHidden(name); err != nil {
-			panic(err)
-		}
-	}
 	cmd.RunE = runs(func(ctx context.Context, args []string) int {
 		return runWorkerShim(ctx, cmd, given, *podSafety, args, stdout, stderr)
 	})
@@ -114,7 +118,7 @@ func runWorkerShim(ctx context.Context, cmd *cobra.Command, given workerShimFlag
 	// (internal/runtime/tmux's stop). The shim's own end is what ends the agent and the git and
 	// jj it has running, each of which sits in a process group of its own the pane's signal does
 	// not reach (internal/procgroup, internal/shim's Run), so a shim killed outright by the
-	// hangup's default action would leave a save's jj running against the
+	// hangup's default action would leave a save's or an adoption's jj running against the
 	// issue's shared clone for the rest of its budget. It is armed here and in `legion
 	// claude-bridge` alone, never in main's shared context: `legion gh` reads
 	// signal.Ignored(syscall.SIGHUP) to leave a nohuped gh alone (gh.go), and arming the signal
@@ -179,7 +183,8 @@ func podSafeEnvironment(environ []string) ([]string, error) {
 // which it applies to this process before it reads anything (applyPathAndDir).
 type workerShimFlags struct {
 	connect, bootTokenFile, providerEnvDir, path, dir, keyDir, tokenFile, agentSecretsBin string
-	reapOrphans                                                                           bool
+	warmCodegraph, reapOrphans                                                            bool
+	stopGrace                                                                             time.Duration
 }
 
 // applyPathAndDir is --path and --dir, the two flags the tmux runtime starts a pane's shim with,
@@ -216,12 +221,23 @@ func applyPathAndDir(set map[string]bool, given workerShimFlags) error {
 // (applyPathAndDir), each before anything is dialled or
 // spawned and each naming the flag or path at fault (worker-shim.ts:630-676). `set` is which
 // flags were given: a flag given an empty value is refused by its reader, not taken as absent.
+// --warm-codegraph is refused without LEGION_WORKSPACE in the environment: a shim told to warm a
+// workspace it was not told of has nothing to build, and the runtime that passes the flag
+// (internal/runtime/sandbox's launcherCommand) is the one that sets the variable. --stop-grace is
+// refused when it is not positive: a grace the shim cannot fit anything inside is a runtime's
+// mistake, not a shim that should wait for nothing.
 func workerShimConfig(set map[string]bool, given workerShimFlags, argv []string) (shim.Config, error) {
 	if !set["connect"] {
 		return shim.Config{}, fmt.Errorf("--connect is required: %s", workerShimUsage)
 	}
 	if !set["boot-token-file"] {
 		return shim.Config{}, errors.New("--connect requires --boot-token-file <path>")
+	}
+	if given.warmCodegraph && os.Getenv("LEGION_WORKSPACE") == "" {
+		return shim.Config{}, errors.New("--warm-codegraph needs LEGION_WORKSPACE, the workspace whose CodeGraph index it builds")
+	}
+	if set["stop-grace"] && given.stopGrace <= 0 {
+		return shim.Config{}, fmt.Errorf("--stop-grace %s is not a positive duration", given.stopGrace)
 	}
 	network, address, err := shim.ParseAddress(given.connect)
 	if err != nil {
@@ -253,10 +269,11 @@ func workerShimConfig(set map[string]bool, given workerShimFlags, argv []string)
 		ProviderEnv:  providerEnv,
 		AgentSecrets: agentSecrets,
 		Grace:        programbound.Of(&workerShimGrace),
+		StopGrace:    given.stopGrace,
 		ReapOrphans:  given.reapOrphans,
-		// A tmux pane, which names its directory, has no role-init above it to remove its session's
-		// working copies once the role ends (internal/launcher's removeSessionCopies): its shim does.
-		RemoveOwnCopies: set["dir"],
+	}
+	if given.warmCodegraph {
+		cfg.WarmCodegraph = workspace.WarmCodegraphIndex
 	}
 	return cfg, nil
 }

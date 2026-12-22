@@ -12,6 +12,8 @@ mkdir -p "$evidence"
 transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/kind-sandbox.sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/kind-broker.sh
+. "$root/scripts/e2e/lib/kind-broker.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/nats-image.sh
 . "$root/scripts/e2e/lib/nats-image.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
@@ -24,9 +26,13 @@ cluster=legion-pod-update-$$
 pg=$cluster-pg
 nats=$cluster-nats
 driver=$cluster-driver
-# The slice commit just before the scheduler's port (cybermonklabs/legion#8914, INFRA-8862): the
-# update rounds still ride the orphan sweep there, and each replacement runs inline in the walk.
-base=502911c20016f875180605af5b063ac69eee5f1a
+base=b7563a8277b6f7c0f422231635dc920d5f053ce0
+# standing is this change before its finish of standing replacement records left the walk's turn:
+# the control of the standing-records case, which needs no seam laid over it.
+standing=9b6ba5cb924b896dee803de008261bf209a4629a
+# The controls use the reviewed pre-cutover fixture: it drove suspend/resume on these historical
+# drivers. The head fixture drives queued sessions and the current project's pause instead.
+reviewed=61b8d9f14d8f9073e06fbfac0969aac2c386ab16
 head_revision=$(git -C "$root" rev-parse HEAD)
 image=${LEGION_E2E_IMAGE:-}
 failed=0
@@ -46,6 +52,7 @@ begin() { check=$1; printf '== %s\n' "$check"; }
 cleanup() {
   local status=$?
   docker rm -f -v "$driver" "$nats" "$pg" >/dev/null 2>&1 || true
+  kind_broker_logs "$evidence/fake-broker.log"
   kind_sandbox_teardown "$(run_status "$status")" "$evidence"
   rm -rf -- "$work"
   run_verdict "$status" \
@@ -75,25 +82,32 @@ printf '%s\n' "$image_version" >"$evidence/worker-image-version.txt"
 
 begin drivers
 CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/head.test" ./internal/daemon
-if ! git -C "$root" cat-file -e "$base^{commit}" 2>/dev/null; then
-  git -C "$root" fetch --depth 1 --no-tags origin "$base"
-fi
-mkdir "$work/base" "$work/partial" "$work/holdgate"
+for commit in "$base" "$standing" "$reviewed"; do
+  if ! git -C "$root" cat-file -e "$commit^{commit}" 2>/dev/null; then
+    git -C "$root" fetch --depth 1 --no-tags origin "$commit"
+  fi
+done
+mkdir "$work/base" "$work/partial" "$work/holdgate" "$work/standing" "$work/reviewed"
 git -C "$root" archive "$base" | tar -C "$work/base" -xf -
-# Only current fixture files are laid over the exact base; no scheduling fix is copied.
-cp "$root"/packages/daemon/internal/daemon/pod_update_scheduling_*_test.go "$work/base/packages/daemon/internal/daemon/"
+git -C "$root" archive "$standing" | tar -C "$work/standing" -xf -
+git -C "$root" archive "$reviewed" | tar -C "$work/holdgate" -xf -
+git -C "$root" archive "$reviewed" packages/daemon/internal/daemon | tar -C "$work/reviewed" -xf -
+# Historical drivers boot on the shared Dispatch bearer, except the unmodified reviewed hold driver.
+for fixture in "$work/reviewed"/packages/daemon/internal/daemon/pod_update_scheduling_*_test.go; do
+  [ "${fixture##*/}" = pod_update_scheduling_broker_test.go ] && continue
+  cp "$fixture" "$work/base/packages/daemon/internal/daemon/"
+  cp "$fixture" "$work/standing/packages/daemon/internal/daemon/"
+done
 cp -a "$work/base/." "$work/partial/"
-# The hold-gate mutant uses the current working source, including an uncommitted scheduler fix.
-# Exclude worktrees, dependencies and build output; neither the checkout nor its Git is written.
-tar -C "$root" --exclude=.git --exclude=.jj --exclude=.codegraph --exclude=node_modules --exclude=bazel-out --exclude=bazel-bin --exclude=out -cf - . | tar -C "$work/holdgate" -xf -
 
 # Mutations are restricted to scratch trees. Base/partial receive only three nil-default test
-# seams the base daemon lacks: the Sandbox agent options, the post-probe runtime wrapper, and the
-# image probe's stand-in under the Agent Sandbox runtime, whose overrides field it already has.
-# The partial-fix loop moves the walk onto a loop of its own but deliberately leaves the runtime
-# replacements inline in unchanged reconcilePodUpdates. The hold-gate mutant lets the walk read a
-# pod it cannot read past its round's bound as read, so the unread hold no longer holds the
-# round's decision; the runtime's final check stays real.
+# seams the historical daemon lacks: the Sandbox agent options, the post-probe runtime wrapper,
+# and the image probe's stand-in under the Agent Sandbox runtime, whose overrides field it already
+# has. Their copied holds fixture's one pause-hold read is adapted to the base store's older
+# PausePodHoldsSince, which still takes a reviewer floor-wait list (passed nil). The partial-fix
+# loop deliberately leaves runtime replacements inline in unchanged reconcilePodUpdates. The H
+# mutant bypasses the preserved suspension gate shared by the new scheduling entry point; the
+# runtime's final check stays real.
 bun - "$work/base" "$work/partial" "$work/holdgate" <<'JS'
 import {readFileSync,writeFileSync} from "node:fs";
 const [base,partial,holdgate]=process.argv.slice(2);
@@ -124,6 +138,14 @@ for(const tree of [base,partial]){
 \treturn nil
 }`,"image probe stand-in seam");
   writeFileSync(kube,source);
+  const fixture=tree+"/packages/daemon/internal/daemon/pod_update_scheduling_holds_test.go";
+  source=readFileSync(fixture,"utf8");
+  source=replaceOne(source,"r.st.PausePodHoldsSince(r.ctx, r.cfg.Project, since, now, []string{issue})","r.st.PausePodHoldsSince(r.ctx, r.cfg.Project, since, now, nil, []string{issue})","base store read signature");
+  writeFileSync(fixture,source);
+  const live=tree+"/packages/daemon/internal/daemon/pod_update_scheduling_live_test.go";
+  source=readFileSync(live,"utf8");
+  source=replaceOne(source,"ReadToken(ctx context.Context, app appauth.AppRole, owner string, repositories []string) (appauth.Lease, error) {\n\treturn (outboxTokens{}).ReadToken(ctx, app, owner, repositories)","ReadToken(ctx context.Context, app appauth.AppRole, owner string) (appauth.Lease, error) {\n\treturn (outboxTokens{}).ReadToken(ctx, app, owner)","base token source signature");
+  writeFileSync(live,source);
 }
 const daemon=partial+"/packages/daemon/internal/daemon/daemon.go";
 let source=readFileSync(daemon,"utf8");
@@ -144,16 +166,24 @@ source=replaceOne(source,"func (s *supervision) reconcileOrphans(ctx context.Con
 writeFileSync(daemon,source);
 const pod=holdgate+"/packages/daemon/internal/daemon/podupdate.go";
 source=readFileSync(pod,"utf8");
-const unread="\tif drift.reading != podRead {\n\t\t// The unread pod decides nothing";
-source=replaceOne(source,unread,`\tif drift.reading == podUnread && open != "" && clock.pastBound(group, open) {
-\t\tdrift.reading = podRead
-\t}
-`+unread,"walk's unread hold gate");
+for(const name of ["completePodUpdate","replacePodForRound"]){
+  const entry="func (s *supervision) "+name+"(";
+  const start=source.indexOf(entry), end=source.indexOf("\nfunc ",start+entry.length);
+  if(start<0 || end<0)throw new Error("new scheduling hold gate: "+name+" entry disappeared");
+  const gate="\treading := readReplacement(live, round, clock)";
+  const block=replaceOne(source.slice(start,end),gate,gate+`
+  if clock.pastBound(live, round) && len(heldClaims(live, round, clock)) > 0 {
+    reading.wait = replacementReady
+    reading.through, _ = podProcess(live, round)
+  }`,name+" preserved hold gate");
+  source=source.slice(0,start)+block+source.slice(end);
+}
 writeFileSync(pod,source);
 JS
 CGO_ENABLED=0 go -C "$work/base/packages/daemon" test -c -tags e2e -o "$work/base.test" ./internal/daemon
 CGO_ENABLED=0 go -C "$work/partial/packages/daemon" test -c -tags e2e -o "$work/partial.test" ./internal/daemon
 CGO_ENABLED=0 go -C "$work/holdgate/packages/daemon" test -c -tags e2e -o "$work/holdgate.test" ./internal/daemon
+CGO_ENABLED=0 go -C "$work/standing/packages/daemon" test -c -tags e2e -o "$work/standing.test" ./internal/daemon
 
 begin cluster
 if [ -z "${LEGION_E2E_KIND:-}" ]; then kind_sandbox_install_kind "$work"; fi
@@ -161,6 +191,7 @@ kind_sandbox_create "$cluster" "$work"
 kind_sandbox_install_agent_sandbox "$work"
 kind_sandbox_install_gvisor "$work"
 kind_sandbox_load_image "$image"
+kind_broker_start "$root" "$work" "$image"
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
 docker run -d --name "$pg" --network kind --cpus 2 --memory 2g --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" >/dev/null
 docker run -d --name "$nats" --network kind --cpus 1 --memory 512m "$nats_image" -js -m 8222 >/dev/null
@@ -173,7 +204,11 @@ docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null || fail 'Postgr
 run_case() {
   local arm=$1 variant=$2 test=$3 db=${1}_${2} status=0 dir=$evidence/$1-$2 missing
   local revision=$base
-  case $arm in head|holdgate) revision=$head_revision ;; esac
+  case $arm in
+    head) revision=$head_revision ;;
+    holdgate) revision=$reviewed ;;
+    standing) revision=$standing ;;
+  esac
   begin "$arm-$variant"
   mkdir -p "$dir/home" "$dir/tmp"
   docker exec "$pg" createdb -U postgres "$db"
@@ -189,6 +224,7 @@ run_case() {
     -e LEGION_E2E_WORK="$dir" -e LEGION_E2E_CASE="$variant" \
     -e LEGION_E2E_REVISION="$revision" -e LEGION_E2E_IMAGE="$image" \
     -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
+    -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \
     -e LEGION_TEST_NATS_URL="nats://$nats:4222" -e LEGION_TEST_NATS_MONITOR_URL="http://$nats:8222" \
     --env-file "$work/driver.env" "$image" -c \
     'LEGION_E2E_STREAM_HOST=$(getent ahostsv4 "$(cat /etc/hostname)" | awk "NR==1{print \$1}"); [ -n "$LEGION_E2E_STREAM_HOST" ] || { echo "the driver container has no IPv4 address for its hostname $(cat /etc/hostname)" >&2; exit 1; }; export LEGION_E2E_STREAM_HOST; exec "$1" -test.v -test.count=1 -test.timeout=60m -test.run "^$2$"' \
@@ -207,17 +243,26 @@ run_case() {
     if [ "$status" -eq 0 ] || ! grep -Fq 'OBSERVATIONS-COMPLETE' "$dir/driver.log"; then
       note "$arm control failed to reach its assertion boundary (status $status)"; failed=1
     fi
-    if [ "$arm" = holdgate ]; then
-      grep -Fq 'FAIL hold-crossed/unread:' "$dir/driver.log" || { note 'hold control did not reject crossing the unread hold'; failed=1; }
-    else
-      grep -Fq 'Q-BOUND-OBSERVED' "$dir/driver.log" || { note 'control omitted Q bound observation'; failed=1; }
-      grep -Eq 'FAIL ask-row/.*sched-2-tester:' "$dir/driver.log" || { note 'control did not reject missing Q C enqueue'; failed=1; }
-      grep -Fq 'FAIL decision/SCHED-2:' "$dir/driver.log" || { note 'control did not reject Q decision deadline'; failed=1; }
-      if [ "$arm" = base ]; then
-        grep -Eq 'FAIL ask-row/.*sched-1-tester:' "$dir/driver.log" || { note 'base did not reject missing P C enqueue'; failed=1; }
-        grep -Fq 'FAIL P-decision:' "$dir/driver.log" || { note 'base did not reject missing P decision'; failed=1; }
-      fi
-    fi
+    # A control is judged on the times it reached: a committed ask row, a runtime replacement
+    # call or a decision line against its deadline, never a log line an old build does not write.
+    case $arm in
+      holdgate)
+        grep -Fq 'FAIL hold-crossed/holding:' "$dir/driver.log" || { note 'hold control did not reject crossing H'; failed=1; }
+        ;;
+      standing)
+        grep -Eq 'FAIL within-30s/ask/.*sched-40-tester:' "$dir/driver.log" || { note "standing control did not miss C's ask deadline by 30 s"; failed=1; }
+        grep -Fq 'FAIL within-30s/call/SCHED-40:' "$dir/driver.log" || { note "standing control did not miss Q's decision deadline by 30 s"; failed=1; }
+        ;;
+      *)
+        grep -Fq 'Q-BOUND-OBSERVED' "$dir/driver.log" || { note 'control omitted Q bound observation'; failed=1; }
+        grep -Eq 'FAIL ask-(row|deadline)/.*sched-2-tester:' "$dir/driver.log" || { note 'control did not reject missing or late Q C enqueue'; failed=1; }
+        grep -Fq 'FAIL decided-by-deadline/SCHED-2:' "$dir/driver.log" || { note 'control did not reject Q decision deadline'; failed=1; }
+        if [ "$arm" = base ]; then
+          grep -Eq 'FAIL ask-(row|deadline)/.*sched-1-tester:' "$dir/driver.log" || { note 'base did not reject missing or late P C enqueue'; failed=1; }
+          grep -Fq 'FAIL decided-before-bound/SCHED-1:' "$dir/driver.log" || { note 'base did not reject missing or late P decision'; failed=1; }
+        fi
+        ;;
+    esac
   fi
   # Each next case starts with its own database, NATS reset and no Sandbox from the previous case.
   kind_k -n legion delete sandboxes --all --wait=true --timeout=300s
@@ -228,18 +273,25 @@ run_case() {
 # fault that every case shares shows in the first case's log; the controls' expected failures come
 # last.
 run_case head main TestPodUpdateSchedulingLive
+run_case head records TestPodUpdateSchedulingRecordsLive
 for variant in gone fallback restart nearbound noprocess unread split pause; do
   run_case head "$variant" TestPodUpdateSchedulingHoldsLive
 done
 run_case base main TestPodUpdateSchedulingLive
 run_case partial main TestPodUpdateSchedulingLive
-run_case holdgate unread TestPodUpdateSchedulingHoldsLive
+run_case holdgate holding TestPodUpdateSchedulingHoldsLive
+run_case standing records TestPodUpdateSchedulingRecordsLive
 
-begin report-controls
-if [ -f "$evidence/head-main/cohort.json" ]; then
-  bun "$root/scripts/e2e/pod-update-scheduling-report.ts" controls "$evidence/head-main/cohort.json" | tee "$evidence/report-controls.log" || failed=1
+begin report
+if [ -f "$evidence/head-main/cohort.json" ] && [ -f "$evidence/head-pause/cohort.json" ]; then
+  jq -s '.[0] as $main | $main + {claims: (.[0].claims + .[1].claims), rounds: (.[0].rounds + .[1].rounds), observedAt: .[1].observedAt}' \
+    "$evidence/head-main/cohort.json" "$evidence/head-pause/cohort.json" >"$evidence/cohort.json"
+  bun "$root/scripts/e2e/pod-update-scheduling-report.ts" report "$evidence/cohort.json" | tee "$evidence/report.log" ||
+    { note 'the report on the captured main and project-pause cohorts did not PASS'; failed=1; }
+  bun "$root/scripts/e2e/pod-update-scheduling-report.ts" controls "$evidence/cohort.json" | tee "$evidence/report-controls.log" ||
+    { note 'the report controls did not PASS'; failed=1; }
 else
-  note 'the captured main cohort is required for report controls'; failed=1
+  note 'captured main and project-pause cohorts are required for the report and its controls'; failed=1
 fi
 begin verdict
 [ "$failed" -eq 0 ] || exit 1

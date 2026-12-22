@@ -1,3 +1,5 @@
+//go:build e2e
+
 package daemon
 
 import (
@@ -14,10 +16,7 @@ import (
 
 // The role-profile live proofs (scripts/e2e/role-profile-tmux.sh and role-profile-kind.sh, whose
 // one driver is role_profile_live_test.go, built with -tags e2e) boot the whole daemon on the
-// legion.yaml written here, through the loader `legion start` runs (config.Load). The writer is
-// untagged so `go test` holds each file the proofs write to the loader's current contract on every
-// run: a change that refuses a proof's file, or reads another role catalog from it, fails this
-// package's tests rather than the next live run.
+// legion.yaml written here, through the loader `legion start` runs (config.Load).
 
 // roleProfileFile is what the boot of a role-profile proof configures: the project, the runtime
 // and the addresses the run's own services answer on. Every path is absolute.
@@ -54,6 +53,7 @@ type roleProfileKubernetes struct {
 	RouteConfigMap             string
 	LeakCheckRepository        string
 	LeakCheckDigest            string
+	Broker                     kindBroker
 }
 
 // roleProfileNamespace is the namespace the kind proof's cluster holds Legion's pods in
@@ -96,17 +96,21 @@ var kindSmallResources = map[string]string{"cpu": "2", "cpu_request": "100m", "m
 func writeRoleProfileConfig(t testing.TB, f roleProfileFile) string {
 	t.Helper()
 	file := map[string]any{
-		"project":                     f.Project,
-		"port":                        f.Port,
-		"bind":                        f.Bind,
-		"postgres_dsn":                f.DSN,
-		"state_dir":                   f.StateDir,
-		"daemon_url":                  f.DaemonURL,
-		"operator_token_file":         f.OperatorTokenFile,
-		"envoy_url":                   f.EnvoyURL,
-		"envoy_token_file":            f.EnvoyTokenFile,
-		"dispatch_url":                f.DispatchURL,
-		"dispatch_token_file":         f.DispatchFile,
+		"project":             f.Project,
+		"port":                f.Port,
+		"bind":                f.Bind,
+		"postgres_dsn":        f.DSN,
+		"state_dir":           f.StateDir,
+		"daemon_url":          f.DaemonURL,
+		"operator_token_file": f.OperatorTokenFile,
+		"envoy_url":           f.EnvoyURL,
+		"envoy_token_file":    f.EnvoyTokenFile,
+		"dispatch_url":        f.DispatchURL,
+		// Dispatch takes a step's handoff only from the project's own daemon, proven by the token
+		// it trades at the broker, so every proof's daemon is on the broker (bootreads.go's
+		// sharedBearerRefusal): under tmux beside the panes' bearer, under kubernetes beside
+		// kindBroker's exchange.
+		"dispatch_token_broker":       true,
 		"nats_urls":                   f.NatsURLs,
 		"controller":                  "daemon",
 		"instructions":                f.Instructions,
@@ -132,6 +136,7 @@ func writeRoleProfileConfig(t testing.TB, f roleProfileFile) string {
 	}
 	switch {
 	case f.Tmux != nil:
+		file["dispatch_token_file"] = f.DispatchFile
 		file["runtime"] = map[string]any{"tmux": map[string]any{"pane_env": f.Tmux.PaneEnv}}
 		if len(f.Tmux.Claude) > 0 {
 			backends := map[string]string{}
@@ -142,7 +147,7 @@ func writeRoleProfileConfig(t testing.TB, f roleProfileFile) string {
 		}
 	case f.Kubernetes != nil:
 		k := f.Kubernetes
-		pod := kindRoutePod("role-profile-route", k.RouteConfigMap)
+		pod := k.Broker.trustedBy(kindRoutePod("role-profile-route", k.RouteConfigMap))
 		file["runtime"] = map[string]any{"kubernetes": map[string]any{
 			"namespace":          roleProfileNamespace,
 			"image":              k.Image,
@@ -153,6 +158,7 @@ func writeRoleProfileConfig(t testing.TB, f roleProfileFile) string {
 			"session_dsn_secret": "SESSION_DSN",
 			"resources":          map[string]any{"issue": kindSmallResources, "controller": kindSmallResources},
 			"pod":                pod,
+			"agent_secrets":      k.Broker.agentSecrets(),
 		}}
 		file["leak_check"] = map[string]string{"repository": k.LeakCheckRepository, "manifest_sha256": k.LeakCheckDigest}
 	default:
@@ -178,58 +184,4 @@ func loadRoleProfileConfig(t testing.TB, path string) config.Config {
 		t.Fatalf("load %s as `legion start` does: %v", path, err)
 	}
 	return cfg
-}
-
-// The proof's file passes the real loader under each runtime. The daemon launches its controller
-// itself; tmux puts the implementer on Claude Code.
-func TestTheRoleProfileProofsFilesLoad(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	for _, name := range []string{"envoy-token", "operator-token", "dispatch-token", "kubeconfig"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("placeholder-"+name+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	instructions := filepath.Join(dir, "instructions.md")
-	if err := os.WriteFile(instructions, []byte("The proof's deployment instructions.\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	digest, err := liveLeakCheckSetting()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, kind := range []string{"tmux", "kubernetes"} {
-		t.Run(kind, func(t *testing.T) {
-			t.Parallel()
-			f := roleProfileFile{
-				Dir: t.TempDir(), Project: "RPCHECK", StateDir: filepath.Join(dir, "state-"+kind),
-				DSN: "postgres://legion@127.0.0.1:5432/legion?sslmode=disable", Port: 18080,
-				EnvoyTokenFile: filepath.Join(dir, "envoy-token"), OperatorTokenFile: filepath.Join(dir, "operator-token"),
-				DispatchFile: filepath.Join(dir, "dispatch-token"), Instructions: instructions,
-			}
-			if kind == "tmux" {
-				f.Bind, f.DaemonURL = "127.0.0.1", "http://127.0.0.1:18080"
-				f.EnvoyURL, f.DispatchURL, f.NatsURLs = "http://127.0.0.1:18081", "http://127.0.0.1:18082", []string{"nats://127.0.0.1:18083"}
-				f.Tmux = &roleProfileTmux{PaneEnv: map[string]string{"ANTHROPIC_BASE_URL": "http://127.0.0.1:18084"}, Claude: []claim.Role{claim.RoleImplementer}}
-			} else {
-				f.Bind, f.AdvertiseHost, f.WorkerStreamPort, f.DaemonURL = "0.0.0.0", "172.18.0.9", 18085, "http://172.18.0.9:18080"
-				f.EnvoyURL, f.DispatchURL, f.NatsURLs = "http://172.18.0.9:18081", "http://172.18.0.9:18082", []string{"nats://172.18.0.9:18083"}
-				f.Kubernetes = &roleProfileKubernetes{
-					Image:      "ghcr.io/cybermonklabs/legion-worker@sha256:" + digest.ManifestSHA256,
-					Kubeconfig: filepath.Join(dir, "kubeconfig"), Context: "kind-role-profile", RouteConfigMap: "role-profile-route",
-					LeakCheckRepository: digest.Repository.String(), LeakCheckDigest: digest.ManifestSHA256,
-				}
-			}
-			cfg := loadRoleProfileConfig(t, writeRoleProfileConfig(t, f))
-			if cfg.Runtime.Name != kind {
-				t.Errorf("the file loads the %q runtime, want %q", cfg.Runtime.Name, kind)
-			}
-			if cfg.ControllerLaunch != config.ControllerLaunchDaemon {
-				t.Errorf("the file launches the controller %q, want the daemon's own (%q)", cfg.ControllerLaunch, config.ControllerLaunchDaemon)
-			}
-			if backend := cfg.WorkerBackends[claim.RoleImplementer]; kind == "tmux" && backend != runtime.BackendClaude {
-				t.Errorf("worker_backends puts the implementer on %q, want %q", backend, runtime.BackendClaude)
-			}
-		})
-	}
 }

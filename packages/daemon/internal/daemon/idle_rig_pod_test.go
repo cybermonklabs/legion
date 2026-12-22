@@ -78,10 +78,10 @@ type idleRigPods struct {
 	// (addIssueWorkspace), which a launcher of the issue's pod reads instead: each a jj workspace
 	// holding no work, of one shared clone, where provisioning lays them out (workspace.Location),
 	// since the launcher's read runs the workspace guards, which derive the clone from that layout
-	// (workspace.GuardJJ), and refuses a workspace that is not its issue's own
-	// (workspace.SessionCopies). The default is made in newIdleRigPods, so the release of a pod no
-	// claim owns reads it clean through the pod's launcher (R6). The launcher's own working
-	// directory is the test package's, which is no jj workspace.
+	// (workspace.GuardJJ). The default is made in newIdleRigPods, so the release of a pod no claim
+	// owns reads it clean through the pod's launcher (R6); an issue's own lets a test write work
+	// into that issue's workspace alone. The launcher's own working directory is the test
+	// package's, which is no jj workspace.
 	workspace     string
 	workspaces    map[string]string
 	workspaceRoot string
@@ -133,8 +133,12 @@ func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect strin
 			t.Fatal(err)
 		}
 	}
+	// The shared clone is colocated, as provisioning makes it (workspace's `jj git init
+	// --colocate`): a launcher's read of a workspace that holds work walks it in Git through the
+	// clone's own .git (workspace.ReadWork, gitReadOptions), which a clone with no .git refuses
+	// with "not a git repository".
 	jj := fixturegit.Isolated(t, t.TempDir())
-	jj.Run(filepath.Dir(located.Clone), fixturegit.JJInit(located.Clone, false)...)
+	jj.Run(filepath.Dir(located.Clone), fixturegit.JJInit(located.Clone, true)...)
 	jj.Run(located.Clone, "jj", "workspace", "add", located.Dir, "--name", "legion-208", "-R", located.Clone)
 	p := &idleRigPods{t: t, launch: launch, session: session, dial: dial,
 		running: map[string]*idleRigPodProcesses{}, logs: &syncBuffer{}, started: map[string]int{},
@@ -378,6 +382,12 @@ func idleRigSessionFile(issue, role string) string {
 // test binary has a deadline, the script also names in idleRigDeadlineVariable the moment the
 // process's requests to the daemon's API end, replySpare before that deadline, since the
 // process runs with -test.timeout=0 and reads none of its own; under -timeout 0 it names none.
+//
+// A binary built with -race sleeps atexit_sleep_ms, a second by default, before it exits, and the
+// launcher answers a stop only once its child has exited (internal/launcher's manager.wait), so
+// that sleep would hold every release's stop of a role a second longer. The script turns the sleep
+// off and keeps whatever else the test process's GORACE asks for, as the launcher's own re-entered
+// helpers do (internal/launcher's roleInitHelperLaunch).
 func idleRigLegionTool(t *testing.T, dir, rigURL string) string {
 	t.Helper()
 	self, err := os.Executable()
@@ -385,7 +395,9 @@ func idleRigLegionTool(t *testing.T, dir, rigURL string) string {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "legion")
-	script := "#!/bin/sh\n" + idleRigURLVariable + "=" + shellQuote(rigURL) + "\nexport " + idleRigURLVariable + "\n"
+	gorace := strings.TrimSpace(os.Getenv("GORACE") + " atexit_sleep_ms=0")
+	script := "#!/bin/sh\n" + idleRigURLVariable + "=" + shellQuote(rigURL) + "\nexport " + idleRigURLVariable + "\n" +
+		"GORACE=" + shellQuote(gorace) + "\nexport GORACE\n"
 	if deadline, bounded := t.Deadline(); bounded {
 		script += idleRigDeadlineVariable + "=" + shellQuote(deadline.Add(-replySpare).UTC().Format(time.RFC3339Nano)) +
 			"\nexport " + idleRigDeadlineVariable + "\n"

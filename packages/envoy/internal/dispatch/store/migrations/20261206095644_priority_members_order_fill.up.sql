@@ -1,3 +1,4 @@
+-- replaces: 20261206095644_priority_members_order_fill.up.sql sha256:b5cfed45ceccc88352df0805d9ed559825a514e23f7209f52ef9edb4bac93752
 -- 20261206095644_priority_members_order_fill.up.sql — the single progress row for the batched
 -- boot fill of the rank and the creation time 20261206095642 stores on `priority_members`
 -- (store.FillPriorityMembersOrder).
@@ -17,13 +18,18 @@
 -- committed, so a recompute that ran 20261206010100's function, and a write of a rank that fired no
 -- trigger, took its transaction id before then. The fill waits until
 -- `pg_snapshot_xmin(pg_current_snapshot()) > migration_xid` before its first batch, so every such
--- transaction has ended and its rows are visible to the fill. Keeping the insert of this row out
--- of the two other migrations also leaves them catalog-only, so the census exempts their locks.
+-- transaction has ended and its rows are visible to the fill.
 -- This migration touches only the new table `priority_members_order_fill` and locks no existing
 -- table.
 --
 -- `cursor` is the last `issues.key` the fill wrote in keyset order (empty before the first
 -- batch). `done` stays false until the last batch commits.
+--
+-- api.RunPriorityMembersOrderFill runs store.FillPriorityMembersOrder from boot in the
+-- background with no lease, as the fields fill does. Its log distinguishes `dispatch: the
+-- priority_members order fill began`, `… is filling`, `… finished`, `… is waiting for transactions
+-- older than the migration` and `… has nothing to do: every row stored before this release has its
+-- issue's rank and creation time`.
 create table priority_members_order_fill (
   singleton boolean primary key default true check (singleton),
   cursor text not null default '',

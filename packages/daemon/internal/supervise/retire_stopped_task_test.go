@@ -210,7 +210,7 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 		h.conn.SetStreaming(false)
 		h.mustQuiet(StreamTurnEnd{Claim: testToken})
 		h.must(StreamPromptResult{Claim: testToken, DeliveryID: late, AgentInvoked: true})
-		if sent := h.wantPrompts(3)[2]; sent.Message != sentAs(returned.Task) || sent.DeliveryID != h.pending().ID {
+		if sent := h.wantPrompts(3)[2]; sent.Message != returned.Task || sent.DeliveryID != h.pending().ID {
 			t.Fatalf("sent after the retired prompt's turn = %+v, want the return's task under its pending id", sent)
 		}
 		if p := h.pending(); p.Task != returned.Task || !p.ConfirmedAt.IsZero() {
@@ -284,8 +284,8 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 
 		// The return's own start reaches the worker with nothing in front of it: the record is told.
 		h.must(returned)
-		if sent := h.wantPrompts(3)[2]; sent.Message != sentAs(returned.Task) {
-			t.Fatalf("prompt after the return = %+v, want the return's task behind its working copy line alone", sent)
+		if sent := h.wantPrompts(3)[2]; sent.Message != returned.Task {
+			t.Fatalf("prompt after the return = %+v, want the return's task alone", sent)
 		}
 	})
 }

@@ -69,15 +69,11 @@ func TestAnOutOfMemoryEndTellsTheRoleWhoseTurnItCutAcrossARestart(t *testing.T) 
 		t.Fatalf("the relaunched %s was sent %+v, want its task once", worked, prompts)
 	}
 	sent := prompts[0].Message
-	// Each task a session is sent opens with the line that makes its working copy, then the note
-	// on the turn the end cut off.
-	opening := "Make this task's working copy before you change a file: `legion working-copy --branch " +
-		claim.IssueBranch(podUpdateIssue) + "`.\n\nYour previous turn on this task was interrupted"
 	switch {
 	case !strings.Contains(sent, task):
 		t.Errorf("the re-sent prompt does not carry the task %q: %q", task, sent)
-	case !strings.HasPrefix(sent, opening):
-		t.Errorf("the re-sent prompt does not begin with its working-copy line and the interrupted sentence: %q", sent)
+	case !strings.HasPrefix(sent, "Your previous turn on this task was interrupted"):
+		t.Errorf("the re-sent prompt does not begin with the interrupted sentence: %q", sent)
 	case !strings.Contains(sent, "ran out of memory"):
 		t.Errorf("the re-sent prompt does not say the pod ran out of memory: %q", sent)
 	}

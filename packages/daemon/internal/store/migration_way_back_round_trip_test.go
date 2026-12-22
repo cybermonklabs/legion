@@ -12,9 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// sliceRoundTripVersions are the migrations the p-agents slice's (A) layer adds (20261218150000 to
-// 20261218153000) and, of the earlier migrations whose tests that slice's change moved, each whose
-// header carries a way back that gives back the schema before it.
+// sliceRoundTripVersions lists the claim cutover's ten migrations and the earlier migrations
+// whose tests the cutover moves, where the header describes how to restore the earlier schema.
 // TestEachWayBackRestoresTheDatabaseBeforeItsMigration holds each of them to going up, back and up
 // again with nothing lost.
 // The other earlier migrations those tests seed at have no such way back, each as its header says:
@@ -26,7 +25,7 @@ import (
 var sliceRoundTripVersions = []int{
 	ownerStepsVersion, taskHeldVersion, stepRunWaitsVersion, 20261211130303, savedStartPullVersion,
 	idleReleaseRemovedVersion, suspensionRemovedVersion, backstopWakesRemovedVersion,
-	claimSuspensionRemovedVersion, branchStartMarkRemovedVersion, silenceDeadlinesVersion,
+	claimSuspensionRemovedVersion, quietReplacementsVersion,
 	pauseStopsOfTheControllerVersion, stopRuleMarksRemovedVersion, claimsOverVersion, endKeptTaskVersion,
 }
 
@@ -37,11 +36,10 @@ const deliveryShimRecordVersion = 20261215202014
 
 // The versions of the p-agents slice's migrations that tests outside their own files name.
 const (
-	suspensionRemovedVersion      = 20261218150500
-	backstopWakesRemovedVersion   = 20261218151000
-	branchStartMarkRemovedVersion = 20261218152000
-	silenceDeadlinesVersion       = 20261218152500
-	stopRuleMarksRemovedVersion   = 20261218153500
+	suspensionRemovedVersion    = 20261221101035
+	backstopWakesRemovedVersion = 20261221101036
+	quietReplacementsVersion    = 20261221101040
+	stopRuleMarksRemovedVersion = 20261221101042
 )
 
 // databaseState is what a round trip of a migration must give back: the schema as schemaShape
@@ -101,7 +99,7 @@ func roundTrip(t *testing.T, store *Store, version int, block string) (backExtra
 // whose header says it carries no way back has no round trip, and the test names it. The controls
 // are two ways back with one statement cut out, each of which the comparison must report: that of
 // 20261215202014 without its drop of shim_record leaves the column standing, and that of
-// 20261218150000 without its create of pod_resumes' clock trigger makes the table again with no
+// 20261221101034 without its create of pod_resumes' clock trigger makes the table again with no
 // trigger.
 func TestEachWayBackRestoresTheDatabaseBeforeItsMigration(t *testing.T) {
 	t.Parallel()
@@ -187,8 +185,8 @@ func brokenWayBack(t *testing.T, version int, what, take string) (extra, missing
 
 // A rollback from this release runs the ways back of the p-agents slice's migrations newest first
 // (testrollback.Run), as an operator does, and leaves the database of the release before them, a
-// database migrated to just below 20261218150000. Migrate then gives back this release's database,
-// and its second run of 20261218151000 deletes the backstop's wake the release before queued
+// database migrated to just below 20261221101034. Migrate then gives back this release's database,
+// and its second run of 20261221101036 deletes the backstop's wake the release before queued
 // meanwhile. The control is the release before's own database, which differs from this release's
 // in more than the versions recorded: the comparison sees the slice's tables, columns and
 // constraints.

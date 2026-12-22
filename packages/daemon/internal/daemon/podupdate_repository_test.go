@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -299,7 +300,7 @@ func TestTheRenamePassAndTheEventAfterItNamingTheOldNameCorrectNothingAndReplace
 	rig.podRepository(podUpdateRepo)
 
 	engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, RepositoryRenames: renames,
-		Steps: config.DesignGateOff.Steps(), Clock: rig.clock.Now}, quietLogger())
+		Steps: config.DesignGateOff.Steps(), Clock: rig.clock.Now}, quietLogger(), workflowtest.Core)
 	stillOld := intake.DispatchIssue{Key: podUpdateIssue, ResolvedRepo: podUpdateRepo,
 		RepositoryRead: &ghbranch.Repository{Name: ghrepo.MustParse(podUpdateRepo), DefaultBranch: "main"}}
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -808,7 +809,7 @@ func TestARepositoryCorrectionReplacesThePodWhateverItsReadFinds(t *testing.T) {
 // queues the architect's notice (roundMove). Here the call's suspension lands and the call fails,
 // so the record stands; Dispatch moves the issue on again, to a third repository; and a restarted
 // daemon, whose runtime answers no repository for the pod, finishes the replacement from the
-// record (finishReplacements). Its notice names the work by podUpdateRepo, the repository the
+// record (finishStanding). Its notice names the work by podUpdateRepo, the repository the
 // record holds, and names the third repository as the new pod's origin, as the record stands at
 // the finish.
 func TestARepositoryCorrectionsReplacementFinishedAfterARestartNamesTheRecordedRepository(t *testing.T) {

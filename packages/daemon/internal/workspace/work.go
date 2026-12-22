@@ -6,7 +6,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 // The workspace read: whether the workspace every role of an issue shares holds work that no
@@ -115,8 +118,8 @@ func CheckMergedHeads(mergedHeads []string) error {
 // commit id the caller has already validated, named as mergedAncestry names a merged head. A start
 // needs the merged head — without it the start cannot tell the merged pull request's commits from
 // work only this workspace holds — so an empty mergedHead is refused before the revset is built
-// (runtime.StartAt.MergedHead, StartAtBranch), where the read takes no head as no merged pull
-// request to leave out.
+// (StartAt.MergedHead, shimwire.StartAtBranch.Validate, StartAtBranch), where the read takes no head
+// as no merged pull request to leave out.
 func leftBehindRevset(mergedHead string) string {
 	return fmt.Sprintf(`(::@ ~ (::(bookmarks() | remote_bookmarks() | tags() | (working_copies() ~ @)) | %s)) ~ (empty() & description(exact:""))`, mergedAncestry([]string{mergedHead}))
 }
@@ -138,9 +141,116 @@ func leftBehindRevset(mergedHead string) string {
 // snapshot is what the read writes, as every jj command that reads the working copy does: jj
 // records an operation and, where files of the working copy changed, a new working-copy commit and
 // the git ref jj keeps for it (refs/jj/keep). The read changes no file of the working copy, moves
-// no bookmark and pushes nothing, and it needs no git.
+// no bookmark and pushes nothing.
+//
+// Where jj lists work, the read then asks Git which of it origin's refs reach (lessGitReaches),
+// because jj's record of a commit's parents can be wrong where Git's is right. jj records a commit
+// that .git/shallow listed when jj first read it with no parent, and keeps that record after Git
+// fetches the history under it. A role's `git fetch --depth=1 origin main` in a whole clone writes
+// main's new tip into .git/shallow, so jj then counts every older commit of main as one no remote
+// branch reaches, and the read lists main's own history under the local bookmark main as work.
+// Git reads each commit's parents from the commit's object, leaving .git/shallow out
+// (gitReadOptions), so each listed commit that a remote branch, a tag or a merged head reaches in
+// Git is left out. Where the clone has a .git/shallow and work is still listed, the read also
+// walks every commit origin's refs reach (historyWhole). If Git lacks one of them, Git could not
+// tell whether origin holds a listed commit, so the read fails and names the fetch that brings the
+// history in. It answers no commit as held by origin that Git did not reach. The Git commands run
+// only plumbing over the Git directory of the clone that the layout derives,
+// with gitReadOptions. In a role's shim the environment names no graft file, so a graft a role
+// writes into the clone can change the parents that read walks, as a ref the role writes under
+// refs/remotes can change what origin holds.
 func ReadWork(run func(args ...string) (string, error), jj, dir string, mergedHeads []string, global ...string) (head string, changed bool, work []string, err error) {
-	return readWork(run, jj, dir, WorkRevset, mergedHeads, global...)
+	head, changed, work, err = readWork(run, jj, dir, WorkRevset, mergedHeads, global...)
+	if err != nil || len(work) == 0 {
+		return head, changed, work, err
+	}
+	located, err := layoutWorkspace(dir)
+	if err != nil {
+		return "", false, nil, err
+	}
+	git := readGit(run, located.Clone)
+	held, err := heldHeads(git, mergedHeads)
+	if err != nil {
+		return "", false, nil, err
+	}
+	origin := slices.Concat([]string{"--remotes", "--tags"}, held)
+	if work, err = lessGitReaches(run, jj, dir, git, lessMerged(WorkRevset, mergedHeads), work, origin, global...); err != nil {
+		return "", false, nil, err
+	}
+	if err := historyWhole(git, located.Clone, work, origin); err != nil {
+		return "", false, nil, err
+	}
+	return head, changed, work, nil
+}
+
+// gitReadOptions are the options before the subcommand of every git ReadWork runs. They keep
+// the clone's configuration from running a pager, verifier, file monitor or lazy fetch, and
+// force Git to read each commit's own parents rather than replacement objects, the shallow file
+// or the commit graph. The workspace layout fixes the Git directory to the shared clone.
+func gitReadOptions(clone string) []string {
+	return []string{"--no-pager", "--no-lazy-fetch", "--no-replace-objects", "--shallow-file", "",
+		"--git-dir=" + filepath.Join(clone, ".git"),
+		"-c", "log.showSignature=false", "-c", "core.fsmonitor=false", "-c", "core.commitGraph=false"}
+}
+
+// readGit runs one git of a read, through run, with gitReadOptions over the Git directory of clone.
+func readGit(run func(args ...string) (string, error), clone string) func(args ...string) (string, error) {
+	return func(args ...string) (string, error) {
+		return run(slices.Concat([]string{"git"}, gitReadOptions(clone), args)...)
+	}
+}
+
+// lessGitReaches is listed, the work jj listed under revset in the workspace dir, newest first,
+// less each commit Git reaches from origin. Git walks from the heads of that work, which jj
+// answers, and reads each commit's parents from its own object. Every listed commit is under one
+// of those heads in Git too. A missing head or one not listed as work fails the read.
+func lessGitReaches(run func(args ...string) (string, error), jj, dir string, git func(args ...string) (string, error), revset string, listed, origin []string, global ...string) ([]string, error) {
+	answered, err := run(slices.Concat([]string{jj}, global, []string{"log", "-R", dir, "--ignore-working-copy", "-r", "heads(" + revset + ")", "--no-graph", "-T", `commit_id ++ "\n"`})...)
+	if err != nil {
+		return nil, fmt.Errorf("read the heads of the work: %w", err)
+	}
+	heads := OutputLines(answered)
+	if len(heads) == 0 || slices.ContainsFunc(heads, func(id string) bool { return !slices.Contains(listed, id) }) {
+		return nil, fmt.Errorf("jj answered %q as the heads of the %d commits of work it listed, which are not commits of that work", heads, len(listed))
+	}
+	unreached, err := git(slices.Concat([]string{"rev-list"}, heads, []string{"--not"}, origin)...)
+	if err != nil {
+		return nil, fmt.Errorf("read which of the work origin's refs reach in Git: %w", err)
+	}
+	kept := make(map[string]bool)
+	for _, id := range OutputLines(unreached) {
+		kept[id] = true
+	}
+	return slices.DeleteFunc(listed, func(id string) bool { return !kept[id] }), nil
+}
+
+// historyWhole refuses a read that still lists work when a shallow clone lacks a commit reachable
+// from origin. A negative walk in lessGitReaches can skip a missing commit silently; a positive
+// `git rev-list --quiet` walk fails on it. Check only the existence of .git/shallow, not its contents.
+func historyWhole(git func(args ...string) (string, error), clone string, work, origin []string) error {
+	if len(work) == 0 {
+		return nil
+	}
+	if _, err := os.Lstat(filepath.Join(clone, ".git", "shallow")); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if _, err := git(slices.Concat([]string{"rev-list", "--quiet"}, origin)...); err != nil {
+		return fmt.Errorf("the clone %s is shallow and its Git lacks part of the history origin's refs reach, so whether origin holds the %d commits of work the read lists cannot be read; `git fetch --unshallow origin` in the clone fetches that history: %w", clone, len(work), err)
+	}
+	return nil
+}
+
+// heldHeads returns the merged heads that the clone's Git holds as commits. --ignore-missing
+// leaves out a head the clone lacks, which would otherwise make the walk fail.
+func heldHeads(git func(args ...string) (string, error), mergedHeads []string) ([]string, error) {
+	if len(mergedHeads) == 0 {
+		return nil, nil
+	}
+	held, err := git(append([]string{"rev-list", "--no-walk", "--ignore-missing"}, mergedHeads...)...)
+	if err != nil {
+		return nil, fmt.Errorf("read which merged heads Git holds: %w", err)
+	}
+	return OutputLines(held), nil
 }
 
 // readWork is the jj read of ReadWork, with revset the work it lists; ReadWork
@@ -177,17 +287,17 @@ func readWork(run func(args ...string) (string, error), jj, dir, revset string, 
 	return head, changed, OutputLines(listed), nil
 }
 
-// SnapshotTaskWorkingCopies records each working copy beside the issue's own working copy dir
-// that the clone holds, before a read of the clone's work (ReadWork): WorkRevset counts the working
-// copy of every workspace of the clone (working_copies()), and jj counts a working copy only as its
-// last snapshot left it, while no jj command may have run in a copy since its agent last wrote
-// there. The copies are each agent session's copy of the issue's own branch and of a task's
-// branch, and the shared copy of a task's branch an earlier release made: the workspaces of the
-// clone copyNamed reads as such, beside the issue's own. A workspace of any other name — the
-// clone's own, whose working copy is never snapshotted (onClone), or one of no branch of the issue
-// — is not read, and neither is one whose directory is gone. guard, when not nil, runs on each
-// copy's directory before any jj command does, as the caller guards the issue's own directory
-// (the launcher's GuardJJ), and its refusal is the read's.
+// SnapshotTaskWorkingCopies records the working copy of each task of issue that the clone of the
+// issue's own working copy dir holds, before a read of the clone's work (ReadWork): WorkRevset
+// counts the working copy of every workspace of the clone (working_copies()), and jj counts a
+// working copy only as its last snapshot left it, while no jj command may have run in a task's
+// working copy since its agent last wrote there. A task's working copy is the workspace of the
+// clone named for its branch without legion/ and lower-cased, beside the issue's own (TaskDir),
+// the part after the key read whole, a later give's `<slug>.<n>` included. A workspace of any
+// other name — the clone's own, whose working copy is never snapshotted (onClone), or one of no
+// task's branch — is not read, and neither is one whose directory is gone. guard, when not nil,
+// runs on each task's directory before any jj command does, as the caller guards the issue's own
+// directory (the launcher's GuardJJ), and its refusal is the read's.
 //
 // run runs one command in the directory it is given, the one its -R names (RunCommand under the
 // caller's budget, starter and environment), and answers its trimmed standard output. global are
@@ -207,20 +317,21 @@ func SnapshotTaskWorkingCopies(run func(dir string, args ...string) (string, err
 	if err != nil {
 		return err
 	}
-	issueCopy, err := issueLocation(dir, issue)
-	if err != nil {
-		return err
-	}
+	prefix := strings.ToLower(issue) + "."
 	for _, name := range OutputLines(listed) {
-		copy, ok := copyNamed(issueCopy, name)
-		if !ok || filepath.Base(copy.Dir) != name {
+		part, ok := strings.CutPrefix(name, prefix)
+		if !ok {
 			continue
 		}
-		taskDir := copy.Dir
+		branch := claim.TaskBranch(issue, part)
+		taskDir, err := TaskDir(dir, branch)
+		if err != nil || filepath.Base(taskDir) != name {
+			continue
+		}
 		if _, err := os.Lstat(taskDir); errors.Is(err, fs.ErrNotExist) {
 			continue
 		} else if err != nil {
-			return fmt.Errorf("the working copy of %s: %w", copy.Bookmark, err)
+			return fmt.Errorf("the working copy of %s: %w", branch, err)
 		}
 		if guard != nil {
 			if err := guard(taskDir); err != nil {

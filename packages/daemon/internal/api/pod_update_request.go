@@ -57,8 +57,9 @@ const (
 	// in the pod the round is opened over is what is missing.
 	PodUpdateNoPod
 	// PodUpdatePodChanging: the issue's pod is changing under the request — its claims record two
-	// pods, a replacement in flight, or a round over the pod before this one is still ending — and
-	// a sweep settles it once that replacement or that round ends. 409 POD_CHANGING.
+	// pods, a replacement in flight, the finish of a replacement's standing record in flight, or a
+	// round over the pod before this one is still ending — and a sweep settles it once that
+	// replacement, that finish or that round ends. 409 POD_CHANGING.
 	PodUpdatePodChanging
 	// PodUpdateLimited: a limit of the project (`pod_update_max_open_rounds` or
 	// `pod_update_rounds_per_minute`) holds the opening back, as it holds a drift's opening back

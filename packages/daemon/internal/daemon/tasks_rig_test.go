@@ -20,11 +20,10 @@
 // Sandbox by its name (issueSandboxName), and each create is logged (creates). Each issue's pod
 // has a separate directory under root: local maps that issue's pod paths onto its simulated disk.
 // The pod's creation makes the issue's clone of the GitHub repository and the issue's working copy
-// (sandbox.WorkspaceDir) on the issue's branch, as the pod's init container does; each agent that
-// takes a step whose task opens with `legion working-copy --branch <task branch>` runs it
-// (runWorkingCopy), which makes that task's working copy beside the issue's (workspace.CopyDir),
-// from the branch as GitHub holds it, as that command does, and logs the commit it started at
-// (copies). Every git command in the pod
+// (sandbox.WorkspaceDir) on the issue's branch, as the pod's init container does; each adoption of
+// a task's branch makes that task's working copy beside the issue's (workspace.TaskDir), from the
+// branch as GitHub holds it, as the shim's adoption does (shim.adoptionDir), and logs the commit it
+// started at (copies). Every git command in the pod
 // takes the clone's one lock, as the pod's CloneLock does. The pod's disk holds the session file of
 // each agent (keepSessionFile), and a Resume of a session whose file is not there is refused as the
 // pod's launcher refuses a session no store holds (Resume).
@@ -40,8 +39,7 @@
 // clean one (pullAnswers).
 //
 // A failure prints what the rig saw (diagnose): the tasks as the store holds them, the starts, the
-// directories each task was told and each working copy a role's `legion working-copy` made, the
-// commits, every launch with its pod,
+// directories each task was told and each adoption made, the commits, every launch with its pod,
 // the pull requests, each step the walk took and its agent's session, and the end of the daemon's
 // log.
 package daemon
@@ -164,11 +162,9 @@ type tasksRig struct {
 	done bool
 }
 
-// toldCopy is the working copy a task's text names: its branch, its directory in the pod, and the
-// agent session it is the copy of.
+// toldCopy is the working copy a task's text names: its branch and its directory in the pod.
 type toldCopy struct {
 	branch, dir string
-	agent       claim.Agent
 }
 
 // walkedStep is one step of a task the walk took (take): what its prompt told, the claim and the
@@ -279,7 +275,7 @@ func (r *tasksRig) boot() {
 		r.logs, r.readClock = &syncBuffer{}, newSwitchClock(supervise.RealClock{})
 	}
 	if r.pod == nil {
-		r.pod = &tasksPod{Runtime: fake.NewRuntime(), rig: r, pods: map[string]string{}, copies: map[string]podCopy{}, firsts: map[string]podCopy{}}
+		r.pod = &tasksPod{Runtime: fake.NewRuntime(), rig: r, pods: map[string]string{}, copies: map[string]podCopy{}}
 	}
 	r.pod.InPod = true
 	r.rt, r.built = r.pod.Runtime, &built{}
@@ -347,10 +343,10 @@ func (r *tasksRig) issueDir() string {
 	return dir
 }
 
-// taskDir is the directory of agent's own working copy of branch in the issue's pod.
-func (r *tasksRig) taskDir(branch string, agent claim.Agent) string {
+// taskDir is the directory of the working copy of the task of branch in the issue's pod.
+func (r *tasksRig) taskDir(branch string) string {
 	r.t.Helper()
-	dir, err := workspace.CopyDir(r.issueDir(), branch, agent)
+	dir, err := workspace.TaskDir(r.issueDir(), branch)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -376,15 +372,10 @@ type tasksPod struct {
 	creates []string
 	// launches is each launch, its claim, method and pod, in order.
 	launches []tasksPodLaunch
-	// copies is each session's working copy a role's `legion working-copy` made, by its directory.
+	// copies is each task's working copy an adoption made, by its branch.
 	copies map[string]podCopy
-	// firsts is the first working copy any session made of each branch, by the branch.
-	firsts map[string]podCopy
-	// runs is each run of `legion working-copy`, `<claim> <branch> -> <dir>` or its error, in order.
-	runs []string
-	// dropsBranch makes each run name no branch, as a pod's `legion` before each task had a working
-	// copy of its own would (task-copies.sh's control working-copy-drops-branch).
-	dropsBranch bool
+	// adoptions is each adoption, `<claim> <branch> -> <dir>` or its error, in order.
+	adoptions []string
 	// refusedResumes is each Resume refused because the pod's disk held no file of the session it
 	// named (Resume), `<claim> <session file>`, in order.
 	refusedResumes []string
@@ -476,29 +467,29 @@ func (p *tasksPod) provision(spec runtime.SpawnSpec) error {
 	return err
 }
 
-// runWorkingCopy is the agent of token running `legion working-copy --branch branch`, which the
-// first line of its task names: it records the run and makes the working copy it names where it is
-// not there yet (copyDir).
-func (p *tasksPod) runWorkingCopy(token claim.Token, branch string) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.dropsBranch {
-		branch = ""
-	}
-	dir, err := p.copyDir(token, branch)
-	if err != nil {
-		p.runs = append(p.runs, fmt.Sprintf("%s %q -> error: %v", token, branch, err))
+// AdoptWorkingCopy records the adoption (the embedded fake) and makes the working copy it names
+// where it is not there yet (adoptionDir).
+func (p *tasksPod) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
+	if err := p.Runtime.AdoptWorkingCopy(ctx, loc, id, branch); err != nil {
 		return err
 	}
-	p.runs = append(p.runs, fmt.Sprintf("%s %q -> %s", token, branch, dir))
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	dir, err := p.adoptionDir(loc.Claim, branch)
+	if err != nil {
+		p.adoptions = append(p.adoptions, fmt.Sprintf("%s %q -> error: %v", loc.Claim, branch, err))
+		return err
+	}
+	p.adoptions = append(p.adoptions, fmt.Sprintf("%s %q -> %s", loc.Claim, branch, dir))
 	return nil
 }
 
-// copyDir is the working copy `legion working-copy --branch branch` makes for claim's process, as
-// that command names it (workspace.CopyDir): the session's own copy of the branch beside the
-// issue's workspace, made here from the branch as GitHub holds it where it is not there yet
-// (workspace.ProvisionTask). The caller holds mu.
-func (p *tasksPod) copyDir(token claim.Token, branch string) (string, error) {
+// adoptionDir is the working copy the adoption of branch by claim's process runs in, as the
+// shim's adoption names it (shim.adoptionDir): the process's own workspace, the issue's for every
+// role, the reviewer included, for no branch and for the issue's own, and otherwise the task's
+// working copy beside the issue's, made here from the branch as GitHub holds it where it is not
+// there yet. The caller holds mu.
+func (p *tasksPod) adoptionDir(token claim.Token, branch string) (string, error) {
 	var spec runtime.SpawnSpec
 	for _, call := range p.Calls() {
 		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token {
@@ -512,15 +503,14 @@ func (p *tasksPod) copyDir(token claim.Token, branch string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	agent, _ := token.Slot()
-	if branch == "" {
-		branch = claim.IssueBranch(spec.Issue)
-	}
-	dir, err := workspace.CopyDir(issueDir, branch, agent)
+	dir, err := workspace.TaskDir(issueDir, branch)
 	if err != nil {
 		return "", err
 	}
-	if _, made := p.copies[dir]; made {
+	if dir == issueDir {
+		return issueDir, nil
+	}
+	if _, made := p.copies[branch]; made {
 		return dir, nil
 	}
 	located, err := workspace.Location(sandbox.TreeRoot, spec.Repository, spec.Issue)
@@ -531,33 +521,14 @@ func (p *tasksPod) copyDir(token claim.Token, branch string) (string, error) {
 	if _, err := p.gitLocked(clone, "fetch", "--quiet", "origin"); err != nil {
 		return "", err
 	}
-	// Each session's copy of a branch is a worktree of its own, on that branch, as a jj workspace
-	// of the clone is: the issue's own branch, which the issue's workspace holds, is checked out
-	// again (--force), and a task's is set to origin's by the first session that makes a copy of it
-	// and checked out again by each later one, since git moves no branch another worktree holds.
-	add := []string{"worktree", "add", "--quiet", "--force", p.rig.local(spec.Issue, dir), branch}
-	if branch != claim.IssueBranch(spec.Issue) {
-		_, err := p.gitLocked(clone, "worktree", "add", "--quiet", "--force", "-B", branch, p.rig.local(spec.Issue, dir), "origin/"+branch)
-		switch {
-		case err == nil:
-			add = nil
-		case !strings.Contains(err.Error(), "used by worktree"):
-			return "", err
-		}
-	}
-	if add != nil {
-		if _, err := p.gitLocked(clone, add...); err != nil {
-			return "", err
-		}
+	if _, err := p.gitLocked(clone, "worktree", "add", "--quiet", "-B", branch, p.rig.local(spec.Issue, dir), "origin/"+branch); err != nil {
+		return "", err
 	}
 	start, err := p.gitLocked(p.rig.local(spec.Issue, dir), "rev-parse", "HEAD")
 	if err != nil {
 		return "", err
 	}
-	p.copies[dir] = podCopy{dir: dir, start: start}
-	if _, made := p.firsts[branch]; !made {
-		p.firsts[branch] = p.copies[dir]
-	}
+	p.copies[branch] = podCopy{dir: dir, start: start}
 	return dir, nil
 }
 
@@ -584,12 +555,11 @@ func (r *tasksRig) inPod(dir string, args ...string) string {
 	return out
 }
 
-// copyOf is the first working copy a role's `legion working-copy` made of branch, and whether one
-// did: the copy the branch's first step started from.
+// copyOf is the working copy an adoption made for branch, and whether one did.
 func (r *tasksRig) copyOf(branch string) (podCopy, bool) {
 	r.pod.mu.Lock()
 	defer r.pod.mu.Unlock()
-	made, ok := r.pod.firsts[branch]
+	made, ok := r.pod.copies[branch]
 	return made, ok
 }
 
@@ -851,10 +821,8 @@ type taskStep struct {
 	task  string
 	phase string
 	place int
-	// branch and dir are the working copy its line names, and agent the session whose copy it is,
-	// the agent that took the step.
+	// branch and dir are the working copy its line names.
 	branch, dir string
-	agent       claim.Agent
 }
 
 var (
@@ -885,14 +853,14 @@ func taskStepOf(prompt shimwire.Prompt) (taskStep, bool) {
 
 // copy is the working copy the step's line names.
 func (s taskStep) copy() toldCopy {
-	return toldCopy{branch: s.branch, dir: s.dir, agent: s.agent}
+	return toldCopy{branch: s.branch, dir: s.dir}
 }
 
-// copyFor is the working copy a step on branch is told by the agent session agent:
-// workspace.CopyDir derives it from the issue's own workspace, the branch and the agent.
-func (r *tasksRig) copyFor(branch string, agent claim.Agent) toldCopy {
+// copyFor is the working copy a step on branch is told, for every role: workspace.TaskDir
+// derives it from the issue's own working copy and the branch.
+func (r *tasksRig) copyFor(branch string) toldCopy {
 	r.t.Helper()
-	return toldCopy{branch: branch, dir: r.taskDir(branch, agent), agent: agent}
+	return toldCopy{branch: branch, dir: r.taskDir(branch)}
 }
 
 // attach makes an agent of each claim the daemon launched that the rig plays none of yet
@@ -996,7 +964,7 @@ func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
 	address := r.built.address
 	r.built.mu.Unlock()
 	_, name, _ := spec.Claim.Cut()
-	session := "ses_" + string(name) + "_" + randomSuffix(t)[:6]
+	session := r.newSession(string(name))
 	if resumed := resumedSession(spec); resumed != "" {
 		session = resumed
 	}
@@ -1141,9 +1109,8 @@ func (r *tasksRig) observe() {
 // take is c's turn on prompt, which tells step: the turn the pane began as the prompt arrived
 // (stepClaimant.turnsAtArrival), once the daemon holds it (awaitTurn), or else one it starts now, as
 // take does. It keeps the step with the agent that took it and every task as the store holds it
-// then (walked), runs the `legion working-copy` its task's first line names (runWorkingCopy), and
-// keeps the working copy a task's first step names (told) and the needs GitHub refused to join for
-// it then (conflictsAtStart).
+// then (walked), and the working copy a task's first step names (told) and the needs GitHub refused
+// to join for it then (conflictsAtStart).
 func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) {
 	r.t.Helper()
 	if before, begun := c.begunAt(prompt); begun {
@@ -1152,32 +1119,13 @@ func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) 
 		c.answer()
 		c.startTurn(prompt)
 	}
-	step.agent, _ = c.token.Slot()
 	r.walked = append(r.walked, walkedStep{taskStep: step, token: c.token, session: c.session, tasks: r.taskRows()})
-	if branch, ok := workingCopyBranch(prompt.Message); ok {
-		if err := r.pod.runWorkingCopy(c.token, branch); err != nil {
-			r.t.Fatalf("%s's `legion working-copy --branch %s`: %v", c.token, branch, err)
-		}
-	}
 	if step.place == 1 && step.phase != string(phase.Retro) && step.phase != string(phase.Merging) {
 		if _, ok := r.told[step.task]; !ok {
 			r.told[step.task] = step.copy()
 			r.conflictsAtStart[step.task] = r.joinConflicts(step.task)
 		}
 	}
-}
-
-// workingCopyBranch is the task branch a task's `legion working-copy --branch` line names
-// (supervise's workingCopyLine), and false where the task names none, or names the start of the
-// issue's working copy at its branch (`--base`), which no plan of this rig's issues gives.
-func workingCopyBranch(task string) (string, bool) {
-	_, rest, found := strings.Cut(task, "`legion working-copy --branch ")
-	if !found {
-		return "", false
-	}
-	line, _, _ := strings.Cut(rest, "`")
-	branch, more, _ := strings.Cut(line, " ")
-	return branch, more == ""
 }
 
 // passOver is c's agent taking prompt, which tells no step of a task, in a turn that ends at
@@ -1356,7 +1304,7 @@ func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 			"head": step.branch, "base": base, "body": "Dispatch: " + r.key}, http.StatusCreated, nil)
 	}
 	req := api.HandoffCompleteRequest{Summary: "implemented task " + step.task, Commit: last}
-	req.HandoffID, req.HandoffVersion = r.writeHandoff(c.session, "implement")
+	req.Report = r.report(c.session, "implement")
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the completion of the implementer of task %s = %d %s, want 200", step.task, status, body)
 	}
@@ -1410,7 +1358,7 @@ func (r *tasksRig) review(c *stepClaimant, step taskStep) {
 	head := r.repo.Head(t, step.branch)
 	r.waitProcessed(r.personReviews(number, "APPROVED", head))
 	req := api.HandoffCompleteRequest{Summary: "approved task " + step.task, Commit: head}
-	req.HandoffID, req.HandoffVersion = r.writeHandoff(c.session, "review")
+	req.Report = r.report(c.session, "review")
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the completion of the reviewer of task %s = %d %s, want 200", step.task, status, body)
 	}
@@ -1464,7 +1412,7 @@ func (r *tasksRig) test(c *stepClaimant, step taskStep) {
 		r.tested[path] = string(content)
 	}
 	req := api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass", Commit: r.inPod(step.dir, "rev-parse", "HEAD")}
-	req.HandoffID, req.HandoffVersion = r.writeHandoff(c.session, "test")
+	req.Report = r.report(c.session, "test")
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the tester's completion of task %s = %d %s, want 200", step.task, status, body)
 	}
@@ -1519,7 +1467,7 @@ func (r *tasksRig) mergeOf(step taskStep) {
 
 // diagnose is what the rig saw, for a failure: the tasks as the store holds them, the order the
 // walk saw each task first run in, what each task's first step was told, the working copies the
-// roles' `legion working-copy` made, the commits each implementer pushed, every launch with its pod and every
+// pod's adoptions made, the commits each implementer pushed, every launch with its pod and every
 // pod created, each Resume the pod refused, the pull requests, the requests GitHub had no route
 // for, every prompt, each step the walk took with the claim and the session that took it, and the
 // last of the daemon's log. A rig that failed before it had its owner's rig (newTasksPodRig's
@@ -1550,8 +1498,8 @@ func (r *tasksRig) diagnose() string {
 	fmt.Fprintf(&out, "the last commit of each task: %v\nthe head of d's join branch after d's work: %q\nthe files e's tester read: %v\n", r.lasts, r.joinRepaired, r.tested)
 	if r.pod != nil {
 		r.pod.mu.Lock()
-		fmt.Fprintf(&out, "the working copies `legion working-copy` made: %v\nits runs: %s\nthe Resumes refused for a session file not on the pod's disk: %v\nthe pods created: %v\nthe launches:\n",
-			r.pod.copies, strings.Join(r.pod.runs, "; "), r.pod.refusedResumes, r.pod.creates)
+		fmt.Fprintf(&out, "the working copies the adoptions made: %v\nthe adoptions: %s\nthe Resumes refused for a session file not on the pod's disk: %v\nthe pods created: %v\nthe launches:\n",
+			r.pod.copies, strings.Join(r.pod.adoptions, "; "), r.pod.refusedResumes, r.pod.creates)
 		for _, launch := range r.pod.launches {
 			fmt.Fprintf(&out, "  %s %s in %s\n", launch.method, launch.claim, launch.pod)
 		}

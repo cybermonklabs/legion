@@ -34,8 +34,8 @@ The driver boots the whole daemon through `run`, the function `legion start` cal
 T, the test root whose children the steps close, R2 and R3, which steps 12 and 13 park and close, and R4, whose child's retro step 23 leaves open past R4's linger.
 Every child is recorded by the daemon from its own Dispatch envelopes on the `ENVOY_NOTIFICATIONS` stream, as a person's move to `todo` under its parent (T, P for step 7's PC, or R4 for step 23) or as an architect's release.
 Each claim a step plays is registered, readied and answered over the daemon's own routes and worker stream, as a pane's shim and its agent do, and takes the tasks the daemon sends it.
-In the walk that takes an issue through its phases, the planner, the implementer and the tester each write a handoff record to the Dispatch stand-in under their own session, complete with a grant their registered session bought, and end their turn;
-the reviewer ends its turn without completing and approves the pull request with a review of its own, the review App's, whose Legion footer names the session the reviewer's claim registered and the head, and that review ends the round with no completion;
+In the walk that takes an issue through its phases, the planner, the implementer and the tester each complete with their report, with a grant their registered session bought, which the daemon writes to the Dispatch stand-in as the handoff record under their own session, and end their turn;
+the reviewer ends its turn without completing and approves the pull request through the daemon's review submission route (`POST /legion/v1/reviews/submit`) with a grant its registered session bought, which posts the review as the review App at the head the record holds and records it as the reviewer's, and that review ends the round with no completion;
 and T's architect signs the issue off through its own route (`/legion/v1/signoff`), after a turn of its own, with a grant its registered session bought.
 An architect releases a child through `POST /legion/v1/waves/release` with a grant its registered session bought, and writes `done` on a child as a Dispatch event whose actor is its session.
 A retro's agent that reports its retro completes as "The retro completes" says below, with no handoff record, and ends its turn.
@@ -81,7 +81,7 @@ Step 7's parent is held short of its first phase by a `blocked_by` link to an op
 What the proof stands in for lies outside the change:
 the broker is a native `nats-server`;
 Dispatch is the board the whole-daemon drivers share (`liveDispatch`, in `internal/daemon/dispatch_board_test.go`), fronted by `linkedDispatch`, which adds the `blocked_by` links of an issue to the reads of it;
-GitHub's REST API is `stepRecordsGitHub`, which holds each pull request the driver opens and merges, and every review of a pull request is the reviewer's own approval, the envelope the driver publishes as the review App's (`legion-review[bot]`) with a Legion footer naming the session the reviewer's claim registered and the head;
+GitHub's REST API is `stepRecordsGitHub`, which holds each pull request the driver opens and merges, and every review of a pull request is the reviewer's own approval, which the daemon creates there as the review App's (`legion-review[bot]`, `githubReviews`) when the reviewer submits it;
 the daemon's notices go to the package's `noticeListener`, and the one real Envoy is the listener built from `packages/envoy/cmd/listener`, which owns the notification stream and which the root's retro agent publishes its finding through;
 and no agent runs: each claim is launched by the package's fake runtime, which provisions each claim's workspace in its own pod, so no host clone is made, and the daemon's timers never fire, so a claim the driver does not play stays launching.
 The four roots, their gates, their lifecycles and their architects' unfinished launches are seeded through the store, as every daemon test seeds its fixture.

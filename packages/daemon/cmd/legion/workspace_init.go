@@ -33,10 +33,9 @@ const provisionTokenFileEnv = "LEGION_PROVISION_TOKEN_FILE"
 const cacheURLEnv = "LEGION_REPOSITORY_CACHE_URL"
 
 // commandBudget is the slow-command budget of the runners workspace-init's provision and cache
-// and `legion working-copy` run their commands under: workspace.CommandTimeout, 5 min. It is a
-// variable so that this package's tests can give it their own deadline (programbound): a stand-in
-// jj that a loaded machine made slower than the budget would be killed, and the row would read the
-// kill.
+// run their commands under: workspace.CommandTimeout, 5 min. It is a variable so that this
+// package's tests can give it their own deadline (programbound): a stand-in jj that a loaded machine
+// made slower than the budget would be killed, and the row would read the kill.
 var commandBudget = workspace.CommandTimeout
 
 func init() {
@@ -159,6 +158,13 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 	if err != nil {
 		steps.Fail()
 		return err
+	}
+	// The pod's watchman, which its launcher runs once this container has ended, becomes jj's file
+	// monitor for the issue's clone, after every jj command of the provision has run without it. A
+	// failure here fails no start: jj without the setting walks the tree, as it did before watchman.
+	steps.Begin("jj-fsmonitor")
+	if err := workspace.UseWatchman(ctx, run, provisioned.Clone); err != nil {
+		log("jj-fsmonitor did not make watchman jj's file monitor (" + strings.Join(workspace.OutputLines(err.Error()), "; ") + "); jj in the workspace walks the whole tree, as it does with no watchman")
 	}
 	steps.End()
 	fmt.Fprintf(stdout, "workspace-init: %s on %s from %s\n", provisioned.Dir, provisioned.Bookmark, provisioned.DefaultBranch)

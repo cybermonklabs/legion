@@ -415,7 +415,7 @@ func (r *controllerSandboxRig) runtimeFor(cfg config.Config) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, roleApps appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 	) (legionruntime.Runtime, error) {
-		opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, r.project, sandbox.DispatchCredential{Bearer: "placeholder-dispatch-token"}, lookup(nil),
+		opts, err := rigSandboxOptions(cfg, *cfg.Runtime.Kubernetes, r.project, lookup(nil),
 			slog.New(slog.NewJSONHandler(r.logs, nil)))
 		if err != nil {
 			return nil, fmt.Errorf("sandboxOptions: %w", err)
@@ -1173,6 +1173,8 @@ func (s *controllerSandboxShim) answer(writer *shimwire.Writer, frame shimwire.F
 				return err
 			}
 		}
+	case shimwire.AdoptWorkingCopy:
+		return writer.WriteFrame(shimwire.AdoptWorkingCopyResult{ID: f.ID, OK: true})
 	case shimwire.Shutdown:
 		return s.pods.die(s.generation)
 	}

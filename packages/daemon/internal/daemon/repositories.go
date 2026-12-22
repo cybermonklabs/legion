@@ -100,9 +100,6 @@ type repositories struct {
 	// entries: a restart empties them while the records still name the repositories their trees
 	// work in, and an entry holds a read for the repository of an issue Legion never records.
 	live map[string]ghrepo.Repository
-	// liveRead is closed, once (liveOnce), by the first setLive (liveReadDone).
-	liveRead chan struct{}
-	liveOnce sync.Once
 }
 
 // repositoryEntry is what GitHub, and Dispatch of its webhook App, last answered for one name.
@@ -168,8 +165,7 @@ func (a appInstallations) missing() []appauth.AppRole {
 }
 
 func newRepositories(project string, renames ghrepo.Renames) *repositories {
-	return &repositories{project: project, renames: renames, entries: map[string]*repositoryEntry{}, live: map[string]ghrepo.Repository{},
-		liveRead: make(chan struct{})}
+	return &repositories{project: project, renames: renames, entries: map[string]*repositoryEntry{}, live: map[string]ghrepo.Repository{}}
 }
 
 // entry is key's entry, a lowercased <owner>/<name>, made empty where none is held. Its caller
@@ -355,21 +351,11 @@ func (r *repositories) servedEntryLocked(repo ghrepo.Repository) (ghrepo.Reposit
 	return served, r.entries[strings.ToLower(served.String())]
 }
 
-// setLive replaces the repositories the project's live issue records name (live) with repos, by
-// their lowercased <owner>/<name>, as a read of the records found them. The set owns repos from
-// here on. The first one closes liveReadDone's channel.
+// setLive replaces the repositories the project's live issue records name (live).
 func (r *repositories) setLive(repos map[string]ghrepo.Repository) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.live = repos
-	r.liveOnce.Do(func() { close(r.liveRead) })
-}
-
-// liveReadDone is closed once the first read of the live records has set the live set (setLive):
-// what the rate reading waits for before its first pass, whose read leases name the project's
-// repositories.
-func (r *repositories) liveReadDone() <-chan struct{} {
-	return r.liveRead
 }
 
 // addLive adds repo to the repositories the project's live issue records name (live), for a
@@ -390,30 +376,6 @@ func (r *repositories) liveNames() map[string]ghrepo.Repository {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return maps.Clone(r.live)
-}
-
-// liveRepositories is the repositories the project's live records name (live), sorted by their
-// lowercased <owner>/<name>: the repositories the controller's gh bundle names
-// (appauth.ControllerCredential) and the drift check reads the controller's pod against
-// (appauth.GitHubDirs), each of which turns a name through the renames itself. A nil repository
-// state names none.
-func (r *repositories) liveRepositories() []ghrepo.Repository {
-	if r == nil {
-		return nil
-	}
-	return sortedRepositories(r.liveNames())
-}
-
-// servedLiveRepositories is liveRepositories each under the name GitHub holds it by now
-// (serving), sorted by that name: what the rate reading names in each installation's read lease
-// (rateReader.readCounters), which mints on the installation GitHub lists the owner under.
-func (r *repositories) servedLiveRepositories() []ghrepo.Repository {
-	served := map[string]ghrepo.Repository{}
-	for _, repo := range r.liveRepositories() {
-		serving := r.serving(repo)
-		served[strings.ToLower(serving.String())] = serving
-	}
-	return sortedRepositories(served)
 }
 
 // isLive is whether a live record of the project names repo, compared without case (live).
@@ -2512,9 +2474,10 @@ func (w *workflowRuntime) issueLaunchRepository(ctx context.Context, key string)
 }
 
 // issueRepository is the repository issue key works and its default branch, the narrow half of
-// issueLaunchRepository with no launch's preparation and no correction: what a tmux pane's
-// credential refresh reads (claimRepository). It wants the repository and its branch alone, and is
-// no launch, so it prepares no repository and reads no pull request.
+// issueLaunchRepository with no launch's preparation and no correction: what a working copy's
+// adoption mints its commit identity for (adoptIdentity) and what a tmux pane's credential
+// refresh reads (claimRepository). Each wants the repository and its branch alone, and neither
+// is a launch, so neither prepares a repository or reads a pull request.
 func (w *workflowRuntime) issueRepository(ctx context.Context, key string) (ghrepo.Repository, string, error) {
 	read, err := w.repositoryOf(ctx, key, false)
 	if err != nil {
@@ -2594,9 +2557,9 @@ func (w *workflowRuntime) recordWithLeftPullRequests(ctx context.Context, key st
 // Apps' installations under the name the rename rule serves it under, its name and default branch,
 // and Dispatch's webhook App. The answer is kept by issue key (keptRepository) for as long as the
 // issue holds its workspace, so every claim of the issue works one repository: its later
-// launches and a tmux pane's credential refresh, which runs at every refresh tick. The repository
-// joins the cache set and the heard set (workLaunched) at every answer, the kept one's too: a read
-// of the live records replaces the cache set (refreshLive), and
+// launches, its working copy's adoption and a tmux pane's credential refresh, which runs at every
+// refresh tick. The repository joins the cache set and the heard set (workLaunched) at every
+// answer, the kept one's too: a read of the live records replaces the cache set (refreshLive), and
 // no record of the issue names the repository there, so without it a later launch of the issue
 // would leave its repository's cache to be stamped and retired while the issue's pod works in it.
 //

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -1245,7 +1246,7 @@ func TestALateForeignTurnResendsTheTaskUnlessTheIssueLeftThePhase(t *testing.T) 
 
 			prompts := h.wantPrompts(tc.prompts)
 			if tc.holdsAfterRun {
-				if resent := prompts[1]; resent.DeliveryID != h.pending().ID || resent.Message != sentAs("the task") {
+				if resent := prompts[1]; resent.DeliveryID != h.pending().ID || resent.Message != "the task" {
 					t.Errorf("re-sent %+v, want the task under the pending id %s", resent, h.pending().ID)
 				}
 				return
@@ -2142,39 +2143,37 @@ func TestAnEarlierPromptsErrorEndsNoDoubtALaterSendLeft(t *testing.T) {
 	}
 }
 
-// sendGate holds each send of a task on its goroutine before the send reads whether an answer of
-// the task made it moot (Machine.sendHeld), until the test releases it: the window between a send's
-// start and its prompt, which a gated connection cannot reach, since it holds a send only inside
-// Prompt, after that read.
-type sendGate struct {
+// gatedAdoption holds the adoption of the working copy until the test lets it through, as the
+// shim's adoption runs ahead of a phase task's prompt, so a turn can start while it is out. It
+// says which claim's working copy it holds when it is entered.
+type gatedAdoption struct {
+	*fake.Runtime
 	entered chan string
 	release chan struct{}
 }
 
-func (g *sendGate) hold(ctx context.Context, id string) {
-	select {
-	case g.entered <- id:
-	case <-ctx.Done():
-		return
-	}
-	select {
-	case <-g.release:
-	case <-ctx.Done():
-	}
+func (g *gatedAdoption) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
+	g.entered <- string(loc.Claim)
+	<-g.release
+	return g.Runtime.AdoptWorkingCopy(ctx, loc, id, branch)
 }
 
-// sendGatedReady is a ready implementer each of whose sends is held before its prompt (sendGate)
-// until the test lets it through, so a stream event can land while a send is held ahead of its
-// prompt. handle posts one event and does not wait for a send the gate holds, as must would.
-func sendGatedReady(t *testing.T) (*harness, *sendGate, func(Event)) {
+// adoptionGatedReady is a ready implementer whose phase tasks adopt the working copy, each adoption
+// held at the gate until the test lets it through, so a stream event can land while a send is
+// still adopting, ahead of its prompt. handle posts one event and does not wait for a send the gate
+// holds, as must would.
+func adoptionGatedReady(t *testing.T) (*harness, *gatedAdoption, func(Event)) {
 	t.Helper()
 	h := newBareHarness(t)
-	gated := &sendGate{entered: make(chan string, 2), release: make(chan struct{}, 2)}
+	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
+		return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
+	}
+	gated := &gatedAdoption{Runtime: h.rt, entered: make(chan string, 2), release: make(chan struct{}, 2)}
+	h.deps.Runtime = gated
 	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
-	h.m.sendHeld = gated.hold
 	h.reach(StateReady)
 	handle := func(ev Event) {
 		t.Helper()
@@ -2188,17 +2187,17 @@ func sendGatedReady(t *testing.T) (*harness, *sendGate, func(Event)) {
 // The wait for a phase task's prompt runs out after its frame was written, so the daemon reads the
 // prompt as lost to the transport; Oh My Pi admits it late and runs its turn. That turn's start
 // names no delivery, so it is matched to no prompt, and it ends before the prompt's result comes.
-// The end sends the task again, and that send is still held before its prompt when the result
+// The end sends the task again, and that send is still adopting the working copy when the result
 // says the first prompt ran a turn: the result confirms the task and retires it. The second send's
 // prompt is then not written: the result answered that send (sending.resulted), and a task a turn
 // has confirmed is never sent.
-func TestAResultThatConfirmsTheTaskWhileItsResendIsHeldLeavesThatPromptUnsent(t *testing.T) {
+func TestAResultThatConfirmsTheTaskWhileItsResendAdoptsLeavesThatPromptUnsent(t *testing.T) {
 	t.Parallel()
-	h, gated, handle := sendGatedReady(t)
+	h, gated, handle := adoptionGatedReady(t)
 
 	h.conn.FailPrompt(unansweredPrompt)
 	handle(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7})
-	waitFor(t, "the first send held before its prompt", gated.entered)
+	waitFor(t, "the first send's adoption", gated.entered)
 	gated.release <- struct{}{}
 	h.m.Wait()
 	id := h.wantPrompts(1)[0].DeliveryID
@@ -2212,7 +2211,7 @@ func TestAResultThatConfirmsTheTaskWhileItsResendIsHeldLeavesThatPromptUnsent(t 
 		t.Fatalf("pending in the late turn = %+v, want %s unconfirmed: the turn's start names no delivery", p, id)
 	}
 	handle(StreamTurnEnd{Claim: testToken})
-	waitFor(t, "the turn end's send held before its prompt", gated.entered)
+	waitFor(t, "the turn end's send's adoption", gated.entered)
 	handle(StreamPromptResult{Claim: testToken, DeliveryID: id, AgentInvoked: true})
 	if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
 		t.Fatalf("after the first prompt's result: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
@@ -2229,16 +2228,16 @@ func TestAResultThatConfirmsTheTaskWhileItsResendIsHeldLeavesThatPromptUnsent(t 
 }
 
 // The other road to the same window: the acknowledged first prompt's wait for its turn runs out,
-// which takes the task back under its id (noTurn), and the sweep's send of the task is still held
-// before its prompt when the first prompt's late turn runs and its result comes. The result
+// which takes the task back under its id (noTurn), and the sweep's send of the task is still
+// adopting the working copy when the first prompt's late turn runs and its result comes. The result
 // confirms the task and retires it, and answers the send in flight (sending.resulted), so its
 // prompt is not written.
-func TestAnEarlierPromptsResultWhileTheResendIsHeldLeavesThatPromptUnsent(t *testing.T) {
+func TestAnEarlierPromptsResultWhileTheResendAdoptsLeavesThatPromptUnsent(t *testing.T) {
 	t.Parallel()
-	h, gated, handle := sendGatedReady(t)
+	h, gated, handle := adoptionGatedReady(t)
 
 	handle(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7})
-	waitFor(t, "the first send held before its prompt", gated.entered)
+	waitFor(t, "the first send's adoption", gated.entered)
 	gated.release <- struct{}{}
 	h.m.Wait()
 	first := h.wantPrompts(1)[0].DeliveryID
@@ -2247,7 +2246,7 @@ func TestAnEarlierPromptsResultWhileTheResendIsHeldLeavesThatPromptUnsent(t *tes
 		t.Fatalf("the task went back as %s, want its own id %s", p.ID, first)
 	}
 	handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}})
-	waitFor(t, "the sweep's send held before its prompt", gated.entered)
+	waitFor(t, "the sweep's send's adoption", gated.entered)
 
 	handle(StreamTurnStart{Claim: testToken})
 	handle(StreamTurnEnd{Claim: testToken})
@@ -2265,22 +2264,22 @@ func TestAnEarlierPromptsResultWhileTheResendIsHeldLeavesThatPromptUnsent(t *tes
 
 // The same road, where the store refuses the write of the result's mark (Delivery.Ran): the
 // decision ends by building the machine again over the row (settleRefusal), which forgets the
-// send still held before its prompt (giveBackHeld) and holds the task confirmed with no result of
-// it. The send then writes no prompt (errSendAnswered), and its outcome is of a send the machine
-// no longer holds. No prompt went out, so the outcome is no transport loss, records no send
-// failure and leaves the task as the rebuild left it.
+// send still adopting (giveBackHeld) and holds the task confirmed with no result of it. The send
+// then writes no prompt (errSendAnswered), and its outcome is of a send the machine no longer
+// holds. No prompt went out, so the outcome is no transport loss, records no send failure and
+// leaves the task as the rebuild left it.
 func TestASendAnAnswerMadeMootIsNoTransportLossAfterARefusedWriteForgetsIt(t *testing.T) {
 	t.Parallel()
-	h, gated, handle := sendGatedReady(t)
+	h, gated, handle := adoptionGatedReady(t)
 
 	handle(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7})
-	waitFor(t, "the first send held before its prompt", gated.entered)
+	waitFor(t, "the first send's adoption", gated.entered)
 	gated.release <- struct{}{}
 	h.m.Wait()
 	first := h.wantPrompts(1)[0].DeliveryID
 	h.advance(testRPC) // the first prompt's turn does not start in time: the task goes back under its id
 	handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}})
-	waitFor(t, "the sweep's send held before its prompt", gated.entered)
+	waitFor(t, "the sweep's send's adoption", gated.entered)
 
 	handle(StreamTurnStart{Claim: testToken})
 	handle(StreamTurnEnd{Claim: testToken})
@@ -2347,20 +2346,19 @@ func TestAForgottenSendOutcomeDoesNotEndANewerSendOfTheSameTask(t *testing.T) {
 	}
 }
 
-// A refused claim write forgets send A while it is held before its prompt. Once the rebuilt
-// confirmation's bound expires, send B takes the same delivery id. A's refusal after B's
-// acknowledgement must not charge B's still-owed task, even across a second rebuild, which keeps
-// the newest send's identity (Machine.lastSend). Without B, A's own refusal must still settle the
-// doubt the rebuild left.
+// A refused claim write forgets send A while its adoption of the working copy is held. Once the
+// rebuilt confirmation's bound expires, send B takes the same delivery id. A's refusal after B's
+// acknowledgement must not charge B's still-owed task, even across a second rebuild. Without B,
+// A's own refusal must still settle the doubt the rebuild left.
 func TestAForgottenSendsRefusalAfterANewerAcknowledgement(t *testing.T) {
 	t.Parallel()
 	run := func(t *testing.T, rebuild bool) {
-		h, firstSend, id := heldInDoubt(t)
+		h, firstAdoption, id := adoptingInDoubt(t)
 		wantWindowAnswer(t, "the first turn's end", h.m.Handle(h.ctx, StreamTurnEnd{Claim: h.token}))
 		wantStillInDoubt(h, id, "the first turn's end")
 
-		// A remains held before its prompt. The bound takes back the doubtful confirmation and
-		// sends B through a separate gate, leaving A's original connection captured by A.
+		// A remains at its adoption. The bound takes back the doubtful confirmation and sends B
+		// through a separate gate, leaving A's original connection captured by A.
 		second := gateConn(h)
 		h.clock.Advance(pastTheWindowsBound)
 		if got := waitFor(t, "the replacement send", second.entered); got != id {
@@ -2372,7 +2370,7 @@ func TestAForgottenSendsRefusalAfterANewerAcknowledgement(t *testing.T) {
 		second.release <- struct{}{}
 
 		// Wait for B's actual outcome handler to finish, not merely for Prompt to return.
-		// A is still held before its prompt, so B is the only send that can finish.
+		// A is still blocked at its adoption, so B is the only send that can finish.
 		done := make(chan struct{})
 		go func() {
 			h.m.mu.Lock()
@@ -2419,7 +2417,7 @@ func TestAForgottenSendsRefusalAfterANewerAcknowledgement(t *testing.T) {
 		}
 
 		h.conn.FailPrompt(outcomeRefusal(runtime.OutcomePromptRefused))
-		firstSend.release <- struct{}{}
+		firstAdoption.answer <- nil
 		h.settle(h.m)
 		if prompts := h.wantPrompts(2); prompts[1].DeliveryID != id {
 			t.Fatalf("forgotten prompt = %+v, want delivery %s", prompts[1], id)
@@ -2444,11 +2442,11 @@ func TestAForgottenSendsRefusalAfterANewerAcknowledgement(t *testing.T) {
 	t.Run("rebuild after newer send acknowledged", func(t *testing.T) { run(t, true) })
 
 	t.Run("no replacement", func(t *testing.T) {
-		h, firstSend, id := heldInDoubt(t)
+		h, firstAdoption, id := adoptingInDoubt(t)
 		wantWindowAnswer(t, "the first turn's end", h.m.Handle(h.ctx, StreamTurnEnd{Claim: h.token}))
 		wantStillInDoubt(h, id, "the first turn's end")
 		h.conn.FailPrompt(outcomeRefusal(runtime.OutcomePromptRefused))
-		firstSend.release <- struct{}{}
+		firstAdoption.answer <- nil
 		h.settle(h.m)
 
 		if prompts := h.wantPrompts(1); prompts[0].DeliveryID != id {

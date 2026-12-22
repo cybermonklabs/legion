@@ -72,7 +72,7 @@ func TestATaskCarryingNewsIsSentAsTheRecordReadsAtItsSend(t *testing.T) {
 	if len(answer.asked) != 1 || !bytes.Equal(answer.asked[0].News, []byte(queuedNews)) || answer.asked[0].Task != queuedTask {
 		t.Fatalf("DesignNews was asked about %+v, want once, about the task as the start queued it", answer.asked)
 	}
-	if sent := h.wantPrompts(1)[0]; sent.DeliveryID != "outbox:41" || sent.Message != sentAs(closed) {
+	if sent := h.wantPrompts(1)[0]; sent.DeliveryID != "outbox:41" || sent.Message != closed {
 		t.Fatalf("prompt = %+v, want outbox:41 carrying the text DesignNews rendered at the send, %q", sent, closed)
 	}
 	stored, ok := h.store.delivery(testToken)
@@ -99,7 +99,7 @@ func TestAnItemThatStopsStandingIsGoneFromTheDeliveryItsConfirmationWrites(t *te
 
 	h.must(newsStart("outbox:41", 41))
 
-	if sent := h.wantPrompts(1)[0]; sent.Message != sentAs(text) {
+	if sent := h.wantPrompts(1)[0]; sent.Message != text {
 		t.Fatalf("prompt = %+v, want the text with the dropped item gone, %q", sent, text)
 	}
 	if p := h.pending(); !bytes.Equal(p.News, []byte(narrowed)) || p.Task != text {
@@ -182,8 +182,9 @@ func TestANewsOnlyTaskARestartRetiresAnswersTheQuestionTheRestartLeft(t *testing
 // restoredUnsentNews is a daemon restarted over a ready claim that holds a task carrying news of
 // the approved design that no acknowledged prompt carried (Delivery.Carried empty): a task queued
 // while the agent's turn ran, with the daemon stopped before that turn ended, or, where prompted
-// says so, one an earlier daemon's send marked Prompted and never sent, its prompt refused. The
-// restart arms its question over the task (askFirst), as over
+// says so, one an earlier daemon's send marked Prompted and never sent, its adoption of the working
+// copy refused (runtime.ErrAdoptRefused) or its identity mint failed
+// (runtime.ErrIdentityUnavailable). The restart arms its question over the task (askFirst), as over
 // every unconfirmed task it restores. The agent's connection is registered, and the agent is in a
 // turn of its own, an Envoy message's, so it answers a prompt busy.
 func restoredUnsentNews(t *testing.T, answer *designNewsAnswer, prompted bool) *harness {
@@ -256,7 +257,7 @@ func TestARestartNeverConfirmsANewsTaskNoPromptCarriedByATurnOfTheAgentsOwn(t *t
 			h.mustQuiet(StreamTurnEnd{Claim: testToken})
 
 			sent := h.wantPrompts(tc.refused + 1)[tc.refused]
-			if sent.DeliveryID != h.pending().ID || sent.Message != sentAs(queuedTask) {
+			if sent.DeliveryID != h.pending().ID || sent.Message != queuedTask {
 				t.Fatalf("the send at the end of the agent's own turn = %+v, want the news task %q under its pending id", sent, queuedTask)
 			}
 			h.must(StreamTurnStart{Claim: testToken})
@@ -293,7 +294,7 @@ func TestATaskCarryingNewsQueuedInATurnWaitsForTheTurnsEnd(t *testing.T) {
 	if len(answer.asked) != 1 {
 		t.Fatalf("DesignNews was asked %d times after the turn ended, want once, at the send", len(answer.asked))
 	}
-	if sent := h.wantPrompts(before + 1)[before]; sent.DeliveryID != "outbox:43" || sent.Message != sentAs(rendered) {
+	if sent := h.wantPrompts(before + 1)[before]; sent.DeliveryID != "outbox:43" || sent.Message != rendered {
 		t.Fatalf("prompt = %+v, want outbox:43 carrying the text rendered at the turn's end", sent)
 	}
 }
@@ -310,7 +311,7 @@ func TestATaskCarryingNoNewsIsNeverPutToDesignNews(t *testing.T) {
 	if len(answer.asked) != 0 {
 		t.Fatalf("DesignNews was asked about %+v, want a task carrying no news never put to it", answer.asked)
 	}
-	if sent := h.wantPrompts(1)[0]; sent.Message != sentAs("implement the plan") {
+	if sent := h.wantPrompts(1)[0]; sent.Message != "implement the plan" {
 		t.Fatalf("prompt = %+v, want the task as it was queued", sent)
 	}
 }
@@ -389,7 +390,7 @@ func TestATaskCarryingNewsABusyAnswerHoldsIsSentOnceMoreAtTheTurnsEnd(t *testing
 			h.mustQuiet(StreamTurnEnd{Claim: testToken})
 
 			sent := h.wantPrompts(2)
-			if sent[1].Message != sentAs(tc.movedTask) || sent[1].DeliveryID != h.pending().ID {
+			if sent[1].Message != tc.movedTask || sent[1].DeliveryID != h.pending().ID {
 				t.Fatalf("the send at the turn's end = %+v, want the task as the record reads now, %q, under its pending id %s", sent[1], tc.movedTask, h.pending().ID)
 			}
 			if len(answer.asked) != 2 {
@@ -554,7 +555,7 @@ func TestATaskCarryingNewsTakesTheRelaunchDeliverysPlace(t *testing.T) {
 		h.mustQuiet(StreamTurnEnd{Claim: testToken})
 
 		sent := h.prompts()[len(h.prompts())-1]
-		if want := makeLine + "\n\n" + relaunchSentence(h.claim().EndedWork, true) + "\n\n" + queuedTask; sent.DeliveryID != "outbox:47" || sent.Message != want {
+		if want := relaunchSentence(h.claim().EndedWork, true) + "\n\n" + queuedTask; sent.DeliveryID != "outbox:47" || sent.Message != want {
 			t.Fatalf("the task carrying news was sent as %+v, want %q under outbox:47", sent, want)
 		}
 		if len(answer.asked) != 1 {

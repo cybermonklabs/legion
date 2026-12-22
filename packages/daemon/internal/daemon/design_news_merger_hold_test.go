@@ -338,12 +338,8 @@ func TestAMergerReleasedOnAnUnreadHistoryIsSentWhatItsStartAttached(t *testing.T
 				t.Fatalf("the merger's prompts = %+v, want its task, once", prompts)
 			}
 			message := prompts[0].Message
-			// Each task a session is sent opens with the line that makes its working copy (the
-			// session working copies of INFRA-3570), then the task's own text.
-			opening := "Make this task's working copy before you change a file: `legion working-copy --branch " +
-				claim.IssueBranch(reconcileRoot) + "`.\n\n" + own + "\n\n"
-			if !strings.HasPrefix(message, opening) {
-				t.Fatalf("the merger's task sent = %q, want its working-copy line, its own text and the news its start attached, never the bare text", message)
+			if !strings.HasPrefix(message, own+"\n\n") {
+				t.Fatalf("the merger's task sent = %q, want its own text and the news its start attached, never the bare text", message)
 			}
 			for _, want := range tc.says {
 				if !strings.Contains(message, want) {

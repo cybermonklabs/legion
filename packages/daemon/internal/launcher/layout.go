@@ -20,14 +20,6 @@ const (
 	LauncherTokenFile   = "LAUNCHER_TOKEN"
 )
 
-// DaemonStopMark is the file the launcher writes in a generation's private directory before it
-// sends the SIGTERM of the daemon's stop of that generation (manager.stop), and never at the
-// container's own stop. role-init reads it under the role's fixed root once the role has ended
-// (stoppedByDaemon), and removes the session's working copies that hold nothing unpushed after
-// the daemon's stop or an exit of the shim's own, where after the container's stop the pod and
-// its issue volume go.
-const DaemonStopMark = "stopped-by-daemon"
-
 // SessionWriterDirName is the directory under the roles directory that the daemon mounts the
 // session writer token in, and SessionWriterTokenFile is the token's file in it. The writer token
 // is the projected ServiceAccount token whose audience is the session database's writer audience

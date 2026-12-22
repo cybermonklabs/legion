@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The engine names, in the working copy line each task opens with, the directory the runtime the
@@ -82,17 +83,17 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 				t.Fatalf("the working copy line of a record that holds no repository = %q, want %q", got, branchAlone)
 			}
 			const rest = "\nContinue root. Issue: LEGION-208. Phase: implementing."
-			engine := workflow.New(nil, cfg, quietLogger())
-			if got, want := engine.WorkingCopyAtSend(branchAlone+rest, issue.Key, ghrepo.Repository{}, ""), tc.unnamed+rest; got != want {
+			engine := workflow.New(nil, cfg, quietLogger(), workflowtest.Core)
+			if got, want := engine.WorkingCopyAtSend(branchAlone+rest, issue.Key, ghrepo.Repository{}), tc.unnamed+rest; got != want {
 				t.Fatalf("the task sent to a process whose launch named no repository = %q, want %q", got, want)
 			}
 			sameWorkspace := "Working copy: branch legion/LEGION-208, directory " + tc.want + "." + rest
-			if got := engine.WorkingCopyAtSend(sameWorkspace, issue.Key, repo, ""); got != sameWorkspace {
+			if got := engine.WorkingCopyAtSend(sameWorkspace, issue.Key, repo); got != sameWorkspace {
 				t.Fatalf("the task sent to an existing workspace = %q, want %q", got, sameWorkspace)
 			}
 			wantTaskB := filepath.Join(filepath.Dir(tc.want), "legion-208.b")
 			taskB := "Working copy: branch legion/LEGION-208.b, directory " + wantTaskB + "." + rest
-			if got := engine.WorkingCopyAtSend(taskB, issue.Key, repo, ""); got != taskB {
+			if got := engine.WorkingCopyAtSend(taskB, issue.Key, repo); got != taskB {
 				t.Fatalf("a task naming a task's working copy sent to its own workspace = %q, want %q", got, taskB)
 			}
 		})

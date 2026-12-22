@@ -92,12 +92,10 @@ func quietKeptMessage(issue, pod string, claims store.ClaimStates, failed error)
 }
 
 // claimEvent is store.Store.TrackClaimEvents' callback: a write of a claim of issue committed, a
-// turn's end or a session's report among them, or a wait mark of issue cleared. Its own
-// transaction already made the issue's rows due; this only wakes the two timers. It runs on the
-// writer's goroutine, so it only queues.
+// turn's end or a session's report among them. Its own transaction already made the issue's row
+// due; this only wakes the timer. It runs on the writer's goroutine, so it only queues.
 func (s *supervision) claimEvent(string) {
 	wakeDeadlines(s.quietWoken)
-	s.wakeSilences()
 }
 
 // wakeDeadlines wakes the timer woken reaches without blocking; nil wakes nothing.
@@ -119,49 +117,6 @@ func (s *supervision) deadlineRetry() time.Duration {
 		return s.plan.orphanSweep
 	}
 	return orphanSweepInterval
-}
-
-// runDeadlines is the loop of one table of rows: it runs pass, which judges the rows due and
-// answers the earliest moment one is due next, and sleeps until that moment or until woken, until
-// ctx ends. A pass that answers no moment sleeps until woken.
-func (s *supervision) runDeadlines(ctx context.Context, woken <-chan struct{}, pass func(context.Context) (time.Time, bool)) {
-	for {
-		next, ok := pass(ctx)
-		var timer *time.Timer
-		var after <-chan time.Time
-		if ok {
-			timer = time.NewTimer(max(next.Sub(s.plan.clock.Now()), 0))
-			after = timer.C
-		}
-		select {
-		case <-ctx.Done():
-		case <-woken:
-		case <-after:
-		}
-		if timer != nil {
-			timer.Stop()
-		}
-		if ctx.Err() != nil {
-			return
-		}
-	}
-}
-
-// runQuietReplacements writes the start's rows (startQuietReplacements), trying again each retry
-// until they are written, and then runs the quiet replacement rows (runDeadlines, wakeDueQuiet)
-// until ctx ends.
-func (s *supervision) runQuietReplacements(ctx context.Context) {
-	if s.quietWoken == nil {
-		return
-	}
-	for !s.startQuietReplacements(ctx) {
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(s.deadlineRetry()):
-		}
-	}
-	s.runDeadlines(ctx, s.quietWoken, s.wakeDueQuiet)
 }
 
 // startQuietReplacements writes one row due at once for each issue with a live claim, and makes
@@ -201,7 +156,7 @@ func (s *supervision) startQuietReplacements(ctx context.Context) bool {
 // where no event pulled the row since the pass read it (store.QuietDue.Pulls), so an event that came
 // during a long judgment is not overwritten. A failed read, or a failed move or delete, makes the
 // loop wait a retry before its next pass.
-func (s *supervision) wakeDueQuiet(ctx context.Context) (time.Time, bool) {
+func (s *supervision) wakeDueQuiet(ctx context.Context, rewalk chan<- struct{}) (time.Time, bool) {
 	now := s.plan.clock.Now()
 	retry := now.Add(s.deadlineRetry())
 	due, err := s.supervisor.store.DueQuietReplacements(ctx, s.plan.project, now)
@@ -216,7 +171,7 @@ func (s *supervision) wakeDueQuiet(ctx context.Context) (time.Time, bool) {
 		if ctx.Err() != nil {
 			return time.Time{}, false
 		}
-		next, keep := s.judgeQuietRow(ctx, &d)
+		next, keep := s.judgeQuietRow(ctx, &d, rewalk)
 		if keep {
 			err = s.supervisor.store.MoveQuietDue(ctx, s.plan.project, d, next)
 		} else {
@@ -258,13 +213,13 @@ func (s *supervision) wakeDueQuiet(ctx context.Context) (time.Time, bool) {
 //  6. a project's pause, a pod that is not quiet (quietReading: an update round a claim records
 //     makes it not quiet, since the round owns the pod), a standing replacement record of the
 //     issue, or a keep of the pod (podKeepStands): a retry;
-//  7. a replacement of the issue's pod that runs now (beginPodReplacement): a retry;
+//  7. this issue has an operation in flight (podOperationActive): a retry;
 //  8. the limit on openings (takeQuietOpening): the moment it frees;
 //  9. otherwise the replacement is started on a goroutine of its own (replaceQuietPod), registered
 //     active until its finish has returned, and the row is judged again a retry on: the claims or
 //     the Sandbox then name the pod that replaced it, which ends the row, or the call took nothing
 //     and the row tries again.
-func (s *supervision) judgeQuietRow(ctx context.Context, d *store.QuietDue) (time.Time, bool) {
+func (s *supervision) judgeQuietRow(ctx context.Context, d *store.QuietDue, rewalk chan<- struct{}) (time.Time, bool) {
 	retry := func() (time.Time, bool) { return s.plan.clock.Now().Add(s.deadlineRetry()), true }
 	claims, err := s.supervisor.IssueClaims(ctx, d.Issue)
 	if err != nil {
@@ -312,8 +267,39 @@ func (s *supervision) judgeQuietRow(ctx context.Context, d *store.QuietDue) (tim
 		d.Pod, d.Reasons = pod, reasons.String()
 		s.log.Info(quietMarkedLine, "issue", d.Issue, "pod", pod, "kinds", reasons.Kinds())
 	}
+	// Drift may read the runtime. Do not hold the walk's turn over it.
+	turn := s.podUpdateWalkTurn()
+	select {
+	case turn <- struct{}{}:
+	case <-ctx.Done():
+		return retry()
+	}
+	defer func() { <-turn }()
+	claims, err = s.supervisor.IssueClaims(ctx, d.Issue)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("supervise: read claims before reserving a quiet replacement", "issue", d.Issue, "error", err)
+		}
+		return retry()
+	}
+	group = claimsOf(claims, d.Issue)
+	told, live, deciding = s.liveGroupDeciding(group)
+	if fresh, split := groupPod(live); split || fresh != pod {
+		return retry()
+	}
+	through, reached = podProcess(live, round)
+	if !reached || awaitsRoundPod(through, round) {
+		return retry()
+	}
 	clock := s.roundClockNow()
 	if clock.held() {
+		return retry()
+	}
+	// The controller posts the opening under this turn, but the claims may not have recorded it yet.
+	s.podUpdateMu.Lock()
+	opening := s.podUpdateOpened[d.Issue].round
+	s.podUpdateMu.Unlock()
+	if opening == round {
 		return retry()
 	}
 	if _, held := quietReading(live, deciding, round); held != "" {
@@ -332,22 +318,17 @@ func (s *supervision) judgeQuietRow(ctx context.Context, d *store.QuietDue) (tim
 		}
 		return retry()
 	}
-	if !s.beginPodReplacement(d.Issue) {
+	if s.podOperationActive(d.Issue) {
 		return retry()
 	}
 	if frees, ok := s.takeQuietOpening(clock.now); !ok {
-		s.endPodReplacement(d.Issue)
 		return frees, true
 	}
-	// The loop that judges this row is counted in s.wg until it returns, so this Add is never
-	// made after stop's Wait has seen the count reach zero.
-	due := *d
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
-		defer s.endPodReplacement(due.Issue)
-		s.replaceQuietPod(pg.Worker(ctx, pg.ClassSupervise), due, told, live, through, clock)
-	}()
+	// The same walk turn protects this registration and a controller's decision to open a round.
+	op := podOperation{issue: d.Issue, quiet: &quietPodOperation{due: *d, told: told, live: live, through: through, clock: clock}}
+	for _, registered := range s.beginPodOperations([]podOperation{op}, nil) {
+		s.goSupervised(func() { s.runPodOperation(pg.Worker(ctx, pg.ClassSupervise), registered, rewalk) })
+	}
 	return retry()
 }
 
@@ -380,7 +361,7 @@ func (s *supervision) takeQuietOpening(now time.Time) (time.Time, bool) {
 
 // replaceQuietPod replaces d's pod through a role's process, through (ReplacePod), by the round's
 // call (replaceForRound), whose last word reads the quiet again under the pod's launch turn
-// (quietReplacementDue). Its caller registers it active while it runs (beginPodReplacement).
+// (quietReplacementDue). The scheduler registers the issue active while it runs.
 func (s *supervision) replaceQuietPod(ctx context.Context, d store.QuietDue, told, live []supervise.Claim, through supervise.Claim, clock roundClock) {
 	round := supervise.PodRound(d.Pod)
 	s.log.Info(quietReplacementLine, "issue", d.Issue, "round", round, "pod", d.Pod, "reasons", d.Reasons)

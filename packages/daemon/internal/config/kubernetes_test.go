@@ -1596,9 +1596,9 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			want: "omp_launch_prefix is not used when runtime is kubernetes: every pod runs the worker image's Oh My Pi; remove omp_launch_prefix",
 		},
 		{
-			name: "worker_stop_timeout_seconds under the stop a pod's role needs",
-			body: "worker_stop_timeout_seconds: 5\n" + kubernetesFile,
-			want: "worker_stop_timeout_seconds must be at least 6 when runtime is kubernetes: a role's stop gives its agent 5s to exit and drains its output for 1s (5s + 1s = 6s)",
+			name: "worker_stop_timeout_seconds under the stop the pod's lease release needs",
+			body: "worker_stop_timeout_seconds: 8\n" + kubernetesFile,
+			want: "worker_stop_timeout_seconds must be at least 9 when runtime is kubernetes: a role's stop gives its agent 5s to exit, drains its output for 1s and waits 3s for the CodeGraph warm-up to release its lease (5s + 1s + 3s = 9s)",
 		},
 		{
 			name: "the pod block is not a mapping",
@@ -1979,17 +1979,17 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 	}
 }
 
-// The floor is shim.MinStopGrace exactly, and only a pod's: `worker_stop_timeout_seconds: 6` loads
-// under `runtime: kubernetes`, and the tmux runtime, whose shim no launcher kills at a grace, loads
-// a smaller one as it always has.
+// The floor is shim.MinStopGrace exactly, and only a pod's: `worker_stop_timeout_seconds: 9` loads
+// under `runtime: kubernetes`, and the tmux runtime, whose shims get neither --stop-grace nor
+// --warm-codegraph, loads a smaller one as it always has.
 func TestLoadForValidationAcceptsTheStopTimeoutFloorAndTmuxBelowIt(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		body string
 		want time.Duration
 	}{
-		{"kubernetes at the floor", "worker_stop_timeout_seconds: 6\n" + kubernetesFile, 6 * time.Second},
-		{"tmux under it", minimalFile + "worker_stop_timeout_seconds: 5\n", 5 * time.Second},
+		{"kubernetes at the floor", "worker_stop_timeout_seconds: 9\n" + kubernetesFile, 9 * time.Second},
+		{"tmux under it", minimalFile + "worker_stop_timeout_seconds: 8\n", 8 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := LoadForValidation(writeConfigFile(t, tc.body), noEnv)
@@ -2106,7 +2106,6 @@ projects:
 gates:
   design: off
 admission_cap: 2
-review_round_cap: 3
 linger_hours: 0.3
 instructions: /tmp/stage4b/instructions.md
 github_apps:
@@ -2242,8 +2241,7 @@ func TestAgentSecretsBlockRefusals(t *testing.T) {
 }
 
 // runtime.kubernetes.agent_secrets.exchange_audience is the audience of a second projected token
-// each enrolled pod carries (the daemon-launched controller's pod alone under
-// controller_only_exchange without dispatch_token_broker), the one the secrets broker's exchange
+// each enrolled pod carries, the one the secrets broker's exchange
 // trades for a broker token (BROKER_EXCHANGE_K8S_AUDIENCE). It lives inside the agent_secrets
 // block, so a file that sets it and names no broker is refused for the broker it names none of; it
 // may not be empty, and it may not be the enrollment's own audience, since the broker verifies the

@@ -221,19 +221,25 @@ func ticksWithin(ticks []loadTick, from, to time.Time) []string {
 }
 
 // bootApplied is whether every boot of the run has applied its own facts: internal/daemon's
-// runBooted applies the boot's DaemonBooted fact and then the repair of the owners' acceptances,
-// beside the serving API and under the fact lock, each under an id of the boot, and the repair's
-// processed_events row is the later of the two. At INFRA's size the boot fact's pass over the
-// whole project holds the fact lock for tens of seconds, and tens of seconds more for each
-// millisecond of round trip, so a reading before it ends reads a daemon whose every fact still
-// waits behind its boot.
+// runBooted applies the boot's DaemonBooted fact, under an id of the boot (`boot:<project>:<n>`),
+// and then the repair of the owners' acceptances, beside the serving API and under the fact lock.
+// The repair is applied under the one id the project keeps for it (`owners-acceptance-repair:
+// <project>`, repairOwnersAcceptances), so the first boot writes its processed_events row and
+// every later boot's apply is a duplicate that writes none; an arm whose daemon still names the
+// repair by its boot (`owners-acceptance-repair:<project>:<n>`) writes one a boot. So each boot's
+// own boot fact and at least one repair row must be there. At INFRA's size the boot fact's pass
+// over the whole project holds the fact lock for tens of seconds, and tens of seconds more for
+// each millisecond of round trip, so a reading before it ends reads a daemon whose every fact
+// still waits behind its boot.
 func (r *loadRig) bootApplied() bool {
-	var applied int
-	if err := r.pool.QueryRow(r.t.Context(), "select count(*) from processed_events where source = 'daemon' and event_id like $1",
-		"owners-acceptance-repair:"+loadProject+":%").Scan(&applied); err != nil {
+	var boots, repairs int
+	if err := r.pool.QueryRow(r.t.Context(), `select count(*) filter (where event_id like $1),
+		count(*) filter (where event_id = $2 or event_id like $2 || ':%')
+		from processed_events where source = 'daemon'`,
+		"boot:"+loadProject+":%", "owners-acceptance-repair:"+loadProject).Scan(&boots, &repairs); err != nil {
 		r.t.Fatalf("read whether the boot's facts are applied: %v", err)
 	}
-	return applied >= r.boots
+	return boots >= r.boots && repairs > 0
 }
 
 // freeAtBoot is the free slots the state route shows once the first boot's own passes have run
@@ -540,16 +546,18 @@ func TestAdmissionPassLoadSmoke(t *testing.T) {
 // runs after the rest from the last pass; the failed pass leaves it owed, and the plan reads the
 // timer's own owed pass after the rest as its retry. A listed fact's own pass that comes first pays
 // the owe too, which is right but exercises no retry, so the head plants only once its launches
-// have settled (launchesSettled), publishes nothing else until the retry is read, and plants again,
-// up to 3 times, where a listed fact's pass paid the owe first, naming that fact for each attempt.
+// have settled (launchesUnsettled), publishes nothing else until the retry is read, and plants
+// again, up to 3 times, where a listed fact's pass paid the owe first, naming that fact for each
+// attempt.
 func (r *loadRig) plantFailure() loadPlantedFailure {
 	if r.in.arm == "base" {
 		return r.plantOnce(0)
 	}
 	var attempts []string
 	for attempt := range 3 {
-		if !testwait.Holds(5*time.Minute, time.Second, r.launchesSettled) {
-			r.t.Fatal("the daemon's launches did not settle within 5 minutes: a claim is mid-launch or its task confirmation is not applied")
+		var unsettled string
+		if !testwait.Holds(5*time.Minute, time.Second, func() bool { unsettled = r.launchesUnsettled(); return unsettled == "" }) {
+			r.t.Fatalf("the daemon's launches did not settle within 5 minutes: %s", unsettled)
 		}
 		failure := r.plantOnce(attempt)
 		switch {
@@ -647,33 +655,59 @@ func retryOf(passes []loadPass, failedAt time.Time) *loadPass {
 	return nil
 }
 
-// launchesSettled is whether nothing the daemon's own launches bring will pay an owe before the
-// timer: no claim of the project is mid-launch (queued, launching, launch uncertain, its shim
-// connected or its agent registered but not yet ready); every claim the seed starts, each
-// completion root's planner, has had the task confirmation of its launch (TaskConfirmed, a fact
-// that owes a pass, event id task-confirmed:<claim>:...) since the last boot either commit, in
-// processed_events, or fail, in the daemon's log (confirmationsSettled); and no task confirmation
-// of any claim, such as the architect of a root a step admitted, committed or failed in the last
-// 5 s. A failed confirmation is dropped for the next tick to decide (workflow_supervision.go's
-// taskConfirmed), and at INFRA's hourly wake no tick comes within the wait, so a planner whose
-// confirmation failed waits on nothing the timer's retry could be paid by.
-func (r *loadRig) launchesSettled() bool {
+// launchesUnsettled says why a launch could still pay the owe before the timer, or returns "".
+// A queued claim counts only if it has a start row: the seed also keeps queued claims with no
+// process and no start due. A completion root's planner counts until its current confirmation
+// commits or fails. A confirmation anywhere in the project also counts for five seconds after
+// either outcome. A planner's confirmation is read
+// under the daemon's own event id, task-confirmed:<claim>:<the id of its pending delivery> or,
+// with no pending delivery, :<the claim's generation> (workflow_supervision.go's taskConfirmed),
+// whenever it committed: a restart sends a task whose confirmation it holds in doubt again under
+// the same delivery id, and that confirmation is then the row an earlier boot committed. A failed
+// confirmation is dropped for the next tick to decide (taskConfirmed), and at INFRA's hourly wake
+// no tick comes within the wait, so a planner whose confirmation failed waits on nothing the
+// timer's retry could be paid by.
+func (r *loadRig) launchesUnsettled() string {
 	var tokens []string
 	for _, key := range r.seed.completions {
 		tokens = append(tokens, string(r.token(key, claim.RolePlanner)))
 	}
-	var midLaunch, recent int
-	var unconfirmed []string
-	if err := r.pool.QueryRow(r.t.Context(), `select
-		(select count(*) from claims where project = $1 and state in ('queued', 'launching', 'shim_connected', 'registered')),
-		array(select t.token from unnest($2::text[]) as t(token) where not exists (select 1 from processed_events p
-			where p.source = 'supervise' and p.event_id like 'task-confirmed:' || t.token || ':%' and p.processed_at >= $3)),
+	var midLaunch, unconfirmed, keys []string
+	var recent int
+	if err := r.pool.QueryRow(r.t.Context(), `with planner as (
+			select t.n, t.token, 'task-confirmed:' || t.token || ':' || coalesce(d.delivery_id, c.generation::text) as event_id
+			from unnest($2::text[]) with ordinality as t(token, n)
+			left join claims c on c.token = t.token left join pending_task_deliveries d on d.claim_token = t.token),
+		unconfirmed as (
+			select * from planner where not exists (select 1 from processed_events p
+				where p.source = 'supervise' and p.event_id = planner.event_id))
+		select
+		array(select c.token || ' ' || c.state::text from claims c where c.project = $1
+			and (c.state in ('launching', 'shim_connected', 'registered') or (c.state = 'queued' and exists (
+				select 1 from outbox o where o.issue = c.issue and lower(o.project) = c.project
+				and o.kind = 'supervise' and o.payload->>'op' = 'start'
+				and coalesce(nullif(o.payload->>'claim', ''), 'legion-' || lower(o.project) || '-' ||
+					lower(o.issue) || '-' || (o.payload->>'role')) = c.token)))
+			order by c.token),
+		array(select token from unconfirmed order by n),
+		array(select coalesce(event_id, token || ' (no claim)') from unconfirmed order by n),
 		(select count(*) from processed_events where source = 'supervise' and event_id like 'task-confirmed:%'
 			and processed_at > now() - interval '5 seconds')`,
-		r.projectToken, tokens, r.booted).Scan(&midLaunch, &unconfirmed, &recent); err != nil {
+		r.projectToken, tokens).Scan(&midLaunch, &unconfirmed, &keys, &recent); err != nil {
 		r.t.Fatalf("read whether the launches settled: %v", err)
 	}
-	return midLaunch == 0 && recent == 0 && confirmationsSettled(unconfirmed, r.readLog().ConfirmFails, r.booted, time.Now())
+	var why []string
+	if len(midLaunch) > 0 {
+		why = append(why, fmt.Sprintf("%d claim(s) mid-launch: %s", len(midLaunch), strings.Join(midLaunch, ", ")))
+	}
+	if !confirmationsSettled(unconfirmed, r.readLog().ConfirmFails, r.booted, time.Now()) {
+		why = append(why, fmt.Sprintf("a planner's task confirmation neither committed nor failed since the last boot, or one failed in the last 5 s; not committed: [%s]",
+			strings.Join(keys, ", ")))
+	}
+	if recent > 0 {
+		why = append(why, fmt.Sprintf("%d task confirmation(s) committed in the last 5 s", recent))
+	}
+	return strings.Join(why, "; ")
 }
 
 // readUnavailable stops the arm's nats-server and reads the daemon's state route until a consumer

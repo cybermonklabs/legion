@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -15,11 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// removeTaskCopy removes the working copies of a task that a later version of the plan of the row's
-// issue removed (record.TaskCopyRemove): the jj workspace on the task's branch of each agent session
-// of the issue beside the issue's own working copy on the daemon's host, and the shared one an
-// earlier release made (workspace.TaskLocations), and nothing else. A session whose claim the
-// daemon no longer supervises keeps its copy until the issue's removal. Four fences come first.
+// removeTaskCopy removes the working copy of a task that a later version of the plan of the row's
+// issue removed (record.TaskCopyRemove): the jj workspace on the task's branch beside the issue's
+// own working copy on the daemon's host (workspace.TaskLocation), and nothing else. Four fences
+// come first.
 //
 // A runtime that provisions each claim's workspace in its pod made the copy on the issue's pod
 // disk, which the daemon does not reach: the row finishes without acting, as removeWorkspace does,
@@ -33,9 +31,8 @@ import (
 // step_stop row queued before it, the stop of that step (workflow's stopTask), is still in the
 // outbox (record.Store.StepStopQueued), since a lifecycle row that backs off holds none of its
 // issue's later rows back. It waits too while a claim of the issue that is not over holds a pending
-// delivery on the branch (supervise.Delivery.Branch): its turn works in the copy, or its next start
-// delivers there, and its task's `legion working-copy` line makes the copy again where it is gone.
-// A queued claim keeps its delivery past the end of its session, and its next start delivers it,
+// delivery on the branch (supervise.Delivery.Branch): its turn works in the copy, its send adopts
+// the copy, which makes it again where it is gone, or its next start delivers there. A queued claim keeps its delivery past the end of its session, and its next start delivers it,
 // so it holds the removal back too. An over claim (the store's mark claims.over, read with the
 // issue's claims, record.Store.IssueClaims, after the machines) is queued with its issue out of the
 // workflow for good, which no start will want again, so its delivery holds nothing back, as a
@@ -45,15 +42,9 @@ import (
 // another issue's claim has in flight holds no removal; only theirs is read whole
 // (supervise.Machine.Claim), which waits out a decision of its own in flight.
 //
-// The removal takes the issue's turn, then the clone's store lock, which a role's `legion
-// working-copy` takes across processes while it makes a task's working copy (workspace.CloneLock),
-// as removeWorkspace takes them. Each copy then goes through the act RemoveTaskCopy
-// (workspace.RemoveTaskCopy), which keeps an agent session's copy while a session of that agent
-// holds the lease of its working copies — between its turns, or in a turn on another delivery — and
-// any copy that holds work origin does not hold, since Remove would abandon it; the row logs each
-// copy kept and why, and finishes. A kept copy goes with its session's end (the shim's or
-// role-init's RemoveSessionCopies) or with the issue's removal. A copy that is not there is removed
-// as nothing.
+// The removal takes the issue's turn, then the clone's store lock, which every provision of a
+// working copy of the clone takes across processes (workspace.CloneLock), as removeWorkspace takes
+// them. A copy that is not there is removed as nothing (workspace.Remove).
 func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, payload record.TaskCopyRemove) error {
 	if r.supervisor == nil {
 		return errors.New("the removal of a task's working copy has no claim supervisor")
@@ -95,7 +86,6 @@ func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, paylo
 	if stopping {
 		return wait.Errorf("the removal of task %s's working copy of %s waits for the stop of the step a stopped task ran, which is still queued", payload.Task, issue.Key)
 	}
-	var agents []claim.Agent
 	var delivering []supervise.Claim
 	for _, machine := range r.supervisor.supervised() {
 		if machine.Published().Issue != issue.Key {
@@ -104,9 +94,6 @@ func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, paylo
 		held := machine.Claim()
 		if held.Issue == issue.Key && held.Pending != nil && held.Pending.Branch == payload.Branch {
 			delivering = append(delivering, held)
-		}
-		if slot, ok := held.Token.Slot(); ok && held.Issue == issue.Key {
-			agents = append(agents, slot)
 		}
 	}
 	if len(delivering) > 0 {
@@ -129,28 +116,20 @@ func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, paylo
 	if err != nil {
 		return fmt.Errorf("locate the working copy of task %s of %s: %w", payload.Task, issue.Key, err)
 	}
-	copies, err := workspace.TaskLocations(working, payload.Branch, agents)
+	taskCopy, err := workspace.TaskLocation(working, payload.Branch)
 	if err != nil {
-		return fmt.Errorf("locate the working copies of task %s of %s: %w", payload.Task, issue.Key, err)
+		return fmt.Errorf("locate the working copy of task %s of %s: %w", payload.Task, issue.Key, err)
 	}
 	issueTurn, releaseIssue := r.provisions.issues.take(working.Dir)
 	defer releaseIssue()
 	issueTurn.Lock()
 	defer issueTurn.Unlock()
-	clone, releaseStore := r.provisions.stores.take(working.Clone, r.acts.CloneLockAcross)
+	clone, releaseStore := r.provisions.stores.take(taskCopy.Clone, r.acts.CloneLockAcross)
 	defer releaseStore()
-	for _, taskCopy := range copies {
-		kept, err := r.acts.RemoveTaskCopy(ctx, taskCopy, clone, r.removalLines(row.Issue))
-		if err != nil {
-			return fmt.Errorf("remove the working copy %s of task %s of %s: %w", taskCopy.Dir, payload.Task, issue.Key, err)
-		}
-		if kept != "" {
-			r.log.Info("outbox kept the working copy of a task the plan removed", "row", row.ID, "issue", issue.Key, "task", payload.Task,
-				"branch", payload.Branch, "dir", taskCopy.Dir, "why", kept)
-			continue
-		}
-		r.log.Info("outbox removed the working copy of a task the plan removed", "row", row.ID, "issue", issue.Key, "task", payload.Task,
-			"branch", payload.Branch, "dir", taskCopy.Dir)
+	if err := r.acts.Remove(ctx, taskCopy, clone, r.removalLines(row.Issue)); err != nil {
+		return fmt.Errorf("remove the working copy %s of task %s of %s: %w", taskCopy.Dir, payload.Task, issue.Key, err)
 	}
+	r.log.Info("outbox removed the working copy of a task the plan removed", "row", row.ID, "issue", issue.Key, "task", payload.Task,
+		"branch", payload.Branch, "dir", taskCopy.Dir)
 	return nil
 }

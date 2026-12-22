@@ -39,28 +39,35 @@ func silenceEventID(prefix string, token claim.Token, generation uint64, lastSte
 	return fmt.Sprintf("%s:%s:%d:%s", prefix, token, generation, lastStep.UTC().Format(time.RFC3339Nano))
 }
 
-// workerBackgroundEventID is the identity of one standing report of background work: the claim
-// token, the claim's launch and the moment of the report. An Oh My Pi session reports when its
-// reading changes and at the end of each of its turns (packages/pi-legion/extensions/legion.ts:
-// its five-second interval sends a reading when it changed, or when the last one did not reach
-// the daemon, and its `session_stop` handler sends one whatever it says, unless that stop was
-// aborted), and a Claude Code worker at its Stop hook alone
-// (packages/claude-envoy/src/legion-phase-hook.ts, sendActivity). So a hung job of a worker that
-// takes no turn leaves one report standing and one notice, and a turn the worker takes while the
-// job runs leaves a report of a later moment, which is a notice of its own once it too has stood
-// past the bound. It is not the last step, which a hung job freezes too: an id keyed on it would
-// be spent the first minute the silence bound passed, hours before the background bound, and
-// nobody would be told.
-func workerBackgroundEventID(token claim.Token, generation uint64, reported time.Time) string {
-	return fmt.Sprintf("worker-background:%s:%d:%s", token, generation, reported.UTC().Format(time.RFC3339Nano))
+// workerBackgroundEventID is the identity of one stretch of background work: the claim token, the
+// claim's launch and the moment the stretch began, when the session first reported the work
+// running in the reports that have each said it runs since (supervise.Claim's
+// ActivityBackgroundSince). An Oh My Pi session reports when its reading changes and at the end
+// of each of its turns (packages/pi-legion/extensions/legion.ts: its five-second interval sends a
+// reading when it changed, or when the last one did not reach the daemon, and its `session_stop`
+// handler sends one whatever it says, unless that stop was aborted), and a Claude Code worker at
+// its Stop hook alone (packages/claude-envoy/src/legion-phase-hook.ts, sendActivity). So a job
+// that runs on while the session sends reading after reading is one stretch and one notice, and a
+// report that nothing runs ends the stretch: the work reported running after it is a stretch of
+// its own, and a notice of its own once it too has run past the bound. It is not the newest
+// report's moment, which such readings move every few minutes, so a job that hangs while its
+// session keeps reporting would never stand past the bound; and it is not the last step, which a
+// hung job freezes too: an id keyed on it would be spent the first minute the silence bound
+// passed, hours before the background bound, and nobody would be told.
+func workerBackgroundEventID(token claim.Token, generation uint64, since time.Time) string {
+	return fmt.Sprintf("worker-background:%s:%d:%s", token, generation, since.UTC().Format(time.RFC3339Nano))
 }
 
-// tellSilentPhaseWorkers applies, over claims whose silence deadline came (wakeDueSilences), one
+// tellSilentPhaseWorkers applies, over the claims the orphan sweep already read, one
 // intake.WorkerSilent for each claim that is up and between turns, in no update round, with its
 // last step past this deployment's bound (config.Config.WorkerSilence) and no report of its
 // session's own explaining that quiet (workflow.ReportExplainsQuiet), and one
-// intake.WorkerBackgroundStalled for each of those whose background report stands past the longer
-// bound (backgroundStalledFact).
+// intake.WorkerBackgroundStalled for each claim up and between turns, in no update round, whose
+// session has reported background work running for longer than the longer bound
+// (backgroundStalledFact), whatever its last step: a session reports at the end of every turn, so
+// a worker whose agent takes a turn every few minutes while its job runs for hours is never past
+// the silence bound, and the controller's tick names it all the same
+// (workflow.BackgroundStalledWorker).
 //
 // The sweep filters on the live claim and the handler decides: the record can have moved since
 // these claims were read, so each handler re-reads it inside the fact's own transaction and
@@ -73,7 +80,8 @@ func workerBackgroundEventID(token claim.Token, generation uint64, reported time
 // while that record stands, and gets the wait notice fact once its last step is past
 // workflow.WaitSilenceBound (silenceFact). The mark is read once a pass, for the distinct issues
 // of the claims past the bound whose report explains none of their quiet, and not at all for a
-// pass with no such claim (store.Store.IssuesReleasedForWait).
+// pass with no such claim (store.Store.IssuesReleasedForWait), so such a worker costs no fact
+// transaction a minute while it waits.
 //
 // Each claim's facts are minted in claim order, its silence fact before its background fact.
 //
@@ -92,21 +100,23 @@ func workerBackgroundEventID(token claim.Token, generation uint64, reported time
 // the silence runs from (ownerSilentEventID): a run that starts, or a notice of the run that ends,
 // while the owner stays silent is a silence of its own. The handler tells the owner the step
 // again where the run is its acceptance (workflow's ownerSilent).
-func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []supervise.Claim) map[claim.Token]bool {
+func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []supervise.Claim) {
 	if s.applySweepFacts == nil {
-		return nil
+		return
 	}
 	bound := s.cfg.WorkerSilence
 	now := s.plan.clock.Now()
-	// judgedClaim is a claim past the bound, by its index in claims, and whether it is silent:
-	// whether its session's report explains none of its quiet. The handler refuses a claim whose
-	// report explains its quiet, so no silence fact is minted for one.
+	// judgedClaim is a claim past the bound, or one whose session reports background work, by its
+	// index in claims, and whether it is silent: whether its session's report explains none of
+	// its quiet. The handler refuses a claim whose report explains its quiet, so no silence fact
+	// is minted for one, and a claim reporting background work is never silent.
 	type judgedClaim struct {
 		index  int
 		silent bool
 	}
-	// judged is every claim past the bound, in claim order, but an architect's; silentIssues is
-	// the issue of each silent one, an architect's among them, which the wait mark is read for.
+	// judged is every claim past the bound or reporting background work, in claim order, but an
+	// architect's; silentIssues is the issue of each silent one, an architect's among them, which
+	// the wait mark is read for.
 	var judged []judgedClaim
 	var silentIssues []string
 	var owners []supervise.Claim
@@ -121,7 +131,11 @@ func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []super
 		if c.UpdateRound != "" {
 			continue
 		}
-		if !workflow.PastBound(c.Step.LastStep(), bound, now) {
+		// A claim whose session reports background work is judged for its background fact
+		// whatever its last step: a session reports at the end of every turn, so a worker whose
+		// agent takes a turn every few minutes while its job runs for hours is never past the
+		// silence bound, and the tick names it all the same (workflow.BackgroundStalledWorker).
+		if !c.ActivityBackground && !workflow.PastBound(c.Step.LastStep(), bound, now) {
 			continue
 		}
 		silent := !workflow.ReportExplainsQuiet(c.ActivityBackground, c.ActivityNextReminderAt, now)
@@ -149,204 +163,12 @@ func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []super
 			facts = append(facts, fact)
 		}
 	}
-	retry := map[claim.Token]bool{}
-	ownerFacts, read := s.ownersSilent(ctx, owners, bound, now, waiting)
-	if !read {
-		for _, c := range owners {
-			retry[c.Token] = true
-		}
-	}
-	facts = append(facts, ownerFacts...)
+	facts = append(facts, s.ownersSilent(ctx, owners, bound, now, waiting)...)
 	if len(facts) == 0 {
-		return retry
-	}
-	// workflowRuntime.applySweepFacts logs every failure; each fact that did not land is retried
-	// at its claim's deadline a minute on (wakeDueSilences).
-	unlanded, _ := s.applySweepFacts(ctx, facts)
-	for _, fact := range facts {
-		if unlanded[fact.ID] {
-			retry[fact.token] = true
-		}
-	}
-	return retry
-}
-
-// wakeSilences wakes the silence deadlines' timer (runSilenceDeadlines) without blocking: a claim
-// event can have set a deadline due at once.
-func (s *supervision) wakeSilences() {
-	if s.silenceWoken == nil {
 		return
 	}
-	select {
-	case s.silenceWoken <- struct{}{}:
-	default:
-	}
-}
-
-// runSilenceDeadlines is the timer of the silence deadlines (store.SilenceDue): it judges the
-// deadlines due (wakeDueSilences) and sleeps until the earliest one left, or until a claim event
-// wakes it (wakeSilences), until ctx ends (runDeadlines). No pass reads every claim: a claim
-// between turns holds one row, written due at once by each write of the claim, each report of its
-// session and each clear of its issue's wait mark.
-func (s *supervision) runSilenceDeadlines(ctx context.Context) {
-	s.runDeadlines(ctx, s.silenceWoken, s.wakeDueSilences)
-}
-
-// wakeDueSilences judges each claim whose silence deadline has come (store.Store.DueSilences) as
-// the silence pass judges it (tellSilentPhaseWorkers), from the claims of their issues read now,
-// and moves each deadline, or deletes it where the claim is no longer between turns or is gone.
-// A deadline moves to a retry a minute on (deadlineRetry) where its issue's claims could not be
-// read, or where a fact of its claim did not land: the retry the handlers are written for
-// (workflow's silence.go). Every other deadline moves to the claim's next moment
-// (nextSilenceDue). A move or a delete is made only where no event pulled the row since this pass
-// read it (store.SilenceDue.Pulls). It answers the earliest deadline left; a failed read, or a
-// failed move or delete, makes the loop wait a retry before its next pass.
-func (s *supervision) wakeDueSilences(ctx context.Context) (time.Time, bool) {
-	now := s.plan.clock.Now()
-	retryAt := now.Add(s.deadlineRetry())
-	due, err := s.supervisor.store.DueSilences(ctx, s.plan.project, now)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.log.Error("silence deadlines: read the due deadlines", "error", err)
-		}
-		return retryAt, true
-	}
-	wrote := true
-	if len(due) > 0 {
-		byToken := map[claim.Token]supervise.Claim{}
-		read, unread := map[string]bool{}, map[string]bool{}
-		for _, d := range due {
-			if read[d.Issue] || unread[d.Issue] {
-				continue
-			}
-			claims, err := s.supervisor.IssueClaims(ctx, d.Issue)
-			if err != nil {
-				unread[d.Issue] = true
-				if ctx.Err() == nil {
-					s.log.Error("silence deadlines: read the claims of an issue with a due deadline; its deadlines are judged again a minute on", "issue", d.Issue, "error", err)
-				}
-				continue
-			}
-			read[d.Issue] = true
-			for _, c := range claims {
-				byToken[c.Token] = c
-			}
-		}
-		var judged []supervise.Claim
-		for _, d := range due {
-			if c, ok := byToken[d.Token]; ok {
-				judged = append(judged, c)
-			}
-		}
-		retry := s.tellSilentPhaseWorkers(ctx, judged)
-		moments, momentsUnread := s.ownerMoments(ctx, judged)
-		for _, d := range due {
-			c, ok := byToken[d.Token]
-			switch {
-			case unread[d.Issue]:
-				err = s.supervisor.store.MoveSilenceDue(ctx, d, retryAt)
-			case !ok || c.Issue == "" || (c.State != supervise.StateReady && c.State != supervise.StateIdle):
-				err = s.supervisor.store.CloseSilenceDue(ctx, d)
-			case retry[d.Token] || momentsUnread[d.Token]:
-				err = s.supervisor.store.MoveSilenceDue(ctx, d, retryAt)
-			default:
-				err = s.supervisor.store.MoveSilenceDue(ctx, d, s.nextSilenceDue(c, now, moments[c.Token]))
-			}
-			if err != nil {
-				wrote = false
-				if ctx.Err() == nil {
-					s.log.Error("silence deadlines: move a judged deadline", "claim", d.Token, "error", err)
-				}
-			}
-		}
-	}
-	next, ok, err := s.supervisor.store.NextSilenceDue(ctx, s.plan.project)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.log.Error("silence deadlines: read the next deadline", "error", err)
-		}
-		return retryAt, true
-	}
-	if !wrote && (!ok || next.Before(retryAt)) {
-		return retryAt, true
-	}
-	return next, ok
-}
-
-// ownerMoments is, for each architect of claims between turns, the moment its silence over each
-// open run it owns comes past its bound (workflow.OwnerSilentSince plus the bound, or
-// workflow.WaitSilenceBound for an issue that waits, as ownersSilent reads it): the moments
-// nextSilenceDue weighs beside the claim's own. unread names the architects whose runs could not be
-// read, whose deadlines are judged again a minute on.
-func (s *supervision) ownerMoments(ctx context.Context, claims []supervise.Claim) (moments map[claim.Token][]time.Time, unread map[claim.Token]bool) {
-	var owners []supervise.Claim
-	var issues []string
-	for _, c := range claims {
-		if c.Role == claim.RoleArchitect && c.Issue != "" && (c.State == supervise.StateReady || c.State == supervise.StateIdle) {
-			owners = append(owners, c)
-			issues = append(issues, c.Issue)
-		}
-	}
-	if len(owners) == 0 || s.openRuns == nil {
-		return nil, nil
-	}
-	slices.Sort(issues)
-	issues = slices.Compact(issues)
-	runs, err := s.openRuns(ctx, issues)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.log.Warn("silence deadlines: read the open runs of the idle architects' issues; their deadlines are judged again a minute on",
-				"issues", len(issues), "error", err)
-		}
-		unread = map[claim.Token]bool{}
-		for _, c := range owners {
-			unread[c.Token] = true
-		}
-		return nil, unread
-	}
-	waiting := s.issuesReleasedForWait(ctx, issues)
-	moments = map[claim.Token][]time.Time{}
-	for _, c := range owners {
-		ownerBound := s.cfg.WorkerSilence
-		if waiting[c.Issue] {
-			ownerBound = workflow.WaitSilenceBound
-		}
-		last := c.Step.LastStep()
-		for _, run := range runs[c.Issue] {
-			if run.Role != claim.RoleArchitect || (run.Claim != "" && run.Claim != c.Token) {
-				continue
-			}
-			moments[c.Token] = append(moments[c.Token], workflow.OwnerSilentSince(last, run).Add(ownerBound))
-		}
-	}
-	return moments, nil
-}
-
-// nextSilenceDue is the next moment c's silence is judged, after now: the earliest of the moments
-// a judgment of it can change at that is still to come — its last step past the bound
-// (config.Config.WorkerSilence) and past workflow.WaitSilenceBound, its background report past
-// config.Config.WorkerBackground, its session's next reminder, and owner, the moments its silence
-// as an owner comes past its bound over each run it owns (ownerMoments) — and never later than a
-// bound from now. Judged at least once a bound, a run that starts, or a notice of a run that ends,
-// after a judgment has its own moment past that judgment plus the bound, so the deadline comes no
-// later than that moment, and the owner's moment then makes it exact. A silence already told is
-// judged again a bound later, which its fact's identity tells nobody twice (workerSilentEventID).
-func (s *supervision) nextSilenceDue(c supervise.Claim, now time.Time, owner []time.Time) time.Time {
-	last := c.Step.LastStep()
-	moments := append([]time.Time{last.Add(s.cfg.WorkerSilence), last.Add(workflow.WaitSilenceBound)}, owner...)
-	if c.ActivityBackground {
-		moments = append(moments, c.ActivityAt.Add(s.cfg.WorkerBackground))
-	}
-	if !c.ActivityNextReminderAt.IsZero() {
-		moments = append(moments, c.ActivityNextReminderAt)
-	}
-	next := now.Add(s.cfg.WorkerSilence)
-	for _, at := range moments {
-		if at.After(now) && at.Before(next) {
-			next = at
-		}
-	}
-	return next
+	// workflowRuntime.applySweepFacts logs every failure, and the next sweep retries it.
+	_ = s.applySweepFacts(ctx, facts)
 }
 
 // ownersSilent is the facts of each architect of owners, every one idle past bound since its last
@@ -356,11 +178,11 @@ func (s *supervision) nextSilenceDue(c supervise.Claim, now time.Time, owner []t
 // (workflow.OwnerSilentSince, workflow.OwnerSilentPast): bound, or workflow.WaitSilenceBound where
 // waiting holds the issue (the issues the daemon records as waiting on another issue). Each run is
 // judged on its own, so a run of another task that starts later hides none of them. The owner of
-// that run had that bound to answer the run's notice. A failed read mints none, is logged and
-// answers read false, and each owner's deadline is judged again a minute on.
-func (s *supervision) ownersSilent(ctx context.Context, owners []supervise.Claim, bound time.Duration, now time.Time, waiting map[string]bool) ([]sweptFact, bool) {
+// that run had that bound to answer the run's notice. A failed read mints none and is logged, and
+// the next sweep reads again.
+func (s *supervision) ownersSilent(ctx context.Context, owners []supervise.Claim, bound time.Duration, now time.Time, waiting map[string]bool) []sweptFact {
 	if len(owners) == 0 || s.openRuns == nil {
-		return nil, true
+		return nil
 	}
 	issues := make([]string, 0, len(owners))
 	for _, c := range owners {
@@ -369,9 +191,9 @@ func (s *supervision) ownersSilent(ctx context.Context, owners []supervise.Claim
 	slices.Sort(issues)
 	runs, err := s.openRuns(ctx, slices.Compact(issues))
 	if err != nil {
-		s.log.Warn("the silence sweep could not read the open runs of the idle architects' issues; none is told and each is judged again a minute on",
+		s.log.Warn("the silence sweep could not read the open runs of the idle architects' issues; none is told and the next sweep reads again",
 			"issues", len(issues), "error", err)
-		return nil, false
+		return nil
 	}
 	var facts []sweptFact
 	for _, c := range owners {
@@ -392,11 +214,10 @@ func (s *supervision) ownersSilent(ctx context.Context, owners []supervise.Claim
 				ID: ownerSilentEventID(c.Token, c.Generation, since, run),
 				Fact: intake.WorkerSilent{Issue: c.Issue, Role: c.Role, Generation: c.ServingRun(),
 					LastStep: last, Bound: bound},
-				token: c.Token,
 			})
 		}
 	}
-	return facts, true
+	return facts
 }
 
 // ownerSilentEventID is the identity of one silence of an owner over one run: the claim token, the
@@ -419,13 +240,13 @@ func silenceFact(c *supervise.Claim, bound time.Duration, now time.Time, waits b
 	last := c.Step.LastStep()
 	fact := intake.WorkerSilent{Issue: c.Issue, Role: c.Role, Claim: c.Token, Generation: c.ServingRun(), LastStep: last, Bound: bound}
 	if !waits {
-		return sweptFact{ID: workerSilentEventID(c.Token, c.Generation, last), Fact: fact, token: c.Token}, true
+		return sweptFact{ID: workerSilentEventID(c.Token, c.Generation, last), Fact: fact}, true
 	}
 	if !workflow.PastBound(last, workflow.WaitSilenceBound, now) {
 		return sweptFact{}, false
 	}
 	fact.Waiting = true
-	return sweptFact{ID: workerSilentWaitEventID(c.Token, c.Generation, last), Fact: fact, token: c.Token}, true
+	return sweptFact{ID: workerSilentWaitEventID(c.Token, c.Generation, last), Fact: fact}, true
 }
 
 // issuesReleasedForWait is the set of those of issues the daemon records as waiting on another
@@ -449,17 +270,18 @@ func (s *supervision) issuesReleasedForWait(ctx context.Context, issues []string
 }
 
 // backgroundStalledFact is the fact for a claim whose session reports background work of its own
-// running with that report past bound (config.Config.WorkerBackground), and false for any other.
-// It tells and never prompts, since nothing the daemon reads tells a long job from a hung one.
+// running, with the stretch of reports that have each said so begun more than bound ago
+// (config.Config.WorkerBackground, supervise.Claim's ActivityBackgroundSince), and false for any
+// other. It tells and never prompts, since nothing the daemon reads tells a long job from a hung
+// one.
 func backgroundStalledFact(c *supervise.Claim, bound time.Duration, now time.Time) (sweptFact, bool) {
-	reported := c.ActivityAt
-	if !c.ActivityBackground || !workflow.PastBound(reported, bound, now) {
+	since := c.ActivityBackgroundSince
+	if !c.ActivityBackground || !workflow.PastBound(since, bound, now) {
 		return sweptFact{}, false
 	}
 	return sweptFact{
-		ID: workerBackgroundEventID(c.Token, c.Generation, reported),
+		ID: workerBackgroundEventID(c.Token, c.Generation, since),
 		Fact: intake.WorkerBackgroundStalled{Issue: c.Issue, Role: c.Role, Claim: c.Token, Generation: c.ServingRun(),
-			ReportedAt: reported, Kinds: c.ActivityKinds, Bound: bound},
-		token: c.Token,
+			Since: since, Kinds: c.ActivityKinds, Bound: bound},
 	}, true
 }

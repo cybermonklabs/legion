@@ -57,11 +57,16 @@ const (
 	// pane's own and no longer the daemon's to make. It answers what it logged and then the
 	// gate's refusal, or none (ActLine).
 	OpGate = "gate"
-	// OpWarmCodegraphRun is the build of a session's working copy's codegraph index. The daemon
-	// sends it through no switch: a role's `legion working-copy` starts it for a copy it made, as
-	// its own user, in a session and process group of its own with its input on /dev/null and its
-	// output in a log file, and it runs the whole build and exits. It reads no request, so the
-	// copy it builds is the word after it in its own argv.
+	// OpWarmCodegraph starts the build of a freshly provisioned workspace's codegraph index as
+	// the pane user, that workspace's owner (WarmCodegraphRequest), and answers once the build
+	// has started: the build itself outlives the helper, in a process of its own
+	// (OpWarmCodegraphRun), because no launch waits on an index build.
+	OpWarmCodegraph = "warm-codegraph"
+	// OpWarmCodegraphRun is that build. The daemon sends it through no switch: the warm-codegraph
+	// helper starts it, as the same user, in a session and process group of its own with its
+	// input on /dev/null and its output in a log file, and it runs the whole build and exits.
+	// It reads no request, so the workspace it builds is the word after it in its own argv, and
+	// the daemon the request named (WarmCodegraphRequest.Repairer) the word after that.
 	OpWarmCodegraphRun = "warm-codegraph-run"
 	// OpFindSession searches the sessions directories of a launch for the session it resumes, as
 	// the pane user (FindSessionRequest, FindSessionAnswer): those directories are that user's
@@ -124,6 +129,9 @@ var Bounds = map[string]*time.Duration{
 	// minutes; a longer budget's run is ended here. The round-trip's gate, over a stand-in Oh My
 	// Pi, passed in 0.51 s.
 	OpGate: new(time.Hour),
+	// A minute: the warm-up answers once the detached build has started, which took 0.84 s. The
+	// build runs in a session of its own and is bound by nothing here.
+	OpWarmCodegraph: new(time.Minute),
 	// Two minutes: the search of the round-trip's sessions directories took 0.63 s, and a launch
 	// waits on it.
 	OpFindSession: new(2 * time.Minute),

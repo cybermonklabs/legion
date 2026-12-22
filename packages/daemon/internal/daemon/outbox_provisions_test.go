@@ -82,6 +82,8 @@ func TestProvisionsOfTwoIssuesOverlapAndTheirStoreStepsDoNot(t *testing.T) {
 			storeStep(t, request, &inStore, &worst)
 			return workspace.Workspace{}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		now: time.Now,
 	}
 	repo := ghrepo.MustParse("acme/widgets")
 	var wg sync.WaitGroup
@@ -140,6 +142,8 @@ func TestCheckoutsAreBoundedByTheirConcurrency(t *testing.T) {
 			<-release
 			return workspace.Workspace{}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		now: time.Now,
 	}
 	repo := ghrepo.MustParse("acme/widgets")
 	var wg sync.WaitGroup
@@ -199,6 +203,8 @@ func TestAProvisionOfAnotherRepositoryIsNotBlockedByProvisionsWaitingOnOneStoreL
 			done()
 			return workspace.Workspace{}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		now: time.Now,
 	}
 	var wg sync.WaitGroup
 	for i := range provisionConcurrency + 1 {
@@ -260,6 +266,8 @@ func TestTwoLaunchesThatFindOneWorkspaceMissingProvisionItOnce(t *testing.T) {
 				return "", nil
 			},
 		},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		now: time.Now,
 	}
 	var wg sync.WaitGroup
 	for range 2 {
@@ -331,6 +339,8 @@ func TestALaunchProvisionsAWorkspaceWhoseCheckoutFailed(t *testing.T) {
 				return "", nil
 			},
 		},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		now: time.Now,
 	}
 	// The issue's first provision, a new claim's, registers the workspace and fails to check it out.
 	if err := r.provisionIn(context.Background(), "S1-2", repo, "main", false); !errors.Is(err, checkoutFailed) {
@@ -366,15 +376,14 @@ func TestALaunchProvisionsAWorkspaceWhoseCheckoutFailed(t *testing.T) {
 }
 
 // A provision stopped after its checkout ended and before it removed the workspace's checkout
-// marker — a daemon killed there — leaves .jj/legion-checkout on a checked-out workspace, which
-// holds no file of the tree (one sparse pattern, `.git`): each session works in a copy of its own.
-// The next launch sends that workspace through workspace.Provision rather than start its pane
-// beside the marker (unprovisioned), and the provision removes the marker and nothing else: the
-// workspace keeps its creation record and a file a role wrote, and nothing resets it. So when an
-// agent later clears the workspace's sparse patterns and leaves a file the tree does not hold, the
-// launch after that finds a workspace that is not checked out and carries no marker, and its
-// provision checks it out again where it stands, keeping the agent's file, rather than reset the
-// workspace as one whose checkout never finished. Every provision is the real one, against a local bare remote standing in
+// marker — a daemon killed there — leaves .jj/legion-checkout on a whole workspace. The next launch
+// sends that workspace through workspace.Provision rather than start its pane beside the marker
+// (unprovisioned), and the provision removes the marker and nothing else: the workspace keeps its
+// creation record and a file a role wrote, and nothing resets it. So when an agent later clears the
+// workspace's sparse patterns and leaves a file the tree does not hold, the launch after that finds
+// a workspace that is not checked out and carries no marker, and its provision checks the tree out
+// where the workspace stands, keeping the agent's file, rather than reset the workspace as one whose
+// checkout never finished. Every provision is the real one, against a local bare remote standing in
 // for GitHub (localGitHubRunner).
 func TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision(t *testing.T) {
 	t.Parallel()
@@ -394,6 +403,8 @@ func TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision(
 				return workspace.Unprovisioned(ctx, run, working)
 			},
 		},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		now: time.Now,
 	}
 	ctx := context.Background()
 	located, err := workspace.Location(stateDir, repo, "WIDGETS-7")
@@ -411,24 +422,22 @@ func TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision(
 			t.Errorf("%s, %s = %q, %v; want %q", when, path, body, err, want)
 		}
 	}
-	requireCheckedOut := func(when string) {
+	requireWhole := func(when string) {
 		t.Helper()
-		if listed := jj("sparse", "list", "--ignore-working-copy", "-R", located.Dir); listed != ".git" {
-			t.Errorf("%s, the workspace's sparse patterns are %q, want .git alone, no file of the tree", when, listed)
+		if listed := jj("sparse", "list", "--ignore-working-copy", "-R", located.Dir); listed != "." {
+			t.Errorf("%s, the workspace's sparse patterns are %q, want the whole tree (.)", when, listed)
 		}
-		if _, err := os.Lstat(filepath.Join(located.Dir, "tracked.txt")); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("%s, the tree's tracked.txt in the issue's workspace lstat = %v, want ErrNotExist", when, err)
-		}
+		requireFile(when, filepath.Join(located.Dir, "tracked.txt"), "tracked\n")
 		if _, err := os.Lstat(marker); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("%s, %s lstat = %v, want ErrNotExist", when, marker, err)
 		}
 	}
 
-	// The issue's first provision, a new claim's, checks the workspace out.
+	// The issue's first provision, a new claim's, checks the workspace out whole.
 	if err := r.provisionIn(ctx, "WIDGETS-7", repo, "main", false); err != nil {
 		t.Fatalf("the issue's first provision: %v", err)
 	}
-	requireCheckedOut("after the issue's first provision")
+	requireWhole("after the issue's first provision")
 	created, ok, err := workspace.Created(located.Dir)
 	if err != nil || !ok {
 		t.Fatalf("the first provision's creation record = %s, %t, %v; want one", created, ok, err)
@@ -445,13 +454,13 @@ func TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision(
 	}
 
 	if err := r.ensureWorkspace(ctx, "WIDGETS-7", repo, "main"); err != nil {
-		t.Fatalf("the launch into the checked-out workspace that kept its marker: %v", err)
+		t.Fatalf("the launch into the whole workspace that kept its marker: %v", err)
 	}
 	if provisions != 2 {
-		t.Fatalf("the launch into the checked-out workspace that kept its marker left %d provisions in all, want a second that removes the marker", provisions)
+		t.Fatalf("the launch into the whole workspace that kept its marker left %d provisions in all, want a second that removes the marker", provisions)
 	}
-	requireCheckedOut("after the launch into the checked-out workspace that kept its marker")
-	requireFile("after the launch into the checked-out workspace that kept its marker", work, wantWork)
+	requireWhole("after the launch into the whole workspace that kept its marker")
+	requireFile("after the launch into the whole workspace that kept its marker", work, wantWork)
 	if at, ok, err := workspace.Created(located.Dir); err != nil || !ok || !at.Equal(created) {
 		t.Errorf("the creation record after the launch's provision = %s, %t, %v; want the first provision's %s, as no reset rewrote it", at, ok, err, created)
 	}
@@ -469,7 +478,7 @@ func TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision(
 	if provisions != 3 {
 		t.Fatalf("the launch after the agent's sparse clear left %d provisions in all, want a third that checks the workspace out", provisions)
 	}
-	requireCheckedOut("after the launch that followed the agent's sparse clear")
+	requireWhole("after the launch that followed the agent's sparse clear")
 	requireFile("after the launch that followed the agent's sparse clear", notes, wantNotes)
 	requireFile("after the launch that followed the agent's sparse clear", work, wantWork)
 	if at, ok, err := workspace.Created(located.Dir); err != nil || !ok || !at.Equal(created) {

@@ -3,7 +3,9 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -260,5 +263,38 @@ func TestAMergersDeclaredWaitKeepsTheSilenceSweepQuietUntilItEnds(t *testing.T) 
 	if len(notices) != 1 || notices[0].Kind != "worker-silent" || notices[0].Role != worker || notices[0].Phase != phase.Merging {
 		t.Fatalf("the notices of %s once the wait ended = %+v, want the one worker-silent notice of the merger in merging",
 			podUpdateIssue, notices)
+	}
+}
+
+// promptWithin is the prompt the daemon sends sh's agent within d, answering each negotiation and
+// each question of whether the agent is in a turn before it, as Oh My Pi answers them out of a
+// turn. It fails the test where none comes.
+func promptWithin(t *testing.T, sh *shim, d time.Duration) shimwire.Prompt {
+	t.Helper()
+	if err := sh.conn.SetReadDeadline(time.Now().Add(d)); err != nil {
+		t.Fatalf("set the read deadline: %v", err)
+	}
+	for {
+		line, err := sh.lines.ReadBytes('\n')
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("the daemon sent the agent no prompt within %s", d)
+		}
+		if err != nil {
+			t.Fatalf("read a frame from the daemon: %v", err)
+		}
+		frame, err := shimwire.Decode(line)
+		if err != nil {
+			t.Fatalf("decode %q: %v", line, err)
+		}
+		switch f := frame.(type) {
+		case shimwire.NegotiateProtocol:
+			sh.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+		case shimwire.GetState:
+			sh.answerState(f.ID, false)
+		case shimwire.Prompt:
+			return f
+		default:
+			t.Fatalf("the daemon sent %#v, want the prompt", f)
+		}
 	}
 }

@@ -72,7 +72,7 @@ func TestWorkingCopyNamesTheDirectoryOfItsName(t *testing.T) {
 	engine := stepEngine(nil)
 	engine.cfg.WorkspaceDir = dir
 	const rest = "\nContinue root. Issue: LEGION-208. Phase: reviewing."
-	if got, want := engine.WorkingCopyAtSend("Working copy: branch legion/LEGION-208.b, directory /moved/LEGION-208.b."+rest, "LEGION-208", repo, ""),
+	if got, want := engine.WorkingCopyAtSend("Working copy: branch legion/LEGION-208.b, directory /moved/LEGION-208.b."+rest, "LEGION-208", repo),
 		"Working copy: branch legion/LEGION-208.b, directory /workspaces/LEGION-208.b."+rest; got != want {
 		t.Errorf("WorkingCopyAtSend of a task branch's task = %q, want %q", got, want)
 	}

@@ -9,11 +9,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -73,6 +76,8 @@ func TestWorkerShimRefusesBeforeDialOrSpawn(t *testing.T) {
 		{"an unreadable providers directory", append([]string{"--connect", connect, "--boot-token-file", token, "--provider-env-dir", filepath.Join(dir, "absent")}, omp...), 1, []string{"--provider-env-dir " + filepath.Join(dir, "absent") + " is unreadable"}},
 		{"no wrapped command", []string{"--connect", connect, "--boot-token-file", token, "--"}, 1, []string{"no wrapped command"}},
 		{"--agent-secrets-key-dir alone", append([]string{"--connect", connect, "--boot-token-file", token, "--agent-secrets-key-dir", dir}, omp...), 1, []string{"given together or not at all"}},
+		{"--warm-codegraph without LEGION_WORKSPACE", append([]string{"--connect", connect, "--boot-token-file", token, "--warm-codegraph"}, omp...), 1, []string{"--warm-codegraph", "LEGION_WORKSPACE"}},
+		{"a --stop-grace that is not positive", append([]string{"--connect", connect, "--boot-token-file", token, "--stop-grace", "0s"}, omp...), 1, []string{"--stop-grace 0s is not a positive duration"}},
 		{"--socket mode, which is not ported", append([]string{"--socket", socket}, omp...), 2, []string{"-socket"}},
 		// A word before -- is no flag of the shim's and no part of the agent's command: Go's flag
 		// package passed it on as the command's first word, and here it is a usage error.
@@ -150,48 +155,6 @@ func TestWorkerShimBridgesTheChildAndExitsWithItsStatus(t *testing.T) {
 	}
 	if _, ok := os.LookupEnv("LEGION_SHIM_TEST_PROVIDED"); ok {
 		t.Fatal("the providers key leaked into the shim's own environment")
-	}
-}
-
-// A daemon of the release before starts a pod role's shim with --stop-grace <grace> and
-// --warm-codegraph (its launcherCommand, internal/runtime/sandbox), and a pod's shim is the worker
-// image's own binary, so a new image can meet that daemon. Both flags are accepted and ignored: the
-// shim dials, the agent runs, and the shim exits with the agent's status, as with the argv of this
-// release. (That argv's --pod-safety is TestWorkerShimStartsAPodsAgentOnTheBaselineAndAPanesAsBefore's.)
-func TestWorkerShimStartsUnderTheArgvOfADaemonOfTheReleaseBefore(t *testing.T) {
-	// Not parallel: it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
-	dir := t.TempDir()
-	socket := testtmp.Socket(t, "s")
-	ln, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
-	token := filepath.Join(dir, "token")
-	if err := os.WriteFile(token, []byte("boot-token\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	providers := filepath.Join(dir, "providers")
-	if err := os.Mkdir(providers, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	marker := filepath.Join(dir, "spawned")
-
-	daemon := make(chan error, 1)
-	go func() { daemon <- acceptShimHello(ln, "boot-token") }()
-
-	var stdout, stderr bytes.Buffer
-	code := run(context.Background(), []string{"legion", "worker-shim",
-		"--connect", "unix://" + socket, "--boot-token-file", token, "--stop-grace", "10s", "--warm-codegraph",
-		"--provider-env-dir", providers, "--", "sh", "-c", `touch "$0"; exit 7`, marker}, &stdout, &stderr)
-	if code != 7 {
-		t.Fatalf("exit %d, want the agent's 7; stderr: %s; stdout: %s", code, stderr.String(), stdout.String())
-	}
-	if err := testwait.Receive(t, "the daemon side of the shim's handshake", daemon); err != nil {
-		t.Fatalf("the daemon side: %v", err)
-	}
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("the agent did not run under the release before's argv: %v", err)
 	}
 }
 
@@ -284,6 +247,255 @@ func acceptShimHello(ln net.Listener, token string) error {
 		return errors.New("the first frame was " + string(line))
 	}
 	return shimwire.NewWriter(conn).WriteFrame(shimwire.HelloAck{})
+}
+
+// With --warm-codegraph (the Sandbox runtime passes it for a role in an issue pod; a pane never
+// does) and LEGION_WORKSPACE set, the shim starts and, once the agent has written its first line,
+// builds that workspace's CodeGraph index in the background: `codegraph status --json` on the
+// workspace, then `init` on one never initialized. The agent's own exit status is still the
+// shim's, and the build never holds it up — here the agent waits for the build, since a warm-up
+// ends with the agent (the test below), and the shim returns the moment both are done.
+func TestWorkerShimWarmsTheWorkspacesCodegraphIndexOnceTheAgentStarts(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process; it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
+	dir := t.TempDir()
+	socket := testtmp.Socket(t, "s")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	token := filepath.Join(dir, "token")
+	if err := os.WriteFile(token, []byte("boot-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := execfile.Write(filepath.Join(bin, "codegraph"), []byte(fakeCodegraph), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	workspaceDir := t.TempDir()
+	t.Setenv("LEGION_WORKSPACE", workspaceDir)
+	codegraphLog := filepath.Join(dir, "codegraph.log")
+
+	daemon := acknowledgeHello(ln)
+
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), []string{"legion", "worker-shim",
+		"--connect", "unix://" + socket, "--boot-token-file", token, "--warm-codegraph",
+		"--", "sh", "-c", `echo '{"type":"fake_ready"}'; while ! grep -qs '^init$' "$0"; do sleep 0.01; done; exit 7`, codegraphLog}, &stdout, &stderr)
+	if code != 7 {
+		t.Fatalf("exit %d, want the child's 7; stderr: %s; stdout: %s", code, stderr.String(), stdout.String())
+	}
+	if err := <-daemon; err != nil {
+		t.Fatalf("the daemon side: %v", err)
+	}
+	if calls := logLines(t, codegraphLog); !slices.Equal(calls, []string{"status --json", "init"}) {
+		t.Fatalf("codegraph calls = %v, want status --json then init on the workspace; stdout: %s", calls, stdout.String())
+	}
+}
+
+// A role's stop is one SIGTERM to every process of the role (internal/launcher: `kill(-1)` in a
+// gVisor role's PID namespace, signalGeneration, and in a microVM pod one signal through a pidfd
+// to each descendant of role-init's, signalDescendants): Oh My Pi exits at once on its own
+// SIGTERM, the shim follows its child, and the `codegraph init` the warm-up still has in flight
+// dies with them. That build's lease, `.codegraph/legion-warm.lock`, is released by the warm-up
+// once its dead child is
+// reaped — which can only happen while the shim process is still alive. So the command returns
+// only once an in-flight warm-up has let go, with the agent's exit status as before: a shim that
+// exits the moment the agent does leaves the lease behind, and the role's relaunch within
+// warmLeaseStale (60 s) reads it as a live build elsewhere and skips its own warm-up, so the
+// issue's index stays partial until a launch a minute later takes the lease over. Measured in the
+// LEGION-629 tester pod with the branch's `legion worker-shim --warm-codegraph` wrapping the real
+// Oh My Pi: `kill -TERM -- -<shim pgid>` twelve seconds into the build left the lease, with no
+// `[legion]` line logged, and the next launch logged `skipped: another process holds`.
+//
+// Here the agent exits the moment the lease exists, and the fake `codegraph init` ends half a
+// second later, as the real one does when the group signal reaches it; at the command's return the
+// lease must be gone.
+func TestWorkerShimLetsAnInFlightWarmUpReleaseItsLeaseBeforeItExits(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process; it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
+	dir := t.TempDir()
+	socket := testtmp.Socket(t, "s")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	token := filepath.Join(dir, "token")
+	if err := os.WriteFile(token, []byte("boot-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const slowInit = `#!/bin/sh
+case "$1" in
+  status) printf '{"initialized":false}\n' ;;
+  init) sleep 0.5; exit 1 ;;
+esac
+`
+	if err := execfile.Write(filepath.Join(bin, "codegraph"), []byte(slowInit), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	workspaceDir := t.TempDir()
+	t.Setenv("LEGION_WORKSPACE", workspaceDir)
+	lease := filepath.Join(workspaceDir, ".codegraph", "legion-warm.lock")
+
+	daemon := acknowledgeHello(ln)
+
+	var stdout, stderr bytes.Buffer
+	started := time.Now()
+	// The shim's return is waited for with no span of its own: the wait for the warm-up must be
+	// bounded, so a shim that waited on it for ever fails here by name before the test binary's
+	// deadline (testwait.Receive), and a shim a loaded machine makes slow passes.
+	returned := make(chan int, 1)
+	go func() {
+		returned <- run(context.Background(), []string{"legion", "worker-shim",
+			"--connect", "unix://" + socket, "--boot-token-file", token, "--warm-codegraph",
+			"--", "sh", "-c", `echo '{"type":"fake_ready"}'; while [ ! -e "$0" ]; do sleep 0.01; done; exit 7`, lease}, &stdout, &stderr)
+	}()
+	code := testwait.Receive(t, "the shim's return once the agent exited", returned)
+	elapsed := time.Since(started)
+	if code != 7 {
+		t.Fatalf("exit %d, want the child's 7; stderr: %s; stdout: %s", code, stderr.String(), stdout.String())
+	}
+	if _, err := os.Stat(lease); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the shim returned %s after the agent exited with the warm-up's lease still at %s (stat: %v): a relaunch within the minute will skip its warm-up; stderr: %s", elapsed, lease, err, stderr.String())
+	}
+	if err := <-daemon; err != nil {
+		t.Fatalf("the daemon side: %v", err)
+	}
+}
+
+// A shim killed outright mid-build — at its stop grace, by the kernel's out-of-memory kill, with
+// its pod — is the one end of a warm-up build that nothing of the warm-up sees: no line, no
+// release, and the index the build left reads `indexing`. The record the warm-up wrote before the
+// build, `.codegraph/legion-warm.build`, still says `running`, and the next shim's warm-up,
+// once it holds the lease, reads that as a build that died unseen and builds nothing: before, it
+// repaired the index with `codegraph index` at once, the loop that took INFRA-3080's pod down at
+// every role start on 2026-11-24.
+//
+// The first shim runs as a process of its own (TestMain's rig) so it can be killed outright, and
+// its stand-in `init` is killed with it, as role-init's kill of the role's namespace ends it. The
+// lease the killed shim leaves is backdated past its stale bound, as a minute's wait would leave
+// it, so the second shim, run here, takes it over and reads the workspace. Its agent stays up
+// until that warm-up has released the lease after its `status`.
+func TestWorkerShimDoesNotRepairAfterAShimKilledMidBuild(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (PATH, LEGION_WORKSPACE); it runs the second `legion worker-shim` in this process, which points the process's standard logger at that shim's stderr.
+	dir := t.TempDir()
+	socket := testtmp.Socket(t, "s")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	token := filepath.Join(dir, "token")
+	if err := os.WriteFile(token, []byte("boot-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	codegraphLog, building := filepath.Join(dir, "codegraph.log"), filepath.Join(dir, "building")
+	standIn := `#!/bin/sh
+printf '%s\n' "$1" >> ` + shellprefix.Literal(codegraphLog) + `
+case "$1" in
+status) if [ -e .codegraph/begun ]; then echo '{"initialized":true,"index":{"state":"indexing"}}'; else echo '{"initialized":false}'; fi ;;
+init) mkdir -p .codegraph; : > .codegraph/begun; echo $$ > ` + shellprefix.Literal(building) + `; exec sleep 60 ;;
+index) exit 0 ;;
+esac
+`
+	if err := execfile.Write(filepath.Join(bin, "codegraph"), []byte(standIn), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	workspaceDir := t.TempDir()
+	t.Setenv("LEGION_WORKSPACE", workspaceDir)
+	lease := filepath.Join(workspaceDir, ".codegraph", "legion-warm.lock")
+
+	firstDaemon := acknowledgeHello(ln)
+	agentPID := filepath.Join(dir, "agent.pid")
+	first := exec.Command(os.Args[0], "worker-shim",
+		"--connect", "unix://"+socket, "--boot-token-file", token, "--warm-codegraph",
+		"--", "sh", "-c", `echo $$ > "$0"; echo '{"type":"fake_ready"}'; ticks=0; while [ "$ticks" -lt 1200 ]; do sleep 0.05; ticks=$((ticks+1)); done`, agentPID)
+	first.Env = append(os.Environ(), testMainEnv+"=1")
+	var printed bytes.Buffer
+	first.Stdout, first.Stderr = &printed, &printed
+	first.WaitDelay = testwait.Bounded(t, 1<<60, 30*time.Second)
+	if err := first.Start(); err != nil {
+		t.Fatalf("start the first shim: %v", err)
+	}
+	var agent, build int
+	t.Cleanup(func() {
+		_ = first.Process.Kill()
+		for _, pid := range []int{agent, build} {
+			if pid > 0 {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
+	readPID := func(path string) int {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return 0
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(body)))
+		if err != nil {
+			return 0
+		}
+		return pid
+	}
+	testwait.Eventually(t, "the first shim's warm-up to be building", func() bool {
+		agent, build = readPID(agentPID), readPID(building)
+		return agent > 0 && build > 0
+	})
+	// The shim dies outright, and with it, as role-init's kill of the role's namespace ends them,
+	// its agent and its build. Each signal goes to one pid alone, never to a group: the first shim
+	// shares this test binary's own group.
+	for _, pid := range []int{first.Process.Pid, agent, build} {
+		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = first.Wait()
+	testwait.Receive(t, "the daemon side of the killed shim's stream", firstDaemon)
+	stale := time.Now().Add(-2 * time.Minute)
+	if err := os.Chtimes(lease, stale, stale); err != nil {
+		t.Fatalf("the killed shim left no lease to backdate: %v; it printed:\n%s", err, printed.String())
+	}
+	if calls := logLines(t, codegraphLog); !slices.Equal(calls, []string{"status", "init"}) {
+		t.Fatalf("the first shim's codegraph calls = %v, want status then init", calls)
+	}
+
+	secondDaemon := acknowledgeHello(ln)
+	var stdout, stderr bytes.Buffer
+	waiting := `echo '{"type":"fake_ready"}'; ticks=0
+while [ "$(grep -c '^status$' "$0")" -lt 2 ] || [ -e "$1" ]; do
+  [ "$ticks" -lt 1200 ] || exit 9
+  sleep 0.05; ticks=$((ticks+1))
+done
+exit 7`
+	returned := make(chan int, 1)
+	go func() {
+		returned <- run(context.Background(), []string{"legion", "worker-shim",
+			"--connect", "unix://" + socket, "--boot-token-file", token, "--warm-codegraph",
+			"--", "sh", "-c", waiting, codegraphLog, lease}, &stdout, &stderr)
+	}()
+	if code := testwait.Receive(t, "the second shim's return", returned); code != 7 {
+		t.Fatalf("the second shim = exit %d, want the agent's 7; stderr: %s; stdout: %s", code, stderr.String(), stdout.String())
+	}
+	if err := testwait.Receive(t, "the daemon side of the second shim's stream", secondDaemon); err != nil {
+		t.Fatalf("the daemon side: %v", err)
+	}
+	if calls := logLines(t, codegraphLog); !slices.Equal(calls, []string{"status", "init", "status"}) {
+		t.Fatalf("codegraph calls across both shims = %v, want the second shim's warm-up to run status alone: the first shim's build died with it, and a repair would run it again", calls)
+	}
 }
 
 // With --pod-safety (the Sandbox runtime passes it; a pane never does) the shim starts the agent on
@@ -427,7 +639,7 @@ func acknowledgeHello(ln net.Listener) chan error {
 // status, and the git and jj the shim has running end with it, each of them in a process group
 // of its own the pane's signal never reaches (internal/procgroup, internal/shim's Run, whose
 // context every command site builds from). Before, the hangup's default action killed the shim
-// outright: the agent was never told, and a save's jj ran on against the clone
+// outright: the agent was never told, and a save's or an adoption's jj ran on against the clone
 // every role of the issue shares until its own budget ended it, up to five minutes after the
 // pane was gone.
 //

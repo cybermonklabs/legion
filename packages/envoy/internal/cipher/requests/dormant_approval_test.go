@@ -202,7 +202,7 @@ func nameTheSession(t *testing.T, m *Machine, id, session, principal string) {
 // standing for the session's next box rather than revoking it.
 func sweptLapsed(t *testing.T, m *Machine) map[string]enroll.LapsedEnrollment {
 	t.Helper()
-	ended, err := (&enroll.Service{Store: m.Store}).EndLapsed(context.Background())
+	ended, err := enrollments(t, m.Store).EndLapsed(context.Background())
 	if err != nil {
 		t.Fatalf("end the lapsed enrollments: %v", err)
 	}

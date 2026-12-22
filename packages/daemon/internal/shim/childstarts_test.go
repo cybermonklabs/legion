@@ -17,6 +17,7 @@ import (
 
 const (
 	shimPackage      = "github.com/sjawhar/legion/daemon/internal/shim"
+	workspacePackage = "github.com/sjawhar/legion/daemon/internal/workspace"
 	subreaperPackage = "github.com/sjawhar/legion/daemon/internal/subreaper"
 )
 
@@ -36,14 +37,18 @@ var shimHeldStarts = map[string]struct {
 // (Config.ReapOrphans) — reaps every exited child its guard does not hold, so every child that
 // process starts and waits for itself must start through that guard (subreaper.Guard's Start, or
 // its Starter wherever code takes a procgroup.Starter): Oh My Pi, the secrets keygen and renewer,
-// and every command the daemon asks for. This check walks the call graph from shim.Run; it fails on
-// every start it reaches that shimHeldStarts does not hold, naming the call site and a path to
-// it. A start through procgroup.NoReaper counts as such a start.
+// every command the daemon asks for and the warm-up's codegraph. This check walks the call graph
+// from shim.Run, and from workspace.WarmCodegraphIndex, which `legion worker-shim` hands the shim
+// as Config.WarmCodegraph (cmd/legion's TestTheWorkerShimWarmsWithTheWorkspacesWarmUp holds it to
+// that function), since a function stored in a field the walk does not follow from the store; it
+// fails on every start it reaches that shimHeldStarts does not hold, naming the call site and a
+// path to it. A start through procgroup.NoReaper counts as such a start.
 //
 // It cannot pass by reading nothing: its control plants a start where each of the shim's children
 // starts, as it would be with the guard left out, and must see each one named: Oh My Pi's spawn,
 // the keygen's run, the renewer's start inside the goroutine that keeps it, procgroup.NoReaper
-// given to the commands the daemon asks for in place of the guard's starter.
+// given to the commands the daemon asks for in place of the guard's starter, and the warm-up's
+// codegraph run in the workspace package, which only the second root reaches.
 func TestEveryChildTheShimWaitsForStartsThroughItsGuard(t *testing.T) {
 	t.Run("this tree", func(t *testing.T) {
 		sites := map[string][]startwalk.Start{}
@@ -74,12 +79,14 @@ func TestEveryChildTheShimWaitsForStartsThroughItsGuard(t *testing.T) {
 		plantShim(t, overlay, "agentsecrets.go", "procgroup.Run(cmd, s.children.Starter())", "cmd.Run()")
 		plantShim(t, overlay, "agentsecrets.go", "pid, err := s.children.Start(cmd)", "pid, err := 0, cmd.Start()")
 		plantShim(t, overlay, "commands.go", "start := s.children.Starter()", "start := procgroup.Starter(procgroup.NoReaper)")
+		plantShim(t, overlay, "../workspace/codegraph.go", "done, err := start(cmd)", "done, err := func() {}, cmd.Start()")
 		starts := shimProcessStarts(t, overlay)
 		for _, want := range []struct{ what, caller string }{
 			{"Oh My Pi's spawn with a bare cmd.Start", "(*" + shimPackage + ".shim).spawnOnce"},
 			{"the keygen's run with a bare cmd.Run", "(*" + shimPackage + ".shim).identity"},
 			{"the renewer's start with a bare cmd.Start, in the goroutine that keeps it", "(*" + shimPackage + ".shim).startRenewer$1"},
 			{"procgroup.NoReaper in place of the guard's starter", "github.com/sjawhar/legion/daemon/internal/procgroup.NoReaper"},
+			{"the warm-up's codegraph run with a bare cmd.Run", workspacePackage + ".runCodegraph"},
 		} {
 			if !slices.ContainsFunc(starts, func(start startwalk.Start) bool { return start.Caller == want.caller }) {
 				t.Errorf("the check did not name %s, so it could pass over a real one; it named: %v", want.what, starts)
@@ -88,18 +95,19 @@ func TestEveryChildTheShimWaitsForStartsThroughItsGuard(t *testing.T) {
 	})
 }
 
-// plantShim is startwalk.Plant in this package's files, importing os/exec where the file does not:
-// each planted start uses no other package its file does not import already.
+// plantShim is startwalk.Plant in this package's files and the workspace's, importing os/exec and
+// procgroup where the file does not.
 func plantShim(t *testing.T, overlay map[string][]byte, file, anchor, replacement string) {
 	t.Helper()
-	startwalk.Plant(t, overlay, filepath.FromSlash(file), anchor, replacement, "os/exec")
+	startwalk.Plant(t, overlay, filepath.FromSlash(file), anchor, replacement, "os/exec", "github.com/sjawhar/legion/daemon/internal/procgroup")
 }
 
-// shimProcessStarts walks the shim's process from shim.Run, with overlay, and answers every call outside the standard library of a process start it reaches.
+// shimProcessStarts walks the shim's process from shim.Run and workspace.WarmCodegraphIndex, with
+// overlay, and answers every call outside the standard library of a process start it reaches.
 func shimProcessStarts(t *testing.T, overlay map[string][]byte) []startwalk.Start {
 	t.Helper()
 	starts, err := startwalk.Walk(".", overlay,
-		startwalk.Root{Path: shimPackage, Func: "Run"})
+		startwalk.Root{Path: shimPackage, Func: "Run"}, startwalk.Root{Path: workspacePackage, Func: "WarmCodegraphIndex"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -97,6 +97,23 @@ type Runtime interface {
 	// issue Sandbox of a tree whose lifecycle is open or releasing: those are CleanupTree's alone; and
 	// no controller Sandbox whose claim the store holds live when the delete is decided.
 	ReconcileOrphans(ctx context.Context, known []Known, grace time.Duration) error
+	// AdoptWorkingCopy hands the working copy of the task whose branch is branch ("" for the
+	// issue's own) the git identity its commits are authored with, in the place the working copy
+	// actually lives (which under a sandbox is not a directory the daemon can see). The daemon
+	// sends the branch of the delivery's task (supervise.Delivery.Branch), and the shim adopts the
+	// issue's own working copy for "" and the issue's branch, makes or brings up to date the
+	// working copy of a task's own branch beside it and adopts there, and refuses a branch of
+	// another issue (internal/shim's adoptionDir, shimwire.AdoptWorkingCopy).
+	AdoptWorkingCopy(ctx context.Context, loc Locator, id GitIdentity, branch string) error
+	// StartAtBranch has the shim of loc's process start the working copy every role of its issue
+	// shares at the issue's branch, for the issue's next change, and answers what the shim did. A
+	// refusal of the shim's own is ErrStartAtRefused. The shim runs the start's commands within the
+	// runtime's slow-command budget (slow_command_timeout_seconds), the adoption's: a snapshot of
+	// the working copy and a `jj new` that writes it (workspace.StartAtBranch) each read or write
+	// every file of the checkout, which for a large repository under a slow filesystem takes a
+	// minute or more. The stream waits that budget and the RPC timeout for the answer
+	// (stream.Conn.StartAtBranch).
+	StartAtBranch(ctx context.Context, loc Locator, at StartAt) (StartedAt, error)
 	// ProvisionsWorkspaces is whether the runtime provisions each claim's workspace where its
 	// process runs (a pod's init containers, on the issue's own volume). When it does, the daemon
 	// provisions and removes none on its own host.
@@ -279,7 +296,7 @@ var ErrResumeDirectoryUnknown = errors.New("the pod cannot show that its Oh My P
 // issue's record names one (DriftMergedHeads, which the daemon decides too: internal/daemon's
 // mergedHeadsDrift). The daemon opens an update round over a pod at once for such a kind, and for the
 // one kind a start waits on, a role the pod was built without whose start or claim waits for the
-// pod, or a `legion` too old for `legion working-copy`, for which a start whose role runs it
+// pod, or the task-branch adoption it was built without, for which a start on a task's own branch
 // waits (DriftRoles, DriftKind.StartWaits): that kind drains, so its reason carries no mark. A round
 // records its reasons as one string at its open (DriftReasons.String, RoundReasons,
 // supervise.Claim.UpdateReasons), with every marked reason
@@ -384,7 +401,7 @@ const (
 )
 
 // RecordedAct is a destructive act on an issue's pod that the daemon recorded before the runtime
-// made it (internal/daemon's finishReplacements): what it takes, and the uid of its target. A
+// made it (internal/daemon's finishStanding): what it takes, and the uid of its target. A
 // target is taken once, so every act recorded on one target is over once one of them is made
 // (store.Store.FinishPodReplacement).
 type RecordedAct struct {
@@ -419,7 +436,7 @@ const (
 // store that may be stale, and hands decide what that says (ActState); decide runs under the turn,
 // and its error is the answer. A read that fails is the answer too, and decide is not called. The
 // daemon asks it of a replacement it recorded before the runtime acted (internal/daemon's
-// finishReplacements): a replacement whose call failed, or whose daemon stopped, after its act
+// finishStanding): a replacement whose call failed, or whose daemon stopped, after its act
 // landed is a replacement made, and one whose pod still runs is none. A runtime whose processes run
 // in no pod implements nothing here.
 type ActReader interface {
@@ -490,12 +507,11 @@ type CallerPod struct {
 // nothing and answers this; the pod's update round, which asks each role in it to push first and
 // replaces the pod only once its read of the workspace finds nothing that origin does not hold, or
 // its release replaces it, and the claim starts in the new pod (IssuePodRoles). A runtime refuses
-// such a launch with AwaitsPodUpdate, which is also an AwaitingPodRound naming the pod. A start
-// whose role runs `legion working-copy` — a step on a task's own branch, or a next change's task
-// that names a start at the issue's branch — whose issue's live pod was made below the entry from
-// which a pod's `legion` carries that command waits for the pod the same way, on its row
-// (IssuePodWorkingCopy, internal/daemon's workingCopyWaitsForItsPod).
-var ErrAwaitsPodUpdate = errors.New("the issue's pod was built without a slot or role this launch needs, or before its `legion` could run `legion working-copy`, and only its update round or its release replaces it")
+// such a launch with AwaitsPodUpdate, which is also an AwaitingPodRound naming the pod. A start of
+// a step on a task's own branch whose issue's live pod was made by a daemon whose shim cannot adopt
+// that branch waits for the pod the same way, on its row (IssuePodTaskBranches, internal/daemon's
+// taskBranchWaitsForItsPod).
+var ErrAwaitsPodUpdate = errors.New("the issue's pod was built without a slot or role this launch needs, or before it could run this task's branch, and only its update round or its release replaces it")
 
 // AwaitsPodUpdate is a runtime's refusal of a launch into the issue's live pod, which was built
 // without lacks, what runtime.PodLacks found it was made without (the slot of the claim's agent,
@@ -592,12 +608,12 @@ type PlanSlotsDrift interface {
 	PodSlotsDrift(ctx context.Context, issue, podUID string) (DriftReasons, error)
 }
 
-// IssuePodWorkingCopy answers whether the issue's Sandbox holds a live pod whose `legion` cannot
-// run `legion working-copy`, since the pod records a maker below the entry from which it can, or
-// records none, and that pod's uid; the image the pod runs decides nothing. A runtime with no pods
-// (tmux) does not implement it.
-type IssuePodWorkingCopy interface {
-	PodLacksWorkingCopy(issue string) (pod string, lacks bool)
+// IssuePodTaskBranches answers whether the issue's Sandbox holds a live pod whose shim cannot
+// adopt the working copy of a task's own branch, since the pod records a maker below the first
+// contract whose shim does, or records none, and that pod's uid; the image the pod runs decides
+// nothing. A runtime with no pods (tmux) does not implement it.
+type IssuePodTaskBranches interface {
+	PodLacksTaskBranch(issue string) (pod string, lacks bool)
 }
 
 // IssuePodReviewCommits answers whether the issue's Sandbox holds a live pod in which role would
@@ -805,6 +821,114 @@ type IssueVolumeReader interface {
 	IssueKeepsVolume(issue string, since time.Time) bool
 }
 
+// GatewayClassWriter writes the gateway-class mark (the pod-template label
+// `legion.dev/gateway-class: high` and its fencing counter annotation) on one Sandbox's pod
+// template, and finds at a daemon's boot every Sandbox of the project whose mark differs from what
+// its target wants. The daemon's run of a gateway_class outbox row calls WriteGatewayClass and acts
+// on its answer in the transaction that finishes the row: a refused write queues a follow-up naming
+// the uid the write read, and an unpinned one a row naming the uid it read, so every patch of a row
+// is fenced to one Sandbox. The daemon's boot calls SetGatewayClassBoot before its listing, so its
+// runner of the rows runs while the listing applies, and GatewayClassDifferences once its listing
+// has applied, queuing one row per difference. The Sandbox runtime implements it; tmux, whose
+// processes run in no pod, implements nothing here, and under it a row finishes with no act.
+type GatewayClassWriter interface {
+	// WriteGatewayClass makes one write of target's mark: it reads target's Sandbox from the API
+	// server, then what target wants (the record of its issue, or the boot's id for the
+	// controller), and writes the mark that rule asks for in one patch fenced to the uid and the
+	// counter it read. It takes no pod turn. A target that names no uid makes no patch and
+	// answers GatewayClassUnpinned with the uid it read. A read of the Sandbox that Kubernetes
+	// refused or whose answer was lost answers GatewayClassRefused for the uid target names, and a
+	// write whose own bound ends, in a patch's retry or in a read of the record or a raise of its
+	// counter, answers GatewayClassRefused for the uid it read. The error is a read of the record
+	// or a raise of its counter that failed otherwise, or a read of the Sandbox that ctx ended,
+	// never Kubernetes' answer to the patch, which the answer carries.
+	WriteGatewayClass(ctx context.Context, target GatewayClassTarget) (GatewayClassWrite, error)
+	// SetGatewayClassBoot sets bootID as the running boot's id, the counter every write of the
+	// controller's mark carries from then on. A bootID not above 0 is an error and sets nothing.
+	SetGatewayClassBoot(bootID int64) error
+	// GatewayClassDifferences lists the project's Sandboxes and pods through the API server: it
+	// answers one target for each Sandbox whose template's mark differs from what its target wants
+	// (for the controller, the boot's id SetGatewayClassBoot set, an error where none is set), each
+	// naming the uid read, and logs each pod whose own label differs from its Sandbox template's.
+	// It writes nothing and raises no record's counter.
+	GatewayClassDifferences(ctx context.Context) ([]GatewayClassTarget, error)
+}
+
+// GatewayClassTarget is the Sandbox one write of the gateway-class mark is for: exactly one of an
+// issue key (the Sandbox its claims share, of this project's issue or of another project's, an
+// operator's spawn), the project controller's Sandbox, or a Sandbox named by its name (an issue
+// Sandbox that maps to no key, or a repository cache's or the image probe's). SandboxUID, where
+// set, is the uid of the Sandbox the target's writer read: a write finds a Sandbox of another uid
+// under the name gone, so a write prepared from one Sandbox never lands on its replacement.
+type GatewayClassTarget struct {
+	Issue      string
+	Controller bool
+	Sandbox    string
+	SandboxUID string
+}
+
+// Validate is an error unless t names exactly one target.
+func (t GatewayClassTarget) Validate() error {
+	named := 0
+	for _, set := range []bool{t.Issue != "", t.Controller, t.Sandbox != ""} {
+		if set {
+			named++
+		}
+	}
+	if named != 1 {
+		return fmt.Errorf("a gateway-class target names %d of an issue (%q), the controller (%t) and a Sandbox (%q), want exactly one",
+			named, t.Issue, t.Controller, t.Sandbox)
+	}
+	return nil
+}
+
+// GatewayClassOutcome is what one write of the gateway-class mark did (GatewayClassWrite), a closed
+// set the daemon's run of a row switches on.
+type GatewayClassOutcome int
+
+const (
+	// GatewayClassWritten is a write Kubernetes accepted: the template carries the mark its target
+	// wants.
+	GatewayClassWritten GatewayClassOutcome = iota + 1
+	// GatewayClassNothingToWrite is a template that already carried the mark its target wants, or a
+	// newer one: no patch was sent.
+	GatewayClassNothingToWrite
+	// GatewayClassGone is a target whose Sandbox is gone: none of its name, one being deleted, or
+	// one of another uid than the target names. Nothing was written.
+	GatewayClassGone
+	// GatewayClassRefused is a patch Kubernetes refused, or whose answer was lost: the write is
+	// still due, and the caller's follow-up, naming GatewayClassWrite.SandboxUID, is its fresh
+	// write.
+	GatewayClassRefused
+	// GatewayClassUnpinned is a target that named no uid: no patch was made, and the caller queues
+	// a write naming GatewayClassWrite.SandboxUID, the uid read.
+	GatewayClassUnpinned
+)
+
+func (o GatewayClassOutcome) String() string {
+	switch o {
+	case GatewayClassWritten:
+		return "written"
+	case GatewayClassNothingToWrite:
+		return "nothing to write"
+	case GatewayClassGone:
+		return "gone"
+	case GatewayClassRefused:
+		return "refused"
+	case GatewayClassUnpinned:
+		return "unpinned"
+	}
+	return fmt.Sprintf("GatewayClassOutcome(%d)", int(o))
+}
+
+// GatewayClassWrite is the answer of one write of the gateway-class mark: what it did, and the uid
+// of the Sandbox it read, which a refused or unpinned write's next row names. A gone write names
+// the uid the target named, the Sandbox it was for.
+type GatewayClassWrite struct {
+	Outcome    GatewayClassOutcome
+	SandboxUID string
+}
+
 // WorkspaceWorkReader asks one live claim's process whether the issue workspace every claim of the
 // issue shares holds work that no branch or tag on origin holds. A pod update round makes it before
 // each replacement it makes through a claim, and replaces the pod only over a read that found
@@ -936,22 +1060,39 @@ type WorkspaceWork struct {
 	// so a line that names what the read found names the heads it was weighed against too
 	// (declineReason and workspaceRead.attrs); no reader sets them.
 	MergedHeads []string
+	// OriginHeld are the commits the read's first answer listed as work that a branch or a tag on
+	// origin names as the runtime read origin after it, in the order it found them: the pod clone's
+	// own view of origin is its last fetch, which misses a ref pushed since, so the runtime read the
+	// workspace again leaving each of them out with its ancestors, beside MergedHeads (the Kubernetes
+	// runtime's leaveOutOriginHeld). nil where it left nothing out.
+	OriginHeld []string
 }
 
-// StartAt names where a next change's role starts the working copy every role of an issue shares,
-// by the `legion working-copy` line its task opens with (workspace.StartAtBranch): Bookmark, the
-// issue's branch, Base, the branch the merge the next change starts from went into (the newest
-// merge of the run in the issue's own repository), and MergedHead, the final head of that merge's
-// pull request, not the merge or squash commit GitHub writes on the base. The start subtracts
-// MergedHead's ancestry from the work a move would leave behind, so the merged head, a commit the
-// branch no longer reaches once a fetch has moved the branch off it, is not named as work left
-// behind (workspace.StartAtBranch, leftBehindRevset). A start needs the merged head: without it the
-// start cannot tell that pull request's commits from work only the workspace holds, so an empty
-// MergedHead is refused, and a caller that holds no merged head names no start.
+// StartAt names where Runtime.StartAtBranch starts the working copy every role of an issue shares:
+// Bookmark, the issue's branch, Base, the branch the merge the next change starts from went into
+// (the newest merge of the run in the issue's own repository), and MergedHead, the final head of
+// that merge's pull request, not the merge or squash commit GitHub writes on the base. The start
+// subtracts MergedHead's ancestry from the work a move would leave behind, so the merged head, a
+// commit the branch no longer reaches once a fetch has moved the branch off it, is not named as
+// work left behind (workspace.StartAtBranch, leftBehindRevset). A start needs the merged head:
+// without it the start cannot tell that pull request's commits from work only the workspace holds,
+// so an empty MergedHead is refused, and a caller that holds no merged head sends no start.
 type StartAt struct {
 	Bookmark   string `json:"bookmark"`
 	Base       string `json:"base"`
 	MergedHead string `json:"mergedHead"`
+}
+
+// StartedAt is what the shim did with the working copy (Runtime.StartAtBranch): whether it started
+// a new working copy on the branch (Moved), the working copy's commit before (From), the branch's
+// commit the working copy stands on now (At), and whether origin's base holds a commit the branch
+// does not (BehindBase). From and At are commit ids: the shim's answer is held to that shape
+// (shimwire.StartAtBranchResult.Validate).
+type StartedAt struct {
+	Moved      bool   `json:"moved"`
+	From       string `json:"from"`
+	At         string `json:"at"`
+	BehindBase bool   `json:"behindBase"`
 }
 
 // HoldsWork is whether the read found work: a change in the working copy, or a commit origin does

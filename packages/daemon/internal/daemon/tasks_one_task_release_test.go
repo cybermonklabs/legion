@@ -32,7 +32,7 @@ var defaultStepsAtTesting = leftIssue{source: record.PlanSourceDefault, task: st
 // names legion/<KEY> and the issue's own working copy, which every role is given (issuesCopy). No
 // name is given in plan_branches: it holds the one row the upgrade wrote, the issue's branch given
 // as to a plan of one task, and no other. No task_branch row is queued after the upgrade (queued),
-// and no task names a `legion working-copy` (onTheIssuesCopy, which also holds each step's task to the issue's
+// and no adoption names a branch (onTheIssuesCopy, which also holds each step's task to the issue's
 // working copy and finds no working copy of a task in the pod). The issue then goes on to done.
 //
 // Its control (the check's first): record.PlanTask.BranchOf answers legion/<KEY>.default for a task
@@ -50,15 +50,13 @@ func TestAnIssueThatRunsAtTheReleaseKeepsItsWorkingCopy(t *testing.T) {
 	r.workStep(tester, test)
 
 	composed := r.composedTask(claim.RoleReviewer, 3)
-	want := toldCopy{branch: claim.IssueBranch(r.key), dir: r.issueDir()}
+	want := r.issuesCopy()
 	if told, ok := taskStepOf(shimwire.Prompt{Message: composed}); !ok || told.copy() != want {
 		t.Fatalf("the task this release composed for the reviewer of %s names the working copy %s in %s, want the issue's own, %s in %s. Its task: %q",
 			r.key, told.branch, told.dir, want.branch, want.dir, composed)
 	}
 	reviewer, review := r.nextStep("the reviewer's step of " + r.key)
-	agent, _ := reviewer.token.Slot()
-	review.agent = agent
-	if want = r.issuesCopy(agent); review.phase != string(phase.Reviewing) || review.copy() != want {
+	if review.phase != string(phase.Reviewing) || review.copy() != want {
 		t.Fatalf("the reviewer %s of %s was given %s step %d on %s in %s, want its review on the issue's own %s in %s",
 			reviewer.token, r.key, review.phase, review.place, review.branch, review.dir, want.branch, want.dir)
 	}

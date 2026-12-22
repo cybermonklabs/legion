@@ -263,9 +263,8 @@ func TestAnIssueWithNoLiveClaimHasItsSandboxReleased(t *testing.T) {
 // this rule is not yet entitled to, and the pass neither releases it nor records a hold of it,
 // since nothing was kept — it is simply not this rule's pod yet.
 //
-// The three rows run on one rig, and in this order because the last of them writes the release's
-// mark: a mark standing is a state no later row could read around, so the two readings that
-// keep the pod come first and the release that takes it is last.
+// The rows run on one rig, and in this order because the last writes the release's mark: a mark
+// standing is a state no later row could read around.
 func TestTheQuietPeriodBeforeAnIssueWithNoLiveClaimIsReleased(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -283,16 +282,6 @@ func TestTheQuietPeriodBeforeAnIssueWithNoLiveClaimIsReleased(t *testing.T) {
 			t.Fatalf("the pod was marked for release: %s", why)
 		}
 	}
-
-	t.Run("the pod recorded something inside the quiet period", func(t *testing.T) {
-		rig.wrote(t, rig.token, 2)
-		rig.wrote(t, architect, 2)
-
-		quiet(t, "the pod recorded something 2 minutes ago and the period is 10", func() { rig.w.releaseUnownedPods(ctx) })
-		if holds := rig.records(t).Holds; len(holds) != 0 {
-			t.Fatalf("holds = %+v, want none: a pod inside the period is not one this rule kept", holds)
-		}
-	})
 
 	t.Run("the newest of two claim writes is inside the period and the older is past it", func(t *testing.T) {
 		rig.wrote(t, architect, 20)

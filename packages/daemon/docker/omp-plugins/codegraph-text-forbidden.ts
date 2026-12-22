@@ -58,10 +58,8 @@ export function findForbiddenMatches(text: string) {
 export const LEGION_CODEGRAPH_RULE =
   "In a Legion issue pod only Legion builds and updates this CodeGraph index; a session never does. Before a query or a `status` call, run `find <project>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`: while it prints the path, Legion is building it, so read the source and make no `codegraph` call. Read a file changed since the build, and any project with no index, from the source with your usual tools.";
 
-export const CHANGED_FILE =
-  "Read it from the source: only Legion updates the index.";
-export const CHANGED_FILES =
-  "Read them from the source: only Legion updates the index.";
+export const CHANGED_FILE = "Read it from the source: only Legion updates the index.";
+export const CHANGED_FILES = "Read them from the source: only Legion updates the index.";
 export const CHANGED_STATUS =
   "Read the changed files from the source: only Legion updates the index.";
 export const NO_INDEX =

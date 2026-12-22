@@ -2,6 +2,7 @@ package record
 
 import (
 	"cmp"
+	"fmt"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -61,10 +62,10 @@ type SuperviseRequest struct {
 	// steps stand side by side.
 	PlanTask string `json:"planTask,omitempty"`
 	// Branch is the start's task branch, where it is not the issue's own: the branch of the plan
-	// task of a phase start (workflow's nameStartBranch), whose working copy the role makes by the
-	// `legion working-copy` line its task opens with, or of the retro beside the merge (workflow's
-	// handRetroTask), a task of no phase whose delivery names it as the branch it works on
-	// (supervise.Delivery.BranchOf). Empty means the issue's own branch.
+	// task of a phase start (workflow's nameStartBranch), whose working copy its delivery adopts,
+	// or of the retro beside the merge (workflow's handRetroTask), a task of no phase whose delivery
+	// adopts none and names it as the branch it works on (supervise.Delivery.BranchOf). Empty means
+	// the issue's own branch.
 	Branch string `json:"branch,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
 	// (workflow.Engine.ParkedDecisionTask). The start settles them once it has run (the outbox's
@@ -108,8 +109,9 @@ type SuperviseRequest struct {
 	// Entry is the phase entry this start's task is of, as the transition raised it on the role's
 	// phases row in its own transaction (record.PhaseRow.Entry). It travels to the claim's
 	// delivery and, once a confirmed delivery is retired, onto the claim, so a completion can be
-	// held to the entry the turn reporting it was given (intake.EntryFence) rather than to the run
-	// alone, whose value every phase entry of one run shares. Three starts raise the entry they
+	// held to the entry the turn reporting it was given (rule 8 of the workflow core's report)
+	// rather than to the run alone, whose value every phase entry of one run shares. Three starts
+	// raise the entry they
 	// carry: a transition's start of the phase the issue has moved into, the promotion's start of
 	// a mid-phase worker a re-admitted tree brings back (workflow's start and
 	// StartPromotedWorker), and a root architect's start that hands it work it was not on —
@@ -125,6 +127,19 @@ type SuperviseRequest struct {
 	// architect start, a production check look, a pod wake, and a start queued only for design
 	// news.
 	Entry int64 `json:"entry,omitempty"`
+	// OwedEffect is the id of the workflow core's owe_task effect whose task this start delivers
+	// (internal/corerun/workflowcore): the daemon applies that task's delivery to the core under its
+	// id once the outbox hands the task to its claim, and the core closes the task's wait. 0 for a
+	// start the core owes no task of. A release before this field refuses a row that carries it
+	// (DisallowUnknownFields), so the way back of store migration 20261217084903_core_runner takes
+	// the key off every supervise row.
+	OwedEffect int64 `json:"owedEffect,omitempty"`
+	// Obligation is the exact open episode carried by this owed start. A legacy start has none;
+	// it must not be reconstructed from the claim's later task or phase.
+	Obligation *ObligationRef `json:"obligation,omitempty"`
+	// ObligationGeneration is the original issue generation recorded when this episode opened.
+	// It is not the claim's launch fence, which can refer to a different generation.
+	ObligationGeneration uint64 `json:"obligationGeneration,omitempty"`
 	// News marks a start queued for news of the approved design alone: the reconcile of a tree's
 	// news (the daemon's design_changes executor) queues it as a row of its own (Store.Enqueue),
 	// never through workflow.StartOrOwe, which would take the issue's owed phase start out in its
@@ -333,12 +348,13 @@ type SuperviseRequest struct {
 	// while the row waited (decision 10).
 	// A start that is no wake, and every request of another op, carries none.
 	WakeKind string `json:"wakeKind,omitempty"`
-	// StartAt is where a phase worker's start of a next change starts the role's own working copy
-	// before its role changes a file: the task's first line names `legion working-copy`, which the
-	// role runs to start its copy at the branch the merge moved (supervise's workingCopyLine). Every
-	// start of a phase worker on a next change whose start merge names a merge
-	// (Issue.NextChangeStart) carries it (workflow's started), and a start that replaces a start
-	// carrying it in the outbox carries it too (Store.EnqueueStart). Every other request carries none, a start of a next change whose
+	// StartAt is where a phase worker's start of a next change starts the working copy before the
+	// task reaches its role: the machine asks the role's shim to start the working copy at the
+	// branch the merge moved (runtime's StartAtBranch). Every start of a phase worker on a next
+	// change whose start merge names a merge (Issue.NextChangeStart) carries it until the issue's
+	// mark says the start at the branch ran in that generation (Issue.BranchStartedGeneration,
+	// workflow's started), and a start that replaces a start carrying it in the outbox carries it
+	// too (Store.EnqueueStart). Every other request carries none, a start of a next change whose
 	// run before merged nothing in the issue's own repository among them.
 	// A release before the field refuses a row that carries it (DisallowUnknownFields), so the way
 	// back of the done-by-checks migration deletes such rows.
@@ -378,6 +394,25 @@ type SuperviseRequest struct {
 	// of the project first, with store's first_message_way_back.sql
 	// (docs/rollbacks/sections/rolling-back-the-release-that-starts-a-role-on-its-first-message.md).
 	FirstMessage bool `json:"firstMessage,omitempty"`
+}
+
+// validateObligation refuses an obligation on anything but a start, an incomplete one, one whose
+// original generation is missing or out of range or whose episode is not the owed effect, and an
+// original generation without its obligation.
+func (r SuperviseRequest) validateObligation() error {
+	if r.Obligation == nil {
+		if r.ObligationGeneration != 0 {
+			return fmt.Errorf("an obligation generation requires its original obligation")
+		}
+		return nil
+	}
+	if err := r.Obligation.validate(); err != nil {
+		return err
+	}
+	if r.Op != "start" || r.ObligationGeneration == 0 || r.ObligationGeneration > maxInt64 || r.OwedEffect != r.Obligation.Episode {
+		return fmt.Errorf("a start's obligation requires its original generation and matching owed effect")
+	}
+	return nil
 }
 
 // firstMessageStart is whether value has the shape that may carry FirstMessage: a start of a role

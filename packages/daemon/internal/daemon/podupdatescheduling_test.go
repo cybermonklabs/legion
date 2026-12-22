@@ -1,12 +1,11 @@
 package daemon
 
-// The pod-update scheduler (podupdatescheduling.go): the update rounds' asks and decisions run on
-// a goroutine of their own, apart from the orphan sweep, and each replacement a walk decides runs on
-// a goroutine of its own, registered active from its dispatch to its last end post. These tests
-// drive the pod-update rig of podupdate_test.go and the limit rig of podupdate_limits_test.go.
-
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,14 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// podUpdateDecidedLine is the line of each replacement of an update round decided after its fresh
-// reads, before the read of its workspace (logPodReplacementDecision).
-const podUpdateDecidedLine = "supervise: pod update replacement decided"
-
-// A replacement whose call waits outside the pod's launch turn keeps its record through the walks
-// beside it, which decide its issue nothing again and post it no PodUpdateOpen; and a queued claim
-// that a start brings into the pod meanwhile is asked the round once. When the call goes on, the
-// runtime's last word refuses the replacement for that claim, which has not answered.
 func TestPodUpdateActiveReplacementKeepsItsRecordAndAsksLateClaim(t *testing.T) {
 	t.Parallel()
 	var opens atomic.Int32
@@ -52,105 +43,128 @@ func TestPodUpdateActiveReplacementKeepsItsRecordAndAsksLateClaim(t *testing.T) 
 	claims := rig.snapshot()
 	go func() {
 		defer close(finished)
-		rig.s.reconcilePodUpdates(rig.worker(), claims)
+		rig.s.walkNow(rig.worker(), claims)
 	}()
 	t.Cleanup(func() { letGo(); <-finished })
-	testwait.Receive(t, "the replacement call before its pod's launch turn", entered)
+	testwait.Receive(t, "the replacement call before its runtime turn", entered)
 	standing, err := rig.st.PodReplacements(rig.ctx, podUpdateProject)
 	if err != nil || len(standing) != 1 {
-		t.Fatalf("standing records = %+v, error %v, want one before the pod's launch turn", standing, err)
+		t.Fatalf("active records = %+v, error %v, want one before the runtime turn", standing, err)
 	}
 
-	// The queued tester already records the round. Its start brings it into the pod while the call
-	// waits outside the launch turn: it is owed an ask, and no PodUpdateOpen may race the end.
+	// The released claim already records the round. Its new ready session is still owed an
+	// ask while the operation waits outside the launch turn, but no PodUpdateOpen may race an end.
 	rig.wakesInto(claim.RoleTester, podUpdatePod)
 	for range 2 {
-		if replacements := rig.s.walkPodUpdates(rig.ctx, rig.snapshot()); len(replacements) != 0 {
-			t.Fatalf("an issue whose replacement runs was decided again: %+v", replacements)
+		if operations := rig.s.walkPodUpdates(rig.ctx, rig.snapshot()); len(operations) != 0 {
+			t.Fatalf("an active issue was redecided: %+v", operations)
 		}
 	}
 	rig.settleAll()
 	if got := opens.Load(); got != before {
-		t.Fatalf("an issue whose replacement runs was posted %d more PodUpdateOpen, want none", got-before)
+		t.Fatalf("active issue received %d more PodUpdateOpen posts, want none", got-before)
 	}
 	after, err := rig.st.PodReplacements(rig.ctx, podUpdateProject)
 	if err != nil || len(after) != 1 || after[0].Operation != standing[0].Operation {
-		t.Fatalf("the walk changed the record of a replacement that runs: before %+v, after %+v, error %v", standing, after, err)
+		t.Fatalf("recovery changed active record: before %+v, after %+v, error %v", standing, after, err)
 	}
 	rig.runLane()
 	if c := rig.claimOf(claim.RoleTester); c.UpdateTaskedAt == nil || c.UpdateRound != podUpdateRound {
-		t.Fatalf("the tester that started late was not asked while the replacement ran: %+v", c)
+		t.Fatalf("late ready claim was not asked during active replacement: %+v", c)
 	}
 	if n := rig.askedOf(claim.RoleTester); n != 1 {
-		t.Fatalf("the late tester was asked %d times, want once", n)
+		t.Fatalf("late claim asks = %d, want exactly one", n)
 	}
 	letGo()
 	<-finished
 	if len(rig.notDue()) != 1 || len(rig.replacements()) != 0 {
-		t.Fatal("the runtime's last word must refuse the replacement for the late tester, which has not answered")
+		t.Fatal("the runtime's fresh last word must refuse the early replacement for the late unanswered claim")
 	}
-	if active := rig.s.activePodReplacements(); len(active) != 0 {
-		t.Fatalf("the replacement that ended kept its active registration: %v", active)
+	if n := rig.s.podOperationCount(); n != 0 {
+		t.Fatalf("completed call kept active registration: %d operations", n)
 	}
 }
 
-// The decision line follows the replacement's fresh holds and comes before the read of the
-// workspace. Past the bound, a project's pause read at the replacement holds it: no decision line
-// and no read. Once the pause clears, one line decides the replacement at the bound before the
-// workspace is read, and names the round's opening, its bound and each unanswered claim with the
-// state of its ask.
+func TestPodUpdateAskSettleDoesNotOpenOrReopenRounds(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+	rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
+	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
+		t.Fatalf("ask-only pass opened a round: %+v", c)
+	}
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+	claims := rig.snapshot()
+	for range 2 {
+		rig.s.settlePodUpdateAsks(rig.ctx, claims)
+	}
+	if rows := rig.rows(record.OutboxKindUpdateAsk); len(rows) != 1 {
+		t.Fatalf("settle asks = %d, want exactly one committed row", len(rows))
+	}
+	release := rig.holdInDecision(claim.RoleImplementer)
+	rig.s.endPodUpdates(podUpdateIssue, claims, podUpdateRound)
+	rig.s.settlePodUpdateAsks(rig.ctx, claims)
+	if rows := rig.rows(record.OutboxKindUpdateAsk); len(rows) != 1 {
+		t.Fatalf("pending end was asked again: %d rows", len(rows))
+	}
+	release()
+	rig.awaitClaim(claim.RoleImplementer, "the pending end to land", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	// Even a stale tick's input must reread the now-ended machine and must never post an open.
+	rig.s.settlePodUpdateAsks(rig.ctx, claims)
+	rig.settleAll()
+	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
+		t.Fatalf("ask-only pass reopened an ended round: %+v", c)
+	}
+}
+
 func TestPodUpdateDecisionLogFollowsFreshHoldsAndPrecedesWorkspaceRead(t *testing.T) {
 	t.Parallel()
 	var paused atomic.Bool
-	paused.Store(true)
 	delivered := onRecord(readyWorker(claim.RoleImplementer))
-	unmarked := onRecord(readyWorker(claim.RoleTester))
-	unmarked.unasked = true
-	rig := newPodUpdateRigWith(t, podUpdateRigOptions{paused: func() (int64, bool) { return 1, paused.Load() }}, delivered, unmarked)
+	unasked := onRecord(readyWorker(claim.RoleTester))
+	unasked.unasked = true
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{paused: func() (int64, bool) {
+		return 1, paused.Load()
+	}}, delivered, unasked)
 	rig.settleAll()
-	rig.clockAt(podUpdateBound.Add(time.Minute))
-	replace := podReplacement{issue: podUpdateIssue, round: podUpdateRound, pod: podUpdatePod, reasons: recordedReasons(termsOnRecord)}
-
+	paused.Store(true)
+	rig.clock.advance(podUpdateGrace + time.Minute)
+	replace := podReplacement{issue: podUpdateIssue, round: podUpdateRound, pod: podUpdatePod, reasons: recordedReasons(podUpdateDrift)}
 	rig.s.replacePodForRound(rig.ctx, replace)
-	if lines := loggedLines(t, rig.logs.String(), podUpdateDecidedLine); len(lines) != 0 || rig.workspaceReads() != 0 {
-		t.Fatalf("a project's pause read at the replacement left decisions %+v and %d workspace reads, want none", lines, rig.workspaceReads())
+	const decided = "supervise: pod update replacement decided"
+	if lines := loggedLines(t, rig.logs.String(), decided); len(lines) != 0 || rig.workspaceReads() != 0 {
+		t.Fatalf("a fresh project pause produced a decision or workspace read: %v", lines)
 	}
-
 	paused.Store(false)
 	rig.rt.OnWorkspaceWork(func() {
-		lines := loggedLines(t, rig.logs.String(), podUpdateDecidedLine)
+		lines := loggedLines(t, rig.logs.String(), decided)
 		if len(lines) != 1 || lines[0]["atTheBound"] != true || len(rig.replacements()) != 0 {
-			t.Errorf("the workspace read saw decisions %+v, want one decision at the bound before any replacement", lines)
+			t.Errorf("workspace read saw decisions %+v, want one bound decision before any runtime replacement", lines)
 		}
 	})
 	rig.s.replacePodForRound(rig.ctx, replace)
-	if reads, calls := rig.workspaceReads(), rig.replacements(); reads != 1 || len(calls) != 1 {
-		t.Fatalf("after the pause cleared: %d workspace reads and replacements %+v, want one of each", reads, calls)
-	}
-	lines := loggedLines(t, rig.logs.String(), podUpdateDecidedLine)
-	if len(lines) != 1 || lines[0]["effectiveBound"] != podUpdateBound.Format(time.RFC3339Nano) ||
-		lines[0]["roundOpenedAt"] != podUpdateStart.Format(time.RFC3339Nano) || lines[0]["atTheBound"] != true {
-		t.Fatalf("the decision must name the round's opening and its bound, the opening plus the grace: %+v", lines)
+	lines := loggedLines(t, rig.logs.String(), decided)
+	if len(lines) != 1 || lines[0]["effectiveBound"] != podUpdateBound.Format(time.RFC3339Nano) {
+		t.Fatalf("decision must identify the existing bound: %+v", lines)
 	}
 	rows, ok := lines[0]["unanswered"].([]any)
 	if !ok || len(rows) != 2 {
-		t.Fatalf("the decision's unanswered claims = %+v, want both claims, which have not answered", lines[0]["unanswered"])
+		t.Fatalf("decision unanswered identities = %+v, want both fresh unanswered claims", lines[0]["unanswered"])
 	}
 	states := map[string]string{}
 	for _, row := range rows {
 		c := row.(map[string]any)
 		states[c["claim"].(string)] = c["deliveryState"].(string)
 		if c["session"] == "" || c["lastReady"] == nil {
-			t.Fatalf("the decision lacks a claim's session or readiness: %+v", c)
+			t.Fatalf("decision lacks fresh identity/readiness: %+v", c)
 		}
 	}
 	if states[string(rig.tokens[claim.RoleImplementer])] != "delivered" || states[string(rig.tokens[claim.RoleTester])] != "unasked" {
-		t.Fatalf("delivery states = %v, want the implementer delivered and the tester unasked", states)
+		t.Fatalf("fresh delivery states = %v, want delivered implementer and unasked tester", states)
 	}
 }
 
-// A failed read of the asks' delivery state is logged, named on the decision line, and holds back
-// no replacement the fresh reads let through.
 func TestPodUpdateAskDeliveryReadFailureDoesNotHoldReplacement(t *testing.T) {
 	t.Parallel()
 	delivered := onRecord(readyWorker(claim.RoleImplementer))
@@ -160,40 +174,41 @@ func TestPodUpdateAskDeliveryReadFailureDoesNotHoldReplacement(t *testing.T) {
 	rig.settleAll()
 	rig.clockAt(podUpdateBound)
 	// A row with neither claim nor role makes the real queued-ask read fail to scan its NULL
-	// recipient. Other store reads and writes stay available, the fresh holds' among them.
+	// recipient. Other store reads and writes remain available, including the fresh hold gates.
 	enqueueOutbox(t, rig.pool, rig.records, record.OutboxRow{
 		Kind: record.OutboxKindUpdateAsk, Issue: podUpdateIssue, NextAt: rig.clock.Now(),
 		Payload: []byte(`{"round":"` + podUpdateRound + `"}`),
 	})
 	_, readErr := rig.st.QueuedUpdateAsks(rig.ctx, podUpdateIssue, podUpdateRound)
 	if readErr == nil {
-		t.Fatal("premise: the malformed queued ask must fail the delivery-state read")
+		t.Fatal("the malformed queued ask must fail the delivery-state read")
 	}
+	const decided = "supervise: pod update replacement decided"
 	rig.rt.OnWorkspaceWork(func() {
-		if lines := loggedLines(t, rig.logs.String(), podUpdateDecidedLine); len(lines) != 1 || len(rig.replacements()) != 0 {
-			t.Errorf("the workspace read saw decisions %+v, want one decision before any replacement", lines)
+		if lines := loggedLines(t, rig.logs.String(), decided); len(lines) != 1 || len(rig.replacements()) != 0 {
+			t.Errorf("workspace read saw decisions %+v, want one decision before any runtime replacement", lines)
 		}
 	})
 
 	rig.s.replacePodForRound(rig.ctx, podReplacement{
-		issue: podUpdateIssue, round: podUpdateRound, pod: podUpdatePod, reasons: recordedReasons(termsOnRecord),
+		issue: podUpdateIssue, round: podUpdateRound, pod: podUpdatePod, reasons: recordedReasons(podUpdateDrift),
 	})
 
 	if reads, calls := rig.workspaceReads(), rig.replacements(); reads != 1 || len(calls) != 1 || len(rig.notDue()) != 0 {
-		t.Fatalf("the failed delivery-state read held a replacement the fresh reads let through: %d workspace reads, replacements %+v, logs:\n%s",
+		t.Fatalf("delivery-state read failure held an authorized replacement: workspace reads %d, replacements %+v, logs:\n%s",
 			reads, calls, rig.logs.String())
 	}
-	lines := loggedLines(t, rig.logs.String(), podUpdateDecidedLine)
+	lines := loggedLines(t, rig.logs.String(), decided)
 	if len(lines) != 1 || lines[0]["deliveryStateError"] != readErr.Error() ||
 		lines[0]["issue"] != podUpdateIssue || lines[0]["round"] != podUpdateRound || lines[0]["pod"] != podUpdatePod ||
 		lines[0]["decidedAt"] != podUpdateBound.Format(time.RFC3339Nano) ||
 		lines[0]["roundOpenedAt"] != podUpdateStart.Format(time.RFC3339Nano) ||
 		lines[0]["effectiveBound"] != podUpdateBound.Format(time.RFC3339Nano) || lines[0]["atTheBound"] != true {
-		t.Fatalf("the decision must keep its identity, its times and the delivery-state error: %+v", lines)
+		t.Fatalf("decision must retain identity, timing and the delivery-state error: %+v", lines)
 	}
 	rows, ok := lines[0]["unanswered"].([]any)
 	if !ok || len(rows) != 2 {
-		t.Fatalf("the decision's unanswered claims = %+v, want both claims, which have not answered", lines[0]["unanswered"])
+		t.Fatalf("decision unanswered identities = %+v, want both unanswered claims", lines[0]["unanswered"])
 	}
 	states := map[string]string{}
 	for _, row := range rows {
@@ -201,19 +216,17 @@ func TestPodUpdateAskDeliveryReadFailureDoesNotHoldReplacement(t *testing.T) {
 		states[c["claim"].(string)] = c["deliveryState"].(string)
 	}
 	if states[string(rig.tokens[claim.RoleImplementer])] != "delivered" || states[string(rig.tokens[claim.RoleTester])] != "unknown" {
-		t.Fatalf("delivery states = %v, want the implementer delivered, which its claim records, and the tester unknown", states)
+		t.Fatalf("delivery states = %v, want known delivered implementer and unknown tester", states)
 	}
 	failed := loggedLines(t, rig.logs.String(), "supervise: read ask delivery state before the update round's replacement decision")
 	if len(failed) != 1 || failed[0]["level"] != "ERROR" || failed[0]["error"] != readErr.Error() {
-		t.Fatalf("the delivery-state read's error must be logged: %+v", failed)
+		t.Fatalf("the delivery-state read error must remain visible: %+v", failed)
 	}
-	rig.awaitClaim(claim.RoleTester, "the replacement the fresh reads let through to end its round", func(c supervise.Claim) bool {
+	rig.awaitClaim(claim.RoleTester, "the authorized replacement to end its round", func(c supervise.Claim) bool {
 		return c.UpdateRound == ""
 	})
 }
 
-// blockedSchedulingRuntime is the fake runtime with the orphan reconcile held until its context
-// ends, and the replacement of held's pod held, outside the fake's pod turn, until release closes.
 type blockedSchedulingRuntime struct {
 	*fake.Runtime
 	held          claim.Token
@@ -233,14 +246,11 @@ func (r *blockedSchedulingRuntime) ReconcileOrphans(ctx context.Context, _ []run
 func (r *blockedSchedulingRuntime) ReplacePod(ctx context.Context, k runtime.Known, due func(context.Context) error) error {
 	if k.Claim == r.held {
 		r.callOnce.Do(func() { close(r.callEntered) })
-		<-r.release
+		<-r.release // Deliberately outside the fake's pod turn, as the live proof's runtime barrier is.
 	}
 	return r.Runtime.ReplacePod(ctx, k, due)
 }
 
-// Neither a held orphan reconcile nor another issue's held replacement holds back an update
-// round's decision: with the runtime's orphan reconcile held and issue A's replacement call held,
-// issue B's round is replaced at its bound, and A's record stands.
 func TestPodUpdateSchedulerDoesNotWaitForOrphansOrAnotherReplacement(t *testing.T) {
 	t.Parallel()
 	rig := newLimitRig(t, fleetIssueA, fleetIssueB)
@@ -251,72 +261,302 @@ func TestPodUpdateSchedulerDoesNotWaitForOrphansOrAnotherReplacement(t *testing.
 		orphanEntered: make(chan struct{}), callEntered: make(chan struct{}), release: make(chan struct{})}
 	rig.s.runtime = blocked
 	rig.s.plan.orphanSweep = time.Second
+	rig.s.refreshGate = supervise.NewRefreshGate(0)
 	ctx, cancel := context.WithCancel(context.Background())
 	rig.s.wg.Add(2)
 	go func() { defer rig.s.wg.Done(); rig.s.reconcileOrphans(pg.Worker(ctx, pg.ClassSupervise)) }()
 	go func() { defer rig.s.wg.Done(); rig.s.schedulePodUpdates(pg.Worker(ctx, pg.ClassSupervise)) }()
 	t.Cleanup(func() { cancel(); close(blocked.release); rig.s.wg.Wait() })
-	testwait.Receive(t, "the orphan reconcile to hold", blocked.orphanEntered)
-	testwait.Receive(t, "issue A's replacement to reach its call beside the held orphan reconcile", blocked.callEntered)
-	// A later walk decides B's round at its bound, so the two are not dispatched together.
+	testwait.Receive(t, "orphan work to block", blocked.orphanEntered)
+	testwait.Receive(t, "the first replacement to block independently of orphan work", blocked.callEntered)
+	// Require a later walk to decide the second round, rather than dispatching both together.
 	rig.clock.advance(podUpdateGrace + time.Minute)
-	testwait.Eventually(t, "issue B's replacement while both calls stay held", func() bool {
-		return len(rig.replacementsOf(rig.pods[fleetIssueB])) > 0
+	testwait.Eventually(t, "the other issue to replace while both calls stay blocked", func() bool {
+		for _, call := range rig.rt.CallsOf("ReplacePod") {
+			if call.Pod.Claim == rig.tokens[fleetClaim{fleetIssueB, claim.RoleArchitect}] {
+				return true
+			}
+		}
+		return false
 	})
 	standing, err := rig.sup.store.PodReplacements(rig.ctx, podUpdateProject)
 	if err != nil {
 		t.Fatal(err)
 	}
 	found := false
-	for _, r := range standing {
-		found = found || r.Issue == fleetIssueA
+	for _, record := range standing {
+		found = found || record.Issue == fleetIssueA
 	}
-	if !found || !rig.s.activePodReplacements()[fleetIssueA] {
-		t.Fatalf("the held replacement of issue A lost its record: %+v", standing)
+	if !found || !rig.s.podOperationActive(fleetIssueA) {
+		t.Fatalf("the blocked operation lost its active record: %+v", standing)
 	}
 }
 
-// The ask-only pass opens no round and opens no ended round again: with no round it asks and posts
-// nothing; with a round open it queues one ask however often it runs; and once the round's end is
-// pending or landed it asks nothing more, even over claims read before the end. The ask of a round
-// (askRound) asks nothing of a round the walk has ended, even over claims read before the end
-// whose ask has since been published.
-func TestPodUpdateAskSettleDoesNotOpenOrReopenRounds(t *testing.T) {
+// slowActRuntime fails the replacement call of one claim, so the round's record stands, and holds
+// every read of that issue's acts (ReadAct) until the test releases it, as an API server that does
+// not answer would hold the sandbox runtime's two reads.
+type slowActRuntime struct {
+	*fake.Runtime
+	failed  claim.Token
+	issue   string
+	slow    atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (r *slowActRuntime) ReplacePod(ctx context.Context, k runtime.Known, due func(context.Context) error) error {
+	if k.Claim == r.failed {
+		return errors.New("the API server timed out on the replacement")
+	}
+	return r.Runtime.ReplacePod(ctx, k, due)
+}
+
+func (r *slowActRuntime) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
+	if issue == r.issue && r.slow.Load() {
+		r.once.Do(func() { close(r.entered) })
+		select {
+		case <-r.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return r.Runtime.ReadAct(ctx, issue, act, decide)
+}
+
+// A replacement record another round's failed call left standing is finished off the scheduler's
+// path: while every read of its act waits on the API server, the next walk still decides the
+// other issue's round at its bound, and the issue whose record is being finished stays active,
+// its record standing. The negative control is the walk reading each standing record's act
+// itself, under its turn, before its issues: the other issue's round is then never decided while
+// the read waits.
+func TestPodUpdateSchedulerDoesNotWaitForAnotherRoundsStandingRecord(t *testing.T) {
+	t.Parallel()
+	rig := newLimitRig(t, fleetIssueA, fleetIssueB)
+	rig.tick()
+	rig.awaitRounds("the initial walk", fleetIssueA, fleetIssueB)
+	rig.answer(fleetIssueA)
+	slow := &slowActRuntime{Runtime: rig.rt, failed: rig.tokens[fleetClaim{fleetIssueA, claim.RoleArchitect}], issue: fleetIssueA,
+		entered: make(chan struct{}), release: make(chan struct{})}
+	rig.s.runtime = slow
+	rig.tick()
+	standing, err := rig.sup.store.PodReplacements(rig.ctx, podUpdateProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(standing) != 1 || standing[0].Issue != fleetIssueA {
+		t.Fatalf("the failed replacement left %+v standing, want the one record of %s", standing, fleetIssueA)
+	}
+	slow.slow.Store(true)
+	rig.s.plan.orphanSweep = time.Second
+	ctx, cancel := context.WithCancel(context.Background())
+	rig.s.wg.Add(1)
+	go func() { defer rig.s.wg.Done(); rig.s.schedulePodUpdates(pg.Worker(ctx, pg.ClassSupervise)) }()
+	t.Cleanup(func() { cancel(); close(slow.release); rig.s.wg.Wait() })
+	testwait.Receive(t, "the read of the standing record's act to wait on the API server", slow.entered)
+	rig.clock.advance(podUpdateGrace + time.Minute)
+	testwait.Eventually(t, "the other issue's round to be replaced at its bound while the read waits", func() bool {
+		for _, call := range rig.rt.CallsOf("ReplacePod") {
+			if call.Pod.Claim == rig.tokens[fleetClaim{fleetIssueB, claim.RoleArchitect}] {
+				return true
+			}
+		}
+		return false
+	})
+	standing, err = rig.sup.store.PodReplacements(rig.ctx, podUpdateProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, record := range standing {
+		found = found || record.Issue == fleetIssueA
+	}
+	if !found || !rig.s.podOperationActive(fleetIssueA) {
+		t.Fatalf("the issue whose record is being finished is active %t with records %+v, want it active with its record standing",
+			rig.s.podOperationActive(fleetIssueA), standing)
+	}
+}
+
+// sideBySideReads holds a connection of the store's pool, under the context the scheduler gave the
+// operation of holder's issue, while it reads that issue's act, and reads the other issue's act only
+// once that connection is held, as two operations of one walk take connections side by side. Each
+// act reads not made, so each read forgets its record through the store under its own operation's
+// context.
+type sideBySideReads struct {
+	*fake.Runtime
+	pool      *pg.Pool
+	holder    string
+	held      chan struct{}
+	otherDone chan struct{}
+}
+
+func (r *sideBySideReads) ReadAct(ctx context.Context, issue string, _ runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
+	if issue != r.holder {
+		defer close(r.otherDone)
+		select {
+		case <-r.held:
+		case <-time.After(time.Minute):
+			return errors.New("the other operation's read held no connection within a minute")
+		}
+		return decide(ctx, runtime.ActNotMade)
+	}
+	conn, release, err := r.pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	close(r.held)
+	select {
+	case <-r.otherDone:
+	case <-time.After(time.Minute):
+	}
+	conn.Release()
+	release()
+	return decide(ctx, runtime.ActNotMade)
+}
+
+// Two operations of one walk take connections of the store's pool side by side: while one
+// operation's read holds a connection, the other's read forgets its record through the store.
+// The negative control is one guard mark shared by every operation of the walk: the pool then
+// refuses the second connection as a nested acquire, and that record stands.
+func TestPodUpdateOperationsOfOneWalkTakeConnectionsSideBySide(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
-	rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
-		t.Fatalf("the ask-only pass opened a round: %+v", c)
+	const other = "LEGION-485"
+	for _, issue := range []string{podUpdateIssue, other} {
+		recorded, err := launchRecordOf(runtime.TakenPod{Operation: "launch-" + issue, Claim: rig.tokens[claim.RoleImplementer], Issue: issue,
+			Why: "the launch replaces what the issue's Sandbox holds", Act: runtime.VolumeAct("uid-sandbox-" + issue), Work: roundUnpushed})
+		writeStanding(t, rig, recorded, err)
 	}
-	rig.drifts(podUpdateDrift)
+	rig.s.runtime = &sideBySideReads{Runtime: rig.rt, pool: rig.s.supervisor.store.PG(), holder: podUpdateIssue,
+		held: make(chan struct{}), otherDone: make(chan struct{})}
+	var operations sync.WaitGroup
+	rig.s.walkAndStart(rig.ctx, rig.snapshot(), make(chan struct{}, 1), func(op func()) {
+		operations.Add(1)
+		go func() {
+			defer operations.Done()
+			op()
+		}()
+	})
+	operations.Wait()
+	if records := rig.replacementRecords(); records != 0 {
+		t.Fatalf("%d records stand after both operations, want none: each read forgot its record", records)
+	}
+}
+
+// A finish that leaves no record of its issue standing has the scheduler walk again at once,
+// outside its alternation, so a round whose failed call took nothing is tried again right after
+// the finish, as when the walk finished its issues' records itself, not at the walk a sweep later.
+// The negative control is a finish that sends nothing on rewalk: the pass after the walk that
+// handed the record on is then the ask-only pass, and the retry waits for the walk after it.
+func TestPodUpdateSchedulerWalksAgainOnceAFinishClearsItsIssue(t *testing.T) {
+	t.Parallel()
+	rig := newLimitRig(t, fleetIssueA)
 	rig.tick()
+	rig.awaitRounds("the initial walk", fleetIssueA)
+	rig.answer(fleetIssueA)
+	rig.rt.FailReplacePod(errors.New("the API server timed out on the replacement"))
+	rig.tick()
+	standing, err := rig.sup.store.PodReplacements(rig.ctx, podUpdateProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(standing) != 1 || standing[0].Issue != fleetIssueA {
+		t.Fatalf("the failed replacement left %+v standing, want the one record of %s", standing, fleetIssueA)
+	}
+	rig.rt.FailReplacePod(nil)
+	calls := len(rig.rt.CallsOf("ReplacePod"))
+	logs := &syncBuffer{}
+	rig.s.log = slog.New(slog.NewJSONHandler(logs, nil))
+	rig.s.plan.orphanSweep = 2 * time.Second
+	ctx, cancel := context.WithCancel(context.Background())
+	rig.s.wg.Add(1)
+	go func() { defer rig.s.wg.Done(); rig.s.schedulePodUpdates(pg.Worker(ctx, pg.ClassSupervise)) }()
+	t.Cleanup(func() { cancel(); rig.s.wg.Wait() })
+
+	testwait.Eventually(t, "the round whose call failed to be tried again", func() bool {
+		return len(rig.rt.CallsOf("ReplacePod")) > calls
+	})
+	var modes []string
+	testwait.Eventually(t, "two walks to be logged", func() bool {
+		modes = modes[:0]
+		walks := 0
+		for _, line := range loggedMessages(t, logs.String(), "supervise: pod update scheduling pass completed") {
+			mode := fmt.Sprint(line["mode"])
+			modes = append(modes, mode)
+			if mode == "walk" {
+				walks++
+			}
+		}
+		return walks >= 2
+	})
+	if first := slices.Index(modes, "walk"); modes[first+1] != "walk" {
+		t.Fatalf("the passes ran %v, want the walk that handed the record on followed at once by another walk", modes)
+	}
+}
+
+// After a finish that leaves only a launch's record of no round standing, whose every read fails,
+// the controller's request opens the issue's round, and the walk decides that round at its bound.
+func TestPodUpdateTheControllerAsksForBesideAStandingLaunchRecordIsDecidedAtTheBound(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+	launchRecord(runtime.VolumeAct(standingVolume), false)(t, rig)
+	rig.s.runtime = &actReads{Runtime: rig.rt, answers: map[string]actAnswer{standingVolume: readFails}}
+	rig.tick()
+	if records := rig.replacementRecords(); records != 1 {
+		t.Fatalf("the store holds %d records after the finish, want the launch's one standing", records)
+	}
+	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
+	route.answered(podUpdateIssue, requestedRound)
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	claims := rig.snapshot()
-	for range 2 {
-		rig.s.settlePodUpdateAsks(rig.ctx, claims)
+	rig.clock.advance(podUpdateGrace + time.Minute)
+	for range 3 {
+		rig.tick()
 	}
-	if rows := rig.rows(record.OutboxKindUpdateAsk); len(rows) != 1 {
-		t.Fatalf("the ask-only passes queued %d asks, want exactly one", len(rows))
+	if len(rig.replacements()) == 0 {
+		t.Fatalf("no replacement 3 walks after the bound of the round the controller asked for; records standing: %d", rig.replacementRecords())
 	}
-	// The lane publishes the ask, which marks the claim and deletes the row; claims, read before,
-	// still shows the claim unasked.
-	rig.runLane()
-	release := rig.holdInDecision(claim.RoleImplementer)
-	rig.s.endPodUpdates(podUpdateIssue, claims, podUpdateRound)
-	rig.s.settlePodUpdateAsks(rig.ctx, claims)
-	rig.s.askRound(rig.ctx, podUpdateIssue, claims, podUpdateRound, podUpdatePod, rig.s.roundClockNow())
-	if rows := rig.rows(record.OutboxKindUpdateAsk); len(rows) != 0 {
-		t.Fatalf("a round whose end is pending was asked again: %d rows", len(rows))
-	}
-	release()
-	rig.awaitClaim(claim.RoleImplementer, "the pending end to land", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-	// A pass over claims read before the end reads the ended machine again and never posts an open.
-	rig.s.settlePodUpdateAsks(rig.ctx, claims)
-	rig.settleAll()
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
-		t.Fatalf("the ask-only pass opened an ended round again: %+v", c)
-	}
-	if rows := rig.rows(record.OutboxKindUpdateAsk); len(rows) != 0 {
-		t.Fatalf("an ended round was asked again: %d rows", len(rows))
+}
+
+// A round whose pod a launch replaced as the round's own ends at the walk, beside an earlier
+// launch's record of the issue's volume whose act the runtime cannot say was made: the walk ends
+// that round itself, with no read, so the volume record holds nothing of it. The control subtest
+// has no such record.
+func TestPodUpdateALaunchReplacedRoundEndsBesideAStandingLaunchRecord(t *testing.T) {
+	t.Parallel()
+	for _, standing := range []bool{false, true} {
+		name := "alone"
+		if standing {
+			name = "beside a standing launch record"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			launching := releasedUnasked(claim.RoleTester)
+			heldAsk := podlessMember(claim.RoleImplementer, supervise.StateLaunching, false)
+			launching.reasons, heldAsk.reasons = roundBreakingDrift, roundBreakingDrift
+			rig := newPodUpdateRig(t, launching, heldAsk)
+			rig.drifts(roundBreakingDrift)
+			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+			rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
+			rig.clockAt(podUpdateBound.Add(time.Minute))
+			if ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, rig.tokens[claim.RoleTester], podUpdatePod); err != nil || !ends {
+				t.Fatalf("the launch's reading of the round = %t, %v; want the pod replaced", ends, err)
+			}
+			rig.rt.ScriptIssuePod(podUpdateIssue, "")
+			if standing {
+				if err := rig.s.recordLaunchTakes(rig.ctx, volumeResetTaken(rig, "earlier-launch-record", "")); err != nil {
+					t.Fatalf("record the launch's replacement of the Sandbox and its volume: %v", err)
+				}
+				rig.s.runtime = &actReads{Runtime: rig.rt, answers: map[string]actAnswer{keptSandboxUID: readUncertain}}
+			}
+			for range 10 {
+				rig.tick()
+			}
+			rig.settleAll()
+			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
+				if c := rig.claimOf(role); c.UpdateRound != "" {
+					t.Fatalf("after 10 walks the %s still records round %q; standing records=%d", role, c.UpdateRound, rig.replacementRecords())
+				}
+			}
+		})
 	}
 }

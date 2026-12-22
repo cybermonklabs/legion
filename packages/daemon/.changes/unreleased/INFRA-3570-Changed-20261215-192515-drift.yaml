@@ -14,13 +14,9 @@ body: |-
   `pod_update_rounds_per_minute` allows, which it shares with the update rounds the sweep opens.
   Other drift that drains still waits for the pod to be next made.
 
-  A worker's silence is judged at one deadline for each claim between turns, in place of a read of
-  every claim each minute: a write of the claim, a report of its session, or the clearing of its
-  issue's wait mark sets its deadline due at once, and one timer wakes at the earliest. A fact the
-  store refused, or that its handler left unspent, is tried again one minute on, as it was under
-  the minute sweep. The silence sweep still judges the worker of each open step of an issue,
-  whatever phase the issue's record names, and an architect silent over an open acceptance of any
-  task of its plan is told that acceptance again, each acceptance judged by its own run.
+  The silence sweep judges the worker of each open step of an issue, whatever phase the issue's
+  record names, and an architect silent over an open acceptance of any task of its plan is told
+  that acceptance again, each acceptance judged by its own run.
 time: 2026-12-15T19:25:15Z
 custom:
   Issue: INFRA-3570

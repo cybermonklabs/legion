@@ -45,17 +45,16 @@ func (r *lockReadingRunner) Run(ctx context.Context, command Command) (Result, e
 	return r.recordingRunner.Run(ctx, command)
 }
 
-// isCheckout is the one command that writes a workspace's checkout (finishCheckout): `jj sparse
-// set --clear --add .git` in the issue's own, and `jj sparse reset` in a session's copy, each of
-// which `jj workspace add --sparse-patterns empty` registered with no files.
+// isCheckout is the one command that writes an issue's own working copy: `jj sparse reset` in the
+// workspace, which `jj workspace add --sparse-patterns empty` registered with no files.
 func isCheckout(argv []string) bool {
-	return commandWith(argv, "jj", "sparse", "reset") || commandWith(argv, "jj", "sparse", "set", "--clear", "--add", noFilePattern)
+	return len(argv) > 2 && argv[0] == "jj" && argv[1] == "sparse" && argv[2] == "reset"
 }
 
 // Every command provisioning runs on the repository's shared clone runs under the request's
 // StoreLock — its clone, fetch, bookmark reads and writes, the workspace's registration (`jj
 // workspace add`, which writes no file of it), git worktree bookkeeping and configuration — and the
-// lock is let go only while the checkout (isCheckout) writes the issue's own workspace, which of the
+// lock is let go only while `jj sparse reset` writes the issue's own working copy, which of the
 // steps whose time follows the repository's size is the one that writes nothing of the clone's, so
 // the checkouts of several issues can run side by side while nothing else of the clone ever does.
 // Provision returns with the lock released, on the first workspace of a clone, on another issue's,
@@ -99,8 +98,9 @@ func TestProvisionHoldsTheStoreLockForEverythingButTheCheckout(t *testing.T) {
 	}
 }
 
-// A workspace whose checkout never finished — registered with no sparse pattern, the daemon stopped
-// before the checkout set one — is checked out by the next provision, which finds the directory.
+// A workspace whose checkout never finished — registered with no files, the daemon stopped before
+// `jj sparse reset` wrote them — gets its files from the next provision, which finds the directory
+// and would otherwise leave the pane an empty working copy.
 func TestProvisionFinishesACheckoutThatNeverRan(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -117,15 +117,15 @@ func TestProvisionFinishesACheckoutThatNeverRan(t *testing.T) {
 	if _, err := Provision(context.Background(), run, req); err != nil {
 		t.Fatalf("Provision of the half-made workspace: %v", err)
 	}
-	if listed := strings.TrimSpace(runSetup(t, first.Dir, "jj", "sparse", "list", "-R", first.Dir)); listed != noFilePattern {
-		t.Errorf("the workspace's sparse patterns are %q after the next provision, want %q alone", listed, noFilePattern)
+	if listed := strings.TrimSpace(runSetup(t, first.Dir, "jj", "sparse", "list", "-R", first.Dir)); listed != "." {
+		t.Errorf("the workspace's sparse patterns are %q after the next provision, want the whole tree (.)", listed)
 	}
-	if whole, err := CheckedOut(context.Background(), run, first); err != nil || !whole {
-		t.Errorf("CheckedOut after the next provision = %t, %v; want true", whole, err)
+	if _, err := os.Stat(filepath.Join(first.Dir, "kept.txt")); err != nil {
+		t.Errorf("the workspace's files are not back: %v", err)
 	}
 }
 
-// failingCheckoutRunner fails the first checkout (isCheckout) it is asked to run, as a jj
+// failingCheckoutRunner fails the first checkout (`jj sparse reset`) it is asked to run, as a jj
 // error, a full disk or a daemon stopped mid-checkout does, and runs every other command.
 type failingCheckoutRunner struct {
 	*recordingRunner
@@ -166,8 +166,8 @@ func TestTheProvisionAfterAFailedCheckoutFinishesIt(t *testing.T) {
 	if whole, err := CheckedOut(context.Background(), run, working); err != nil || !whole {
 		t.Errorf("CheckedOut after the next provision = %t, %v; want true", whole, err)
 	}
-	if files := runSetup(t, working.Dir, "jj", "file", "list", "-R", working.Dir); !strings.Contains(files, "kept.txt") {
-		t.Errorf("the workspace's commit lists %q after the next provision, want kept.txt", files)
+	if _, err := os.Stat(filepath.Join(working.Dir, "kept.txt")); err != nil {
+		t.Errorf("the workspace's files are not there after the next provision: %v", err)
 	}
 }
 

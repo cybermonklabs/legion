@@ -281,7 +281,7 @@ var transportEnvironment = []string{"GIT_ALLOW_PROTOCOL=https"}
 type execRunner struct {
 	// start starts each command (procgroup.Starter, never nil), which every caller names: the
 	// daemon's and `legion workspace-init`'s is procgroup.NoReaper, and a shim's is its own guard's
-	// (internal/shim's openWorkspace), which holds the child out of the reaper of the shim's orphans.
+	// (internal/shim's adoptionDir), which holds the child out of the reaper of the shim's orphans.
 	// This package names none itself, so the start that reaps nothing never flows into a shim's
 	// program (internal/startwalk, which is not told one caller of a function from another).
 	start   procgroup.Starter
@@ -1138,6 +1138,18 @@ func configureCloneReads(ctx context.Context, run Runner, cloneDir string) error
 // from starting automatic maintenance in an issue pod's shared clone. The launcher packs its refs.
 func configureIssueCloneMaintenance(ctx context.Context, run Runner, cloneDir string) error {
 	return replaceCloneConfig(ctx, run, cloneDir, noAutoMaintenance)
+}
+
+// UseWatchman makes watchman jj's file monitor for every workspace of an issue pod's shared clone
+// (`fsmonitor.backend`, in the repository's configuration, which jj keeps in the config home every
+// role's own is copied from), so a role's jj reads which files changed from the watchman the pod's
+// launcher runs rather than the metadata of every file of the tree. It is the last jj command of the
+// pod's provision: provisioning has no watchman to ask, and a jj of its own told the setting would
+// start one or fail to. A role's jj that finds no watchman at the socket it is told walks the tree,
+// as it does without the setting.
+func UseWatchman(ctx context.Context, run Runner, cloneDir string) error {
+	_, err := runCheckedOnClone(ctx, run, cloneDir, "config", "set", "--repo", "fsmonitor.backend", "watchman")
+	return err
 }
 
 // replaceCloneConfig sets each of pairs in the shared clone's own configuration, in order, with

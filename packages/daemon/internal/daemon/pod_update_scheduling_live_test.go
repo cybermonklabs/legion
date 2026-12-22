@@ -87,9 +87,16 @@ type schedulingPlan struct {
 
 type schedulingTokens struct{ *workflowTokenRecorder }
 
-func (schedulingTokens) ReadToken(ctx context.Context, app appauth.AppRole, owner string, repositories []string) (appauth.Lease, error) {
-	return (outboxTokens{}).ReadToken(ctx, app, owner, repositories)
+func (schedulingTokens) ReadToken(ctx context.Context, app appauth.AppRole, owner string) (appauth.Lease, error) {
+	return (outboxTokens{}).ReadToken(ctx, app, owner)
 }
+
+// schedulingBroker puts the daemon on dispatch_token_broker over the run's kind broker: it edits
+// the legion.yaml at path before the load and answers the wrapper of the Dispatch stand-in. Only a
+// tree whose daemon refuses dispatch_url on the shared bearer sets it
+// (pod_update_scheduling_broker_test.go); a historical control's daemon boots on that bearer, and
+// its tree has no broker stand-in, so the script copies that file into no control's tree.
+var schedulingBroker func(t *testing.T, path string) func(http.Handler) http.Handler
 
 func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim.Role) *schedulingRig {
 	t.Helper()
@@ -125,6 +132,10 @@ func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim
 	if err := os.WriteFile(path, []byte(strings.Replace(string(written), bindLine, "\nbind: 0.0.0.0\n", 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	board := func(h http.Handler) http.Handler { return h }
+	if schedulingBroker != nil {
+		board = schedulingBroker(t, path)
+	}
 	cfg, err := config.LoadForValidation(path, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -136,6 +147,9 @@ func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim
 	cfg.ControllerLaunch = config.ControllerLaunchOperator
 	cfg.PodUpdateGrace = schedulingGrace
 	cfg.WorkerWakesPerMinute = 0
+	if os.Getenv("LEGION_E2E_CASE") == "pause" {
+		cfg.WorkerWakesPerMinute = 1
+	}
 	cfg.ControllerWakeInterval = time.Hour
 	cfg.NatsURLs = []string{workflowNATS(t)}
 	cfg.LeakCheck, err = liveLeakCheckSetting()
@@ -145,8 +159,10 @@ func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim
 	if err := os.WriteFile(cfg.OperatorTokenFile, []byte(testOperatorToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(workflowDispatchToken+"\n"), 0o600); err != nil {
-		t.Fatal(err)
+	if cfg.DispatchTokenFile != "" {
+		if err := os.WriteFile(cfg.DispatchTokenFile, []byte(workflowDispatchToken+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	r.project, err = claim.ProjectToken(cfg.Project)
 	if err != nil {
@@ -155,7 +171,7 @@ func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim
 	r.board = newLiveDispatch(t, cfg.Project)
 	// This board's shared default repository is not cloned: translate its wire value to the
 	// same small public repository all the kind proof's actual pods provision.
-	boardServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	boardServer := httptest.NewServer(board(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		recorder := httptest.NewRecorder()
 		r.board.ServeHTTP(recorder, req)
 		for key, values := range recorder.Header() {
@@ -163,7 +179,7 @@ func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim
 		}
 		w.WriteHeader(recorder.Code)
 		_, _ = w.Write(bytes.ReplaceAll(recorder.Body.Bytes(), []byte(liveRepo), []byte(schedulingRepository.String())))
-	}))
+	})))
 	t.Cleanup(boardServer.Close)
 	cfg.DispatchURL = boardServer.URL
 	r.control = r.serve(http.HandlerFunc(r.serveControl))
@@ -491,10 +507,6 @@ func (r *schedulingRig) action(token claim.Token, verb string) {
 		r.t.Fatalf("%s %s: %d %s", verb, token, status, body)
 	}
 }
-
-// stop is the operator's stop of token's claim (`POST /legion/v1/operator/claims/{token}/stop`),
-// which ends its process and leaves the claim queued with its session kept: the state a claim
-// whose session ended is in, which a round passes over (supervise.Claim.PassedOverByRound).
 func (r *schedulingRig) stop(token claim.Token) {
 	r.action(token, "stop")
 	if !r.until(time.Now().Add(2*time.Minute), func() bool { return r.stored(token).State == supervise.StateQueued }) {
@@ -502,9 +514,6 @@ func (r *schedulingRig) stop(token claim.Token) {
 	}
 }
 
-// start launches token's queued claim through its machine's own spawn (supervise.RequestSpawn),
-// as a workflow start or the operator's retry does, on its kept session: the start that brings a
-// queued claim into its issue's pod. Exempt keeps the wake pacing from holding it.
 func (r *schedulingRig) start(token claim.Token) {
 	machine, ok := r.sup.Machine(token)
 	if !ok {
@@ -584,7 +593,7 @@ func (r *schedulingRig) logLines(message, round string) []map[string]any {
 	}
 	return found
 }
-func lineTime(line map[string]any, key string) (time.Time, bool) {
+func schedulingLineTime(line map[string]any, key string) (time.Time, bool) {
 	s, ok := line[key].(string)
 	if !ok {
 		return time.Time{}, false
@@ -641,9 +650,9 @@ func (r *schedulingRig) checkAsk(row map[string]any, waitBy time.Time) {
 			if line["claim"] != string(token) {
 				continue
 			}
-			loggedAt, dated := lineTime(line, "enqueuedAt")
-			opened, openOK := lineTime(line, "roundOpenedAt")
-			ready, readyOK := lineTime(line, "lastReady")
+			loggedAt, dated := schedulingLineTime(line, "enqueuedAt")
+			opened, openOK := schedulingLineTime(line, "roundOpenedAt")
+			ready, readyOK := schedulingLineTime(line, "lastReady")
 			r.require("enqueue-fields/"+string(token), line["issue"] == issue && line["pod"] == row["pod"] && line["role"] == string(role) && line["session"] == row["session"] && dated && openOK && readyOK &&
 				sameSchedulingTime(opened, row["openedAt"].(time.Time)) && sameSchedulingTime(ready, row["lastReady"].(time.Time)) && loggedAt.Sub(at).Abs() <= 2*time.Second,
 				"enqueue identity/times must match independent snapshot and committed row")
@@ -654,16 +663,36 @@ func (r *schedulingRig) checkAsk(row map[string]any, waitBy time.Time) {
 	}
 	r.require("enqueue-log/"+string(token), len(enqueues) == 1, "one matching structured production enqueue line required")
 	row["enqueues"] = enqueues
+	// A publication is this claim's ask when its key names one of the claim's ask rows, whatever
+	// its topic: every daemon this proof builds keys an ask's publication with its row's id last
+	// (record.OutboxKey or record.UpdateAskKey). So an ask sent to another topic is listed here,
+	// and the report counts it as a wrong topic.
+	asks := map[string]bool{}
+	for _, written := range rows {
+		asks[written["rowId"].(string)] = true
+	}
+	topic := notify.RoleTopicPrefix + string(token)
 	var pubs []map[string]any
+	correct := 0
 	r.mu.Lock()
 	for _, pub := range r.publications {
-		if pub["topic"] == notify.RoleTopicPrefix+string(token) && (strings.Contains(pub["message"].(string), round) || strings.Contains(pub["payload"].(string), round)) {
-			pubs = append(pubs, map[string]any{"topic": pub["topic"], "at": pub["at"], "round": round})
+		key, _ := pub["dedupeKey"].(string)
+		if !asks[key[strings.LastIndex(key, ":")+1:]] {
+			continue
 		}
+		published := ""
+		if strings.Contains(pub["message"].(string), round) || strings.Contains(pub["payload"].(string), round) {
+			published = round
+		}
+		if pub["topic"] == topic && published == round {
+			correct++
+		}
+		pubs = append(pubs, map[string]any{"topic": pub["topic"], "at": pub["at"], "round": published})
 	}
 	r.mu.Unlock()
 	row["publications"] = pubs
-	r.require("publication/"+string(token), len(pubs) == 1, "one ask publication to the correct role topic and round required")
+	r.require("publication/"+string(token), len(pubs) == 1 && correct == 1,
+		fmt.Sprintf("one ask publication, to the correct role topic and round, required; got %d, %d of them to that topic and round", len(pubs), correct))
 }
 func (r *schedulingRig) settled(issue string, round string, unanswered claim.Token) bool {
 	count := 0
@@ -697,9 +726,9 @@ func (r *schedulingRig) decide(row map[string]any, earliest, deadline time.Time)
 	row["decisions"] = lines
 	r.require("decision/"+row["issue"].(string), len(lines) > 0, "no scheduling decision by "+deadline.Format(time.RFC3339Nano))
 	for _, line := range lines {
-		at, ok := lineTime(line, "decidedAt")
-		bound, boundOK := lineTime(line, "effectiveBound")
-		opened, openedOK := lineTime(line, "roundOpenedAt")
+		at, ok := schedulingLineTime(line, "decidedAt")
+		bound, boundOK := schedulingLineTime(line, "effectiveBound")
+		opened, openedOK := schedulingLineTime(line, "roundOpenedAt")
 		r.require("decision-time/"+round, ok && boundOK && openedOK && sameSchedulingTime(opened, row["openedAt"].(time.Time)) &&
 			sameSchedulingTime(bound, row["effectiveBound"].(time.Time)) && !at.Before(earliest) && !at.After(deadline),
 			"decision must carry its own time, opening and the independent effective bound")
@@ -724,6 +753,7 @@ func (r *schedulingRig) finish() {
 		fmt.Printf("CLAIM-TIMES %s\n", encoded)
 	}
 	for _, row := range r.rounds {
+		r.fillRound(row)
 		encoded, _ := json.Marshal(row)
 		fmt.Printf("DECISION-TIMES %s\n", encoded)
 	}
@@ -757,6 +787,75 @@ func (r *schedulingRig) finish() {
 	for _, failure := range failed {
 		r.t.Error(failure)
 	}
+}
+
+// fillRound gives row, once observation ends, what its round did over the whole run: every
+// decision line of the round, every completion of its issue's replacement, and, as a hold, each
+// replacement operation of the round that a later decision of the round follows, so the report
+// judges a decision made while that replacement was in flight as one that crossed it. The
+// deadline checks of each case read the lines at their own moment; a decision after them, such as
+// one after a replacement call failed, is in the row all the same.
+//
+// The hold starts at the operation's first runtime replacement call, which follows the operation's
+// own decision: the operation line's startedAt precedes that decision, and the report reads times
+// to the millisecond, so a hold from startedAt would cross the decision that made it. An operation
+// that made no call replaced nothing, and holds nothing. The hold ends where the issue stopped
+// being held for that replacement: the operation line's completedAt, or, where its record stood
+// past it, the completedAt of the last finish of the issue's standing records before the round's
+// next decision. A hold that ends after the round's bound is its last hold cleared, from which the
+// report counts the decision deadline.
+func (r *schedulingRig) fillRound(row map[string]any) {
+	round, issue := row["round"].(string), row["issue"].(string)
+	decisions := r.logLines(schedulingDecisionLog, round)
+	row["decisions"] = decisions
+	r.recordCompletions(row)
+	var decided []time.Time
+	for _, line := range decisions {
+		if at, ok := schedulingLineTime(line, "decidedAt"); ok {
+			decided = append(decided, at)
+		}
+	}
+	slices.SortFunc(decided, time.Time.Compare)
+	holds, _ := row["holds"].([]map[string]any)
+	bound, _ := row["effectiveBound"].(time.Time)
+	calls := r.replacementCalls(issue)
+	var finishes []map[string]any
+	for _, line := range r.logLines(schedulingFinishLog, "") {
+		if line["issue"] == issue {
+			finishes = append(finishes, line)
+		}
+	}
+	for _, line := range r.logLines(schedulingOperationLog, round) {
+		started, a := schedulingLineTime(line, "startedAt")
+		completed, b := schedulingLineTime(line, "completedAt")
+		next := slices.IndexFunc(decided, completed.Before)
+		if !a || !b || next < 0 {
+			continue
+		}
+		var first time.Time
+		for _, call := range calls {
+			if !call.Started.Before(started) && !call.Started.After(completed) && (first.IsZero() || call.Started.Before(first)) {
+				first = call.Started
+			}
+		}
+		if first.IsZero() {
+			continue
+		}
+		end := completed
+		for _, finish := range finishes {
+			from, c := schedulingLineTime(finish, "startedAt")
+			to, d := schedulingLineTime(finish, "completedAt")
+			if c && d && !from.Before(completed) && to.Before(decided[next]) && to.After(end) {
+				end = to
+			}
+		}
+		holds = append(holds, map[string]any{"kind": "replacement-operation", "startedAt": first, "endedAt": end,
+			"evidence": fmt.Sprintf("operation %v: its first runtime replacement call, to its operation line's completedAt or the last finish of its standing record before the next decision", line["operation"])})
+		if cleared, _ := row["lastHoldClearedAt"].(time.Time); end.After(bound) && end.After(cleared) {
+			row["lastHoldClearedAt"] = end
+		}
+	}
+	row["holds"] = holds
 }
 
 // assertPod checks the API server, not the stub or the fake runtime, for the pod's gVisor class.

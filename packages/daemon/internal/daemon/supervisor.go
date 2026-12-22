@@ -61,6 +61,11 @@ type supervisor struct {
 	// the production bound, bootCallBound, reported to no one (a zero plan's claimCall), and
 	// openSupervision sets the plan's (plan.claimCall).
 	claimCall func(ctx context.Context, call string) (context.Context, context.CancelFunc)
+	// worksCurrentRun is the workflow's answer to whether a claim still works its issue's current
+	// run (workflowRuntime.worksCurrentRun, plan.worksCurrentRun), which claimBackgroundWork asks of
+	// every other claim whose background work would hold an adoption. nil, for a daemon with no
+	// workflow and a supervisor a test builds with none, answers that every claim does.
+	worksCurrentRun func(ctx context.Context, c supervise.Claim) (bool, error)
 	// finals is each write of a launch's final totals (supervision.keepFinal), which a fact's read
 	// of its agents' totals waits for (workflowRuntime.readTotals).
 	finals pendingFinals
@@ -92,14 +97,31 @@ type supervisor struct {
 	// list, so a boot that restores n claims copies O(n) pointers. An append into the list's spare
 	// capacity writes past the length of every list a reader holds, and a reader reads no further
 	// than its own list's length, so that write races with no read. Every reader but add reads the
-	// list through supervised, without mu, which Create holds across Store.AdmitClaim.
+	// list through supervised, without mu, which Create holds across Store.AdmitClaim; claimInTurn
+	// has a second reason, since mu taken there would take mu and a machine's lock in both orders.
 	all atomic.Pointer[[]*supervise.Machine]
+	// adoptingMu guards adopting, alone: takeAdoption and releaseAdoption take nothing else under
+	// it, so it orders with no other lock.
+	adoptingMu sync.Mutex
+	// adopting is, by the clone whose jj lock an adoption takes (adoptionClone), the claim whose
+	// send runs the shim's jj over a working copy of that clone now (supervise's
+	// Deps.TakeAdoption), with the claims whose sends it refused meanwhile, which its release
+	// wakes. Absent where none does.
+	adopting map[string]adoptionSlot
 }
 
-// member is one claim's machine and the queue its events wait in.
+// adoptionSlot is the claim holding a clone's one running adoption (takeAdoption) and the claims
+// whose sends it refused meanwhile, which its release wakes (releaseAdoption).
+type adoptionSlot struct {
+	holder  claim.Token
+	waiting map[claim.Token]struct{}
+}
+
+// member is one claim's machine, the queue its events wait in, and the issue the claim is of.
 type member struct {
 	machine *supervise.Machine
 	inbox   *inbox
+	issue   string
 }
 
 func newSupervisor(ctx context.Context, st *store.Store, project, dispatchProject, stateDir string, log *slog.Logger) *supervisor {
@@ -131,6 +153,233 @@ func (s *supervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.supervisedMachine(token)
+}
+
+// claimInTurn names a claim of the adoption's issue other than the adopting one whose turn or send
+// holds a phase task's adoption of the working copy the adoption is of (supervise's
+// Deps.IssueInTurn). An architect's live turn does not hold adoption: it can supervise the phase
+// while its worker runs. Every other role's StateWorking does hold it. Every role's send in flight
+// still holds it (supervise.ClaimView.SendInFlight): the prompt is on its way and the adoption it
+// goes behind may be rewriting the working copy now. Without that guard two phase tasks to two
+// roles of one issue each read the other as idle and adopt together, and a turn's end wakes a held
+// claim whose own next send has already started. It counts only where that turn or send may be in
+// the adopted copy (supervise.ClaimView.TurnIn): the tasks of a plan of several each work a copy of
+// their own and run at one time, while a claim whose copy its machine does not know holds every
+// copy of its issue.
+//
+// It reads each machine's published claim rather than any record of turns kept beside them, and
+// it iterates the lock-free snapshot of the machines (supervised) rather than taking s.mu:
+// publishing takes a machine's own lock, OnDurableState takes s.mu and then every machine's, and a
+// reader here holding s.mu while a machine decides would be those two locks taken in both orders.
+// View never waits on the decision a machine is making either, so answering this can never be
+// held up by another claim's launch or stop.
+func (s *supervisor) claimInTurn(adoption supervise.AdoptionCopy) (claim.Token, bool) {
+	if adoption.Issue == "" {
+		return "", false
+	}
+	for _, machine := range s.supervised() {
+		if token, held := machine.AdoptionTurn(adoption); held {
+			return token, true
+		}
+	}
+	return "", false
+}
+
+// takeAdoption takes the one running adoption of the clone adoption's working copy belongs to
+// (adoptionClone) for adoption.Claim, or names the other claim whose send holds it (supervise's
+// Deps.TakeAdoption). jj takes one lock of a clone (its git_import_export.lock) before every
+// snapshot of a colocated workspace and holds it through the walk of the whole tree, so two
+// adoptions of one clone at once wait on each other inside one adoption budget: three planners'
+// adoptions sent at one sweep timed out together on a large tree. One at a time, each adoption has
+// its budget to itself. The check and the take are one step under adoptingMu, so two claims
+// deciding at the same moment cannot both read the clone free. The claim that holds the slot is
+// refused too: a let-go or a rebuild during its adoption clears its send while that adoption still
+// runs, and the next send it starts would otherwise take the slot again, whereupon the old send's
+// release would free it while the new adoption runs and a third claim could adopt beside it. A
+// claim it refuses is kept, for the release to wake.
+func (s *supervisor) takeAdoption(adoption supervise.AdoptionCopy) (claim.Token, bool) {
+	clone := s.adoptionClone(adoption)
+	s.adoptingMu.Lock()
+	defer s.adoptingMu.Unlock()
+	slot, held := s.adopting[clone]
+	if held {
+		if slot.waiting == nil {
+			slot.waiting = map[claim.Token]struct{}{}
+		}
+		slot.waiting[adoption.Claim] = struct{}{}
+		s.adopting[clone] = slot
+		return slot.holder, false
+	}
+	if s.adopting == nil {
+		s.adopting = map[string]adoptionSlot{}
+	}
+	slot.holder = adoption.Claim
+	s.adopting[clone] = slot
+	return adoption.Claim, true
+}
+
+// releaseAdoption gives back the adoption takeAdoption took for adoption.Claim (supervise's
+// Deps.ReleaseAdoption) and wakes each claim whose send it refused meanwhile (IssueTurnEnded), so
+// such a send goes now rather than at the next sweep. It wakes no other claim: a claim whose own
+// send failed waits for the next sweep, hello, turn end or ready, as every failed send does
+// (supervise's refused), and a wake of it here would have two claims whose adoptions fail retry
+// each other with no pause. The wake takes no supervisor lock, since it runs on the send's own
+// goroutine between the adoption and the prompt, and Create holds mu across the store's
+// admission: a member is never removed, and a halted inbox takes what it is given and hands it to
+// no one. A release by a claim that does not hold the adoption changes nothing and wakes no one.
+func (s *supervisor) releaseAdoption(adoption supervise.AdoptionCopy) {
+	clone := s.adoptionClone(adoption)
+	s.adoptingMu.Lock()
+	slot, held := s.adopting[clone]
+	released := held && slot.holder == adoption.Claim
+	if released {
+		delete(s.adopting, clone)
+	}
+	s.adoptingMu.Unlock()
+	if !released {
+		return
+	}
+	for waiter := range slot.waiting {
+		if m, ok := s.supervisedMember(waiter); ok {
+			m.inbox.put(supervise.IssueTurnEnded{Claim: waiter})
+		}
+	}
+}
+
+// adoptionClone names the clone whose jj lock adoption's commands take. On a runtime that
+// provisions each issue's workspaces in a pod of its own, the issue's pod volume holds a clone of
+// its own: the issue names it. Elsewhere, on the tmux runtime, every issue of a repository works
+// one clone of that repository under the daemon's state directory: the repository the adopting
+// claim's process works names it (supervise.AdoptionCopy.Repository, which the send read once
+// and hands to its take and its release alike), so two issues of one repository take turns as
+// two tasks of one issue do. A claim whose launch recorded no repository is named by its issue.
+func (s *supervisor) adoptionClone(adoption supervise.AdoptionCopy) string {
+	if s.deps.Runtime != nil && !s.deps.Runtime.ProvisionsWorkspaces() && adoption.Repository != "" {
+		return "repository " + adoption.Repository
+	}
+	return "issue " + adoption.Issue
+}
+
+// claimBackgroundWork answers supervise's Deps.IssueBackgroundWork for the adoption from every
+// other claim of the issue. Each claim's report is read at the launch it runs now
+// (Deps.ClaimActivity), where the activity route writes it. A report of running work holds from
+// when it was read until a later report of the same launch says nothing runs, whatever turns came
+// between: a pane sends nothing while its jobs are unchanged. A claim whose process cannot run
+// (RunsNothing, ProcessGone, or DeathCharged, which a restart keeps) is passed over, though the
+// store keeps its report until its relaunch is written.
+//
+// Another claim holds only where a job of its agent may run in the adopted working copy
+// (supervise.ClaimView.JobsMayRunIn): the copy of the last phase task it took, any other copy
+// whose phase task it took in the launch it runs, since its jobs go on there after it moves, or
+// any copy where its machine does not know which it works in. Its report is not read otherwise.
+// The adopting claim's own report holds nothing (supervise.Machine.AdoptionClaim): its jobs are its
+// own agent's, which the task goes to, and the copy it leaves stays among the copies its jobs may
+// run in, for the next claim that adopts that copy.
+//
+// Another claim holds, too, only while it still works the issue's current run (worksCurrentRun):
+// the architect always, and a worker while it works an open step of that run that is not its
+// retro. A worker whose step has ended, one in its retro beside the merge or after it, and one
+// that works no step of the issue's run now are passed over, whatever their reports say. A worker
+// that handed off while a subagent or job of its own still writes in the shared copy so no longer
+// holds the next role's task: the adoption runs under it, and what it writes after the adoption
+// lands in the next role's commit. A job such as a watcher can run for as long as its session
+// lives, and its report would otherwise hold every later phase task of the issue with no end. Its
+// turns still hold, through claimInTurn, and each turn's end lets the held task go (wakeIssue).
+//
+// With no running report, the first claim still owed its last turn's report (awaitsTurnReport)
+// holds from that turn's end, marked AwaitingReport, until that end plus turnEndReportGrace
+// (RetryAt), where the waiting machine decides its adoption again (supervise's
+// TimerAdoptionRetry): awaitsTurnReport, read on that machine's clock, no longer holds there.
+func (s *supervisor) claimBackgroundWork(ctx context.Context, adoption supervise.AdoptionCopy) (supervise.AdoptionBackgroundHold, error) {
+	var awaiting supervise.AdoptionBackgroundHold
+	if adoption.Issue == "" || s.deps.ClaimActivity == nil {
+		return awaiting, nil
+	}
+	now := s.deps.Clock.Now()
+	for _, machine := range s.supervised() {
+		c, relevant := machine.AdoptionClaim(adoption)
+		if !relevant || c.RunsNothing() || c.ProcessGone || c.DeathCharged {
+			continue
+		}
+		report, held, err := s.deps.ClaimActivity(ctx, c.Token, c.Generation)
+		if err != nil {
+			return supervise.AdoptionBackgroundHold{}, err
+		}
+		running := held && report.Background
+		owed := !running && awaiting.Holder == "" && awaitsTurnReport(&c, report.At, now)
+		if !running && !owed {
+			continue
+		}
+		if s.worksCurrentRun != nil {
+			works, err := s.worksCurrentRun(ctx, c)
+			if err != nil {
+				return supervise.AdoptionBackgroundHold{}, err
+			}
+			if !works {
+				continue
+			}
+		}
+		if running {
+			return supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Kinds: report.Kinds, Since: report.BackgroundSince}, nil
+		}
+		awaiting = supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Since: c.LastTurnEnd,
+			AwaitingReport: true, RetryAt: c.LastTurnEnd.Add(turnEndReportGrace)}
+	}
+	return awaiting, nil
+}
+
+// turnEndReportBound is the allowance the hosts give a turn-end report: a report read this long
+// before the daemon dated the turn's end can still be that end's.
+const turnEndReportBound = 3 * time.Second
+
+// turnEndReportGrace allows two 5 s Oh My Pi activity samples plus turnEndReportBound. It bounds
+// the adoption wait for a missing report, not how long a report can take: the hold lapses at the
+// end of it (AdoptionBackgroundHold.RetryAt). A running report, if one arrives, has no grace
+// deadline.
+const turnEndReportGrace = 2*5*time.Second + turnEndReportBound
+
+// awaitsTurnReport is whether c's last turn, begun after its agent last said it was ready
+// (Claim.LastReady) and closed less than turnEndReportGrace before now, has no report read at or
+// after its settle: its end less turnEndReportBound, but no earlier than its start. A report read
+// inside the turn before that says nothing of a job the turn started last. A turn still open is
+// not owed one, and neither is a turn of an earlier launch: a death dates the end of the turn it
+// cut off (supervise's chargeDeath), and the relaunched process runs nothing the dead one began.
+func awaitsTurnReport(c *supervise.Claim, reportedAt, now time.Time) bool {
+	start, open := c.OpenTurn()
+	if open || !start.After(c.LastReady) || now.Sub(c.LastTurnEnd) >= turnEndReportGrace {
+		return false
+	}
+	settle := c.LastTurnEnd.Add(-turnEndReportBound)
+	if settle.Before(start) {
+		settle = start
+	}
+	return claim.ReadSessionWork(reportedAt, settle, false) == claim.WorkUnreported
+}
+
+// wakeIssue tells the issue's other claims that token's turn has ended, once token's own machine
+// has recorded that end: a claim holding a task it would not adopt the shared working copy for
+// can send it now (supervise's IssueTurnEnded). It is posted after the machine's decision rather
+// than beside it, because a claim woken before that decision published its end would read the
+// turn as still running and hold the task until the next sweep. The end is the agent's own
+// agent_end, or its answer to the sweep's question that it is in no prompt, which ends a turn a
+// busy answer recorded or a restored claim's turn an earlier daemon saw start (supervise's
+// askTurnOver): the feed (add) posts this for every decision that recorded an end, which the
+// machine counts (supervise.Machine.TurnsEnded).
+func (s *supervisor) wakeIssue(token claim.Token) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.stopped {
+		return
+	}
+	ended, ok := s.supervisedMember(token)
+	if !ok || ended.issue == "" {
+		return
+	}
+	for other, m := range s.everyMember {
+		if other != token && m.issue == ended.issue {
+			m.inbox.put(supervise.IssueTurnEnded{Claim: other})
+		}
+	}
 }
 
 // OnDurableState applies one durable-state callback to every current and future machine.
@@ -295,7 +544,7 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 	m.OnDurableState(s.durableState)
 	queue := newInbox()
-	s.members.Store(token, &member{machine: m, inbox: queue})
+	s.members.Store(token, &member{machine: m, inbox: queue, issue: m.Claim().Issue})
 	var all []*supervise.Machine
 	if held := s.all.Load(); held != nil {
 		all = *held
@@ -325,8 +574,17 @@ func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 			if s.beforeDecision != nil {
 				s.beforeDecision(token, ev)
 			}
+			ended := m.TurnsEnded()
 			if err := m.Handle(working, ev); err != nil {
 				s.decisionFailed(token, fmt.Sprintf("%T", ev), err, "supervise: an event failed")
+			}
+			// The turn is over and this machine has recorded that, so a claim of the same issue
+			// holding a task it would not adopt their shared working copy for may send it now. The
+			// agent's own end of a turn wakes the issue whatever the machine made of it, as it
+			// always has; an end the sweep's question found (askTurnOver) arrives on an
+			// observation or a hello, and is told by the count the decision moved.
+			if _, end := ev.(supervise.StreamTurnEnd); end || m.TurnsEnded() != ended {
+				s.wakeIssue(token)
 			}
 		}
 	}()
@@ -338,8 +596,9 @@ func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 // answers only that the launch it ran was of a start whose work its issue left
 // (supervise.StartLeftAlone), which left the claim queued with no process started and is no fault
 // either: the machine wrote its own line (the boot's relaunch of a launch the previous daemon left,
-// a project's resume letting out a launch its pause held). It reports whether the failure is a
-// fault.
+// a project's resume letting out a launch its pause held), or unless an operator's or the
+// controller's stop cut its launch short (supervise.ErrStartStopped), a request a person made. It
+// reports whether the failure is a fault.
 func (s *supervisor) decisionFailed(token claim.Token, what string, err error, failed string) bool {
 	if s.ctx.Err() != nil {
 		s.log.Info("supervise: the daemon's stop ended a decision; the next boot takes the claim up",
@@ -348,6 +607,11 @@ func (s *supervisor) decisionFailed(token claim.Token, what string, err error, f
 	}
 	if supervise.StartLeftAlone(err) {
 		s.log.Info("supervise: the launch this decision ran was of a start whose work its issue has left; it started no process",
+			"claim", token, "event", what, "error", err)
+		return false
+	}
+	if errors.Is(err, supervise.ErrStartStopped) {
+		s.log.Info("supervise: an operator's or the controller's stop cut the launch this decision ran short; it started no process",
 			"claim", token, "event", what, "error", err)
 		return false
 	}

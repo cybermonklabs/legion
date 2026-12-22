@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -142,12 +143,11 @@ func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 		Project:              testDispatchProject,
 		Repositories:         testRepositories,
 		Steps:                config.DesignGateRootIssues.Steps(),
-		ReviewRoundCap:       3,
 		ProductionCheckRole:  claim.RoleTester,
 		ProductionCheckBound: 48 * time.Hour,
 		Clock:                func() time.Time { return opened },
 	}
-	engine := workflow.New(record.NewStore(), cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := workflow.New(record.NewStore(), cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	src := projectedLookState{st: h.store, records: record.NewStore()}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		State:             src,
@@ -619,6 +619,7 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/project/p0-bound/clear":                 {notRead: "clears the project's P0 bound and returns only the bound"},
 		"POST /legion/v1/repositories/visibility":                {notRead: "returns only a served repository's visibility and when GitHub was read, reading no task or check"},
 		"POST /legion/v1/reviews/assign":                         {notRead: "records an architect's review assignment and answers an empty object or refusal"},
+		"POST /legion/v1/reviews/submit":                         {notRead: "posts the review a reviewer submits and returns only the review's id and the head it was posted at"},
 		"POST /legion/v1/operator/claims/{token}/close": {
 			search: func(t *testing.T) {
 				// Refusal on a non-root workflow claim carrying a pending look task.

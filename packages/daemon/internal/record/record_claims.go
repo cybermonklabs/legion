@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -78,24 +77,18 @@ type SessionClaim struct {
 }
 
 // WaitingStart is a start row that waits because its issue's pod was built without the slot its
-// claim runs in or the role of its step, or before it could tell its roles their agent session,
-// which a start of a phase needs to run `legion working-copy`, and when that wait began: the oldest
-// awaits_pod_since of the rows that wait with that role, claim, branch, start at the branch and
-// phase-ness (Store.StartsWaitingForPodSince). Role is the role of the step; Token is the claim the start acts
-// on, the claim its row names or the role's own, which the served state names it by; Slot is the
-// slot that claim runs in, by claim.ResolveSlot, a name no role need have (`implementer-2`), which
-// the walk and a launch ask the pod for; Branch is the start's task branch
-// (SuperviseRequest.Branch), "" for the issue's own; StartAt is whether the start names a start of
-// the session's own working copy at its branch (SuperviseRequest.StartAt); Phase is whether the
-// start is of a phase (SuperviseRequest.Phase), whose task opens with `legion working-copy`.
+// claim runs in or the role of its step, and when that wait began: the oldest awaits_pod_since of
+// the rows that wait with that role, claim and branch (Store.StartsWaitingForPodSince). Role is
+// the role of the step; Token is the claim the start acts on, the claim its row names or the
+// role's own, which the served state names it by; Slot is the slot that claim runs in, by
+// claim.ResolveSlot, a name no role need have (`implementer-2`), which the walk and a launch ask
+// the pod for; Branch is the start's task branch (SuperviseRequest.Branch), "" for the issue's own.
 type WaitingStart struct {
-	Role    claim.Role
-	Token   claim.Token
-	Slot    claim.Agent
-	Branch  string
-	StartAt bool
-	Phase   bool
-	Since   time.Time
+	Role   claim.Role
+	Token  claim.Token
+	Slot   claim.Agent
+	Branch string
+	Since  time.Time
 }
 
 // RoleRunKey identifies one claim's run of an issue as the issue's record stands: the claim with its
@@ -196,12 +189,13 @@ type QueuedSupervise struct {
 // (last_ready), its handshake of the last entry it was queued a task of (handshake_entry,
 // handshake_generation, handshake_queued_at, handshake_confirmed_at), the moment its agent last
 // stepped (step_at, turn_started_at), what its own session last reported it was doing
-// (activity_at, activity_background, activity_next_reminder_at), the retro run and the production
-// check look it was left serving (serving_retro_run, serving_check_look, serving_check_opened_at),
-// and the task it holds, nil for none, with the task's delivery id, generation, phase, entry, the
-// moments it was queued and confirmed, whether a let-go took it back from a turn (interrupted),
-// the production check look it was queued for with that look's id (check_look, check_opened_at,
-// look_id), and the retro run it is of (retro_run). The delivery id is what says the task is the
+// (activity_at, activity_background, activity_background_since, activity_next_reminder_at), the
+// retro run and the production check look it was left serving (serving_retro_run,
+// serving_check_look, serving_check_opened_at), and the task it holds, nil for none, with the
+// task's delivery id, generation, phase, entry, the moments it was queued and confirmed, whether
+// a let-go took it back from a turn (interrupted), the production check look it was queued for
+// with that look's id (check_look, check_opened_at, look_id), and the retro run it is of
+// (retro_run). The delivery id is what says the task is the
 // daemon's own delivery of a relaunch's record (supervise.Delivery.Relaunch), which a reader of a
 // run reads as no work of the claim's (supervise.HoldsTask: workflow's owed and readyWorkerTask),
 // and the look and its id are what say a look's task whose look no longer holds is no work either
@@ -236,28 +230,28 @@ type RoleClaim struct {
 	// the record, because the one reader that has the live claim at hand is the sweep over the
 	// supervisor, and admission has no claim of that supervisor at all (admit's silentWorkers).
 	Step supervise.StepRecord
-	// ActivityAt, ActivityBackground and ActivityNextReminderAt are the activity report of the
-	// process this claim runs now (POST /legion/v1/claims/activity, store's PutClaimActivity):
-	// when that session read what it was doing, zero for one that has reported nothing; whether
-	// that reading found background work of the session's own running; and when the phase
-	// reminder armed in that session is due, zero when none was live. The kinds that report
-	// named (activity_kinds) are no part of this read: a rule over a run asks whether such work
-	// is running, never what it is, where the close of a left pod names the kinds in the hold it
-	// records.
+	// ActivityAt, ActivityBackground, ActivityBackgroundSince and ActivityNextReminderAt
+	// describe the process this claim runs now (POST /legion/v1/claims/activity, store's
+	// PutClaimActivity): when the session reported, whether background work is running, when
+	// the current stretch of background work began, and when the next phase reminder is due.
+	// A missing report, stretch or reminder has a zero time. This read does not include
+	// activity_kinds; the close of a left pod reads the kinds separately for its hold.
 	//
-	// A report an earlier process of this claim made is no report, and these three read as the
+	// A report an earlier process of this claim made is no report, and these four read as the
 	// zero values that say nothing has been reported: the launch that replaced that process
-	// cleared it (store's putClaim, which clears the four activity columns on every write that
+	// cleared it (store's putClaim, which clears the five activity columns on every write that
 	// moves the claim's generation). So a worker whose pod was replaced while a background task
 	// of its own ran reads here as what it is — a session that has said nothing yet — rather
 	// than as one still waiting on work its replacement killed.
 	//
 	// What they are for: a worker that waits on its own async job or subagent, and one whose own
 	// phase reminder is still ahead of it, take no step and are no workers nothing will prompt
-	// (workflow.SilentPhaseWorker).
-	ActivityAt             time.Time
-	ActivityBackground     bool
-	ActivityNextReminderAt time.Time
+	// (workflow.SilentPhaseWorker). A worker whose work has run past the background bound is
+	// named to its architect and on the controller's tick (workflow.BackgroundStalledWorker).
+	ActivityAt              time.Time
+	ActivityBackground      bool
+	ActivityBackgroundSince time.Time
+	ActivityNextReminderAt  time.Time
 	// Role is the claim's own role (claims.role, supervise.Claim.Role), the role whose entries
 	// GivenEntry and Handshake are. A RoleRun read for a step of another role, which a claim whose
 	// agent works steps of two roles is, reads that role's entry through GivenEntryOf.
@@ -320,8 +314,21 @@ func (c RoleClaim) GivenEntryOf(role claim.Role) int64 {
 }
 
 // TreeLingers says whether tree lingers after its close: its root is recorded with a linger
-// deadline, which re-admission clears. Linger holds every member where it stood, so nothing in such
-// a tree transitions, starts a worker, or records a completion.
+// deadline, which a re-admission or a request on the root clears (Issue.Lingers; a request that
+// waits for its merge read clears it only once the read answers). Linger holds each member where
+// it stood, and the table's transitions of a running tree do not run in it. Among the facts a
+// lingering tree still takes, which move a member or start an agent there, are these: a member's
+// close on the checks of its goal writes it done (workflow's closeOnChecks, closeLingeringMember);
+// a merge that lands stands its member in verifying (workflow's closeMerged, through takeMerge); a
+// stacked merge that a later merge carries on opens the member's production check, whose look's
+// start wakes the checking role's suspended claim (workflow's openStackedChecks, openCheck); the
+// next look of a production check the close spared starts that check's role, which reads no linger
+// (workflow's checkWakeDue and checkBound, through startLook; the wake of its pod allows it after
+// a close, workflow's CheckWakeOf); a finding its agent publishes of a retro after the close wakes
+// the root's architect, suspended by a rule, or retired (workflow's retroWake, RetroWakeOf); a
+// later done on a root a park lingered opens that root's retro after its close, whose start
+// resumes the root's agent (workflow's leave, retroAtClose); and the linger's end hands each
+// member it names over to a tree of its own (workflow's lingerExpired, through handOver).
 func TreeLingers(ctx context.Context, store Store, tx pgx.Tx, tree string) (bool, error) {
 	root, err := store.Issue(ctx, tx, tree)
 	return root != nil && root.Lingers(), err

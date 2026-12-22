@@ -269,6 +269,20 @@ func TestPodUpdateBoundIsReadByTheLastWordBeforeTheReplacement(t *testing.T) {
 	wantField(t, bounded[0], "working", claim.RoleTester)
 }
 
+// A long interval between walks is not a reason to label an answered replacement a bounded end.
+func TestPodUpdateBoundLineIsNotWrittenWhenTheAnswersEndARoundPastItsBound(t *testing.T) {
+	t.Parallel()
+	rig := answeredBeforeTheBound(t)
+	rig.clockAt(podUpdateBound.Add(time.Minute))
+	rig.awaitReplacement(1, "every member answered before the late decision")
+	if ended := loggedLines(t, rig.logs.String(), podUpdateReplacedLine); len(ended) != 1 || ended[0]["atTheBound"] != false {
+		t.Fatalf("the round's end was logged %+v, want one line that no bound made", ended)
+	}
+	if bounded := loggedLines(t, rig.logs.String(), podUpdateBoundLine); len(bounded) != 0 {
+		t.Fatalf("the sweep logged a bounded end %+v for a round its answers ended", bounded)
+	}
+}
+
 // A round whose claims never answer is told to nobody at any clock: before its bound it waits on
 // its roles, which is no stall, at its bound the bound ends it, and after it there is no round.
 func TestPodUpdateBoundTellsNobodyOfARoundWhoseClaimsNeverAnswer(t *testing.T) {
@@ -336,7 +350,7 @@ func TestPodUpdateBoundToldOnceOfARoundWithNoProcessInItsPod(t *testing.T) {
 	t.Run("replaced by issue and told nothing", func(t *testing.T) {
 		rig, group := endedAfterTheSnapshot(t)
 		rig.clockAt(podUpdateBound.Add(-time.Minute))
-		rig.s.reconcilePodUpdates(rig.ctx, group)
+		rig.s.walkNow(rig.ctx, group)
 
 		replaced := rig.issueReplacements()
 		if len(replaced) != 1 || replaced[0].Issue != podUpdateIssue || replaced[0].PodUID != podUpdatePod {
@@ -371,13 +385,13 @@ func TestPodUpdateBoundToldOnceOfARoundWithNoProcessInItsPod(t *testing.T) {
 		rig.rt.FailReplaceIssuePod(refused)
 
 		rig.clockAt(podUpdateBound.Add(-time.Minute))
-		rig.s.reconcilePodUpdates(rig.ctx, group)
+		rig.s.walkNow(rig.ctx, group)
 		if notices := rig.notices(); len(notices) != 0 {
 			t.Fatalf("at %s, a minute before the bound, the controller was told %+v", rig.clock.Now(), notices)
 		}
 
 		rig.clockAt(podUpdateBound)
-		rig.s.reconcilePodUpdates(rig.ctx, group)
+		rig.s.walkNow(rig.ctx, group)
 
 		if calls := rig.issueReplacements(); len(calls) != 2 {
 			t.Fatalf("the replacement by issue was tried %d times over two sweeps, want once a sweep", len(calls))
@@ -482,7 +496,7 @@ func TestAnUnreadablePodIsToldOncePastItsBound(t *testing.T) {
 		rig, group := endedAfterTheSnapshot(t)
 		return rig, func() {
 			rig.s.runtime = &podUnreadAfterTheDriftRead{Runtime: rig.rt, err: unread}
-			rig.s.reconcilePodUpdates(rig.ctx, group)
+			rig.s.walkNow(rig.ctx, group)
 		}
 	}
 	t.Run("alone", func(t *testing.T) {
@@ -1033,7 +1047,7 @@ func TestPodUpdateBoundKeepsTheTaskOfTheTurnItCutsOffForTheRelaunch(t *testing.T
 }
 
 // A replacement whose call failed holds its member until the next sweep reads what its act took
-// (finishReplacements). Where the suspension never landed, the pod and the implementer's process
+// (finishStanding). Where the suspension never landed, the pod and the implementer's process
 // are still there, and the read releases the hold: the turn that ended under it, a turn the process
 // ran to its end, retires its task as that end does, and nothing is sent again. Where the
 // suspension landed and only the wait for the pod's end failed, the read ends the round and the
@@ -1065,7 +1079,7 @@ func TestPodUpdateHoldOfAFailedReplacementFollowsWhatItsActTook(t *testing.T) {
 		rig.wantHeld(worker, "outbox:42", conn)
 
 		rig.rt.FailReplacePod(nil)
-		if _, err := rig.s.finishReplacements(rig.ctx, rig.snapshot()); err != nil {
+		if _, err := rig.s.finishNow(rig.ctx, rig.snapshot()); err != nil {
 			t.Fatalf("read the act of the failed replacement: %v", err)
 		}
 		rig.awaitClaim(worker, "the released hold to retire the task of the turn that ended under it", func(c supervise.Claim) bool { return c.Pending == nil })
@@ -1081,7 +1095,7 @@ func TestPodUpdateHoldOfAFailedReplacementFollowsWhatItsActTook(t *testing.T) {
 			rig.rt.FailReplacePodAfterItsSuspension(fmt.Errorf("wait for the pod of the suspended sandbox to go: %w", context.DeadlineExceeded))
 		})
 		rig.dyingTurnEnds(worker, "outbox:42")
-		if _, err := rig.s.finishReplacements(rig.ctx, rig.snapshot()); err != nil {
+		if _, err := rig.s.finishNow(rig.ctx, rig.snapshot()); err != nil {
 			t.Fatalf("read the act of the replacement whose suspension landed: %v", err)
 		}
 		rig.awaitClaim(worker, "its round to end as the replacement whose suspension landed", func(c supervise.Claim) bool { return c.UpdateRound == "" })
@@ -1189,7 +1203,7 @@ func TestPodUpdateTellsTheControllerWhenABusyMachineHoldsTheRoundPastItsBound(t 
 	swept := make(chan struct{})
 	go func() {
 		defer close(swept)
-		rig.s.reconcilePodUpdates(rig.worker(), claims)
+		rig.s.walkNow(rig.worker(), claims)
 	}()
 	testwait.Eventually(t, "the sweep a sweep interval past the bound to tell the controller or to end", func() bool {
 		select {

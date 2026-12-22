@@ -53,14 +53,14 @@ on a head GitHub answers `blocked` for, the settlement that concludes the head's
 The round stops waiting only when GitHub answers `clean`, `unstable` or `has_hooks` (`record.MergeState.Mergeable`).
 
 What the proof stands in for lies outside the rule:
-the broker is a native `nats-server`, GitHub is a REST stand-in for the pull requests the proof drives, whose answer for a head — `mergeable`, `mergeable_state`, `head.sha`, `base.ref` and `updated_at` — the steps set between them and which step 4 makes answer nothing at all, Dispatch is the board the whole-daemon drivers share (`liveDispatch`, in `internal/daemon/dispatch_board_test.go`), Envoy's listener is the package's `noticeListener`, and the two Apps' tokens are placeholders — which is where the review App's login comes from too, `legion-review[bot]`, the login of every review the proof publishes.
+the broker is a native `nats-server`, GitHub is a REST stand-in for the pull requests the proof drives, whose answer for a head — `mergeable`, `mergeable_state`, `head.sha`, `base.ref` and `updated_at` — the steps set between them and which step 4 makes answer nothing at all, and which takes the reviews the daemon creates (`githubReviews`), Dispatch is the board the whole-daemon drivers share (`liveDispatch`, in `internal/daemon/dispatch_board_test.go`), Envoy's listener is the package's `noticeListener`, and the two Apps' tokens are placeholders — which is where the review App's login comes from too, `legion-review[bot]`.
 No agent runs:
-the package's fake runtime launches whatever claim a move starts, provisioning its own workspace so the daemon clones nothing, and the proof acts as no role.
+the package's fake runtime launches whatever claim a move starts, provisioning its own workspace so the daemon clones nothing, and the proof acts as one role, the reviewer.
 The three issues, their pull requests and their slots are seeded through the store, as every daemon test seeds its fixture, and so is the closed issue's reviewer decision, which no review of the proof's writes.
-Each of the two reviewer claims whose reviews the proof publishes is queued, its session ended, as the release of an idle pod leaves it, with its own issue-specific session and file kept.
+Each of the two reviewer claims whose reviews the proof submits is queued with its session ended. Its issue-specific session and file are kept.
 The seeded reviewer runs retain entry 1, its task and its pull-request snapshot.
-Every review's footer names that claim's stored session and run entry, so the review handler and state projection read the same round.
+Before its first review the operator retries the claim with the session it kept. The proof registers each launch the fake runtime records, as the reviewer's pane does, again after the head moves and the daemon starts the reviewer again.
 The configuration, the store and its migrations, the HTTP API, the JetStream consumers, the review round and its stuck notice, the merge-state ladder and the state build are the real ones.
 The proof reads workflow outcomes through `GET /legion/v1/state` after each envelope's own transaction has written its `processed_events` row.
-Before publishing a review, it reads the seeded reviewer run and claim to bind the footer to their actual entry and session.
+Each review goes through `POST /legion/v1/reviews/submit` with that claim's grant, which posts it as the review App at the head the record holds and records it as the reviewer's, at the claim's run entry, so the review handler and state projection read the same round.
 `MERGE_WAIT_READABLE_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log and the daemon's own, which the driver writes through `LEGION_E2E_DAEMON_LOG`.

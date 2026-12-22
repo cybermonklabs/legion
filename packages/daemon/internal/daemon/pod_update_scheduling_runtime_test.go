@@ -20,6 +20,7 @@ const (
 	schedulingDecisionLog  = "supervise: pod update replacement decided"
 	schedulingSweepLog     = "supervise: orphan sweep completed"
 	schedulingOperationLog = "supervise: pod update replacement operation completed"
+	schedulingFinishLog    = "supervise: pod update standing records finish completed"
 	schedulingGrace        = 10 * time.Minute
 	schedulingLimit        = 2 * time.Minute
 	schedulingOrphanHold   = 20 * time.Minute
@@ -47,9 +48,11 @@ func newSchedulingBarrier() *schedulingBarrier {
 
 func (b *schedulingBarrier) letGo() { b.letOnce.Do(func() { close(b.release) }) }
 
-// schedulingRuntime preserves the real Sandbox runtime's optional reading interfaces. In
-// particular ReadAct is NOT held: hiding it, or taking the pod turn in this wrapper, would hide
-// recovery incorrectly forgetting a replacement whose call has not reached that turn yet.
+// schedulingRuntime preserves the real Sandbox runtime's optional reading interfaces. ReadAct is
+// the real read, under the pod's launch turn, for every issue but the standing-records case's two
+// (failAct), whose reads it fails or holds without taking that turn: hiding the read, or taking
+// the turn in this wrapper, would hide recovery incorrectly forgetting a replacement whose call
+// has not reached that turn yet.
 // The type deliberately has no ReplaceIssuePod method; schedulingIssueRuntime adds it for the
 // fallback arm. A no-process hold must test absence of that capability, not a failing method.
 type schedulingRuntime struct {
@@ -63,6 +66,14 @@ type schedulingRuntime struct {
 	orphan       *schedulingBarrier
 	replacements map[string]*schedulingBarrier
 	awaiting     map[claim.Token]runtime.Locator
+	// failReplace, failAct and actHeldUntil make the slow-recovery case's standing records: a
+	// replacement call of a failReplace issue fails before it reaches the cluster, so its record
+	// stands, and each read of a failAct issue's acts fails, so the record stands again. A read
+	// fails at once, or, while actHeldUntil is ahead, at that time, as reads of an API server that
+	// does not answer would.
+	failReplace  map[string]bool
+	failAct      map[string]bool
+	actHeldUntil time.Time
 }
 
 func (r *schedulingRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
@@ -144,7 +155,11 @@ func (r *schedulingRuntime) ReplacePod(ctx context.Context, k runtime.Known, due
 	defer func() { finish(err) }()
 	r.mu.Lock()
 	b := r.replacements[issue]
+	failed := r.failReplace[issue]
 	r.mu.Unlock()
+	if failed {
+		return errors.New("proof: the API server did not answer the replacement call")
+	}
 	if b != nil {
 		b.once.Do(func() { close(b.entered) })
 		// The actual call is normally bounded to one sweep interval. The proof's barrier is
@@ -191,8 +206,23 @@ func (r *schedulingRuntime) IssuePodDrift(ctx context.Context, issue, pod string
 	return r.injected(issue, reasons, err)
 }
 
-func (r *schedulingRuntime) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
-	return r.real.ReadAct(ctx, issue, act, decide)
+func (r *schedulingRuntime) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) (err error) {
+	r.mu.Lock()
+	failed, until := r.failAct[issue], r.actHeldUntil
+	r.mu.Unlock()
+	if !failed {
+		return r.real.ReadAct(ctx, issue, act, decide)
+	}
+	finish := r.record("ReadAct", issue, "")
+	defer func() { finish(err) }()
+	if wait := time.Until(until); wait > 0 {
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return errors.New("proof: the API server answered neither read of the act")
 }
 func (r *schedulingRuntime) IssuePod(issue string) (string, bool) { return r.real.IssuePod(issue) }
 func (r *schedulingRuntime) IssueSandbox(issue string) (string, bool) {
@@ -203,9 +233,6 @@ func (r *schedulingRuntime) PodLacks(issue string, slot claim.Agent, role claim.
 }
 func (r *schedulingRuntime) PodSlotsDrift(ctx context.Context, issue, pod string) (runtime.DriftReasons, error) {
 	return r.real.PodSlotsDrift(ctx, issue, pod)
-}
-func (r *schedulingRuntime) PodLacksWorkingCopy(issue string) (string, bool) {
-	return r.real.PodLacksWorkingCopy(issue)
 }
 func (r *schedulingRuntime) PodLacksMergedHeads(issue string) (string, bool) {
 	return r.real.PodLacksMergedHeads(issue)
@@ -226,9 +253,7 @@ func (r *schedulingRuntime) ConfirmLaunch(ctx context.Context, loc runtime.Locat
 	return r.real.ConfirmLaunch(ctx, loc)
 }
 func (r *schedulingRuntime) WaitMemoryKillReports() { r.real.WaitMemoryKillReports() }
-func (r *schedulingRuntime) SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error)) error {
-	return r.real.SuspendIssue(ctx, issue, tree, authorize)
-}
+
 func (r *schedulingRuntime) ReleaseIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error), writing func(context.Context) error) (bool, error) {
 	return r.real.ReleaseIssue(ctx, issue, tree, authorize, writing)
 }
@@ -241,8 +266,6 @@ func (r *schedulingIssueRuntime) ReplaceIssuePod(ctx context.Context, issue, pod
 	return r.real.ReplaceIssuePod(ctx, issue, pod, due)
 }
 
-// Every optional capability the daemon reads off the Sandbox runtime it built, so the stand-in
-// hides none of them (the list of the daemon's assertions: issuePods and each runtime.* below).
 var (
 	_ runtime.Runtime                = (*schedulingRuntime)(nil)
 	_ runtime.ActReader              = (*schedulingRuntime)(nil)
@@ -250,12 +273,10 @@ var (
 	_ issuePods                      = (*schedulingRuntime)(nil)
 	_ runtime.IssuePodRoles          = (*schedulingRuntime)(nil)
 	_ runtime.PlanSlotsDrift         = (*schedulingRuntime)(nil)
-	_ runtime.IssuePodWorkingCopy    = (*schedulingRuntime)(nil)
 	_ runtime.IssuePodMergedHeads    = (*schedulingRuntime)(nil)
 	_ runtime.LaunchSessionNamer     = (*schedulingRuntime)(nil)
 	_ runtime.WorkspaceWorkReader    = (*schedulingRuntime)(nil)
 	_ runtime.PodWorkspaceReader     = (*schedulingRuntime)(nil)
-	_ runtime.IssueSuspender         = (*schedulingRuntime)(nil)
 	_ runtime.IssueReleaser          = (*schedulingRuntime)(nil)
 	_ runtime.LaunchConfirmer        = (*schedulingRuntime)(nil)
 	_ runtime.MemoryKillReportWaiter = (*schedulingRuntime)(nil)

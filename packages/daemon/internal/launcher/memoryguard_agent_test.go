@@ -34,8 +34,8 @@ const (
 	inventoryTesterAgent
 	inventoryTesterRenewer
 	inventoryTesterAdoption
-	inventoryTesterCopyBuild
-	inventoryTesterCopyBuildNode
+	inventoryTesterWarmUpNode
+	inventoryTesterWarmUpScript
 	inventoryTesterBroker
 	inventoryTesterHelper
 	inventoryTesterEval
@@ -65,9 +65,8 @@ const plannerNamespace = "pid:[4026532300]"
 // and a backend, the tester's role-init and shim, its agent once its start wrapper has exec'd it,
 // the planner's start wrapper that has not exec'd yet, the reviewer's Claude Code bridge, its
 // claude and its MCP server, each protected and none the agent, and a lookalike of that MCP server
-// under a command, neither; a session copy's CodeGraph build, which the role-init adopted once the
-// `legion working-copy` that started it exited, and the build's codegraph; the secrets renewer, the
-// working copy's adoption, an Oh My Pi helper and the daemon broker, the JavaScript eval kernel, a command,
+// under a command, neither; both forms of the CodeGraph warm-up, the secrets renewer, the working
+// copy's adoption, an Oh My Pi helper and the daemon broker, the JavaScript eval kernel, a command,
 // a command that runs the agent's executable but is no child of the shim, and an orphan the
 // role-init adopted that runs it too. The tester's start names its agent by a link, which the
 // manager resolves at the start (resolveAgentExecutable), and the Claude Code start names one too,
@@ -122,8 +121,8 @@ func TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse(t *testing.T) {
 		guardProcess{pid: inventoryTesterAgent, ppid: inventoryTesterShim, exe: agent, args: []string{link, "--mode", "rpc"}, ns: testerNamespace, anon: 2 * guardGiB},
 		guardProcess{pid: inventoryTesterRenewer, ppid: inventoryTesterShim, exe: "/usr/local/bin/agent-secrets", args: []string{"agent-secrets", "renew"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterAdoption, ppid: inventoryTesterShim, exe: "/usr/local/bin/jj", args: []string{"jj", "metaedit", "--update-author", "-r", `@ & description(exact:"")`, "-R", "/workspace"}, ns: testerNamespace},
-		guardProcess{pid: inventoryTesterCopyBuild, ppid: inventoryTesterInit, exe: exe, args: []string{"legion", shimArgument, "host", "warm-codegraph-run", "/legion/workspaces/acme/widgets/demo-1.agent.tester-1"}, ns: testerNamespace},
-		guardProcess{pid: inventoryTesterCopyBuildNode, ppid: inventoryTesterCopyBuild, exe: node, args: []string{node, "--liftoff-only", "/opt/codegraph/lib/dist/bin/codegraph.js", "init", "-i"}, ns: testerNamespace},
+		guardProcess{pid: inventoryTesterWarmUpNode, ppid: inventoryTesterShim, exe: node, args: []string{node, "--liftoff-only", "/opt/codegraph/lib/dist/bin/codegraph.js", "index"}, ns: testerNamespace},
+		guardProcess{pid: inventoryTesterWarmUpScript, ppid: inventoryTesterShim, exe: "/usr/bin/dash", args: []string{"/bin/sh", "/opt/codegraph/bin/codegraph", "init", "-i"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterBroker, ppid: inventoryTesterAgent, exe: agent, args: []string{link, "__omp_worker_daemon_broker"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterHelper, ppid: inventoryTesterBroker, exe: agent, args: []string{link, "__omp_worker_lsp_mux"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterEval, ppid: inventoryTesterAgent, exe: agent, args: []string{link, ompEvalKernel}, ns: testerNamespace},
@@ -164,8 +163,8 @@ func TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse(t *testing.T) {
 		{inventoryTesterAgent, true, true, "the agent, once its start wrapper exec'd it"},
 		{inventoryTesterRenewer, true, false, "the secrets renewer"},
 		{inventoryTesterAdoption, true, false, "the working copy's adoption"},
-		{inventoryTesterCopyBuild, false, false, "a session copy's CodeGraph build, which the role-init adopted"},
-		{inventoryTesterCopyBuildNode, false, false, "that build's codegraph"},
+		{inventoryTesterWarmUpNode, false, false, "the CodeGraph warm-up, node on codegraph.js"},
+		{inventoryTesterWarmUpScript, false, false, "the CodeGraph warm-up, its script under its shell"},
 		{inventoryTesterBroker, true, false, "the daemon broker, an Oh My Pi helper"},
 		{inventoryTesterHelper, true, false, "an Oh My Pi helper the broker started"},
 		{inventoryTesterEval, false, false, "the JavaScript eval kernel"},
@@ -348,7 +347,8 @@ func agentRoles(t *testing.T, command uint64) (*guardPod, *guardRig, map[string]
 		served[i] = make(chan struct{})
 		go func() {
 			defer close(served[i])
-			listener.codeReturned(m.serve(ctx, listener.Addr().String()))
+			_, err := m.serve(ctx, listener.Addr().String())
+			listener.codeReturned(err)
 		}()
 	}
 	t.Cleanup(func() {

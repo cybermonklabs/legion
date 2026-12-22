@@ -67,7 +67,7 @@ func (r *podUpdateRig) startsWithANewImage() {
 // replacement the pass started on a goroutine of its own (judgeQuietRow), its finish included.
 func (r *podUpdateRig) passes() {
 	r.t.Helper()
-	r.s.wakeDueQuiet(r.ctx)
+	r.s.wakeDueQuiet(r.ctx, nil)
 	r.s.wg.Wait()
 }
 
@@ -326,10 +326,8 @@ func TestAQuietRowStandsWhileTheSandboxStillHasThePod(t *testing.T) {
 	}
 }
 
-// The loop on its own goroutine (runQuietReplacements) writes the start's rows, and a report that
-// makes the pod quiet wakes it to replace the pod: no pass is called by hand. The loop runs under a
-// hold mark of its own (pg.Worker), as the daemon's start runs it (daemon_supervision.go), since
-// the test's goroutine writes the reports beside it under the rig's.
+// The scheduler initializes the quiet deadline rows and replaces the pod after the report
+// that makes it quiet. Drive the real wake channel without calling a pass by hand.
 func TestTheQuietLoopReplacesAPodAtTheEventThatMakesItQuiet(t *testing.T) {
 	t.Parallel()
 	rig := quietRig(t)
@@ -337,17 +335,13 @@ func TestTheQuietLoopReplacesAPodAtTheEventThatMakesItQuiet(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		rig.s.runQuietReplacements(pg.Worker(ctx, pg.ClassSupervise))
+		rig.s.schedulePodUpdates(pg.Worker(ctx, pg.ClassSupervise))
 	}()
 	t.Cleanup(func() { cancel(); <-done; rig.s.wg.Wait() })
 	rig.reportsNothingRunning(claim.RoleImplementer)
 	rig.reportsNothingRunning(claim.RoleTester)
-	deadline := time.Now().Add(30 * time.Second)
-	for len(rig.rt.CallsOf("ReplacePod")) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the loop replaced nothing within 30 s of the report that made the pod quiet; the runtime was called %v", rig.methodsOf(quietCalls...))
-		}
-		time.Sleep(20 * time.Millisecond)
+	if !testwait.Holds(30*time.Second, 20*time.Millisecond, func() bool { return len(rig.rt.CallsOf("ReplacePod")) > 0 }) {
+		t.Fatalf("the loop replaced nothing within 30 s of the report that made the pod quiet; the runtime was called %v", rig.methodsOf(quietCalls...))
 	}
 }
 
@@ -540,7 +534,7 @@ func TestQuietReplacementsAreChargedToTheRoundsPerMinute(t *testing.T) {
 			if !rig.s.startQuietReplacements(rig.ctx) {
 				t.Fatal("the start did not write its quiet replacement rows")
 			}
-			next, ok := rig.s.wakeDueQuiet(rig.ctx)
+			next, ok := rig.s.wakeDueQuiet(rig.ctx, nil)
 			rig.s.wg.Wait()
 			want := 1
 			if walkFirst {
@@ -598,7 +592,7 @@ func TestAQuietReplacementHoldsBackNoOtherIssuesReplacement(t *testing.T) {
 	passed := make(chan struct{})
 	go func() {
 		defer close(passed)
-		rig.s.wakeDueQuiet(rig.worker())
+		rig.s.wakeDueQuiet(pg.Worker(rig.ctx, pg.ClassSupervise), nil)
 	}()
 	letGo := sync.OnceFunc(func() { close(held.release) })
 	t.Cleanup(func() { letGo(); <-passed; rig.s.wg.Wait() })

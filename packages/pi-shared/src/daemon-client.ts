@@ -55,6 +55,8 @@ import {
   LegionRegisterResponse,
   type LegionRegistration,
   LegionReviewAssignRequest,
+  LegionReviewSubmitRequest,
+  LegionReviewSubmitResponse,
   LegionRootCloseRequest,
   LegionSignOffRequest,
   LegionStallStoppedRequest,
@@ -216,6 +218,14 @@ export interface LegionDaemonClient {
   readonly handoffComplete: (
     input: z.input<typeof LegionHandoffCompleteRequest>
   ) => Promise<z.output<typeof LegionHandoffCompleteResponse>>;
+  /** `submit_review` (the review-submission entry): the daemon posts the review as the review App
+   * on the pull request of the grant's task, or the one `pullRequest` names. A supplied `head`
+   * must still match the record. The answer is GitHub's review id and the reviewed head.
+   * A retry recovers a unique exact review, or waits two minutes before another create when an
+   * unknown attempt has no visible match. This is a best-effort policy, not strict at-most-once. */
+  readonly reviewSubmit: (
+    input: z.input<typeof LegionReviewSubmitRequest>
+  ) => Promise<z.output<typeof LegionReviewSubmitResponse>>;
   readonly issueStatus: (
     input: z.input<typeof LegionIssueStatusRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
@@ -273,7 +283,8 @@ export interface LegionDaemonClient {
    * The answer is the round, its reasons, and whether this request opened it, false for a round
    * already open over the pod. Refused for an issue of another project or with no claim the
    * daemon supervises (`NO_CLAIM`), one whose claims run no worker in a pod (`NO_POD`), one whose
-   * pod is being replaced already (`POD_CHANGING`), an opening a limit of the project holds back
+   * pod is being replaced already or whose standing replacement records the daemon is still
+   * finishing (`POD_CHANGING`), an opening a limit of the project holds back
    * (`POD_UPDATE_LIMITED`, naming the limit), and a round no claim recorded within the daemon's
    * wait (`POD_UPDATE_NOT_RECORDED`, 503): a 200 is only ever a round a claim records. A request
    * that waits more than the daemon's bound (30 s) for a sweep's walk over the project's issues
@@ -545,6 +556,7 @@ function isNetworkOrTimeoutError(error: unknown): boolean {
   return (
     code === "ConnectionRefused" ||
     code === "ConnectionTimeout" ||
+    code === "FailedToOpenSocket" ||
     code === "EAI_AGAIN" ||
     code === "ECONNREFUSED" ||
     code === "ECONNRESET" ||
@@ -652,7 +664,15 @@ export function daemonUnreachable(error: unknown): "refused" | "dropped" | undef
   }
   if (!(error instanceof Error)) return undefined;
   const code = "code" in error && typeof error.code === "string" ? error.code : undefined;
-  if (code === "ConnectionRefused" || code === "ECONNREFUSED") return "refused";
+  if (
+    code === "ConnectionRefused" ||
+    code === "FailedToOpenSocket" ||
+    code === "ECONNREFUSED" ||
+    code === "ENOTFOUND" ||
+    code === "EAI_AGAIN"
+  ) {
+    return "refused";
+  }
   if (code === "ConnectionClosed" || code === "ECONNRESET" || code === "EPIPE") return "dropped";
   return error instanceof TypeError &&
     (error.message === "Failed to fetch" || error.message === "fetch failed")
@@ -670,7 +690,8 @@ export function daemonUnreachable(error: unknown): "refused" | "dropped" | undef
  * nothing), `register_gate` (its fact is keyed by the gate's issue, generation, document,
  * version and Dispatch sequence, and by its basis's document and version where it names one; a
  * repeat after the sequence moved is a new fact, which the gate takes as a re-registration of the
- * same document and tells no one again), `register_plan` (the daemon judges every give against its
+ * same document and tells no one again), `submit_review` (the daemon posts no second review for a
+ * submission it already took), `register_plan` (the daemon judges every give against its
  * store: a repeat of a give it applied is answered as taken while that version is in force, and
  * writes nothing; its answer names the same plan, and the act each running task stands at
  * (`running`) as the record holds it at the repeat, which can be a later act), `stop_task` (a
@@ -1080,6 +1101,13 @@ export function createLegionDaemonClient(
         "/legion/v1/handoff/complete",
         LegionHandoffCompleteRequest,
         LegionHandoffCompleteResponse,
+        input
+      ),
+    reviewSubmit: (input) =>
+      post(
+        "/legion/v1/reviews/submit",
+        LegionReviewSubmitRequest,
+        LegionReviewSubmitResponse,
         input
       ),
     issueStatus: (input) =>

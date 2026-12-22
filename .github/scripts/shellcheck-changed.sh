@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# ShellCheck at error severity over every shell-class file a change adds or edits, as a script its
-# Bazel target runs (//.github/scripts:shellcheck_changed, in a test leg of ci.yaml, through
-# .github/scripts/with-legion-base.sh, which sets BASE).
+# ShellCheck at error severity over every shell-class file a change adds or edits, as ci.yaml's
+# pr-title job runs it on a pull request that is not a draft and its Bazel target runs it in a test
+# leg (//.github/scripts:shellcheck_changed), each through .github/scripts/with-legion-base.sh,
+# which sets BASE.
 #
 # The files are the tracked files whose .gitattributes quality-class is shell that the diff from
 # BASE to HEAD adds or edits; every such file when that diff changes .gitattributes, which decides
@@ -17,9 +18,8 @@
 # the CPUs beside them; the Bazel target reserves a leg runner's four CPUs for it (cpu:4). No
 # selected file runs no container. Each process may map 4 GiB (ulimit -v), a limit on each process
 # and not on the container: ShellCheck's runtime fits its heap in that and exits 251, "out of
-# memory", for a file that needs more. The largest peak over the whole tree was 1.4 GiB resident,
-# for .github/scripts/go_cpu_record.test.sh, since deleted (/usr/bin/time over each file,
-# 2026-12-15).
+# memory", for a file that needs more. The largest peak over the whole tree was 1.4 GiB resident
+# (/usr/bin/time over each file, 2026-12-15).
 #
 # Fails with xargs's status 123 when ShellCheck reports an error in a file or exits otherwise, which
 # also prints an ::error line naming the file; with docker's status when the container cannot run;

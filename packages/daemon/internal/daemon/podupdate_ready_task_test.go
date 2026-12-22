@@ -131,8 +131,8 @@ func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t
 	testwait.Eventually(t, "the ready to queue the worker's task", func() bool { return len(rig.starts()) > 0 })
 	rig.drain()
 	testwait.Eventually(t, "the worker's task to reach its new process", func() bool { return len(conn.Prompts()) > 0 })
-	if sent := conn.Prompts(); len(sent) != 1 || sent[0].Message != phaseTaskSent(podUpdateIssue, task) {
-		t.Fatalf("the new process was sent %+v, want the one prompt of the task the worker held, behind its working-copy line, %q", sent, task)
+	if sent := conn.Prompts(); len(sent) != 1 || sent[0].Message != task {
+		t.Fatalf("the new process was sent %+v, want the one prompt of the task the worker held, %q", sent, task)
 	}
 
 	// The silence sweep a bound later finds a worker that holds its task, and sends nothing more.
