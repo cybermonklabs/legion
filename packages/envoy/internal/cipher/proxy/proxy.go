@@ -350,6 +350,8 @@ type Server struct {
 	// githubCalls is Options.GitHubCalls with this pod's repeat identities of the current UTC
 	// hour, and nil for a proxy given no counter.
 	githubCalls *githubCalls
+	// githubOwners caches repository ID lookups only for the tokens that read them.
+	githubOwners githubOwnerCache
 	// errorLog is the log.Logger both servers' ErrorLog and both ReverseProxies' (servePlain,
 	// serveBound) are: the lines net/http's servers and httputil write of their own go through
 	// log, so each is the airlock's own line, cut and with its peer bytes hidden (slogWriter), and
