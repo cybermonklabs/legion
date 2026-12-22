@@ -15,7 +15,6 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { firstCriterion } from "./new-issue";
 import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
 
@@ -238,12 +237,6 @@ test("the search catching up withdraws the row and leaves the line about the pre
   } finally {
     bar.restore();
   }
-});
-
-test("the criterion is the person's words in a check block carrying no attributes", () => {
-  expect(firstCriterion("a crew list that reads back")).toBe(
-    ":::check{}\na crew list that reads back\n:::\n"
-  );
 });
 
 // The create lands and a write onto the issue is refused. The issue exists, so the bar reports

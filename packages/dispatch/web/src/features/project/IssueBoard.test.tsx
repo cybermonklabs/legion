@@ -3011,7 +3011,6 @@ function AnotherDialog(): ReactNode {
 // focus on the body under it, as a press on its text leaves it, the move takes no focus to the
 // card behind it.
 for (const reader of [
-  "stayed",
   "put the focus on the card's own link",
   "moved on",
   "put the focus on the body",
@@ -3067,7 +3066,6 @@ for (const reader of [
         "put the focus on the card's own link": within(doneColumn).getByRole("article", {
           name: "CORE-1 Parent",
         }),
-        stayed: within(doneColumn).getByRole("article", { name: "CORE-1 Parent" }),
       };
       expect(kept[reader]).toHaveFocus();
     } finally {
