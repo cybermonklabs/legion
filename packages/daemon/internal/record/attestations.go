@@ -181,9 +181,9 @@ func (p *StoredPlan) joinInputs(task string, partial bool) (map[string]string, b
 	return inputs, ready
 }
 
-// AttestedInputHeads returns the known heads of the named targets other than
-// the task itself. A target that has returned may still be in the task's join.
-// A missing target head is distinct from an empty list of external targets.
+// AttestedInputHeads returns the named inputs and, for an attestation of the
+// task itself, candidates for inherited work in its head. The caller checks
+// that the head actually contains each inherited candidate.
 func (p *StoredPlan) AttestedInputHeads(task string, targets []string) (heads []string, complete bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {
@@ -192,6 +192,13 @@ func (p *StoredPlan) AttestedInputHeads(task string, targets []string) (heads []
 	complete = true
 	for _, id := range targets {
 		if id == task {
+			known, _ := p.KnownJoinInputs(task)
+			heads = slices.AppendSeq(heads, maps.Values(known))
+			for key, head := range row.JoinedInputs {
+				if head != "" && isImplementationInputKey(key) {
+					heads = append(heads, head)
+				}
+			}
 			continue
 		}
 		target, ok := p.TaskOf(id)
