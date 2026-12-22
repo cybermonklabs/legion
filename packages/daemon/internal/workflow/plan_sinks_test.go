@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // The words this file reads are written out, not taken from the record, so the same file runs
@@ -301,11 +302,13 @@ func TestAHeadThatMovedDuringASinksHoldIsReadWhenTheHoldEnds(t *testing.T) {
 }
 
 // The daemon's start read asks the workflow core, for each open pull request, whether a settlement
-// of its recorded head owes a read (Engine.StartupPullRead). The core steps nothing of an issue held
-// for its plan's unrecorded needs, so none of its pull requests owes one: the query answers false
-// with no error (Events.StartupPullRead, heldRead), where an error would count the pull request owed
-// and log a warning at each start. The control is the same plan with b needing a, which holds
-// nothing, and answers with no error. The fault: the held load's refusal returned as the error.
+// of its recorded head owes a read (Engine.StartupPullRead), in the listing's read-only transaction
+// (internal/daemon's issuesInWorkflow), after the boot held each issue whose plan records no needs
+// (holdSinksAtBoot). The core steps nothing of an issue held for its plan's unrecorded needs, so none
+// of its pull requests owes one: the query answers false with no error (Events.StartupPullRead,
+// heldRead), where an error would count the pull request owed and log a warning at each start. The
+// control is the same plan with b needing a, which the boot holds not, and answers with no error.
+// The fault: the held load's refusal returned as the error.
 func TestTheStartReadOfAPullRequestOfASinksHeldIssueOwesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -320,22 +323,24 @@ func TestTheStartReadOfAPullRequestOfASinksHeldIssueOwesNothing(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			engine, _, root, _ := seedSinks(t, pool, sinksCase{pool: migratedPool, passed: record.TaskDone, bNeeds: tc.bNeeds})
+			rebooted(t, pool)
+			applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
+			if held := issueOf(t, pool, engine, root.Key).Phase == phase.Held; held != tc.held {
+				t.Fatalf("UNKNOWN: %s held=%t after the boot, want %t: the case's premise (%s)", root.Key, held, tc.held,
+					sinksSeen(t, pool, engine, root.Key))
+			}
 			b := storedPullRequest(t, pool, "sjawhar/legion", 45)
 			if b == nil {
 				t.Fatal("UNKNOWN: the record holds no sjawhar/legion#45 for b: the case's premise")
 			}
 			var owed bool
-			err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+			err := store.TransactWith(t.Context(), pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
-				owed, err = engine.StartupPullRead(t.Context(), tx, *b)
+				owed, err = engine.StartupPullRead(ctx, tx, *b)
 				return err
 			})
 			if err != nil || owed {
 				t.Fatalf("the start read of b's pull request = %t, %v; want false and no error", owed, err)
-			}
-			if held := issueOf(t, pool, engine, root.Key).Phase == phase.Held; held != tc.held {
-				t.Fatalf("UNKNOWN: %s held=%t after the start read, want %t: the case's premise (%s)", root.Key, held, tc.held,
-					sinksSeen(t, pool, engine, root.Key))
 			}
 		})
 	}

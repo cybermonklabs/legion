@@ -333,3 +333,25 @@ func techreadSequences() []sequence {
 		},
 	}
 }
+
+// techreadReplaySequences are replayed only by the tables' lifecycle checks (allSequences), which
+// read each event's own result and no written state or effects: none of techreadSequences, which
+// TestStepTechread checks whole, ends a technical read by GitHub's answer, so without this case no
+// replay reaches closeTechnicalRead. The reviewer's completion at the confirmed conflicting head
+// opens the deferred read (the first case of techreadSequences); GitHub's mergeable answer for that
+// head then ends it (answerTechnicalRead) and closes its episode answered.
+func techreadReplaySequences() []sequence {
+	mergeable := trPullRequest()
+	mergeable.Mergeability = MergeabilityMergeable
+	return []sequence{
+		{
+			name:    "a mergeable answer for the deferred head closes the technical read the reviewer's completion opened",
+			control: "closeTechnicalRead closes its episode twice, or the answer ends no technical read",
+			start:   trConflicting(),
+			steps: []step{
+				{event: NewReport(200, reviewerReport())},
+				{event: NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: mergeable, Cause: CauseMergeState})},
+			},
+		},
+	}
+}

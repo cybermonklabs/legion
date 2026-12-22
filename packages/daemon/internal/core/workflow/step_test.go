@@ -70,11 +70,11 @@ func TestStep(t *testing.T) {
 
 // Every open must name a new episode, and every close and moot an open one: one opened by an
 // earlier effect or already live in the starting state, not ended since. The starting state lists
-// each live episode once. A deferred review's row names the episode of its read, which the loader
-// also lists from the composed table (TechnicalReads): that is the same obligation, and the core
-// closes and withdraws it from the row (closeTechnicalRead, reconcileTechnicalReads), so the row
-// counts as live on its own. A technical read closes only as answered and is withdrawn only as no
-// longer wanted.
+// each live episode once. A deferred review's row alone is no evidence of a live obligation: the
+// loader takes a technical read's identity from the composed table (TechnicalReads) and clears a
+// row's deferral that the table does not list (workflowcore's composed load), so a fixture whose row
+// names a live episode lists it in TechnicalReads too. A technical read closes only as answered and
+// is withdrawn only as no longer wanted.
 func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 	t.Parallel()
 	for _, c := range allSequences() {
@@ -102,12 +102,6 @@ func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 			}
 			for _, ref := range c.start.TechnicalReads {
 				initiallyOpen(episodeOf(ref.Kind, ref.Subject, ref.Episode))
-			}
-			for _, row := range c.start.Rows {
-				if row.Decision.Deferred.Episode != 0 {
-					ref := technicalReadRef(c.start.Issue, row)
-					opened[episodeOf(ref.Kind, ref.Subject, ref.Episode)] = true
-				}
 			}
 			s := c.start
 			for i, st := range c.steps {
@@ -154,8 +148,9 @@ func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 // allSequences is every case of every event-sequence table of the core.
 func allSequences() []sequence {
 	var all []sequence
-	for _, table := range [][]sequence{sequences(), heldSequences(), mergerSequences(), techreadSequences(), treeSequences(),
-		reviewSequences(), attestSequences(), settleSequences(), signOffSequences(), awaitAgentSequences(), noDeadEndSequences()} {
+	for _, table := range [][]sequence{sequences(), heldSequences(), mergerSequences(), techreadSequences(), techreadReplaySequences(),
+		treeSequences(), reviewSequences(), attestSequences(), settleSequences(), signOffSequences(), awaitAgentSequences(),
+		noDeadEndSequences()} {
 		all = append(all, table...)
 	}
 	return all
