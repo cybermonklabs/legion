@@ -175,7 +175,14 @@ func ciNumbers(prs []GithubPullRequestRef, branch string) []string {
 	}
 	return numbers
 }
+
+// fanCI is obs once for each pull request of numbers, under its number, and obs as it is for no
+// numbers, which only a delivery mapped Unattributed reaches (githubDelivery.Unattributed): its
+// mapper maps obs under Number "".
 func fanCI(obs CIObservation, numbers []string) []CIObservation {
+	if len(numbers) == 0 {
+		return []CIObservation{obs}
+	}
 	out := make([]CIObservation, 0, len(numbers))
 	for _, number := range numbers {
 		obs.Number = number

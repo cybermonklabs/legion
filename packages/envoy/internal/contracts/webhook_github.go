@@ -190,6 +190,30 @@ func GithubCIObservations(event string, body GithubEvent, verdictAppID string) [
 	}
 	return nil
 }
+
+// GithubCIUnattributed maps a check_run or check_suite delivery that names no pull request
+// (neither its pull_requests list nor a refs/pull/<n>/head head branch) to the observation
+// GithubCIObservations would map it to for a pull request, under the same verdict and suite
+// rules, with Number "": the listener records it onto the records it already holds of that commit
+// (cistore.Store.RecordHeld). ok is false where the delivery names a pull request, which
+// GithubCIObservations takes, and where it carries nothing recordable.
+func GithubCIUnattributed(event string, body GithubEvent, verdictAppID string) (CIObservation, bool) {
+	if body == nil {
+		return CIObservation{}, false
+	}
+	for _, d := range githubMappers[event] {
+		mapper, ok := d.Map.(observationMapper)
+		if !ok || !d.Actions.accepts(GithubAction(body)) {
+			continue
+		}
+		items, _ := mapper(githubDelivery{Event: event, Parsed: body, VerdictAppID: verdictAppID, Unattributed: true})
+		if len(items) != 1 {
+			return CIObservation{}, false
+		}
+		return items[0], true
+	}
+	return CIObservation{}, false
+}
 func githubItem(d githubDelivery, topic, summary string, payload map[string]string) Envelope {
 	return Envelope{EventID: d.EventID, Source: "github", SourceEventID: d.ID, Topic: topic, DedupeKey: "github." + d.ID,
 		IssuedAt: NowMillis(), PayloadSummary: OneLineSummary(summary), Payload: payloadJSON(payload), TraceID: d.TraceID}

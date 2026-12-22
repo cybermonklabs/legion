@@ -19,11 +19,11 @@ func mapCheckSuiteCI(d githubDelivery) ([]CIObservation, error) {
 	}
 	s := e.CheckSuite
 	numbers := ciNumbers(s.PullRequests, s.HeadBranch)
-	if len(numbers) == 0 {
+	if (len(numbers) == 0) != d.Unattributed {
 		return nil, nil
 	}
 	o, r := e.Repository.names()
-	obs, ok := GithubSuiteObservation(s, o, r, numbers[0])
+	obs, ok := GithubSuiteObservation(s, o, r, "")
 	if !ok {
 		return nil, nil
 	}

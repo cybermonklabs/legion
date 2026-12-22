@@ -43,6 +43,9 @@ type githubDelivery struct {
 	// VerdictAppID is the verdict App's id, which a CI observation mapper reads to leave out that
 	// App's own check suites and runs.
 	VerdictAppID string
+	// Unattributed asks a CI observation mapper for the delivery's observation with Number "" when
+	// the delivery names no pull request, and for none when it names one (GithubCIUnattributed).
+	Unattributed bool
 }
 
 // githubMapper is the function a declaration maps a delivery with: an envelopeMapper or an
@@ -62,7 +65,9 @@ func (envelopeMapper) kind() string { return "envelope" }
 
 // observationMapper maps a delivery to the CI observations the CI store records for it, one for
 // each pull request it names (as GithubCIObservations maps them), and to none for a delivery that
-// records nothing. An error says the body does not decode as the event's.
+// records nothing. A delivery mapped Unattributed maps under the same rules to one observation
+// with Number "" if it names no pull request, and to none if it names one. An error says the body
+// does not decode as the event's.
 type observationMapper func(delivery githubDelivery) ([]CIObservation, error)
 
 func (observationMapper) kind() string { return "CI observation" }

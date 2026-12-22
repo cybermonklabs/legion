@@ -34,6 +34,9 @@ func githubTestEnvelopes(i githubTestInput, trigger string) []Envelope {
 func githubTestObservations(event string, body any, verdict string) []CIObservation {
 	return GithubCIObservations(event, testGithubEvent(event, body), verdict)
 }
+func githubTestUnattributed(event string, body any, verdict string) (CIObservation, bool) {
+	return GithubCIUnattributed(event, testGithubEvent(event, body), verdict)
+}
 func githubTestObservation(event string, object any, owner, repo, number string) (CIObservation, bool) {
 	if event == "check_run" {
 		var run GithubCheckRun

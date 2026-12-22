@@ -9,11 +9,11 @@ func mapCheckRunCI(d githubDelivery) ([]CIObservation, error) {
 	}
 	c := e.CheckRun
 	numbers := ciNumbers(c.PullRequests, c.CheckSuite.HeadBranch)
-	if len(numbers) == 0 {
+	if (len(numbers) == 0) != d.Unattributed {
 		return nil, nil
 	}
 	o, r := e.Repository.names()
-	obs, ok := GithubCIObservation(c, o, r, numbers[0])
+	obs, ok := GithubCIObservation(c, o, r, "")
 	if !ok {
 		return nil, nil
 	}
