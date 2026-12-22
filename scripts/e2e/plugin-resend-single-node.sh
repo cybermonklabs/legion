@@ -399,18 +399,20 @@ make_profiles() {
   for profile in b0 b2 noask older; do profile_models "$profile"; done
   export_tree "$b0_tree"
   install_pair b0 "$src_dir"
-  # The PR 1 control: the due timer reads no task, so the plugin never asks claims/task.
+  # The PR 1 control: readTaskOf, the plugin's one read of claims/task, answers nothing without
+  # asking, so the plugin never asks for its task (every reader of the answer sees a failed read).
   cp -a "$src_dir" "$work/src-noask"
   export_tree "$b2_tree"
   install_pair b2 "$src_dir"
   python3 - "$work/src-noask/packages/pi-shared/src/phase-reminder.ts" <<'EOF' || fail "the no-ask control could not be planted"
-import sys
+import re, sys
 path = sys.argv[1]
 text = open(path).read()
-old = "const task = claim === undefined ? undefined : await readTaskOf(claim);"
-if text.count(old) != 1:
-    sys.exit("phase-reminder.ts holds the task read %d times, not once" % text.count(old))
-open(path, "w").write(text.replace(old, "const task: string | undefined = undefined;"))
+head = re.compile(r"(const readTaskOf = async \(claim: ClaimCapability\)[^{]*\{\n)")
+found = head.findall(text)
+if len(found) != 1:
+    sys.exit("phase-reminder.ts declares readTaskOf %d times, not once" % len(found))
+open(path, "w").write(head.sub(lambda m: m.group(1) + "    if (claim !== null) return undefined; // the no-ask control\n", text))
 EOF
   install_pair noask "$work/src-noask"
   for pkg in pi-envoy pi-legion; do
