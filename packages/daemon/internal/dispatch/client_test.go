@@ -344,7 +344,7 @@ func TestBlockerEvidenceRequiresGenerationObserved(t *testing.T) {
 			}))
 			defer server.Close()
 
-			got, err := New(server.URL, BearerTransport(dispatchToken, nil)).BlockerEvidence(t.Context(), key)
+			got, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).BlockerEvidence(t.Context(), key)
 			if !tc.valid {
 				if err == nil || !strings.Contains(err.Error(), "incomplete blocker evidence") {
 					t.Fatalf("read blocker evidence with %s generation_observed: got %v, want incomplete evidence", tc.name, err)
