@@ -272,7 +272,8 @@ def carried (s : State) (t : Core.Time) (r : Report) : Handoff :=
   let row := completedRow s t r
   let h := handoffOf (Case.reported s r)
   { word := if (!(h.1 != "" && h.2 == r.role)) = true then "" else h.1, version := row.version, role := row.role,
-    session := row.session, head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+    session := row.session, head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
+    record := row.record }
 
 /-- The phase-finished notice of the step `T` leaves. -/
 def ended (s : State) (t : Core.Time) (r : Report) : Notice :=
@@ -4861,11 +4862,7 @@ def passRecorded (st : Stepping) (ti : Nat) : Task × Bool := Id.run do
   if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
-    let mut head := row.commit
-    if step.phase == Reviewing && row.decision.state == DecisionApproved then
-      head := row.decision.head
-    if head == "" && t.pullState != "" then
-      head := t.pullHead
+    let head := passHead st.s.rows t step row
     if implemented || !implements t then
       t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
     t := { t with joinedHead := head }
@@ -4903,11 +4900,7 @@ def recordThen {α : Type} (st : Stepping) (ti : Nat) (k : Task → Bool → α)
   if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
-    let mut head := row.commit
-    if step.phase == Reviewing && row.decision.state == DecisionApproved then
-      head := row.decision.head
-    if head == "" && t.pullState != "" then
-      head := t.pullHead
+    let head := passHead st.s.rows t step row
     if implemented || !implements t then
       t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
     t := { t with joinedHead := head }
@@ -4919,7 +4912,7 @@ theorem recordThen_eq {α : Type} (st : Stepping) (ti : Nat) (k : Task → Bool 
   unfold recordThen passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> rfl
   · rfl
 
 theorem passAttested_eq (st : Stepping) (ti : Nat) :
@@ -4932,7 +4925,7 @@ theorem passRecorded_at (st : Stepping) (ti : Nat) :
   unfold passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> rfl
   · rfl
 
 -- The gate's result stays named: unfolding it would reduce its ancestry read on free tasks.
@@ -4957,7 +4950,7 @@ theorem passRecorded_id (st : Stepping) (ti : Nat) :
   unfold passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> rfl
   · rfl
 
 /-- A pass the merge's gate holds (doc.go "To record a pass"): the gate's part keeps every task's place, owes and runs
@@ -5855,7 +5848,7 @@ theorem passRecorded_line (st : Stepping) (ti : Nat) :
   unfold passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> rfl
   · rfl
 
 /-- doc.go "To record a pass" (lines 562-566): the stepping `st` with the pass of the task at `ti` recorded, its
@@ -6711,7 +6704,7 @@ theorem passRecorded_unchanged (st : Stepping) (ti : Nat) (h : (passRecorded st 
   unfold passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> intro h <;> simp at h
+  · split <;> intro h <;> simp at h
   · intro h
     refine ⟨rfl, ?_⟩
     simpa using h

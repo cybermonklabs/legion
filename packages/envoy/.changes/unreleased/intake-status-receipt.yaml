@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The webhook intake receiver stores separate GitHub status receipts when two Apps send the same
+  delivery ID. A retry from the same App keeps the original receipt and body. Other receipts and
+  outbound publication IDs are unchanged.
+time: 2026-12-22T00:48:23Z
