@@ -16,6 +16,9 @@
     "number": {
       "type": "integer"
     },
+    "own_readiness": {
+      "type": "string"
+    },
     "rank": {
       "$ref": "#/components/schemas/MergeBotRankV2"
     },
@@ -27,6 +30,7 @@
         "not_mergeable",
         "held",
         "draft",
+        "dispatch_claim_unknown_issue",
         "issue_results_not_passed",
         "issue_acceptance_not_passed",
         "design_gate_not_open",

@@ -1644,14 +1644,24 @@ theorem moves_engineTellStuckMergeState {s : State} {y : Stepping} {t : Task} {r
   repeat' split
   all_goals first | exact h | exact h.congr (by frame_rfl) rfl
 
-/-- A round stuck otherwise clears a deferral on the row and tells the architect alone (`engineStuckRound`). -/
+/-- A choice between two writes that each keep `Moves` keeps it. -/
+theorem moves_ite {s : State} {c : Prop} {d : Decidable c} {a b : Stepping} (ha : Moves s a.s) (hb : Moves s b.s) :
+    Moves s (@ite Stepping c d a b).s := by
+  cases d
+  · exact hb
+  · exact ha
+
+/-- A round stuck otherwise clears a deferral on the row and tells the architect alone (`engineStuckRound`). Each
+choice of its body is taken apart by `moves_ite`: `split` leaves the outer choice on `r.other` whole here. -/
 theorem moves_engineStuckRound {s : State} {y : Stepping} {t : Task} {row : Row} {before r : Round}
     {answered : Bool} {said : String} (h : Moves s y.s) :
     Moves s (engineStuckRound y t row before r answered said).s := by
   unfold engineStuckRound
   dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals first | exact h | exact h.congr (by frame_rfl) rfl
+  repeat' first
+    | refine moves_ite ?_ ?_
+    | exact h
+    | exact h.congr (by frame_rfl) rfl
 
 /-- A failed input returned to its last implementation step, idle (`engineReturnAttested`); the engine enters it. -/
 theorem moves_return {s : State} {b : Stepping} {ii : Nat} (h : Moves s b.s)

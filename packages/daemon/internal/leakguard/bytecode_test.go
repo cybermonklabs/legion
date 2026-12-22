@@ -509,7 +509,7 @@ func runInstalled(t *testing.T, dir, evilRan string) int {
 // and sums over the pair, each written beside the install first, makes the file goFile names,
 // which the stand-in waits for before it runs, counts the swap and stops watching. It answers the
 // context the guarded call runs under, which ends at stop or when the watch ends without its swap:
-// on an error before goFile is made, or at the test binary's deadline, so the stand-in waiting for
+// on an error before goFile is made, or when its testwait.Context ends, so the stand-in waiting for
 // goFile is stopped with that call. stop ends the watch and answers the count; the test's cleanup
 // calls it too, before watchInstall's closes the descriptor the watch reads.
 func swapPairOnRead(t *testing.T, install, pycName, sumsName string, pyc, sums []byte, goFile string) (ctx context.Context, stop func() int64) {

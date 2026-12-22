@@ -185,19 +185,21 @@ func markStatusChangeFinished(ctx context.Context, tx pgx.Tx, issue model.Issue)
 // key writes it: the ids of the events on the issue the call names (step.named) after
 // namedLastSeq, its last_seq as the step read it under that issue's owner lock, when the step holds
 // that lock (holdsNamed), and withdrawn, the ids of the asks that the named issue's own close
-// withdrew. It adds a row of request_key_steps that holds entry, the step's entry with its issue as
-// the step's write answered it, and moved, what a step of an option changed (null for the named
-// issue's own step), so no step rewrites the moves of the steps before it. The event ids exist, and
-// the issue's last_seq and a close's closed_at are known, only once the batch has run, so the
-// statement derives the ids in its own SQL, after the step's last event insert, and its callback
-// reads them into events, the step's own events on the named issue (issueWriteResult.namedEvents).
+// withdrew. It adds a row of request_key_steps for each of entries, in order: the step's entry with
+// its issue as the step's write answered it, which carries moved, what a step of an option changed
+// (null for the named issue's own step), so no step rewrites the moves of the steps before it, and
+// then an entry for each closed issue the step's reopen moved, which carries no move. The event
+// ids exist, and the issue's last_seq and a close's closed_at are known, only once the batch has
+// run, so the statement derives the ids in its own SQL, after the step's last event insert, and its
+// callback reads them into events, the step's own events on the named issue
+// (issueWriteResult.namedEvents).
 // The statement is scoped to the request's own claim, so a step whose key another attempt took over
 // rolls back (errRequestKeyTakenOver).
 func queueStatusChangeStep(
-	b *store.WriteBatch, step *issueWriteCallStep, entry statusChangeEntry, moved *statusChangeMove, namedLastSeq int,
+	b *store.WriteBatch, step *issueWriteCallStep, entries []statusChangeEntry, moved *statusChangeMove, namedLastSeq int,
 	holdsNamed bool, withdrawn []string, events *[]int64,
 ) error {
-	encoded, err := json.Marshal(entry)
+	encoded, err := json.Marshal(entries)
 	if err != nil {
 		return err
 	}
@@ -220,7 +222,10 @@ func queueStatusChangeStep(
 			where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
 			returning named.ids
 		), step as (
-			insert into request_key_steps (login, idempotency_key, entry, moved) select $1, $2, $7::jsonb, $9::jsonb from head
+			insert into request_key_steps (login, idempotency_key, entry, moved)
+			select $1, $2, e.entry, case when e.ord = 1 then $9::jsonb end
+			from head, jsonb_array_elements($7::jsonb) with ordinality as e(entry, ord)
+			order by e.ord
 		)
 		select ids from head
 	`, claim.login, claim.key, claim.attempt, holdsNamed, step.named, namedLastSeq, encoded, withdrawn, encodedMove,

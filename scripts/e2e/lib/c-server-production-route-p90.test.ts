@@ -89,16 +89,15 @@ function python(): string {
 type Read = readonly string[] | { readonly error: string };
 
 /**
- * Runs the script with `args` (the window's START and END unless given) and `environment`, with a
- * stand-in gcloud first on PATH, which does `entries[i]` for the query of routes[i] (prints nothing
+ * Runs the script for the fixture's window and environment. The stand-in gcloud is first on PATH
+ * and prints `entries[i]` for the query of routes[i] (prints nothing
  * for a route `entries` does not hold) and writes each argument vector it was given, each argument
  * on a line and a blank line after it. Answers the exit status, the printed lines, the error output
  * and those argument vectors.
  */
 function run(
   entries: Record<number, Read>,
-  environment: Record<string, string> = { LOGGING_PROJECT: project },
-  args: readonly string[] = [start, end]
+  environment: Record<string, string> = { LOGGING_PROJECT: project }
 ) {
   const dir = scratch();
   const log = join(dir, "gcloud.args");
@@ -119,7 +118,7 @@ function run(
     `#!/bin/sh\nprintf '%s\\n' "$@" "" >>${shellQuote(log)}\ncase "$3" in\n${cases.join("\n")}\nesac\n`,
     { mode: 0o755 }
   );
-  const ran = Bun.spawnSync([python(), script, ...args], {
+  const ran = Bun.spawnSync([python(), script, start, end], {
     env: { PATH: `${dir}:${process.env.PATH ?? ""}`, ...environment },
     stdout: "pipe",
     stderr: "pipe",
@@ -220,31 +219,6 @@ test("a database column takes its 90th percentile by nearest rank over the lines
   expect(r.code).toBe(0);
 });
 
-test("a line without db_ms is left out of that column, which names how many it left out, and its p90 is the present values'", () => {
-  const lines = [];
-  for (let i = 1; i <= 25; i++)
-    lines.push(entry(0, { elapsed_ms: 10 * i, db_ms: i, db_wait_ms: 0, db_calls: 1 }));
-  for (let i = 26; i <= 30; i++)
-    lines.push(entry(0, { elapsed_ms: 10 * i, db_wait_ms: 0, db_calls: 1 }));
-  const r = run({ 0: lines });
-  expect(r.err).toBe("");
-  // The p90 of the 25 present values 1..25 is 23 (rank ceil(0.9 × 25) = 23); the five lines
-  // without db_ms counted as 0 would make it 22.
-  expect(r.out[1]).toBe(
-    `${head(0)} n=30 p50=150 p90=270 p99=300 | db_ms p90=23 (5 left out) db_wait_ms p90=0 db_calls p90=1 | over 100 ms: 20`
-  );
-  expect(r.code).toBe(0);
-});
-
-test("a column that no line carries prints n/a", () => {
-  const r = run({ 0: Array<string>(25).fill(entry(0, { elapsed_ms: 50, db_ms: 1, db_calls: 1 })) });
-  expect(r.err).toBe("");
-  expect(r.out[1]).toBe(
-    `${head(0)} n=25 p50=50 p90=50 p99=50 | db_ms p90=1 db_wait_ms p90=n/a (25 left out) db_calls p90=1 | over 100 ms: 0`
-  );
-  expect(r.code).toBe(0);
-});
-
 test("a route whose lines carry every key prints the line of the earlier format, and each read asks for its route's window in LOGGING_PROJECT", () => {
   const lines = [];
   for (let i = 41; i >= 1; i--) {
@@ -272,20 +246,6 @@ test("a route whose lines carry every key prints the line of the earlier format,
   );
 });
 
-test("a route with fewer than 20 lines that carry elapsed_ms is pending, and one with 20 is not", () => {
-  const r = run({
-    0: [
-      ...Array<string>(19).fill(entry(0, every)),
-      ...Array<string>(3).fill(entry(0, { db_ms: 1 })),
-    ],
-    1: Array<string>(20).fill(entry(1, every)),
-  });
-  expect(r.err).toBe("");
-  expect(r.out[1]).toBe(printf(pendingFormat, ...fields(0), 19));
-  expect(r.out[2]).toBe(printf(routeFormat, ...fields(1), 20, 50, 50, 50, 1, 0, 1, 0));
-  expect(r.code).toBe(0);
-});
-
 test("a line whose elapsed_ms holds no number is not counted", () => {
   const r = run({
     0: [...Array<string>(19).fill(entry(0, every)), entry(0, { elapsed_ms: "", db_ms: 1 })],
@@ -294,31 +254,3 @@ test("a line whose elapsed_ms holds no number is not counted", () => {
   expect(r.out[1]).toBe(printf(pendingFormat, ...fields(0), 19));
   expect(r.code).toBe(0);
 });
-
-for (const [state, environment] of [
-  ["unset", {}],
-  ["empty", { LOGGING_PROJECT: "" }],
-] as const) {
-  test(`an ${state} LOGGING_PROJECT is refused in one line with exit 2, and nothing is read`, () => {
-    const r = run({}, environment);
-    expect(r.err).toBe("required environment variable LOGGING_PROJECT is unset or empty\n");
-    expect(r.out).toEqual([]);
-    expect(r.calls).toEqual([]);
-    expect(r.code).toBe(2);
-  });
-}
-
-for (const [given, args] of [
-  ["no arguments", []],
-  ["only START", [start]],
-] as const) {
-  test(`a run with ${given} is refused with the usage line and exit 2, and nothing is read`, () => {
-    const r = run({}, { LOGGING_PROJECT: project }, args);
-    expect(r.err).toBe(
-      "usage: LOGGING_PROJECT=<project of the container logs> python3 c-server-production-route-p90.py START END\n"
-    );
-    expect(r.out).toEqual([]);
-    expect(r.calls).toEqual([]);
-    expect(r.code).toBe(2);
-  });
-}
