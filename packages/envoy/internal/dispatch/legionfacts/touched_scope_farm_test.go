@@ -224,7 +224,7 @@ func runWorkload(t *testing.T, pool *store.Pool, project, label string, writes [
 // cleanup stops it.
 func startWorkloadProcess(t *testing.T, pool *store.Pool, name string) {
 	t.Helper()
-	hub := &pglisten.Hub{Owner: "legionfacts workload " + name, Dial: pool.Listener}
+	hub := &pglisten.Hub{Owner: "legionfacts workload " + name, Dial: storetest.Listener(t, pool)}
 	deps := Deps{
 		Pool: pool, Build: "3663d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3", Horizon: events.NewHorizon(pool),
 		Leases: storetest.Leases(t, pool), Events: hub.Wake(workloadEventsChannel),
