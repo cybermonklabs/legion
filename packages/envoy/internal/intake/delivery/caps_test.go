@@ -145,12 +145,13 @@ func TestJetStreamAndCodecEnforceReceiptByteLimits(t *testing.T) {
 		return headers
 	}
 	for _, row := range []struct {
-		name string
-		code nats.ErrorCode
-		want error
+		name       string
+		code       nats.ErrorCode
+		writeError error
+		readReason string
 	}{
-		{"headers", 10097, delivery.ErrHeaderBlock},
-		{"message", 10054, delivery.ErrMessageTooLarge},
+		{"headers", 10097, delivery.ErrHeaderBlock, "its headers exceed the stored header block cap"},
+		{"message", 10054, delivery.ErrMessageTooLarge, "its message exceeds the stored message cap"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			d := intaketest.Delivery(delivery.GitHub, "header-sender", []byte(`{}`))
@@ -197,12 +198,12 @@ func TestJetStreamAndCodecEnforceReceiptByteLimits(t *testing.T) {
 			require.Equal(t, []byte(`{}`), got.Body)
 			t.Run("write", func(t *testing.T) {
 				_, err := d.Message()
-				require.ErrorIs(t, err, row.want)
+				require.ErrorIs(t, err, row.writeError)
 			})
 			t.Run("read", func(t *testing.T) {
 				_, err := delivery.Read(ctx, over, nil)
 				require.ErrorIs(t, err, delivery.ErrUnreadable)
-				require.ErrorContains(t, err, row.name)
+				require.ErrorContains(t, err, row.readReason)
 			})
 		})
 	}
