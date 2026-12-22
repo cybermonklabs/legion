@@ -1,8 +1,8 @@
 diff --git a/packages/dispatch/e2e/ask-body-today.e2e.ts b/packages/dispatch/e2e/ask-body-today.e2e.ts
-index feb472d60fed7..62c1632dc910c 100644
+index 680129c527eb9..e06462e0ee972 100644
 --- a/packages/dispatch/e2e/ask-body-today.e2e.ts
 +++ b/packages/dispatch/e2e/ask-body-today.e2e.ts
-@@ -1442,16 +1442,9 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
+@@ -1439,16 +1439,9 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
      (sent.pathname === `${api}/references` &&
        sent.searchParams.get("to") === specBlockRef(data.key, "r2") &&
        !sent.searchParams.has("kind"));
@@ -13,7 +13,7 @@ index feb472d60fed7..62c1632dc910c 100644
 -    // Main sends the reads a text's references make in one request, a `read` for each
 -    // (`/api/v1/reference-reads`), so a batch is a read of this surface where each read it names
 -    // is one.
--    if (sent.pathname === `${api}/reference-reads`) {
+-    if (sent.pathname === referenceReads) {
 -      const reads = sent.searchParams.getAll("read");
 -      return reads.length > 0 && reads.every((read) => allowed(read));
 -    }
