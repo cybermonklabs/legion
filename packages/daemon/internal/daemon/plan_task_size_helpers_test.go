@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
@@ -60,24 +61,12 @@ func readSizeSchema(r *ownerStepsRig) sizeSchema {
 	return schema
 }
 
-// requireSizeSchema fails the test unless the running Dispatch serves block schema version
-// version: a candidate writer whose embedded manifest alone was raised serves the store's version,
-// since pmdoc.Install reads the store's schema.
+// requireSizeSchema checks the schema Dispatch actually serves from the migrated store,
+// which need not be the schema embedded in the executable.
 func requireSizeSchema(r *ownerStepsRig, version int) {
 	r.t.Helper()
 	if got := readSizeSchema(r).Version; got != version {
 		r.t.Fatalf("Dispatch %s serves block schema version %d, want %d", r.dispatch.binary, got, version)
-	}
-}
-
-// raiseSizeStore raises every block type of the disposable store to version, as the migration of
-// that version's release does, with the update of packages/envoy/cmd/dispatch/older_build_test.go.
-func raiseSizeStore(t *testing.T, conn *pgx.Conn, version int) {
-	t.Helper()
-	result, err := conn.Exec(t.Context(), `update graph_nodes set attributes = jsonb_set(attributes, '{version}', to_jsonb($1::int))
-		where kind = 'supertag' and coalesce((attributes->>'block_type')::boolean, false)`, version)
-	if err != nil || result.RowsAffected() == 0 {
-		t.Fatalf("raise the disposable store's block types to version %d: %v (%d rows)", version, err, result.RowsAffected())
 	}
 }
 
@@ -302,7 +291,7 @@ func readSizeDocument(r *ownerStepsRig, conn *pgx.Conn, artifact string, version
 // which decodes Dispatch's answer as versionBlockAnswer), which must succeed; what names the read.
 func readSizePlan(r *ownerStepsRig, what, artifact string, version int) dispatch.DocumentVersion {
 	r.t.Helper()
-	typed, err := dispatch.New(r.dispatch.base, dispatch.BearerTransport(r.dispatch.token, nil)).PlanDocument(r.t.Context(), artifact, version)
+	typed, err := dispatch.New(r.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.dispatch.token, nil)).PlanDocument(r.t.Context(), artifact, version)
 	if err != nil {
 		r.t.Fatalf("%s: the daemon's plan read (versionBlockAnswer) of version %d: %v", what, version, err)
 	}

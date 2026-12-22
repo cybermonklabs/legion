@@ -3,6 +3,7 @@
 package leanlink
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -10,7 +11,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The axioms a theorem of a copy may rest on: Lean's three standard axioms.
@@ -24,8 +29,9 @@ var axiomsLine = regexp.MustCompile(`(?m)^'(.+?)' (?:depends on axioms: \[([^\]]
 
 // Theorems are the theorems of one Lean module of a copy, each with a Go test TestLean_<theorem>
 // that Check runs. The first Check builds the module with lake build and prints the axioms of every
-// theorem in one Lean process; each Check then reads its own. Made with NewTheorems, every Theorems
-// of the same project in the test binary shares one lake build and one Lean process instead.
+// theorem in one Lean process, under that Check's bound; each Check then reads its own. Made with
+// NewTheorems, every Theorems of the same project in the test binary shares one lake build and one
+// Lean process instead.
 type Theorems struct {
 	// Project is the Lake project's directory, relative to the test's package directory.
 	Project string
@@ -65,15 +71,19 @@ func NewTheorems(project, module string, names ...string) *Theorems {
 	return th
 }
 
+// leanSpan is the span of the first Check's bound, which the lake build and the Lean process that
+// prints the axioms run under: a run outside Bazel builds every module the batch names from source,
+// which takes minutes. Under Bazel the modules are built already, and the run takes seconds.
+const leanSpan = testwait.Span(30 * time.Minute)
+
 // printAxioms builds modules with lake build in the Lake project at project, and prints the axioms of
-// names in one Lean process that imports them all.
-func printAxioms(project string, modules, names []string) printed {
+// names in one Lean process that imports them all, each under ctx.
+func printAxioms(ctx context.Context, project string, modules, names []string) printed {
 	dir, err := filepath.Abs(project)
 	if err != nil {
 		return printed{err: err}
 	}
-	build := exec.Command("lake", append([]string{"build"}, modules...)...)
-	build.Dir = dir
+	build := lake(ctx, dir, append([]string{"build"}, modules...)...)
 	if out, err := build.CombinedOutput(); err != nil {
 		return printed{err: fmt.Errorf("lake build %s: %w\n%s", strings.Join(modules, " "), err, out)}
 	}
@@ -84,8 +94,7 @@ func printAxioms(project string, modules, names []string) printed {
 	for _, name := range names {
 		fmt.Fprintf(&src, "#print axioms %s\n", name)
 	}
-	print := exec.Command("lake", "env", "lean", "--stdin")
-	print.Dir = dir
+	print := lake(ctx, dir, "env", "lean", "--stdin")
 	print.Stdin = strings.NewReader(src.String())
 	out, err := print.CombinedOutput()
 	if err != nil {
@@ -104,9 +113,24 @@ func printAxioms(project string, modules, names []string) printed {
 	return found
 }
 
-func (th *Theorems) printed() printed {
+// lake is the lake command args in the Lake project at dir, under ctx. It leads a process group of
+// its own, and when ctx ends the whole group is killed, so no lean process lake started outlives
+// it; one that still holds the output then is cut off a second later (WaitDelay), so the wait ends
+// too.
+func lake(ctx context.Context, dir string, args ...string) *exec.Cmd {
+	command := exec.CommandContext(ctx, "lake", args...)
+	command.Dir = dir
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
+	command.WaitDelay = time.Second
+	return command
+}
+
+// printed is what the Lean process printed for th, run under ctx by the first call that asks for
+// it; a later call waits for that run and reads what it printed.
+func (th *Theorems) printed(ctx context.Context) printed {
 	if th.batch == nil {
-		th.once.Do(func() { th.found = printAxioms(th.Project, []string{th.Module}, th.Names) })
+		th.once.Do(func() { th.found = printAxioms(ctx, th.Project, []string{th.Module}, th.Names) })
 		return th.found
 	}
 	b := th.batch
@@ -120,18 +144,18 @@ func (th *Theorems) printed() printed {
 			names = append(names, member.Names...)
 		}
 		b.mu.Unlock()
-		b.found = printAxioms(th.Project, modules, names)
+		b.found = printAxioms(ctx, th.Project, modules, names)
 	})
 	return b.found
 }
 
 // Verify is nil when the theorem name, one of Names, builds and rests only on Lean's three standard
-// axioms.
-func (th *Theorems) Verify(name string) error {
+// axioms. The first Verify of the Theorems, or of its batch, builds and prints under ctx.
+func (th *Theorems) Verify(ctx context.Context, name string) error {
 	if !slices.Contains(th.Names, name) {
 		return fmt.Errorf("%s is not one of the theorems of %s", name, th.Module)
 	}
-	found := th.printed()
+	found := th.printed(ctx)
 	if found.err != nil {
 		return found.err
 	}
@@ -147,10 +171,10 @@ func (th *Theorems) Verify(name string) error {
 	return nil
 }
 
-// Check fails t unless Verify passes.
+// Check fails t unless Verify passes, under testwait.Context with leanSpan.
 func (th *Theorems) Check(t *testing.T, name string) {
 	t.Helper()
-	if err := th.Verify(name); err != nil {
+	if err := th.Verify(testwait.Context(t, leanSpan), name); err != nil {
 		t.Fatal(err)
 	}
 }

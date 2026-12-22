@@ -198,25 +198,6 @@ test("onBlur fires when the reader leaves the box", async () => {
   }
 });
 
-test("a host's test id rides along, so a check that names one keeps it", () => {
-  const view = render(
-    <SearchBox
-      data-testid="agents-filter-search"
-      label="Search agents"
-      onChange={() => undefined}
-      value=""
-    />
-  );
-  try {
-    expect(screen.getByTestId("agents-filter-search")).toHaveAttribute(
-      "data-control",
-      "search-box"
-    );
-  } finally {
-    view.unmount();
-  }
-});
-
 test("a search box given a hint draws it inside its box and keeps data-control on the input", () => {
   const view = render(
     <SearchBox

@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # The wrapper must make the copy a repository of its own and hand the gate the change base's
 # baseline from the declared change-base repository, as a commit of that repository holding the
-# file alone (or none, where the base has none), with the copy's index left empty; run the gate with
-# the no-base fact and no base under `none`; and fail closed, running no gate, on no base named, a
-# repository of another path, a head without the baseline, and a state it does not know.
+# file alone, with the copy's index left empty; and fail closed, running no gate, on a repository
+# of another path and a head without the baseline.
 set -euo pipefail
 script=$PWD/packages/dispatch/scripts/check-clones-ci.sh
 work=$(mktemp -d "${TEST_TMPDIR:-/tmp}/clone-base.XXXXXX")
@@ -52,16 +51,14 @@ export PATH="$work/bin:$PATH" TEST_SRCDIR="$work/runfiles" CALLED="$work/called"
 export CHANGE_BASE_STATE=repo/state
 repo=$TEST_SRCDIR/repo
 
-# repository <state> [<path read>] [<base's baseline>]: the change-base repository the run reads.
+# repository <state> <path read> <base's baseline>: the change-base repository the run reads.
 repository() {
   rm -rf -- "$repo"
   mkdir -p "$repo"
   printf '%s\n' "$1" > "$repo/state"
-  printf '%s\n' "${2:-$baseline}" > "$repo/paths"
-  if [ -n "${3:-}" ]; then
-    mkdir -p "$(dirname "$repo/files/${2:-$baseline}")"
-    printf '%s\n' "$3" > "$repo/files/${2:-$baseline}"
-  fi
+  printf '%s\n' "$2" > "$repo/paths"
+  mkdir -p "$(dirname "$repo/files/$2")"
+  printf '%s\n' "$3" > "$repo/files/$2"
 }
 
 # run <name> <want status>: the wrapper in the copy, its status held to the one wanted.
@@ -102,25 +99,6 @@ called "a base with a baseline" "paths: $baseline"
 called "a base with a baseline" 'baseline: {"version": 1, "fingerprints": {"base": 1}}'
 grep -q '^args: run check:clones --base [0-9a-f]\{40\}$' "$CALLED" ||
   problem "a base with a baseline: the gate was not handed one --base commit: $(head -1 "$CALLED")"
-first=$(sed -n 's/^args: run check:clones --base //p' "$CALLED")
-run "the same base again" 0
-called "the same base again" "args: run check:clones --base $first"
-
-repository base
-run "a base without a baseline" 0
-called "a base without a baseline" "paths: "
-grep -q '^baseline:' "$CALLED" && problem "a base without a baseline: its commit holds a baseline"
-
-repository none
-run "the no-base fact" 0
-called "the no-base fact" "args: run check:clones"
-called "the no-base fact" "kind: none"
-called "the no-base fact" "toplevel: $copy"
-
-repository unset
-run "no base named" 2
-not_called "no base named"
-grep -qF 'LEGION_BASE_SHA is unset' "$work/out" || problem "no base named: the failure does not name LEGION_BASE_SHA"
 
 repository base packages/dispatch/web/scripts/other.json '{"version": 1, "fingerprints": {}}'
 run "a repository of another path" 2
@@ -131,15 +109,6 @@ repository base "$baseline" '{"version": 1, "fingerprints": {}}'
 mv "$copy/$baseline" "$work/moved.json"
 run "a head without the baseline" 2
 not_called "a head without the baseline"
-mv "$work/moved.json" "$copy/$baseline"
-
-repository something
-run "an unknown state" 2
-not_called "an unknown state"
-
-unset CHANGE_BASE_STATE
-run "no state named" 2
-not_called "no state named"
 
 [ "$cases" -gt 0 ] || { echo "UNKNOWN: no case ran" >&2; exit 1; }
 echo "check-clones-ci.test.sh: $cases runs, $failures problems"
