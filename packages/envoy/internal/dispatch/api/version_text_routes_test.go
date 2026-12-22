@@ -123,7 +123,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v1/issues/{key}/artifacts/{slug}/blocks", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getArtifactBlocks"},
 	// Refuses as_of (asOfNoHistory), so VersionAskedText is unreachable; reaches storedText, versionOfText and storedAskedText.
 	{route: "GET /api/v1/issues/{key}/artifacts/{slug}/text", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getArtifactText"},
-	{route: "GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getArtifactVersion"},
+	{route: "GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getIssueArtifactVersion"},
 	{route: "GET /api/v1/issues/{key}/asks", class: noVersion, handler: "(*server).listIssueAsks"},
 	{route: "GET /api/v1/issues/{key}/attestations", class: noVersion, handler: "(*server).listIssueAttestations"},
 	{route: "GET /api/v1/issues/{key}/collaborators", class: noVersion, handler: "(*server).getIssueCollaborators"},

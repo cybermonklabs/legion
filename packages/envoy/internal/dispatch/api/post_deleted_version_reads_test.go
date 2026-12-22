@@ -70,7 +70,7 @@ func TestEveryReadOfADocumentsVersionsNamesTheAcceptedVersionAsTheDeleteRenamedI
 		{"6.5 GET /api/v1/issues/{key}", "/api/v1/issues/" + issue.Key, spec},
 		// Read by getArtifactVersion.
 		{"6.6 GET /api/v1/artifacts/{id}/versions/{number}", "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/" + specVersion, spec},
-		// Read by getArtifactVersion.
+		// Read by getIssueArtifactVersion.
 		{"6.6 GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}", "/api/v1/issues/" + issue.Key + "/artifacts/spec/versions/" + specVersion, spec},
 		// Read by getArtifactVersion.
 		{"6.6 GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}", "/api/v1/projects/TEST/artifacts/" + ledger.Slug + "/versions/" + ledgerVersion, notes},
