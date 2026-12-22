@@ -215,7 +215,6 @@ filegroup(
 # keep
 tool_harness_test(
     name = "cluster_test",
-    timeout = "long",
     src = "cluster/cluster.test.sh",
     data = glob(
         ["cluster/**"],
@@ -229,6 +228,7 @@ tool_harness_test(
     deadline_variable = "LEGION_PROOF_DEADLINE_MS",
     parts = "--parts",
     shard_count = 4,
+    size = "large",
     tags = ["x86_64"],
     tools = ["helm"],
 )
@@ -247,6 +247,7 @@ harness_test(
     deadline = 900,
     parts = "--parts",
     shard_count = 4,
+    size = "large",
     tags = ["x86_64"],
 )
 
