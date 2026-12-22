@@ -1,0 +1,28 @@
+--- a/packages/daemon/internal/agentsession/driver/session.go
++++ b/packages/daemon/internal/agentsession/driver/session.go
+@@ -302,6 +302,14 @@
+ 	if err != nil {
+ 		return err
+ 	}
++	for _, missing := range rec.Missing {
++		plan := s.planned[core.CallID(missing)]
++		if plan.Placement == event.PlacementExecutor && s.mcpTool(plan.Name) != nil {
++			if _, err := runMCP(s, plan); err != nil {
++				return err
++			}
++		}
++	}
+ 	s.step(core.Recovered{Live: callIDs(rec.Live), Exited: callIDs(rec.Exited), Missing: callIDs(rec.Missing)})
+ 	if s.fed < s.hookHistory.writtenThrough {
+ 		if err := s.catchUp(); err != nil {
+--- a/packages/daemon/internal/agentsession/executor/mcp.go
++++ b/packages/daemon/internal/agentsession/executor/mcp.go
+@@ -119,7 +119,7 @@
+ 	}
+ 	started, err := event.New(event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: r.Call, ExecutorID: e.cfg.ID})
+ 	if err == nil {
+-		_, err = e.cfg.Log.Write(ctx, r.Session, r.Epoch, started)
++		_, _ = e.cfg.Log.Write(ctx, r.Session, r.Epoch, started)
+ 	}
+ 	if err != nil {
+ 		_ = os.Remove(path)

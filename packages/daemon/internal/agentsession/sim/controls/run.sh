@@ -18,6 +18,7 @@ act-before-saving) run='^TestSimulation$/^saved$/^kill-during-tool$' want='Saved
 rerun-in-doubt) run='^TestSimulation$/^saved$/^lost-record$' want='NoSecondStart:' ;;
 result-after-cancel) run='^TestSimulation$/^saved$/^cancel-running$' want='CancelEndsTurn:' ;;
 resend-mcp-call) run='^TestSimulation$/^extensions$/^driver_recovery$' want='NoMCPResend: server received 2 calls' ;;
+resend-mcp-call-executor) run='^TestSimulation$/^extensions$/^executor_restart$' want='NoMCPResend: the executor holds a new record of the call after recovery' ;;
 *)
   echo "control $control: no such control" >&2
   exit 2

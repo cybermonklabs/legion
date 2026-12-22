@@ -413,6 +413,11 @@ func replayMCP(t *testing.T, db *database, want [][]entry, scenario string) {
 			t.Fatal(err)
 		}
 	}
+	// A resent Run registers its record before returning, even if the server has not read the
+	// request yet. The recovering driver has already committed its result at this point.
+	if scenario == "executor_restart" && hasRecord() {
+		t.Fatal("NoMCPResend: the executor holds a new record of the call after recovery")
+	}
 	if count := countMCPCalls(t, record); count != 1 {
 		t.Fatalf("NoMCPResend: server received %d calls, want one", count)
 	}
