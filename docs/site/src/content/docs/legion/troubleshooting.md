@@ -1098,18 +1098,25 @@ rest on its approval or its open Dispatch children, and the refusal names which)
 and a retry of it is refused with `TASK_STOPPED` or `HELD_FOR_CHILDREN`. A hold whose `holdReason`
 is `plan-sinks` is no failure either: the issue's plan has two or more tasks and records no needs
 for any of them, and only a later version of the plan ends it (see `PLAN_SINKS_HELD` under the refused completions
-below). A root's
-architect that failed (`architect.state` is `failed` on the root) leaves nobody to act on the
-notices that come to it, and the controller is woken. Unless the root's `phase` is `done`, the
-controller relaunches the architect with `retry`, which keeps its session.
-When the failure's cause stays, it moves the tree to the backlog and names it in the daily view.
+below).
+
+When a root's architect fails (`architect.state` is `failed`), the daemon queues a `worker-died`
+notice for the controller unless the root's phase is `done`. If the root is waiting in `accepting`
+for its own architect, the daemon queues a restart unless one is already queued. Whether the daemon
+queues the restart or finds one queued, the notice tells the controller to ask a person whether to
+park the root if the architect fails on every start for the same reason.
+On each `tick`, the controller checks stalled work, finds what holds it, and takes the first
+action that moves it. If a step keeps failing, the prompt tells the controller to use
+`fresh_session`. If no start will reach the failed claim, the controller can request `retry`,
+or an operator can run `legion claims retry`.
+
 A child's own architect
 that failed holds nothing and wakes no controller: the architect above it is told with a
 `worker-died` and takes the child's notices, and the child's next phase start starts it again.
 What brings a root's architect back depends on where its tree stands:
 
-- **Its tree runs and does not linger:** `legion state`'s `claims nothing will wake` line
-  names the architect under `failed, retry`. Retry it, as [A tree does not move after a
+- **Its tree runs and no queued start will reach the architect:** `legion state` lists the architect
+  under `failed, retry` on its `claims nothing will wake` line. Retry it, as [A tree does not move after a
   restart](#a-tree-does-not-move-after-a-restart) shows: the daemon relaunches it on the session
   it kept, or on a new one once supervise's `forgetSession` has dropped that, with fresh budgets,
   and the tree carries on at the generation and phase it stands at.
