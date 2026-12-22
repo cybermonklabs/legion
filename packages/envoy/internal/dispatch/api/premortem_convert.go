@@ -604,6 +604,15 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 			if !ok || kind != refs.BlockNodeKind {
 				continue
 			}
+			// A check of a document the caller does not see is absent, as one nobody holds is,
+			// before the owed index or the store's rule of projects could answer it (farEndUnseen).
+			unseen, err := farEndUnseen(ctx, q, kind, id)
+			if err != nil {
+				return nil, nil, err
+			}
+			if unseen {
+				continue
+			}
 			target := refs.Target{Kind: kind, ID: id}
 			named[address] = target
 			if !slices.Contains(targets, target) {
