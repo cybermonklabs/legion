@@ -252,7 +252,7 @@ func TestUploadWhoseSpecReadIsRefusedIsARefusalOfTheWrite(t *testing.T) {
 		t.Errorf("upload whose spec read had no revision token: %+v; want a transport error with no connection failure", w)
 	}
 
-	e := joinDelivery(writes, nil, nil, map[string]int{}, 1)
+	e, _ := (deliveryJoin{writes: writes, durationS: 1}).join()
 	if e.WriteErrors.Non2xx != 2 || e.WriteErrors.Transport != 1 {
 		t.Errorf("write errors non-2xx %d, transport %d; want 2 and 1", e.WriteErrors.Non2xx, e.WriteErrors.Transport)
 	}
