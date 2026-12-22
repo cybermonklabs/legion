@@ -276,6 +276,8 @@ const owedWork = `
 // the embedding windows the block-index tick's window arm writes (refs.DocumentsOwedWindows,
 // refs.ItemsOwedWindows, as cmd/dispatch-seed's checkNoOwedWindows asks): every pass a write
 // starts has run, so a read answers what it answers from then on.
+// Advance the fixture's notice due times instead of waiting out the production quiet period. The
+// update wakes the server's normal sweep; the wait still observes the server empty the queue.
 func awaitNothingOwed(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -284,6 +286,13 @@ func awaitNothingOwed(t *testing.T, database *store.Store) {
 		if err := database.Pool.QueryRow(ctx, owedWork).Scan(&counts[0], &counts[1], &counts[2], &counts[3], &counts[4],
 			&counts[5], &counts[6], &counts[7], &counts[8], &counts[9]); err != nil {
 			t.Fatalf("count the owed work: %v", err)
+		}
+		if counts[9] != 0 {
+			if _, err := database.Pool.Exec(ctx, `
+				update document_edit_notices set due_at = now() where due_at > now()
+			`); err != nil {
+				t.Fatalf("make the pending edit notices due: %v", err)
+			}
 		}
 		owed, err := refs.DocumentsOwedWindows(ctx, database.Pool, "", 1)
 		if err != nil {
@@ -737,8 +746,10 @@ func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versi
 // build's holds. Each control first finds this build's answer to its read equal to the manifest's,
 // then changes one answer and must fail the comparison with a line naming that version and route.
 func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuildsOnThePreviousSchema(t)
+	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
 	previousRecords := hasTable(t, builds.database, "artifact_version_forms")
 	world := writePreviousWorld(t, builds)
@@ -1110,8 +1121,10 @@ const registeredVersionForms = 2
 // server, reads the plan's former file version, the plan's document version and a version the
 // other build wrote (`dispatch doc-read --version <n>`), each as it is stored.
 func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuildsOnThePreviousSchema(t)
+	dispatchSlots.reserve(t, 2)
 	builds.startPrevious(t, nil)
 	previousRecords := hasTable(t, builds.database, "artifact_version_forms")
 	previousForms := "no row"
