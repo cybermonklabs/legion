@@ -166,10 +166,10 @@ python3 "$here/lib/daemon-go-job-bazel.py" query "$query_root" "$work/requested.
     --output=streamed_jsonproto --noproto:locations --noproto:rule_inputs_and_outputs \
     --noproto:flatten_selects --proto:output_rule_attrs=env,args > "$work/rules.jsonl"
 ) || {
-  jq -r '.[] | .packages | to_entries[] | "Go package \(.value[1]): //\(.key):*"' "$work/resolved.json" >&2
+  jq -r '.[] | .packages | to_entries[] | "Go package \(.value.spec): //\(.key):*"' "$work/resolved.json" >&2
   refuse 'cannot read evaluated Bazel test and PostgreSQL targets'
 }
-route=$(python3 "$here/lib/daemon-go-job-bazel.py" route "$work/resolved.json" "$work/rules.jsonl" "$pg_command") ||
+route=$(python3 "$here/lib/daemon-go-job-bazel.py" route "$query_root" "$work/resolved.json" "$work/rules.jsonl" "$pg_command" "$race") ||
   refuse 'cannot route the requested tests to their PostgreSQL servers'
 step_json=$(jq -c .steps <<<"$route")
 job_steps=$(jq length <<<"$step_json")

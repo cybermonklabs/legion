@@ -140,7 +140,7 @@ function checkout(
   dir: string,
   files: Record<string, string> = {},
   machine: ClientMachine = "x86_64",
-  pgStatParts: Record<string, string> = {}
+  pgStatParts: Record<string, string | string[]> = {}
 ): string {
   const repo = join(dir, "repo");
   // The fixture bucket serves x86-64 NATS, independent of the host running Bun.
@@ -276,7 +276,7 @@ function fakeUname(bin: string, machine: ClientMachine): void {
 }
 
 // The other client cases use small Git repositories and supply Bazel's rule attributes.
-function fakeBazel(bin: string, parts: Record<string, string>): void {
+function fakeBazel(bin: string, parts: Record<string, string | string[]>): void {
   const rows = [
     ["bazel/postgres", "server_pg_stat", pgStatArgs, []],
     ...[
@@ -288,7 +288,7 @@ function fakeBazel(bin: string, parts: Record<string, string>): void {
     ...Object.entries(parts).map(([pkg, pattern]) => [
       pkg,
       "admit_pg_stat_test_service",
-      ["480", "-test.run", pattern],
+      ["480", ...(Array.isArray(pattern) ? pattern : ["-test.run", pattern])],
       [{ key: "DISPATCH_TEST_DATABASE_URL_FROM", value: "DISPATCH_PG_STAT_DATABASE_URL" }],
     ]),
   ].map(([pkg, name, args, env]) => {
@@ -2432,7 +2432,7 @@ const admitPackage = "packages/daemon/internal/admit";
 const admitBuild = `${admitPackage}/BUILD.bazel`;
 const admitPattern = "^(TestSecond|TestThird)$$";
 
-function routeFixture(dir: string, repo: string, packages: string) {
+function routeFixture(dir: string, repo: string, packages: string, tests = "TestSecond") {
   const bin = join(dir, "bin");
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "kubectl"), "#!/bin/sh\nprintf kueue.x-k8s.io/multikueue\n", {
@@ -2444,7 +2444,7 @@ function routeFixture(dir: string, repo: string, packages: string) {
       "--ref",
       "HEAD",
       "--step",
-      `packages/daemon:${packages}:TestSecond`,
+      `packages/daemon:${packages}:${tests}`,
       "--session",
       "abc",
       "--session-title",
@@ -2506,6 +2506,68 @@ test("routing keeps same-named tests with their own packages", () => {
       database: "pg_stat",
     },
   ]);
+});
+
+test("routing omits a requested test from a package that does not own it", () => {
+  const dir = scratch();
+  const repo = checkout(
+    dir,
+    {
+      [admitBuild]: "",
+      [`${admitPackage}/admit_test.go`]:
+        'package admit\nimport "testing"\nfunc TestSecond(*testing.T) {}\n',
+      "packages/daemon/internal/other/BUILD.bazel": "",
+      "packages/daemon/internal/other/other_test.go":
+        'package other\nimport "testing"\nfunc TestOther(*testing.T) {}\n',
+    },
+    "x86_64",
+    { [admitPackage]: admitPattern }
+  );
+  const result = routeFixture(dir, repo, "./internal/admit,./internal/other");
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(JSON.parse(readFileSync(join(dir, "route/config.json"), "utf8")).steps).toEqual([
+    {
+      dir: "packages/daemon",
+      packages: ["./internal/admit"],
+      tests: ["TestSecond"],
+      database: "pg_stat",
+    },
+  ]);
+});
+
+test("routing refuses a name in no requested package", () => {
+  const dir = scratch();
+  const repo = checkout(
+    dir,
+    {
+      [admitBuild]: "",
+      [`${admitPackage}/admit_test.go`]:
+        'package admit\nimport "testing"\nfunc TestSecond(*testing.T) {}\n',
+    },
+    "x86_64",
+    { [admitPackage]: admitPattern }
+  );
+  const result = routeFixture(
+    dir,
+    repo,
+    "./internal/admit,./internal/intake",
+    "TestSecond,TestNoPackage"
+  );
+  expect(result.exitCode, result.stderr.toString()).toBe(2);
+  expect(result.stderr.toString()).toContain("TestNoPackage");
+  expect(existsSync(join(dir, "route/config.json"))).toBe(false);
+});
+
+test("routing refuses repeated Go run filters on the pg_stat target", () => {
+  const dir = scratch();
+  const repo = checkout(dir, { [admitBuild]: "" }, "x86_64", {
+    [admitPackage]: ["-test.run", admitPattern, "-run=^(TestOther)$$"],
+  });
+  const result = routeFixture(dir, repo, "./internal/admit");
+  expect(result.exitCode, result.stderr.toString()).toBe(2);
+  expect(result.stderr.toString()).toContain(
+    `//${admitPackage}:admit_pg_stat_test_service: repeated Go run filters`
+  );
 });
 
 test("routing refuses a selector in the pg_stat server arguments", () => {

@@ -10,10 +10,22 @@ from pathlib import Path
 SERVER = "//bazel/postgres:server_pg_stat"
 
 
+def go_environment():
+    # Match the worker's compilation platform and do not let listing attach to a caller's
+    # test database or broker from TestMain.
+    env = dict(os.environ, GOWORK="auto", GOOS="linux", GOARCH="amd64", CGO_ENABLED="1",
+               GOFLAGS="-mod=readonly")
+    for key in ("DISPATCH_TEST_DATABASE_URL", "DISPATCH_TEST_DATABASE_URL_FROM",
+                "DISPATCH_PG_STAT_DATABASE_URL", "BROKER_TEST_DATABASE_URL",
+                "LEGION_TEST_PG_DSN", "LEGION_E2E_PG_DSN", "LEGION_TEST_NATS_URL",
+                "LEGION_TEST_NATS_MONITOR_URL"):
+        env.pop(key, None)
+    return env
+
+
 def resolve(root, steps):
     resolved = {}
-    go_env = dict(os.environ, GOWORK="auto", GOOS="linux", GOARCH="amd64", CGO_ENABLED="1",
-                  GOFLAGS="-mod=readonly")
+    go_env = go_environment()
     for step in steps:
         module = root / step["dir"]
         packages = {}
@@ -21,13 +33,17 @@ def resolve(root, steps):
             key = (module, spec)
             if key not in resolved:
                 result = subprocess.run(
-                    ["go", "-C", str(module), "list", "-find", "-f", "{{.Dir}}", spec],
+                    ["go", "-C", str(module), "list", "-find", "-json=Dir,ImportPath", spec],
                     env=go_env, text=True, stdout=subprocess.PIPE, check=False,
                 )
-                directories = result.stdout.splitlines()
-                if result.returncode or len(directories) != 1:
+                if result.returncode:
                     sys.exit(f"cannot resolve Go package {spec!r} in {step['dir']}")
-                path = Path(directories[0]).resolve()
+                try:
+                    metadata = json.loads(result.stdout)
+                    path = Path(metadata["Dir"]).resolve()
+                    import_path = metadata["ImportPath"]
+                except (ValueError, KeyError, TypeError):
+                    sys.exit(f"go list returned no package for {spec!r} in {step['dir']}")
                 if not path.is_relative_to(root):
                     sys.exit(f"Go package {spec!r} in {step['dir']} resolves outside the checkout")
                 label = path.relative_to(root).as_posix().removeprefix("./")
@@ -38,9 +54,9 @@ def resolve(root, steps):
                 relative = os.path.relpath(path, module)
                 if relative != "." and not relative.startswith("../"):
                     relative = "./" + relative
-                resolved[key] = (label, relative)
-            label, relative = resolved[key]
-            packages.setdefault(label, (relative, spec))
+                resolved[key] = (label, relative, import_path)
+            label, relative, import_path = resolved[key]
+            packages.setdefault(label, dict(path=relative, spec=spec, import_path=import_path))
         step["packages"] = packages
     return steps
 
@@ -60,10 +76,16 @@ def attribute(name, attrs, field, key):
 
 def selected_tests(name, args):
     # Bazel leaves its $$ escape for the execution-time expansion of args.
-    try:
-        pattern = args[args.index("-test.run") + 1]
-    except (ValueError, IndexError):
-        pattern = ""
+    filters = []
+    for i, arg in enumerate(args):
+        flag, equals, value = arg.partition("=")
+        if flag in ("-test.run", "--test.run", "-run", "--run"):
+            filters.append(value if equals else (args[i + 1] if i + 1 < len(args) else ""))
+        if flag in ("-test.skip", "--test.skip", "-skip", "--skip"):
+            sys.exit(f"{name}: Go skip filters are not supported for pg_stat routing")
+    if len(filters) > 1:
+        sys.exit(f"{name}: repeated Go run filters (-test.run or -run)")
+    pattern = filters[0] if filters else ""
     match = re.fullmatch(r"\^\((Test\w*(?:\|Test\w*)*)\)\$\$?", pattern, re.ASCII)
     if not match:
         sys.exit(f"cannot read the tests of {name}, which runs on the pg_stat server")
@@ -77,8 +99,40 @@ def settings(args):
         sys.exit("expected -c <name>=<value> PostgreSQL arguments")
     return args[1::2]
 
+def test_census(module, packages, race, cache):
+    """List the real test binaries once per package and read Go's package-tagged output."""
+    uncached = {pkg["import_path"]: pkg["path"] for pkg in packages.values()
+                if (module, pkg["import_path"]) not in cache}
+    if uncached:
+        flags = ["-race"] if race else []
+        result = subprocess.run(
+            ["go", "-C", str(module), "test", "-json", *flags, "-list", "^Test[A-Za-z0-9_]*$",
+             *uncached.values()],
+            env=go_environment(), text=True, stdout=subprocess.PIPE, check=False,
+        )
+        if result.returncode:
+            sys.exit(f"cannot list Go tests in {module}: {', '.join(uncached)}")
+        lists = {name: set() for name in uncached}
+        completed = set()
+        for line in result.stdout.splitlines():
+            event = json.loads(line)
+            package = event.get("Package")
+            if package not in lists:
+                continue
+            if event["Action"] in ("pass", "skip"):
+                completed.add(package)
+            if event["Action"] == "output":
+                test = event.get("Output", "").removesuffix("\n")
+                if re.fullmatch(r"Test[A-Za-z0-9_]*", test):
+                    lists[package].add(test)
+        if unlisted := uncached.keys() - completed:
+            sys.exit(f"go test -list returned no result for {', '.join(sorted(unlisted))}")
+        cache.update(((module, name), tests) for name, tests in lists.items())
+    return {label: cache[module, pkg["import_path"]] for label, pkg in packages.items()}
 
-def route(steps, rules, command):
+
+
+def route(root, steps, rules, command, race):
     pg_stat = {}
     overrides = None
     for line in rules:
@@ -106,17 +160,27 @@ def route(steps, rules, command):
     ordinary = settings(args)
     combined = dict(setting.split("=", 1) for setting in ordinary + overrides)
     routed = []
+    cache = {}
     for step in steps:
-        groups = {}
-        for pkg, (relative, spec) in step["packages"].items():
+        packages = step["packages"]
+        for pkg, metadata in packages.items():
             if pkg not in pg_stat:
-                sys.exit(f"Bazel returned no test rules for Go package {spec!r} (//{pkg}:*)")
+                sys.exit(f"Bazel returned no test rules for Go package {metadata['spec']!r} (//{pkg}:*)")
+        # One package needs no census: the Go Job already detects missing names there. For
+        # several packages a test absent from one is not missing if another owns it.
+        ownership = (test_census(root / step["dir"], packages, race, cache)
+                     if len(packages) > 1 else {next(iter(packages)): set(step["tests"])})
+        if missing := set(step["tests"]) - set().union(*ownership.values()):
+            sys.exit(f"tests missing from all requested Go packages in {step['dir']}: {', '.join(sorted(missing))}")
+        groups = {}
+        for pkg, metadata in packages.items():
             ordinary_tests, stat_tests = [], []
             for name in step["tests"]:
-                (stat_tests if name in pg_stat[pkg] else ordinary_tests).append(name)
+                if name in ownership[pkg]:
+                    (stat_tests if name in pg_stat[pkg] else ordinary_tests).append(name)
             for stat, tests in ((False, ordinary_tests), (True, stat_tests)):
                 if tests:
-                    groups.setdefault((stat, tuple(tests)), []).append(relative)
+                    groups.setdefault((stat, tuple(tests)), []).append(metadata["path"])
         # The ordinary server still runs first. Only packages with identical routes and test
         # lists can share a go test invocation.
         for (stat, tests), packages in sorted(groups.items(), key=lambda item: item[0][0]):
@@ -135,6 +199,6 @@ if mode == "query":
     Path(resolved_file).write_text(json.dumps(steps))
     print(query(steps))
 else:
-    step_file, rule_file, command = args
+    root, step_file, rule_file, command, race = args
     with open(rule_file) as rules:
-        print(json.dumps(route(json.loads(Path(step_file).read_text()), rules, command)))
+        print(json.dumps(route(Path(root), json.loads(Path(step_file).read_text()), rules, command, race == "true")))
