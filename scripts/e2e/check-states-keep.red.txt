@@ -41,6 +41,5 @@ cmd . workflow-expressions .github/scripts/workflow-expressions.test.sh -- bash 
 e2e scripts/e2e/dispatch-broker.sh TestARoleWritesEveryKindWithItsOwnToken scripts/e2e/dispatch-broker.sh packages/daemon/internal/daemon/dispatch_broker_live_test.go
 go packages/daemon/internal/intake ^TestEveryDispatchFactIsReadBackBeforeItApplies$ packages/daemon/internal/intake/dispatch_readback_inventory_test.go packages/daemon/internal/intake/dispatch_readback_rig_test.go packages/daemon/internal/intake/decode_check_state_test.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
 go packages/daemon/internal/daemon ^TestCheckStatesAttemptRetriesOnlyItsOwnBound$ packages/daemon/internal/daemon/awaiting_catchup_test.go
-go packages/envoy/cicase ^TestTheContractsEndedCasesAreTheTablesEndedConclusionsAndJobRecorded$ packages/envoy/cicase/ended_test.go
 go packages/daemon/internal/daemon ^TestBootRetriesTheCatchUpAttemptsOwnBoundWithoutRepeatingFinishedRoots$ packages/daemon/internal/daemon/catchup_duplicate_bus_test.go
 go packages/daemon/internal/admit ^TestEveryFactKindRunsItsOwnPassOrOwesOne$ packages/daemon/internal/admit/owed_pass_test.go

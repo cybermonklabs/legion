@@ -63,8 +63,6 @@ const (
 	// the one that meets the window, and omp never retries a server that failed to start.
 	defaultEnrollWait  = 20 * time.Second
 	enrollPollInterval = 100 * time.Millisecond
-	// identityDeadline bounds identity's one question to the helper, dial included.
-	identityDeadline = 2 * time.Second
 	// identityProbeURL is the htu of the proof identity asks the helper for. It is not a URL, so
 	// the proof matches no broker route and is worthless if it ever leaked; identity discards it
 	// unread.
@@ -74,6 +72,11 @@ const (
 	// reads a stale address rather than a broker that is down.
 	brokerURLVar = "AGENT_SECRETS_URL"
 )
+
+// identityDeadline bounds identity's one question to the helper, dial included. It is a variable
+// only so the test-only build (backoff_test_hook.go, AGENT_SECRETS_TEST_PEER_PATIENCE) can give a
+// stand-in helper in a loaded test process a longer budget; no other code sets it.
+var identityDeadline = 2 * time.Second
 
 // keyDir is AGENT_SECRETS_KEY_DIR, else the default $XDG_RUNTIME_DIR/agent-secrets — the
 // directory helper.DefaultSocket names, so both defaults read XDG_RUNTIME_DIR one way.
