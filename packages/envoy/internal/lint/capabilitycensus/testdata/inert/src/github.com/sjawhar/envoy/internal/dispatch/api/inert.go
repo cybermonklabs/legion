@@ -25,6 +25,10 @@ func (s *server) handleInertForms(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if err := sendQueued(queueNothing); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, nil)
 }
 
@@ -225,3 +229,12 @@ func runEach(fns ...func()) {
 // retryEach runs write, which its call by name passes before more arguments than the method
 // declares parameters, its variadic one taking the rest.
 func (s *server) retryEach(write func(), message string, attrs ...any) { write() }
+
+// sendQueued runs what its parameter queue returns: the result of a call through a parameter,
+// read through the functions each call of sendQueued passes (queueNothing).
+func sendQueued(queue func() func() error) error {
+	apply := queue()
+	return apply()
+}
+
+func queueNothing() func() error { return func() error { return nil } }

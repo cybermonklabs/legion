@@ -219,16 +219,25 @@ func (r *reader) staticCallee(c *call) []*node {
 
 // funcCallFuncs is what result v.result of v.call, a call of n's through a func value (v.of,
 // program.ReadFuncCall), can be as a func value: what each function the func value names returns
-// there (returnedFuncs), and a value that calls nothing where the func value can be one that
-// calls nothing (a test seam Census.Seams names among them). It is unread where the func value
-// can be a parameter, held or captured: a judge's walk reads a parameter at the calls it came
-// through, and the result of calling one has no such path.
+// there (returnedFuncs), the func value a parameter of n among them, read as what each call of n
+// passes there (paramFuncs), and a value that calls nothing where the func value can be one that
+// calls nothing (a test seam Census.Seams names among them). It is unread where the func value can
+// be held or captured, or a parameter some call of n passes a value the census cannot follow.
 func (r *reader) funcCallFuncs(n *node, v value, sites, hold bool, seen map[any]bool) funcs {
 	called := r.callFuncs(n, v)
-	if called.unread || len(called.params)+len(called.held)+len(called.captured)+len(called.seams) > 0 || v.call == nil {
+	if called.unread || len(called.held)+len(called.captured)+len(called.seams) > 0 || v.call == nil {
 		return funcs{unread: true}
 	}
-	all := r.returnedFuncs(n, v.call, v.result, called.fns, sites, hold, seen)
+	fns := slices.Clone(called.fns)
+	for _, param := range called.params {
+		passed := r.paramFuncs(n, param, seen)
+		if passed.unread || len(passed.params)+len(passed.held)+len(passed.captured)+len(passed.seams) > 0 {
+			return funcs{unread: true}
+		}
+		fns = append(fns, passed.fns...)
+		called.inert = called.inert || passed.inert
+	}
+	all := r.returnedFuncs(n, v.call, v.result, fns, sites, hold, seen)
 	all.inert = all.inert || called.inert
 	return all
 }

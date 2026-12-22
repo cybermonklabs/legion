@@ -865,7 +865,10 @@ func TestEachStoppedInsertNamesItsTableAndAnUpsertItsUpdates(t *testing.T) {
 // walk met the literal first with the function that declares it (Pager.Page, pageRetry). A
 // captured slice's elements are read where the function that declares it gives them (AllOf's
 // variadic parameter, RunSteps' made and appended local, runEach), and a local slice the body
-// writes an element of by its index is unread (RunIndexed).
+// writes an element of by its index is unread (RunIndexed). The result of a call through a
+// parameter is read through what each call of the function passes there (sendQueued). A route's
+// walk enters a function a field's setter is passed only where it walks that function itself: the
+// forms route's queue runs no step the late route queues (refuseLateClosed).
 func TestACallThatRunsNothingARuleReadsCallsNothing(t *testing.T) {
 	t.Parallel()
 	census := inertCensus(t)
