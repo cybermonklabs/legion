@@ -669,6 +669,10 @@ const noRoundCountMigration = 20261217084908
 // the step runs.
 const ownerPlanSelectionMigration = 20261221115720
 
+// independentAttesterMigration replaces the run-role and claim-agent functions;
+// both replacements read columns the step runs migration adds.
+const independentAttesterMigration = 20261222040917
+
 // A database the release before wrote, filled by plain SQL in the columns of that release, holds
 // one issue at accepting on the default steps and another at retro, each with its open run that
 // an earlier release started with no agent. It boots on this release (Store.Migrate applies the
@@ -696,7 +700,8 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
 			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||
 			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration ||
-			migration.Version == ownerPlanSelectionMigration || migration.Version == treeFenceMigration
+			migration.Version == ownerPlanSelectionMigration || migration.Version == treeFenceMigration ||
+			migration.Version == independentAttesterMigration
 	}))
 	pool := st.Pool()
 	records := record.NewStore()

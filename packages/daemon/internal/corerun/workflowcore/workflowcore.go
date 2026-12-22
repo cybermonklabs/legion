@@ -40,14 +40,14 @@ type Engine interface {
 	// an owe_task). It answers false where it started nothing: the deployment no longer defines the
 	// step's role or model, the refusal is recorded and told, and the obligation stays open.
 	StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
-		from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time) (bool, error)
+		from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, entry int64, agentWaitSince time.Time) (bool, error)
 	// EnterStep moves task into place, the core's choice, whose phase is to, through the engine's own
 	// move, and starts its step there with all a move into a phase starts beside it, naming owed with
 	// agentWaitSince as StartStep does; the end of the run the task left stays the one the core
 	// named. It answers false where the move stands but the step started nothing: the deployment no
 	// longer defines its role or model.
 	EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, to phase.Phase, handoff record.PhaseRow,
-		movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time) (bool, error)
+		movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, entry int64, agentWaitSince time.Time) (bool, error)
 	// CloseHeld says whether a merge GitHub already made waits in merging rather than closing at the
 	// move into merging: a link of the issue's set holds its close, or the boot has not taken the links.
 	CloseHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
@@ -129,18 +129,18 @@ type Engine interface {
 	// wait kept on the task's row whole (record.PlanTask.WaitedStart), naming owed: the start of an
 	// owe_task the core made from its agent wait (workflow.Owe.FromAgentWait).
 	StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
-		obligationGeneration uint64) error
+		obligationGeneration uint64, entry int64) error
 	// StartHandedStep starts role's step of task, the start the engine handed the core (Events.Start)
 	// in the fact this apply settles, whole as the engine made it, with the marks of owed, the
 	// owe_task the core made of it at once because its agent was free (workflow.Owe.FromAgentWait).
 	StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
-		obligationGeneration uint64) error
+		obligationGeneration uint64, entry int64) error
 	// ReleaseHeldStep makes the rest of the release of task, held before its retro for its children,
 	// that the core decided and Save wrote running again: the phase's status, the issue, the slot it
 	// may owe, its movement and the start of its retro, or of its merge beside it, naming owed with
 	// agentWaitSince as StartStep does.
 	ReleaseHeldStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, owed record.ObligationRef, obligationGeneration uint64,
-		agentWaitSince time.Time) error
+		entry int64, agentWaitSince time.Time) error
 	// EndRun ends run, an open run of issue the core's settle found over, with the end the fact
 	// named for it, else stopped.
 	EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run) error

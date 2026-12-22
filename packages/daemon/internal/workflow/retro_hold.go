@@ -256,13 +256,13 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 // agent, and its opening generation; a zero owed names none. agentWaitSince is the moment that
 // wait's await_agent holds the start from, zero for any other owed (StartStep).
 func (e *Engine) ReleaseHeldStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, owed record.ObligationRef, obligationGeneration uint64,
-	agentWaitSince time.Time,
+	entry int64, agentWaitSince time.Time,
 ) error {
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
 		return err
 	}
-	return e.releaseHeld(ctx, tx, s, owedStartMarks(owed, obligationGeneration), agentWaitEffectOf(owed), agentWaitSince)
+	return e.releaseHeld(ctx, tx, s, owedStartMarks(owed, obligationGeneration, entry), agentWaitEffectOf(owed), agentWaitSince)
 }
 
 // releaseHeld releases s's task, held before its retro, and its issue, with marks on its start and
@@ -366,8 +366,7 @@ func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks 
 	// (mergeForwardOnEntry) writes, so the release does not apply it: it withdraws an implementer's
 	// ask the retro does not owe, holds a worker an open ask holds there, and tells a confirmed
 	// conflict. The start carries each report of the final step or join and the selected pull request.
-	return e.startMove(ctx, tx, s, pr, moveStart{into: into, role: w.endingRole(into), pull: pull, owedEffect: marks.owedEffect,
-		obligation: marks.obligation, obligationGeneration: marks.obligationGeneration,
+	return e.startMove(ctx, tx, s, pr, moveStart{into: into, role: w.endingRole(into), pull: pull, marks: marks,
 		start: record.WaitedStart{StartReport: moveReport(parent, last, reports, priorReportsOf(s.walk)), StepWaitFrom: phase.Held, AgentWaitEffect: agentWait,
 			AgentWaitSince: agentWaitSince},
 		skipsMergeForward: !w.RetroBesideMerge})

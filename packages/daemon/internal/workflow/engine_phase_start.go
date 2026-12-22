@@ -68,13 +68,8 @@ type moveStart struct {
 	skipsMergeForward bool
 	// pull is the start's decision where its caller read an open run or the new run's own row.
 	// The historical pr argument remains the move's judgement until a new start decides its own.
-	pull taskPull
-	// owedEffect is the workflow core's id of the owe_task effect the start carries out
-	// (startMarks.owedEffect), 0 for a move the core did not owe.
-	owedEffect int64
-	// obligation is the exact original episode this move's start carries.
-	obligation           *record.ObligationRef
-	obligationGeneration uint64
+	pull  taskPull
+	marks startMarks
 }
 
 // startMove starts what the move of s's task into move.into starts once the move is written, on s,
@@ -181,6 +176,7 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		}
 		standing = !linkHolds
 	}
+	move.marks.afterSignOff = taken.Owed
 	if standing {
 		if linkedMerge == nil {
 			err = e.startStandingStep(ctx, tx, s, pull)
@@ -190,7 +186,7 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		if err != nil {
 			return err
 		}
-	} else if err := e.startWith(ctx, tx, s, move.role, move.start, startMarks{afterSignOff: taken.Owed, owedEffect: move.owedEffect, obligation: move.obligation, obligationGeneration: move.obligationGeneration}, pull); err != nil {
+	} else if err := e.startWith(ctx, tx, s, move.role, move.start, move.marks, pull); err != nil {
 		return err
 	} else if taken.Unproved != "" && move.role == claim.RoleMerger {
 		if err := e.logUnprovedStart(ctx, s, taken.Unproved); err != nil {

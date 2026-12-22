@@ -30,7 +30,7 @@ import (
 // whether it started the step: a step whose role or model the deployment no longer defines starts
 // nothing (refuseLostStart), and its obligation stays open.
 func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
-	from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time,
+	from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, entry int64, agentWaitSince time.Time,
 ) (bool, error) {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
@@ -39,7 +39,7 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 	if why, named, lost := s.walk.lostWork(s.walk.Place, e.cfg.Deployment); lost {
 		return false, e.refuseLostStart(ctx, tx, issue, task, s, why, named, owed, obligationGeneration)
 	}
-	marks := owedStartMarks(owed, obligationGeneration)
+	marks := owedStartMarks(owed, obligationGeneration, entry)
 	return true, e.startWith(ctx, tx, s, role, record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from,
 		StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}, marks, taskPull{})
 }
@@ -86,11 +86,11 @@ const obligationStepKind = "step"
 // match its owed effect and its generation). A start obligation (an await for an agent) names no
 // owed task; its start carries neither, and the core tracks that obligation in its own table. A
 // zero ref carries nothing.
-func owedStartMarks(owed record.ObligationRef, obligationGeneration uint64) startMarks {
+func owedStartMarks(owed record.ObligationRef, obligationGeneration uint64, entry int64) startMarks {
 	if owed.Kind != obligationStepKind || owed.Episode == 0 {
 		return startMarks{}
 	}
-	return startMarks{owedEffect: owed.Episode, obligation: &owed, obligationGeneration: obligationGeneration}
+	return startMarks{owedEffect: owed.Episode, obligation: &owed, obligationGeneration: obligationGeneration, owedEntry: entry}
 }
 
 // obligationStartKind is the obligation kind of an await for an agent (agent_wait.go opens it): its
@@ -114,7 +114,7 @@ func agentWaitEffectOf(owed record.ObligationRef) int64 {
 // made of that wait once the agent was free (its agent_available), and its opening generation. Only
 // a step waits for its agent, so the role is the role of a step place.
 func (e *Engine) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, role claim.Role, owed record.ObligationRef,
-	obligationGeneration uint64,
+	obligationGeneration uint64, entry int64,
 ) error {
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
@@ -127,7 +127,7 @@ func (e *Engine) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Is
 	agents, _ := stepAgentsAt(s.walk)
 	e.logOnCommit(ctx, "workflow: a freed agent starts the step that waited for it", "issue", issue.Key, "tree", issue.Tree, "task", id,
 		"place", placeWords(s.walk.Place), "role", role, "agent", agents.name())
-	return e.startWaited(ctx, tx, s, role, row.WaitedStart, owedStartMarks(owed, obligationGeneration))
+	return e.startWaited(ctx, tx, s, role, row.WaitedStart, owedStartMarks(owed, obligationGeneration, entry))
 }
 
 // StartHandedStep starts role's step of task id of issue that the engine handed the workflow core
@@ -136,7 +136,7 @@ func (e *Engine) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Is
 // fact this settle ends (handOff: its begun, its caller's marks and the pull request it selected,
 // which the start reads no second time), the hand-off giveStarts gives the core on ctx.
 func (e *Engine) StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, role claim.Role,
-	owed record.ObligationRef, obligationGeneration uint64,
+	owed record.ObligationRef, obligationGeneration uint64, entry int64,
 ) error {
 	h, ok := ctx.Value(givenStartKey{}).(handOff)
 	if !ok || h.issue != issue.Key || h.task != id {
@@ -146,9 +146,10 @@ func (e *Engine) StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	owedMarks := owedStartMarks(owed, obligationGeneration)
+	owedMarks := owedStartMarks(owed, obligationGeneration, entry)
 	marks := h.marks
 	marks.owedEffect, marks.obligation, marks.obligationGeneration = owedMarks.owedEffect, owedMarks.obligation, owedMarks.obligationGeneration
+	marks.owedEntry = owedMarks.owedEntry
 	return e.startWith(ctx, tx, s, role, h.begun, marks, h.pull)
 }
 
@@ -221,7 +222,7 @@ func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Iss
 // deployment no longer defines the role or model of the step at place, the move stands and nothing
 // of the step's start runs (refuseLostStart), so its obligation stays open.
 func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, place record.TaskPlace, to phase.Phase,
-	handoff record.PhaseRow, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time,
+	handoff record.PhaseRow, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, entry int64, agentWaitSince time.Time,
 ) (bool, error) {
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
@@ -255,9 +256,7 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	if why, lost, refused := s.walk.lostWork(place, e.cfg.Deployment); refused {
 		return false, e.refuseLostStart(ctx, tx, issue, id, s, why, lost, owed, obligationGeneration)
 	}
-	m := owedStartMarks(owed, obligationGeneration)
-	move := moveStart{into: to, role: s.walk.endingRole(to), pull: pull, owedEffect: m.owedEffect, obligation: m.obligation,
-		obligationGeneration: m.obligationGeneration,
+	move := moveStart{into: to, role: s.walk.endingRole(to), pull: pull, marks: owedStartMarks(owed, obligationGeneration, entry),
 		start: record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from, StartMovedBack: movedBack,
 			AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}}
 	return true, e.startMove(ctx, tx, s, pr, move)
@@ -303,7 +302,7 @@ func (e *Engine) SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue recor
 	if err != nil {
 		return err
 	}
-	marks := owedStartMarks(owed, obligationGeneration)
+	marks := owedStartMarks(owed, obligationGeneration, run.Entry.Entry)
 	if err := e.sendOwedEntry(ctx, tx, s, step.Role, run, nil, marks); err != nil {
 		return err
 	}

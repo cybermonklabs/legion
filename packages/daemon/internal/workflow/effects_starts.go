@@ -164,6 +164,9 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		}
 	}
 	if role == claim.RoleArchitect {
+		if marks.owedEntry > 0 {
+			return e.startOwedOwnerStep(ctx, tx, s, begun, marks.owedEntry, pull)
+		}
 		if err := e.startStandingStep(ctx, tx, s, pull); err != nil {
 			return err
 		}
@@ -284,7 +287,7 @@ func (e *Engine) startStandingStep(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	if !ok {
 		return nil
 	}
-	return e.startNamedStep(ctx, tx, s, step, pull)
+	return e.startNamedStep(ctx, tx, &s, step, record.RunEntry{}, pull)
 }
 
 // reviveArchitect queues the start of the architect of issue, a child, when the store records its

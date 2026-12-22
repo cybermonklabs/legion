@@ -705,21 +705,21 @@ func (e *Engine) baselineTold(ctx context.Context, tx pgx.Tx, issue record.Issue
 // under the agent that step names (startAgent), the one place that decides who runs a start no
 // phase worker's entry names: a move into accepting, whose role is the architect, for which start
 // starts no worker, and admission's promotion of a member whose worker it does not start
-// (StartStepRecord). Such a start raised no entry, so its run keeps none (record.RunEntry). A move
-// into a merge GitHub has already made starts no run, since nobody runs it: its close ends the
+// (StartStepRecord). An owed owner step keeps the core's entry; the other callers open a run
+// with none. A move into a merge GitHub has already made starts no run: its close ends the
 // issue's work (transition), and the record of the merge is written whole here, after the end of
 // each run of the issue that is over (settleStart), as a start's is, so the end of the run the move
 // left reaches Dispatch before the merge's start (recordMadeMerge). The architect of an accepting
 // step holds the issue in the holder form, so the start of that step writes the record of its agent
 // by the fresh agent's rule, as a phase worker's entry does (baselineTold): the architect's news of
 // the issue is weighed on that record and raises it alone.
-func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, step standing, pull taskPull) error {
-	agent, err := e.startAgent(ctx, tx, s, step.at)
+func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step standing, entry record.RunEntry, pull taskPull) error {
+	agent, err := e.startAgent(ctx, tx, *s, step.at)
 	if err != nil {
 		return err
 	}
 	if agent == "" {
-		return e.startMadeMerge(ctx, tx, s, step, pull)
+		return e.startMadeMerge(ctx, tx, *s, step, pull)
 	}
 	if step.at == phase.Accepting {
 		place := step.place.TaskPlace()
@@ -727,7 +727,7 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 			return err
 		}
 	}
-	return e.startStep(ctx, tx, &s, step, agent, record.RunEntry{}, pull)
+	return e.startStep(ctx, tx, s, step, agent, entry, pull)
 }
 
 func (e *Engine) startMadeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, step standing, pull taskPull) error {
@@ -991,7 +991,7 @@ func (e *Engine) StartStepRecord(ctx context.Context, tx pgx.Tx, issue record.Is
 			if view.run.Kind() != "" {
 				continue
 			}
-			if err := e.startNamedStep(ctx, tx, view, step, taskPull{}); err != nil {
+			if err := e.startNamedStep(ctx, tx, &view, step, record.RunEntry{}, taskPull{}); err != nil {
 				return err
 			}
 		}

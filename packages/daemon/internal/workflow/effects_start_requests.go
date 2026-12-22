@@ -226,6 +226,8 @@ type startMarks struct {
 	// (record.SuperviseRequest.OwedEffect), which the outbox names when it tells the core the task
 	// reached its claim; 0 for every start the core did not owe.
 	owedEffect int64
+	// owedEntry is the entry the core assigned to this start, not the architect's phase entry.
+	owedEntry int64
 	// obligation is the original episode of an owed start, not a resend's newer effect.
 	obligation           *record.ObligationRef
 	obligationGeneration uint64

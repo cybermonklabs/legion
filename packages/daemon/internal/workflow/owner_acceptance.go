@@ -67,6 +67,29 @@ func ownersAcceptance(s TaskScope) (standing, bool) {
 	return step, true
 }
 
+// startOwedOwnerStep opens the owner's run at the exact entry the core owes.
+// An acceptance has no owed entry and keeps its separate notice path.
+func (e *Engine) startOwedOwnerStep(ctx context.Context, tx pgx.Tx, s TaskScope, begun record.WaitedStart, entry int64, pull taskPull) error {
+	step, ok := standingStep(s)
+	if !ok {
+		return fmt.Errorf("start the owner's entry %d of task %s of %s: no step stands at its place", entry, s.walk.Task, s.issue.Key)
+	}
+	at, err := e.standingPart(ctx, tx, s, nil, pull)
+	if err != nil {
+		return err
+	}
+	task := startTaskOf(begun, s.issue, at)
+	raised := record.RunEntry{Entry: entry, Task: task, Given: task, GivenPull: pull.snapshot(),
+		From: begun.StepWaitFrom, MovedBack: begun.StartMovedBack}
+	if err := e.startNamedStep(ctx, tx, &s, step, raised, pull); err != nil {
+		return err
+	}
+	if step.place.Kind != record.PlaceStep {
+		return nil
+	}
+	return e.tellOwner(ctx, tx, s.issue, step, s.run.Starts(), task)
+}
+
 // tellOwnersAcceptance tells the issue owner the newly started step, including the run whose
 // identity its completion must name. The start's pull request selection supplies the task.
 func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScope, pull taskPull, told func(Standing) string) error {
