@@ -1,9 +1,9 @@
 name = "airlock"
-defaultTargets = ["Airlock", "airlock-model"]
+defaultTargets = ["Airlock", "airlock-model-renamed"]
 
 [[lean_lib]]
 name = "Airlock"
 
 [[lean_exe]]
-name = "airlock-model"
+name = "airlock-model-renamed"
 root = "Main"
