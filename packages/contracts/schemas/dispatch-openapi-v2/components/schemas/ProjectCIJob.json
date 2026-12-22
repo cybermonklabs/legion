@@ -1,0 +1,74 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "cancelled": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "failure": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "job": {
+      "type": "string"
+    },
+    "last_failed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "last_failed_run_id": {
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "p50_minutes": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "p90_minutes": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "project": {
+      "type": "string"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "results": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "success": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "workflow": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "project",
+    "repository",
+    "workflow",
+    "job",
+    "results",
+    "success",
+    "failure",
+    "cancelled",
+    "p50_minutes",
+    "p90_minutes",
+    "last_failed_at",
+    "last_failed_run_id"
+  ],
+  "type": "object"
+}
