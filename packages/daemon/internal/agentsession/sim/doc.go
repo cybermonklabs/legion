@@ -19,8 +19,7 @@
 // hook, fenced starts, and local MCP server let the replay compare the ordered tool decisions
 // with the model before and after execution, cancellation, response loss and lease takeover.
 // Driver and executor starts also have separate recovery checks: only an unfinished executor
-// start is sent to Reconcile. The driver-side resend control observes requests at the server;
-// the executor-side control also checks for a new call record before the request reaches the server.
+// start is sent to Reconcile. The driver-side resend control observes requests at the server.
 //
 // TestSimulation/saved, /sweep and /random run two real drivers on one session, each with a fake
 // clock the schedule moves at the pace of real time and a lease Postgres judges by its own clock,
