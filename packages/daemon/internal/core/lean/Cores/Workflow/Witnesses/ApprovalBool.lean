@@ -41,6 +41,13 @@ theorem new_work_resets :
       some ("the head changed without a forward merge of main", true) := by
   decide
 
+/-- The old text of `new_work_resets` is false on its case: the reset no longer gives the old words (c2101c3a,
+`core/workflow/approval.go:248`), so `Faults/ResetReruns.lean`'s local words moved with it. -/
+theorem new_work_resets_old_false :
+    resetBy (.change (at_head "h2" "main") (at_head "h3" "main") true) ≠
+      some ("a new commit that is no merge of main: a change of the task's work, a rebase or a force-push", true) := by
+  decide
+
 /-- 1, its exception (c2101c3a, `core/workflow/approval.go:244-247`): new work back at the exact head the approval that
 reads yes approved resets nothing; to any other head it still resets. -/
 theorem return_to_approved_head_keeps :
@@ -104,9 +111,22 @@ theorem hold_words_reset :
         "approves the head sets it to yes." := by
   decide
 
+/-- The old text of `hold_words_never_reset`, on the task with no line (`default`), is false: since c2101c3a `holdWhy`
+names the approval only on a line with a reviewer's step (`core/workflow/approval.go:129-142`), so that task's merger is
+told no approval words. -/
+theorem hold_words_old_false :
+    mergeHoldWords (at_head "h2" "main") (holdWhy (at_head "h2" "main") default) ≠
+      "Do not merge pull request acme/app#7 now: its approval reads no; a review that approves the head sets it " ++
+        "to yes." := by
+  decide
+
 /-- info: 'Workflow.Witnesses.ApprovalBool.new_work_resets' does not depend on any axioms -/
 #guard_msgs in #print axioms new_work_resets
 /-- info: 'Workflow.Witnesses.ApprovalBool.return_to_approved_head_keeps' does not depend on any axioms -/
 #guard_msgs in #print axioms return_to_approved_head_keeps
+/-- info: 'Workflow.Witnesses.ApprovalBool.new_work_resets_old_false' does not depend on any axioms -/
+#guard_msgs in #print axioms new_work_resets_old_false
+/-- info: 'Workflow.Witnesses.ApprovalBool.hold_words_old_false' does not depend on any axioms -/
+#guard_msgs in #print axioms hold_words_old_false
 
 end Workflow.Witnesses.ApprovalBool

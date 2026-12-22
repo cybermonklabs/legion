@@ -47,6 +47,20 @@ theorem control : StandsOnlyAtApprovedHead approvalStands := by
 theorem control_here : approvalStands forwarded true "h2" = true ∧ approvalStands forwarded true "h3" = true := by
   decide +kernel
 
+/-- The text of `RoundRules.Stands` before c2101c3a, its push clause read through the copy's `codeOnItsWay`
+(`RoundRules.codeOnItsWay_iff`): an approval of `head` stands where `head` is the pull request's head, or on the own
+pull request its approval reads yes, at any head. -/
+def StandsOld (pr : PullRequest) (own : Bool) (head : String) : Prop :=
+  head ≠ "" ∧ (head = pr.head ∨ own = true ∧ pr.approval.yes = true) ∧ codeOnItsWay pr = false
+
+instance (pr : PullRequest) (own : Bool) (head : String) : Decidable (StandsOld pr own head) := by
+  unfold StandsOld; infer_instance
+
+/-- The old text of `RoundRules.Stands` is false on this case: it holds for the review of `h1` after the forward merge,
+where the copy's `approvalStands` (equal to the restated `Stands`, `RoundRules.approvalStands_iff`) refuses it. -/
+theorem old_stands_false : StandsOld forwarded true "h1" ∧ approvalStands forwarded true "h1" = false := by
+  decide +kernel
+
 /-- info: 'Workflow.Faults.OwnApprovalAnyReview.fires' does not depend on any axioms -/
 #guard_msgs in #print axioms fires
 /-- info: 'Workflow.Faults.OwnApprovalAnyReview.refutes' does not depend on any axioms -/
@@ -55,5 +69,7 @@ theorem control_here : approvalStands forwarded true "h2" = true ∧ approvalSta
 #guard_msgs in #print axioms control
 /-- info: 'Workflow.Faults.OwnApprovalAnyReview.control_here' does not depend on any axioms -/
 #guard_msgs in #print axioms control_here
+/-- info: 'Workflow.Faults.OwnApprovalAnyReview.old_stands_false' does not depend on any axioms -/
+#guard_msgs in #print axioms old_stands_false
 
 end Workflow.Faults.OwnApprovalAnyReview

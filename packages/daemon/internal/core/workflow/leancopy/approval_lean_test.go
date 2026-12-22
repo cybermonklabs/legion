@@ -100,6 +100,8 @@ func TestLean_ApprovalBool_resetBy_change_isSome(t *testing.T) {
 }
 
 var approvalTable = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.ApprovalBool",
+	"Workflow.Witnesses.ApprovalBool.new_work_resets_old_false",
+	"Workflow.Witnesses.ApprovalBool.hold_words_old_false",
 	"Workflow.Witnesses.ApprovalBool.new_work_resets",
 	"Workflow.Witnesses.ApprovalBool.return_to_approved_head_keeps",
 	"Workflow.Witnesses.ApprovalBool.dismissal_resets",
@@ -349,6 +351,7 @@ func TestLean_Faults_ApprovalHeadDropped_control_here(t *testing.T) {
 }
 
 var c2101OwnApprovalAnyReview = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.OwnApprovalAnyReview",
+	"Workflow.Faults.OwnApprovalAnyReview.old_stands_false",
 	"Workflow.Faults.OwnApprovalAnyReview.fires",
 	"Workflow.Faults.OwnApprovalAnyReview.refutes",
 	"Workflow.Faults.OwnApprovalAnyReview.control",
@@ -368,6 +371,8 @@ func TestLean_Faults_OwnApprovalAnyReview_control_here(t *testing.T) {
 }
 
 var c2101ResetKeepsApprovedHead = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ResetKeepsApprovedHead",
+	"Workflow.Faults.ResetKeepsApprovedHead.old_merging_false",
+	"Workflow.Faults.ResetKeepsApprovedHead.old_off_false",
 	"Workflow.Faults.ResetKeepsApprovedHead.fires",
 	"Workflow.Faults.ResetKeepsApprovedHead.refutes",
 	"Workflow.Faults.ResetKeepsApprovedHead.control",
@@ -494,6 +499,8 @@ func TestLean_Faults_SettleBindsTaskPull_control_here(t *testing.T) {
 }
 
 var c2101RecordedResetsApprovedHead = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RecordedResetsApprovedHead",
+	"Workflow.Faults.RecordedResetsApprovedHead.old_newWork_false",
+	"Workflow.Faults.RecordedResetsApprovedHead.old_covers_new_work_resets_false",
 	"Workflow.Faults.RecordedResetsApprovedHead.fires",
 	"Workflow.Faults.RecordedResetsApprovedHead.refutes",
 	"Workflow.Faults.RecordedResetsApprovedHead.control",
@@ -513,4 +520,32 @@ func TestLean_Faults_RecordedResetsApprovedHead_control(t *testing.T) {
 
 func TestLean_Faults_RecordedResetsApprovedHead_control_here(t *testing.T) {
 	c2101RecordedResetsApprovedHead.Check(t, "Workflow.Faults.RecordedResetsApprovedHead.control_here")
+}
+
+func TestLean_Faults_OwnApprovalAnyReview_old_stands_false(t *testing.T) {
+	c2101OwnApprovalAnyReview.Check(t, "Workflow.Faults.OwnApprovalAnyReview.old_stands_false")
+}
+
+func TestLean_Faults_RecordedResetsApprovedHead_old_newWork_false(t *testing.T) {
+	c2101RecordedResetsApprovedHead.Check(t, "Workflow.Faults.RecordedResetsApprovedHead.old_newWork_false")
+}
+
+func TestLean_Faults_RecordedResetsApprovedHead_old_covers_new_work_resets_false(t *testing.T) {
+	c2101RecordedResetsApprovedHead.Check(t, "Workflow.Faults.RecordedResetsApprovedHead.old_covers_new_work_resets_false")
+}
+
+func TestLean_Faults_ResetKeepsApprovedHead_old_merging_false(t *testing.T) {
+	c2101ResetKeepsApprovedHead.Check(t, "Workflow.Faults.ResetKeepsApprovedHead.old_merging_false")
+}
+
+func TestLean_Faults_ResetKeepsApprovedHead_old_off_false(t *testing.T) {
+	c2101ResetKeepsApprovedHead.Check(t, "Workflow.Faults.ResetKeepsApprovedHead.old_off_false")
+}
+
+func TestLean_Witnesses_ApprovalBool_new_work_resets_old_false(t *testing.T) {
+	approvalTable.Check(t, "Workflow.Witnesses.ApprovalBool.new_work_resets_old_false")
+}
+
+func TestLean_Witnesses_ApprovalBool_hold_words_old_false(t *testing.T) {
+	approvalTable.Check(t, "Workflow.Witnesses.ApprovalBool.hold_words_old_false")
 }

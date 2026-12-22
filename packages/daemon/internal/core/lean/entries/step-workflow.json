@@ -11645,6 +11645,56 @@
       "name": "Workflow.Faults.RecordedResetsApprovedHead.control_here",
       "module": "Cores.Workflow.Faults.RecordedResetsApprovedHead",
       "test": "TestLean_Faults_RecordedResetsApprovedHead_control_here"
+    },
+    {
+      "name": "Workflow.Faults.OwnApprovalAnyReview.old_stands_false",
+      "module": "Cores.Workflow.Faults.OwnApprovalAnyReview",
+      "test": "TestLean_Faults_OwnApprovalAnyReview_old_stands_false"
+    },
+    {
+      "name": "Workflow.Faults.RecordedResetsApprovedHead.old_newWork_false",
+      "module": "Cores.Workflow.Faults.RecordedResetsApprovedHead",
+      "test": "TestLean_Faults_RecordedResetsApprovedHead_old_newWork_false"
+    },
+    {
+      "name": "Workflow.Faults.RecordedResetsApprovedHead.old_covers_new_work_resets_false",
+      "module": "Cores.Workflow.Faults.RecordedResetsApprovedHead",
+      "test": "TestLean_Faults_RecordedResetsApprovedHead_old_covers_new_work_resets_false"
+    },
+    {
+      "name": "Workflow.Faults.ResetKeepsApprovedHead.old_merging_false",
+      "module": "Cores.Workflow.Faults.ResetKeepsApprovedHead",
+      "test": "TestLean_Faults_ResetKeepsApprovedHead_old_merging_false"
+    },
+    {
+      "name": "Workflow.Faults.ResetKeepsApprovedHead.old_off_false",
+      "module": "Cores.Workflow.Faults.ResetKeepsApprovedHead",
+      "test": "TestLean_Faults_ResetKeepsApprovedHead_old_off_false"
+    },
+    {
+      "name": "Workflow.Witnesses.ApprovalBool.new_work_resets_old_false",
+      "module": "Cores.Workflow.Witnesses.ApprovalBool",
+      "test": "TestLean_Witnesses_ApprovalBool_new_work_resets_old_false"
+    },
+    {
+      "name": "Workflow.Witnesses.ApprovalBool.hold_words_old_false",
+      "module": "Cores.Workflow.Witnesses.ApprovalBool",
+      "test": "TestLean_Witnesses_ApprovalBool_hold_words_old_false"
+    },
+    {
+      "name": "Workflow.RoundObligation.witness_completion_waits_before",
+      "module": "Cores.Workflow.RoundObligation",
+      "test": "TestLean_RoundObligation_witness_completion_waits_before"
+    },
+    {
+      "name": "Workflow.RoundObligation.settlesRound_before_expiry",
+      "module": "Cores.Workflow.RoundObligation",
+      "test": "TestLean_RoundObligation_settlesRound_before_expiry"
+    },
+    {
+      "name": "Workflow.RoundObligation.settlesRound_before_review",
+      "module": "Cores.Workflow.RoundObligation",
+      "test": "TestLean_RoundObligation_settlesRound_before_review"
     }
   ],
   "faults": [

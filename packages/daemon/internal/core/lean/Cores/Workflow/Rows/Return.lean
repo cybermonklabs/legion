@@ -222,10 +222,12 @@ theorem leftFrom_tasks (st : Stepping) (T : Task) (P : Int64) : (leftFrom st T P
   · rfl
 
 /-- `returnWork` past a return of inputs that does not apply, with a place to return to: the task, its wait cleared and
-running (Go 3b377c07), entered at that place. -/
+running (Go 3b377c07), entered at that place. Since c2101c3a `returnWork` hands its `reason` to `returnAttested` (Go
+`core/workflow/step.go:375`; a return with no report gives each failed input that reason, `attest.go:882-886`), so the
+return of inputs that does not apply is read with that reason. -/
 theorem returnWork_eq (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord)
-    (hret : returnAttested st ti c = (false, st))
+    (hret : returnAttested st ti c reason = (false, st))
     (hne : returnPlace (st.s.tasks.getD ti default) rt ≠ 0) :
     returnWork st ti rt c reason ended worked =
       let T := st.s.tasks.getD ti default

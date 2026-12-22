@@ -17,7 +17,8 @@ lemmas both prove them with, so that each theorem module reads one copy of doc.g
   runner never hands the step such a report (`Workflow.report`'s docstring cites its contracts).
 - One lemma per refusal (`report_invalidReturnTo` ... `report_superseded`, ... `report_behind`, `report_later`) gives
   what `report` returns in that case; `report_taken` gives the shape of every taken report's output
-  (`Finishes`: a `Reach` chain of the step's movers, then `settleAttestations`).
+  (`Finishes`: a `Reach` chain of the step's movers, then `settleAttestations`, then, since S3's Go c2101c3a, the
+  `answered` close of the round episode a reviewer's completion cleared, where it cleared one: `Answers`).
 
 `report` is one `Id.run do` block whose join points `simp` would otherwise copy into every branch:
 `zetaData` substitutes only the `have`s that hold data, and `ite_app` folds the branches that call
@@ -925,7 +926,6 @@ elab "reach_step" : tactic => do
     | some ``Workflow.settleRound => `(tactic| apply Reach.settleRound)
     | some ``Workflow.rerunPassed => `(tactic| apply Reach.rerunPassed)
     | some ``Workflow.clearReruns => `(tactic| apply Reach.clearReruns)
-    | some ``Workflow.clearRound => `(tactic| apply Reach.clearRound)
     | some ``Workflow.endRound => `(tactic| apply Reach.endRound)
     | some ``Workflow.tellLateReview => `(tactic| apply Reach.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead => `(tactic| apply Reach.pullRequest)
@@ -974,7 +974,7 @@ theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : 
       | with_reducible apply finishes_settle'
       | with_reducible apply finishes_settled
       | (with_reducible apply finishes_answered
-         exact fun hp => ⟨rfl, rfl, rfl, rfl, bne_iff_ne.mp hp⟩)
+         case hf => exact fun hp => ⟨rfl, rfl, rfl, rfl, bne_iff_ne.mp hp⟩)
     all_goals repeat' reach_step
     all_goals (apply Reach.base'; rfl)
   · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC

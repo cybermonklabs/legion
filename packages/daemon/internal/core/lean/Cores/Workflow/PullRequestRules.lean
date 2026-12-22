@@ -135,10 +135,54 @@ def recorded (s : State) (p : PullRequestEvent) : State :=
 /-- The rule's PullRequest is the copy's `gatePull`. -/
 theorem recorded_eq (s : State) (p : PullRequestEvent) :
     recorded s p = { s with pullRequest := gatePull s.pullRequest p } := by
-  unfold recorded gatePull NewWork kept resetBy newWorkWhy
-  by_cases hw : p.newWork = true <;> by_cases hh : p.pullRequest.head = s.pullRequest.head <;>
-    by_cases hy : s.pullRequest.approval.yes = true <;> by_cases ha : s.pullRequest.approval.head = "" <;>
-    by_cases hr : p.pullRequest.head = s.pullRequest.approval.head <;> simp [hw, hh, hy, ha, hr]
+  -- `resetBy`'s test of a change (`Step.lean`, Go `approval.go:244-247` at c2101c3a) is `NewWork` (`hk`). The proof
+  -- reads that test as Bools: a case split on the heads' equalities lets `simp` substitute one head for another, and
+  -- then it no longer finds the other facts.
+  have hk : (p.newWork && p.pullRequest.head != s.pullRequest.head &&
+      !(s.pullRequest.approval.yes && s.pullRequest.approval.head != "" &&
+        p.pullRequest.head == s.pullRequest.approval.head)) = true ↔ NewWork s p := by
+    unfold NewWork
+    rw [Bool.and_eq_true, Bool.and_eq_true, Bool.not_eq_true', bne_iff_ne]
+    constructor
+    · rintro ⟨⟨hw, hh⟩, hx⟩
+      refine ⟨hw, hh, ?_⟩
+      rintro ⟨hy, ha, hr⟩
+      rw [hy, Bool.true_and, beq_iff_eq.mpr hr, Bool.and_true, bne_eq_false_iff_eq] at hx
+      exact ha hx
+    · rintro ⟨hw, hh, hx⟩
+      refine ⟨⟨hw, hh⟩, ?_⟩
+      cases hy : s.pullRequest.approval.yes
+      · rfl
+      · by_cases ha : s.pullRequest.approval.head = ""
+        · rw [ha, bne_self_eq_false, Bool.and_false, Bool.false_and]
+        · have hr : p.pullRequest.head ≠ s.pullRequest.approval.head := fun hr => hx ⟨hy, ha, hr⟩
+          rw [beq_eq_false_iff_ne.mpr hr, Bool.and_false]
+  have hr : resetBy (.change s.pullRequest (kept s p) p.newWork) =
+      if NewWork s p then some (newWorkWhy, true) else none := by
+    show (if (p.newWork && p.pullRequest.head != s.pullRequest.head &&
+        !(s.pullRequest.approval.yes && s.pullRequest.approval.head != "" &&
+          p.pullRequest.head == s.pullRequest.approval.head)) = true then
+        some ("the head changed without a forward merge of main", true) else none) = _
+    by_cases hc : NewWork s p
+    · rw [if_pos (hk.mpr hc), if_pos hc, newWorkWhy]
+    · rw [if_neg (fun h => hc (hk.mp h)), if_neg hc]
+  -- `gatePull`'s pull request is `kept`'s, written out: unfold both and drop their `let`s so the two read alike.
+  have hr' := hr
+  unfold kept at hr'
+  dsimp only at hr'
+  unfold recorded gatePull
+  dsimp only
+  rw [hr']
+  by_cases hc : NewWork s p
+  · rw [if_pos hc]
+    dsimp only
+    by_cases hy : s.pullRequest.approval.yes = true
+    · rw [if_pos (And.intro hy hc), if_pos hy]
+      rfl
+    · rw [if_neg (fun h : s.pullRequest.approval.yes = true ∧ NewWork s p => hy h.1), if_neg hy]
+      rfl
+  · rw [if_neg hc, if_neg (fun h : s.pullRequest.approval.yes = true ∧ NewWork s p => hc h.2)]
+    rfl
 
 /-- doc.go:670-671: "carrying row's report under the implement word"; a row's report is "that step's row's Version,
 Role, Session, Commit as Head, Verdict, Summary and Report as Body" (doc.go:695-697). -/
@@ -339,10 +383,11 @@ theorem rowAt_eq (rows : List Row) (task : String) (place : Int64) (role : Strin
   rw [rowOf_loop]
   cases rows.find? (fun w => w.task == task && w.place == place && w.role == role) <;> rfl
 
-/-- `moveOn` ends a run whose result is unnamed as passed. -/
+/-- `moveOn` ends a run whose result is unnamed as passed. Since c2101c3a `moveOn` is `moveOnWithApproval` binding no
+approval (`Step.lean`, Go `step.go:328-330`), whose first line names the result. -/
 theorem moveOn_passed (st : Stepping) (ti : Nat) (c : Handoff) (e : Notice) (w : StepRecord) (hw : w.result = "") :
     moveOn st ti c e { w with result := ResultPassed } = moveOn st ti c e w := by
-  unfold moveOn
+  unfold moveOn moveOnWithApproval
   simp [hw, ResultPassed]
 
 /-- `applyOnMain` ends a run whose result is unnamed as passed, as `moveOn` does. -/
@@ -562,8 +607,10 @@ theorem pull_request_round_event (s : State) (e : Event) (hk : e.kind = EventPul
   simp [hk, hc, EventPullRequest, EventReport, EventDelivered]
 
 /-- The widened event `p` is a fact only the review round reads (`roundOnly`) of the task it names, whose round neither
-stands nor is held from its place: `roundEvent`'s first guard, which returns the state with no effects (Go
-`core/workflow/approval.go:714-749` at CoreDeletions-2's 1d26d7c0; 8b3e3a2f and bd5c72a4). -/
+stands nor is held from its place: `roundEvent`'s guard, which returns the state with no effects (Go
+`core/workflow/approval.go:714-749` at CoreDeletions-2's 1d26d7c0; 8b3e3a2f and bd5c72a4). Since c2101c3a the guard
+comes after the expiry of a deferred read, which no fact only the round reads is, and also holds for a review
+(`approval.go:613-623`). -/
 def roundSkips (s : State) (p : PullRequestEvent) : Bool :=
   roundOnly p.cause && !roundStands (s.tasks.getD (taskIndex s.tasks p.task).1 default) &&
     !roundHeld (s.tasks.getD (taskIndex s.tasks p.task).1 default)
@@ -584,7 +631,16 @@ theorem roundEvent_skips {s : State} {t : Core.Time} {p : PullRequestEvent} (hk 
     simp only [hx] at hk
     cases found
     · simp only [Bool.not_false, ↓reduceIte, Id.run_pure]
-    · simp only [hk, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run_pure]
+    · simp only [Bool.and_eq_true, Bool.not_eq_true'] at hk
+      obtain ⟨⟨hro, hs⟩, hh⟩ := hk
+      -- Since c2101c3a `roundEvent` first answers the expiry of a deferred read, which `roundOnly` does not name.
+      have hd : (p.cause == CauseDeferredReviewExpired) = false := by
+        cases h : p.cause == CauseDeferredReviewExpired
+        · rfl
+        · rw [beq_iff_eq.mp h] at hro
+          exact absurd hro (by decide)
+      simp only [hd, hro, hs, hh, Bool.not_true, Bool.or_true, Bool.not_false, Bool.and_self, Bool.false_eq_true,
+        ↓reduceIte, Id.run_pure]
 
 /-! ## Coverage: each case of the rule occurs on the copy -/
 

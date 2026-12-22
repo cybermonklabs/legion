@@ -95,6 +95,31 @@ theorem control_gate : GateClearsHead gatePull := by
   unfold GateClearsHead
   decide +kernel
 
+/-- Task `a` at its merge (3), its own pull request's approval reading yes at `h2`. -/
+def approvedAtMerge : Stepping :=
+  stepping (atMerge { yes := true, head := "h2" })
+
+/-- The old text of `Rows.resetApproval_merging` is false on this case: where the approval reads yes and the task
+stands at its merge, the copy's reset is no longer the old write (`approval.yes := false`, its head kept) followed by
+the rerun, because the copy clears the whole approval (c2101c3a, `core/workflow/approval.go:305-306`). -/
+theorem old_merging_false :
+    approvedAtMerge.s.pullRequest.approval.yes = true ∧
+      standing (approvedAtMerge.s.tasks.getD 0 default) = Merging ∧
+      (resetApproval approvedAtMerge 0 "why" [2] false).s.pullRequest.approval ≠
+        (rerunAgain { approvedAtMerge with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := "why" } 0
+          "why" [2] false).s.pullRequest.approval := by
+  decide +kernel
+
+/-- The old text of `Rows.resetApproval_off` is false on this case: off the merge, where the approval reads yes, the
+copy's reset leaves an approval that neither the stepping as it was (yes at `h2`) nor the old write (no, its head `h2`
+kept) has. -/
+theorem old_off_false :
+    standing (approvedAtReview.s.tasks.getD 0 default) ≠ Merging ∧
+      (resetApproval approvedAtReview 0 "why" [2] false).s.pullRequest.approval ≠
+        approvedAtReview.s.pullRequest.approval ∧
+      (resetApproval approvedAtReview 0 "why" [2] false).s.pullRequest.approval ≠ { yes := false, head := "h2" } := by
+  decide +kernel
+
 /-- info: 'Workflow.Faults.ResetKeepsApprovedHead.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms fires
 /-- info: 'Workflow.Faults.ResetKeepsApprovedHead.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -109,5 +134,9 @@ theorem control_gate : GateClearsHead gatePull := by
 #guard_msgs in #print axioms refutes_gate
 /-- info: 'Workflow.Faults.ResetKeepsApprovedHead.control_gate' does not depend on any axioms -/
 #guard_msgs in #print axioms control_gate
+/-- info: 'Workflow.Faults.ResetKeepsApprovedHead.old_merging_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms old_merging_false
+/-- info: 'Workflow.Faults.ResetKeepsApprovedHead.old_off_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms old_off_false
 
 end Workflow.Faults.ResetKeepsApprovedHead

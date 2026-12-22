@@ -35,6 +35,9 @@ func TestLean_Faults_RerunReportRefused_fires_rerunning(t *testing.T) {
 }
 
 var roundObligation = leanlink.NewTheorems("../../lean", "Cores.Workflow.RoundObligation",
+	"Workflow.RoundObligation.witness_completion_waits_before",
+	"Workflow.RoundObligation.settlesRound_before_expiry",
+	"Workflow.RoundObligation.settlesRound_before_review",
 	"Workflow.RoundObligation.openRound_no_round_while_waiting",
 	"Workflow.RoundObligation.unanswered_eq",
 	"Workflow.RoundObligation.not_unanswered",
@@ -540,4 +543,16 @@ func TestLean_Faults_RerunRunMarked_control(t *testing.T) {
 }
 func TestLean_Faults_RerunRunMarked_control_here(t *testing.T) {
 	c2101RerunRunMarked.Check(t, "Workflow.Faults.RerunRunMarked.control_here")
+}
+
+func TestLean_RoundObligation_witness_completion_waits_before(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.witness_completion_waits_before")
+}
+
+func TestLean_RoundObligation_settlesRound_before_expiry(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.settlesRound_before_expiry")
+}
+
+func TestLean_RoundObligation_settlesRound_before_review(t *testing.T) {
+	roundObligation.Check(t, "Workflow.RoundObligation.settlesRound_before_review")
 }

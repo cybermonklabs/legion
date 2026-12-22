@@ -59,6 +59,22 @@ theorem control_here :
       (recorded atMergeAway back).pullRequest.resetWhy = "" := by
   decide +kernel
 
+/-- The old text of `PullRequestRules.NewWork` (`p.newWork = true ∧ p.pullRequest.head ≠ s.pullRequest.head`) is
+false on this case: it reads the return to the approved head `h2` as new work, which the restated `NewWork` does not
+(c2101c3a, `core/workflow/approval.go:244-247`). -/
+theorem old_newWork_false :
+    (back.newWork = true ∧ back.pullRequest.head ≠ atMergeAway.pullRequest.head) ∧ ¬ NewWork atMergeAway back := by
+  decide +kernel
+
+/-- The old text of `PullRequestRules.covers_new_work_resets` is false on its case: new work at the merge no longer
+writes the old words as why the approval reset, and the cleared approval names no head (c2101c3a,
+`core/workflow/approval.go:244-248`, `held.go:14-16`). -/
+theorem old_covers_new_work_resets_false :
+    (step atMergeYes (mergeEvent "h9" true)).1.pullRequest.resetWhy ≠
+        "a new commit that is no merge of main: a change of the task's work, a rebase or a force-push" ∧
+      (step atMergeYes (mergeEvent "h9" true)).1.pullRequest.approval ≠ { yes := false, head := "h2" } := by
+  decide +kernel
+
 /-- info: 'Workflow.Faults.RecordedResetsApprovedHead.fires' does not depend on any axioms -/
 #guard_msgs in #print axioms fires
 /-- info: 'Workflow.Faults.RecordedResetsApprovedHead.refutes' does not depend on any axioms -/
@@ -67,5 +83,11 @@ theorem control_here :
 #guard_msgs in #print axioms control
 /-- info: 'Workflow.Faults.RecordedResetsApprovedHead.control_here' does not depend on any axioms -/
 #guard_msgs in #print axioms control_here
+/-- info: 'Workflow.Faults.RecordedResetsApprovedHead.old_newWork_false' does not depend on any axioms -/
+#guard_msgs in #print axioms old_newWork_false
+/--
+info: 'Workflow.Faults.RecordedResetsApprovedHead.old_covers_new_work_resets_false' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms old_covers_new_work_resets_false
 
 end Workflow.Faults.RecordedResetsApprovedHead
