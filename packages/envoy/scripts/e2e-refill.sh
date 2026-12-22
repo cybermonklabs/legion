@@ -248,14 +248,12 @@ readonly boot_count=12000
 # recreate-live: same and chg sessions of this many each in the old bucket, which is created with
 # this MaxAge (the listener adopts a bucket's, so the renewed session's old record expires within
 # 30 s rather than the 2 hours of a bucket envoy-infra buckets creates, session.BucketMaxAge, and
-# each shape waits out that much before its recreate; half of it, the stale bound, is well past the
-# 4 s stop below); that record expires this long after the recreate; NATS is stopped this long from
-# the watcher's finding, well under the 10 s the listener's JetStream requests wait, so the read of
-# the new bucket comes after that expiry; the longer shape writes same and chg this many times more.
+# each shape waits out most of that before its recreate). NATS stays stopped from
+# the watcher's finding until a poll has observed the list past the old record's expiry.
+# The longer shape writes same and chg this many times more.
 readonly live_count=3000
 readonly live_ttl_seconds=30
 readonly live_renewed_expiry_ms=3500
-readonly live_stop_seconds=4
 readonly live_pads=2
 readonly outage_count=300
 readonly outage_api_count=3
@@ -299,6 +297,7 @@ readhold_dir=""
 readhold_log=""
 readhold_url=""
 pollers=()
+fill_pid=""
 awaiter=""
 awaiter_out=""
 awaited=""
@@ -319,7 +318,7 @@ say() { printf 'e2e-refill: %s\n' "$*" >&2; }
 # cleanup stops what this run started and exits with rc, the status the trap that ran it passes
 # (cleanup_rig, lib/listener-rig.sh).
 cleanup() {
-  cleanup_rig "$1" "${pollers[@]}" "$awaiter" "$listener_pid" "$readhold_pid" "$nats_pid"
+  cleanup_rig "$1" "${pollers[@]}" "$awaiter" "$fill_pid" "$listener_pid" "$readhold_pid" "$nats_pid"
 }
 
 required=(curl flock jq setsid)
@@ -857,14 +856,13 @@ run_interrupt() {
 # tick, before the next, with the listener running, and 200 ms after one of the session watcher's
 # stream probes, which it sends every 2 s from its first read. This leaves most of the 2 s interval
 # for the larger fill to finish before the next probe finds the new stream. The new bucket holds
-# new, chg at a changed value, same as it was and hb renewed. NATS is stopped for 4 s from the
-# moment the watcher logs that finding, which holds
-# the read of the new bucket back, so hb's old record expires after the copy stopped following and
-# before the read delivers its renewal: the copy must keep it. A listener that finds a recreate only
-# by the tick's Check fails both shapes.
+# new, chg at a changed value, same as it was and hb renewed. NATS stops at the watcher's
+# finding and resumes once a poll has completed that began after hb's latest possible
+# expiry. The judge requires that this answer still includes hb. A listener that finds
+# the recreate only by the tick's Check fails both shapes.
 live_shape() {
   local shape=$1 pads=$2 dir=$3 n=$live_count pad offset line now_ms monitor_ms probe_ms recreate_ms
-  local renewed_from renewed_to filled completed
+  local renewed_from renewed_to filled completed fill_rc=0
   local before="same=${n}:1,chg=${n}:1,hb=1:1" after="new=${n}:2,chg=${n}:2,same=${n}:1,hb=1:2"
   local universe="same=${n},chg=${n},new=${n},hb=1"
   fresh "$dir"
@@ -888,8 +886,8 @@ live_shape() {
   renewed_to="$(date +%s%N)"
   # same and chg are written after hb, so their old records expire live_ttl_seconds - 22 s (8 s)
   # after the recreate: past the finding, about 1.8 s after it (the recreate lands 200 ms after a
-  # probe), from which the copy keeps every record of the old copy until its read of the new bucket
-  # completes, about 4 s later. A copy that still follows at 8 s loses them: missing rows.
+  # probe), from which the copy keeps every record of the old copy until its read completes.
+  # A copy that still follows at 8 s loses them: missing rows.
   sleep_until_ms $((recreate_ms - 22000))
   for ((pad = 0; pad <= pads; pad++)); do
     "$rig" seed -nats "$nats_url" -buckets sessions -sets "same=${n}:1,chg=${n}:1" >&2
@@ -898,19 +896,27 @@ live_shape() {
   offset="$(log_offset)"
   poll_start live sessions "$universe"
   await_start "${run_dir}/found.await" -offset "$offset" -match 'session registry bucket was recreated under its watcher' \
-    -timeout 40s -signal STOP -pid "$nats_pid" -cont-after "${live_stop_seconds}s"
+    -timeout 40s -signal STOP -pid "$nats_pid"
   sleep_until_ms "$recreate_ms"
   say "recreate-live (${shape}): recreating the session bucket with ${after}, the listener running"
-  if ! "$rig" recreate -nats "$nats_url" -bucket sessions -sets "$after" -fill-log "${run_dir}/fill.json" >&2; then
-    kill "$awaiter" 2>/dev/null || true
-    await_finish || true
-    kill -CONT "$nats_pid" 2>/dev/null || true
+  # The watcher can find the recreate before the fill finishes. Run the fill
+  # separately so a publish waiting on the stopped broker cannot prevent its resume.
+  "$rig" recreate -nats "$nats_url" -bucket sessions -sets "$after" -fill-log "${run_dir}/fill.json" >&2 &
+  fill_pid=$!
+  if await_finish; then
+    wait_polls $((renewed_to + live_ttl_seconds * 1000000000)) 1 "${run_dir}/live-sessions.jsonl"
+    kill -CONT "$nats_pid"
+  else
+    say "recreate-live (${shape}): the watcher never logged that it found the recreate; NATS was not stopped"
+  fi
+  wait "$fill_pid" || fill_rc=$?
+  fill_pid=""
+  if ((fill_rc != 0)); then
     poll_stop
     phase_result="INVALID the rig could not recreate the session bucket"
     return 0
   fi
   filled=$(date +%s%N)
-  await_finish || say "recreate-live (${shape}): the watcher never logged that it found the recreate; NATS was not stopped"
   # judge recreate-live holds the list to the new bucket from 1 s after both the read and the fill
   # are done (its -settle): the poll ends once it has answered after_polls times past that.
   if completed="$(await_line -offset "$offset" -match 'session registry cache warm-up@completed' \
