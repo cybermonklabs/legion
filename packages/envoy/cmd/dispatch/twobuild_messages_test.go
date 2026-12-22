@@ -154,18 +154,43 @@ func requireBusSettings(t *testing.T, js natsgo.JetStreamContext, want busSettin
 // attributes the row, and the completion's, which reads its session trailers -- ask for 100 a
 // page, and count nothing either.
 //
-// The fake takes delay to answer each listing of the commits, which spreads the messages'
-// handling over a stop, and a listing whose process went away while it waited (the request's
-// context ended) is counted as abandoned. A handling counted is therefore not a handling
-// finished: one a stop gave up at its read of the first commit is counted all the same, and NATS
-// delivers that message again, which is one of the repeats a hand-over's in-flight window bounds.
+// A hand-over pauses the holder's tenth commit read until shutdown begins. Any further commit
+// reads by that holder wait there too. The standby can answer immediately when it takes over.
+// If a held request's context ends before the fake can answer, it is counted as abandoned. A
+// handling is counted even if the holder did not finish it, so redelivery still exercises the
+// hand-over's bound on repeats.
 // Anything else is answered with an empty list.
 type pullRequestFake struct {
-	delay time.Duration
-
 	mu        sync.Mutex
 	done      map[int][]handling
 	abandoned map[int]int
+	gate      *pullRequestGate
+}
+
+// pullRequestGate affects only the stopping build and only pull requests in this hand-over.
+// The fake's mutex protects seen; closing either channel wakes its waiting reader.
+type pullRequestGate struct {
+	build       string
+	first, last int
+	seen        int
+	ready       chan struct{}
+	released    chan struct{}
+}
+
+const pullsBeforeStop = 10
+
+func (f *pullRequestFake) holdCommits(t *testing.T, build string, numbers []int) (<-chan struct{}, func()) {
+	t.Helper()
+	gate := &pullRequestGate{
+		build: build, first: numbers[0], last: numbers[len(numbers)-1],
+		ready: make(chan struct{}), released: make(chan struct{}),
+	}
+	f.mu.Lock()
+	f.gate = gate
+	f.mu.Unlock()
+	release := sync.OnceFunc(func() { close(gate.released) })
+	t.Cleanup(release)
+	return gate.ready, release
 }
 
 // handling is one done handling of a pull request: the build whose server answered it, and when.
@@ -176,8 +201,8 @@ type handling struct {
 
 func (h handling) String() string { return h.build + " at " + h.at.Format("15:04:05.000") }
 
-func startPullRequestFake(delay time.Duration) *pullRequestFake {
-	return &pullRequestFake{delay: delay, done: map[int][]handling{}, abandoned: map[int]int{}}
+func startPullRequestFake() *pullRequestFake {
+	return &pullRequestFake{done: map[int][]handling{}, abandoned: map[int]int{}}
 }
 
 // serve starts a server on the fake's state whose done handlings are build's, and returns its URL:
@@ -206,18 +231,29 @@ func (f *pullRequestFake) serve(t *testing.T, build string) string {
 			http.NotFound(w, r)
 			return
 		}
+		f.mu.Lock()
+		gate := f.gate
+		held := gate != nil && gate.build == build && number >= gate.first && number <= gate.last
 		if r.URL.Query().Get("per_page") == "1" {
-			f.mu.Lock()
+			if held && gate.seen < pullsBeforeStop && len(f.done[number]) == 0 {
+				gate.seen++
+				if gate.seen == pullsBeforeStop {
+					close(gate.ready)
+				}
+			}
 			f.done[number] = append(f.done[number], handling{build: build, at: time.Now()})
-			f.mu.Unlock()
 		}
-		select {
-		case <-time.After(f.delay):
-		case <-r.Context().Done():
-			f.mu.Lock()
-			f.abandoned[number]++
-			f.mu.Unlock()
-			return
+		held = held && gate.seen >= pullsBeforeStop
+		f.mu.Unlock()
+		if held {
+			select {
+			case <-gate.released:
+			case <-r.Context().Done():
+				f.mu.Lock()
+				f.abandoned[number]++
+				f.mu.Unlock()
+				return
+			}
 		}
 		_, _ = io.WriteString(w, `[{"sha":"0000000000000000000000000000000000000001","commit":{"message":"A change.","author":{"date":"2026-10-26T00:00:00Z"},"committer":{"date":"2026-10-26T00:00:00Z"}}}]`)
 	})
@@ -643,17 +679,13 @@ func (r *messagesRow) publishAcrossStop(t *testing.T, numbers []int, holder, sta
 		}
 		return count
 	}
+	ready, release := r.fake.holdCommits(t, r.builds.buildName(holder), numbers)
 	for _, number := range numbers {
 		r.sequences[number] = publishMergedPullRequest(t, r.js, number, fmt.Sprintf("twobuild-delivery-%d-%s", number, strings.ToLower(uniqueProjectKey(t, ""))))
 	}
-	// The holder stops with the messages part handled: past the first ten, well before the last,
-	// at 300 ms a message.
-	deadline := time.Now().Add(60 * time.Second)
-	for handledOf() < 10 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the %s handled %d of %d pull requests within 60s:\n%s", r.builds.buildName(holder), handledOf(), len(numbers), holder.Output.String())
-		}
-		time.Sleep(50 * time.Millisecond)
+	// Stop with completed work before the blocked read and with unacknowledged work behind it.
+	if _, ok := testwait.Within(ready, 60*time.Second); !ok {
+		t.Fatalf("the %s handled %d of %d pull requests within 60s:\n%s", r.builds.buildName(holder), handledOf(), len(numbers), holder.Output.String())
 	}
 	standbyBound := make(map[string]int, len(deliveryDurables))
 	for _, durable := range deliveryDurables {
@@ -670,15 +702,17 @@ func (r *messagesRow) publishAcrossStop(t *testing.T, numbers []int, holder, sta
 	} else {
 		over.floor, over.floorRead = info.AckFloor.Stream, true
 	}
-	over.stopBegan = time.Now()
-	stop(t, holder)
+	over.stopBegan = holder.Terminate(t)
+	holder.WaitForOutput(t, `msg="dispatch: shutting down"`)
+	release()
+	holder.WaitExit(t, "SIGTERM")
 	over.exited = time.Now()
 	t.Logf("stopped the %s with %d of %d pull requests handled", over.stopping, handledOf(), len(numbers))
 	r.waitForBinds(t, standby, over.taking, standbyBound)
 	over.handedBack = handedBackNumbers(holder)
 	t.Logf("the %s took the durables over; the %s had logged handing back %v",
 		over.taking, over.stopping, slices.Sorted(maps.Keys(over.handedBack)))
-	deadline = time.Now().Add(120 * time.Second)
+	deadline := time.Now().Add(120 * time.Second)
 	for handledOf() < len(numbers) {
 		if time.Now().After(deadline) {
 			t.Fatalf("%d of %d pull requests were handled within 120s of the %s's stop:\n%s",
@@ -804,7 +838,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	seedPullRequestSettings(t, builds)
 	// One App key for both builds; each build calls its own server of the one fake, so each
 	// handling is recorded with the build that did it.
-	fake := startPullRequestFake(300 * time.Millisecond)
+	fake := startPullRequestFake()
 	app := githubAppEnv(t, "")
 	previousEnv, currentEnv := maps.Clone(app), maps.Clone(app)
 	previousEnv["DISPATCH_GITHUB_API_BASE"] = fake.serve(t, builds.previousName())
