@@ -1,15 +1,19 @@
-"""The pinned Ubuntu packages of packages.lock.json (the PostgreSQL clients, tmux), unpacked without
+"""The pinned Ubuntu packages of packages.lock.json (the PostgreSQL clients, tmux, tar and patch),
+unpacked without
 installation or maintainer scripts."""
 
 _TRIPLET = {"amd64": "x86_64-linux-gnu", "arm64": "aarch64-linux-gnu"}
 _ARCH = {"amd64": "amd64", "x86_64": "amd64", "arm64": "arm64", "aarch64": "arm64"}
 
-_RUNNER = """#!/bin/sh
+# bash, for `exec -a`: a program names itself in its messages by its argv[0] (GNU tar writes
+# "tar: ..."), and the path this runner would otherwise pass puts its whole runfiles path there,
+# which a test that reads those messages does not recognise.
+_RUNNER = """#!/usr/bin/env bash
 wrapper=$(readlink -f -- "$0") || exit
 here=$(CDPATH= cd -- "$(dirname -- "$wrapper")/.." && pwd) || exit
 LD_LIBRARY_PATH="$here/root/usr/lib/{triplet}"
 export LD_LIBRARY_PATH
-exec "$here/root/{path}" "$@"
+exec -a "$(basename -- "$0")" "$here/root/{path}" "$@"
 """
 
 def _host_runtime(rctx, machine):
@@ -44,7 +48,7 @@ def _host_runtime(rctx, machine):
             rctx.watch(path)
             rctx.watch(real)
             libraries[str(real)] = True
-    # A changed loader mapping must resolve the clients again, but unrelated
+    # A changed loader mapping must resolve the programs again, but unrelated
     # library changes do not change the resulting test input.
     cache = rctx.path("/etc/ld.so.cache")
     if cache.exists:
@@ -94,5 +98,5 @@ deb_package = repository_rule(
         "lock": attr.label(default = "//bazel/deb:packages.lock.json", allow_single_file = True),
         "package": attr.string(mandatory = True),
     },
-    doc = "A locked package of packages.lock.json and all its files as runfiles, each executable behind a wrapper.",
+    doc = "A locked package of packages.lock.json and all its files as runfiles, each executable behind a wrapper that loads the package's own libraries first.",
 )

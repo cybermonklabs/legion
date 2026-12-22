@@ -216,6 +216,7 @@ bun_script_test(
         "semantic-line-breaks*.ts",
     ]),
     directory = "",
+    tools = ["node"],
 )
 
 # The files of scripts/e2e beside its lib package, which the suites and the typecheck of

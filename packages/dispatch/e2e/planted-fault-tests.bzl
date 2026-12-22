@@ -19,6 +19,7 @@ def planted_fault_tests(name, patches, command, directory, data):
             # Keep the dependency realpaths relative to the workspace, as bun_build does.
             store_in_copy = True,
             tags = ["resources:memory:2600"],
+            tools = ["patch"],
         )
         tests.append(":" + target)
     native.test_suite(name = name, tests = tests)

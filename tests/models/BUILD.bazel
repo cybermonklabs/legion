@@ -172,5 +172,8 @@ filegroup(
         "fixture/**",
         "stall-notice-envoy/**",
     ]),
-    visibility = ["//tools/models/internal/runner:__pkg__"],
+    visibility = [
+        "//tools/models/internal/manifest:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+    ],
 )

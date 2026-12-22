@@ -178,3 +178,8 @@ exports_files(
         "//packages/cipher-client:__pkg__",
     ],
 )
+
+exports_files(
+    ["minted.go"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)

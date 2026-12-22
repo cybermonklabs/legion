@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/sh:defs.bzl", "deadline_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # Job test-arm64: the search-measure helpers' eighteen unittest modules in scripts/search-measure.
 # Stand-ins answer for Dispatch, kubectl and the model gateway on 127.0.0.1, so the tests need no
@@ -7,11 +7,10 @@ load("//bazel/sh:defs.bzl", "deadline_test")
 # Envoy's corpus-copy-tables.txt when it is imported, and the Job's stand-in Dispatch servers start
 # under scripts/e2e/lib's held-port.py. stream_test's CopyIntoPostgresTest runs the real psql
 # against the Postgres the postgres service starts (LEGION_TEST_PG_DSN), and fails under
-# GITHUB_ACTIONS without one. harness_test takes services only for a harness of this package, so
-# this target is the deadline_test harness_test makes of a label src, with the service added. The
+# GITHUB_ACTIONS without one.
 # copy-run modules (copy_*_test) check log frames, command admission and scoring, script and
 # restore execution in the Job, rate estimates, token refresh, query cache keys and coverage waits.
-deadline_test(
+tool_harness_test(
     name = "unittest_test",
     src = "//bazel/sh:python-unittest.sh",
     args = [
@@ -36,11 +35,11 @@ deadline_test(
         "copy_coverage_test",
     ],
     data = glob(["**"]) + [
-        "//:bazel_pins",
         "//packages/envoy/scripts:reads_scripts_search_measure",
         "//scripts/e2e/lib:reads_scripts_search_measure",
     ],
     services = ["postgres"],
+    tools = ["postgresql"],
 )
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).

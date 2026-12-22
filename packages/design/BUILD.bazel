@@ -26,6 +26,7 @@ bun_test(
 bun_script_test(
     name = "typecheck",
     data = glob(["**"]),
+    tools = ["node"],
 )
 
 # The command consumer_browser runs from this directory of the checkout, after the tool wrapper:
@@ -86,6 +87,7 @@ with_tools_test(
     tools = [
         "bun",
         "bun_checkout",
+        "node",
     ],
 )
 

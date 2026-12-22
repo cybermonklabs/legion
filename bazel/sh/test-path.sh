@@ -21,6 +21,24 @@ set -euo pipefail
 # where test-setup.sh alone would have run it by its absolute path; a test that runs itself again
 # from another directory reads that path.
 case $1 in /*) ;; *) set -- "$PWD/${1#./}" "${@:2}" ;; esac
+incoming_path=${PATH:-}
+incoming_path=${incoming_path#.:}
+if [[ $incoming_path == /__legion_ci__:* ]]; then
+  host_path=${incoming_path#*:}
+  refuse=${TEST_SRCDIR:?}/_main/bazel/sh/test_path_refuse
+  [ -x "$refuse" ] || { echo "test-path.sh: missing $refuse" >&2; exit 2; }
+  blocked=$(mktemp -d "${TEST_TMPDIR:?}/undeclared-tools.XXXXXX")
+  for tool in actionlint bazel bun changie claude codex crane gh go gofmt helm jj lake lean \
+    node npm npx omp patch pg_dump pg_restore pg_ctl pg_isready initdb postgres psql \
+    pulumi quint shellcheck squawk tar tmux uv watchman yq; do
+    # A name absent from the platform already fails without a stub.
+    if PATH="$host_path" command -v "$tool" >/dev/null; then
+      ln -s "$refuse" "$blocked/$tool"
+    fi
+  done
+  export PATH="$blocked:$host_path"
+  exec "$@"
+fi
 # The filter needs bash 4's associative arrays: an older bash (macOS's /bin/bash) runs the test as
 # it is, and so does a find without GNU's -printf, whose listing is then empty.
 if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then exec "$@"; fi

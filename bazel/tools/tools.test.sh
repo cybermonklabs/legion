@@ -7,7 +7,7 @@
 # - each program the tool puts on PATH is what PATH answers for its name, and that is a runfile of
 #   this test: a program of that name first on the PATH the test was given (a host go, a planted
 #   one that exits 1) answers nothing;
-# - the program runs, and if it has a row file, prints the release that file (the repository's ci_tools_row.txt,
+# - the program runs and, if it has a row file, prints the release that file (ci_tools_row.txt,
 #   `<name> <version> <digest>`) names, exactly: a version that is a prefix of the printed one
 #   (3.20.2 of 3.20.20, or of 3.20.2-rc.1) does not match. Oh My Pi alone is compared by its
 #   release up to the first `-`, since the fork prints its upstream release (omp/18.18.6 for
@@ -19,6 +19,7 @@
 # - a variable the tool sets names that same runfile (LEGION_TEST_OMP for omp);
 # - for pyyaml: PYTHONPATH names a runfile directory, and python3 imports yaml from it, at the
 #   release its row file names, whether or not the host holds a yaml of its own;
+# - for node: npm and npx follow runfiles links into the declared distribution.
 # - for go: go is the release go.work's go line names, each file of the src/ of the SDK it resolves
 #   to, outside a testdata directory, is in the runfiles' copy of that SDK, its modules come from
 #   the declared tree (GOPROXY=file://...), every module of the workspace and the nats-server
@@ -143,6 +144,16 @@ case $tool in
   helm) declared helm >/dev/null && prints "v$release" helm version --short ;;
   jj) declared jj >/dev/null && prints --commit "$release" jj --version ;;
   jq) declared jq >/dev/null && prints "$release" jq --version ;;
+  node)
+    npm_link=$(declared npm) || exit 1
+    declared node >/dev/null && declared npx >/dev/null
+    prints "v$release" node --version
+    # npm and npx are links into the tree's lib/node_modules, which the declared node runs.
+    npm_release=$(node -p 'require(process.argv[1]).version' "${npm_link%/bin/npm}/lib/node_modules/npm/package.json") ||
+      fail "the declared node could not read lib/node_modules/npm/package.json of the tree $npm_link is in"
+    prints "$npm_release" npm --version
+    prints "$npm_release" npx --version
+    ;;
   omp)
     names LEGION_TEST_OMP omp
     # The fork prints the upstream release it is built from: omp/18.18.6 for 18.18.6-sami.<date>.
@@ -199,6 +210,24 @@ case $tool in
     echo "tools.test.sh $tool: shfmt --to-json prints a File syntax tree"
     ;;
   squawk) declared squawk >/dev/null && prints "$release" squawk --version ;;
+  tar)
+    # Ubuntu's 1.35, which archives and lists a file with the package's own libraries.
+    declared tar >/dev/null
+    prints 1.35 tar --version
+    mkdir -p "$TEST_TMPDIR/tar/in" && printf 'pinned\n' >"$TEST_TMPDIR/tar/in/file"
+    tar -C "$TEST_TMPDIR/tar" -czf "$TEST_TMPDIR/tar/archive.tgz" in || fail "tar could not archive"
+    listed=$(tar -tzf "$TEST_TMPDIR/tar/archive.tgz") || fail "tar could not list"
+    [ "$listed" = "$(printf 'in/\nin/file')" ] || fail "tar listed '$listed'"
+    ;;
+  patch)
+    # Ubuntu's 2.7.6, which applies a unified diff.
+    declared patch >/dev/null
+    prints 2.7.6 patch --version
+    printf 'one\ntwo\n' >"$TEST_TMPDIR/file"
+    printf -- '--- file\n+++ file\n@@ -1,2 +1,2 @@\n one\n-two\n+three\n' >"$TEST_TMPDIR/change.diff"
+    (cd "$TEST_TMPDIR" && patch -s -p0 <change.diff) || fail "patch could not apply a diff"
+    [ "$(cat "$TEST_TMPDIR/file")" = "$(printf 'one\nthree')" ] || fail "patch left '$(cat "$TEST_TMPDIR/file")'"
+    ;;
   tmux)
     names LEGION_TEST_TMUX tmux
     out=$(tmux -V 2>&1) || fail "tmux -V failed: $out"
@@ -232,6 +261,7 @@ case $tool in
     [[ $out =~ ^[0-9]{8}\.[0-9]{6}\.[0-9]+$ ]] || fail "watchman --version printed '$out', which is no YYYYMMDD.HHMMSS.N stamp"
     echo "tools.test.sh $tool: $found is the sha256 its row pins, $got, and watchman --version printed: $out"
     ;;
+  yq) declared yq >/dev/null && prints "$release" yq --version ;;
   nats_servers)
     for variable in TESTNATS_SERVER_2_10_29 TESTNATS_SERVER_2_15_4; do
       server=${!variable:-}

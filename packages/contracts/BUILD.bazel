@@ -27,8 +27,9 @@ _GENERATED = [
 ]
 
 # Job test-arm64: the package's test script (`bun run test`). Two cases of
-# scripts/adopt-api-layout.test.ts run the host's jj (on PATH), and refuse on GitHub Actions without
-# one. Four tests of src/ import schemas/dispatch-openapi.json, which the root postinstall
+# scripts/adopt-api-layout.test.ts run jj, and the Go generator's test pipes its output through
+# gofmt: both are declared tools, first on PATH.
+# Four tests of src/ import schemas/dispatch-openapi.json, which the root postinstall
 # assembles; the install of bazel/bun/repositories.bzl runs no postinstall (--ignore-scripts), so
 # the copy holds it, built once from the committed entries (API_GENERATED).
 bun_test(
@@ -41,10 +42,12 @@ bun_test(
         # scripts/openapi-files.test.ts runs the root manifest's postinstall.
         "//:package.json",
         "//packages/test-fixtures:srcs",
-        # src/dispatch-tools.test.ts checks that the skill dispatch_issue's spec names exists.
-        "//skills:tree",
     ],
     overlay = API_GENERATED,
+    tools = [
+        "gofmt",
+        "jj",
+    ],
 )
 
 # What the typecheck reads: every file but the generated ones, which gen-api.ts writes again, and
@@ -63,6 +66,7 @@ filegroup(
 bun_script_test(
     name = "typecheck",
     data = [":typecheck_files"],
+    tools = ["node"],
 )
 
 # Job test-arm64: `bun run build` into the copy's dist/. A test that reads dist/ builds it in its
@@ -77,7 +81,8 @@ bun_script_test(
 )
 
 # Job test-x86_64: the Go contracts' check (`bun run check:go`): gen-go.ts renders every Go output,
-# pipes each through the host's gofmt (on PATH) and compares it with the committed file.
+# pipes each through gofmt (the declared tool, first on PATH) and compares it with the committed
+# file.
 bun_script_test(
     name = "check_go",
     data = glob(
@@ -87,6 +92,7 @@ bun_script_test(
     deadline = 600,
     script = "check:go",
     tags = ["x86_64"],
+    tools = ["gofmt"],
 )
 
 # The entries and the scripts every typecheck that runs gen-api.ts reads: it assembles the

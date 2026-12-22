@@ -36,7 +36,18 @@ bun_script_test(
     ],
     directory = "packages/envoy-client",
     overlay = API_GENERATED,
+    tools = ["node"],
 )
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
+
+# approve-check.test.sh applies each control against the source paths in its patch.
+filegroup(
+    name = "control_patches",
+    srcs = glob(
+        ["*.patch"],
+        allow_empty = False,
+    ),
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)

@@ -23,6 +23,7 @@ bun_script_test(
         "//packages/test-fixtures/sleep-rule:list.ts",
         "//packages/test-fixtures/sleep-rule:listed.ts",
     ],
+    tools = ["node"],
 )
 
 # The sources a package that imports @legion/test-fixtures reads: its modules, its manifest, whose

@@ -1032,8 +1032,11 @@ dispatch_build_test(
 # (merge-group-excluded): the scheduled run and the release route run it, uncached. Its current side
 # is the checkout's, as every release comparison's was: the host go builds the server, and
 # build-dispatch-cli.sh bundles the CLI from envoy-client's sources, so its receipts keep their
-# native form (builder, commit and tree status of the checkout). Its builds held 5,018 MB at once
-# (run 50592398535's test-x86_64 (14), 07:03:07Z), so it reserves 5,600 MB and two CPUs.
+# native form (builder, commit and tree status of the checkout). That bundling resolves the CLI's
+# imports from the checkout's node_modules: the target takes the bun and bun_checkout tools, so
+# with-tools.sh publishes the declared install there before the run, as for the Dispatch Playwright
+# targets. Its builds held 5,018 MB at once (run 50592398535's test-x86_64 (14), 07:03:07Z), so it
+# reserves 5,600 MB and two CPUs.
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_newest_release_test",
@@ -1058,6 +1061,10 @@ dispatch_build_test(
         "requires-network",
         "resources:memory:5600",
         "x86_64",
+    ],
+    tools = [
+        "bun",
+        "bun_checkout",
     ],
 )
 

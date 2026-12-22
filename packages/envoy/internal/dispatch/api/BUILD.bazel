@@ -143,8 +143,9 @@ NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_dat
 
 # The test that runs this tree's dispatch command, packages/envoy-client/bin/dispatch.ts, under
 # the declared bun (runDispatchCLI): bun resolves its imports from the node_modules bun_checkout
-# publishes into the checkout, which no sandbox holds, so it runs in api_dispatch_cli_test alone:
-# api_test skips it, and a group part whose group holds it leaves it out of its -test.run.
+# publishes into the tree of the declared files (source_tree), and only api_dispatch_cli_test's
+# data holds the command's files, so it runs there alone: api_test skips it, and a group part whose
+# group holds it leaves it out of its -test.run.
 DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 
 # The access-plan check (search_project_access_plan_test.go), which compares the shared buffers
@@ -293,9 +294,6 @@ go_test(
         "testdata/expert_press_baseline.json",
     ],
     env = _API_ENV,  # keep
-    # Service identities come from runtime.bazelrc, never env_inherit: an inherited client value
-    # would override that file's value. Only the runner identity is inherited.
-    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     race = "on",  # keep
     # Its tests open their databases on a Postgres of their own (bazel/postgres:server) and read the
     # repository's files from their runfiles, so its result is reused until an input changes.
@@ -310,13 +308,15 @@ go_test(
     shards = 8,  # keep
     tags = ["resources:memory:9600"],  # keep
     # bun and the install bun_checkout publishes, which check_states_publish_test.go runs over
-    # packages/contracts' schema in the tree of the declared files (source_tree); and the
-    # PostgreSQL client tools, whose pg_dump and pg_restore a past-time search test runs.
+    # packages/contracts' schema in the tree of the declared files (source_tree); the PostgreSQL
+    # client tools, whose pg_dump and pg_restore a past-time search test runs; and the tar a group
+    # of its tests runs.
     tools = [
         "bun",
         "bun_checkout",
         "postgresql",
         "source_tree",
+        "tar",
     ],  # keep
     deps = [
         "//packages/envoy/agentloop",
@@ -948,4 +948,9 @@ go_control_test(
     driver = "//scripts:e2e/issue-create-receiver.sh",
     library = ":api",
     patch = "//scripts:e2e/testdata/issue-create-receiver-v1-only.patch",
+)
+
+exports_files(
+    ["server.go"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
 )

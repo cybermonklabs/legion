@@ -124,3 +124,8 @@ go_tagged_test(
         "resources:memory:2100",
     ],
 )
+
+exports_files(
+    ["testdata/authorization-callout.golden"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)

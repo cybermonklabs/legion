@@ -6,12 +6,16 @@ target's args. The Go test macros use it around their inner Go binary or their c
 runner; deadline_test adds the outer deadline without another test target. With `services`,
 deadline_test's service path starts the servers of bazel/go/services.bzl before the run, and
 with-tools.sh runs as `<name>_run`, the test of the service_test. Tool packages and the
-complete SDK are runfiles. Host runtime bytes are keyed by LEGION_RUNNER_TOOLS and the PostgreSQL
-repository's resolved-library manifest.
+complete SDK are runfiles. Under --config=ci a test's PATH is one constant (.bazelrc), so a tool a
+job step installs, or a copy the runner image has of a declared tool's program, reaches a test
+whose result may be reused only as one of these declared tools; the PostgreSQL repository's
+resolved-library manifest keys the host libraries its clients load.
 tool_harness_test is harness_test's default runner (bazel/sh/harness.sh: a copy of the runfiles,
 the harness run there), or with checkout its checkout runner (bazel/sh/checkout.sh), under
 with-tools.sh, for a harness that runs tools. tool_step_test is step_test (bazel/sh/checkout.sh
-running a job's step from the checkout) under with-tools.sh, for a step that runs tools.
+running a job's step from the checkout) under with-tools.sh, for a step that runs tools. A step
+or a checkout harness that runs Bun or Playwright over the workspace names bun_checkout, which
+publishes the declared install into that checkout first.
 with_tools_test also takes the images of a requires-docker test (bazel/sh/defs.bzl), which
 with-tools.sh loads into the test's Docker before it runs the test, and race_memory_limit_kb, a
 memory cap in kB: with-tools.sh then runs the test under race_memory.py, which fails the test when
@@ -43,7 +47,10 @@ TOOLS = {
     "actionlint": struct(path = ["//bazel/tools:actionlint"]),
     "bazel": struct(path = ["//bazel/tools:bazel"]),
     "bun": struct(path = ["@bun//:bun"]),
+    # The publisher extracts the install and archives an existing one with tar: the declared tar,
+    # first on PATH before with-tools.sh runs it.
     "bun_checkout": struct(
+        path = ["@tar//:tar"],
         files = {
             "LEGION_BUN_CHECKOUT_INSTALL": "@bun_checkout//:install",
             "LEGION_BUN_CHECKOUT_TOOL": "//bazel/tools:bun-checkout.sh",
@@ -93,6 +100,8 @@ TOOLS = {
         "TESTNATS_SERVER_2_10_29": "//bazel/tools:nats_server_2_10_29",
         "TESTNATS_SERVER_2_15_4": "//bazel/tools:nats_server_2_15_4",
     }),
+    # Node.js: bin/, which holds node, npm and npx, first on PATH, and the whole tree as runfiles.
+    "node": struct(path = ["//bazel/tools:node"], data = ["//bazel/tools:node_row", "//bazel/tools:node_tree"]),
     # LEGION_TEST_OMP_ROW: `<pin> <version> <digest>`, the release archive bin/omp was taken from,
     # which Bazel held to that digest (bazel/ci_tools.bzl pinned_release_archive); a test that needs
     # the binary's archive reads it here rather than from the repository's name (rig.sh
@@ -101,6 +110,7 @@ TOOLS = {
         "LEGION_TEST_OMP": "//bazel/tools:omp",
         "LEGION_TEST_OMP_ROW": "//bazel/tools:omp_row",
     }),
+    "patch": struct(path = ["@patch//:patch"]),
     # Playwright's pinned Chromium, headless shell and ffmpeg, with Debian libraries and fonts.
     # Each launcher supplies its own library path, so checking the host before launch would
     # reject working runfiles. The x86_64 build alone: a test that holds it is an x86_64 test.
@@ -151,6 +161,7 @@ TOOLS = {
     "source_tree_git": struct(env = {"LEGION_SOURCE_TREE": "git"}),
     "sqruff": struct(path = ["//bazel/tools:sqruff"]),
     "squawk": struct(path = ["//bazel/tools:squawk"]),
+    "tar": struct(path = ["@tar//:tar"]),
     # Ubuntu 24.04's tmux and the pinned libraries its wrapper loads (bazel/deb).
     # The wrapper comes first on PATH and LEGION_TEST_TMUX names that same runfile.
     "tmux": struct(path = ["@tmux//:tmux"], files = {"LEGION_TEST_TMUX": "@tmux//:tmux"}),
@@ -162,6 +173,7 @@ TOOLS = {
     # ARG WATCHMAN_TOOL and ARG WATCHMAN_SHA256 (.github/ci-tools.yaml's watchman rows): on PATH,
     # so a test that starts a watchman, or runs a jj that asks for one, runs that binary.
     "watchman": struct(path = ["//bazel/tools:watchman"]),
+    "yq": struct(path = ["//bazel/tools:yq"], data = ["//bazel/tools:yq_row"]),
 }
 
 _LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"
@@ -351,28 +363,41 @@ def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], ca
     runfiles' main tree copied into real files, the harness run there by its own path), or with
     checkout its checkout runner, //bazel/sh:checkout.sh, under with-tools.sh, which puts the
     tools first on PATH and sets their variables before the run.
-    src is a file of this package; data, every file it reads; args, its arguments. checkout,
-    parts and deadline_variable are harness_test's: run the checkout's copy of src from the
-    checkout's root (//bazel/sh:checkout.sh, with the tag no-sandbox); the flag that makes src
-    list its parts, each one call of src; and the variable each part reads its deadline from. A
-    tool's own repository is not copied: harness.sh copies the main tree alone. A requires-docker
-    harness names its images (with_tools_test), with tools = [] where it runs no tool."""
+    src is a file of this package; or a label of another package, which with-tools.sh runs itself
+    from the runfiles tree, as harness_test runs one. data, every file it reads; args, its
+    arguments. checkout, parts and deadline_variable are harness_test's: run the checkout's copy of
+    src from the checkout's root (//bazel/sh:checkout.sh, with the tag no-sandbox), where
+    bun_checkout publishes the declared Bun install for a harness that runs Bun or a program of the
+    install; the flag that makes src list its parts, each one call of src; and the variable each
+    part reads its deadline from. A tool's own repository is not copied: harness.sh copies the main
+    tree alone. A requires-docker harness names its images (with_tools_test), with tools = [] where
+    it runs no tool."""
+    if src.startswith(":") or src.startswith("@"):
+        fail("%s: src %s is a label; tool_harness_test takes an absolute // label or a file of this package" % (name, src))
     if checkout and parts:
         fail("%s: checkout and parts are two runners; a harness takes one" % name)
     if checkout and "no-sandbox" not in tags:
         fail("%s: a harness run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
     if deadline_variable and not parts:
         fail("%s: deadline_variable is a part's, so it takes parts" % name)
-    if parts and args:
-        fail("%s: a harness run in parts takes no argument but its part" % name)
-    package = native.package_name()
-    runner_args = (["--parts", parts] if parts else []) + (["--deadline", deadline_variable] if deadline_variable else [])
+    if src.startswith("//"):
+        if parts or checkout:
+            fail("%s: parts and checkout take src as a file of this package" % name)
+        test, runner_args, runner_data = src, [], [src]
+    else:
+        if parts and args:
+            fail("%s: a harness run in parts takes no argument but its part" % name)
+        package = native.package_name()
+        path = package + "/" + src if package else src
+        runner_args = (["--parts", parts] if parts else []) + (["--deadline", deadline_variable] if deadline_variable else [])
+        runner = "//bazel/sh:checkout.sh" if checkout else "//bazel/sh:harness.sh"
+        test, runner_args, runner_data = runner, runner_args + [path], [src]
     with_tools_test(
         name = name,
-        test = "//bazel/sh:checkout.sh" if checkout else "//bazel/sh:harness.sh",
+        test = test,
         tools = tools,
-        args = runner_args + [package + "/" + src if package else src] + args,
-        data = [src] + data + ["//:bazel_pins"],
+        args = runner_args + args,
+        data = runner_data + data + ["//:bazel_pins"],
         env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
         tags = tags,
         cacheable = cacheable,

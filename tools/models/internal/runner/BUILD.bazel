@@ -83,6 +83,7 @@ go_test(
     data = glob(["testdata/**"]),
     deadline = 900,  # keep
     embed = [":runner"],
+    tools = ["go"],  # keep
     deps = [
         "//packages/envoy/testwait",
         "//tools/internal/testcheckout",

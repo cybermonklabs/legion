@@ -20,11 +20,13 @@ go_test(
         "mustguard_internal_test.go",
     ],
     data = [
-        "//packages/daemon:tree",  # keep
+        "//packages/daemon:fixture_guard_go_tests",  # keep
+        "//packages/daemon:go.mod",  # keep
     ],
     deadline = 900,  # keep
     embed = [":fixtureenv"],
     tags = ["x86_64"],
+    tools = ["jj"],  # keep
     deps = [
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ompsessions",

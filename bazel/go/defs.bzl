@@ -424,7 +424,7 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
     if "env_inherit" in inherited:
         # A part's copy of its base's: no job's server URL, and no test Docker's settings where it
         # starts no image (bazel/tools/defs.bzl gives a requires-docker test DOCKER_ENV).
-        env_inherit = [key for key in env_inherit if key not in JOB_URLS and (images or key not in DOCKER_ENV)]
+        env_inherit = [key for key in env_inherit if key != "PATH" and key not in JOB_URLS and (images or key not in DOCKER_ENV)]
     if NO_TEST_SERVICES in tags:
         given = no_services_env(_label(name), services, env, env_inherit, inherited)
         if given.error:
@@ -437,6 +437,8 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
             [key for key in env_inherit if key not in env],
             [key for key in JOB_URLS if key not in env],
         )
+    if "external" in test_tags(tags, cacheable = cacheable) and "PATH" not in env and "PATH" not in env_inherit:
+        env_inherit = list(env_inherit) + ["PATH"]
     attrs["env"] = env
     attrs["env_inherit"] = env_inherit
     if deadline == None and check == None and tagged == None and not tools and not services and not images and not shards and race_memory_limit_kb == None:
@@ -757,7 +759,7 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
     given_images = _image_inheritance(public) if images == None else images
     env_inherit = attrs.pop("env_inherit", None) or []
     if "env_inherit" in inherited:
-        env_inherit = [key for key in env_inherit if key not in JOB_URLS and (given_images or key not in DOCKER_ENV)]
+        env_inherit = [key for key in env_inherit if key != "PATH" and key not in JOB_URLS and (given_images or key not in DOCKER_ENV)]
     tags = attrs.pop("tags", [])
     if not given_images:
         tags = without_docker(tags)
@@ -769,6 +771,8 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
             [key for key in env_inherit if key not in env],
             [key for key in JOB_URLS if key not in env],
         )
+    if "external" in test_tags(tags, cacheable = cacheable) and "PATH" not in env and "PATH" not in env_inherit:
+        env_inherit = list(env_inherit) + ["PATH"]
     part_data = build["data"] if data == None else merge_data(data, build["data"])
     if given_services:
         part_data = service_data(given_services, part_data)

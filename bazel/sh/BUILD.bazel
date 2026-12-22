@@ -15,6 +15,11 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+exports_files(
+    ["test-path.sh"],
+    visibility = ["//bazel/tools:__pkg__"],
+)
+
 # deadline.sh over a hang before the work starts (a TestMain's setup), a hang after it (its
 # cleanup, with a process of its own left running), a clean pass, a failure of the work's own, a
 # TERM from outside and the refused usages. Each hang waits out a deadline of 2 s.
@@ -29,6 +34,18 @@ harness_test(
 sh_binary(
     name = "test_path",
     srcs = ["test-path.sh"],
+)
+
+sh_binary(
+    name = "test_path_ci",
+    srcs = ["test-path.sh"],
+    data = [":test_path_refuse"],
+)
+
+cc_binary(
+    name = "test_path_refuse",
+    srcs = ["test-path-refuse.c"],
+    visibility = ["//bazel/tools:__pkg__"],
 )
 
 # test-path.sh over a directory of mise shims and the entries that name it (they leave PATH, and the
