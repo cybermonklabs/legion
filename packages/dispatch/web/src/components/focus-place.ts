@@ -42,9 +42,10 @@ import { ROW_SELECTOR } from "./row-marker";
  * once that hold has ended says only that there is nothing left to do. Where no hold on what
  * answers the press begins - a step of `StepButton` or `Pager` that leaves its control held with
  * no page to go to - its control's own hold keeps the press live up to the write deadline. A
- * hand-off moves only a focus that was on what went, as the live press last saw the focus
- * (`ArmedPress`'s `note`), so a press kept live while its write is out never moves a reader who
- * has gone elsewhere since. A Tab that moves the focus inside the region a press was made in,
+ * hand-off moves only a focus that was in the press's places: a reader who moves the focus out of
+ * them leaves the press for good (`ArmedPress`'s `left`, `leftPress`), so a press kept live while
+ * its write is out never moves a reader who has gone elsewhere since, even once the focus comes
+ * back. A Tab that moves the focus inside the region a press was made in,
  * while that press's own write is out, leaves the press live, since the region's later going is
  * that press's own doing. Nothing armed, a loss is answered as the page answered it before it had
  * any hand-off: the focus stays on the body, and nothing scrolls. A loss
@@ -387,10 +388,7 @@ export function focusLossOwnerOf(control: Element): FocusLossReader | null {
  * The check runs after every commit of the component, so after the one that took the element
  * away, and moves the focus only when the element has left the page and the focus is on the
  * body. An element still in the page that no longer holds the focus is one the reader moved off,
- * so it is forgotten, and its going later moves nothing. So is one the armed press saw the focus
- * leave for another element (`ArmedPress`'s `note`) though no commit of the component came
- * between: its going moves nothing either, however long the press's write keeps the press live.
- * Nor does the going of an element the
+ * so it is forgotten, and its going later moves nothing. Nor does the going of an element the
  * reader had scrolled out of their sight (`outOfSight`), read from the armed press's record: a
  * live update taking a control out of a row drawn beyond the view, or Mark all read going while
  * the reader is scrolled away, pulls neither a list nor the page back to the control at its
@@ -449,12 +447,6 @@ export function useFocusPlace(
     }
     const press = armed;
     if (press === null || !causedByReader(held.element)) {
-      place.current = null;
-      return;
-    }
-    // A hand-off moves only a focus that was on what went: a reader who moved the focus elsewhere
-    // while the press's write was out left this element behind.
-    if (press.note !== null && press.note.element !== held.element) {
       place.current = null;
       return;
     }

@@ -497,14 +497,17 @@ function RowSave({
 }
 
 /** A list that hands its own focus off (`useFocusPlace`), a Save in each of its `rows`, and a text
- *  field after it in the same main region (`elsewhere`). */
+ *  field after it (`elsewhere`): in the same main region, or in the same dialog (`dialog`), which
+ *  is the region a press in the list is made in (`PRESS_REGION`), as the main region is not. */
 function SaveList({
   attempt,
+  dialog = false,
   elsewhere,
   read,
   rows,
 }: {
   attempt: () => Promise<unknown>;
+  dialog?: boolean;
   elsewhere: boolean;
   read: Promise<void>;
   rows: readonly string[];
@@ -514,8 +517,8 @@ function SaveList({
     (element) => (list.current?.contains(element) ? list.current : null),
     () => null
   );
-  return (
-    <main>
+  const content = (
+    <>
       <ul {...ARM_ON_PRESS} onFocus={noteFocus} ref={list}>
         {rows.map((name) => (
           <li key={name}>
@@ -524,21 +527,32 @@ function SaveList({
         ))}
       </ul>
       {elsewhere ? <input aria-label="Elsewhere" /> : null}
-    </main>
+    </>
+  );
+  return dialog ? (
+    <div aria-label="Edit" role="dialog">
+      {content}
+    </div>
+  ) : (
+    <main>{content}</main>
   );
 }
 
-// A hand-off moves only a focus that was on what went (rule 3). The reader Tabs from Save Two to
-// the field after the list while the save is out, which keeps the press live inside the main
-// region; the read the landing starts then takes the row and that field away, with no commit of
-// the list in between. The list's last note of its focus is still Save Two, but the press saw
-// the focus leave it, so nothing moves the focus back into the list.
-test("guard: a reader who moved the focus out of the list while the write was out is not moved back into it when the landing takes the row and the field", async () => {
+/** The reader presses Save Two by Enter and Tabs to the field after the list while the save is
+ *  out; the read the landing starts then takes the row and that field away, with no commit of the
+ *  list in between, and the focus is then on `landing()`. */
+async function moveToTheFieldThenLand(dialog: boolean, landing: () => Element) {
   const answer = Promise.withResolvers<{ readonly id: string }>();
   const read = Promise.withResolvers<void>();
   const attempt = () => answer.promise;
   const list = (rows: readonly string[], elsewhere: boolean) => (
-    <SaveList attempt={attempt} elsewhere={elsewhere} read={read.promise} rows={rows} />
+    <SaveList
+      attempt={attempt}
+      dialog={dialog}
+      elsewhere={elsewhere}
+      read={read.promise}
+      rows={rows}
+    />
   );
   const view = drawn(list(["One", "Two"], true));
   try {
@@ -552,12 +566,25 @@ test("guard: a reader who moved the focus out of the list while the write was ou
     await act(async () => answer.resolve({ id: "saved" }));
     view.rerender(list(["One"], false));
     await afterFrameAndTasks();
-    expect(document.activeElement).toBe(document.body);
+    expect(document.activeElement).toBe(landing());
   } finally {
     await act(async () => read.resolve());
     disarm();
     view.unmount();
   }
+}
+
+// A hand-off moves only a focus that was on what went (rule 3). The field is outside the press's
+// places, so the press saw the focus leave them, and nothing moves the focus back into the list.
+test("guard: a reader who moved the focus out of the list while the write was out is not moved back into it when the landing takes the row and the field", async () => {
+  await moveToTheFieldThenLand(false, () => document.body);
+});
+
+// In a dialog the field is one of the press's places, so the press stays live in the region where
+// it put the focus (rule 3), and the landing of its write takes away the field the focus is on:
+// the focus goes to a control that stays, never to the page body.
+test("guard: a reader who moved the focus from the list to a field of the same dialog while the write was out is handed on to the list when the landing takes the row and the field", async () => {
+  await moveToTheFieldThenLand(true, () => screen.getByRole("button", { name: "Save One" }));
 });
 
 // A reader who leaves where the press put the focus has left it for good. They Tab from Save Two
