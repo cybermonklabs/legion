@@ -1,0 +1,39 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "codesurvival",
+    srcs = [
+        "diff.go",
+        "doc.go",
+        "keys.go",
+        "measure.go",
+        "replay.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/codesurvival",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "codesurvival_test",
+    srcs = [
+        "controls_test.go",
+        "diff_test.go",
+        "gitrepo_test.go",
+        "helpers_test.go",
+        "imports_test.go",
+        "keys_test.go",
+        "measure_test.go",
+        "synthetic_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        ":codesurvival",  # keep
+    ],
+    embed = [":codesurvival"],
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],  # keep
+    deps = ["//packages/envoy/testcheckout"],
+)

@@ -17,8 +17,9 @@ import (
 // names exist, as its header says: a loader change that would refuse it fails here rather than on
 // an operator's first check. The example names no Postgres; the environment does, as its comment
 // offers.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (checkShippedExample).
 func TestShippedLegionYAMLExamplePassesCheckConfig(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (checkShippedExample).
 	checkShippedExample(t, func(example string) string { return example })
 }
 
@@ -27,8 +28,9 @@ func TestShippedLegionYAMLExamplePassesCheckConfig(t *testing.T) {
 // then each model a role of `roles` names that `models` lacks, in the file's order. It says `none`
 // where there is no such model. A deployment whose only model is a role's prints that model, the
 // list the owner is told and register_plan judges a plan by.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (stageShippedExample).
 func TestCheckConfigPrintsTheListedModels(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (stageShippedExample).
 	const checker = "roles: {checker: {type: testing, prompt_file: checker.md, model: m-two}}\n"
 	const checkerLine = "roles.checker: type testing, model m-two, App review, prompt <dir>/checker.md\n"
 	for _, tc := range []struct{ name, key, line, roles string }{
@@ -55,7 +57,8 @@ func TestCheckConfigPrintsTheListedModels(t *testing.T) {
 
 // stageShippedExample writes the shipped example as edit leaves it beside the files it names,
 // and answers the configuration's path, ready for `legion config check` to be run over
-// it (checkShippedExample).
+// it: the check that passes (checkShippedExample) and the check a bad value makes fail
+// (TestShippedLegionYAMLExampleRefusesAWorkerSilenceUnderTheFloor) stage the same files.
 func stageShippedExample(t *testing.T, edit func(string) string) string {
 	t.Helper()
 	legionState(t)
@@ -121,8 +124,9 @@ func checkShippedExample(t *testing.T, edit func(string) string) string {
 // A role whose prompt file boot cannot read refuses boot (daemon.CheckStart's readBoot, which
 // reads it as it reads a hook's), so the check of the file refuses it too, naming the key and the
 // path, rather than pass a file the start then refuses.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (stageShippedExample).
 func TestCheckConfigRefusesARolesPromptFileItCannotRead(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (stageShippedExample).
 	config := stageShippedExample(t, func(example string) string {
 		return example + "\nroles: {checker: {type: testing, prompt_file: checker.md}}\n"
 	})
@@ -142,8 +146,9 @@ func TestCheckConfigRefusesARolesPromptFileItCannotRead(t *testing.T) {
 // (config.Role.ModelShown), on the role's line and on the models line that lists it:
 // neither stream holds an 8-character piece of a token pasted there. The token is made up, and
 // joined so that no scanner of this file reads one.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (stageShippedExample).
 func TestCheckConfigNamesATokenShapedRoleModelByItsKey(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (stageShippedExample).
 	pasted := "sk-ant" + "-api03-" + "Fq7Zm2Xw9Rt4Pvn8Ys3Lgj5Kb6Hc1Nd0"
 	config := stageShippedExample(t, func(example string) string {
 		return example + "\nroles: {checker: {type: testing, prompt_file: checker.md, model: " + pasted + "}}\n"
