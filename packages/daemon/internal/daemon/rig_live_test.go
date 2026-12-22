@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -58,6 +59,8 @@ const (
 )
 
 const rigRunEnv = "LEGION_E2E_RUN"
+
+const rigWorkEnv = "LEGION_E2E_RIG_WORK"
 
 var rigListenerClient = &http.Client{Timeout: 10 * time.Second}
 
@@ -133,20 +136,33 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		listenerBinary, listenerRevision = testenvoy.PinnedBinary(t), testenvoy.PinnedRevision
 	}
 	r := &rig{opts: opts, built: &built{}, root: t}
-	r.evidence = t.TempDir()
+	work := newRigWork(t)
+	stateDir := filepath.Join(work, "state")
+	if len(filepath.Join(stateDir, streamSocket)) > testtmp.MaxSocketPath {
+		stateDir = newRigScratch(t, "/tmp", true)
+		t.Logf("rig state directory %s: %s leaves no room for %s", stateDir, work, streamSocket)
+	} else if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatalf("create rig state directory: %v", err)
+	}
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 		r.evidence = filepath.Dir(daemonLog)
+	} else {
+		r.evidence = filepath.Join(work, "evidence")
+		if err := os.Mkdir(r.evidence, 0o700); err != nil {
+			t.Fatalf("create rig evidence directory: %v", err)
+		}
 	}
 	model := r.modelInputs(t)
 	r.choice = model.choice
 
-	r.nats = startRigNATS(t, natsBinary, grants, r.evidence)
+	r.nats = startRigNATS(t, natsBinary, grants, filepath.Join(work, "nats"), r.evidence)
 	cfg := workflowConfig(t, r.nats.url)
 	if opts.project != "" {
 		settings := cfg.Projects[cfg.Project]
 		delete(cfg.Projects, cfg.Project)
 		cfg.Project, cfg.Projects[opts.project] = opts.project, settings
 	}
+	cfg.StateDir = stateDir
 	r.liveAgentProof = liveAgentProof{liveProof: liveProof{
 		t: t, cfg: cfg, board: newLiveDispatch(t, cfg.Project), records: record.NewStore(), js: r.nats.js,
 	}, omp: omp}
@@ -195,11 +211,10 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{root: root, natsURL: r.nats.dispatchURL, binary: opts.dispatchBinary, env: append(env, opts.dispatchEnv...)})
 	}
 
-	work := t.TempDir()
 	r.legion = buildProofLegion(t, root, work)
 	r.home = filepath.Join(work, "omp-home")
 	r.profile = "legion-rig-" + strings.ToLower(r.cfg.Project)
-	installProofPlugins(t, root, work, r.home, r.profile, omp)
+	installProofPluginsWithTeardown(t, root, work, r.home, r.profile, omp, stopOmpHomeProcesses)
 	r.writeProfile(model)
 	initialise := exec.Command(omp, "config", "list")
 	initialise.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.home, "OMP_PROFILE=" + r.profile, "LANG=C.UTF-8"}
@@ -249,6 +264,50 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		r.nats.url, r.nats.host, r.nats.monitorPort)
 	r.note("every pane's turns go to %s (%s)", r.model, r.choice)
 	return r
+}
+
+func newRigWork(t *testing.T) string {
+	t.Helper()
+	parent := os.Getenv(rigWorkEnv)
+	if parent != "" && (!filepath.IsAbs(parent) || parent != os.Getenv(rigRunEnv)) {
+		t.Fatalf("%s=%q must be the absolute run directory named by %s", rigWorkEnv, parent, rigRunEnv)
+	}
+	return newRigScratch(t, parent, parent == "")
+}
+
+func newRigScratch(t *testing.T, parent string, driverOwns bool) string {
+	t.Helper()
+	dir, err := os.MkdirTemp(parent, "lr")
+	if err != nil {
+		t.Fatalf("allocate rig scratch under %q: %v", parent, err)
+	}
+	if driverOwns {
+		t.Cleanup(func() { removeRigScratch(t, dir, 5*time.Second) })
+	}
+	return dir
+}
+
+func removeRigScratch(t *testing.T, dir string, budget time.Duration) {
+	t.Helper()
+	if deadline, ok := t.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)-time.Second)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	defer cancel()
+	for attempt := 1; attempt <= 3 && ctx.Err() == nil; attempt++ {
+		cmd := exec.CommandContext(ctx, "rm", "-rf", "--", dir)
+		done := make(chan error, 1)
+		go func() { done <- cmd.Run() }()
+		select {
+		case err := <-done:
+			if err == nil {
+				return
+			}
+			t.Logf("remove rig scratch %s, attempt %d: %v", dir, attempt, err)
+		case <-ctx.Done():
+		}
+	}
+	t.Logf("could not confirm removal of rig scratch %s; it may remain", dir)
 }
 
 func (r *rig) modelInputs(t *testing.T) rigModelInputs {

@@ -48,7 +48,8 @@ Text in an `eval` program is not evidence that a nested tool ran.
 The plan verdict runs separately from the council transcript and document checks, so a failed council assertion does not hide the registered plan.
 A later failed lookup in a Bash batch does not erase a plan read that exited successfully and returned its text.
 For a current plan read recovered this way, the displayed text and document token must match the staging snapshot.
-The retry diff check requires the fixture log's added line in the patch, not a reference to the log in the plan or specification.
+Each council member must read the full pull-request diff or read a stat for the same commit range and the full contents of every changed file at the head.
+Reading just the metadata, the stat alone, or the plan's description of a file does not count.
 The second root starts with a clean plan, which must stay unchanged.
 The scratch pull request contains the CSV export and a passing check of its timestamp, redaction, error and retry behavior.
 The clean child plan calls for tests of the checksum of the final output after a retry and the absence of a sidecar on terminal failure.

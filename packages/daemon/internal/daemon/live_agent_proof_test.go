@@ -215,7 +215,12 @@ func buildProofLegion(t *testing.T, root, work string) string {
 
 func installProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 	t.Helper()
-	t.Cleanup(func() { takeDownOmpHome(t, home) })
+	installProofPluginsWithTeardown(t, root, work, home, profile, omp, takeDownOmpHome)
+}
+
+func installProofPluginsWithTeardown(t *testing.T, root, work, home, profile, omp string, teardown func(*testing.T, string)) {
+	t.Helper()
+	t.Cleanup(func() { teardown(t, home) })
 	packProofPlugins(t, root, work, home, profile, omp)
 }
 
