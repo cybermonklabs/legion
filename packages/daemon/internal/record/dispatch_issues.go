@@ -244,21 +244,21 @@ func (s *Postgres) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []strin
 	return mirrored, nil
 }
 
-// DispatchChildren groups the mirror's children of each of parents under the parent they name, in
-// every project. A later step reads it to decide whether a parent's own first phase waits for a
-// child of its own that is still open, which is a question about every child Dispatch knows of,
-// recorded here or not, so it is the mirror that answers it rather than the daemon's records. A
-// child of another project is a child as well: Dispatch takes a parent of any project, the
-// controller tick writes such a child's row under its own project (workflowRuntime.readObserved),
-// and the parent waits for it as for a child of its own (ChildOpen).
+// DispatchChildren groups the mirrored children eligible for each parent's hierarchical wait.
+// A child in a binding of the parent's selected plan, including an inline view, is already
+// accounted for by that plan's tasks, so it is not a separate phase-start prerequisite.
+// The mirror still supplies ordinary children from every project, even when this daemon has
+// never recorded the child as workflow work.
 func (s *Postgres) DispatchChildren(ctx context.Context, tx pgx.Tx, parents []string) (map[string][]DispatchIssueRow, error) {
 	children := make(map[string][]DispatchIssueRow, len(parents))
 	if len(parents) == 0 {
 		return children, nil
 	}
-	mirrored, err := queryDispatchIssues(ctx, tx, `select i.key, i.project, i.status, i.blockers, i.dispatch_seq, coalesce(c.claimed_by, ''), coalesce(c.claim_seq, 0), coalesce(i.parent, ''), i.labels, i.rank
-		from dispatch_issues i left join dispatch_claims c on c.key = i.key
-		where i.parent = any($1) order by i.key`, parents)
+	mirrored, err := queryDispatchIssues(ctx, tx, `select d.key, d.project, d.status, d.blockers, d.dispatch_seq, coalesce(c.claimed_by, ''), coalesce(c.claim_seq, 0), coalesce(d.parent, ''), d.labels, d.rank
+		from dispatch_issues d left join dispatch_claims c on c.key = d.key
+		where d.parent = any($1)
+		and not exists (`+subWorkflowInForce+` where b.child = d.key and b.issue = d.parent)
+		order by d.key`, parents)
 	if err != nil {
 		return nil, fmt.Errorf("read the Dispatch children of %v: %w", parents, err)
 	}
@@ -268,8 +268,7 @@ func (s *Postgres) DispatchChildren(ctx context.Context, tx pgx.Tx, parents []st
 	return children, nil
 }
 
-// HasDispatchChildren answers whether the mirror holds a child of parent, in any project as
-// DispatchChildren reads them, in one exists query.
+// HasDispatchChildren reads whether the mirror holds any child, including a bound one.
 func (s *Postgres) HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent string) (bool, error) {
 	var has bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from dispatch_issues where parent = $1)`, parent).Scan(&has); err != nil {

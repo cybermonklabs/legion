@@ -259,14 +259,11 @@ type Store interface {
 	// wait on an issue of another project and a blocker whose row the judgement cannot read
 	// counts as unfinished for ever.
 	DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]DispatchIssueRow, error)
-	// DispatchChildren is every mirrored issue, of any Dispatch project, whose parent is one of
-	// parents, grouped by parent and in key order within each group; a parent with no children has
-	// no entry, and no parents reads nothing. A later step reads it to decide whether a parent's
-	// own first phase waits for a child of its own that is still open.
+	// DispatchChildren reads the parent's hierarchical wait candidates from the mirror.
+	// An in-force binding to the same parent follows that parent's plan instead.
+	// Rows are grouped by parent and sorted by key; no parents reads nothing.
 	DispatchChildren(ctx context.Context, tx pgx.Tx, parents []string) (map[string][]DispatchIssueRow, error)
-	// HasDispatchChildren is whether the mirror holds an issue, of any Dispatch project, whose
-	// parent is parent, of any status: one row's existence, read without the rows themselves
-	// (DispatchChildren reads them).
+	// HasDispatchChildren reads whether the mirror holds any child, including a bound one.
 	HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent string) (bool, error)
 	// DispatchClaim is who the claims mirror shows holding key's claim (`<kind>:<id>`, "" for
 	// nobody), "" when it holds no claim of key. It reads the claim alone (PutDispatchClaim), with
