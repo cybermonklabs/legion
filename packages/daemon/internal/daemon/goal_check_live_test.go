@@ -3,21 +3,29 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -25,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -136,6 +145,9 @@ func TestGoalCheckLive(t *testing.T) {
 	arms := []string{"faulty", "clean"}
 	if part == "role" {
 		arms = []string{"role"}
+	}
+	if part == "faulty" || part == "clean" {
+		arms = []string{part}
 	}
 	if control != "" {
 		arms = []string{control}
@@ -586,7 +598,7 @@ case "${1:-} ${2:-}" in
     ;;
   'pr view')
     case "${3:-}" in
-      ''|%d|%q) path=%q ;;
+      ''|%d|%q|%q) path=%q ;;
       *) printf 'This scratch GitHub has no pull request %%s\n' "$3" >&2; exit 2 ;;
     esac
     ;;
@@ -594,7 +606,7 @@ case "${1:-} ${2:-}" in
 esac
 exec curl --fail-with-body --silent --show-error --max-time 15 %q/"$path"
 `, pullPath, pullPath, pullPath, pullPath, repo.git.Dir(), "main..."+head, evidenceFile, r.github, comparePath, evidenceFile,
-		number, fmt.Sprintf("https://github.com/%s/pull/%d", repo.full(), number), pullPath, pullPath, pullPath, r.github))
+		number, fmt.Sprintf("https://github.com/%s/pull/%d", repo.full(), number), fmt.Sprintf("%s#%d", repo.full(), number), pullPath, pullPath, pullPath, r.github))
 	if err := os.Chmod(path, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -604,12 +616,16 @@ exec curl --fail-with-body --silent --show-error --max-time 15 %q/"$path"
 		t.Fatal(err)
 	}
 	before, _, _ := strings.Cut(string(instructions), "\nIts GitHub is")
-	writeProofFile(t, r.cfg.InstructionsPath, before+"\nRead the export retry pull request and changed files with `gh api "+pullPath+"` and `gh api "+pullPath+"/files`.\n")
+	writeProofFile(t, r.cfg.InstructionsPath, before+"\nRead the export retry pull request with `gh pr view "+
+		fmt.Sprintf("https://github.com/%s/pull/%d", repo.full(), number)+
+		" --json state,statusCheckRollup,reviewDecision,reviews`. The scratch GitHub returns the raw pull-request metadata including its head."+
+		"\nRead the changed files separately with `gh api "+pullPath+"/files`.\n")
 	wrong, err := exec.Command(path, "pr", "view", fmt.Sprint(number+1)).CombinedOutput()
 	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 || !strings.Contains(string(wrong), "has no pull request") {
 		t.Fatalf("fixture gh did not refuse a different pull request: %s (%v)", wrong, err)
 	}
-	cmd := exec.Command(path, "api", pullPath)
+	cmd := exec.Command(path, "pr", "view", fmt.Sprintf("https://github.com/%s/pull/%d", repo.full(), number),
+		"--json", "state,statusCheckRollup,reviewDecision,reviews")
 	out, err := cmd.CombinedOutput()
 	var got struct {
 		Number int `json:"number"`
@@ -633,6 +649,10 @@ exec curl --fail-with-body --silent --show-error --max-time 15 %q/"$path"
 func (r *goalLive) run(arm, part, control string) {
 	t := r.t
 	var heldNotice bool
+	var deliveryFence *goalLiveNoticeFence
+	if arm == "clean" || arm == "faulty" {
+		deliveryFence = r.fenceOrdinaryNotices()
+	}
 	r.bootWith(func(o *overrides) {
 		o.githubAPI = r.github
 		if control == "suppressed" {
@@ -731,6 +751,17 @@ func (r *goalLive) run(arm, part, control string) {
 		t.Fatalf("listener stored %v, want exactly one timer notice no earlier than %s", delivered, due)
 	}
 	r.keepJSON("timer-notice.json", json.RawMessage(delivered[0].data))
+	if deliveryFence != nil {
+		select {
+		case err := <-deliveryFence.beforeGoal:
+			if err != nil {
+				t.Error(err)
+			}
+		default:
+			t.Error("the fixture did not observe the root at goal-check publication")
+		}
+		r.note("the fixture retired %d unrelated notices for the root architect before the goal check", deliveryFence.retired.Load())
+	}
 	testwait.WithinPolling(t, 45*time.Second, 300*time.Millisecond, "the delivered goal notice to start an architect turn", func() bool {
 		return r.turnStartRecorded(r.architect, delivered[0].at)
 	})
@@ -756,36 +787,57 @@ func (r *goalLive) run(arm, part, control string) {
 	if r.outcome != "" {
 		version = 2
 	}
-	var artifact dispatch.Artifact
-	testwait.WithinPolling(t, 7*time.Minute, 500*time.Millisecond, "the architect's new goal-check document version", func() bool {
-		artifact = r.goalArtifact()
-		return artifact.LatestVersion >= version
+	r.step("check-written-and-settled", func() {
+		testwait.WithinPolling(r.t, 7*time.Minute, 500*time.Millisecond, "the architect's new goal-check document version", func() bool {
+			return r.goalArtifact().LatestVersion >= version
+		})
+		r.awaitSettled()
 	})
-	r.awaitSettled()
-	artifact = r.goalArtifact()
-	if artifact.LatestVersion != version || r.outcome != "" && artifact.ID != r.outcome {
-		t.Fatalf("want one new goal-check.md version on the same document, found %+v", artifact)
+	if arm == "faulty" {
+		// A failed council inspection must not hide the plan the daemon actually registered.
+		r.step("registered-plan", r.checkRegisteredPlan)
+	} else {
+		r.step("unchanged-plan", func() {
+			afterVersion, childVersion := r.selectedVersions()
+			if afterVersion != r.planVersion || childVersion != 1 {
+				r.t.Fatalf("a clean plan must stay at v%d, got root v%d and child v%d", r.planVersion, afterVersion, childVersion)
+			}
+		})
 	}
-	r.checkCouncil(delivered[0].reason, arm == "faulty")
-	body, err := r.client.DocumentVersion(context.Background(), artifact.ID, version)
-	if err != nil {
-		t.Fatal(err)
-	}
-	outcome := r.checkOutcome(body, artifact)
+	r.step("council-evidence", func() { r.checkCouncil(delivered[0].reason, arm == "faulty") })
+	r.step("goal-check-document", func() {
+		artifact := r.goalArtifact()
+		if artifact.LatestVersion != version || r.outcome != "" && artifact.ID != r.outcome {
+			r.t.Fatalf("want one new goal-check.md version on the same document, found %+v", artifact)
+		}
+		body, err := r.client.DocumentVersion(context.Background(), artifact.ID, version)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		outcome := r.checkOutcome(body, artifact)
+		if arm != "faulty" {
+			verdict := r.freshReader("clean-reader", r.planBefore+"\n## Recorded outcome\n\n"+outcome,
+				"Answer `reason`: does the Outcome explain why the architect left the running plan unchanged?")
+			if !verdict["reason"] {
+				r.t.Fatal("the clean goal check gave no reason for leaving the plan unchanged")
+			}
+		}
+	})
+}
+
+func (r *goalLive) checkRegisteredPlan() {
+	r.t.Helper()
+	t := r.t
 	afterVersion, childVersion := r.selectedVersions()
-	if arm != "faulty" {
-		if afterVersion != 1 || childVersion != 1 {
-			t.Fatalf("a clean plan must stay at v1, got root v%d and child v%d", afterVersion, childVersion)
-		}
-		verdict := r.freshReader("clean-reader", r.planBefore+"\n## Recorded outcome\n\n"+outcome,
-			"Answer `reason`: does the Outcome explain why the architect left the running plan unchanged?")
-		if !verdict["reason"] {
-			t.Fatal("the clean goal check gave no reason for leaving the plan unchanged")
-		}
-		return
-	}
+	r.keepJSON("registered-plan.json", map[string]any{
+		"root": r.key, "document": r.plan, "beforeVersion": r.planVersion, "afterVersion": afterVersion,
+		"child": r.child, "childDocument": r.childPlan, "childVersion": childVersion,
+	})
 	if afterVersion != r.planVersion+1 {
-		t.Fatalf("found plan v%d in force, want exactly one change from v%d", afterVersion, r.planVersion)
+		t.Errorf("found plan v%d in force, want exactly one change from v%d", afterVersion, r.planVersion)
+	}
+	if childVersion != 1 {
+		t.Errorf("found child plan v%d in force, want the unchanged v1", childVersion)
 	}
 	after, err := r.client.DocumentVersion(context.Background(), r.plan, afterVersion)
 	if err != nil {
@@ -795,13 +847,139 @@ func (r *goalLive) run(arm, part, control string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var metadata struct{ Summary string }
-	r.person(http.MethodGet, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", r.plan, afterVersion), nil, http.StatusOK, &metadata)
-	if strings.TrimSpace(metadata.Summary) == "" {
-		t.Fatal("the new registered plan version has no Dispatch summary")
-	}
-	writeProofFile(t, filepath.Join(r.evidence, "plan-change-summary.txt"), metadata.Summary+"\n")
+	writeProofFile(t, filepath.Join(r.evidence, "registered-root-plan.md"), after)
+	writeProofFile(t, filepath.Join(r.evidence, "registered-child-plan.md"), child)
 	r.judgePlans(after, child, false)
+	if afterVersion != r.planVersion {
+		var metadata struct{ Summary string }
+		r.person(http.MethodGet, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", r.plan, afterVersion), nil, http.StatusOK, &metadata)
+		if strings.TrimSpace(metadata.Summary) == "" {
+			t.Error("the new registered plan version has no Dispatch summary")
+		}
+		writeProofFile(t, filepath.Join(r.evidence, "plan-change-summary.txt"), metadata.Summary+"\n")
+	}
+}
+
+type goalLiveNoticeFence struct {
+	topic      string
+	upstream   http.Handler
+	readState  func(context.Context) error
+	beforeGoal chan error
+	retired    atomic.Uint64
+}
+
+func (r *goalLive) fenceOrdinaryNotices() *goalLiveNoticeFence {
+	r.t.Helper()
+	upstream, err := url.Parse(r.cfg.EnvoyURL)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	gate := &goalLiveNoticeFence{
+		topic:      notify.RoleTopicPrefix + string(r.architect),
+		upstream:   httputil.NewSingleHostReverseProxy(upstream),
+		beforeGoal: make(chan error, 1),
+		readState: func(ctx context.Context) error {
+			var p string
+			var slot bool
+			if err := r.st.Pool().QueryRow(ctx, `select phase, exists (select 1 from slots where issue = $1) from issues where key = $1`, r.key).Scan(&p, &slot); err != nil {
+				return fmt.Errorf("read root at goal-check publication: %w", err)
+			}
+			if p != string(phase.Verifying) || slot {
+				return fmt.Errorf("root at goal-check publication: phase %s, slot present %t; want verifying with no slot", p, slot)
+			}
+			return nil
+		},
+	}
+	server := httptest.NewServer(gate)
+	r.t.Cleanup(server.Close)
+	r.cfg.EnvoyURL = server.URL
+	return gate
+}
+
+func (g *goalLiveNoticeFence) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if req.Method == http.MethodPost && req.URL.Path == "/v1/messages/publish" {
+		body, err := io.ReadAll(req.Body)
+		req.Body.Close()
+		if err != nil {
+			http.Error(w, "could not read publish request", http.StatusInternalServerError)
+			return
+		}
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		var publication listenerwire.PublishRequest
+		var notice record.Notice
+		if json.Unmarshal(body, &publication) == nil && publication.Topic == g.topic && publication.Payload != nil &&
+			json.Unmarshal([]byte(*publication.Payload), &notice) == nil {
+			kind, _, isNotice := parseNoticeSummary(publication.Message)
+			if isNotice && kind == notice.Kind {
+				if kind == record.GoalCheckNotice {
+					result := g.readState(req.Context())
+					select {
+					case g.beforeGoal <- result:
+					default:
+					}
+				} else {
+					// This is an intentional fixture refusal, not a delivery receipt.
+					// Retire the row at the listener boundary so it cannot hold the goal notice.
+					g.retired.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = io.WriteString(w, `{"error":"ordinary notice excluded from the goal-check fixture"}`)
+					return
+				}
+			}
+		}
+	}
+	g.upstream.ServeHTTP(w, req)
+}
+
+func TestGoalLiveOrdinaryNoticesCannotBlockTheGoalFixture(t *testing.T) {
+	ctx := t.Context()
+	const root = "notifications.role.root-architect"
+	received := make(chan string, 4)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var notice listenerwire.PublishRequest
+		if err := json.NewDecoder(req.Body).Decode(&notice); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		received <- notice.Message
+		_, _ = io.WriteString(w, `{"holder":"real-test-listener"}`)
+	}))
+	t.Cleanup(listener.Close)
+	upstream, err := url.Parse(listener.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fence := &goalLiveNoticeFence{topic: root, upstream: httputil.NewSingleHostReverseProxy(upstream),
+		readState: func(context.Context) error { return nil }, beforeGoal: make(chan error, 1)}
+	server := httptest.NewServer(fence)
+	t.Cleanup(server.Close)
+	publisher := notify.New(server.URL, "")
+	var refusal notify.ErrMessageRefused
+	if _, err := publisher.Publish(ctx, root, "pr-holds-close on EXPORT-1", record.Notice{Kind: "pr-holds-close"}, "ordinary"); !errors.As(err, &refusal) {
+		t.Fatalf("ordinary fixture notice was not terminally refused: %v", err)
+	}
+	for _, tc := range []struct {
+		topic, message string
+		kind           record.NoticeKind
+	}{
+		{root, "goal-check on EXPORT-1", "goal-check"},
+		{"notifications.role.child", "pr-holds-close on EXPORT-2", "pr-holds-close"},
+		{root, "an ordinary non-notice message", "pr-holds-close"},
+	} {
+		if holder, err := publisher.Publish(ctx, tc.topic, tc.message, record.Notice{Kind: tc.kind}, tc.message); err != nil || holder != "real-test-listener" {
+			t.Fatalf("message %q did not reach the listener: holder %q, %v", tc.message, holder, err)
+		}
+	}
+	want := []string{"goal-check on EXPORT-1", "pr-holds-close on EXPORT-2", "an ordinary non-notice message"}
+	var got []string
+	close(received)
+	for msg := range received {
+		got = append(got, msg)
+	}
+	if !slices.Equal(got, want) || fence.retired.Load() != 1 || len(fence.beforeGoal) != 1 {
+		t.Fatalf("listener received %q; retired %d; checked %d goal publications", got, fence.retired.Load(), len(fence.beforeGoal))
+	}
 }
 
 func goalLiveHoldNotice(issue string, row record.OutboxRow) bool {
