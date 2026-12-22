@@ -111,6 +111,7 @@ CONTAINER_PARTS = {
     "telemetry_containers_9_test": [
         "TestEachVisitNamesItsWorkflowVersion",
         "TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst",
+        "TestIssueFactsKeepARepairCommentWhole",
         "TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot",
         "TestTwoRepositoriesOfOneNameReadAsTwo",
     ],
@@ -180,6 +181,7 @@ go_test(
         "github_repository_ids_test.go",
         "github_use_instant_test.go",
         "github_use_test.go",
+        "issue_facts_body_test.go",
         "no_loss_test.go",
         "prerequisite_edges_test.go",
         "project_deploys_test.go",
