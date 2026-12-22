@@ -110,9 +110,8 @@ else
   _gh() { gh_wait_reset gh "$@"; }
 fi
 
-# latest_attempt_miss <run id> <run attempt>: why a run of rule A or B does not count by its
-# attempts, or nothing when it does: one attempt, or a latest attempt whose every test job, each
-# leg of test-arm64, test-x86_64 and test-browser, concluded success.
+# latest_attempt_miss <run id> <run attempt>: prints why a run of rule A or B does not count by its
+# attempts, or nothing when it has one attempt or its latest attempt passed every test job.
 latest_attempt_miss() {
   local id=$1 attempts=$2 test_jobs
   if ! [[ $attempts =~ ^[1-9][0-9]{0,3}$ ]]; then
