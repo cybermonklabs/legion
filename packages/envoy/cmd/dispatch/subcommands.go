@@ -42,6 +42,7 @@ type subcommand struct {
 // subcommands are every argument envoy-dispatch takes in place of serving: runSubcommand both
 // dispatches on this table and names it, in this order, when it refuses an argument.
 var subcommands = []subcommand{
+	{"ci-purge", ciPurge},
 	{"backfill-block-ids", func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		origins, err := rebuildRefsOrigins(env, loadServerURL(env))
 		if err != nil {
