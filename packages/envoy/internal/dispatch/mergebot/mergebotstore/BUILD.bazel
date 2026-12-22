@@ -12,6 +12,7 @@ go_library(
         "outcome_claims.go",
         "queue_entry_start.go",
         "run_causes.go",
+        "runner_events.go",
         "staging.go",
         "staging_authority.go",
         "staging_completion.go",
@@ -30,6 +31,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergewindow",
