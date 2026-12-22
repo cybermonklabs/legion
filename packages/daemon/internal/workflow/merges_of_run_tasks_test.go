@@ -70,7 +70,7 @@ func TestTheMergesOfARunAreEachMergingTasksOwnMerge(t *testing.T) {
 }
 
 // A merged pull request of a task that is not the one its run selected is no merge of the run unless
-// a run named it (ReviewSMQuality's Q1): task a's own merge is #43, and #44 also merged on a's branch,
+// a run named it: task a's own merge is #43, and #44 also merged on a's branch,
 // unlinked and named by no run. The run's merges, which open the production checks the close
 // requires, are #43 and b's #45, not #44. The control is the same run without #44, whose merges are
 // the same two.

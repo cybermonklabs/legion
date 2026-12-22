@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// The issue's final move counts only tasks that are done (Main's decision on ReviewSMQuality's
-// must-change at 7311b99f, as S5's final hold reads "every task done or cancelled"): a task that
+// The issue's final move counts only tasks that are done (as S5's final hold reads "every task done
+// or cancelled"): a task that
 // passed its steps but still waits for its attestation or ancestry check is not done, and closing
 // over it would skip that attestation (R24). So neither the take of the last merge nor the
 // issue-final decision moves the issue into verifying while such a task stands; the control of

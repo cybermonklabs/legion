@@ -341,8 +341,8 @@ func TestEachMergingTaskKeepsOneRetroThroughMergeRetry(t *testing.T) {
 }
 
 // A retro worker whose agent holds the retros of two tasks of the generation (their implementers
-// share one agent key) may report a defect: its retro is the one its claim serves (ReviewSMFinal's
-// item 12), not the one retro row of its agent, which two rows leave unanswered. Tasks a and b each
+// share one agent key) may report a defect: its retro is the one its claim serves, not the one
+// retro row of its agent, which two rows leave unanswered. Tasks a and b each
 // merge by themselves with the agent "implementer", each opens its retro beside its merge, and the
 // claim serves b's: the defect is recorded. The control is a claim serving a retro of neither task,
 // whose defect is refused DEFECT_CALLER_NOT_ALLOWED.

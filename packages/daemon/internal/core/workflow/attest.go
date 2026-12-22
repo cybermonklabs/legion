@@ -1631,7 +1631,7 @@ func (st *stepping) rejoinAttester(ti int, carried bool) {
 }
 
 // rejoinAttestersOf rejoins each attester of input, a task whose last implementation step just
-// passed, that already stands at or past its first attesting step (R24; ReviewSMFinal's item 9):
+// passed, that already stands at or past its first attesting step (R24):
 // input was returned, so the step at which it passes again is a later pass than the one each such
 // attester read. A finished attester is included, passed, done or waiting for its attestation at
 // its merge, as is one that runs a step of its own, since no settle reads a finished task's join

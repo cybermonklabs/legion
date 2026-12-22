@@ -7,7 +7,7 @@ import (
 
 // When a task listed in another task's attests is returned and its implementation step passes
 // again, each attester of it rejoins at its first attesting step at or after its last
-// implementation step, a finished attester included (R24; ReviewSMFinal's item 9). The rule reads
+// implementation step, a finished attester included (R24). The rule reads
 // step reports, not heads: the return of a and the pass of its repair.
 //
 // x implements, then tests, and lists a in attests; its tester passed a at a1. c's tester fails a,
