@@ -1878,10 +1878,11 @@ Any other value of `default-grant` is refused
 (`default-grant-malformed`). A secret with `max-grant` requires that shorter
 lifetime and bounds it. The approver sees the lifetime the request asked for before deciding it.
 When current policy allows it, a new request from the same session for exactly the same names
-and lifetime reuses a live grant. An automatic grant qualifies only if it has more than the time
-allowed for the value read (25 seconds), capped at half the requested lifetime. If no grant
-qualifies, Cipher decides the request again. The old grant keeps its original expiry. A grant
-that required approval can still be reused until it expires.
+and lifetime reuses a live grant. For an ordinary request without `replaces`, an automatic grant
+qualifies only if its remaining lifetime exceeds the time allowed for the value read (25 seconds),
+capped at half the requested lifetime. If no grant qualifies, Cipher decides the request again.
+The old grant keeps its original expiry. A grant that required approval can still be reused until
+it expires.
 `GET /v1/enrollments/self` lists only grants whose enrollment is also live, under the same
 lease-outage rule as a release. One statement judges both, and checks each grant's expiry
 against the clock after the statement's snapshot, so an expired grant is not listed beside
