@@ -254,8 +254,6 @@ func stepWithWrongSeq(s agentsession.State, e agentsession.Event) (agentsession.
 }
 
 func FuzzStepAgreesWithLean(f *testing.F) {
-	f.Add([]byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9})
-	f.Add(bytes.Repeat([]byte{3, 0, 7, 11, 19, 2}, 20))
 	plant := os.Getenv("LEANCOMPARE_PLANT") == "1"
 	f.Fuzz(func(t *testing.T, input []byte) {
 		requireLean(t)
