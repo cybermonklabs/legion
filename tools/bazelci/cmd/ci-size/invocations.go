@@ -139,7 +139,8 @@ func (rg *ruleGraph) targetInvocations(g *ciruns.Graph) []ciruns.Invocation {
 // testCommand is the command a test rule runs and its working directory: its first srcs file with
 // its args, split into words and expanded as Bazel does; with-tools.sh's LEGION_WRAPPED_TEST and
 // deadline.sh's program in their place; and checkout.sh's command run from its --in directory,
-// since checkout.sh names the program from the runfiles' root, which the walk cannot read.
+// and runner.sh's from its directory, since each runs its command in a tree that it makes or
+// finds from the runfiles, which the walk cannot read.
 func (rg *ruleGraph) testCommand(r *rule) ([]string, string) {
 	pkg := pkgOf(r.name)
 	srcs := r.list("srcs")
@@ -158,6 +159,22 @@ func (rg *ruleGraph) testCommand(r *rule) ([]string, string) {
 	}
 	if program == "bazel/sh/deadline.sh" && len(args) >= 2 {
 		program, args = args[1], args[2:]
+	}
+	if program == "bazel/bun/runner.sh" {
+		// <bun> <workspaces> <directory> [<option>...] -- <command>...
+		if len(args) < 3 {
+			return nil, ""
+		}
+		dir := path.Clean(args[2])
+		if dir == "." {
+			dir = ""
+		}
+		for i, a := range args[3:] {
+			if a == "--" {
+				return args[3+i+1:], dir
+			}
+		}
+		return nil, ""
 	}
 	if program != "bazel/sh/checkout.sh" {
 		return append([]string{program}, args...), ""

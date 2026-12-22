@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A lasting key reserves the role's first name. The next key gets a numbered claim,
@@ -99,14 +99,14 @@ func TestAssignedSlotChecksExcludeTheOwner(t *testing.T) {
 	engine.cfg.Deployment.PodVolumes = []string{"gh-acceptance"}
 	engine.cfg.Deployment.GHDirBesideFiles = true
 	root := stepRoot(t, pool, phase.Admitted)
-	given := ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build and accept.", "implementer", "acceptance:owner"))
+	given := ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build and accept.", "implementer", "reviewer", "acceptance:owner"))
 	given.Plan.Roles = []plan.PlanRole{{Name: "acceptance-gh", Type: plan.TypeTesting, Prompt: "Check."}}
 	if refused := plan.Refusals(given.Plan, engine.cfg.Deployment); len(refused) != 0 {
 		t.Fatalf("the pure API check invents an acceptance slot: %+v", refused)
 	}
 	mustTake(t, "the owner has no acceptance slot", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 1), given))
 	stored := planStandingOf(t, pool, engine, root.Key, root.Generation)
-	if step := stored.plan.Steps["a"][1]; step.AgentName() != "" || step.AgentKey != "owner" {
+	if step := stored.plan.Steps["a"][2]; step.AgentName() != "" || step.AgentKey != "owner" {
 		t.Fatalf("the owner's stored step = %+v, want no named claim", step)
 	}
 }
@@ -124,7 +124,7 @@ func TestAssignedSlotChecksIncludeLegacyStepsWithNoStoredName(t *testing.T) {
 			apply := applyFacts(t, pool, engine)
 			give := func(version int) intake.PlanGiven {
 				return ownersPlan(t, root.Key, root.Generation, version,
-					givenTask(t, "Build and accept.", "implementer", "acceptance:owner"))
+					givenTask(t, "Build and accept.", "implementer", "reviewer", "acceptance:owner"))
 			}
 			mustTake(t, "version 1", apply(planID(root.Key, root.Generation, 1), give(1)))
 			if _, err := pool.Exec(t.Context(), `update plan_steps set agent = ''
@@ -188,7 +188,7 @@ func TestAWorkflowStartOfASharedKeysOtherRoleHasAnInventoriedSlot(t *testing.T) 
 	if got, err := starts[0].ClaimOf("legion", root.Key); err != nil || got != wantClaim {
 		t.Fatalf("the workflow's prober start runs on %s, %v, want %s", got, err, wantClaim)
 	}
-	st, err := store.Open(t.Context(), pool.Config().ConnString())
+	st, err := testpg.OpenStore(t.Context(), pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}

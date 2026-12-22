@@ -107,18 +107,32 @@ type statesRun struct {
 	startedAt, completedAt   time.Time
 }
 
-// statesPull is one pull request GitHub holds, as a read of it answers.
+// statesPull is one pull request GitHub holds. It is open unless state is closed or it merged.
+// body is its description, where a standalone `Dispatch: <key>` line claims its issue for the
+// merge bot (statesClaim).
 type statesPull struct {
 	number      int
 	repo        string
 	head        string
 	branch      string
 	title       string
+	body        string
 	updatedAt   time.Time
 	state       string
 	merged      bool
 	mergedAt    time.Time
 	mergeCommit string
+}
+
+func (p statesPull) open() bool {
+	return !p.merged && (p.state == "" || p.state == "open")
+}
+
+// statesClaim is the body of a pull request that claims issue key, as a Legion pull request's
+// does: the merge bot and its window read an issue's checks only for a pull request that claims
+// the issue by a link or by this line, never by its title.
+func statesClaim(key string) string {
+	return "Dispatch: " + key
 }
 
 func (p statesPull) repository() string {
@@ -507,7 +521,7 @@ func (g *statesGitHub) daemonAnswer(method, path string) (int, any) {
 		g.mu.Lock()
 		var listed []any
 		for _, pull := range g.pulls {
-			if pull.repository() == parts[0]+"/"+parts[1] && (pull.state == "" || pull.state == "open") {
+			if pull.repository() == parts[0]+"/"+parts[1] && pull.open() {
 				listed = append(listed, statesPullObject(pull))
 			}
 		}
@@ -529,20 +543,42 @@ func (g *statesGitHub) daemonAnswer(method, path string) (int, any) {
 	return http.StatusNotFound, map[string]any{"message": "Not Found"}
 }
 
+func (r *statesProof) checkStandInPullLifecycle() {
+	g := startStatesGitHub(r.t)
+	g.pull(statesPull{number: 1})
+	g.pull(statesPull{number: 2, merged: true})
+	path := "/repos/" + liveRepo + "/pulls"
+	status, body := g.daemonAnswer(http.MethodGet, path)
+	if status != http.StatusOK {
+		r.fail("github-open-list", "list pull requests: status %d, body %v", status, body)
+	}
+	listed := body.([]any)
+	if len(listed) != 1 || listed[0].(map[string]any)["number"] != 1 {
+		r.fail("github-open-list", "open list = %v, want only #1", listed)
+	}
+	status, body = g.daemonAnswer(http.MethodGet, path+"/2")
+	if status != http.StatusOK || body.(map[string]any)["state"] != "closed" {
+		r.fail("github-merged-pull-state", "read merged pull request: status %d, body %v, want closed #2", status, body)
+	}
+	r.note("GitHub's stand-in lists open #1 alone and reports merged #2 as closed")
+}
+
 // statesRepository is a repository as GitHub's REST answers it.
 func statesRepository(full string) map[string]any {
 	owner, name, _ := strings.Cut(full, "/")
 	return map[string]any{"full_name": full, "name": name, "owner": map[string]any{"login": owner}, "default_branch": "main"}
 }
 
+// statesPullObject is pull as GitHub's REST answers a read of it: open on main at its head, from a
+// branch of its repository, mergeable and clean, unless pull says GitHub closed or merged it.
 func statesPullObject(pull statesPull) map[string]any {
 	repo := pull.repository()
-	state := pull.state
-	if state == "" {
+	state := "closed"
+	if pull.open() {
 		state = "open"
 	}
 	object := map[string]any{
-		"number": pull.number, "state": state, "title": pull.title, "body": "",
+		"number": pull.number, "state": state, "title": pull.title, "body": pull.body,
 		"html_url":   fmt.Sprintf("https://github.com/%s/pull/%d", repo, pull.number),
 		"updated_at": pull.updatedAt.UTC().Format(time.RFC3339),
 		"mergeable":  true, "mergeable_state": "clean", "merged": pull.merged, "draft": false,
@@ -550,9 +586,17 @@ func statesPullObject(pull statesPull) map[string]any {
 		"base": map[string]any{"ref": "main", "repo": statesRepository(repo)},
 		"head": map[string]any{"ref": pull.branch, "sha": pull.head, "repo": statesRepository(repo)},
 	}
+	if state == "closed" {
+		object["closed_at"] = pull.updatedAt.UTC().Format(time.RFC3339)
+	}
 	if pull.merged {
+		mergeCommit := pull.mergeCommit
+		if mergeCommit == "" {
+			mergeCommit = headCommit(pull.head, "merge")
+		}
 		object["merged_at"] = pull.mergedAt.UTC().Format(time.RFC3339)
-		object["merge_commit_sha"] = pull.mergeCommit
+		object["merge_commit_sha"] = mergeCommit
+		object["merged_by"] = map[string]any{"login": "check-states-author"}
 	}
 	return object
 }

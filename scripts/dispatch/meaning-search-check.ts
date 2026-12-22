@@ -237,7 +237,7 @@ export function parseArguments(argv: readonly string[]): Options {
  * quote and a backslash. `querytree` answers `T` (or nothing) when no part of the query is
  * indexable, which holds no lexeme.
  */
-export function queryTreeLexemes(text: string): string[] {
+function queryTreeLexemes(text: string): string[] {
   const lexemes = new Set<string>();
   for (const match of text.matchAll(/'((?:[^'\\]|''|\\.)*)'/gs)) {
     const quoted = match[1] ?? "";

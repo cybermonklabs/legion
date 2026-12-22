@@ -545,8 +545,11 @@ def tree_checks_targets():
 
     # Job test-arm64: "Check bun.lock agrees with the workspace manifests" (check-bun-lock.sh says
     # how): bun install --lockfile-only with the pinned Bun, in the target's own copy of the
-    # install's inputs, with no node_modules, which it writes none of. It may ask the package
-    # registry to resolve what the lockfile does not hold: requires-network.
+    # install's inputs, with no node_modules, which it writes none of, and an empty cache of its own
+    # (bazel/bun/runner.sh). In the sandbox, with no network: a lockfile that holds what every
+    # manifest names resolves from the lockfile alone, and a manifest change it does not hold either
+    # rewrites it (a difference) or names a package bun cannot resolve with no registry (bun fails),
+    # and the check fails on both.
     bun_script_test(
         name = "check_bun_lock",
         command = [
@@ -559,7 +562,6 @@ def tree_checks_targets():
         ],
         directory = "",
         install = False,
-        tags = ["requires-network"],
     )
 
     # Job test-arm64: "Check the daemon API contract: no numbered entry is added or renumbered, an
@@ -607,6 +609,7 @@ def tree_checks_targets():
         ],
         parent_names = ["bin"],
         paths = [
+            ".github/scripts/ci-log-command",
             "docs/site/media/broker/agent/bashrc",
             "packages/envoy/scripts/airlock/credential-helper",
             "packages/envoy/scripts/scrub-github-fixture",
@@ -664,8 +667,8 @@ def tree_checks_targets():
             # run of ./cmd/dispatch-modules builds.
             "//packages/envoy:go_tree",
             # This tree and internal/dispatch's, below, every file of Dispatch's server: where a
-            # denied import or a raw NATS handle would be written, and the list of the packages
-            # golangci-lint loads, internal/dispatch/tables/lint-packages.txt.
+            # denied import or a raw NATS handle would be written, and the markers of the packages
+            # golangci-lint loads, in internal/dispatch/tables/lint-packages.
             "//packages/envoy/cmd/dispatch:tree",
             "//packages/envoy/cmd/dispatch-modules:baseline.txt",
             "//packages/envoy/internal/dispatch:tree",

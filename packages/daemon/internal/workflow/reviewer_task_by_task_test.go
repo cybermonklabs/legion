@@ -14,13 +14,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// taskRecords holds the report snapshot under test and a transaction that minted its runs.
+// taskRecords holds the report snapshot under test and a transaction that minted its runs, with
+// the runner's context of that transaction (scoped: its commit scope and its held record of the
+// project barrier, runnerTx).
 type taskRecords struct {
 	record.Store
-	tx    pgx.Tx
-	issue *record.Issue
-	plan  *record.StoredPlan
-	rows  []record.PhaseRow
+	tx     pgx.Tx
+	scoped context.Context
+	issue  *record.Issue
+	plan   *record.StoredPlan
+	rows   []record.PhaseRow
 }
 
 func (s taskRecords) Issue(context.Context, pgx.Tx, string) (*record.Issue, error) {

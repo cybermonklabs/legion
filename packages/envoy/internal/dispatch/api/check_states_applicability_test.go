@@ -103,6 +103,26 @@ func TestTheSettlerKeepsAFormerHeadToItsPullRequestsChecks(t *testing.T) {
 	requireNoSettlerState(t, rig, formerB, "w")
 }
 
+func TestTheSettlerKeepsAKnownForkOffTheTargetsBranches(t *testing.T) {
+	t.Parallel()
+	text := checkStatesBlock("p1", ciCheckOrdinary+` branches="`+settlerPartBranch+`"`, "The part passes.") + "\n" +
+		checkStatesBlock("w1", ciCheckOrdinary, "The remaining branches pass.")
+	rig := newCheckStatesRig(t, text)
+	writeSettlerBranchHead(t, rig, ciJobRepository, 1, settlerPartBranch, "", formerA, formerSecond(0))
+	writeSettlerBranchHead(t, rig, ciJobRepository, 2, settlerPartBranch, "", formerB, formerSecond(0))
+	writeSettlerBranchHead(t, rig, ciJobRepository, 2, settlerPartBranch, formerB, formerC, formerSecond(10))
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
+		select repo, number, head_sha, event_at, $1, false from pull_request_heads where repo = $2 and number = 2`,
+		rig.issue, ciJobRepository); err != nil {
+		t.Fatal(err)
+	}
+	settleOwed(t, rig)
+	requireSettlerCheckSet(t, rig, formerA, "p1")
+	requireSettlerCheckSet(t, rig, formerC, "w1")
+	requireSettlerCheckSet(t, rig, formerB, "w1")
+}
+
 func TestTheSettlerUnionsTheChecksOfPullRequestsAtOneCommit(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, settlerApplicabilityChecks)
