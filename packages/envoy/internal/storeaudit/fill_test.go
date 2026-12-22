@@ -185,8 +185,15 @@ func (c *cluster) runMakers(t *testing.T, list storesites.List, acc *runAccount,
 	defer c.StopCallout(t)
 	var did []string
 	var starts []*started
-	for _, l := range launches {
+	for i, l := range launches {
 		starts = append(starts, l.start(t, l.name+" maker on "+acc.name))
+		// Dispatch's start refuses a hub without ENVOY_NOTIFICATIONS, which the session listener's
+		// start makes before its /v1 routes serve, so the makers after it start once it serves.
+		if l.process.Name == storesites.SessionListener && i < len(launches)-1 {
+			if _, ok := l.servingPoint(starts[i], 3*time.Minute); !ok {
+				t.Fatalf("the maker %s reached no serving point on %s:\n%s", l.name, acc.name, starts[i].Output.String())
+			}
+		}
 	}
 	if len(wants) > 0 {
 		testwait.Until(t, fmt.Sprintf("%v made on %s", wants, acc.name), func() (string, bool) {
