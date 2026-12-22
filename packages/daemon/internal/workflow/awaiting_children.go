@@ -431,9 +431,9 @@ func (e *Engine) childrenHoldingTaskStart(ctx context.Context, tx pgx.Tx, s Task
 // retry of a held phase (retryPhase) and the promotion of a re-admitted tree's mid-phase worker
 // (HoldPromotedStart) each make: the open Dispatch children of the issue that hold it
 // (childrenHoldingTaskStart), none where the role of that step stands on an entry R9 exempts
-// (samePhaseExempt). The pull request is that of s's task, read whole, which it answers too: the
-// retry composes its task from it, reads its review round on it and hands it to the move a settled
-// round makes (settleRound, transition), whether or not children hold the start.
+// (samePhaseExempt). The pull request is that of s's task, read whole, which it answers whether or
+// not children hold the start: the retry composes its task from it (startPullFrom) and gives its
+// review round to the workflow core on it (roundChanged).
 func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, s TaskScope) ([]record.OpenChild, *record.PullRequest, error) {
 	open, pr, err := e.childrenHoldingTaskStart(ctx, tx, s, s.at())
 	if err != nil || len(open) == 0 {
