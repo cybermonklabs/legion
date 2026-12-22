@@ -30,8 +30,13 @@ func TestTheWakeReaderEndsItsWatchOnAPanicWithThePanicAsItsError(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the reader did not return after its read panicked")
 	}
-	if _, open := <-modified; open {
-		t.Fatal("the watch's channel took a value after the reader's panic, want it closed")
+	select {
+	case _, open := <-modified:
+		if open {
+			t.Fatal("the watch's channel took a value after the reader's panic, want it closed")
+		}
+	default:
+		t.Fatal("the watch's channel is open and empty after the reader returned, want it closed")
 	}
 	want := "panic: a test's read panics at "
 	if w.err == nil || !strings.HasPrefix(w.err.Error(), want) || !strings.Contains(w.err.Error(), "wake_linux_test.go:") {

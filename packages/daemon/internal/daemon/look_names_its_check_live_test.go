@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
@@ -39,7 +40,7 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 	// state read needs.
 	state := func() api.Issue {
 		t.Helper()
-		command := exec.Command(binary, "state", "--json", "--operator-token-file", l.d.cfg.OperatorTokenFile)
+		command := exec.CommandContext(testwait.Context(t), binary, "state", "--json", "--operator-token-file", l.d.cfg.OperatorTokenFile)
 		command.Dir = home
 		command.Env = append(os.Environ(), "HOME="+home, "LEGION_DAEMON_URL="+l.d.base)
 		out, err := command.CombinedOutput()

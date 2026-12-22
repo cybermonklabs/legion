@@ -803,6 +803,12 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		}
 	}
 
+	var words checkWordsMemo
+	for index := range checks {
+		if err := words.annotate(ctx, c.pool, &checks[index]); err != nil {
+			return computed, err
+		}
+	}
 	open := placement.place(checks, nil)
 	for index, subject := range subjects {
 		placed := open
@@ -1080,8 +1086,7 @@ func (p checkStatesPlacement) at(result displaymodel.CheckResult, repo, head str
 }
 
 // place is checks with each result placed, by block id: for the subjects open pull requests are
-// at where former is nil, and for the former head former alone otherwise. Each result also says
-// whether the check's words moved since it was recorded (checkWordsMoved).
+// at where former is nil, and for the former head former alone otherwise.
 func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *checkStateSubject) map[string]displaymodel.CheckBlock {
 	placed := make(map[string]displaymodel.CheckBlock, len(checks))
 	for _, check := range checks {
@@ -1094,7 +1099,6 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 		results := slices.Clone(check.Results)
 		for index := range results {
 			result := &results[index]
-			moved := checkWordsMoved(&check, result)
 			stands := model.CommitOtherCommit
 			inScope := true
 			if scope != "" {
@@ -1112,7 +1116,7 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 			}):
 				stands = model.CommitAtBasis
 			}
-			result.CheckWordsMoved, result.CommitStands = &moved, &model.ResultCommitStands{Answer: stands}
+			result.CommitStands = &model.ResultCommitStands{Answer: stands}
 		}
 		check.Results = results
 		placed[check.BlockID] = check

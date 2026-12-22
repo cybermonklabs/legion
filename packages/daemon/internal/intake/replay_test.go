@@ -578,7 +578,7 @@ func TestARecordAReplayClaimsIsNeitherReplayedAgainNorDiscarded(t *testing.T) {
 		answer, err := giveUps.Replay(ctx, record.IntakeSelector{ID: held.ID}, "operator")
 		running <- replayed{answer, err}
 	}()
-	<-entered
+	testwait.Receive(t, "the first replay to enter its handler", entered)
 	if _, err := giveUps.Replay(ctx, record.IntakeSelector{ID: held.ID}, "operator"); !errors.Is(err, record.ErrIntakeGiveUpBeingReplayed) {
 		t.Errorf("a second replay of the claimed record answered %v, want %v", err, record.ErrIntakeGiveUpBeingReplayed)
 	}
@@ -589,7 +589,7 @@ func TestARecordAReplayClaimsIsNeitherReplayedAgainNorDiscarded(t *testing.T) {
 		t.Errorf("a bulk discard over the claimed record closed %v (%v), want none", ids, err)
 	}
 	close(release)
-	if first := <-running; first.err != nil || len(first.answer.Replayed) != 1 || first.answer.Replayed[0].Outcome != ReplayApplied {
+	if first := testwait.Receive(t, "the running replay's answer", running); first.err != nil || len(first.answer.Replayed) != 1 || first.answer.Replayed[0].Outcome != ReplayApplied {
 		t.Fatalf("the running replay answered %+v (%v), want the record applied", first.answer, first.err)
 	}
 

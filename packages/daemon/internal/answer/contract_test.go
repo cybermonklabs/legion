@@ -534,7 +534,7 @@ func TestAnAnswerInheritsTheDefaultChainThroughEveryAssignedRole(t *testing.T) {
 		assertSettingsKeyOrder(t, "modelRoles", documents[0].ModelRoles, "plan", "default", "judge")
 		assertSettingsKeyOrder(t, "retry.fallbackChains", documents[0].Retry.FallbackChains, "default", "judge")
 	}()
-	reply := <-replies
+	reply := testwait.Receive(t, "the inherited-default answer's reply", replies)
 	if reply.Fault != ProviderError || reply.Kind != NotAnswered || reply.Text != "" || reply.Calls != 1 {
 		t.Errorf("reply = %+v; want provider_error after the one refused call, not an answer on default's primary", reply)
 	}
@@ -654,7 +654,7 @@ func compareFallbackWithReference(t *testing.T, r *rig, chains, roles string, ob
 			observe(documents[0])
 		}
 	}()
-	reply := <-replies
+	reply := testwait.Receive(t, "the answer's reply", replies)
 	answerModels := modelCallSequence(t, r, beforeFirst, beforeSecond)
 	beforeFirst, beforeSecond = len(r.stand.requests()), len(r.second.requests())
 	r.stand.then(refusal())
@@ -782,10 +782,10 @@ func TestOverlappingAnswersKeepTheirOwnFallbackSettings(t *testing.T) {
 		}
 		r.second.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
 	}()
-	if reply := <-replies[0]; reply.Fault != ProviderError || reply.Kind != NotAnswered || reply.Calls != 1 {
+	if reply := testwait.Receive(t, "the plan answer's reply", replies[0]); reply.Fault != ProviderError || reply.Kind != NotAnswered || reply.Calls != 1 {
 		t.Errorf("the plan answer = %+v; want provider_error after one call", reply)
 	}
-	if reply := <-replies[1]; reply.Fault != "" || reply.Kind != Answered || reply.Calls != 2 || !strings.HasPrefix(reply.Text, "FIRST:") {
+	if reply := testwait.Receive(t, "the build answer's reply", replies[1]); reply.Fault != "" || reply.Kind != Answered || reply.Calls != 2 || !strings.HasPrefix(reply.Text, "FIRST:") {
 		t.Errorf("the build answer = %+v; want Sonnet's answer after two calls", reply)
 	}
 	if got := len(r.stand.requests()) - before; got != 2 {

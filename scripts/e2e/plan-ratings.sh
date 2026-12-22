@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# The live proof that each retro of an issue rates the plan the issue ran, and that a person lists
-# the finished issues of a project, each with its plan, its ratings with their reasons, its time and
-# its count of failed steps, with `dispatch plans`. The driver
+# The live proof that each retro of an issue that rates the plan the issue ran records that rating,
+# that a retro with no rating is taken and records none, and that a person lists the finished
+# issues of a project, each with its plan, its ratings with their reasons, its time and its count
+# of failed steps, with `dispatch plans`. The driver
 # (packages/daemon/internal/daemon/plan_ratings_live_test.go, which this script builds with
 # `-tags e2e`) builds and starts the real Dispatch server from this checkout's packages/envoy on a
 # database of its own, boots the whole daemon with dispatch_url at it over four issues of one
@@ -18,11 +19,12 @@
 #     fourth, which is not finished; control: the failed review's record deleted from Dispatch's
 #     database (its node and its tuples), the same parse reports the first issue's `failed steps 0`
 #     where 1 is wanted;
-#   - a-retro-with-no-rating-is-refused: the fourth issue walks to its retro, and the retro's
-#     completion with no rating, from a claim at the contract that added the rating, is refused
-#     400 PLAN_RATING_REQUIRED, with the issue still in retro; control: the same completion with
-#     planRating 4 and a reason moves the issue to merging. The fourth issue goes no further, so
-#     the read by project lists the three alone.
+#   - a-retro-with-no-rating-is-taken: the fourth issue walks to its retro, and the retro's
+#     completion with no rating, from a claim at this daemon's contract, is taken (200) and moves
+#     the issue to merging; the merge then closes it, and the read by project
+#     (GET /api/v1/projects/<PROJECT>/plans, the route `dispatch plans` reads) lists it, closed,
+#     with no rating. The fourth issue walks only in this step, so the first step's read lists the
+#     three alone. Its control, run by hand, is in scripts/e2e/docs/plan-ratings.md.
 # Each issue's line also holds `on set model <n> off 0 unknown 1` before its count of fixes: `<n>`
 # counts its records that name an agent, less the merge. The merge counts as unknown, since its
 # agent never registers and no read of its calls is answered.

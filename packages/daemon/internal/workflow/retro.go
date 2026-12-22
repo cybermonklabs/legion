@@ -656,8 +656,8 @@ func (e *Engine) retroHoldsCheck(ctx context.Context, tx pgx.Tx, issue record.Is
 
 // retroReported takes the report of a retro of no phase, after a close or beside the merge
 // (intake.RetroReport, which the completion route applies for the claim that serves it): the
-// retro's step row ends passed, the rating of the plan is written onto that run's own record
-// (rateRetroRun), the run's record ends passed by the report, and nothing
+// retro's step row ends passed, the rating of the plan, where the report gives one, is written onto
+// that run's own record (rateRetroRun), the run's record ends passed by the report, and nothing
 // writes a status, so the issue stays where it stands. It is taken whatever the tree's linger,
 // since the retro runs beside the merge or after the close (refusedLingering is a running issue's).
 // A report of a retro that is not open is refused RETRO_NOT_OPEN, naming how it ended, and one from
@@ -704,15 +704,19 @@ func (e *Engine) retroReported(ctx context.Context, tx pgx.Tx, fact intake.Retro
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.rateRetroRun(ctx, tx, *issue, run.Generation, fact.PlanRating); err != nil {
-		return intake.Result{}, err
+	rated := 0
+	if fact.PlanRating != nil {
+		if err := e.rateRetroRun(ctx, tx, *issue, run.Generation, *fact.PlanRating); err != nil {
+			return intake.Result{}, err
+		}
+		rated = fact.PlanRating.Rating
 	}
 	// The report is a completion, which marks the issue moved as handoff's does.
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return intake.Result{}, err
 	}
 	e.logOnCommit(ctx, "workflow: the "+name+" reported", "issue", issue.Key, "run", run.Generation, "agent", run.Agent,
-		"rating", fact.PlanRating.Rating)
+		"rating", rated)
 	return intake.Result{}, e.finishRetroAfterClose(ctx, tx, *issue, ended)
 }
 

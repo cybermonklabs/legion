@@ -15,6 +15,7 @@ deadline_test(
         "kinds_test",
         "classify_test",
         "report_test",
+        "live_test",
     ],
     data = glob(
         ["**"],

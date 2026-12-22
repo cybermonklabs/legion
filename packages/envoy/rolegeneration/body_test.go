@@ -122,10 +122,8 @@ func TestGenerationObjectRejectsUnreadableBody(t *testing.T) {
 // before any request.
 func TestGenerationBounds(t *testing.T) {
 	t.Parallel()
-	maxText := strconv.FormatInt(rolegeneration.MaxGeneration, 10)
-	if maxText != "9007199254740991" {
-		t.Fatalf("MaxGeneration is %s, want 2^53-1, 9007199254740991", maxText)
-	}
+	const maxGeneration int64 = 9007199254740991
+	maxText := strconv.FormatInt(maxGeneration, 10)
 	for _, generation := range []string{"1", maxText} {
 		b, err := rolegeneration.Decode([]byte(with("generation", generation)))
 		if err != nil || strconv.FormatInt(b.Generation, 10) != generation {
@@ -141,18 +139,17 @@ func TestGenerationBounds(t *testing.T) {
 	t.Run("AdvanceToTheMaximum", func(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
-		r.put(t, moving(rolegeneration.MaxGeneration-1, "A"))
-		if got, err := r.object.Advance(t.Context(), "B"); err != nil || got != rolegeneration.MaxGeneration {
+		r.put(t, moving(maxGeneration-1, "A"))
+		if got, err := r.object.Advance(t.Context(), "B"); err != nil || got != maxGeneration {
 			t.Fatalf("Advance(B) from 2^53-2 = %d, %v; want 2^53-1", got, err)
 		}
-		if raw, _ := r.stored(t); !bytes.Equal(raw, encode(t, moving(rolegeneration.MaxGeneration, "B"))) {
-			t.Fatalf("Advance(B) from 2^53-2 stored %s, want {2^53-1, B}", raw)
-		}
+		raw, _ := r.stored(t)
+		checkMovingBody(t, raw, maxGeneration, "B")
 	})
 	t.Run("AdvancePastTheMaximum", func(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
-		r.put(t, moving(rolegeneration.MaxGeneration, "A"))
+		r.put(t, moving(maxGeneration, "A"))
 		if got, err := r.object.Advance(t.Context(), "B"); !errors.Is(err, rolegeneration.ErrMaxGeneration) {
 			t.Fatalf("Advance(B) from 2^53-1 = %d, %v; want ErrMaxGeneration", got, err)
 		}
@@ -160,19 +157,18 @@ func TestGenerationBounds(t *testing.T) {
 			t.Fatalf("Advance(B) from 2^53-1 sent %d uploads, want none", n)
 		}
 	})
-	for _, at := range []int64{1, rolegeneration.MaxGeneration} {
+	for _, at := range []int64{1, maxGeneration} {
 		t.Run("CreateAt"+strconv.FormatInt(at, 10), func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t)
 			if got, err := r.object.CreateAt(t.Context(), "A", at); err != nil || got != at {
 				t.Fatalf("CreateAt(A, %d) = %d, %v; want %d", at, got, err, at)
 			}
-			if raw, _ := r.stored(t); !bytes.Equal(raw, encode(t, moving(at, "A"))) {
-				t.Fatalf("CreateAt(A, %d) stored %s", at, raw)
-			}
+			raw, _ := r.stored(t)
+			checkMovingBody(t, raw, at, "A")
 		})
 	}
-	for _, at := range []int64{0, rolegeneration.MaxGeneration + 1} {
+	for _, at := range []int64{0, maxGeneration + 1} {
 		t.Run("CreateAt"+strconv.FormatInt(at, 10)+"Refused", func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t)

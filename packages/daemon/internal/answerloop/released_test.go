@@ -408,8 +408,7 @@ func TestIdleReleasedAgentsWakeNamesTheWritesAFaultedAnswerRan(t *testing.T) {
 		r.restart()
 		faulting(r, withNoCall)
 		r.receive(messageHandoff("ses_tester", "m-1", 1, asked))
-		r.loop.schedule(r.ctx)
-		r.loop.workers.Wait()
+		r.scheduleOnce()
 		if q := r.only(); q.State != store.QuestionAppended || len(r.rec.wakes) != 0 {
 			t.Fatalf("question = %s, wakes %+v after the failed read; want it appended and the agent given nothing", q.State, r.rec.wakes)
 		}
