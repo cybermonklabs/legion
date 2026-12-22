@@ -45,8 +45,8 @@ func TestAnIntentPastItsBoundGivesUpAndTheLaterOnesGoOn(t *testing.T) {
 		intents[index] = requireCommittedIntents(t, rig.database, messages[index], 1)[0]
 	}
 	tickIntent := requireCommittedIntents(t, rig.database, tick, 1)[0]
-	first := eventOfPost(t, rig.database, "message.created", messages[0])
-	second := eventOfPost(t, rig.database, "message.created", messages[1])
+	first := eventOfPost(t, rig.database, "comment.created", messages[0])
+	second := eventOfPost(t, rig.database, "comment.created", messages[1])
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update events set next_attempt_at = now() + interval '1 hour' where id = $1
 	`, first); err != nil {
@@ -96,21 +96,13 @@ func TestAnIntentPastItsBoundGivesUpAndTheLaterOnesGoOn(t *testing.T) {
 		t.Fatalf("the first intent past its bound reads %+v (last error %v), want failed, saying its event was not published",
 			given, given.LastError)
 	}
-	if attempt := messageAttempt(t, rig.database, messages[0], 1); attempt.state != model.DeliveryStateFailed ||
+	if attempt := commentAttempt(t, rig.database, messages[0], "session:"+session, 1); attempt.state != model.DeliveryStateFailed ||
 		attempt.failure == nil || *attempt.failure != *given.LastError {
 		t.Fatalf("the first message's attempt reads %s with error %v, want failed with the intent's reason %q",
 			attempt.state, attempt.failure, *given.LastError)
 	}
-	var receipts int
-	if err := rig.database.Pool.QueryRow(ctx, `
-		select count(*) from events
-		where type = 'message.delivery' and payload->>'message_id' = $1 and payload->>'attempt' = '1'
-		  and payload->>'state' = $2
-	`, messages[0], model.DeliveryStateFailed).Scan(&receipts); err != nil {
-		t.Fatalf("count the first message's failed receipts: %v", err)
-	}
-	if receipts != 1 {
-		t.Fatalf("the log holds %d failed message.delivery receipts of the first message's attempt, want 1", receipts)
+	if receipts := commentReceiptsIn(t, rig.database, messages[0], "session:"+session, 1, model.DeliveryStateFailed); receipts != 1 {
+		t.Fatalf("the log holds %d failed comment.delivery receipts of the first message's attempt, want 1", receipts)
 	}
 
 	later := awaitIntentSettled(t, rig.database, intents[1].ID)

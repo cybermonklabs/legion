@@ -109,17 +109,18 @@ func TestASessionsIntentsRelaySideBySideAndReachItInOrder(t *testing.T) {
 // of the intents behind it on the same key, even those already relaying beside it: they make no
 // send, count no failure and stay pending, so a later send never reaches the session before an
 // earlier one (dispatch://INFRA-7343, R2). They also leave their attempts as they found them,
-// taking back the session a prepare pinned or the resolution a mention's relay recorded, so the
-// next try of each reaches whom it would have reached had it never started: a role's holder at
-// delivery, not the holder when it stopped (R2, D1). Three posts to s-stop, whose sends the
-// stand-in answers 503 (a transport failure the relay retries), are written before the outbox
-// runs, which rests on a timer clock nothing moves but the test: three comments mentioning s-stop,
-// or three issue messages to r-stop, a role s-stop holds. Each post's intent is a destination of
-// its event on the issue's chain to s-stop, so the batch relays the second and the third beside
-// the first. The first post's send is taken and its intent backed off; the listener takes no send
-// under the second or the third post's key, both intents are pending with no try counted, and
-// neither attempt names a session or a resolve error. Once the stand-in takes sends and the
-// intents are due, s-stop's subject holds the three in order, each once.
+// taking back the session and the resolution error their relay recorded, so the next try of each
+// reaches whom it would have reached had it never started: a role's holder at delivery, not the
+// holder when it stopped (R2, D1). Three posts to s-stop, whose sends the stand-in answers 503 (a
+// transport failure the relay retries), are written before the outbox runs, which rests on a
+// timer clock nothing moves but the test: three comments mentioning s-stop, or three issue
+// messages to r-stop, a role s-stop holds, which the issue message route stores as comments
+// mentioning the role. Each post's intent is a destination of its event on the issue's chain to
+// s-stop, so the batch relays the second and the third beside the first. The first post's send is
+// taken and its intent backed off; the listener takes no send under the second or the third post's
+// key, both intents are pending with no try counted, and neither attempt names a session or a
+// resolve error. Once the stand-in takes sends and the intents are due, s-stop's subject holds the
+// three in order, each once.
 func TestASendThatWillBeRetriedStopsTheSendsBehindIt(t *testing.T) {
 	t.Parallel()
 	const session, role = "s-stop", "r-stop"
@@ -127,24 +128,11 @@ func TestASendThatWillBeRetriedStopsTheSendsBehindIt(t *testing.T) {
 		name string
 		// post writes the number'th post to s-stop through rig's API server and answers its id.
 		post func(t *testing.T, rig *relayRig, number int) string
-		// recorded is what the attempt of intent records of a resolution, "" where it records none.
-		recorded func(t *testing.T, rig *relayRig, intent model.DeliveryIntent) string
 	}{
 		{
 			name: "comments mentioning the session",
 			post: func(t *testing.T, rig *relayRig, number int) string {
 				return rig.mention(t, fmt.Sprintf("s-stop, mention %d.", number), nil, "session:"+session)
-			},
-			recorded: func(t *testing.T, rig *relayRig, intent model.DeliveryIntent) string {
-				var recorded string
-				if err := rig.database.Pool.QueryRow(t.Context(), `
-					select concat_ws(', ', 'session ' || session_id, 'resolve error ' || resolve_error)
-					from comment_deliveries
-					where comment_id = $1 and target = $2 and attempt = $3
-				`, intent.PostID, intent.Target, intent.Attempt).Scan(&recorded); err != nil {
-					t.Fatalf("read attempt %d of %s's mention of %s: %v", intent.Attempt, intent.PostID, intent.Target, err)
-				}
-				return recorded
 			},
 		},
 		{
@@ -153,12 +141,6 @@ func TestASendThatWillBeRetriedStopsTheSendsBehindIt(t *testing.T) {
 				return createdID(t, fmt.Sprintf("the message %d to role:%s", number, role),
 					dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/messages",
 						map[string]any{"body": fmt.Sprintf("r-stop, message %d.", number), "target": "role:" + role, "delivery": "steer"}))
-			},
-			recorded: func(t *testing.T, rig *relayRig, intent model.DeliveryIntent) string {
-				if pinned := *messageAttempt(t, rig.database, intent.PostID, intent.Attempt).sessionID; pinned != "" {
-					return "session " + pinned
-				}
-				return ""
 			},
 		},
 	} {
@@ -188,7 +170,15 @@ func TestASendThatWillBeRetriedStopsTheSendsBehindIt(t *testing.T) {
 					t.Fatalf("post %d's intent reads %+v behind the first post's retried send, want it pending with no try counted",
 						index+2, held)
 				}
-				if recorded := row.recorded(t, rig, intent); recorded != "" {
+				var recorded string
+				if err := rig.database.Pool.QueryRow(t.Context(), `
+					select concat_ws(', ', 'session ' || session_id, 'resolve error ' || resolve_error)
+					from comment_deliveries
+					where comment_id = $1 and target = $2 and attempt = $3
+				`, intent.PostID, intent.Target, intent.Attempt).Scan(&recorded); err != nil {
+					t.Fatalf("read attempt %d of %s's mention of %s: %v", intent.Attempt, intent.PostID, intent.Target, err)
+				}
+				if recorded != "" {
 					t.Fatalf("post %d's attempt records %s behind the first post's retried send, want no session and no resolve error: "+
 						"a relay its turn stopped leaves its attempt as it found it, so its next try reaches whom it would have reached",
 						index+2, recorded)
@@ -215,9 +205,10 @@ func TestASendThatWillBeRetriedStopsTheSendsBehindIt(t *testing.T) {
 // TestAClaimRenewedWhileARelayWaitsForItsTurnLeavesItTheRelays: the outbox renews the claim of
 // every pending intent older than intentClaimRenewEvery, on its attempt and on the intent alike
 // (renewPendingIntentClaims), and a relay's wait for its turn and its send can together last
-// longer than that. A message to a session the listener has no record of, past the listener's
-// take-over window, is queued by the relay itself once it has taken its claim again
-// (renewMessageIntentClaim, queueForUnknownSession). That write takes the attempt while it
+// longer than that. An issue message to a session the listener has no record of, past the
+// listener's take-over window, is queued by the relay itself once it has taken its claim again
+// (renewCommentIntentClaim, queueForUnknownSession): the issue message route stores it as a
+// comment whose one mention queues for an unknown session. That write takes the attempt while it
 // carries the intent's own claim, renewed or not, so the relay still queues the message rather
 // than reading its claim lost and settling it failed with nothing queued (dispatch://INFRA-7343,
 // Decision 1). Two issue messages are written before the outbox runs: the first to r-gone, a role
@@ -257,7 +248,8 @@ func TestAClaimRenewedWhileARelayWaitsForItsTurnLeavesItTheRelays(t *testing.T) 
 		return len(sends) == 1 && sends[0].answered == sendHeld
 	})
 	waitFor(t, "the second message's attempt pinned to s-gone by its prepare while the first send is held", func() bool {
-		return *messageAttempt(t, rig.database, intents[1].PostID, intents[1].Attempt).sessionID == session
+		pinned := commentAttempt(t, rig.database, intents[1].PostID, intents[1].Target, intents[1].Attempt).sessionID
+		return pinned != nil && *pinned == session
 	})
 	// Both claims are aged past the renewal's age, as the claims of relays that waited that long
 	// would be, each attempt's with its intent's, and the outbox's own renewal renews them.
@@ -265,11 +257,11 @@ func TestAClaimRenewedWhileARelayWaitsForItsTurnLeavesItTheRelays(t *testing.T) 
 		with aged as (
 			update delivery_intents set claimed_at = claimed_at - make_interval(secs => $2)
 			where id = any($1::uuid[]) and state = 'pending'
-			returning post_id, attempt, claimed_at
+			returning post_id, target, attempt, claimed_at
 		)
-		update message_deliveries d set claimed_at = aged.claimed_at
+		update comment_deliveries d set claimed_at = aged.claimed_at
 		from aged
-		where d.message_id = aged.post_id and d.attempt = aged.attempt and d.state = 'pending'
+		where d.comment_id = aged.post_id and d.target = aged.target and d.attempt = aged.attempt and d.state = 'pending'
 	`, ids, (intentClaimRenewEvery + time.Second).Seconds()); err != nil {
 		t.Fatalf("age the claims of both messages' intents: %v", err)
 	}
@@ -279,7 +271,7 @@ func TestAClaimRenewedWhileARelayWaitsForItsTurnLeavesItTheRelays(t *testing.T) 
 	var renewed int
 	if err := rig.database.Pool.QueryRow(t.Context(), `
 		select count(*) from delivery_intents i
-		join message_deliveries d on d.message_id = i.post_id and d.attempt = i.attempt
+		join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
 		where i.id = any($1::uuid[]) and i.state = 'pending'
 		  and d.claimed_at = i.claimed_at and i.claimed_at > now() - make_interval(secs => $2)
 	`, ids, intentClaimRenewEvery.Seconds()).Scan(&renewed); err != nil {

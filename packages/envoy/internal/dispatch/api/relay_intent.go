@@ -76,7 +76,9 @@ func intentPastBoundTriedText(bound time.Duration) string {
 // An intent past its bound settles failed without another send, once the attempt's inspection has
 // re-taken its claim. A settled attempt stays as it is, and one another sender holds is left to
 // that sender. The relay checks the database clock again after its turn opens, so an intent that
-// crosses the bound while waiting is settled too.
+// crosses the bound while waiting is settled too. An attempt that holds an intent of each kind is
+// published by the one committed first, whichever of the two the outbox relays
+// (relayFirstOfPair).
 func (s *server) relayIntent(
 	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
 ) (model.IntentOutcome, error) {
@@ -98,6 +100,8 @@ func (s *server) relayIntent(
 		return model.IntentOutcome{}, err
 	}
 	switch {
+	case state.firstOfPair != "":
+		return s.relayFirstOfPair(ctx, intent, state.firstOfPair, turn, fence)
 	case state.heldByOther:
 		return s.deferHeldIntent(ctx, intent, state.heldUntil, fence)
 	case state.done:
@@ -189,6 +193,56 @@ func (s *server) relayIntent(
 	})
 }
 
+// relayFirstOfPair relays intent, whose attempt holds an intent of each kind, the other (firstID)
+// committed first: a base message Retry that resumed an attempt release 1 opened, or a release-1
+// Retry of a base attempt. A try of the first may already have gone out under its key, and a send
+// under the other key falls outside that key's duplicate window, so the session would receive the
+// post twice. So the first is relayed in intent's place, under its key and within its bound, and
+// intent is relayed after it, which reads the attempt the first settled and settles with that
+// outcome. While the first waits out a back-off, intent waits with it.
+func (s *server) relayFirstOfPair(
+	ctx context.Context, intent model.DeliveryIntent, firstID string, turn *model.SendTurn, fence model.Fence,
+) (model.IntentOutcome, error) {
+	first, waiting, err := loadPendingIntent(ctx, s.deps.Store.Pool, firstID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return s.relayIntent(ctx, intent, turn, fence)
+	}
+	if err != nil {
+		return model.IntentOutcome{}, err
+	}
+	if waiting {
+		return s.deferHeldIntent(ctx, intent, *first.NextAttemptAt, fence)
+	}
+	outcome, err := s.relayIntent(ctx, first, turn, fence)
+	if err != nil || !outcome.Settled {
+		return outcome, err
+	}
+	return s.relayIntent(ctx, intent, turn, fence)
+}
+
+// loadPendingIntent reads the pending delivery intent id as the outbox's pass reads an intent it
+// hands the relay (intentSelectColumns in internal/dispatch/outbox), its bound on the database's
+// clock (PastBound), and whether it waits out a back-off now inside that bound; pgx.ErrNoRows
+// where it is settled.
+func loadPendingIntent(ctx context.Context, q queryer, id string) (model.DeliveryIntent, bool, error) {
+	var intent model.DeliveryIntent
+	var waiting bool
+	err := q.QueryRow(ctx, `
+		select d.id::text, d.post_kind, d.post_id::text, d.target, d.attempt, d.event_id,
+		       coalesce(d.event_owner, ''), coalesce(d.event_seq, 0), d.addressee, d.reason, d.delivery, d.connected_only,
+		       d.dedupe_id, d.state, d.attempt_count, d.next_attempt_at, d.claimed_at, d.first_tried_at, d.last_error,
+		       d.created_at, d.settled_at, bound.past, coalesce(d.next_attempt_at > now(), false) and not bound.past
+		from delivery_intents d, lateral (select `+model.IntentBoundSQL("d")+` <= now() as past) bound
+		where d.id = $1 and d.state = 'pending'`, id).Scan(
+		&intent.ID, &intent.PostKind, &intent.PostID, &intent.Target, &intent.Attempt, &intent.EventID,
+		&intent.EventOwner, &intent.EventSeq, &intent.Addressee, &intent.Reason, &intent.Delivery,
+		&intent.ConnectedOnly, &intent.DedupeID, &intent.State, &intent.AttemptCount,
+		&intent.NextAttemptAt, &intent.ClaimedAt, &intent.FirstTriedAt, &intent.LastError,
+		&intent.CreatedAt, &intent.SettledAt, &intent.PastBound, &waiting,
+	)
+	return intent, waiting, err
+}
+
 // relayedAttempt is the attempt one delivery intent settles, as relayIntent drives it: the steps
 // that differ by the intent's post kind, each implementation holding what its own steps read for
 // the steps after them. commentRelay is the one implementation (comment_deliveries).
@@ -243,6 +297,10 @@ type relayAttemptState struct {
 	// differs from the intent's): the relay leaves the attempt to that sender and does not send.
 	heldByOther bool
 	heldUntil   time.Time
+	// firstOfPair is the id of the attempt's other pending intent, of the other kind, where it was
+	// committed before this one: the relay publishes that one in this one's place
+	// (relayFirstOfPair).
+	firstOfPair string
 	// refuseReason is non-empty when the attempt cannot be sent and must be settled failed with
 	// this error text and receipt, and the intent settled refused (post deleted, mention removed,
 	// document gone, or superseded by a later delivered mention attempt).
