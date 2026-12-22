@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -797,7 +798,10 @@ func TestTheJJWrapperPrintsJJsOwnErrorForAPushItCannotRead(t *testing.T) {
 			if out, err := f.setup.Try(repo, append([]string{f.jj}, tc.args...)...); err == nil || !strings.Contains(out, tc.says) {
 				t.Fatalf("plain jj %q does not fail saying %q, so what this case expects of the wrapper is stale: %v\n%s", tc.args, tc.says, err, out)
 			}
-			wrapped := exec.Command(f.script, tc.args...)
+			// Killed at the end of the span; a jj the wrapper started that still holds the output
+			// then has ten seconds to let go of it before Wait closes the pipes.
+			wrapped := exec.CommandContext(testwait.Context(t), f.script, tc.args...)
+			wrapped.WaitDelay = 10 * time.Second
 			wrapped.Dir = repo
 			wrapped.Env = f.run.Env
 			var stdout, stderr strings.Builder

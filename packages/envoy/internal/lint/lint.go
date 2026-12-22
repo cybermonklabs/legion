@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/changekindarms"
 	"github.com/sjawhar/envoy/internal/lint/changekinds"
 	"github.com/sjawhar/envoy/internal/lint/changelocktakers"
+	"github.com/sjawhar/envoy/internal/lint/cirecordwriters"
 	"github.com/sjawhar/envoy/internal/lint/copylockorder"
 	"github.com/sjawhar/envoy/internal/lint/copyrule"
 	"github.com/sjawhar/envoy/internal/lint/decisionblock"
@@ -36,7 +37,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/goingauthorrule"
 	"github.com/sjawhar/envoy/internal/lint/headcuts"
 	"github.com/sjawhar/envoy/internal/lint/headsreads"
-	"github.com/sjawhar/envoy/internal/lint/historytypes"
 	"github.com/sjawhar/envoy/internal/lint/indexwriters"
 	"github.com/sjawhar/envoy/internal/lint/issuecolumns"
 	"github.com/sjawhar/envoy/internal/lint/issueroute"
@@ -75,6 +75,7 @@ var Analyzers = []*analysis.Analyzer{
 	changekindarms.Analyzer,
 	changekinds.Analyzer,
 	changelocktakers.Analyzer,
+	cirecordwriters.Analyzer,
 	copylockorder.Analyzer,
 	copyrule.Analyzer,
 	decisionblock.Analyzer,
@@ -91,7 +92,6 @@ var Analyzers = []*analysis.Analyzer{
 	goingauthorrule.Analyzer,
 	headcuts.Analyzer,
 	headsreads.Analyzer,
-	historytypes.Analyzer,
 	indexwriters.Analyzer,
 	issuecolumns.Analyzer,
 	issueroute.Analyzer,
