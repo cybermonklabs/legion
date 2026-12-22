@@ -215,6 +215,10 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [backlog-freeze-kind.sh](docs/backlog-freeze-kind.md)
 
+## [backlog-freeze-single.sh](docs/backlog-freeze-single.md)
+
+## [single-node-env.sh](docs/single-node-env.md)
+
 ## [first-message-revalidate.sh](docs/first-message-revalidate.md)
 
 ## [first-message-scope.sh](docs/first-message-scope.md)
